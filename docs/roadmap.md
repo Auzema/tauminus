@@ -262,7 +262,8 @@ replay), 26 and the forge part of 29.
 
 - [ ] A git worktree per task, local or on a remote host, with its agent and host chosen per worktree; setup commands per project
 - [ ] One prompt to several agents in separate worktrees, with a compare view
-- [ ] File tree in the style of a code browser, light editor with save errors kept, rich previews of images, PDF and Markdown (over SFTP on remote hosts)
+- [ ] File tree in the style of a code browser, light editor on CodeMirror 6 with per-language highlighting, auto-indent and auto save off production hosts, save errors kept, rich previews of images, PDF and Markdown (over SFTP on remote hosts; ADR 0041)
+- [ ] History suggestions in dim text on bash and sh panes, from the host's own history (ADR 0023 amendment)
 - [ ] Git changes: staged and unstaged, stage, commit; a diff opens as a new tab in the project, one tab per file, and the tab the user was on stays
 - [ ] Line notes on a diff sent back to the agent, as a paste in CLI mode or a message in chat mode
 - [ ] Draft commit messages and pull requests from the diff
@@ -273,6 +274,8 @@ replay), 26 and the forge part of 29.
 
 ### Exit criteria
 
+- [ ] The editor opens a 50 000 line file in under 200 ms after its bytes arrive, renders a key in it in under 16 ms, and a terminal pane beside it keeps 60 fps while typing (benchmark, ADR 0041)
+- [ ] A history suggestion never shows on fish, zsh or PowerShell, never reaches the terminal buffer or a recording, and accepting one sends no Enter (test)
 - [ ] Creating a worktree on a remote host and fanning one prompt out to 3 agents each take under 5 s, agent time excluded (benchmark)
 - [ ] A line note reaches the agent with its path and line (test with a fake agent)
 - [ ] A drafted pull request carries exactly the diff `git diff` reports (test)

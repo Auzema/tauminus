@@ -740,9 +740,16 @@ runtime reports):
 - Previews for text, code and images; metadata for formats that cannot be
   shown. A file too large or binary shows its information or can be
   downloaded.
-- Editor: syntax highlighting, line numbers, find and replace, undo and redo,
-  save, save as; it knows the encoding, the line endings, read-only files and
-  unsaved changes.
+- Editor: syntax highlighting per language, line numbers, find and replace,
+  undo and redo, save, save as; it knows the encoding, the line endings,
+  read-only files and unsaved changes ([ADR 0041](adr/0041-editor.md)). Enter
+  keeps the indent and adds a level after an opener. A status bar shows the
+  language, line and column, indent, encoding and line endings.
+- Auto save writes shortly after typing stops, and can be turned off. It never
+  runs on a guarded or production host or on a read-only file; those save by
+  hand. The state reads Saved with the time, Saving, Unsaved, or Not saved.
+- Files up to 10 MB open for editing, up to 100 MB read-only; larger or binary
+  files show their information, **Download** and **Open in terminal**.
 - A file changed outside the editor offers a reload or a resolution before it
   is overwritten.
 - A remote save that fails keeps the edited content. Success is reported only
@@ -868,6 +875,10 @@ runtime reports):
   are shared through a vault according to its rights.
 - Autocomplete per shell and host from commands, arguments, paths, history and
   snippets; it can be turned off.
+- On bash and sh, a suggestion from the host's history shows in dim text after
+  the cursor; Right or End accepts it, Ctrl+Right one word. Shells with their
+  own suggestions (fish, zsh, PowerShell) get none from Tauminus, and Tab, Up,
+  Down and Ctrl+R stay the shell's ([ADR 0023](adr/0023-command-completion.md)).
 - Credential suggestions appear only at a matching prompt and need the user to
   pick one. Secrets are never written to output or history.
 - Broadcast runs only when it is turned on and has an explicit list of

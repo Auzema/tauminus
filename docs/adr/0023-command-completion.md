@@ -1,6 +1,6 @@
 # ADR 0023: Completing the command being typed
 
-- Status: accepted
+- Status: accepted, amended 2026-11-30 (history suggestions)
 - Date: 2026-10-23
 
 ## Context
@@ -78,3 +78,61 @@ since the list opened.
   `dnf`); adding one means writing its JSON.
 - Updating the specs means running the converter on a newer pinned
   commit and reviewing the diff.
+
+## Amendment: suggestions from history
+
+Amended 2026-11-30. The Haven mockup shows a suggestion in dim text after the
+cursor, taken from the host's history, in the style of fish and
+zsh-autosuggestions. Those shells already draw their own; a second one from
+Tauminus would sit on top of theirs, and writing it into the terminal would
+change characters the shell rendered (spec 24). The rest of this ADR stands.
+
+### Only where the shell has none
+
+A suggestion shows only when every condition of completion above holds (a
+marked OSC 133 prompt, the normal screen, not a password prompt, nothing after
+the cursor) and the shell is bash or sh, which draw no suggestion of their
+own. fish draws its own, zsh users get them from zsh-autosuggestions, and
+PowerShell 7.2 and later shows PSReadLine predictions by default; Tauminus
+cannot tell from the screen whether a zsh loaded the plugin, so those shells
+get none from Tauminus and the two never take turns. The shell is the one the
+pane started (the default shell per host, spec 22), not a guess from the
+prompt.
+
+### Drawn over the pane, never typed
+
+The suggestion is an xterm.js decoration at the cursor, in the dim colour. It
+is not written to the terminal buffer, so it never reaches scrollback, a
+recording, the output ring (ADR 0022) or the prod guard's reading of the line.
+Typing a character that does not match removes it.
+
+### From the host's own history
+
+Suggestions come from that host's history (ADR 0008), newest first, then the
+host's snippets. History of one host never suggests on another. Nothing typed
+at a password prompt is in the history, so it is never suggested. While the
+vault is locked the sealed history cannot be read, and there are no
+suggestions. A setting turns them off, per host or for the app.
+
+### Keys
+
+- Right and End at the end of the line accept the whole suggestion, and
+  Ctrl+Right (⌥→ on macOS) accepts one word. At the end of a line these keys
+  do nothing in bash, so taking them loses no shell key. Where the shell has
+  its own suggestions Tauminus shows none and takes no key.
+- Tab, Up, Down and Ctrl+R stay the shell's: its completion and its history.
+- Accepting types the rest as keys, like a completion entry: it is broadcast
+  like any key (ADR 0012) and checked by the prod guard at Enter (ADR 0006).
+  Accepting never sends Enter.
+
+### Consequences
+
+- Bash users get fish-style suggestions; fish, zsh and PowerShell users keep
+  their shell's own. A shell started inside the pane (typing `zsh` in a bash
+  pane) keeps the pane's setting until the next prompt mark from it; the
+  integration marks tell the two apart only by their prompt, so a nested shell
+  is a known gap.
+- Matching is a prefix scan of at most the 5 000 newest commands per host,
+  O(n) with n ≤ 5 000, under a millisecond.
+- On a production host a suggestion can fill a dangerous command; the guard
+  still reads it at Enter, the same as a typed one.
