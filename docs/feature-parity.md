@@ -9,7 +9,7 @@ Status values:
 - **ready**: a maintained library covers it.
 - **glue**: the library has the primitive, Tauminus writes the wiring.
 - **build**: no usable library, Tauminus writes it.
-- **hub**: needs the Tauminus Hub server (see [ADR 0002](adr/0002-hub-server.md)).
+- **hub**: needs the Tauminus Hub or relay, self-hosted or hosted by the project (see [ADR 0002](adr/0002-hub-server.md) and [ADR 0039](adr/0039-hosted-services.md)).
 - **risk**: open technical question, see the risk list at the end.
 
 ## Termius pricing
@@ -74,18 +74,18 @@ Annual billing, from https://termius.com/pricing.
 | Local encrypted vault | Starter | Argon2id + ChaCha20-Poly1305, key in OS keychain (`keyring`) | build | v0.2 |
 | Personal sync, end-to-end encrypted | Pro | `age` 0.12.1 over storage the user picks: git (`git2` 0.21.0), S3 (`object_store` 0.14.2), a synced folder | build | v0.5 |
 | Keep credentials off the sync target | Pro | Per-item sync flag | build | v0.5 |
-| Team vault | Team | Hub | hub | v0.6 |
-| Share a host with or without credentials | Team | Hub | hub | v0.6 |
-| Vault roles (edit, view) | Team | Hub | hub | v0.6 |
-| Grant and revoke access | Team | Hub, with vault key rotation on revoke | hub | v0.6 |
-| Require 2FA for the team | Team | Hub | hub | v0.6 |
-| Multiple vaults with per-vault access | Business | Hub | hub | v0.6 |
-| SAML SSO | Business add-on | OIDC on the client (`openidconnect` 4.0.1); SAML terminates on the Hub | hub | v0.6 |
-| Team session logs | Team | Hub stores encrypted recordings | hub | v0.6 |
-| Custom log retention | Enterprise | Hub policy | hub | v0.6 |
-| SCIM provisioning | Not in Termius | Hub | hub | v0.6 |
-| Audit log export | Not in Termius | Hub | hub | v0.6 |
-| Self-hosted server | Not in Termius | Hub is self-hosted by design | hub | v0.6 |
+| Team vault | Team | Hub | hub | v1.0 |
+| Share a host with or without credentials | Team | Hub | hub | v1.0 |
+| Vault roles (edit, view) | Team | Hub | hub | v1.0 |
+| Grant and revoke access | Team | Hub, with vault key rotation on revoke | hub | v1.0 |
+| Require 2FA for the team | Team | Hub | hub | v1.0 |
+| Multiple vaults with per-vault access | Business | Hub | hub | v1.0 |
+| SAML SSO | Business add-on | OIDC on the client (`openidconnect` 4.0.1); SAML terminates on the Hub | hub | v1.0 |
+| Team session logs | Team | Hub stores encrypted recordings | hub | v1.0 |
+| Custom log retention | Enterprise | Hub policy | hub | v1.0 |
+| SCIM provisioning | Not in Termius | Hub | hub | v1.0 |
+| Audit log export | Not in Termius | Hub | hub | v1.0 |
+| Self-hosted server | Not in Termius | Hub is self-hosted by design | hub | v1.0 |
 
 ### Terminal
 
@@ -131,7 +131,7 @@ Annual billing, from https://termius.com/pricing.
 | DigitalOcean import | Pro or Team | the user's `doctl` (ADR 0032) | glue | v0.5 |
 | Azure import | Pro or Team | the user's `az` (ADR 0032) | glue | v0.5 |
 | GCP import | Not in Termius | the user's `gcloud` (ADR 0032) | glue | v0.5 |
-| API bridge, Ansible inventory import | Team | Hub API | hub | v0.6 |
+| API bridge, Ansible inventory import | Team | Hub API | hub | v1.0 |
 
 ### SFTP
 
@@ -147,14 +147,14 @@ Annual billing, from https://termius.com/pricing.
 
 | Feature | Tier | Tauminus approach | Status | Version |
 |---|---|---|---|---|
-| Live terminal sharing (one writer at a time) | Starter per pricing table | Relay on the Hub, end-to-end encrypted | hub | v0.6 |
+| Live terminal sharing (one writer at a time) | Starter per pricing table | Relay on the Hub, end-to-end encrypted | hub | v0.8 |
 
 ### Mobile
 
 | Feature | Tier | Tauminus approach | Status | Version |
 |---|---|---|---|---|
-| Extended keyboard, gestures | Starter | Tauri 2 mobile UI | risk | v1.0+ |
-| Background sessions | Starter (iOS limited to about 20 to 30 s) | Reconnect on resume, Android foreground service | risk | v1.0+ |
+| Extended keyboard, gestures | Starter | Tauri 2 mobile UI | risk | v0.8 |
+| Background sessions | Starter (iOS limited to about 20 to 30 s) | Reconnect on resume, Android foreground service; agents keep running on the host in tmux or Herdr | risk | v0.8 |
 | Voice input, paste image to `/tmp` | Starter | Platform APIs plus SFTP | build | v1.0+ |
 
 ### Removed or retired by Termius
@@ -186,6 +186,38 @@ people who run production servers.
 Lower priority, tracked for later: RDP (`ironrdp` 0.17.0), VNC (`vnc-rs` 0.6.0),
 scripting API, FIPS crypto mode (`aws-lc-rs` FIPS build), per-line timestamps,
 paste safety prompt, search across all tabs.
+
+## Agent workspaces
+
+Apps that manage coding agents, read on 2026-11-30: Orca
+(https://github.com/stablyai/orca, MIT), Superset (https://superset.sh,
+Elastic License 2.0), T3 Code (https://github.com/pingdotgg/t3code), Herdr
+(https://herdr.dev, Apache 2.0). Tauminus covers every row
+([ADR 0036](adr/0036-agent-workspace.md)).
+
+| Feature | Seen in | Tauminus approach | Version |
+|---|---|---|---|
+| Any CLI agent (Claude Code, Codex, OpenCode, Gemini CLI, custom) | Orca, Superset, Herdr | Launch argv per agent, in tmux or Herdr on any host | v0.6 |
+| Agent status and notifications when an agent finishes or needs input | Orca, Superset, Herdr | Events only: hooks, notify, OSC 9 and 777 (ADR 0037) | v0.6 |
+| Agents on SSH hosts, kept running while the laptop sleeps | Orca, Herdr | The existing SSH stack (ProxyJump, certificates, FIDO2) plus tmux or Herdr | v0.6 |
+| Approval of agent actions on production | Warp (agent commands it runs itself); not found in the agent workspaces above | Prod guard on every agent tool call, failing closed (ADR 0038) | v0.6 |
+| A git worktree per task, agent and machine per worktree | Orca, Superset, T3 Code | Worktrees local or remote, setup commands per project | v0.7 |
+| Same prompt to several agents, compare results | Orca | Fan-out to separate worktrees, compare view | v0.7 |
+| Diff review with line notes sent back to the agent | Orca | Diff tab, notes as paste or chat message | v0.7 |
+| Draft commits and pull requests from the diff | Orca | Drafts from `git diff` | v0.7 |
+| GitHub and Linear tasks, start from an issue, CI failures and review comments to the agent | Orca | Forge adapter, tokens in the vault | v0.7 |
+| A CLI agents use to create worktrees and workers | Orca | `tauminus` command, children capped at the parent's rights | v0.7 |
+| Rich previews: images, PDF, Markdown | Orca | Preview in the work area, over SFTP for remote files | v0.7 |
+| Remote server mode | Orca, Herdr | Daemon on a unix socket, reached through SSH | v0.8 |
+| Remote hosts through a relay | Superset | End-to-end encrypted relay, self-hosted or hosted (ADR 0039) | v0.8 |
+| Phone apps: monitor, reply, approve | Orca, Superset | Tauri 2 apps, approvals signed and bound to the action | v0.8 |
+| A cloud VM per worktree | Orca | Through the user's own cloud CLI; managed VMs in the hosted offering | v0.8 |
+| Chat view or raw CLI per agent | Orca, T3 Code | Two processes over one conversation; CLI stays the default | v0.9 |
+| Supervised and full-access modes, `@skill` | T3 Code | Full access granted in the backend only, never synced | v0.9 |
+| Open a directory as a project from the CLI | T3 Code | `tauminus <dir>` | v0.9 |
+| In-app browser with Design Mode | Orca, Superset | Isolated webview with no IPC, element sent after review | v0.9 |
+| Mobile emulator | Orca | iOS Simulator and Android emulator on the user's machine | v0.9 |
+| Bots from Slack, Linear, GitHub; schedules and webhooks | Orca, Superset | Automations on the Hub or the hosted offering, supervised, never on a guarded host | v1.0 |
 
 ## Verified by experiment
 
