@@ -79,10 +79,12 @@ const COMMENT_AND_RUN = "\u001b#";
  * A prompt for a secret: the keys typed after it never echo, or echo as
  * `*` (sudo's pwfeedback), and they are not a command. What follows the
  * keyword may hold `:` itself, as git's `Password for 'https://…': ` does,
- * and a hint in parentheses may follow, as sudo-rs's does.
+ * and a hint in parentheses may follow, as sudo-rs's does. A keyword right
+ * after `/` or `\` is a path, as in a shell prompt `~/k8s/secrets> ` or
+ * `PS C:\tokens> `, not a question.
  */
 export const SECRET_PROMPT =
-  /(?:\b(?:password|passphrase|pass phrase|passcode|passwort|pin|token|secret|otp|one-time code|verification code|authenticator code|mfa code|2fa code|unseal key|api key|access key|secret key|private key|credential)s?\b|mot de passe|contraseña|senha|mật khẩu|パスワード|密码).{0,120}[:>?](?:\s*\([^)]{0,80}\))?[\s*•●]*$/iu;
+  /(?:(?<![/\\])\b(?:password|passphrase|pass phrase|passcode|passwort|pin|token|secret|otp|one-time code|verification code|authenticator code|mfa code|2fa code|unseal key|api key|access key|secret key|private key|credential)s?\b|mot de passe|contraseña|senha|mật khẩu|パスワード|密码).{0,120}[:>?](?:\s*\([^)]{0,80}\))?[\s*•●]*$/iu;
 /**
  * sudo's prompt and its translations, and OpenSSH's two: the prompts that
  * say whose login they ask for, the only ones the vault fills. The

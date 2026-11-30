@@ -142,6 +142,54 @@ describe("AppShell broadcast", () => {
     }
   });
 
+  it("keeps a held password local when its prompt came and went within the hold", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const app = shell();
+      app.workspace.newTab();
+      app.run("pane.splitRight");
+      const [left, right] = paneIds(app.workspace.activeTab!.root);
+      await show(app);
+      const one = app.workspace.terminal(left!)!;
+      const two = app.workspace.terminal(right!)!;
+      await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
+      app.run("broadcast.tab");
+      const typed = vi.spyOn(two, "typeShared").mockImplementation(() => {});
+      vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(false);
+      // xterm drains its write queue on timers, which are fake here: step
+      // them 1 ms at a time, well inside the 500 ms hold.
+      const write = async (text: string) => {
+        const pending = { done: false };
+        one.terminal.write(text, () => {
+          pending.done = true;
+        });
+        // oxlint-disable-next-line no-await-in-loop -- one fake millisecond per step
+        for (let i = 0; i < 100 && !pending.done; i++) await vi.advanceTimersByTimeAsync(1);
+      };
+
+      // The prompt is drawn, the password is pasted, sudo accepts it: all
+      // inside the hold, so the release sees a plain prompt again.
+      one.terminal.input("sudo -v\r");
+      await write("\r\n[sudo] password for me: ");
+      one.terminal.input("s3cret\r");
+      await write("\r\n$ ");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(typed.mock.calls.map(([d]) => d)).toEqual(["sudo -v\r"]);
+      // That line ended a secret, so the next keys are held too; let it pass.
+      await vi.advanceTimersByTimeAsync(600);
+
+      // Typed ahead of the prompt this time: the screen watcher still sees it.
+      one.terminal.input("sudo -v\r");
+      one.terminal.input("t0ken\r");
+      await write("\r\n[sudo] password for me: ");
+      await write("\r\n$ ");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(typed.mock.calls.map(([d]) => d)).toEqual(["sudo -v\r", "sudo -v\r"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("skips a pane asking for authentication and clears its latch on reconnect", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "router", address: "10.0.0.1", protocol: "telnet" });

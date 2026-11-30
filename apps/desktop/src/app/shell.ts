@@ -224,12 +224,24 @@ export class AppShell {
     TerminalController,
     { promise: Promise<boolean>; done: (ran: boolean) => void; settled: boolean }
   >();
-  /** When broadcast last reported skipped input at an authentication prompt. */
-  #heldBackAt = 0;
-  /** Panes where the user is typing a secret, until Enter or Ctrl+C. */
-  readonly #secret = new Set<PaneId>();
+  /** When each kind of skipped-input notice was last shown, so each shows at most every 2 s. */
+  readonly #heldBackAt = new Map<string, number>();
+  /**
+   * Panes where the user is typing a secret, with the screen row it is typed
+   * on. It ends at Enter, Ctrl+C or Ctrl+D, or once the cursor leaves that row:
+   * a `*` echo stays on the prompt's row, a timed-out prompt or a new shell
+   * prompt does not.
+   */
+  readonly #secret = new Map<PaneId, number>();
   /** Keys a source typed just after sending a line, waiting to be judged. */
-  readonly #held = new Map<PaneId, { keys: string[]; timer: ReturnType<typeof setTimeout> }>();
+  /**
+   * Keys held after a line went out, with whether the source showed an
+   * authentication prompt at any moment while they were held.
+   */
+  readonly #held = new Map<
+    PaneId,
+    { keys: string[]; timer: ReturnType<typeof setTimeout>; secret: boolean; stop: () => void }
+  >();
   /** False from each start of a host pane's session until its startup snippets are typed. */
   readonly #startupTyped = new WeakMap<TerminalController, boolean>();
   /** A connect waiting for the vault to unlock. */
@@ -416,7 +428,7 @@ export class AppShell {
       for (const pane of this.broadcast.getSnapshot()) {
         if (!open.has(pane)) this.broadcast.remove(pane);
       }
-      for (const pane of this.#secret) if (!open.has(pane)) this.#secret.delete(pane);
+      for (const pane of this.#secret.keys()) if (!open.has(pane)) this.#secret.delete(pane);
     });
   }
 
@@ -917,9 +929,13 @@ export class AppShell {
     if (data === "\u0003") {
       if (held) {
         clearTimeout(held.timer);
+        held.stop();
         this.#held.delete(from);
       }
     } else if (held) {
+      // Judged on arrival too: the screen before this key's echo may show a
+      // prompt that is gone by the time the hold ends.
+      if (this.#latched(from) || this.workspace.terminal(from)?.atSecretPrompt) held.secret = true;
       held.keys.push(data);
       return;
     }
@@ -937,20 +953,26 @@ export class AppShell {
     const interrupt = data === "\u0003";
     const ends = ENDS_SECRET.test(data);
     const source = this.workspace.terminal(from);
-    const secret = this.#secret.has(from) || source?.atSecretPrompt === true;
-    if (secret && !ends) this.#secret.add(from);
+    const secret = this.#latched(from) || source?.atSecretPrompt === true;
+    if (secret && !ends) this.#latch(from);
     if (ends) this.#secret.delete(from);
     if (targets.length === 0) return;
     if (secret) {
-      this.#authenticationHeldBack("Broadcast held a secret back: input stayed in its own pane");
+      this.#authenticationHeldBack(
+        "source",
+        "Broadcast held a secret back: input stayed in its own pane",
+      );
+      // A retry or a second factor may prompt next: hold what comes after.
+      if (/[\r\n]/u.test(data)) this.#hold(from);
       return;
     }
     for (const pane of targets) {
       const controller = this.workspace.terminal(pane);
       if (!controller) {
         this.broadcast.remove(pane);
-      } else if (this.#secret.has(pane) || controller.atSecretPrompt) {
+      } else if (this.#latched(pane) || controller.atSecretPrompt) {
         this.#authenticationHeldBack(
+          `target:${pane}`,
           `Broadcast skipped ${controller.title || "a pane"}: waiting for authentication`,
         );
       } else if (interrupt) {
@@ -964,12 +986,42 @@ export class AppShell {
     if (/[\r\n]/u.test(data)) this.#hold(from);
   }
 
-  /** Holds `from`'s keys for {@link HOLD_MS}, then sends them as the screen is then. */
+  /**
+   * Holds `from`'s keys for {@link HOLD_MS}. They are sent only if the source
+   * showed no authentication prompt while they were held: checked as each key
+   * arrives, on every screen update, and at release. A batch that met a prompt
+   * stays in its pane whole, and its secret latch follows its last key.
+   */
   #hold(from: PaneId): void {
+    const prev = this.#held.get(from);
+    if (prev) {
+      clearTimeout(prev.timer);
+      prev.stop();
+    }
+    const source = this.workspace.terminal(from);
+    const watch = source?.terminal.onWriteParsed(() => {
+      if (source.atSecretPrompt) held.secret = true;
+    });
     const held = {
-      keys: [] as string[],
+      keys: prev?.keys ?? ([] as string[]),
+      secret: prev?.secret ?? false,
+      stop: () => watch?.dispose(),
       timer: setTimeout(() => {
         this.#held.delete(from);
+        held.stop();
+        if (held.secret || this.workspace.terminal(from)?.atSecretPrompt) {
+          if (held.keys.length === 0) return;
+          for (const key of held.keys) {
+            if (ENDS_SECRET.test(key)) this.#secret.delete(from);
+            else this.#latch(from);
+          }
+          this.#authenticationHeldBack(
+            "source",
+            "Broadcast held a secret back: a password prompt showed while keys were held",
+          );
+          if (held.keys.some((key) => /[\r\n]/u.test(key))) this.#hold(from);
+          return;
+        }
         const [next, ...rest] = held.keys;
         if (next === undefined) return;
         this.#deliver(from, next);
@@ -990,20 +1042,42 @@ export class AppShell {
     );
   }
 
+  /** The absolute buffer row of `pane`'s cursor, or undefined without a terminal. */
+  #cursorRow(pane: PaneId): number | undefined {
+    const buffer = this.workspace.terminal(pane)?.terminal.buffer.active;
+    return buffer ? buffer.baseY + buffer.cursorY : undefined;
+  }
+
+  #latch(pane: PaneId): void {
+    if (this.#secret.has(pane)) return;
+    const row = this.#cursorRow(pane);
+    if (row !== undefined) this.#secret.set(pane, row);
+  }
+
+  /** Whether `pane` is still in the secret it started: same row, not ended. */
+  #latched(pane: PaneId): boolean {
+    const row = this.#secret.get(pane);
+    if (row === undefined) return false;
+    if (this.#cursorRow(pane) === row) return true;
+    this.#secret.delete(pane);
+    return false;
+  }
+
   /** Drops `pane`'s secret latch and any keys held for it. */
   #forget(pane: PaneId): void {
     this.#secret.delete(pane);
     const held = this.#held.get(pane);
     if (held) {
       clearTimeout(held.timer);
+      held.stop();
       this.#held.delete(pane);
     }
   }
 
-  #authenticationHeldBack(message: string): void {
+  #authenticationHeldBack(kind: string, message: string): void {
     const now = Date.now();
-    if (now - this.#heldBackAt < 2000) return;
-    this.#heldBackAt = now;
+    if (now - (this.#heldBackAt.get(kind) ?? 0) < 2000) return;
+    this.#heldBackAt.set(kind, now);
     this.hosts.notify(message);
   }
 
