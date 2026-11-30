@@ -59,8 +59,12 @@ Code layout and data flow: [docs/architecture.md](docs/architecture.md).
 | v0.3 | Termius Starter parity | SFTP, port forwarding, snippets with variables, broadcast, workspaces, auto-reconnect, Telnet, serial, Mosh |
 | v0.4 | Beat Termius Pro | Session recording and replay, triggers, autocomplete, AI with command approval, FIDO2, hardware-bound keys |
 | v0.5 | Sync without an account | End-to-end encrypted sync to git, S3, or a folder; cloud and app imports; auto-update |
-| v0.6 | Team features | Self-hosted Tauminus Hub: team vaults, roles, revocation, OIDC/SAML, SCIM, audit log, live sharing |
-| v1.0+ | More platforms | Web, mobile, Kerberos, smart cards, Kubernetes, RDP |
+| v0.6 | Agents on every host | Projects, preflight, any CLI agent in tmux or Herdr, status from agent events, prod guard on agent commands |
+| v0.7 | The task loop | Worktrees, diff review with notes to the agent, pull requests, GitHub and Linear |
+| v0.8 | Always on, from anywhere | Host daemon, encrypted relay, iOS and Android apps, cloud VMs per worktree |
+| v0.9 | Chat view and the browser | Chat or raw CLI per agent, supervised and full-access modes, browser with Design Mode |
+| v1.0 | Teams and automations | Hub: team vaults, roles, revocation, OIDC/SAML, SCIM, audit log; Slack, GitHub and Linear automations; optional hosted offering |
+| Later | More platforms | Web, Kerberos, smart cards, Kubernetes, RDP |
 
 Details and exit criteria: [docs/roadmap.md](docs/roadmap.md).
 Feature comparison with Termius and others: [docs/feature-parity.md](docs/feature-parity.md).

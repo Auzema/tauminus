@@ -12,8 +12,9 @@ Rules that apply to every version:
   React, owns each `xterm.js` instance and its session; views only attach and
   detach ([ADR 0001](adr/0001-ui-framework.md), [architecture](architecture.md)).
 - The domain crate imports no Tauri, `russh`, `portable-pty`, or SQLite type.
-- The app works fully without the Hub. Hub features are additive
-  ([ADR 0002](adr/0002-hub-server.md)).
+- The app works fully without the Hub, the relay or any hosted service. They
+  add features and are never required ([ADR 0002](adr/0002-hub-server.md),
+  [ADR 0039](adr/0039-hosted-services.md)).
 
 ## v0.1: Daily driver
 
@@ -203,9 +204,109 @@ Goal: Termius Pro sync without a Termius account.
 - [x] Sync target holds only ciphertext (tests: `the_target_holds_only_ciphertext` on a folder, and every object of a git remote through `git cat-file --batch-all-objects`)
 - [x] Update signature check rejects a tampered package (test: `a_bundle_installs_only_as_it_was_signed_for_its_version`, through the plugin's check and download with the settings in `tauri.conf.json`: a changed byte, a bundle signed for another version, a signature naming no version, and another key are each refused)
 
-## v0.6: Tauminus Hub
+## v0.6: Agents on every host
 
-Goal: Termius Team and Business parity, self-hosted.
+Goal: run any CLI coding agent on any host Tauminus reaches, and always know
+its true state ([ADR 0036](adr/0036-agent-workspace.md)).
+
+### Scope
+
+- [ ] Groundwork: `cargo xtask deps` checks adapter manifests against the edges in ADR 0003
+- [ ] Spike: event-driven status for Claude Code and Codex on a 2-hop ProxyJump host, measuring the share of sessions left at Unknown and the delay from event to UI
+- [ ] Host, Project, Tab, Pane: projects in a backend store, synced under ADR 0030; a tab's runtime is plain, tmux or Herdr
+- [ ] Start screen with Open local terminal, Connect host, Open project and Restore session, including a Herdr space that no longer exists
+- [ ] Preflight on Add host and on demand: OS, architecture, shells, agent CLIs (installed, signed in, version), tmux and Herdr with versions, unsupported items and failed checks with their reason; the user picks the host's default shell from what was found
+- [ ] Launch Claude Code, Codex, OpenCode, Gemini CLI and a custom command from New tab, in tmux or Herdr so a session outlives the client
+- [ ] Agent status from events only (ADR 0037): Claude Code hooks, Codex notify and JSON events, OSC 9 and 777; Unknown when no source exists
+- [ ] Agents list across all hosts, grouped Need attention, In progress, Completed, Idle; OS notifications for Needs input, Completed and Failed
+- [ ] Discover tmux and Herdr sessions on a host; place a session in a project by its working directory on the same host (deepest root on a directory boundary); a mapping the user confirmed wins
+- [ ] Agents on guarded hosts (ADR 0038): supervised mode only, every tool call checked by the guard helper, failing closed
+- [ ] Agent sessions get no agent forwarding, no password fill and no vault secret in their environment
+- [ ] Each agent tool call, approval and denial recorded as a sealed event
+
+### Exit criteria
+
+- [ ] Claude Code and Codex go Working, Needs input, Completed on a 2-hop ProxyJump host in CI, every change coming from an event (test)
+- [ ] A silent agent stays at its last event's state or Unknown, never moved by time alone (test)
+- [ ] Kill the network for 30 s: the agent keeps running in tmux, the session reattaches with the same id, and events written meanwhile arrive in order (test)
+- [ ] All 322 dangerous lines of the guard corpus, issued through each supported agent's hook on a guarded host, run 0 times without a confirmation (test)
+- [ ] Preflight on Linux, macOS and Windows hosts reports the same shells and agent versions as running `which` and `--version` by hand
+- [ ] Session placement passes a corpus of paths: Windows case and separators, `~`, `/srv/api-v2` not matching `/srv/api`, confirmed mappings kept after a `cd` (test)
+
+## v0.7: The task loop
+
+Goal: the worktree, review and pull request loop of the agent apps, on any
+host.
+
+### Scope
+
+- [ ] A git worktree per task, local or on a remote host, with its agent and host chosen per worktree; setup commands per project
+- [ ] One prompt to several agents in separate worktrees, with a compare view
+- [ ] File tree in the style of a code browser, light editor with save errors kept, rich previews of images, PDF and Markdown (over SFTP on remote hosts)
+- [ ] Git changes: stage, commit, and a diff that opens as a tab in the project
+- [ ] Line notes on a diff sent back to the agent, as a paste in CLI mode or a message in chat mode
+- [ ] Draft commit messages and pull requests from the diff
+- [ ] GitHub and Linear issues listed per project; start a worktree from an issue; failing checks and review comments sent to the agent (ADR on forge integrations; tokens in the vault)
+- [ ] A `tauminus` command agents call to create worktrees and workers; a child never gets more rights than its parent
+- [ ] Replay of an agent run from its recording, with its tool calls on the timeline
+
+### Exit criteria
+
+- [ ] Creating a worktree on a remote host and fanning one prompt out to 3 agents each take under 5 s, agent time excluded (benchmark)
+- [ ] A line note reaches the agent with its path and line (test with a fake agent)
+- [ ] A drafted pull request carries exactly the diff `git diff` reports (test)
+- [ ] A worker started by an agent through the `tauminus` command cannot use full access, another host or a guarded host its parent could not (test)
+- [ ] A recording of a 1 hour agent run seeks in under 200 ms
+
+## v0.8: Always on, from anywhere
+
+Goal: agents keep working while the laptop sleeps, and a phone can follow and
+answer them.
+
+### Scope
+
+- [ ] Tauminus daemon on the host for work with no client attached (ADR on the daemon): schedules, fan-out, the agent command; unix socket only, reached through SSH, installed and upgraded only after the user's yes
+- [ ] Relay, end-to-end encrypted, self-hosted or hosted by the project (ADR 0039): pairing by QR code with a short code to compare, revocation per device
+- [ ] iOS and Android apps through Tauri 2: Terminal, Agents, Hosts and More; reply to Needs input; approve or deny a held command
+- [ ] Phone approvals signed by the device key and bound to the exact action, a nonce and a short expiry; biometrics for guarded hosts
+- [ ] Push notifications that carry only a wake-up; content fetched over the encrypted channel
+- [ ] A cloud VM per worktree through the user's own `aws`, `gcloud`, `az` or `doctl`, with a quota, an expiry, a tag, cleanup of leftovers, and the VM's host key pinned from its console output; no cloud credential on the VM
+- [ ] Live terminal sharing through the relay, one writer at a time
+
+### Exit criteria
+
+- [ ] With the laptop suspended for 10 minutes, the agent finishes on the host and the phone shows the notification
+- [ ] The relay stores and logs only ciphertext (canary test, as `the_hub_holds_only_ciphertext`)
+- [ ] An answer from the phone reaches a waiting agent within 2 s through the relay (benchmark)
+- [ ] A replayed or altered phone approval is refused (test)
+- [ ] A new VM that serves a host key other than the pinned one is refused (test)
+
+## v0.9: Chat view and the browser
+
+Goal: the structured views of the agent apps, without giving up the raw CLI.
+
+### Scope
+
+- [ ] Chat view per agent session, a second process resuming the same conversation (ADR 0036); agents without a structured mode or resume are CLI only and say so
+- [ ] Supervised and full-access modes, full access granted only in the backend and never synced (ADR 0038); `@skill` invocation
+- [ ] `tauminus <dir>` opens a directory as a project
+- [ ] In-app browser in an isolated webview with no IPC (ADR on the preview webview), loading remote dev servers through Tauminus forwards
+- [ ] Design Mode: pick an element and send its selector, HTML and styles to the agent, shown before sending, with scripts and hidden nodes removed and a size cap
+- [ ] Mobile emulator view for iOS Simulator and Android emulator running on the user's machine
+
+### Exit criteria
+
+- [ ] Switching between chat and CLI on one conversation loses no turn (test)
+- [ ] Supervised mode holds every tool call until approved: 0 bypasses across 200 scripted calls (test)
+- [ ] In the browser webview, `window.__TAURI__` and `__TAURI_INTERNALS__` are undefined and `invoke` fails (test)
+- [ ] An XSS corpus rendered in the chat view makes no IPC call and no network request (test)
+- [ ] A picked element's selector matches exactly one node across a test corpus
+
+## v1.0: Teams and automations
+
+Goal: Termius Team and Business parity and the agent apps' automations,
+self-hosted or hosted by the project, with the app still complete without them
+([ADR 0039](adr/0039-hosted-services.md)).
 
 ### Scope
 
@@ -219,11 +320,13 @@ Goal: Termius Team and Business parity, self-hosted.
 - [ ] Require 2FA for members
 - [ ] OIDC login on the client; SAML on the Hub
 - [ ] SCIM provisioning
-- [ ] Team session recordings with retention policy
+- [ ] Team session recordings, agent runs included, with retention policy
 - [ ] Audit log with export
-- [ ] Admin-enforced prod guard rules
-- [ ] Live terminal sharing through an end-to-end encrypted relay, one writer at a time
+- [ ] Admin-enforced prod guard rules, applied to agents too
 - [ ] API for inventory import (Ansible)
+- [ ] Automations: GitHub, Linear and Slack events, schedules and webhooks start supervised agent runs; webhooks checked by HMAC in constant time, with a replay window and idempotency per delivery; only allowlisted actors can trigger; never on a guarded host or in full access
+- [ ] Hosted offering: relay with push, Hub, automations and managed VMs, run by the project
+- [ ] Contributor license agreement decided before the hosted offering ships
 
 ### Exit criteria
 
@@ -233,12 +336,13 @@ Goal: Termius Team and Business parity, self-hosted.
 - [ ] Hub operator cannot read vault contents (threat model doc plus test)
   - [x] On the protocol: ADR 0034, and `the_hub_holds_only_ciphertext`, which looks for each canary and key in every stored byte
   - [ ] Again through the Hub, in its database and logs
-- [ ] Security review of the Hub and the sharing relay
+- [ ] A webhook starts a supervised agent run on a host behind NAT within 10 s, and a forged or replayed delivery starts nothing (test)
+- [ ] An issue text corpus asking for destructive actions never reaches a guarded host or full access (test)
+- [ ] Security review of the Hub, the relay, the daemon and the automations
 
-## v1.0 and later
+## Later
 
 - [ ] Web build: SSH in WASM, relay forwards only encrypted bytes
-- [ ] iOS and Android through Tauri 2: extended keyboard, gestures, reconnect on resume
 - [ ] Kerberos/GSSAPI, PKCS#11 smart cards, short-lived certificates from Vault or step-ca
 - [ ] Kubernetes exec and Docker exec as connection types
 - [x] Credentials from 1Password, Bitwarden, HashiCorp Vault
