@@ -38,7 +38,7 @@ Terminal
 - [x] Output path: Rust coalesces output (immediate after a quiet period, otherwise every 8 ms or at 64 KiB) and sends raw bytes through `tauri::ipc::Channel`
 - [x] Backpressure: pause reading above 256 KiB unacknowledged, resume below 96 KiB
 - [x] Tabs, split panes, close and reorder (drag and drop, shortcuts)
-- [x] Command palette (`Ctrl+Shift+P`; `Cmd+K` on macOS, since plain `Ctrl+K` belongs to the shell)
+- [x] Command palette (`Ctrl+Shift+P`, since plain `Ctrl+K` belongs to the shell; `Cmd+Shift+P` on macOS, where `Cmd+K` clears the scrollback; ADR 0040)
 - [x] Themes shared by UI and terminal through CSS variables: system, light, dark
 - [x] Keymap layer with defaults per platform and validated user overrides
 - [x] Vietnamese Telex and VNI input through the OS IME (Telex tested live with ibus-unikey on WebKitGTK; macOS and Windows input methods not yet tried by hand)
@@ -217,8 +217,13 @@ its true state ([ADR 0036](adr/0036-agent-workspace.md)).
 - [ ] Start screen with Open local terminal, Connect host, Open project and Restore session, including a Herdr space that no longer exists
 - [ ] Preflight on Add host and on demand: OS, architecture, shells, agent CLIs (installed, signed in, version), tmux and Herdr with versions, unsupported items and failed checks with their reason; the user picks the host's default shell from what was found
 - [ ] Launch Claude Code, Codex, OpenCode, Gemini CLI and a custom command from New tab, in tmux or Herdr so a session outlives the client
-- [ ] Agent status from events only (ADR 0037): Claude Code hooks, Codex notify and JSON events, OSC 9 and 777; Unknown when no source exists
-- [ ] Agents list across all hosts, grouped Need attention, In progress, Completed, Idle; OS notifications for Needs input, Completed and Failed
+- [ ] Agent status from evidence (ADR 0037): activity now and result of the last turn as separate layers, sources ranked hooks, OSC 7501, screen rules, process only; Unknown when nothing better exists; Explain status shows source, rule and evidence; Completed and Failed stay unseen per device until opened
+- [ ] Host status on three axes (ADR 0036): connection, runtime on the host, freshness; needs attention for errors the user must fix, reconnecting for passing faults
+- [ ] Application heartbeat besides SSH keepalive; retry with growing delays up to about 2 minutes, reset only after a stable minute, fast after wake from sleep, slow after an authentication failure so the server does not lock the account; a manual reconnect skips the wait
+- [ ] While disconnected: tabs and agents shown as cached with the time last known, input locked in a pane that shows old data, selection unchanged after reconnect
+- [ ] Resume conversation when the terminal session is gone but the agent's own reference remains (`claude --resume`, `codex resume`), only on the user's click
+- [ ] Agents list across all hosts, grouped Need attention, In progress, Completed, Idle; OS notifications for Needs input, Completed, Failed and Interrupted, held about 1.5 s before a "done" report, at most one per session about every 5 s, none for the pane the user is looking at on that device, none after the user stopped the agent
+- [ ] No snippet, broadcast, remote prompt or startup command goes into a session waiting for input without a confirmation for that session (ADR 0038)
 - [ ] Discover tmux and Herdr sessions on a host; place a session in a project by its working directory on the same host (deepest root on a directory boundary); a mapping the user confirmed wins
 - [ ] Agents on guarded hosts (ADR 0038): supervised mode only, every tool call checked by the guard helper, failing closed
 - [ ] Agent sessions get no agent forwarding, no password fill and no vault secret in their environment
@@ -227,7 +232,9 @@ its true state ([ADR 0036](adr/0036-agent-workspace.md)).
 ### Exit criteria
 
 - [ ] Claude Code and Codex go Working, Needs input, Completed on a 2-hop ProxyJump host in CI, every change coming from an event (test)
-- [ ] A silent agent stays at its last event's state or Unknown, never moved by time alone (test)
+- [ ] A silent agent stays at its last event's state or Unknown, never moved by time alone; a turn seen only by screen rules ends Unconfirmed; an older report from the same source changes nothing (test)
+- [ ] A reinstalled tmux on a host is reported, and none of its new sessions is merged with an old one (test)
+- [ ] A broadcast to 3 sessions, one of them waiting for a permission answer, sends nothing to that one and reports it skipped (test)
 - [ ] Kill the network for 30 s: the agent keeps running in tmux, the session reattaches with the same id, and events written meanwhile arrive in order (test)
 - [ ] All 322 dangerous lines of the guard corpus, issued through each supported agent's hook on a guarded host, run 0 times without a confirmation (test)
 - [ ] Preflight on Linux, macOS and Windows hosts reports the same shells and agent versions as running `which` and `--version` by hand
@@ -243,12 +250,13 @@ host.
 - [ ] A git worktree per task, local or on a remote host, with its agent and host chosen per worktree; setup commands per project
 - [ ] One prompt to several agents in separate worktrees, with a compare view
 - [ ] File tree in the style of a code browser, light editor with save errors kept, rich previews of images, PDF and Markdown (over SFTP on remote hosts)
-- [ ] Git changes: stage, commit, and a diff that opens as a tab in the project
+- [ ] Git changes: staged and unstaged, stage, commit; a diff opens as a new tab in the project, one tab per file, and the tab the user was on stays
 - [ ] Line notes on a diff sent back to the agent, as a paste in CLI mode or a message in chat mode
 - [ ] Draft commit messages and pull requests from the diff
 - [ ] GitHub and Linear issues listed per project; start a worktree from an issue; failing checks and review comments sent to the agent (ADR on forge integrations; tokens in the vault)
 - [ ] A `tauminus` command agents call to create worktrees and workers; a child never gets more rights than its parent
 - [ ] Replay of an agent run from its recording, with its tool calls on the timeline
+- [ ] Transfer between two remote hosts, not only to and from this computer
 
 ### Exit criteria
 
@@ -268,6 +276,9 @@ answer them.
 - [ ] Tauminus daemon on the host for work with no client attached (ADR on the daemon): schedules, fan-out, the agent command; unix socket only, reached through SSH, installed and upgraded only after the user's yes
 - [ ] Relay, end-to-end encrypted, self-hosted or hosted by the project (ADR 0039): pairing by QR code with a short code to compare, revocation per device
 - [ ] iOS and Android apps through Tauri 2: Terminal, Agents, Hosts and More; reply to Needs input; approve or deny a held command
+- [ ] One user on several devices in one session: one device controls input and size, the others watch until Take control; focus on one device never moves another's view
+- [ ] Settings that belong to a host (default runtime, agent screen-rule overrides) stored on the host and shared by every device that connects
+- [ ] Agent sleep, off by default: stop an agent that finished and sat idle for a time the user sets, when it can be resumed; never one on screen, waiting for input, or controlled from another device
 - [ ] Phone approvals signed by the device key and bound to the exact action, a nonce and a short expiry; biometrics for guarded hosts
 - [ ] Push notifications that carry only a wake-up; content fetched over the encrypted channel
 - [ ] A cloud VM per worktree through the user's own `aws`, `gcloud`, `az` or `doctl`, with a quota, an expiry, a tag, cleanup of leftovers, and the VM's host key pinned from its console output; no cloud credential on the VM
