@@ -2,7 +2,9 @@
 
 Each version has a goal, a scope checklist, and exit criteria. A version ships
 when every exit criterion passes on Linux, macOS, and Windows in CI, unless the
-item names a platform. Feature sources and library choices are in
+item names a platform. What each feature does is defined in the functional
+spec, [spec.md](spec.md); from v0.6 on, each version names the spec sections it
+delivers. Feature sources and library choices are in
 [feature-parity.md](feature-parity.md).
 
 Rules that apply to every version:
@@ -59,7 +61,7 @@ SSH
 Hosts
 
 - [x] Host, group, and tag model with inherited settings
-- [x] Host list sidebar with search (`Ctrl+Shift+H` shows or hides it)
+- [x] Host list sidebar with search (`Ctrl+Shift+H` shows or hides it; from v0.6 it switches between the tree and the rail, spec 7.4)
 - [x] Import `~/.ssh/config`: resolve with `ssh -G` when OpenSSH is present, else a built-in resolver checked against `ssh -G`
 - [x] First-run screen offering the import
 
@@ -209,6 +211,10 @@ Goal: Termius Pro sync without a Termius account.
 Goal: run any CLI coding agent on any host Tauminus reaches, and always know
 its true state ([ADR 0036](adr/0036-agent-workspace.md)).
 
+Spec coverage: sections 1 to 6, 7.1 to 7.6, 8, 9, 10 (survival, reconnect,
+window buttons, Quit), 15 (skipping sessions in Needs input), 17, 21, 22, 24,
+25 and 27 (the guard on agent commands, records, what agents never get).
+
 ### Scope
 
 - [ ] Groundwork: `cargo xtask deps` checks adapter manifests against the edges in ADR 0003
@@ -222,10 +228,13 @@ its true state ([ADR 0036](adr/0036-agent-workspace.md)).
 - [ ] Application heartbeat besides SSH keepalive; retry with growing delays up to about 2 minutes, reset only after a stable minute, fast after wake from sleep, slow after an authentication failure so the server does not lock the account; a manual reconnect skips the wait
 - [ ] While disconnected: tabs and agents shown as cached with the time last known, input locked in a pane that shows old data, selection unchanged after reconnect
 - [ ] Resume conversation when the terminal session is gone but the agent's own reference remains (`claude --resume`, `codex resume`), only on the user's click
-- [ ] Agents list across all hosts, grouped Need attention, In progress, Completed, Idle; OS notifications for Needs input, Completed, Failed and Interrupted, held about 1.5 s before a "done" report, at most one per session about every 5 s, none for the pane the user is looking at on that device, none after the user stopped the agent
+- [ ] Agents list across all hosts, grouped Need attention, In progress, Completed, Idle, Unknown (spec 9.2); OS notifications for Needs input, Completed, Failed and Interrupted, held about 1.5 s before a "done" report, at most one per session about every 5 s, none for the pane the user is looking at on that device, none after the user stopped the agent
 - [ ] No snippet, broadcast, remote prompt or startup command goes into a session waiting for input without a confirmation for that session (ADR 0038)
 - [ ] Discover tmux and Herdr sessions on a host; place a session in a project by its working directory on the same host (deepest root on a directory boundary); a mapping the user confirmed wins
-- [ ] Agents on guarded hosts (ADR 0038): supervised mode only, every tool call checked by the guard helper, failing closed
+- [ ] Agents on guarded hosts (ADR 0038): supervised mode only, every shell command an agent's tool call runs checked by the guard helper, failing closed
+- [ ] A command with a large impact on a production host, typed or run by an agent, asks the user to type the host name (spec 25.4)
+- [ ] Workspace shell from the spec: the Hosts → Projects → Tabs tree with project cards and the icon rail, the sidebar never hidden (`Ctrl+Shift+H` switches tree and rail), the Agents region and the Inspector (7.4); palette groups (7.6); no pane title bar (7.1); Host tools (21); one Settings dialog with App and Host scopes (22.1, 22.2); keyboard and screen-reader rules (24)
+- [ ] App updates in two steps, Ready to restart then restart, listing what the restart affects (ADR 0033 amendment, spec 22.3); host dependencies checked and updated per host
 - [ ] Agent sessions get no agent forwarding, no password fill and no vault secret in their environment
 - [ ] Each agent tool call, approval and denial recorded as a sealed event
 
@@ -237,6 +246,7 @@ its true state ([ADR 0036](adr/0036-agent-workspace.md)).
 - [ ] A broadcast to 3 sessions, one of them waiting for a permission answer, sends nothing to that one and reports it skipped (test)
 - [ ] Kill the network for 30 s: the agent keeps running in tmux, the session reattaches with the same id, and events written meanwhile arrive in order (test)
 - [ ] All 322 dangerous lines of the guard corpus, issued through each supported agent's hook on a guarded host, run 0 times without a confirmation (test)
+- [ ] For each supported agent CLI, an edit to its own settings file cannot turn approvals off when Tauminus starts it (test)
 - [ ] Preflight on Linux, macOS and Windows hosts reports the same shells and agent versions as running `which` and `--version` by hand
 - [ ] Session placement passes a corpus of paths: Windows case and separators, `~`, `/srv/api-v2` not matching `/srv/api`, confirmed mappings kept after a `cd` (test)
 
@@ -244,6 +254,9 @@ its true state ([ADR 0036](adr/0036-agent-workspace.md)).
 
 Goal: the worktree, review and pull request loop of the agent apps, on any
 host.
+
+Spec coverage: sections 11, 12, 13, 14.3 (rich previews), 16 (agent-run
+replay), 26 and the forge part of 29.
 
 ### Scope
 
@@ -254,7 +267,7 @@ host.
 - [ ] Line notes on a diff sent back to the agent, as a paste in CLI mode or a message in chat mode
 - [ ] Draft commit messages and pull requests from the diff
 - [ ] GitHub and Linear issues listed per project; start a worktree from an issue; failing checks and review comments sent to the agent (ADR on forge integrations; tokens in the vault)
-- [ ] A `tauminus` command agents call to create worktrees and workers; a child never gets more rights than its parent
+- [ ] A `tauminus` command agents call to create worktrees and workers, through the same per-session event file as hooks while a client is attached; a child stays on its parent's host and project, never gets more rights than its parent, and at most 4 run at once per project by default
 - [ ] Replay of an agent run from its recording, with its tool calls on the timeline
 - [ ] Transfer between two remote hosts, not only to and from this computer
 
@@ -263,7 +276,7 @@ host.
 - [ ] Creating a worktree on a remote host and fanning one prompt out to 3 agents each take under 5 s, agent time excluded (benchmark)
 - [ ] A line note reaches the agent with its path and line (test with a fake agent)
 - [ ] A drafted pull request carries exactly the diff `git diff` reports (test)
-- [ ] A worker started by an agent through the `tauminus` command cannot use full access, another host or a guarded host its parent could not (test)
+- [ ] A worker started by an agent through the `tauminus` command cannot use full access its parent lacks, another host, another project, or more than the cap (test)
 - [ ] A recording of a 1 hour agent run seeks in under 200 ms
 
 ## v0.8: Always on, from anywhere
@@ -271,9 +284,12 @@ host.
 Goal: agents keep working while the laptop sleeps, and a phone can follow and
 answer them.
 
+Spec coverage: sections 10 (several devices, agent sleep), 19 (live sharing),
+22.2 (settings stored on the host), 23, 30 and the relay of 31.
+
 ### Scope
 
-- [ ] Tauminus daemon on the host for work with no client attached (ADR on the daemon): schedules, fan-out, the agent command; unix socket only, reached through SSH, installed and upgraded only after the user's yes
+- [ ] Tauminus daemon on the host for work with no client attached (ADR on the daemon): schedules, fan-out and the agent command while no client is attached; unix socket only, reached through SSH, installed and upgraded only after the user's yes
 - [ ] Relay, end-to-end encrypted, self-hosted or hosted by the project (ADR 0039): pairing by QR code with a short code to compare, revocation per device
 - [ ] iOS and Android apps through Tauri 2: Terminal, Agents, Hosts and More; reply to Needs input; approve or deny a held command
 - [ ] One user on several devices in one session: one device controls input and size, the others watch until Take control; focus on one device never moves another's view
@@ -296,6 +312,9 @@ answer them.
 
 Goal: the structured views of the agent apps, without giving up the raw CLI.
 
+Spec coverage: sections 14 (services, port scan, preview, Design Mode), 27
+(modes, `@skill`) and 28.
+
 ### Scope
 
 - [ ] Chat view per agent session, a second process resuming the same conversation (ADR 0036); agents without a structured mode or resume are CLI only and say so
@@ -303,21 +322,24 @@ Goal: the structured views of the agent apps, without giving up the raw CLI.
 - [ ] `tauminus <dir>` opens a directory as a project
 - [ ] In-app browser in an isolated webview with no IPC (ADR on the preview webview), loading remote dev servers through Tauminus forwards
 - [ ] Design Mode: pick an element and send its selector, HTML and styles to the agent, shown before sending, with scripts and hidden nodes removed and a size cap
-- [ ] Mobile emulator view for iOS Simulator and Android emulator running on the user's machine
+- [ ] Mobile emulator view for an Android emulator, or iOS Simulator on macOS, running on the user's machine
 
 ### Exit criteria
 
 - [ ] Switching between chat and CLI on one conversation loses no turn (test)
-- [ ] Supervised mode holds every tool call until approved: 0 bypasses across 200 scripted calls (test)
+- [ ] Supervised mode holds every action the CLI's supervised mode asks about until approved: 0 bypasses across 200 scripted calls (test)
 - [ ] In the browser webview, `window.__TAURI__` and `__TAURI_INTERNALS__` are undefined and `invoke` fails (test)
 - [ ] An XSS corpus rendered in the chat view makes no IPC call and no network request (test)
 - [ ] A picked element's selector matches exactly one node across a test corpus
+- [ ] A preview forward refuses a request whose Host header names another address (test)
 
 ## v1.0: Teams and automations
 
 Goal: Termius Team and Business parity and the agent apps' automations,
 self-hosted or hosted by the project, with the app still complete without them
 ([ADR 0039](adr/0039-hosted-services.md)).
+
+Spec coverage: sections 19, 20 (export), the automations of 29, and 31.
 
 ### Scope
 
@@ -338,6 +360,7 @@ self-hosted or hosted by the project, with the app still complete without them
 - [ ] Automations: GitHub, Linear and Slack events, schedules and webhooks start supervised agent runs; webhooks checked by HMAC in constant time, with a replay window and idempotency per delivery; only allowlisted actors can trigger; never on a guarded host or in full access
 - [ ] Hosted offering: relay with push, Hub, automations and managed VMs, run by the project
 - [ ] Contributor license agreement decided before the hosted offering ships
+- [ ] Export of hosts, groups, snippets and workspaces, credentials never in clear by default (spec 20)
 
 ### Exit criteria
 
@@ -363,6 +386,8 @@ self-hosted or hosted by the project, with the app still complete without them
 - [ ] RDP and VNC
 - [ ] Windows code signing; Homebrew, winget, Flathub, AUR
 - [ ] FIPS crypto mode
+- [ ] Autocomplete for fish, PowerShell and shells without OSC 133 (spec 15; v0.4 covers bash and zsh that mark their prompt)
+- [ ] tmux windows with several panes kept as panes in one tab (spec 6.4; ADR 0024 opens one pane per window)
 
 ## Open risks
 
