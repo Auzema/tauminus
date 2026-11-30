@@ -56,6 +56,10 @@ confidence-threshold = 0.9
 # wasm32 only; no Tauminus build targets wasm32.
 exceptions = [
   { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+  # The SQLCipher amalgamation, split out of libsqlite3-sys in 0.39. SQLite is
+  # public domain under its blessing and libtomcrypt is WTFPL; both were
+  # already in the vendored source, now declared.
+  { allow = ["blessing", "WTFPL"], crate = "sqlcipher-src" },
 ]
 
 [bans]

@@ -51,8 +51,12 @@ struct Server {
 impl server::Handler for Server {
     type Error = russh::Error;
 
-    async fn auth_publickey(&mut self, _user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
-        Ok(if key.key_data() == self.accepted.key_data() {
+    async fn auth_publickey(
+        &mut self,
+        _user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        Ok(if key.public_key.key_data() == self.accepted.key_data() {
             Auth::Accept
         } else {
             Auth::Reject {
