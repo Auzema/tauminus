@@ -37,6 +37,13 @@ including after an approval wait. A policy change invalidates a held approval;
 the call needs a fresh check. If the helper cannot verify current rules, for
 example while disconnected from the policy owner, the call is denied.
 
+In a desktop-managed session, the backend that opened the session owns the
+policy. A tmux or Herdr process can stay alive while desktop is offline, but
+the guarded call is refused with a policy-unavailable reason and does not
+replay on reconnect. A host-side backend can keep serving policy checks
+while desktop is offline if it owns the current policy. A phone approval
+still needs a live policy check.
+
 ### Modes
 
 - On a guarded host an agent runs only in its supervised mode

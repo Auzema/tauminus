@@ -6,8 +6,10 @@ team review fixed (group colours in the Agents list, project names brighter
 than host names, dimmed panes without focus). Implementation is in [architecture.md](architecture.md)
 and the [ADRs](adr/), and the schedule in [roadmap.md](roadmap.md).
 
-- Source: the [team functional spec at `afbc035`](https://github.com/pho-veteran/tauminus-design/blob/afbc03508224df0de6c916a253622f32cae0165b/Tauminus-Spec.md).
-  The [import commit](https://github.com/KKloudTarus/tauminus/commit/edeb2459e63a408161a5a24991dc0d392b8ae4d5) records the owner and Haven decisions incorporated here.
+- Source snapshot: `Tauminus-Spec.md` in
+  `pho-veteran/tauminus-design@afbc03508224df0de6c916a253622f32cae0165b`.
+  The [import commit](https://github.com/KKloudTarus/tauminus/commit/edeb2459e63a408161a5a24991dc0d392b8ae4d5)
+  records the owner and Haven decisions incorporated here.
 - This copy applies the owner's decisions of 2026-11-30 and the later Haven
   review: the full agent-workspace scope ([ADR 0036](adr/0036-agent-workspace.md)),
   diffs as tabs, the mobile tabs Terminal, Agents, Hosts and More, and
@@ -745,13 +747,20 @@ runtime reports):
   read-only files and unsaved changes ([ADR 0041](adr/0041-editor.md)). Enter
   keeps the indent and adds a level after an opener. A status bar shows the
   language, line and column, indent, encoding and line endings.
-- Auto save writes shortly after typing stops, and can be turned off. It never
-  runs on a guarded or production host or on a read-only file; those save by
-  hand. The state reads Saved with the time, Saving, Unsaved, or Not saved.
+- Auto save writes shortly after typing stops, and can be turned off. The
+  backend checks eligibility before starting the save and again before
+  replacing the destination. Guarded and production hosts and failed saves
+  require manual save. A read-only file can only be saved to a new writable
+  path. If eligibility cannot be verified, the edits stay unsaved. The state
+  reads Saved with the time, Saving, Unsaved, or Not saved.
 - Files up to 10 MB open for editing, up to 100 MB read-only; larger or binary
   files show their information, **Download** and **Open in terminal**.
-- A file changed outside the editor offers a reload or a resolution before it
-  is overwritten.
+- Before replacing a file, check for external changes against its last
+  confirmed saved version or, if it has not been saved yet, the opened version.
+  On a conflict, keep the edits and offer Reload, Compare or Overwrite.
+- If the transport cannot replace the existing file without deleting it
+  first, keep the original and the unsaved edits and offer **Save as** to a
+  new path.
 - A remote save that fails keeps the edited content. Success is reported only
   once the host confirms it.
 - The editor is a contextual view over the project's work area, not a tab.
@@ -879,6 +888,8 @@ runtime reports):
   the cursor; Right or End accepts it, Ctrl+Right one word. Shells with their
   own suggestions (fish, zsh, PowerShell) get none from Tauminus, and Tab, Up,
   Down and Ctrl+R stay the shell's ([ADR 0023](adr/0023-command-completion.md)).
+  Only the source pane shows the preview. Accepting it inserts text without
+  Enter and follows the same target rules as typed broadcast input.
 - Credential suggestions appear only at a matching prompt and need the user to
   pick one. Secrets are never written to output or history.
 - Broadcast runs only when it is turned on and has an explicit list of
@@ -1029,7 +1040,7 @@ runtime reports):
 | Terminal | Monospace font, size, line height, ligatures, colour scheme, cursor, scrollback, copy and paste, bell, shell integration, default shell per host, clipboard access. |
 | Connections & hosts | Defaults for reconnect, timeout, keepalive, jump host or proxy, inherited identity; links to a host's settings and to running preflight again. |
 | Agents & sessions | Agent CLIs found, executables and arguments, default runtime per host, rescan, attach and restore, status sources, agent modes (section 27). |
-| Files & transfers | Hidden files, open and preview behaviour, editor, conflict confirmation, default destination folder, concurrent transfers, queue history. |
+| Files & transfers | Hidden files, open and preview behaviour, editor and auto save, conflict confirmation, default destination folder, concurrent transfers, queue history. |
 | Notifications | Needs input, completed, failed, transfer, connection; sound, OS notifications, mute, quiet mode. |
 | Keyboard shortcuts | Search commands, view and edit, conflict detection naming the clashing command, reset; keys for the app told apart from keys passed to the terminal. |
 | Security, vault & sync | Auto-lock, identities and known hosts, secret sources, sync scope and status, conflicts; links to the tools that manage them, never a second form. |
@@ -1213,7 +1224,8 @@ actions**; there is no "Update all".
     approval;
   - if the check is missing, fails, times out or cannot verify the current
     policy revision, the call is denied. Approval from an older revision
-    requires another check;
+    requires another check. If the policy owner is offline, the agent gets
+    the reason and the refused call is not replayed on reconnect;
   - an agent CLI that cannot enforce the required approvals or disable
     unsupported tools cannot run there.
 - Tauminus passes the approval settings on the command line at every start.

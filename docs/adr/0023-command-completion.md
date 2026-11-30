@@ -121,9 +121,10 @@ suggestions. A setting turns them off, per host or for the app.
   do nothing in bash, so taking them loses no shell key. Where the shell has
   its own suggestions Tauminus shows none and takes no key.
 - Tab, Up, Down and Ctrl+R stay the shell's: its completion and its history.
-- Accepting types the rest as keys, like a completion entry: it is broadcast
-  like any key (ADR 0012) and checked by the prod guard at Enter (ADR 0006).
-  Accepting never sends Enter.
+- Before accepting, verify the host, prompt and typed prefix still match.
+  Accepting types the rest like a completion entry, without Enter. It uses
+  the current broadcast group and skips ineligible targets under ADR 0012
+  and spec 15. The prod guard checks the resulting line at Enter (ADR 0006).
 
 ### Consequences
 

@@ -28,7 +28,7 @@ Options weighed:
 |---|---|---|---|
 | Core size, min + gzip | 104 KB (state, view, commands, language, search) | 2 to 4 MB, plus web workers | about 5 KB |
 | Large files | renders only the viewport; incremental Lezer parse | renders the viewport; parse in workers | renders every line |
-| Languages | lazy packages, 1 to 36 KB each | bundled | hand-written regex rules |
+| Languages | lazy packages, 1 to 74 KB each | bundled | hand-written regex rules |
 | Fits the app | plain DOM, CSS variables theme it | owns its own theme and fonts | yes |
 | License | MIT | MIT | ours |
 
@@ -74,19 +74,29 @@ Python, TypeScript and YAML look different.
 
 - Auto save writes 900 ms after the last change, on by default, with a setting
   to turn it off.
-- Auto save never runs on a guarded or production host, on a read-only file,
-  or after a save failed. Those save by hand, and the state shows **Manual
-  save**. A write to production is a deliberate act.
+- On a guarded or production host, or after a save failed, the editor shows
+  **Manual save**. A read-only file can only be saved to a new writable path.
+  The backend checks the current host policy and write permission before
+  starting an automatic save and again before replacing the destination. If
+  it cannot verify eligibility, it keeps the changes unsaved.
 - The state is one of Saved (with the time), Saving, Unsaved, or Not saved
   with the error. Saved shows only once the host confirms the write (spec 11).
-- A failed save keeps the edited text and offers Retry and Save as. A file
-  changed on the host since it was opened (size and mtime from SFTP `stat`)
-  stops the save and offers Reload, Compare or Overwrite.
+- A failed save keeps the edited text and offers Retry and Save as. An
+  external change since opening or since the last confirmed save stops the
+  save and offers Reload, Compare or Overwrite. Compare the current file
+  against the last confirmed contents when the backend lacks a reliable
+  revision. SFTP `stat` can detect some changes, but equal size and mtime
+  can describe different contents. On plain SFTP the content check happens
+  just before replacement, so a concurrent write after that check can still
+  be missed.
+- Stage the new contents before replacing the destination. If the transport
+  cannot replace an existing file without removing it first, keep the original
+  and the unsaved edit and offer **Save as** to a new path.
 
 ### Size limits
 
 - Files up to 10 MB open for editing.
-- Files from 10 MB to 100 MB open read-only, streamed, with search.
+- Files over 10 MB and up to 100 MB open read-only, streamed, with search.
 - Larger files, and files detected as binary, show their metadata with
   **Download** and **Open in terminal** (`less` on the host).
 

@@ -275,7 +275,8 @@ replay), 26 and the forge part of 29.
 ### Exit criteria
 
 - [ ] The editor opens a 50 000 line file in under 200 ms after its bytes arrive, renders a key in it in under 16 ms, and a terminal pane beside it keeps 60 fps while typing (benchmark, ADR 0041)
-- [ ] A history suggestion never shows on fish, zsh or PowerShell, never reaches the terminal buffer or a recording, and accepting one sends no Enter (test)
+- [ ] A pending auto save keeps edits unsaved if the host becomes guarded. A same-size external edit that leaves mtime unchanged also stops a save. If SFTP lacks safe replacement, the original and the unsaved edit survive and Save as is offered (tests)
+- [ ] A history suggestion never shows on fish, zsh or PowerShell. Its preview stays out of the terminal buffer and recordings. Accepting it sends no Enter and skips destinations waiting for authentication or agent input (test)
 - [ ] Creating a worktree on a remote host and fanning one prompt out to 3 agents each take under 5 s, agent time excluded (benchmark)
 - [ ] A line note reaches the agent with its path and line (test with a fake agent)
 - [ ] A drafted pull request carries exactly the diff `git diff` reports (test)
