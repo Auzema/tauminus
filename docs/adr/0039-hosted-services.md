@@ -34,10 +34,14 @@ works fully with neither.
 
 ### Rules for every hosted part
 
-- End-to-end encryption stays. The hosted relay and Hub store and log only
-  ciphertext and wrapped keys, as ADR 0034 and the sync format already require.
-  The operator, including the project, cannot read vault contents, terminal
-  output or agent transcripts.
+- End-to-end encryption stays for the relay and the Hub. They store and log
+  only ciphertext and wrapped keys, as ADR 0034 and the sync format already
+  require. The operator, including the project, cannot read vault contents,
+  terminal output or agent transcripts.
+- Webhook intake and automations read the event payloads they verify and hold
+  the tokens the user grants them, and a managed VM runs the user's code on
+  the operator's machines. Each says so where the user turns it on, and keeps
+  only what it needs.
 - Push payloads carry an opaque wake-up only. Content is fetched over the
   encrypted channel.
 - A self-hosted deployment and the hosted one speak the same protocol. Moving

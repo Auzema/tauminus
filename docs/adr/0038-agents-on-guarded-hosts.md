@@ -21,7 +21,9 @@ false.
 
 A small helper runs on the host, built from the same `tauminus-domain` lexer
 and `Policy` as the pane guard, with the host's rules and allow and deny lists.
-Each agent's approval step calls it before a command runs: Claude Code
+It checks shell commands: each agent's approval step calls it before a tool
+call runs a command. Tools that run no shell command (file edits, MCP calls)
+go through the CLI's own supervised approval. The callers: Claude Code
 `PreToolUse` hooks, the Codex approval policy, approval requests from agents
 that speak ACP or an app server. A command the policy flags waits for the
 user's confirmation in the desktop or on the phone.
@@ -38,9 +40,17 @@ its deadline, the command is denied.
   names the host. The webview cannot grant it.
 - The mode is stored per device and never synced, like the identity share flag
   in ADR 0030.
-- Tauminus passes approval flags on the command line at every spawn, so an
-  agent that edits its own settings file cannot turn approvals off.
+- Tauminus passes approval flags on the command line at every spawn. Settings
+  precedence differs per CLI, so a test per CLI checks that an edit to the
+  agent's own settings file cannot turn approvals off; a CLI where it can is
+  treated as having no pre-tool hook.
 - An agent CLI with no pre-tool hook cannot run on a guarded host.
+
+### What never syncs
+
+The agent mode, agent CLI tokens, automation settings and cloud settings stay
+on the device that set them. Copying an agent token to a host needs a
+confirmation for that host, which warns when the host has other users.
 
 ### What agents never get
 

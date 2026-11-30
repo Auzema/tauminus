@@ -33,7 +33,8 @@ adopts both.
 A session always carries two independent values, plus metadata:
 
 - **Activity now:** Starting, Working, Needs input, Idle, Cancelling, Unknown.
-  Needs input always has a kind: permission, question or sign-in.
+  Needs input has a kind (permission, question or sign-in) when the source
+  gives one.
 - **Result of the last turn:** none, Completed, Failed, Cancelled,
   Interrupted, Unconfirmed.
   - No result means not known, never success.

@@ -56,7 +56,8 @@ safe on production and persistent across disconnects.
 `tauminus-domain` gains pure types, with no serde (ADR 0003):
 
 - `Project { host, path, origin }`: a working context on one host. `origin`
-  is added by hand or discovered through Herdr.
+  is added by hand, discovered through Herdr, or created from a path in Assign
+  session.
 - `Worktree { project, branch, path, base }`, with pure rules for names and a
   parser for `git worktree list --porcelain` and `git status --porcelain=v2`.
 - `Runtime`: plain, tmux (server, session, window, pane) or Herdr (session).
