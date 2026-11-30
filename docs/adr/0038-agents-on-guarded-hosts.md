@@ -49,6 +49,15 @@ its deadline, the command is denied.
 - No password fill (ADR 0021) in agent panes.
 - No vault secret in the agent's environment.
 
+### No input without the user's say
+
+A session that waits for input (activity Needs input, ADR 0037) gets no
+input Tauminus did not take from the user for that session: no snippet, no
+broadcast, no prompt sent from another device, no startup command on
+reconnect. Those senders skip it and report the sessions they skipped. The user
+can confirm one session explicitly. An unattended keystroke must never answer a
+permission request.
+
 ### Record
 
 Every agent tool call, approval and denial is a structured event, sealed to
