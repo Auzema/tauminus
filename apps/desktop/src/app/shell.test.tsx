@@ -98,7 +98,7 @@ describe("AppShell broadcast", () => {
     expect(typed).toHaveBeenCalledWith("tiếng");
   });
 
-  it("keeps a whole secret from panes not asking for one, though the prompt echoes *", async () => {
+  it("keeps a whole secret local even when another pane asks and the source echoes *", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const app = shell();
@@ -111,8 +111,7 @@ describe("AppShell broadcast", () => {
       await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
       app.run("broadcast.tab");
       const typed = vi.spyOn(two, "typeShared").mockImplementation(() => {});
-      // That host has sudo cached: it never asks.
-      vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(false);
+      const asks = vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(false);
       // Typed ahead of the prompt: held, then judged once it shows.
       one.terminal.input("sudo ls\r");
       one.terminal.input("h");
@@ -120,6 +119,7 @@ describe("AppShell broadcast", () => {
       await new Promise<void>((resolve) => {
         one.terminal.write("\r\n[sudo] password for me: ", resolve);
       });
+      asks.mockReturnValue(true);
       vi.advanceTimersByTime(600);
       for (const key of ["u", "n", "\r"]) {
         one.terminal.input(key);
@@ -134,6 +134,7 @@ describe("AppShell broadcast", () => {
       one.terminal.write("\r\n$ ");
       await vi.advanceTimersByTimeAsync(600);
       expect(one.atSecretPrompt).toBe(false);
+      asks.mockReturnValue(false);
       one.terminal.input("x");
       expect(typed.mock.calls.map(([d]) => d)).toEqual(["sudo ls\r", "x"]);
     } finally {
@@ -141,7 +142,7 @@ describe("AppShell broadcast", () => {
     }
   });
 
-  it("forgets a pane's secret when its connection is lost", async () => {
+  it("skips a pane asking for authentication and clears its latch on reconnect", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "router", address: "10.0.0.1", protocol: "telnet" });
     const app = shell(hosts);
@@ -157,22 +158,18 @@ describe("AppShell broadcast", () => {
     app.run("broadcast.tab");
     const asks = vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(true);
     const typed = vi.spyOn(two, "typeShared");
-    await new Promise<void>((resolve) => {
-      one.terminal.write("\r\n[sudo] password for me: ", resolve);
-    });
-    one.terminal.input("p");
-    expect(typed).toHaveBeenLastCalledWith("p");
+    one.terminal.input("x");
+    expect(typed).not.toHaveBeenCalled();
+    two.terminal.input("p");
 
     // The router's link drops mid-secret, and it comes back at a plain prompt.
-    // The "p" already sent is on its line: end it first.
     two.type("\rdrop\r");
     await vi.waitFor(() => expect(two.getStatus().kind).toBe("reconnecting"));
     two.reconnectNow();
     await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
     asks.mockReturnValue(false);
-    typed.mockClear();
     one.terminal.input("w");
-    expect(typed).not.toHaveBeenCalled();
+    expect(typed).toHaveBeenCalledExactlyOnceWith("w");
   });
 
   it("opens many hosts as an even grid that broadcasts together", async () => {

@@ -1,6 +1,6 @@
 # ADR 0017: Reconnecting, and tmux
 
-- Status: accepted, amended 2026-11-30 (timings from the functional spec, 4.6)
+- Status: accepted, amended by the persistent-session reconnect requirements below
 - Date: 2026-10-23
 
 ## Context
@@ -77,8 +77,10 @@ forgotten.
 
 ### tmux keeps the work
 
-A shell does not survive its connection. A host or group can name a tmux
-session; each connect then runs
+A plain SSH terminal is tied to its connection. When the link is lost, the
+remote process is unverified until the host reports it. The existing
+named-session shortcut lets a host or group name a tmux session. Each
+connect through that shortcut runs
 `exec "$SHELL" -lc 'exec tmux -u new-session -A -s NAME'` in place of the
 shell, which makes the session the first time and joins it after. The
 login shell sets the `PATH` that finds tmux (Homebrew's, for one); `-u`
@@ -94,8 +96,8 @@ is watching what they would be typed into.
 
 ## Consequences
 
-- A session without tmux comes back as a new shell; what ran in the old
-  one ended with it.
+- A plain SSH reconnect opens a new shell. It does not establish whether
+  the old process exited.
 - Telnet has no probe: a dead Telnet link is found by the next write, or
   by TCP after many minutes. A Telnet server that ends a logout with a
   reset instead of a close reads as lost, and the pane offers to connect
@@ -107,10 +109,17 @@ is watching what they would be typed into.
 - Mosh, which keeps a session over a changing network itself, is a
   separate transport.
 
-## Amendment: timings from the functional spec
+## Amendment: persistent-session reconnect
 
-Amended 2026-11-30 to follow [spec 4.6](../spec.md#46-connecting-and-watching-a-host).
-These replace the timings above when v0.6 ships; the rest of this ADR stands.
+[Spec 4.6](../spec.md#46-connecting-and-watching-a-host) supersedes the timing
+for host monitoring. [Spec 10](../spec.md#10-session-and-app-lifecycle)
+supersedes the named-session behavior above for tracked persistent sessions.
+
+- Reconnect uses an attach-only path after verifying the host, runtime
+  instance and session ID. The shortcut that creates a session by name is
+  for an explicit open. If a runtime restarts and reuses a name, keep the old
+  tab and offer a new session. If verification is unavailable, keep the
+  cached tab with the error and a retry action.
 
 - An application heartbeat runs besides SSH keepalive: after about 5 s of
   silence the app checks the link, and about 10 s without an answer counts it

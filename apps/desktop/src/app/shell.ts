@@ -224,7 +224,7 @@ export class AppShell {
     TerminalController,
     { promise: Promise<boolean>; done: (ran: boolean) => void; settled: boolean }
   >();
-  /** When broadcast last said it held a secret back, so it says so once per secret. */
+  /** When broadcast last reported skipped input at an authentication prompt. */
   #heldBackAt = 0;
   /** Panes where the user is typing a secret, until Enter or Ctrl+C. */
   readonly #secret = new Set<PaneId>();
@@ -927,45 +927,41 @@ export class AppShell {
   }
 
   /**
-   * One key to every member in `from`'s tab: through each pane's prod
-   * guard, Ctrl+C at once. A pane still connecting, or not done typing its
-   * startup snippets, is skipped. A secret, once the user starts typing it
-   * at a password prompt and until Enter or Ctrl+C, goes only to members
-   * asking for one too; a prompt that echoes `*` stops matching after one
-   * key, so the decision holds for the whole secret.
+   * A prompt that echoes `*` may stop matching after the first key, so
+   * authentication input stays local until the user finishes that line.
    */
   #deliver(from: PaneId, data: string): void {
     const tab = this.workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(from));
     const inTab = new Set(tab ? paneIds(tab.root) : []);
     const targets = this.broadcast.targets(from).filter((pane) => inTab.has(pane));
-    if (targets.length === 0) return;
     const interrupt = data === "\u0003";
     const ends = ENDS_SECRET.test(data);
     const source = this.workspace.terminal(from);
-    const secret = !interrupt && (this.#secret.has(from) || source?.atSecretPrompt === true);
+    const secret = this.#secret.has(from) || source?.atSecretPrompt === true;
+    if (secret && !ends) this.#secret.add(from);
+    if (ends) this.#secret.delete(from);
+    if (targets.length === 0) return;
+    if (secret) {
+      this.#authenticationHeldBack("Broadcast held a secret back: input stayed in its own pane");
+      return;
+    }
     for (const pane of targets) {
       const controller = this.workspace.terminal(pane);
       if (!controller) {
         this.broadcast.remove(pane);
+      } else if (this.#secret.has(pane) || controller.atSecretPrompt) {
+        this.#authenticationHeldBack(
+          `Broadcast skipped ${controller.title || "a pane"}: waiting for authentication`,
+        );
       } else if (interrupt) {
-        this.#secret.delete(pane);
         controller.interrupt();
-      } else if (!this.#takesKeys(controller)) {
-        if (ends) this.#secret.delete(pane);
-        continue;
-      } else if (secret && !(this.#secret.has(pane) || controller.atSecretPrompt)) {
-        this.#secretHeldBack(controller);
-      } else {
-        if (secret && !ends) this.#secret.add(pane);
-        if (ends) this.#secret.delete(pane);
+      } else if (this.#takesKeys(controller)) {
         controller.typeShared(data);
       }
     }
-    if (secret && !ends) this.#secret.add(from);
-    if (ends || interrupt) this.#secret.delete(from);
     // A line went out: what comes next may be a password for a prompt not
     // drawn yet.
-    if (!secret && /[\r\n]/u.test(data)) this.#hold(from);
+    if (/[\r\n]/u.test(data)) this.#hold(from);
   }
 
   /** Holds `from`'s keys for {@link HOLD_MS}, then sends them as the screen is then. */
@@ -1004,14 +1000,11 @@ export class AppShell {
     }
   }
 
-  /** Says once per secret which pane did not get it. */
-  #secretHeldBack(controller: TerminalController): void {
+  #authenticationHeldBack(message: string): void {
     const now = Date.now();
     if (now - this.#heldBackAt < 2000) return;
     this.#heldBackAt = now;
-    this.hosts.notify(
-      `Broadcast held a secret back from ${controller.title || "a pane"}: it is not asking for one`,
-    );
+    this.hosts.notify(message);
   }
 
   /**

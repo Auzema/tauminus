@@ -45,7 +45,9 @@ A session always carries two independent values, plus metadata:
     previous activity, with the reason, when none comes.
 - **Unseen:** Completed and Failed stay marked unseen until the user opens the
   session, counted per device.
-- **Updated at** and **source**: the time and the source of the last change.
+- **Changed at**, **confirmed at**, and **source** track the last change and
+  the latest accepted report of the current status. Repeated reports update
+  confirmation time, which the Agents list shows.
 
 A pure state machine in `tauminus-domain`, `apply(state, evidence) -> state`,
 changes either layer only when evidence arrives. No timer and no silence moves
@@ -72,8 +74,10 @@ source is ignored. Screen rules may set the activity but never a Completed
 result: a turn they see end is Unconfirmed. OSC 9, OSC 777 and BEL count as
 weak evidence for Needs input only.
 
-Screen rules read the backend output ring that ADR 0022 already keeps, so
-terminal bytes still never enter React state.
+Screen rules need the rendered tail of the terminal. The raw output ring
+from ADR 0022 can still contain text erased by a redraw. Without a current
+screen or stronger evidence, show Unknown. Sending input is governed
+separately by [ADR 0038](0038-agents-on-guarded-hosts.md#no-input-without-the-users-say).
 
 **Explain status** in Session info shows the source in use, the rule that
 matched and the evidence.

@@ -267,7 +267,7 @@ replay), 26 and the forge part of 29.
 - [ ] Line notes on a diff sent back to the agent, as a paste in CLI mode or a message in chat mode
 - [ ] Draft commit messages and pull requests from the diff
 - [ ] GitHub and Linear issues listed per project; start a worktree from an issue; failing checks and review comments sent to the agent (ADR on forge integrations; tokens in the vault)
-- [ ] A `tauminus` command agents call to create worktrees and workers, through the same per-session event file as hooks while a client is attached; a child stays on its parent's host and project, never gets more rights than its parent, and at most 4 run at once per project by default
+- [ ] A `tauminus` command agents call to create worktrees and workers while a client is attached. The backend verifies the request against the authorized parent session, separately from status events. A child stays on its parent's host and project, never gets more rights than its parent, and at most 4 run at once per project by default
 - [ ] Replay of an agent run from its recording, with its tool calls on the timeline
 - [ ] Transfer between two remote hosts, not only to and from this computer
 
@@ -276,7 +276,7 @@ replay), 26 and the forge part of 29.
 - [ ] Creating a worktree on a remote host and fanning one prompt out to 3 agents each take under 5 s, agent time excluded (benchmark)
 - [ ] A line note reaches the agent with its path and line (test with a fake agent)
 - [ ] A drafted pull request carries exactly the diff `git diff` reports (test)
-- [ ] A worker started by an agent through the `tauminus` command cannot use full access its parent lacks, another host, another project, or more than the cap (test)
+- [ ] A worker request without a current grant for its parent session is refused, including when another session on the same SSH account has a grant. An authorized worker cannot use full access its parent lacks, another host, another project, or more than the cap (test)
 - [ ] A recording of a 1 hour agent run seeks in under 200 ms
 
 ## v0.8: Always on, from anywhere

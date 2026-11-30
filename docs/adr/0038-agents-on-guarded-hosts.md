@@ -31,6 +31,12 @@ user's confirmation in the desktop or on the phone.
 The helper fails closed. If it is missing, crashes, or does not answer within
 its deadline, the command is denied.
 
+The Tauminus backend that owns the host's policy is authoritative for its
+current revision. The helper verifies that revision when it checks a call,
+including after an approval wait. A policy change invalidates a held approval;
+the call needs a fresh check. If the helper cannot verify current rules, for
+example while disconnected from the policy owner, the call is denied.
+
 ### Modes
 
 - On a guarded host an agent runs only in its supervised mode
@@ -45,6 +51,10 @@ its deadline, the command is denied.
   agent's own settings file cannot turn approvals off; a CLI where it can is
   treated as having no pre-tool hook.
 - An agent CLI with no pre-tool hook cannot run on a guarded host.
+- Check each supported CLI's ability to intercept shell calls and hold other
+  tools, such as file edits and MCP calls, for supervised approval. A missing
+  capability makes that tool unavailable on guarded hosts. If the CLI cannot
+  disable it, that CLI is unavailable on guarded hosts.
 
 ### What never syncs
 
@@ -68,6 +78,10 @@ reconnect. Those senders skip it and report the sessions they skipped. The user
 can confirm one session explicitly. An unattended keystroke must never answer a
 permission request.
 
+Check the target session and its current status again immediately before
+sending. Skip a session when its status is Unknown or cached, and report why.
+Screen inference helps explain status but carries no authority to send input.
+
 ### Record
 
 Every agent tool call, approval and denial is a structured event, sealed to
@@ -80,4 +94,7 @@ the recordings key (ADR 0019), written even while the vault is locked.
   where allowed, and none runs without a confirmation. The same harness can run
   against other agent workspaces for comparison.
 - Agents without hooks are limited to unguarded hosts until they gain one.
+- Check that a pending approval cannot run after the policy changes, an agent
+  already running uses the current revision, and a helper that loses contact
+  with the policy owner refuses the call.
 - The helper is code on the user's host and updates with the agent integration.

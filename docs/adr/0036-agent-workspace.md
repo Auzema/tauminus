@@ -66,15 +66,16 @@ safe on production and persistent across disconnects.
   for the old one, and reattaching never reruns a task.
 - A tab is a terminal, a coding agent, a web preview or a file diff. A diff
   opens as a new tab in its project and keeps the tab the user was on.
-- `AgentSession` and `AgentStatus`, driven only by events (ADR 0037).
+- `AgentSession` and `AgentStatus`, driven by ranked evidence (ADR 0037).
 
 Host state has three independent axes: connection (connecting, connected,
 reconnecting with attempts and next try, needs attention with a reason,
 unreachable since when and why, disabled), runtime on the host (running with
 version, not running, needs update, check failed) and freshness (live, or
 cached with the time last known). Needs attention is an error the user must
-fix (authentication, host key, an update, an unsupported platform, missing
-permission); a passing network fault is reconnecting.
+fix before connecting (authentication, host key, unsupported platform, missing
+permission); a passing network fault is reconnecting. A runtime issue that
+blocks opening a terminal is shown alongside an established connection.
 
 Projects live in a backend store and sync under ADR 0030. They do not live in
 webview storage as ADR 0013 workspaces do, because the phone, sync and Restore

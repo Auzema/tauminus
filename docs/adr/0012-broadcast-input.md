@@ -1,6 +1,6 @@
 # ADR 0012: Broadcast input and snippets on many hosts
 
-- Status: accepted
+- Status: accepted, amended to keep authentication input local
 - Date: 2026-10-23
 
 ## Context
@@ -37,24 +37,18 @@ sees the markers as keys. Ctrl+F3 and Shift+F3 encode the same as a
 cursor report and stay in their pane; telling them apart would mean
 tracking each pane's queries.
 
-A secret is not broadcast. While the source pane's line asks for a
-password or another secret, keys go only to members whose own line asks
-for one too; the others are told they were held back. The decision holds
-from the first key of the secret to Enter, Ctrl+C, or Ctrl+D, since a
-prompt that echoes `*` (sudo's pwfeedback, on by default in Ubuntu
-26.04) stops reading as a prompt after one key. For half a second after
-a line is sent, the source's keys wait before they are broadcast, then
-are judged by the screen as it is: a password typed ahead of its prompt
-would otherwise go out before the prompt is drawn. A member's own screen
-decides whether it asks for a secret, so a hostile host can print a
-password prompt to receive one; it already receives every other key. Otherwise a
-password for one host, at a sudo prompt that another host skips, would
-echo there, run as a command, and land in its history. The palette adds or removes the focused pane, takes every pane in
-the tab, or stops.
+Input at a detected authentication prompt stays in that pane. Broadcast
+also skips a destination at an authentication prompt. Both checks cover
+the entire line through Enter, Ctrl+C or Ctrl+D once the user starts
+answering a prompt, since an echo of `*` can hide the original prompt.
+For half a second after broadcasting a line, the source's keys wait for
+the next prompt to appear. The app reports skipped input and leaves
+ordinary panes in the broadcast group. See [spec 15](../spec.md#15-snippets-autocomplete-broadcast).
 
 ### Ctrl+C is never queued
 
-Ctrl+C goes through `interrupt`, in every pane, broadcast or not. On a
+Ctrl+C goes through `interrupt` immediately in eligible panes. At an
+authentication prompt, Ctrl+C stays in the pane where it was typed. On a
 guarded pane the guard sends it at once and drops what waited behind a
 check, together with that check: the shell clears the line, so input
 typed before Ctrl+C must not arrive after it, and a question about a

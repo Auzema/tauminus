@@ -6,9 +6,8 @@ team review fixed (group colours in the Agents list, project names brighter
 than host names, dimmed panes without focus). Implementation is in [architecture.md](architecture.md)
 and the [ADRs](adr/), and the schedule in [roadmap.md](roadmap.md).
 
-- Source: the team spec "Tauminus: Đặc tả chức năng" in
-  `pho-veteran/tauminus-design` (November 2026), which merges
-  `Tauminus-Product-Design.md` and `Tauminus-Polish-Feedback.md`.
+- Source: the [team functional spec at `afbc035`](https://github.com/pho-veteran/tauminus-design/blob/afbc03508224df0de6c916a253622f32cae0165b/Tauminus-Spec.md).
+  The [import commit](https://github.com/KKloudTarus/tauminus/commit/edeb2459e63a408161a5a24991dc0d392b8ae4d5) records the owner and Haven decisions incorporated here.
 - This copy applies the owner's decisions of 2026-11-30 and the later Haven
   review: the full agent-workspace scope ([ADR 0036](adr/0036-agent-workspace.md)),
   diffs as tabs, the mobile tabs Terminal, Agents, Hosts and More, and
@@ -192,9 +191,9 @@ Sources, in order of precedence:
   per host (22.2).
 - **Explain status** in Session info shows the source in use, the rule that
   matched and the evidence, and the rule set's version.
-- Each session records when its status last changed. A status stays as its
-  source reported it and never decays with time; a lost connection marks it
-  stale.
+- Each session records when its status last changed and when its current
+  source last confirmed it. A repeat report updates the confirmation time.
+  A status stays as its source reported it; a lost connection marks it stale.
 - The same words and icons appear in the Agents list, tabs, panes and
   notifications; project cards carry no status (7.4). The Needs input count is
   one number everywhere.
@@ -209,12 +208,12 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
 | Runtime on the host | Running (with its version); Not running; Needs update; Check failed |
 | Freshness | Live, or Cached with the time last known |
 
-- **Needs attention** is an error the user must fix: authentication, host key,
-  an update needed or an incompatible version, an unsupported platform,
-  missing permission. A passing fault is **Reconnecting**.
+- Connection **Needs attention** is an error the user must fix to connect:
+  authentication, host key, an unsupported platform or missing permission.
+  A passing fault is **Reconnecting**.
 - A host that is Connected but cannot open a terminal shows the reason and
-  never looks normal: a runtime check that blocks terminals puts the host in
-  Needs attention, which the host row shows.
+  keeps its connection state. The host row shows the blocking runtime issue
+  alongside that state.
 - A lost connection does not show that processes stopped. Connection rules are
   in 4.6.
 
@@ -222,7 +221,7 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
 
 | Set | Values |
 |---|---|
-| Process | Live; Exited, with its cause (closed by the user, exited by itself, killed by a signal, host lost); Unverifiable |
+| Process | Live; Exited, with its cause (closed by the user, exited by itself, killed by a signal); Unverifiable |
 | Transfer | Queued, Transferring, Paused, Completed, Failed, Cancelled |
 | Tunnel | Saved (not running), Active, Error, Destination not responding |
 | Host dependency | Not installed, Up to date, Update available, Unsupported, Unknown, Check failed |
@@ -301,9 +300,10 @@ Network or DNS, timeout, authentication, host key, proxy or jump host, missing
 permission, runtime needs an update, unsupported platform. Each class has its
 own message and action.
 
-- Authentication, host key, runtime needs an update, unsupported platform and
-  missing permission are **Needs attention**: fast retries stop and the app
-  waits for the user.
+- Authentication, host key, unsupported platform and missing connection
+  permission are **Needs attention**: fast retries stop and the app waits
+  for the user. An established connection can report a separate runtime
+  issue, such as **Needs update**.
 - Network or DNS, timeout, and proxy or jump host are passing faults:
   **Reconnecting**, with automatic retries.
 
@@ -384,9 +384,8 @@ own message and action.
   restarts or replaces a runtime. Replacing a running runtime always asks, and
   the default is **No**.
 - **Compatibility by capability**, not by matching versions. A runtime that
-  lacks an optional capability turns only that feature off, with the reason. A
-  missing required capability puts the host in **Needs attention**, asking for
-  an update.
+  lacks an optional capability turns only that feature off, with the reason.
+  A missing required capability shows **Needs update** on the runtime axis.
 - **State sync:** after each connect, the full current state of the host is
   fetched before changes are followed. When events are lost, the full state is
   fetched again. A command that may already have changed the host is never
@@ -525,7 +524,8 @@ receive it ([ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)).
   and on keyboard focus, opens and closes it, and only the arrow does.
   Clicking a host row opens or closes its projects.
 - Project names are brighter than host names. Project cards show no agent
-  status and no tab count. A host row shows only its connection state.
+  status and no tab count. A host row shows its connection state and any
+  runtime issue that blocks terminals.
 - A collapsible **Agents** region below Hosts (9.2), and a contextual
   **Inspector** with **Files**, **Changes** and **Ports**.
 - The sidebar takes two forms, the **full tree** or an **icon rail**, and never
@@ -615,6 +615,8 @@ receive it ([ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)).
   startup command) goes into an agent in **Needs input** without a separate
   confirmation for that session, so a permission request is never answered by
   accident ([ADR 0038](adr/0038-agents-on-guarded-hosts.md)).
+- Check the target and its current status at the point of sending. Skip an
+  agent whose status is Unknown or cached and report the reason.
 
 ### 9.2 The Agents list
 
@@ -662,15 +664,18 @@ receive it ([ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)).
 - tmux and Herdr sessions keep running on the host when the client detaches or
   loses its connection. A local shell and a plain SSH session live as long as
   their process or connection.
-- After a reconnect, a session is checked to still exist before it is
-  attached. A session that is gone offers a new one.
+- After reconnecting, verify the stored runtime instance and session ID
+  before attaching. If either differs, or the session is gone, keep the old
+  tab and offer an explicit action to open a new session. If verification
+  fails, keep the cached tab and show the error so the user can retry.
 - A session can continue from another device, as rights and the runtime's
   multi-client support allow. Restoring a layout is separate from checking,
   attaching or starting processes.
 - **One user, several devices on one session:**
   - One device **controls** (sends input, sets the size); the others **watch**
     until control moves.
-  - The device used last takes control; **Take control** makes it explicit.
+  - A watching device takes control by choosing **Take control**. Once control
+    transfers, the runtime accepts input and resize only from the new holder.
   - Moving focus on one device never changes another device's view.
 
 Survival by runtime (the expected defaults; Session info shows what the
@@ -679,15 +684,16 @@ runtime reports):
 | Event | Plain local terminal | Plain SSH | tmux | Herdr |
 |---|---|---|---|---|
 | Detach or close the client | Not applicable (closing ends it) | Not applicable | Keeps running | Keeps running |
-| Network lost | Unaffected | Remote process lost | Keeps running | Keeps running |
-| Quit the app | Process lost | Remote process lost | Keeps running | Keeps running |
+| Network lost | Unaffected | Connection lost; remote process unverified | Keeps running | Keeps running |
+| Quit the app | Process lost | Connection closed; remote process unverified | Keeps running | Keeps running |
 | Runtime update | Not applicable | Not applicable | Survives unless the tmux server restarts | Survives if the runtime hands sessions over |
 | Runtime restart | Not applicable | Not applicable | Lost | Depends on the runtime, announced first |
 | Host reboot | Process lost | Process lost | Lost | Lost; a new shell can open in the old folder |
 
 - Every "lost" case keeps the layout, tabs and metadata. The tab shows that
-  the session ended and why, and offers a new session or **Resume
-  conversation** when a reference exists.
+  the connection or session was lost and why, and offers a new session or
+  **Resume conversation** when a reference exists. The process is shown as
+  Unverifiable until its host confirms what happened.
 - A tab whose folder no longer exists when restored stays in place with an
   error; it never moves to the home folder by itself.
 - **Agent sleep** (optional, off by default): stops an agent session that
@@ -863,8 +869,9 @@ runtime reports):
   pick one. Secrets are never written to output or history.
 - Broadcast runs only when it is turned on and has an explicit list of
   receiving sessions: add or remove targets, stop, send an interrupt. It never
-  sends a credential, never sends input into a session at a sign-in prompt, and
-  never sends input beyond what sharing allows.
+  sends a credential or input beyond what sharing allows. At a detected
+  sign-in prompt, input including interrupts stays local. A destination at
+  such a prompt is skipped, and the app reports the skipped input.
 - Snippets and broadcast skip agent sessions in **Needs input** and report the
   skipped sessions, unless the user confirms that session separately.
 
@@ -1159,6 +1166,10 @@ actions**; there is no "Update all".
   through it. A worker stays on its parent's host and project, never gets more
   rights than its parent (never full access unless the parent has it), and at
   most a set number run at once per project (4 by default).
+- Starting a run with orchestration enabled authorizes it for that run and
+  project, including the project's configured setup commands. The backend
+  verifies each request against the authorized parent session. The grant ends
+  when the run ends or the user revokes it.
 - Review loop: the diff of a worktree (section 12), line notes sent back to
   the agent, a drafted commit message and pull request from the diff, failing
   checks and review comments sent back to the agent (section 29).
@@ -1186,8 +1197,11 @@ actions**; there is no "Update all".
     a flagged command waits for confirmation on the desktop or the phone;
     other tools (file edits, MCP calls) go through the CLI's supervised
     approval;
-  - if the check is missing, fails or times out, the call is denied;
-  - an agent CLI with no approval step cannot run there.
+  - if the check is missing, fails, times out or cannot verify the current
+    policy revision, the call is denied. Approval from an older revision
+    requires another check;
+  - an agent CLI that cannot enforce the required approvals or disable
+    unsupported tools cannot run there.
 - Tauminus passes the approval settings on the command line at every start.
   For each CLI, a test checks that an edit to the agent's own settings file
   cannot turn approvals off; a CLI where it can is treated as having no
