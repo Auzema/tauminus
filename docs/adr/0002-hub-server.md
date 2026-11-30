@@ -1,6 +1,6 @@
 # ADR 0002: Self-hosted Hub for team features
 
-- Status: accepted
+- Status: accepted, amended by ADR 0039 (optional hosted services)
 - Date: 2026-10-21
 
 ## Context
