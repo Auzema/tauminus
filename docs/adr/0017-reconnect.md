@@ -1,6 +1,6 @@
 # ADR 0017: Reconnecting, and tmux
 
-- Status: accepted
+- Status: accepted, amended 2026-11-30 (timings from the functional spec, 4.6)
 - Date: 2026-10-23
 
 ## Context
@@ -106,3 +106,24 @@ is watching what they would be typed into.
   tmux may not start.
 - Mosh, which keeps a session over a changing network itself, is a
   separate transport.
+
+## Amendment: timings from the functional spec
+
+Amended 2026-11-30 to follow [spec 4.6](../spec.md#46-connecting-and-watching-a-host).
+These replace the timings above when v0.6 ships; the rest of this ADR stands.
+
+- An application heartbeat runs besides SSH keepalive: after about 5 s of
+  silence the app checks the link, and about 10 s without an answer counts it
+  lost. The first data after a connect must arrive within about 60 s.
+- Passing faults (network, DNS, timeout, proxy or jump host) retry from about
+  0.5 s, growing to at most about 2 minutes, each give or take a quarter. The
+  delay resets only after the connection stayed up for about 60 s. A wake
+  still tries at once, and a manual reconnect skips the wait.
+- The pane never gives up after a fixed number of tries; it keeps retrying at
+  the longest delay and shows the attempt count and the next try.
+- An authentication failure is Needs attention. Retries for it wait about 2,
+  then 5, then 10 minutes, so a server does not lock the account; the user can
+  retry at once. The rule that a stored password a server turned down is not
+  sent again still holds.
+- While disconnected, input is locked in a pane that shows old data, and the
+  tabs and agents are shown as cached with the time last known.
