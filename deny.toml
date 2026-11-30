@@ -26,6 +26,13 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant: merged into zbus 6; pulled in by the Secret Service keychain on Linux" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names: merged into zbus 6; pulled in by the Secret Service keychain on Linux" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: merged into zbus 6; pulled in by the Secret Service keychain on Linux" },
+  # Unmaintained, no safe upgrade. Pulled in by russh-util and russh-sftp;
+  # Tauminus calls no chrono API. Revisit when russh drops it.
+  { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained; pulled in by russh and russh-sftp, not used directly" },
+  # Nonce reuse in PrivateJar after fork(). Tauri enables only cookie's default
+  # features, so the `private` feature and PrivateJar are not compiled in. No
+  # 0.18 fix exists and Tauri pins 0.18.
+  { id = "RUSTSEC-2026-0594", reason = "cookie: affects only the private feature, which no crate in the tree enables" },
 ]
 
 [licenses]
