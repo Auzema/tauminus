@@ -1,6 +1,6 @@
 # ADR 0033: Updates from the project's releases
 
-- Status: accepted
+- Status: accepted, amended 2026-11-30 (restart flow from the functional spec, 22.3)
 - Date: 2026-10-26
 
 ## Context
@@ -90,3 +90,18 @@ runs in that job.
   `update_install` uses, with the settings in `tauri.conf.json`, against
   a local server and bundles signed by a test key. The stall abort
   has no test: it needs `STALL` and `WATCH` injected to run in time.
+
+## Amendment: restart flow from the functional spec
+
+Amended 2026-11-30 to follow [spec 22.3](../spec.md#223-updates). The signing
+and checking above are unchanged.
+
+- Installing and restarting become two steps. After the download and the
+  signature check, the update waits in **Ready to restart**, and the user can
+  restart now or later.
+- Before the restart, the app lists what it affects on this device: local
+  terminals and agents, transfers, forwarding, plain SSH sessions. It never
+  says everything is safe because remote sessions use tmux.
+- The app update is separate from host dependencies (tmux, Herdr Core), which
+  are checked and updated per host from Settings, only on request, through the
+  host's own install source.
