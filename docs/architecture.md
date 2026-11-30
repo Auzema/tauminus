@@ -44,8 +44,9 @@ tauminus-desktop ──► tauminus-pty ──────► tauminus-app ─�
 - `tauminus-domain` depends on `thiserror` only. No tokio, no serde.
 - `tauminus-app` depends on the domain and on tokio for channels, timers, and
   task spawning.
-- Adapters depend on `tauminus-app` to implement its ports. They never depend
-  on each other.
+- Adapters depend on `tauminus-app` to implement its ports. They depend on
+  each other only through the leaf crates and composition edges listed in
+  [ADR 0003](adr/0003-workspace-layout.md#edges-between-adapters).
 - `tauminus-desktop` wires adapters into use cases and is the only crate that
   knows about Tauri or specta.
 

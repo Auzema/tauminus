@@ -48,6 +48,28 @@ Terminal output uses a `Channel<OutputChunk>`. `OutputChunk` implements
 `IpcResponse` as `InvokeResponseBody::Raw`, so JavaScript receives an
 `ArrayBuffer`. A `Channel<Vec<u8>>` would serialize to a JSON number array.
 
+### Edges between adapters
+
+Amended 2026-11-30, when ADR 0036 started adding adapters for agents, forges
+and the remote daemon.
+
+An adapter depends on `tauminus-app` and `tauminus-domain`, plus only these
+other crates:
+
+- Leaf crates with no port of their own, which any adapter may use:
+  `tauminus-charset` (character encodings), `tauminus-cli` (running the user's
+  own CLIs with a fixed argv, a deadline and capped output), `tauminus-fido`
+  (FIDO2 signing), `tauminus-team` (the team protocol, pure).
+- Composition edges where one transport is built on another:
+  `tauminus-ssh` on `tauminus-pty` and `tauminus-mosh` (Mosh starts after an
+  SSH bootstrap and runs `mosh-client` in a local PTY), `tauminus-mosh` on
+  `tauminus-pty`, and `tauminus-sync` on `tauminus-store` (sync reads and
+  writes the records the store owns).
+
+Any other edge between adapters needs this list changed first. Today
+`cargo xtask deps` checks only the domain and app crates; extending it to the
+adapter manifests is the first item of v0.6.
+
 ### Frontend tooling
 
 - pnpm 12 workspace, versions pinned exactly.
