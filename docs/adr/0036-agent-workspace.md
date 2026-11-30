@@ -1,0 +1,117 @@
+# ADR 0036: A workspace for coding agents across hosts
+
+- Status: accepted
+- Date: 2026-11-30
+
+## Context
+
+Tauminus v0.1 to v0.5 built an SSH client: transports, authentication, the
+vault, the prod guard, history, recording, SFTP, forwarding, sync. The roadmap
+then pointed at the Hub for teams.
+
+Coding agents changed what developers run in a terminal. Claude Code, Codex,
+OpenCode, Gemini CLI and others now run for minutes or hours, ask for input,
+edit files and run commands. A group of apps manages them:
+
+- Orca (MIT, desktop on macOS, Windows and Linux): any CLI agent, a git
+  worktree per task, a chat view or the raw CLI, diff review with line notes
+  sent back to the agent, notifications, SSH hosts, a remote server mode, a
+  cloud VM per worktree, iOS and Android apps, an in-app browser with Design
+  Mode, GitHub and Linear tasks, CI failures and PR comments sent to the agent,
+  Slack, Linear and GitHub bots, schedules, and a CLI agents use to create
+  worktrees.
+- Superset (Elastic License 2.0): a worktree per workspace, many agents,
+  remote hosts through a relay, an in-app browser, phone access, automations.
+- T3 Code: a GUI over the user's own agent subscriptions, supervised and
+  full-access modes, `@skill`, remote access.
+- Herdr (Apache 2.0): an agent multiplexer whose server runs on the remote
+  machine, a local client, a desktop app on herdr-core.
+
+The team spec for the new product (Host, Project, Tab, Pane; agent status;
+Herdr and tmux sessions; preflight) is kept in the design repository and drawn
+in the Haven mockup.
+
+## Decision
+
+Tauminus becomes a workspace for coding agents across many hosts. It covers
+every capability listed above, and builds on what Tauminus has that those apps
+do not:
+
+- SSH depth: ProxyJump chains, ProxyCommand, proxies, certificate authorities,
+  `@revoked`, FIDO2 keys, ssh-agent and Pageant, Mosh, Telnet, Serial.
+- The prod guard, extended to commands an agent runs (ADR 0038).
+- The vault and password-manager references, so agent and forge credentials
+  stay out of config files.
+- tmux and Herdr sessions that keep agents running on the host while the
+  laptop sleeps.
+- Encrypted history and recordings, which become the record of what an agent
+  did on which host.
+- End-to-end encrypted sync, a native Rust and Tauri app, GPL-3.0-or-later.
+
+Positioning: the workspace for agents that run on the machines you SSH into,
+safe on production and persistent across disconnects.
+
+### Model
+
+`tauminus-domain` gains pure types, with no serde (ADR 0003):
+
+- `Project { host, path, origin }`: a working context on one host. `origin`
+  is added by hand or discovered through Herdr.
+- `Worktree { project, branch, path, base }`, with pure rules for names and a
+  parser for `git worktree list --porcelain` and `git status --porcelain=v2`.
+- `Runtime`: plain, tmux (server, session, window, pane) or Herdr (session).
+  A pane is identified by host, runtime and runtime id, so a renamed session
+  is not a new one and reattaching never reruns a task.
+- `AgentSession` and `AgentStatus`, driven only by events (ADR 0037).
+
+Projects live in a backend store and sync under ADR 0030. They do not live in
+webview storage as ADR 0013 workspaces do, because the phone, sync and Restore
+session all read them.
+
+### Names
+
+ADR 0013 already uses Workspace for a saved tab layout, and ADR 0020 uses
+triggers for regex rules on output. The new types are `Project` and
+`Worktree`. Event-driven bots (GitHub, Linear, Slack, schedules, webhooks) are
+automations.
+
+### Agent views
+
+The raw CLI in a terminal pane stays the default, through `SessionManager`
+like any other stream. A chat view is a second process over the same
+conversation: structured events from the agent (Claude Code `stream-json`,
+Codex `exec --json` or its app server, OpenCode server events). Structured
+events may enter React state, capped, with large tool output kept in the
+backend behind handles. Switching view stops one process and resumes the
+conversation in the other. An agent without a structured mode and resume is
+CLI only, and the UI says so. Chat is never built by parsing a TUI's output.
+
+### Remote execution
+
+Agents first run in tmux or Herdr over the existing SSH stack, with no new
+listener on the host. A Tauminus daemon on the host comes with the first
+feature that needs a process while no client is attached (schedules, the agent
+CLI, fan-out). It listens on a unix socket only, reached through SSH
+`direct-streamlocal`, and updates under ADR 0033.
+
+### Order
+
+The roadmap ships this in versions v0.6 to v1.0, each usable alone: agents on
+every host, the task loop, always on with phones, chat and the browser, then
+teams and automations. The Hub team server moves after the agent work, since
+its protocol is done (ADR 0034) and no agent feature before v1.0 needs it.
+ADR 0039 covers which parts run as optional hosted services.
+
+## Consequences
+
+- Each new boundary gets its own ADR when its version starts: the daemon, the
+  preview webview, forge integrations, automations, the mobile composition
+  root.
+- The domain grows, but every new type is pure and tested like the guard.
+- Agent CLIs change often. Each one has a capability matrix (launch, status
+  source, structured mode, resume, pre-tool hook). Missing capabilities show as
+  unavailable, never as faked.
+- Herdr's license and protocol decide whether it is an adapter or a
+  dependency on herdr-core. Until that is checked, Herdr is an adapter.
+- Agents on This computer stop when the laptop sleeps. Only remote runtimes
+  keep running.
