@@ -63,7 +63,7 @@ Hosts
 - [x] Host, group, and tag model with inherited settings
 - [x] Host list sidebar with search (`Ctrl+Shift+H` shows or hides it; from v0.6 it switches between the tree and the rail, spec 7.4)
 - [x] Import `~/.ssh/config`: resolve with `ssh -G` when OpenSSH is present, else a built-in resolver checked against `ssh -G`
-- [x] First-run screen offering the import
+- [x] First-run screen offering the import (from v0.6 the offer moves into the first-run hint, since launch opens a terminal; spec 3)
 
 Release
 
@@ -220,7 +220,7 @@ window buttons, Quit), 15 (skipping sessions in Needs input), 17, 21, 22, 24,
 - [ ] Groundwork: `cargo xtask deps` checks adapter manifests against the edges in ADR 0003
 - [ ] Spike: event-driven status for Claude Code and Codex on a 2-hop ProxyJump host, measuring the share of sessions left at Unknown and the delay from event to UI
 - [ ] Host, Project, Tab, Pane: projects in a backend store, synced under ADR 0030; a tab's runtime is plain, tmux or Herdr
-- [ ] Start screen with Open local terminal, Connect host, Open project and Restore session, including a Herdr space that no longer exists
+- [ ] Launch restores the last workspace or opens a local terminal at once, never a start screen; a restore that cannot fully happen (a Herdr space that no longer exists) shows a banner with its actions; Start (Open local terminal, Connect host, Open project, Restore session) opens from the menu and the palette
 - [ ] Preflight on Add host and on demand: OS, architecture, shells, agent CLIs (installed, signed in, version), tmux and Herdr with versions, unsupported items and failed checks with their reason; the user picks the host's default shell from what was found
 - [ ] Launch Claude Code, Codex, OpenCode, Gemini CLI and a custom command from New tab, in tmux or Herdr so a session outlives the client
 - [ ] Agent status from evidence (ADR 0037): activity now and result of the last turn as separate layers, sources ranked hooks, OSC 7501, screen rules, process only; Unknown when nothing better exists; Explain status shows source, rule and evidence; Completed and Failed stay unseen per device until opened

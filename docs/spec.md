@@ -22,7 +22,7 @@ Contents:
 - [0 Overview](#0-overview)
 - [1 Object model](#1-object-model)
 - [2 Status vocabulary](#2-status-vocabulary)
-- [3 Start](#3-start-and-the-start-screen)
+- [3 Launch](#3-launch-and-the-start-screen)
 - [4 Hosts](#4-hosts)
 - [5 Projects](#5-projects)
 - [6 Session discovery](#6-session-discovery-tmux-and-herdr)
@@ -76,7 +76,7 @@ what is waiting for me?
 | Group | Sections | Summary |
 |---|---|---|
 | Foundation | 1–2 | Host → Project → Tab → Pane, session identity, status sets. |
-| Getting started | 3 | Start screen, restoring the workspace, a local terminal with no setup. |
+| Getting started | 3 | Launch straight into a restored workspace or a local terminal, the start screen on demand. |
 | Connections | 4 | Host management, SSH protocols and authentication, Add host, environment preflight. |
 | Working context | 5–7 | Projects, tmux and Herdr discovery, tabs and panes, sidebar, New tab, command palette. |
 | Terminal and agents | 8–10 | Terminal, coding agents, the Agents list across hosts, session and app lifecycle. |
@@ -231,28 +231,31 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
 - Only the host that holds a process can prove the process exited. If that
   cannot be checked, the process is not taken as exited.
 
-## 3 Start and the start screen
+## 3 Launch and the start screen
 
-- The desktop knows the machine in use as **This computer**. On first launch
-  (no saved workspace) it prepares the default shell in the home folder and
-  shows **Start**.
-- Start has four ways in: **Open local terminal**, **Connect host**, **Open
-  project**, **Restore session**.
+- The desktop knows the machine in use as **This computer**.
+- **Launch opens work, never a menu.** With a saved workspace and **Restore
+  last workspace** on (the default), the app restores it. Otherwise it opens a
+  local terminal on This computer at once, with the default shell in the home
+  folder. The start screen never appears at launch.
+- **Startup choice** in Settings: **Restore last workspace** (the default) or
+  **New local terminal**.
+- **A restore that cannot fully happen** shows a banner at the top of the
+  affected project's work area, never a blocking screen. For a project whose
+  Herdr space no longer exists, the banner says so and offers to open the
+  project with fresh terminals, reopen its tmux tabs if those sessions still
+  exist, or remove it from recent. A tab whose folder is gone keeps its place
+  with an error (10).
+- **Start** is a screen the user opens from the app menu or the command palette
+  ("Open start screen"). It has four ways in: **Open local terminal**,
+  **Connect host**, **Open project**, **Restore session**.
   - Recent projects show their host and path. Recent agent sessions show
     their host, status and the time of the last update.
   - Choosing an item opens the exact context, or attaches the session if it
     still exists.
-  - A project whose Herdr space no longer exists says so, and offers to open
-    the project with fresh terminals, reopen its tmux tabs if those sessions
-    still exist, or remove it from recent.
   - Start orients; it is not a dashboard of statistics.
-- Startup choice: **Restore last workspace** (the default), **New local
-  terminal**, **Host tools**.
-  - A successful restore skips Start. With no saved workspace, Start shows.
-  - **Show at startup** controls later launches. Start reopens from the app
-    menu and the command palette.
-- After the first local terminal, a hint offers to connect an SSH host or open
-  a project; it can be dismissed.
+- After the first local terminal, a hint offers to connect an SSH host, import
+  hosts from `~/.ssh/config`, or open a project; it can be dismissed.
 - "Restore session" is the name on Start. "Resume conversation" (9.1) is the
   separate action that resumes an agent's own conversation.
 
@@ -1011,7 +1014,7 @@ runtime reports):
 | Group | Contents |
 |---|---|
 | Appearance | Theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language. The interface font is separate from the terminal font. |
-| Workspace & navigation | Restore workspace, Show at startup, layout and reset, tree state, rail, Agents, Close and Minimize behaviour. |
+| Workspace & navigation | Restore last workspace or open a new local terminal at launch, layout and reset, tree state, rail, Agents, Close and Minimize behaviour. |
 | Terminal | Monospace font, size, line height, ligatures, colour scheme, cursor, scrollback, copy and paste, bell, shell integration, default shell per host, clipboard access. |
 | Connections & hosts | Defaults for reconnect, timeout, keepalive, jump host or proxy, inherited identity; links to a host's settings and to running preflight again. |
 | Agents & sessions | Agent CLIs found, executables and arguments, default runtime per host, rescan, attach and restore, status sources, agent modes (section 27). |
