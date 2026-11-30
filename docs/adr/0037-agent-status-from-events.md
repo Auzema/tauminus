@@ -75,8 +75,10 @@ result: a turn they see end is Unconfirmed. OSC 9, OSC 777 and BEL count as
 weak evidence for Needs input only.
 
 Screen rules need the rendered tail of the terminal. The raw output ring
-from ADR 0022 can still contain text erased by a redraw. Without a current
-screen or stronger evidence, show Unknown. Sending input is governed
+from ADR 0022 can still contain text erased by a redraw, so the backend keeps
+a headless screen model per agent pane, fed from the same bytes, and the rules
+read its last rows. Terminal bytes still never enter React state. Without a
+current screen or stronger evidence, show Unknown. Sending input is governed
 separately by [ADR 0038](0038-agents-on-guarded-hosts.md#no-input-without-the-users-say).
 
 **Explain status** in Session info shows the source in use, the rule that

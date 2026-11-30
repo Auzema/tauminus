@@ -1,6 +1,6 @@
 # ADR 0017: Reconnecting, and tmux
 
-- Status: accepted, amended by the persistent-session reconnect requirements below
+- Status: accepted, amended 2026-11-30 (timings from spec 4.6, persistent-session reconnect from spec 10)
 - Date: 2026-10-23
 
 ## Context
@@ -111,15 +111,20 @@ is watching what they would be typed into.
 
 ## Amendment: persistent-session reconnect
 
-[Spec 4.6](../spec.md#46-connecting-and-watching-a-host) supersedes the timing
-for host monitoring. [Spec 10](../spec.md#10-session-and-app-lifecycle)
-supersedes the named-session behavior above for tracked persistent sessions.
+Amended 2026-11-30 to follow [spec 10](../spec.md#10-session-and-app-lifecycle),
+which supersedes the named-session behaviour above for tracked persistent
+sessions.
 
 - Reconnect uses an attach-only path after verifying the host, runtime
   instance and session ID. The shortcut that creates a session by name is
   for an explicit open. If a runtime restarts and reuses a name, keep the old
   tab and offer a new session. If verification is unavailable, keep the
   cached tab with the error and a retry action.
+
+## Amendment: timings from the functional spec
+
+Amended 2026-11-30 to follow [spec 4.6](../spec.md#46-connecting-and-watching-a-host).
+These replace the timings above when v0.6 ships; the rest of this ADR stands.
 
 - An application heartbeat runs besides SSH keepalive: after about 5 s of
   silence the app checks the link, and about 10 s without an answer counts it
