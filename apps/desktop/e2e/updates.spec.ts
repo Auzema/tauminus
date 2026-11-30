@@ -31,5 +31,7 @@ test("says nothing at start without a new version, and answers when asked", asyn
   await page.keyboard.press("Control+Shift+P");
   await input.fill("Check for updates at start");
   await input.press("Enter");
-  expect(await page.evaluate(() => window.localStorage.getItem("tauminus.updates.auto"))).toBe("0");
+  await expect
+    .poll(() => page.evaluate(() => window.localStorage.getItem("tauminus.updates.auto")))
+    .toBe("0");
 });
