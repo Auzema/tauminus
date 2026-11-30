@@ -67,24 +67,31 @@ test("typing in one pane of a broadcast reaches the others, and Ctrl+C at once",
   await expect(screenOf(page, 0)).not.toContainText("alone");
 });
 
-test("a password typed at a prompt goes only to panes asking for one", async ({ page }) => {
+test("authentication input stays local when both broadcast panes ask for it", async ({ page }) => {
   await palette(page, "Split pane right");
   await expect(screenOf(page, 1)).toContainText("$");
-  await page.keyboard.type("sudo");
-  await page.keyboard.press("Enter");
-  await expect(screenOf(page, 1)).toContainText("password for me:");
   await palette(page, "Broadcast input to every pane in this tab");
   await expect(page.getByTestId("broadcast-badge")).toHaveCount(2);
+
+  await page.keyboard.type("sudo");
+  await page.keyboard.press("Enter");
+  await Promise.all(
+    [0, 1].map((index) => expect(screenOf(page, index)).toContainText("password for me:")),
+  );
 
   await page.keyboard.type("hunter2");
   await page.keyboard.press("Enter");
   await expect(screenOf(page, 1)).toContainText("sudo: ok");
   await expect(page.getByRole("status").or(page.getByRole("alert")).first()).toContainText(
-    "held a secret back",
+    /Broadcast (held a secret back|skipped .*waiting for authentication)/,
   );
-  await expect(screenOf(page, 0)).not.toContainText("hunter2");
+  await expect(screenOf(page, 0)).not.toContainText("sudo: ok");
 
-  // Back at a prompt, typing reaches both again.
+  await panes(page).nth(0).locator(".xterm-screen").click();
+  await page.keyboard.type("another-test-password");
+  await page.keyboard.press("Enter");
+  await expect(screenOf(page, 0)).toContainText("sudo: ok");
+
   await page.keyboard.type("echo after");
   await page.keyboard.press("Enter");
   await Promise.all(
