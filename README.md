@@ -66,6 +66,7 @@ Code layout and data flow: [docs/architecture.md](docs/architecture.md).
 | v1.0 | Teams and automations | Hub: team vaults, roles, revocation, OIDC/SAML, SCIM, audit log; Slack, GitHub and Linear automations; optional hosted offering |
 | Later | More platforms | Web, Kerberos, smart cards, Kubernetes, RDP |
 
+What each feature does: [docs/spec.md](docs/spec.md).
 Details and exit criteria: [docs/roadmap.md](docs/roadmap.md).
 Feature comparison with Termius and others: [docs/feature-parity.md](docs/feature-parity.md).
 Decisions: [docs/adr/](docs/adr/).
