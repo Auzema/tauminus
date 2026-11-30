@@ -174,6 +174,23 @@ fn defaults_are_dropped_so_hosts_inherit_them() {
     assert_eq!(config.tidy(host).identity_files, Vec::<PathBuf>::new());
 }
 
+#[test]
+fn the_defaults_of_a_newer_openssh_are_dropped_too() {
+    // OpenSSH with ML-DSA keys lists `id_mldsa44_ed25519` among the
+    // defaults `ssh -G` prints; a host without IdentityFile still inherits.
+    let config = OpenSshConfig::file("x".into(), "/home/me".into(), "me".into(), None);
+    let host = ConfigHost {
+        alias: "a".into(),
+        hostname: "a".into(),
+        identity_files: ["id_rsa", "id_ed25519_sk", "id_mldsa44_ed25519"]
+            .iter()
+            .map(|n| PathBuf::from(format!("~/.ssh/{n}")))
+            .collect(),
+        ..ConfigHost::default()
+    };
+    assert_eq!(config.tidy(host).identity_files, Vec::<PathBuf>::new());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_alias_ssh_rejects_is_reported_not_guessed() {
