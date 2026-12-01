@@ -69,26 +69,93 @@ pub(super) fn state_error(error: &rusqlite::Error) -> StateError {
     }
 }
 
-/// What a read-only look at an existing file found.
+/// What a look at an existing file found.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Health {
     Healthy,
     Corrupt(String),
 }
 
-/// Looks at `path` through a read-only connection, so a file that is
-/// refused, damaged or newer is never opened for writing and SQLite never
-/// checkpoints into it. Reads the schema version, refuses a newer one, then
-/// runs `PRAGMA integrity_check`, which is O(size of the file).
+/// A private scratch folder, removed when it drops on every path.
+pub(super) struct Scratch(pub(super) PathBuf);
+
+impl Scratch {
+    /// Creates a new folder under the system temp folder, 0700 on Unix.
+    pub(super) fn new() -> Result<Self, StateError> {
+        let base = std::env::temp_dir();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mut last = None;
+        for attempt in 0..100 {
+            let path = base.join(format!(
+                "tauminus-state-check-{}-{nanos}-{attempt}",
+                std::process::id()
+            ));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+                Err(e) => {
+                    return Err(StateError::Unavailable(format!("{}: {e}", path.display())));
+                }
+            }
+        }
+        Err(StateError::Unavailable(format!(
+            "no scratch folder under {}: {}",
+            base.display(),
+            last.map(|e| e.to_string()).unwrap_or_default()
+        )))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Examines the database in `dir` on a copy of `state.db`, `state.db-wal` and
+/// `state.db-shm`, whichever exist. SQLite creates or rewrites the `-shm`
+/// and creates the `-wal` even for a read-only connection, so looking at the
+/// real files would change them; a file that is refused must stay exactly as
+/// it was. The copy still sees a version that lives only in the WAL. Reads the
+/// schema version, refuses a newer one, then runs `PRAGMA integrity_check`.
+/// O(size of the files): the copy, then the check.
 ///
 /// # Errors
 /// [`StateError::NewerVersion`], or a retryable [`StateError::Unavailable`]
-/// when the file cannot be examined for a reason that says nothing about it.
-pub(super) fn diagnose(path: &Path) -> Result<Health, StateError> {
-    let conn = match Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Ok(conn) => conn,
-        Err(e) => return judge(&e),
-    };
+/// when the files cannot be examined for a reason that says nothing about
+/// them.
+pub(super) fn diagnose(dir: &Path) -> Result<Health, StateError> {
+    let scratch = Scratch::new()?;
+    for suffix in SUFFIXES {
+        let from = dir.join(format!("{DB}{suffix}"));
+        let to = scratch.0.join(format!("{DB}{suffix}"));
+        match fs::copy(&from, &to) {
+            Ok(_) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    let _ = fs::set_permissions(&to, fs::Permissions::from_mode(0o600));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(StateError::Unavailable(format!(
+                    "copy {} to check it: {e}",
+                    from.display()
+                )));
+            }
+        }
+    }
+    let conn =
+        match Connection::open_with_flags(scratch.0.join(DB), OpenFlags::SQLITE_OPEN_READ_WRITE) {
+            Ok(conn) => conn,
+            Err(e) => return judge(&e),
+        };
     let version = match schema::version(&conn) {
         Ok(version) => version,
         Err(e) => return judge(&e),
@@ -198,10 +265,13 @@ impl Record {
 
     /// The notice the record stands for: the folder and the preserved names.
     pub(super) fn notice(&self, dir: &Path) -> QuarantineNotice {
+        // The record is read back from disk, so only names that exist in the
+        // folder are shown; a name with a path in it reduces to its last part.
         let files = self
             .paths
             .iter()
             .filter_map(|p| Path::new(p).file_name())
+            .filter(|n| dir.join(n).exists())
             .map(|n| n.to_string_lossy().into_owned())
             .collect();
         QuarantineNotice {
@@ -216,14 +286,58 @@ impl Record {
 /// # Errors
 /// The record cannot be read or is not one. The store stays closed.
 pub(super) fn read_record(dir: &Path) -> Result<Option<Record>, StateError> {
-    let text = match fs::read_to_string(dir.join(RECORD)) {
+    let path = dir.join(RECORD);
+    let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(StateError::Quarantine(format!("quarantine record: {e}"))),
+        Err(e) => {
+            return Err(StateError::Quarantine(format!(
+                "the quarantine record {} cannot be read: {e}",
+                path.display()
+            )));
+        }
     };
-    Record::decode(&text)
-        .map(Some)
-        .ok_or_else(|| StateError::Quarantine("the quarantine record is not readable".into()))
+    Record::decode(&text).map(Some).ok_or_else(|| {
+        StateError::Quarantine(format!(
+            "the quarantine record {} is not readable; starting empty moves it aside",
+            path.display()
+        ))
+    })
+}
+
+/// Moves a record that cannot be used to `state.db.quarantine.broken-<time>`
+/// and returns its new path, so the notice can list it. Nothing is deleted.
+///
+/// # Errors
+/// No free name, or the rename failed.
+pub(super) fn set_record_aside(dir: &Path, now_secs: u64) -> Result<String, StateError> {
+    let from = dir.join(RECORD);
+    let to = (0..1_000)
+        .map(|i| {
+            dir.join(format!(
+                "{RECORD}.broken-{}",
+                format_stamp(now_secs.saturating_add(i))
+            ))
+        })
+        .find(|path| !path.exists())
+        .ok_or_else(|| StateError::Quarantine("no free name for the quarantine record".into()))?;
+    fs::rename(&from, &to).map_err(|e| {
+        StateError::Quarantine(format!(
+            "move the quarantine record {} to {}: {e}",
+            from.display(),
+            to.display()
+        ))
+    })?;
+    sync_dir(dir);
+    Ok(to.display().to_string())
+}
+
+/// Removes the temporary database of a creation that did not finish. It is
+/// this store's own file and is never reused.
+pub(super) fn remove_stray_creating(dir: &Path) {
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(dir.join(format!("{DB}.creating{suffix}")));
+    }
 }
 
 /// `YYYYMMDDTHHMMSSZ`. The stamp becomes part of a file name, so a record

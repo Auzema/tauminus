@@ -16,7 +16,10 @@
 //!
 //! Pane trees, layouts, settings values and the inventory cache are opaque
 //! text here. Checking their fields and repairing a layout belongs to the
-//! restore path that reads them back; the store only bounds their size.
+//! restore path that reads them back; the store only bounds their size, so an
+//! empty pane tree or layout is accepted, and `active_tab` may name a tab that
+//! does not exist. Ids are refused when empty, whitespace only, holding a NUL
+//! character, or over `MAX_ID_BYTES`.
 //!
 //! Complexity: a read or write by key is O(log n) in the rows of its table.
 //! A write that adds a row to a capped table also counts that table, which
@@ -291,10 +294,16 @@ fn text(what: &'static str, value: &str, max: usize) -> Result<(), StateError> {
 }
 
 fn id(what: &'static str, value: &str) -> Result<(), StateError> {
-    if value.is_empty() {
+    if value.trim().is_empty() {
         return Err(StateError::Invalid {
             what,
-            why: "it is empty",
+            why: "it is empty or only whitespace",
+        });
+    }
+    if value.contains('\0') {
+        return Err(StateError::Invalid {
+            what,
+            why: "it holds a NUL character",
         });
     }
     text(what, value, MAX_ID_BYTES)

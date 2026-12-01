@@ -702,3 +702,255 @@ fn a_restart_before_the_notice_is_dismissed_returns_it_with_the_files_untouched(
         "dismissing deletes nothing"
     );
 }
+
+/// Bytes and modification time of `state.db` and its sidecars, and the
+/// folder's file set.
+type Snapshot = (Vec<String>, Vec<(String, Vec<u8>, std::time::SystemTime)>);
+
+fn snapshot(dir: &Dir) -> Snapshot {
+    let files = ["state.db", "state.db-wal", "state.db-shm"]
+        .iter()
+        .filter_map(|name| {
+            let path = dir.0.join(name);
+            let bytes = fs::read(&path).ok()?;
+            let modified = fs::metadata(&path).ok()?.modified().ok()?;
+            Some(((*name).to_string(), bytes, modified))
+        })
+        .collect();
+    (dir.names(), files)
+}
+
+/// A crash image: a database whose version 99 lives only in an uncheckpointed
+/// WAL. `copy` names the files to carry into `dir`.
+fn crash_image(dir: &Dir, copy: &[&str]) {
+    let source = Dir::new("crash-source");
+    fs::create_dir_all(&source.0).unwrap();
+    let conn = Connection::open(source.db()).unwrap();
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))
+        .unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+        .unwrap();
+    conn.pragma_update(None, "user_version", 99).unwrap();
+    fs::create_dir_all(&dir.0).unwrap();
+    for name in copy {
+        fs::copy(source.0.join(name), dir.0.join(name)).unwrap();
+    }
+    drop(conn);
+}
+
+fn refuse_and_compare(dir: &Dir) {
+    let before = snapshot(dir);
+    for _ in 0..2 {
+        assert_eq!(
+            open_err(dir),
+            StateError::NewerVersion {
+                found: 99,
+                supported: schema::latest()
+            }
+        );
+    }
+    assert_eq!(
+        snapshot(dir),
+        before,
+        "a refused file keeps its bytes, times and file set"
+    );
+}
+
+#[test]
+fn a_refused_newer_version_leaves_a_crash_image_untouched() {
+    let dir = Dir::new("refuse-wal-shm");
+    crash_image(&dir, &["state.db", "state.db-wal", "state.db-shm"]);
+    assert!(dir.0.join("state.db-wal").exists());
+    refuse_and_compare(&dir);
+}
+
+#[test]
+fn a_refused_newer_version_in_a_wal_without_a_shm_creates_no_shm() {
+    let dir = Dir::new("refuse-wal-only");
+    crash_image(&dir, &["state.db", "state.db-wal"]);
+    assert!(!dir.0.join("state.db-shm").exists());
+    refuse_and_compare(&dir);
+    assert!(!dir.0.join("state.db-shm").exists());
+}
+
+#[test]
+fn a_refused_newer_version_in_a_checkpointed_file_creates_no_sidecar() {
+    let dir = Dir::new("refuse-main-only");
+    seeded(&dir);
+    set_version(&dir, 99);
+    assert_eq!(dir.names(), ["state.db"]);
+    refuse_and_compare(&dir);
+    assert_eq!(dir.names(), ["state.db"]);
+}
+
+#[test]
+fn the_diagnosis_copy_is_private_and_removed() {
+    let scratch = files::Scratch::new().unwrap();
+    let path = scratch.0.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+    fs::write(path.join("state.db"), b"x").unwrap();
+    drop(scratch);
+    assert!(!path.exists());
+}
+
+fn aside(dir: &Dir, stamp: &str) -> PathBuf {
+    dir.0.join(format!("state.db.quarantine.broken-{stamp}"))
+}
+
+#[test]
+fn an_unusable_record_names_its_path_and_start_empty_moves_it_aside() {
+    for (name, content) in [
+        ("garbage", "{{ not json".to_string()),
+        ("empty", String::new()),
+        (
+            "phase",
+            r#"{"phase":9,"time":"20261201T000000Z","paths":[]}"#.into(),
+        ),
+        ("time", r#"{"phase":1,"time":"../../x","paths":[]}"#.into()),
+    ] {
+        let dir = Dir::new(&format!("bad-record-{name}"));
+        seeded(&dir);
+        fs::write(dir.0.join("state.db.quarantine"), &content).unwrap();
+        let error = open_err(&dir);
+        let StateError::Quarantine(text) = &error else {
+            panic!("{name}: {error:?}")
+        };
+        assert!(
+            text.contains(&dir.0.join("state.db.quarantine").display().to_string()),
+            "{name}: {text}"
+        );
+
+        let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+        let notice = opened.notice.clone().expect("the notice is pending");
+        assert!(
+            notice
+                .files
+                .contains(&format!("state.db.quarantine.broken-{STAMP}")),
+            "{name}: {notice:?}"
+        );
+        assert!(
+            notice.files.contains(&format!("state.db.broken-{STAMP}")),
+            "the old database is preserved too: {notice:?}"
+        );
+        assert_eq!(fs::read_to_string(aside(&dir, STAMP)).unwrap(), content);
+        assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+        drop(opened);
+        assert!(
+            open(&dir).notice.is_some(),
+            "the notice stays until dismissed"
+        );
+    }
+}
+
+#[test]
+fn a_garbage_record_with_no_database_still_ends_in_a_notice() {
+    let dir = Dir::new("bad-record-no-db");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join("state.db.quarantine"), "garbage").unwrap();
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    assert_eq!(
+        opened.notice.unwrap().files,
+        [format!("state.db.quarantine.broken-{STAMP}")]
+    );
+}
+
+#[test]
+fn a_phase_one_conflict_names_both_files_and_start_empty_clears_it() {
+    let dir = Dir::new("both-exist");
+    fs::create_dir_all(&dir.0).unwrap();
+    write_record(&dir, 1, &[]);
+    fs::write(dir.db(), garbage()).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), b"older").unwrap();
+    let error = open_err(&dir);
+    let StateError::Quarantine(text) = &error else {
+        panic!("{error:?}")
+    };
+    assert!(text.contains(&dir.db().display().to_string()), "{text}");
+    assert!(text.contains(&format!("state.db.broken-{STAMP}")), "{text}");
+    assert!(!dir.0.join("state.db.creating").exists());
+
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    let notice = opened.notice.unwrap();
+    assert!(
+        notice
+            .files
+            .contains(&"state.db.broken-20261201T000001Z".to_string())
+    );
+    assert!(
+        notice
+            .files
+            .contains(&format!("state.db.quarantine.broken-{STAMP}"))
+    );
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        b"older"
+    );
+    assert_eq!(
+        fs::read(dir.0.join("state.db.broken-20261201T000001Z")).unwrap(),
+        garbage()
+    );
+}
+
+#[test]
+fn a_phase_two_record_over_a_corrupt_database_names_it_and_start_empty_clears_it() {
+    let dir = Dir::new("phase-two-corrupt");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), b"older").unwrap();
+    write_record(&dir, 2, &[preserved(&dir, "")]);
+    fs::write(dir.db(), garbage()).unwrap();
+    let error = open_err(&dir);
+    let StateError::Quarantine(text) = &error else {
+        panic!("{error:?}")
+    };
+    assert!(text.contains(&dir.db().display().to_string()), "{text}");
+
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    assert!(opened.notice.unwrap().files.len() >= 3);
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+}
+
+#[test]
+fn the_notice_lists_only_names_that_exist_in_the_folder() {
+    let dir = Dir::new("notice-filter");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
+    write_record(
+        &dir,
+        3,
+        &[
+            preserved(&dir, ""),
+            preserved(&dir, "-wal"),
+            "/etc/passwd".into(),
+            "../../elsewhere/secret".into(),
+        ],
+    );
+    drop(open(&dir));
+    let opened = open(&dir);
+    assert_eq!(
+        opened.notice.unwrap().files,
+        [format!("state.db.broken-{STAMP}")]
+    );
+}
+
+#[test]
+fn a_stray_creation_file_is_removed_when_no_record_exists() {
+    let dir = Dir::new("stray");
+    seeded(&dir);
+    for suffix in ["", "-wal", "-shm"] {
+        fs::write(dir.0.join(format!("state.db.creating{suffix}")), b"half").unwrap();
+    }
+    let opened = open(&dir);
+    assert!(opened.notice.is_none());
+    assert!(
+        dir.names().iter().all(|n| !n.contains("creating")),
+        "{:?}",
+        dir.names()
+    );
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 1);
+}

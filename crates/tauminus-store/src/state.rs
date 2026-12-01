@@ -105,27 +105,62 @@ impl SqliteStateStore {
     fn open_with(dir: &Path, now_secs: u64, reset: bool) -> Result<StateOpened, StateError> {
         std::fs::create_dir_all(dir)
             .map_err(|e| StateError::Unavailable(format!("{}: {e}", dir.display())))?;
-        let mut record = files::read_record(dir)?;
+        // Starting empty also clears what stops a start: a record that
+        // cannot be read, or one whose resume fails, is moved aside and
+        // listed in the notice. Nothing is deleted.
+        let mut earlier: Vec<String> = Vec::new();
+        let mut record = match files::read_record(dir) {
+            Ok(record) => record,
+            Err(_) if reset => {
+                earlier.push(files::set_record_aside(dir, now_secs)?);
+                None
+            }
+            Err(error) => return Err(error),
+        };
         let mut fresh_made = false;
-        if record
-            .as_ref()
-            .is_none_or(|r| r.phase == Phase::NoticePending)
-            && files::any_exists(dir)
+        let mut resumed = false;
+        if reset && let Some(current) = record.clone().filter(|r| r.phase != Phase::NoticePending) {
+            if let Ok((done, made)) = advance(dir, current.clone()) {
+                fresh_made = made;
+                resumed = true;
+                record = Some(done);
+            } else {
+                earlier.extend(current.paths);
+                earlier.push(files::set_record_aside(dir, now_secs)?);
+                record = None;
+            }
+        }
+        if record.is_none()
+            || record
+                .as_ref()
+                .is_some_and(|r| r.phase == Phase::NoticePending)
+        {
+            files::remove_stray_creating(dir);
+        }
+        if !resumed
+            && record
+                .as_ref()
+                .is_none_or(|r| r.phase == Phase::NoticePending)
+            && (files::any_exists(dir) || (reset && !earlier.is_empty()))
         {
             let damaged = reset || {
-                let main = files::main_path(dir);
                 // Sidecars without a main file are quarantined too: a WAL
                 // can hold committed transactions.
-                !main.exists() || files::diagnose(&main)? != Health::Healthy
+                !files::main_path(dir).exists() || files::diagnose(dir)? != Health::Healthy
             };
             if damaged {
-                record = Some(begin(dir, now_secs, record.take())?);
+                earlier.extend(record.take().map(|r| r.paths).unwrap_or_default());
+                record = Some(files::begin(dir, now_secs, std::mem::take(&mut earlier))?);
             }
         }
         if let Some(current) = record.take() {
-            let (current, made) = advance(dir, current)?;
-            fresh_made = made;
-            record = Some(current);
+            if current.phase == Phase::NoticePending {
+                record = Some(current);
+            } else {
+                let (current, made) = advance(dir, current)?;
+                fresh_made = fresh_made || made;
+                record = Some(current);
+            }
         }
         let conn = match connect(&files::main_path(dir)) {
             Ok(conn) => conn,
@@ -255,17 +290,16 @@ fn advance(dir: &Path, mut record: Record) -> Result<(Record, bool), StateError>
 fn create_fresh(dir: &Path) -> Result<bool, StateError> {
     let main = files::main_path(dir);
     if main.exists() {
-        return match files::diagnose(&main)? {
+        return match files::diagnose(dir)? {
             Health::Healthy => Ok(false),
             Health::Corrupt(why) => Err(StateError::Quarantine(format!(
-                "the fresh database is unusable: {why}"
+                "the fresh database {} is unusable: {why}",
+                main.display()
             ))),
         };
     }
     let building = dir.join("state.db.creating");
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(dir.join(format!("state.db.creating{suffix}")));
-    }
+    files::remove_stray_creating(dir);
     drop(connect(&building).map_err(Failure::into_error)?);
     for suffix in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(dir.join(format!("state.db.creating{suffix}")));

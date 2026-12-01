@@ -459,6 +459,19 @@ pub async fn empty_keys_are_refused(store: Arc<dyn StateStore>) {
         store.put_workspace(workspace("", 0)).await,
         Err(StateError::Invalid { .. })
     ));
+    for blank in [" ", "\t\n", "a\0b"] {
+        assert!(
+            matches!(
+                store.put_workspace(workspace(blank, 0)).await,
+                Err(StateError::Invalid { .. })
+            ),
+            "{blank:?}"
+        );
+        assert!(matches!(
+            store.put_setting(blank.into(), "v".into()).await,
+            Err(StateError::Invalid { .. })
+        ));
+    }
     assert!(matches!(
         store.put_setting(String::new(), "v".into()).await,
         Err(StateError::Invalid { .. })
