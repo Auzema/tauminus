@@ -5,10 +5,9 @@
 
 ## Context
 
-Tauminus aims for parity with every Termius tier. Termius Team, Business, and
-Enterprise features need a central authority: team vaults with roles, access
-revocation, SSO, SCIM, shared session logs, audit logs, and live terminal
-sharing. Tauminus is local-first and asks for no account.
+Teams need shared vaults with roles, access revocation, SSO, SCIM, shared
+session logs, audit logs, and live terminal sharing. These features need a
+central authority. Tauminus is local-first and asks for no account.
 
 Personal sync works without a server. An encrypted blob in a git repo, an S3
 bucket, or a synced folder is enough for one person on several devices.

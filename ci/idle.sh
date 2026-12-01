@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Tauminus contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Measures one app idle, the same way for Tauminus and Termius:
+# Measures one app idle:
 #
 #   ci/idle.sh <label> <window title> <output dir> <command...>
 #
@@ -10,7 +10,7 @@
 #   xdotool on $DISPLAY; null on macOS, where reading windows needs a
 #   permission CI runners lack).
 # - rss_kib: RSS of the process tree 30 s after launch, shells left out,
-#   since Tauminus opens a local shell and Termius opens none. On macOS,
+#   since Tauminus opens a local shell. On macOS,
 #   WebKit's XPC processes are counted too: they are not the app's children.
 #
 # Writes <output dir>/idle-<label>.json.

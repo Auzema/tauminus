@@ -7,7 +7,6 @@ Inputs, in the run's output directory:
   report.json   written by the app's benchmark page (src/bench/run.ts)
   samples.csv   epoch_ms,app_kib,web_kib, one row a second, from the CI script
   launched_ms   epoch ms just before the app was started
-  termius.json  optional: {"window_ms": ..., "rss_kib": ...} for Termius
 
 Writes summary.json and summary.md next to them and prints the Markdown.
 """
@@ -82,9 +81,6 @@ def main(directory):
         summary["scenarios"].append(entry)
     if report.get("textSeconds") is not None:
         summary["textMiBPerSecond"] = round(500 / report["textSeconds"], 1)
-    termius_file = out / "termius.json"
-    if termius_file.exists():
-        summary["termius"] = json.loads(termius_file.read_text())
 
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     lines = [
@@ -98,8 +94,6 @@ def main(directory):
         lines.append(
             f"- Idle, one local tab: app {idle['appMiB']} MiB, webview {idle['webMiB']} MiB, total {idle['totalMiB']} MiB RSS"
         )
-    if "termius" in summary:
-        lines.append(f"- Termius on the same runner: {json.dumps(summary['termius'])}")
     lines += [
         "",
         "| Scenario | Done | Time | Frames per s | Dropped frames | Latency p50 / p95 / p99 / max | Webview RSS before / peak / after | Band after |",

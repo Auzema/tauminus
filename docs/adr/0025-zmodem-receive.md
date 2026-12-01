@@ -7,15 +7,13 @@
 
 v0.4 lists Zmodem and trzsz transfers. Running `sz FILE` on a host sends
 the file over the terminal itself, with no SFTP subsystem and through
-any jump host. SecureCRT and Xshell have it; Termius does not. A panel of
-two (architecture, security) and a spike against lrzsz 0.12.21 weighed
-where the protocol runs, which sessions carry it, and what a host may do
-before the user agrees.
+any jump host. A panel of two (architecture, security) and a spike against
+lrzsz 0.12.21 weighed where the protocol runs, which sessions carry it, and
+what a host may do before the user agrees.
 
-Tabby's CVE-2026-45036 is the case to avoid: its Zmodem code answered a
-host's offer on its own, so output that only looked like an offer (`cat`
-of a file, a crafted MOTD) started a transfer that wrote where the host
-chose.
+The case to avoid is a Zmodem receiver that answers a host's offer without
+the user acting. Output that only looks like an offer (`cat` of a file, a
+crafted MOTD) would then start a transfer that writes where the host chooses.
 
 This first slice receives (`sz` on the host). Sending with `rz`, and
 trzsz, come after it.

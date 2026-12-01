@@ -11,19 +11,17 @@ then pointed at the Hub for teams.
 
 Coding agents changed what developers run in a terminal. Claude Code, Codex,
 OpenCode, Gemini CLI and others now run for minutes or hours, ask for input,
-edit files and run commands. A group of apps manages them:
+edit files and run commands. Apps that manage them commonly offer:
 
-- Orca (MIT, desktop on macOS, Windows and Linux): any CLI agent, a git
-  worktree per task, a chat view or the raw CLI, diff review with line notes
-  sent back to the agent, notifications, SSH hosts, a remote server mode, a
-  cloud VM per worktree, iOS and Android apps, an in-app browser with Design
-  Mode, GitHub and Linear tasks, CI failures and PR comments sent to the agent,
-  Slack, Linear and GitHub bots, schedules, and a CLI agents use to create
-  worktrees.
-- Superset (Elastic License 2.0): a worktree per workspace, many agents,
-  remote hosts through a relay, an in-app browser, phone access, automations.
-- T3 Code: a GUI over the user's own agent subscriptions, supervised and
-  full-access modes, `@skill`, remote access.
+- Any CLI agent, a git worktree per task or workspace, many agents at once, a
+  chat view or the raw CLI, diff review with line notes sent back to the
+  agent, and notifications.
+- SSH hosts, a remote server mode or a relay, a cloud VM per worktree, phone
+  and tablet access, and supervised and full-access modes over the user's own
+  agent subscriptions.
+- An in-app browser with a design mode, GitHub and Linear tasks, CI failures
+  and PR comments sent to the agent, Slack, Linear and GitHub bots, schedules
+  and automations, `@skill`, and a CLI agents use to create worktrees.
 - Herdr (Apache 2.0): an agent multiplexer whose server runs on the remote
   machine, a local client, a desktop app on herdr-core.
 
@@ -34,8 +32,7 @@ in the Haven mockup.
 ## Decision
 
 Tauminus becomes a workspace for coding agents across many hosts. It covers
-every capability listed above, and builds on what Tauminus has that those apps
-do not:
+every capability listed above, and builds on what Tauminus already has:
 
 - SSH depth: ProxyJump chains, ProxyCommand, proxies, certificate authorities,
   `@revoked`, FIDO2 keys, ssh-agent and Pageant, Mosh, Telnet, Serial.

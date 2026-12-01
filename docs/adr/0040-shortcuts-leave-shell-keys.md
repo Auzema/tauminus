@@ -13,7 +13,7 @@ the program running in it:
   zle), and in Emacs-style editors.
 - `Ctrl+T` transposes characters in bash and zsh, and fzf binds it to file
   search.
-- On macOS, `⌘K` clears the scrollback in Terminal.app and iTerm2.
+- On macOS, `⌘K` clears the scrollback in terminals in general.
 
 An app shortcut on these keys is never sent to the shell, so a user loses an
 editing key they rely on many times a day. v0.1 already chose `Ctrl+Shift+P`

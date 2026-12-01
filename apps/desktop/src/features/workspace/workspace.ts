@@ -40,7 +40,7 @@ export interface WorkspaceSnapshot {
   readonly activeTabId: string | undefined;
 }
 
-/** Termius allows 16 panes per tab; more stop being readable on one screen. */
+/** More than 16 panes stop being readable on one screen. */
 export const MAX_PANES_PER_TAB = 16;
 /** Matches the backend's session limit (`SessionConfig::max_sessions`). */
 export const MAX_PANES = 64;

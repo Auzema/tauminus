@@ -20,7 +20,7 @@ pub const MAX_CONTROL_LINE: usize = 1 << 20;
 pub const MAX_REPLY_LINES: usize = 20_000;
 /// Most bytes of lines one reply keeps.
 pub(crate) const MAX_REPLY_BYTES: usize = 8 << 20;
-/// Longest `send-keys` command line, as iTerm2 keeps it: tmux has crashed
+/// Longest `send-keys` command line, kept short because tmux has crashed
 /// on longer ones.
 const MAX_COMMAND_LINE: usize = 1000;
 

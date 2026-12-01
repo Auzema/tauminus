@@ -5,7 +5,7 @@
 
 ## Context
 
-Termius users expect a host list with groups, tags and shared settings.
+Users expect a host list with groups, tags and shared settings.
 Most of them already have an `~/.ssh/config`. The list must survive
 crashes, a second window, and a damaged file, and nothing in it may let a
 compromised view run commands.

@@ -7,7 +7,7 @@
 
 A user typing into a production host can run `rm -rf`, `DROP TABLE`, or
 `kubectl delete` by mistake, or recall one from history with the wrong
-host in front. Termius has no guard. The guard has to see the line the
+host in front. The guard has to see the line the
 shell is about to run, decide whether it is dangerous, and ask before Enter
 reaches the server. It runs on every Enter, so it must answer in
 milliseconds, and a miss costs far more than a false alarm.

@@ -6,7 +6,7 @@
 # its own workload (apps/desktop/src/bench/run.ts) while ci/bench.sh or
 # ci/bench.ps1 samples memory; the job summary has the results, which go
 # into docs/benchmarks.md by hand. On Linux and macOS, ci/idle.sh also
-# measures Termius idle on the same runner. It runs by hand, or when the
+# measures Tauminus idle. It runs by hand, or when the
 # benchmark itself changes: a run takes about half an hour per platform.
 
 name: Bench
@@ -109,27 +109,6 @@ jobs:
         run: |
           pwsh ci/bench.ps1 target/release/tauminus-desktop.exe target/release bench-out
           Get-Content bench-out/summary.md | Add-Content $env:GITHUB_STEP_SUMMARY
-
-      # Termius publishes no checksums, so its version is printed instead. It
-      # runs on a throwaway runner that holds no secrets.
-      - name: Measure Termius idle (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          curl -fsSL -o termius.deb https://www.termius.com/download/linux/Termius.deb
-          dpkg-deb --field termius.deb Version
-          dpkg-deb -x termius.deb termius
-          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
-            bash ci/idle.sh termius Termius bench-out termius/opt/Termius/termius-app --no-sandbox
-          { echo; echo "Idle on this runner:"; cat bench-out/idle-*.json; } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Measure Termius idle (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          curl -fsSL -o termius.dmg https://www.termius.com/download/mac/Termius.dmg
-          hdiutil attach -nobrowse -mountpoint termius-volume termius.dmg
-          defaults read "$PWD/termius-volume/Termius.app/Contents/Info" CFBundleShortVersionString
-          bash ci/idle.sh termius Termius bench-out termius-volume/Termius.app/Contents/MacOS/Termius
-          { echo; echo "Idle on this runner:"; cat bench-out/idle-*.json; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the results
         if: always()

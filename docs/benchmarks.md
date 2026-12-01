@@ -141,9 +141,8 @@ Idle, one local tab, 30 s after launch:
 | Total | 370 MB | 208 MB |
 
 PSS splits shared libraries between the processes that map them, so it is
-the fairer total. Termius is not installed on this machine, so the
-comparison the roadmap asks for is still to do, as are the macOS and
-Windows webviews.
+the fairer total. The macOS and Windows webviews are not measured on
+this machine.
 
 ## 2026-10-22: all three webviews on GitHub runners (v0.1 exit criteria)
 
@@ -199,23 +198,21 @@ Against the targets:
   round stays within 50 MiB of RSS after the round before on every
   platform, and does not climb.
 
-### Idle next to Termius on the same runner
+### Idle, whole process tree
 
-`ci/idle.sh` starts each app the same way and reads the whole process tree
-30 s later, shells left out. Termius 10.2.1 from termius.com; its Windows
-download returned 404, so there is no Windows row. Five runs, four for
-the macOS DOM build:
+`ci/idle.sh` starts the app and reads the whole process tree 30 s later,
+shells left out. This is the total across the app and its webview
+processes, a different quantity from the webview-only RSS above. Five runs
+on 2026-10-22, four for the macOS DOM build:
 
-| Runner | Tauminus window | Termius window | Tauminus RSS | Termius RSS |
-|---|---|---|---|---|
-| Ubuntu 22.04 | 127 to 144 ms | 579 to 2277 ms | 369 to 372 MiB | 1407 to 1503 MiB |
-| macOS 15, WebGL | not readable on the runner | not readable | 256 to 265 MiB | 1073 to 1194 MiB |
-| macOS 15, DOM | not readable | not readable | 226 to 231 MiB | 1189 to 1211 MiB |
+| Runner | Window shown after launch | RSS |
+|---|---|---|
+| Ubuntu 22.04 | 127 to 144 ms | 369 to 372 MiB |
+| macOS 15, WebGL | not readable on the runner | 256 to 265 MiB |
+| macOS 15, DOM | not readable on the runner | 226 to 231 MiB |
 
-Tauminus shows its window 4 to 16 times sooner on Linux and uses about a
-quarter of Termius's memory idle. Cold start to the first shell output was
-855 ms on Linux, 3.9 to 6.0 s on macOS and 4.1 s on Windows runners, all
-unsigned first launches.
+Cold start to the first shell output was 855 ms on Linux, 3.9 to 6.0 s on
+macOS and 4.1 s on Windows runners, all unsigned first launches.
 
 ### What the benchmark found
 
