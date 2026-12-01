@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use rusqlite::{Connection, ErrorCode};
@@ -547,10 +548,13 @@ fn ten_thousand_tab_rows_load_within_the_budget() {
         }
         tx.commit().unwrap();
     }
-    let opened = open(&dir);
+    // The decoder the port uses, with a limit above the 2 000-tab bound: the
+    // public calls refuse a file this large (checked below).
+    let conn = super::connect(&dir.db()).ok().unwrap();
     let started = Instant::now();
-    let tabs = futures_block(opened.store.all_tabs()).unwrap();
+    let tabs = super::load_tabs(&conn, None, 20_000).unwrap();
     let took = started.elapsed();
+    drop(conn);
     assert_eq!(tabs.len(), 10_000);
     assert_eq!(tabs[0].id, "tab-00000");
     assert_eq!(tabs[9_999].id, "tab-09999");
@@ -560,6 +564,11 @@ fn ten_thousand_tab_rows_load_within_the_budget() {
         std::time::Duration::from_millis(50)
     };
     assert!(took < budget, "{took:?} against {budget:?}");
+    let opened = open(&dir);
+    assert!(matches!(
+        futures_block(opened.store.all_tabs()),
+        Err(StateError::Limit { max: 2_000, .. })
+    ));
 }
 
 #[test]
@@ -1269,7 +1278,7 @@ fn a_list_with_more_rows_than_its_cap_is_refused() {
             )
             .unwrap();
         }
-        for i in 0..=tauminus_app::state::MAX_TABS_LOADED {
+        for i in 0..=tauminus_app::state::MAX_TABS {
             tx.execute(
                 "INSERT INTO tabs (id, workspace_id, position, title) VALUES (?1, 'w1', 0, 't')",
                 [format!("t{i:05}")],
@@ -1299,4 +1308,302 @@ fn a_list_with_more_rows_than_its_cap_is_refused() {
         futures_block(store.workspaces()),
         Err(StateError::Limit { .. })
     ));
+}
+
+// Review round: identity, foreign files, admission, startup budgets.
+
+#[cfg(unix)]
+#[test]
+fn an_archive_name_that_links_to_the_active_file_is_not_a_finished_move() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new("archive-symlink");
+    fs::create_dir_all(&dir.0).unwrap();
+    write_record(&dir, 1, &[]);
+    fs::write(dir.db(), garbage()).unwrap();
+    let archive = dir.0.join(format!("state.db.broken-{STAMP}"));
+    symlink(dir.db(), &archive).unwrap();
+    let error = open_err(&dir);
+    assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
+    assert_eq!(
+        fs::read(dir.db()).unwrap(),
+        garbage(),
+        "the active file stays"
+    );
+    assert!(
+        fs::symlink_metadata(&archive)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    // A dangling link at the archive name is a collision too, not free.
+    fs::remove_file(&archive).unwrap();
+    symlink(dir.0.join("nowhere"), &archive).unwrap();
+    assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+    assert_eq!(fs::read(dir.db()).unwrap(), garbage());
+}
+
+#[test]
+fn two_distinct_files_under_both_names_are_a_collision_not_a_finished_move() {
+    // Platform neutral: where no hard link is made, this is the only way
+    // both names can exist, and recovery must keep both.
+    let dir = Dir::new("both-distinct");
+    fs::create_dir_all(&dir.0).unwrap();
+    write_record(&dir, 1, &[]);
+    fs::write(dir.db(), garbage()).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), b"older").unwrap();
+    assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+    assert_eq!(fs::read(dir.db()).unwrap(), garbage());
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        b"older"
+    );
+}
+
+#[test]
+fn a_table_named_like_sqlites_own_does_not_pass_as_one() {
+    let dir = Dir::new("sqlitedata");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sqlitedata (x TEXT); INSERT INTO sqlitedata VALUES ('theirs');",
+        )
+        .unwrap();
+    }
+    let original = fs::read(dir.db()).unwrap();
+    let opened = open(&dir);
+    assert!(opened.notice.is_some(), "a foreign file is quarantined");
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        original,
+        "the preserved copy is byte-identical to what was found"
+    );
+}
+
+#[test]
+fn inspecting_a_foreign_wal_database_writes_nothing_to_it() {
+    // A version 0 file in WAL mode with committed frames that are not
+    // checkpointed. Closing a connection would checkpoint them into the main
+    // file, so the connection must be set not to.
+    let dir = Dir::new("foreign-wal");
+    let source = Dir::new("foreign-wal-source");
+    fs::create_dir_all(&source.0).unwrap();
+    fs::create_dir_all(&dir.0).unwrap();
+    let conn = Connection::open(source.db()).unwrap();
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))
+        .unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sqlitedata (x TEXT); INSERT INTO sqlitedata VALUES ('theirs');",
+    )
+    .unwrap();
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        fs::copy(source.0.join(name), dir.0.join(name)).unwrap();
+    }
+    drop(conn);
+    let main = fs::read(dir.db()).unwrap();
+    let wal = fs::read(dir.0.join("state.db-wal")).unwrap();
+    assert_ne!(wal.len(), 0);
+
+    match super::connect(&dir.db()) {
+        Err(super::Failure::Corrupt(_)) => {}
+        Err(super::Failure::Error(e)) => panic!("{e:?}"),
+        Ok(_) => panic!("a foreign file was adopted"),
+    }
+    assert_eq!(
+        fs::read(dir.db()).unwrap(),
+        main,
+        "the main file is untouched"
+    );
+    assert_eq!(fs::read(dir.0.join("state.db-wal")).unwrap(), wal);
+
+    let opened = open(&dir);
+    assert!(opened.notice.is_some());
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        main
+    );
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
+        wal
+    );
+}
+
+#[test]
+fn the_queue_holds_a_bounded_number_of_payload_bytes() {
+    let dir = Dir::new("pending-bytes");
+    let store = open(&dir).store;
+    store.set_pending_budget(1024 * 1024);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let blocker = store.run(move |_| {
+        started_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        Ok(())
+    });
+    started_rx.recv().unwrap();
+
+    let layout = "x".repeat(60_000);
+    let mut queued = Vec::new();
+    let mut first_busy = None;
+    for i in 0..30 {
+        let call = store.put_layout(tauminus_app::state::DeviceClass::Phone, layout.clone());
+        // A refused call is already complete; a queued one waits for the
+        // blocked writer.
+        match poll_once(call) {
+            Some(result) => {
+                assert_eq!(result, Err(StateError::Busy));
+                first_busy.get_or_insert(i);
+            }
+            None => queued.push(i),
+        }
+    }
+    assert_eq!(
+        first_busy,
+        Some(17),
+        "1 MiB holds 17 layouts of 60 000 bytes"
+    );
+    assert_eq!(store.pending.load(Ordering::Relaxed), 17 * 60_000);
+
+    // A call that is alone over the budget is a limit, not a wait.
+    store.set_pending_budget(1000);
+    assert!(matches!(
+        futures_block(store.put_layout(tauminus_app::state::DeviceClass::Desktop, layout.clone())),
+        Err(StateError::Limit { .. })
+    ));
+    // A payload over its own bound is refused before it is queued.
+    store.set_pending_budget(1024 * 1024);
+    let over = "x".repeat(tauminus_app::state::MAX_LAYOUT_BYTES + 1);
+    let before = store.pending.load(Ordering::Relaxed);
+    assert!(matches!(
+        futures_block(store.put_layout(tauminus_app::state::DeviceClass::Desktop, over)),
+        Err(StateError::Limit {
+            what: "device layout",
+            ..
+        })
+    ));
+    assert_eq!(store.pending.load(Ordering::Relaxed), before);
+
+    release_tx.send(()).unwrap();
+    futures_block(blocker).unwrap();
+    // Drain: a call after the queue empties is admitted again.
+    futures_block(store.workspaces()).unwrap();
+    assert_eq!(store.pending.load(Ordering::Relaxed), 0);
+    futures_block(store.put_layout(tauminus_app::state::DeviceClass::Desktop, layout)).unwrap();
+}
+
+/// Polls a future once: its output if it is already complete.
+fn poll_once<T>(mut call: tauminus_app::ports::BoxFuture<'_, T>) -> Option<T> {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match call.as_mut().poll(&mut context) {
+        std::task::Poll::Ready(value) => Some(value),
+        std::task::Poll::Pending => None,
+    }
+}
+
+fn sparse(path: &std::path::Path, len: u64) {
+    fs::File::create(path).unwrap().set_len(len).unwrap();
+}
+
+#[test]
+fn an_oversize_database_is_neither_copied_nor_read_and_start_empty_renames_it() {
+    let dir = Dir::new("oversize-db");
+    fs::create_dir_all(&dir.0).unwrap();
+    let size = files::MAX_COPY_DB_BYTES + 1;
+    sparse(&dir.db(), size);
+    let error = open_err(&dir);
+    assert_eq!(
+        error,
+        StateError::TooLarge {
+            file: "state.db".into(),
+            bytes: size,
+            max: files::MAX_COPY_DB_BYTES
+        }
+    );
+    assert_eq!(fs::metadata(dir.db()).unwrap().len(), size, "left in place");
+    assert!(
+        dir.names().iter().all(|n| !n.contains("broken")),
+        "{:?}",
+        dir.names()
+    );
+
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    assert!(opened.notice.is_some());
+    assert_eq!(
+        fs::metadata(dir.0.join(format!("state.db.broken-{STAMP}")))
+            .unwrap()
+            .len(),
+        size,
+        "set aside by renaming, not read"
+    );
+}
+
+#[test]
+fn an_oversize_wal_is_refused_unread_and_start_empty_sets_it_aside() {
+    let dir = Dir::new("oversize-wal");
+    seeded(&dir);
+    let size = files::MAX_COPY_WAL_BYTES + 1;
+    sparse(&dir.0.join("state.db-wal"), size);
+    let before = fs::read(dir.db()).unwrap();
+    assert!(matches!(
+        open_err(&dir),
+        StateError::TooLarge { ref file, .. } if file == "state.db-wal"
+    ));
+    assert_eq!(fs::read(dir.db()).unwrap(), before);
+    assert_eq!(
+        fs::metadata(dir.0.join("state.db-wal")).unwrap().len(),
+        size
+    );
+
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    assert_eq!(opened.notice.unwrap().files.len(), 2);
+    assert_eq!(
+        fs::metadata(dir.0.join(format!("state.db.broken-{STAMP}-wal")))
+            .unwrap()
+            .len(),
+        size
+    );
+}
+
+#[test]
+fn an_oversize_quarantine_record_is_not_read_and_start_empty_moves_it_aside() {
+    let dir = Dir::new("oversize-record");
+    fs::create_dir_all(&dir.0).unwrap();
+    let size = files::MAX_RECORD_BYTES + 1;
+    sparse(&dir.0.join("state.db.quarantine"), size);
+    assert!(matches!(
+        open_err(&dir),
+        StateError::TooLarge { ref file, .. } if file == "state.db.quarantine"
+    ));
+    assert!(!dir.db().exists());
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    assert!(
+        opened
+            .notice
+            .unwrap()
+            .files
+            .contains(&format!("state.db.quarantine.broken-{STAMP}"))
+    );
+    assert_eq!(fs::metadata(aside(&dir, STAMP)).unwrap().len(), size);
+}
+
+#[test]
+fn a_record_keeps_only_its_latest_paths() {
+    let dir = Dir::new("record-cap");
+    fs::create_dir_all(&dir.0).unwrap();
+    let paths: Vec<String> = (0..100)
+        .map(|i| format!("/x/state.db.broken-{i}"))
+        .collect();
+    let record = files::Record {
+        phase: files::Phase::Creating,
+        stamp: STAMP.into(),
+        paths,
+    };
+    files::notice_pending(&dir.0, record).unwrap();
+    let read = files::read_record(&dir.0).unwrap().unwrap();
+    assert_eq!(read.paths.len(), 64);
+    assert_eq!(read.paths.last().unwrap(), "/x/state.db.broken-99");
+    assert_eq!(read.paths[0], "/x/state.db.broken-36");
 }

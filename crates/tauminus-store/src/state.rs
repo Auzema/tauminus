@@ -54,7 +54,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -68,9 +68,9 @@ use tauminus_app::state::{
     DeviceClass, InventoryCacheRecord, MAX_ID_BYTES, MAX_INVENTORY_BYTES, MAX_INVENTORY_HOSTS,
     MAX_LAYOUT_BYTES, MAX_MAPPINGS, MAX_NAME_BYTES, MAX_PANE_TREE_BYTES, MAX_PATH_BYTES,
     MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTING_BYTES,
-    MAX_SETTINGS, MAX_TABS, MAX_TABS_LOADED, MAX_WORKSPACES, QuarantineNotice, RecentRecord,
-    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, check_inventory, check_key,
-    check_layout, check_pane_tree, check_replacement, check_seen, check_setting,
+    MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, QuarantineNotice, RecentRecord, SessionRecord,
+    StateError, StateStore, TabRecord, WorkspaceRecord, check_inventory, check_key, check_layout,
+    check_pane_tree, check_replacement, check_seen, check_setting,
 };
 
 mod files;
@@ -82,6 +82,10 @@ use files::{Cause, Health, Phase, Record, state_error};
 
 /// Jobs the writer's queue holds before a call fails with `Busy`.
 pub const QUEUE_JOBS: usize = 1024;
+/// Bytes of payload the queue may hold at once, next to the job count. The
+/// largest single call (a replacement of 2 000 tabs with 64 KiB pane trees)
+/// is about 150 MB, so one such call fits and a second waits for it.
+pub const PENDING_BYTES: usize = 256 * 1024 * 1024;
 /// How long one job may run before SQLite is told to interrupt it.
 pub const JOB_BUDGET: Duration = Duration::from_secs(10);
 
@@ -105,6 +109,9 @@ pub struct SqliteStateStore {
     writer: Option<JoinHandle<()>>,
     /// How long a job may run, in milliseconds.
     budget_ms: Arc<AtomicU64>,
+    /// Payload bytes of the jobs in the queue, and the most it may hold.
+    pending: Arc<AtomicUsize>,
+    pending_budget: Arc<AtomicUsize>,
     /// Held until the store is dropped; declared last so it drops last.
     _lock: File,
 }
@@ -256,6 +263,8 @@ impl SqliteStateStore {
             queue: Some(queue),
             writer,
             budget_ms,
+            pending: Arc::new(AtomicUsize::new(0)),
+            pending_budget: Arc::new(AtomicUsize::new(PENDING_BYTES)),
             _lock: lock,
         }
     }
@@ -266,8 +275,26 @@ impl SqliteStateStore {
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, StateError> + Send + 'static,
     ) -> BoxFuture<'_, Result<T, StateError>> {
+        self.run_sized(0, work)
+    }
+
+    /// [`run`](Self::run) for a call that carries `bytes` of payload. The
+    /// bytes count against [`PENDING_BYTES`] from admission until the job has
+    /// run or was dropped: past the budget the call fails with `Busy`, or
+    /// with `Limit` when it alone is over the budget. The caller has checked
+    /// the payload's bounds first, so a refused call is never queued.
+    fn run_sized<T: Send + 'static>(
+        &self,
+        bytes: usize,
+        work: impl FnOnce(&mut Connection) -> Result<T, StateError> + Send + 'static,
+    ) -> BoxFuture<'_, Result<T, StateError>> {
+        let reservation = match self.reserve(bytes) {
+            Ok(reservation) => reservation,
+            Err(error) => return Box::pin(std::future::ready(Err(error))),
+        };
         let (reply, answer) = tokio::sync::oneshot::channel();
         let job: Job = Box::new(move |conn| {
+            let _held = reservation;
             let _ = reply.send(work(conn));
         });
         let sent = match &self.queue {
@@ -282,6 +309,42 @@ impl SqliteStateStore {
             sent?;
             answer.await.unwrap_or(Err(StateError::Closed))
         })
+    }
+
+    fn reserve(&self, bytes: usize) -> Result<Reservation, StateError> {
+        let budget = self.pending_budget.load(Ordering::Relaxed);
+        if bytes > budget {
+            return Err(StateError::Limit {
+                what: "bytes of one call",
+                max: budget,
+            });
+        }
+        let mut current = self.pending.load(Ordering::Relaxed);
+        loop {
+            if current.saturating_add(bytes) > budget {
+                return Err(StateError::Busy);
+            }
+            match self.pending.compare_exchange_weak(
+                current,
+                current + bytes,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Ok(Reservation {
+                        pending: Arc::clone(&self.pending),
+                        bytes,
+                    });
+                }
+                Err(seen) => current = seen,
+            }
+        }
+    }
+
+    /// Sets the payload bytes the queue may hold. The default is
+    /// [`PENDING_BYTES`].
+    pub fn set_pending_budget(&self, bytes: usize) {
+        self.pending_budget.store(bytes, Ordering::Relaxed);
     }
 
     /// Sets how long one job may run before it is interrupted. The default is
@@ -301,6 +364,52 @@ impl Drop for SqliteStateStore {
             let _ = writer.join();
         }
     }
+}
+
+/// Payload bytes held against the queue's budget until dropped.
+struct Reservation {
+    pending: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.pending.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+/// A call refused before it was queued.
+fn refuse<T: Send + 'static>(error: StateError) -> BoxFuture<'static, Result<T, StateError>> {
+    Box::pin(std::future::ready(Err(error)))
+}
+
+/// Checks a call's bounds before it is queued, so an invalid payload is
+/// never held by the queue.
+macro_rules! early {
+    ($check:expr) => {
+        match $check {
+            Ok(value) => value,
+            Err(error) => return refuse(error),
+        }
+    };
+}
+
+fn tab_bytes(tab: &TabRecord) -> usize {
+    len(&tab.id)
+        + len(&tab.workspace_id)
+        + opt(tab.host_id.as_deref())
+        + opt(tab.project_id.as_deref())
+        + opt(tab.folder.as_deref())
+        + opt(tab.session_id.as_deref())
+        + len(&tab.title)
+}
+
+fn len(text: &str) -> usize {
+    text.len()
+}
+
+fn opt(text: Option<&str>) -> usize {
+    text.map_or(0, str::len)
 }
 
 fn now_secs() -> u64 {
@@ -459,20 +568,28 @@ fn connect(path: &Path) -> Result<Connection, Failure> {
     let flags = OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut conn = Connection::open_with_flags(path, flags).map_err(|e| setup_failure(&e))?;
     harden(&conn).map_err(|e| setup_failure(&e))?;
+    // Until the file has passed inspection, closing the connection must not
+    // checkpoint its WAL into it.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(|e| setup_failure(&e))?;
     conn.busy_timeout(Duration::from_secs(2))
         .map_err(|e| setup_failure(&e))?;
     conn.pragma_update(None, "foreign_keys", true)
         .map_err(|e| setup_failure(&e))?;
-    conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
-        .map_err(|e| setup_failure(&e))?;
-    conn.pragma_update(None, "synchronous", "NORMAL")
-        .map_err(|e| setup_failure(&e))?;
+    // Read-only inspection comes before anything that writes: a foreign file
+    // must reach quarantine byte for byte as it was found.
     let version = schema::version(&conn).map_err(|e| setup_failure(&e))?;
     if version == 0 && schema::foreign(&conn).map_err(|e| setup_failure(&e))? {
         return Err(Failure::Corrupt(
             "the file holds tables this store did not create".into(),
         ));
     }
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
+        .map_err(|e| setup_failure(&e))?;
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
+        .map_err(|e| setup_failure(&e))?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(|e| setup_failure(&e))?;
     if let Err(error) = schema::migrate(&mut conn, schema::MIGRATIONS) {
         return Err(judge_migration(&conn, &error));
     }
@@ -750,17 +867,47 @@ fn upsert_pane_tree(tx: &Transaction<'_>, tab_id: &str, tree: &str) -> Result<()
     Ok(())
 }
 
+/// Loads tab rows, at most `limit`; one more is [`StateError::Limit`]. The
+/// port calls it with `MAX_TABS`, ADR 0042's read-back bound; the 10 000-row
+/// timing test calls it with a larger `limit`. One workspace's tabs come in
+/// position order from the index; all tabs come from a table scan in id order
+/// and one in-memory sort, cheaper than a lookup per row for the same order.
+/// O(rows) plus O(n log n) for the sort.
+fn load_tabs(
+    conn: &Connection,
+    workspace_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<TabRecord>, StateError> {
+    if let Some(workspace_id) = workspace_id {
+        let sql = tab_query("WHERE workspace_id = ?1 ORDER BY position, id", limit);
+        let mut statement = db(conn.prepare_cached(&sql))?;
+        let rows = db(statement.query_map([workspace_id], tab_from))?;
+        return capped(rows, limit, "tabs");
+    }
+    let sql = tab_query("", limit);
+    let mut statement = db(conn.prepare_cached(&sql))?;
+    let rows = db(statement.query_map([], tab_from))?;
+    let mut tabs = capped(rows, limit, "tabs")?;
+    tabs.sort_unstable_by(|a, b| {
+        (&a.workspace_id, a.position, &a.id).cmp(&(&b.workspace_id, b.position, &b.id))
+    });
+    Ok(tabs)
+}
+
 impl StateStore for SqliteStateStore {
     fn put_workspace(&self, w: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            w.check()?;
-            write(conn, |tx| {
-                if !exists(tx, "SELECT 1 FROM workspaces WHERE id = ?1", &w.id)? {
-                    room(tx, "workspaces", MAX_WORKSPACES, "workspaces")?;
-                }
-                upsert_workspace(tx, &w)
-            })
-        })
+        early!(w.check());
+        self.run_sized(
+            len(&w.id) + len(&w.name) + opt(w.active_tab.as_deref()),
+            move |conn| {
+                write(conn, |tx| {
+                    if !exists(tx, "SELECT 1 FROM workspaces WHERE id = ?1", &w.id)? {
+                        room(tx, "workspaces", MAX_WORKSPACES, "workspaces")?;
+                    }
+                    upsert_workspace(tx, &w)
+                })
+            },
+        )
     }
 
     fn workspaces(&self) -> BoxFuture<'_, Result<Vec<WorkspaceRecord>, StateError>> {
@@ -798,8 +945,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn put_tab(&self, tab: TabRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            tab.check()?;
+        early!(tab.check());
+        self.run_sized(tab_bytes(&tab), move |conn| {
             write(conn, |tx| {
                 if !exists(
                     tx,
@@ -817,30 +964,11 @@ impl StateStore for SqliteStateStore {
     }
 
     fn tabs(&self, workspace_id: String) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>> {
-        self.run(move |conn| {
-            let sql = tab_query(
-                "WHERE workspace_id = ?1 ORDER BY position, id",
-                MAX_TABS_LOADED,
-            );
-            let mut statement = db(conn.prepare_cached(&sql))?;
-            let rows = db(statement.query_map([&workspace_id], tab_from))?;
-            capped(rows, MAX_TABS_LOADED, "tabs")
-        })
+        self.run(move |conn| load_tabs(conn, Some(&workspace_id), MAX_TABS))
     }
 
     fn all_tabs(&self) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>> {
-        self.run(|conn| {
-            // A table scan in id order, then one sort in memory: cheaper
-            // than 10 000 index-to-row lookups for the same order.
-            let sql = tab_query("", MAX_TABS_LOADED);
-            let mut statement = db(conn.prepare_cached(&sql))?;
-            let rows = db(statement.query_map([], tab_from))?;
-            let mut tabs = capped(rows, MAX_TABS_LOADED, "tabs")?;
-            tabs.sort_unstable_by(|a, b| {
-                (&a.workspace_id, a.position, &a.id).cmp(&(&b.workspace_id, b.position, &b.id))
-            });
-            Ok(tabs)
-        })
+        self.run(|conn| load_tabs(conn, None, MAX_TABS))
     }
 
     fn replace_workspace(
@@ -849,8 +977,16 @@ impl StateStore for SqliteStateStore {
         tabs: Vec<TabRecord>,
         pane_trees: Vec<(String, String)>,
     ) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            check_replacement(&workspace, &tabs, &pane_trees)?;
+        early!(check_replacement(&workspace, &tabs, &pane_trees));
+        let bytes = len(&workspace.id)
+            + len(&workspace.name)
+            + opt(workspace.active_tab.as_deref())
+            + tabs.iter().map(tab_bytes).sum::<usize>()
+            + pane_trees
+                .iter()
+                .map(|(id, tree)| len(id) + len(tree))
+                .sum::<usize>();
+        self.run_sized(bytes, move |conn| {
             write(conn, |tx| {
                 if !exists(tx, "SELECT 1 FROM workspaces WHERE id = ?1", &workspace.id)? {
                     room(tx, "workspaces", MAX_WORKSPACES, "workspaces")?;
@@ -892,9 +1028,9 @@ impl StateStore for SqliteStateStore {
     }
 
     fn put_pane_tree(&self, tab_id: String, tree: String) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            check_key("tab id", &tab_id)?;
-            check_pane_tree(&tree)?;
+        early!(check_key("tab id", &tab_id));
+        early!(check_pane_tree(&tree));
+        self.run_sized(len(&tab_id) + len(&tree), move |conn| {
             write(conn, |tx| {
                 if !exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab_id)? {
                     return Err(StateError::Missing("tab"));
@@ -922,8 +1058,8 @@ impl StateStore for SqliteStateStore {
         class: DeviceClass,
         layout: String,
     ) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            check_layout(&layout)?;
+        early!(check_layout(&layout));
+        self.run_sized(len(&layout), move |conn| {
             db(conn.execute(
                 "INSERT INTO device_layouts (class, layout) VALUES (?1, ?2)
                  ON CONFLICT (class) DO UPDATE SET layout = excluded.layout",
@@ -947,8 +1083,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn put_setting(&self, id: String, value: String) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            check_setting(&id, &value)?;
+        early!(check_setting(&id, &value));
+        self.run_sized(len(&id) + len(&value), move |conn| {
             write(conn, |tx| {
                 if !exists(tx, "SELECT 1 FROM device_settings WHERE id = ?1", &id)? {
                     room(tx, "device_settings", MAX_SETTINGS, "settings")?;
@@ -994,14 +1130,16 @@ impl StateStore for SqliteStateStore {
     }
 
     fn put_session(&self, s: SessionRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            s.check()?;
-            write(conn, |tx| {
-                if !exists(tx, "SELECT 1 FROM sessions WHERE id = ?1", &s.id)? {
-                    room(tx, "sessions", MAX_SESSIONS, "session records")?;
-                }
-                db(tx.execute(
-                    "INSERT INTO sessions (id, host_id, kind, status, created_ms, updated_ms)
+        early!(s.check());
+        self.run_sized(
+            len(&s.id) + len(&s.host_id) + len(&s.kind) + opt(s.status.as_deref()),
+            move |conn| {
+                write(conn, |tx| {
+                    if !exists(tx, "SELECT 1 FROM sessions WHERE id = ?1", &s.id)? {
+                        room(tx, "sessions", MAX_SESSIONS, "session records")?;
+                    }
+                    db(tx.execute(
+                        "INSERT INTO sessions (id, host_id, kind, status, created_ms, updated_ms)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT (id) DO UPDATE SET
                         host_id = excluded.host_id,
@@ -1009,18 +1147,19 @@ impl StateStore for SqliteStateStore {
                         status = excluded.status,
                         created_ms = excluded.created_ms,
                         updated_ms = excluded.updated_ms",
-                    params![
-                        s.id,
-                        s.host_id,
-                        s.kind,
-                        s.status,
-                        s.created_ms,
-                        s.updated_ms
-                    ],
-                ))?;
-                Ok(())
-            })
-        })
+                        params![
+                            s.id,
+                            s.host_id,
+                            s.kind,
+                            s.status,
+                            s.created_ms,
+                            s.updated_ms
+                        ],
+                    ))?;
+                    Ok(())
+                })
+            },
+        )
     }
 
     fn session(&self, id: String) -> BoxFuture<'_, Result<Option<SessionRecord>, StateError>> {
@@ -1045,8 +1184,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn note_seen(&self, session_id: String, seq: u64) -> BoxFuture<'_, Result<u64, StateError>> {
+        let seq = early!(check_seen(&session_id, seq));
         self.run(move |conn| {
-            let seq = check_seen(&session_id, seq)?;
             write(conn, |tx| {
                 if !exists(
                     tx,
@@ -1095,9 +1234,9 @@ impl StateStore for SqliteStateStore {
         session_id: String,
         project_id: String,
     ) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            check_key("session id", &session_id)?;
-            check_key("project id", &project_id)?;
+        early!(check_key("session id", &session_id));
+        early!(check_key("project id", &project_id));
+        self.run_sized(len(&session_id) + len(&project_id), move |conn| {
             write(conn, |tx| {
                 if !exists(
                     tx,
@@ -1157,8 +1296,8 @@ impl StateStore for SqliteStateStore {
         host_id: String,
         entry: InventoryCacheRecord,
     ) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            check_inventory(&host_id, &entry)?;
+        early!(check_inventory(&host_id, &entry));
+        self.run_sized(len(&host_id) + len(&entry.payload), move |conn| {
             write(conn, |tx| {
                 if !exists(
                     tx,
@@ -1215,8 +1354,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn push_recent(&self, recent: RecentRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(move |conn| {
-            recent.check()?;
+        early!(recent.check());
+        self.run_sized(len(&recent.kind) + len(&recent.item), move |conn| {
             write(conn, |tx| {
                 if !exists(tx, "SELECT 1 FROM recents WHERE kind = ?1", &recent.kind)? {
                     let kinds: i64 = db(tx.query_row(

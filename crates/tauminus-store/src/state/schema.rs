@@ -160,7 +160,10 @@ pub(super) fn verify(conn: &Connection) -> rusqlite::Result<Option<String>> {
 /// store.
 pub(super) fn foreign(conn: &Connection) -> rusqlite::Result<bool> {
     let user_objects: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+        // The reserved prefix is matched literally: in LIKE the underscore
+        // matches any character, so a table named `sqlitedata` would pass
+        // as one of SQLite's own.
+        "SELECT COUNT(*) FROM sqlite_master WHERE substr(name, 1, 7) <> 'sqlite_'",
         [],
         |row| row.get(0),
     )?;

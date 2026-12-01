@@ -64,11 +64,6 @@ pub const MAX_MAPPINGS: usize = 10_000;
 pub const MAX_INVENTORY_HOSTS: usize = 2_000;
 /// Bytes of one cached inventory.
 pub const MAX_INVENTORY_BYTES: usize = 32 * 1024;
-/// Tab rows a load returns. Writes stop at [`MAX_TABS`]; a file edited by
-/// hand or by another program may hold more, and a load of it is refused
-/// past this bound instead of reading without limit. It is five times the
-/// write bound, enough for the 10 000-row load budget.
-pub const MAX_TABS_LOADED: usize = 10_000;
 /// Recents kept per kind; the oldest drop first.
 pub const MAX_RECENTS_PER_KIND: usize = 50;
 /// Distinct recents kinds.
@@ -117,6 +112,10 @@ pub enum StateError {
     /// The store's writer is gone.
     #[error("the workspace store is closed")]
     Closed,
+    /// A file is over the size the store reads or copies at startup. It was
+    /// left as it is, unread; starting empty sets it aside by renaming it.
+    #[error("{file} is {bytes} bytes, over the limit of {max}")]
+    TooLarge { file: String, bytes: u64, max: u64 },
     /// Another window or process has the workspace file open.
     #[error("the workspace file is open in another window")]
     InUse,
@@ -217,8 +216,9 @@ pub trait StateStore: Send + Sync + 'static {
     fn put_tab(&self, tab: TabRecord) -> BoxFuture<'_, Result<(), StateError>>;
     /// One workspace's tabs, in position order, then id.
     fn tabs(&self, workspace_id: String) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>>;
-    /// Every tab, by workspace id, position, id. The bound applies to writes;
-    /// a load returns what the file holds.
+    /// Every tab, by workspace id, position, id. A file that holds more than
+    /// `MAX_TABS` is refused with `Limit`, so the restore path sees a bounded
+    /// list (ADR 0042).
     fn all_tabs(&self) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>>;
     /// Replaces one workspace in a single transaction: the workspace row, all
     /// its tabs (the old ones are removed) and the pane trees given by tab id.

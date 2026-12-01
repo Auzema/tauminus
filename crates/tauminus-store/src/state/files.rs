@@ -15,6 +15,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use tauminus_app::state::{QuarantineNotice, StateError};
 
@@ -157,6 +158,57 @@ impl Drop for Scratch {
     }
 }
 
+/// Largest copy made for the check, by file: the database matches the page
+/// limit, the WAL is generous for one checkpoint interval, the shm is a
+/// fixed-size index.
+const COPY_BUDGETS: [(&str, u64); 3] = [
+    ("", MAX_COPY_DB_BYTES),
+    ("-wal", MAX_COPY_WAL_BYTES),
+    ("-shm", MAX_COPY_SHM_BYTES),
+];
+/// The database's budget equals the size the store lets SQLite grow to.
+pub(super) const MAX_COPY_DB_BYTES: u64 = 512 * 1024 * 1024;
+pub(super) const MAX_COPY_WAL_BYTES: u64 = 128 * 1024 * 1024;
+pub(super) const MAX_COPY_SHM_BYTES: u64 = 1024 * 1024;
+/// Time the check of the copy may take before SQLite is interrupted.
+const DIAGNOSE_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+/// The quarantine record is read whole; it is far smaller than this.
+pub(super) const MAX_RECORD_BYTES: u64 = 1024 * 1024;
+/// Preserved paths a record keeps. Older ones stay on disk and drop out of
+/// the notice, so the record cannot grow without bound.
+const MAX_RECORD_PATHS: usize = 64;
+
+/// Copies at most `max` bytes of `from` to `to`, mode 0600. A missing source
+/// is skipped; a source that turns out larger than `max` while copying is
+/// [`StateError::TooLarge`].
+fn copy_bounded(from: &Path, to: &Path, max: u64) -> Result<(), StateError> {
+    use std::io::Read as _;
+    let mut source = match fs::File::open(from) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(copy_failure(from, &e)),
+    };
+    let mut target = create_new_private(to).map_err(|e| copy_failure(to, &e))?;
+    let copied = std::io::copy(&mut (&mut source).take(max + 1), &mut target)
+        .map_err(|e| copy_failure(from, &e))?;
+    if copied > max {
+        return Err(StateError::TooLarge {
+            file: short_name(from),
+            bytes: copied,
+            max,
+        });
+    }
+    Ok(())
+}
+
+fn copy_failure(path: &Path, error: &std::io::Error) -> StateError {
+    tracing::warn!(path = %path.display(), %error, "cannot copy to check");
+    StateError::Unavailable(format!(
+        "{} could not be copied to be checked",
+        short_name(path)
+    ))
+}
+
 /// Examines the database in `dir` on a copy of `state.db`, `state.db-wal` and
 /// `state.db-shm`, whichever exist. SQLite creates or rewrites the `-shm`
 /// and creates the `-wal` even for a read-only connection, so looking at the
@@ -170,33 +222,38 @@ impl Drop for Scratch {
 /// when the files cannot be examined for a reason that says nothing about
 /// them.
 pub(super) fn diagnose(dir: &Path) -> Result<Health, StateError> {
-    let scratch = Scratch::new()?;
-    for suffix in SUFFIXES {
-        let from = dir.join(format!("{DB}{suffix}"));
-        let to = scratch.0.join(format!("{DB}{suffix}"));
-        match fs::copy(&from, &to) {
-            Ok(_) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    let _ = fs::set_permissions(&to, fs::Permissions::from_mode(0o600));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                tracing::warn!(path = %from.display(), error = %e, "cannot copy to check");
-                return Err(StateError::Unavailable(format!(
-                    "{} could not be copied to be checked",
-                    short_name(&from)
-                )));
-            }
+    // Sizes first, without following links and without reading: a file over
+    // its budget is neither copied nor opened.
+    for (suffix, max) in COPY_BUDGETS {
+        let path = dir.join(format!("{DB}{suffix}"));
+        if let Ok(meta) = fs::symlink_metadata(&path)
+            && meta.len() > max
+        {
+            return Err(StateError::TooLarge {
+                file: short_name(&path),
+                bytes: meta.len(),
+                max,
+            });
         }
     }
-    let conn =
+    let scratch = Scratch::new()?;
+    for (suffix, max) in COPY_BUDGETS {
+        let from = dir.join(format!("{DB}{suffix}"));
+        let to = scratch.0.join(format!("{DB}{suffix}"));
+        copy_bounded(&from, &to, max)?;
+    }
+    let mut conn =
         match Connection::open_with_flags(scratch.0.join(DB), OpenFlags::SQLITE_OPEN_READ_WRITE) {
             Ok(conn) => conn,
             Err(e) => return judge(&e),
         };
+    // The copy is examined with the same distrust as the real file, and the
+    // whole check has a time budget.
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    let _ = conn.pragma_update(None, "cell_size_check", true);
+    let started = std::time::Instant::now();
+    let _ = conn.progress_handler(1000, Some(move || started.elapsed() > DIAGNOSE_BUDGET));
     let version = match schema::version(&conn) {
         Ok(version) => version,
         Err(e) => return judge(&e),
@@ -244,7 +301,7 @@ fn judge(error: &rusqlite::Error) -> Result<Health, StateError> {
 
 /// `None` when `PRAGMA integrity_check` says `ok`, else its first complaint.
 pub(super) fn integrity(conn: &Connection) -> rusqlite::Result<Option<String>> {
-    let mut statement = conn.prepare("PRAGMA integrity_check")?;
+    let mut statement = conn.prepare("PRAGMA integrity_check(1)")?;
     let mut rows = statement.query([])?;
     let mut first = None;
     if let Some(row) = rows.next()? {
@@ -348,6 +405,15 @@ impl Record {
 /// The record cannot be read or is not one. The store stays closed.
 pub(super) fn read_record(dir: &Path) -> Result<Option<Record>, StateError> {
     let path = dir.join(RECORD);
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && meta.len() > MAX_RECORD_BYTES
+    {
+        return Err(StateError::TooLarge {
+            file: RECORD.into(),
+            bytes: meta.len(),
+            max: MAX_RECORD_BYTES,
+        });
+    }
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -427,7 +493,7 @@ pub(super) fn begin(dir: &Path, now_secs: u64, earlier: Vec<String>) -> Result<R
         .find(|stamp| {
             SUFFIXES
                 .iter()
-                .all(|suffix| !target(dir, stamp, suffix).exists())
+                .all(|suffix| !lexists(&target(dir, stamp, suffix)))
         })
         .ok_or_else(|| StateError::Quarantine("no free quarantine name".into()))?;
     let record = Record {
@@ -453,7 +519,7 @@ pub(super) fn finish_renames(dir: &Path, mut record: Record) -> Result<Record, S
         if !from.exists() {
             continue;
         }
-        if to.exists() && same_file(&from, &to) {
+        if lexists(&to) && same_file(&from, &to) {
             // A crash between the link and the removal: finish the move.
             fs::remove_file(&from).map_err(|e| {
                 tracing::warn!(path = %from.display(), error = %e, "cannot remove the old name");
@@ -463,7 +529,7 @@ pub(super) fn finish_renames(dir: &Path, mut record: Record) -> Result<Record, S
         }
         move_no_replace(&from, &to).map_err(|e| {
             tracing::warn!(from = %from.display(), to = %to.display(), error = %e, "rename failed");
-            if to.exists() {
+            if lexists(&to) {
                 StateError::Quarantine(format!(
                     "{} and {} both exist",
                     short_name(&from),
@@ -514,8 +580,12 @@ fn write_record(dir: &Path, record: &Record) -> Result<(), StateError> {
         ))
     };
     let temporary = dir.join(format!("{RECORD}.tmp"));
+    let mut kept = record.clone();
+    if kept.paths.len() > MAX_RECORD_PATHS {
+        kept.paths.drain(..kept.paths.len() - MAX_RECORD_PATHS);
+    }
     let mut file = replace_private(&temporary).map_err(fail)?;
-    file.write_all(record.encode().as_bytes()).map_err(fail)?;
+    file.write_all(kept.encode().as_bytes()).map_err(fail)?;
     file.sync_all().map_err(fail)?;
     drop(file);
     fs::rename(&temporary, dir.join(RECORD)).map_err(fail)?;
@@ -577,31 +647,55 @@ pub(super) fn check_regular(dir: &Path) -> Result<(), StateError> {
     Ok(())
 }
 
-/// Moves `from` to `to` without ever replacing `to`: a hard link fails when
-/// the target exists, then the source name is removed. Where hard links are
-/// not supported it falls back to an existence check and a rename.
+/// True when a name exists, a dangling link included.
+pub(super) fn lexists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Moves `from` to `to` without ever replacing `to`.
+///
+/// On Unix a hard link fails when the target exists, then the source name is
+/// removed; an interruption between the two leaves both names on one file,
+/// which [`same_file`] recognises at the next start. Elsewhere the target is
+/// checked first and the file renamed: the store holds its lock, so nothing
+/// else creates the target in between, and no half-moved state exists.
 pub(super) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    match fs::hard_link(from, to) {
-        Ok(()) => fs::remove_file(from),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) if to.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
-        Err(_) => fs::rename(from, to),
+    #[cfg(unix)]
+    {
+        match fs::hard_link(from, to) {
+            Ok(()) => fs::remove_file(from),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+            Err(_) if lexists(to) => Err(std::io::ErrorKind::AlreadyExists.into()),
+            Err(_) => fs::rename(from, to),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if lexists(to) {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(from, to)
     }
 }
 
-/// True when both names are the same file: the state after a crash between
-/// the link and the removal in [`move_no_replace`].
+/// True when both names are regular files and the same file: the state after
+/// a crash between the link and the removal in [`move_no_replace`]. Links are
+/// not followed, so an archive name that is a symbolic link to the active
+/// file is never taken for a completed hard link.
 fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        match (fs::metadata(a), fs::metadata(b)) {
-            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+            (Ok(a), Ok(b)) => {
+                a.is_file() && b.is_file() && a.dev() == b.dev() && a.ino() == b.ino()
+            }
             _ => false,
         }
     }
     #[cfg(not(unix))]
     {
+        // Nothing here makes a hard link, so no half-moved pair arises.
         let _ = (a, b);
         false
     }
