@@ -11,8 +11,7 @@
 //!
 //! The schema version is `user_version`. [`SqliteStateStore::open`]:
 //!
-//! 1. finishes an interrupted quarantine, if its record exists, and creates
-//!    nothing before it is done;
+//! 1. resumes a quarantine from its record, if one exists (see below);
 //! 2. examines an existing file through a read-only connection: a newer
 //!    version is refused in place with [`StateError::NewerVersion`], a file
 //!    that is not a database or fails `integrity_check` is quarantined, and
@@ -21,12 +20,18 @@
 //!    still passes `integrity_check` it stays in place with
 //!    [`StateError::Migration`]; only confirmed corruption quarantines.
 //!
+//! A quarantine keeps `state.db.quarantine` through four phases: renaming,
+//! creating the fresh database (built under a temporary name and renamed into
+//! place, so a half-written file is never reused), notice pending, and done.
+//! The record is removed only by [`StateStore::dismiss_notice`]. Every open
+//! reports the notice while the record exists.
+//!
 //! Complexity: a read or write by key is O(log n) in the rows of its table.
 //! A write that adds a row to a capped table also counts the table, O(cap)
 //! with cap at most 10 000. List loads are O(rows). Open is O(size of the
 //! file) for the integrity check.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
@@ -45,26 +50,24 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-use files::{Cause, Health, state_error};
-
-const NOTICE_KEY: &str = "quarantine_notice";
+use files::{Cause, Health, Phase, Record, state_error};
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
-/// An opened `state.db`, and the quarantine this open finished, if any.
+/// An opened `state.db`, and the quarantine notice still pending, if any.
 #[derive(Debug)]
 pub struct StateOpened {
     pub store: SqliteStateStore,
-    /// Set only by the open that finished a quarantine, so the event is
-    /// reported once. The notice also stays pending in the store until the
-    /// user dismisses it.
-    pub quarantined: Option<QuarantineNotice>,
+    /// Set by every open while a finished quarantine has not been dismissed,
+    /// so each window can show it (ADR 0042).
+    pub notice: Option<QuarantineNotice>,
 }
 
 /// The SQLite state store. Dropping it closes the connection after the
 /// queued jobs have run.
 #[derive(Debug)]
 pub struct SqliteStateStore {
+    dir: PathBuf,
     queue: Option<mpsc::Sender<Job>>,
     writer: Option<JoinHandle<()>>,
 }
@@ -102,10 +105,13 @@ impl SqliteStateStore {
     fn open_with(dir: &Path, now_secs: u64, reset: bool) -> Result<StateOpened, StateError> {
         std::fs::create_dir_all(dir)
             .map_err(|e| StateError::Unavailable(format!("{}: {e}", dir.display())))?;
-        let mut quarantined = None;
-        if let Some(stamp) = files::read_record(dir)? {
-            quarantined = Some(files::finish(dir, &stamp)?);
-        } else if files::any_exists(dir) {
+        let mut record = files::read_record(dir)?;
+        let mut fresh_made = false;
+        if record
+            .as_ref()
+            .is_none_or(|r| r.phase == Phase::NoticePending)
+            && files::any_exists(dir)
+        {
             let damaged = reset || {
                 let main = files::main_path(dir);
                 // Sidecars without a main file are quarantined too: a WAL
@@ -113,32 +119,37 @@ impl SqliteStateStore {
                 !main.exists() || files::diagnose(&main)? != Health::Healthy
             };
             if damaged {
-                quarantined = Some(files::quarantine(dir, now_secs)?);
+                record = Some(begin(dir, now_secs, record.take())?);
             }
         }
-        let mut conn = match connect(dir) {
+        if let Some(current) = record.take() {
+            let (current, made) = advance(dir, current)?;
+            fresh_made = made;
+            record = Some(current);
+        }
+        let conn = match connect(&files::main_path(dir)) {
             Ok(conn) => conn,
             Err(failure) => match failure.corrupt() {
                 // A file that was healthy a moment ago and now migrates into
                 // corruption evidence: set it aside once. A fresh file that
                 // fails is an environment problem and is not moved.
-                Some(_) if quarantined.is_none() => {
-                    quarantined = Some(files::quarantine(dir, now_secs)?);
-                    connect(dir).map_err(Failure::into_error)?
+                Some(_) if !fresh_made => {
+                    let started = begin(dir, now_secs, record.take())?;
+                    let (current, _) = advance(dir, started)?;
+                    record = Some(current);
+                    connect(&files::main_path(dir)).map_err(Failure::into_error)?
                 }
                 _ => return Err(failure.into_error()),
             },
         };
-        if let Some(notice) = &quarantined {
-            write_notice(&mut conn, notice)?;
-        }
+        let notice = record.as_ref().map(|r| r.notice(dir));
         Ok(StateOpened {
-            store: Self::spawn(conn),
-            quarantined,
+            store: Self::spawn(dir.to_path_buf(), conn),
+            notice,
         })
     }
 
-    fn spawn(mut conn: Connection) -> Self {
+    fn spawn(dir: PathBuf, mut conn: Connection) -> Self {
         let (queue, jobs) = mpsc::channel::<Job>();
         let writer = std::thread::Builder::new()
             .name("tauminus-state".into())
@@ -149,6 +160,7 @@ impl SqliteStateStore {
             })
             .ok();
         Self {
+            dir,
             queue: Some(queue),
             writer,
         }
@@ -214,11 +226,59 @@ impl Failure {
     }
 }
 
+/// Starts a quarantine. `earlier` is a notice nobody dismissed: its
+/// preserved paths carry over into the new record.
+fn begin(dir: &Path, now_secs: u64, earlier: Option<Record>) -> Result<Record, StateError> {
+    files::begin(dir, now_secs, earlier.map(|r| r.paths).unwrap_or_default())
+}
+
+/// Drives a record to phase 3: finishes the renames (phase 1), creates the
+/// fresh database (phase 2) and records that the notice is pending. Returns
+/// whether this call created the fresh database.
+fn advance(dir: &Path, mut record: Record) -> Result<(Record, bool), StateError> {
+    let mut made = false;
+    if record.phase == Phase::Renaming {
+        record = files::finish_renames(dir, record)?;
+    }
+    if record.phase == Phase::Creating {
+        made = create_fresh(dir)?;
+        record = files::notice_pending(dir, record)?;
+    }
+    Ok((record, made))
+}
+
+/// Phase 2. A `state.db` here was renamed into place complete, so it is kept
+/// if it examines as healthy. Otherwise the fresh database is built under a
+/// temporary name, closed (which folds its WAL in) and renamed to `state.db`;
+/// a leftover temporary file from a crashed attempt is this store's own and
+/// is discarded, never reused. Returns whether a database was created.
+fn create_fresh(dir: &Path) -> Result<bool, StateError> {
+    let main = files::main_path(dir);
+    if main.exists() {
+        return match files::diagnose(&main)? {
+            Health::Healthy => Ok(false),
+            Health::Corrupt(why) => Err(StateError::Quarantine(format!(
+                "the fresh database is unusable: {why}"
+            ))),
+        };
+    }
+    let building = dir.join("state.db.creating");
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.join(format!("state.db.creating{suffix}")));
+    }
+    drop(connect(&building).map_err(Failure::into_error)?);
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.join(format!("state.db.creating{suffix}")));
+    }
+    std::fs::rename(&building, &main)
+        .map_err(|e| StateError::Quarantine(format!("place the fresh database: {e}")))?;
+    Ok(true)
+}
+
 /// Opens the file, sets WAL, and migrates. A failed migration is judged by
 /// [`judge_migration`].
-fn connect(dir: &Path) -> Result<Connection, Failure> {
-    let path = files::main_path(dir);
-    let mut conn = Connection::open(&path).map_err(|e| Failure::Error(state_error(&e)))?;
+fn connect(path: &Path) -> Result<Connection, Failure> {
+    let mut conn = Connection::open(path).map_err(|e| Failure::Error(state_error(&e)))?;
     conn.busy_timeout(std::time::Duration::from_secs(2))
         .map_err(|e| Failure::Error(state_error(&e)))?;
     conn.pragma_update(None, "foreign_keys", true)
@@ -246,39 +306,6 @@ fn judge_migration(conn: &Connection, error: &rusqlite::Error) -> Failure {
         Err(check) if files::cause(&check) == Cause::Corrupt => Failure::Corrupt(check.to_string()),
         Ok(None) | Err(_) => Failure::Error(StateError::Migration(error.to_string())),
     }
-}
-
-fn write_notice(conn: &mut Connection, notice: &QuarantineNotice) -> Result<(), StateError> {
-    let json = serde_json::json!({ "folder": notice.folder, "files": notice.files });
-    conn.execute(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        params![NOTICE_KEY, json.to_string()],
-    )
-    .map_err(|e| state_error(&e))?;
-    Ok(())
-}
-
-fn read_notice(conn: &Connection) -> Result<Option<QuarantineNotice>, StateError> {
-    let text: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key = ?1", [NOTICE_KEY], |r| {
-            r.get(0)
-        })
-        .optional()
-        .map_err(|e| state_error(&e))?;
-    let Some(text) = text else { return Ok(None) };
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| StateError::Database(format!("the quarantine notice: {e}")))?;
-    let folder = value["folder"].as_str().unwrap_or_default().to_string();
-    let files = value["files"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|f| f.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(Some(QuarantineNotice { folder, files }))
 }
 
 // Queries. Each runs on the writer thread.
@@ -842,13 +869,16 @@ impl StateStore for SqliteStateStore {
     }
 
     fn pending_notice(&self) -> BoxFuture<'_, Result<Option<QuarantineNotice>, StateError>> {
-        self.run(|conn| read_notice(conn))
+        let dir = self.dir.clone();
+        self.run(move |_| {
+            Ok(files::read_record(&dir)?
+                .filter(|r| r.phase == Phase::NoticePending)
+                .map(|r| r.notice(&dir)))
+        })
     }
 
     fn dismiss_notice(&self) -> BoxFuture<'_, Result<(), StateError>> {
-        self.run(|conn| {
-            db(conn.execute("DELETE FROM meta WHERE key = ?1", [NOTICE_KEY]))?;
-            Ok(())
-        })
+        let dir = self.dir.clone();
+        self.run(move |_| files::done(&dir))
     }
 }

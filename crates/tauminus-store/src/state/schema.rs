@@ -76,11 +76,6 @@ CREATE TABLE recents (
     PRIMARY KEY (kind, item)
 ) WITHOUT ROWID;
 CREATE INDEX recents_by_time ON recents (kind, used_ms DESC, item);
-
-CREATE TABLE meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-) WITHOUT ROWID;
 ";
 
 /// The version `MIGRATIONS` brings a file to.

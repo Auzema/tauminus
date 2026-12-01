@@ -5,11 +5,11 @@
 //! file from one that is merely busy, refusing a newer version in place, and
 //! quarantining a damaged file with its `-wal` and `-shm` (ADR 0042).
 //!
-//! A quarantine is a sequence of renames. The store writes a record
-//! (`state.db.quarantine`, naming the target time) before the first rename and
-//! removes it after the last. A record that is still there at startup means
-//! the quarantine was interrupted: the remaining renames run, and no fresh
-//! database is created while the record exists. Nothing is deleted.
+//! A quarantine is a sequence of renames followed by a notice. The record
+//! `state.db.quarantine` is durable through four phases: renaming, creating
+//! the fresh database, notice pending, and done (the record removed when the
+//! user dismisses the notice). A restart in any phase resumes from the
+//! record. No fresh database is created in phase 1. Nothing is deleted.
 
 use std::fs;
 use std::io::Write as _;
@@ -140,24 +140,90 @@ pub(super) fn any_exists(dir: &Path) -> bool {
         .any(|suffix| dir.join(format!("{DB}{suffix}")).exists())
 }
 
-/// The time of an interrupted quarantine, if its record exists.
+/// Where a quarantine stands (ADR 0042). The record file holds it, so a
+/// restart in any phase resumes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Record {
+    pub phase: Phase,
+    pub stamp: String,
+    /// Full paths of the preserved files. In phase 1 these are the files of
+    /// earlier quarantines whose notice was never dismissed; from phase 2 on
+    /// they also hold this quarantine's files.
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    /// Moving the files; the fresh database does not exist yet.
+    Renaming = 1,
+    /// All renames are done; the fresh database is being created.
+    Creating = 2,
+    /// The fresh database is committed; the notice shows until dismissed.
+    NoticePending = 3,
+}
+
+impl Record {
+    fn encode(&self) -> String {
+        serde_json::json!({
+            "phase": self.phase as u8,
+            "time": self.stamp,
+            "paths": self.paths,
+        })
+        .to_string()
+    }
+
+    fn decode(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let phase = match value["phase"].as_u64()? {
+            1 => Phase::Renaming,
+            2 => Phase::Creating,
+            3 => Phase::NoticePending,
+            _ => return None,
+        };
+        let stamp = value["time"].as_str()?.to_string();
+        if !valid_stamp(&stamp) {
+            return None;
+        }
+        let paths = value["paths"]
+            .as_array()?
+            .iter()
+            .map(|p| p.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            phase,
+            stamp,
+            paths,
+        })
+    }
+
+    /// The notice the record stands for: the folder and the preserved names.
+    pub(super) fn notice(&self, dir: &Path) -> QuarantineNotice {
+        let files = self
+            .paths
+            .iter()
+            .filter_map(|p| Path::new(p).file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
+        QuarantineNotice {
+            folder: dir.display().to_string(),
+            files,
+        }
+    }
+}
+
+/// The record, if one exists.
 ///
 /// # Errors
-/// The record cannot be read or does not hold a time. The store stays closed.
-pub(super) fn read_record(dir: &Path) -> Result<Option<String>, StateError> {
+/// The record cannot be read or is not one. The store stays closed.
+pub(super) fn read_record(dir: &Path) -> Result<Option<Record>, StateError> {
     let text = match fs::read_to_string(dir.join(RECORD)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(StateError::Quarantine(format!("quarantine record: {e}"))),
     };
-    let stamp = text.trim();
-    if valid_stamp(stamp) {
-        Ok(Some(stamp.to_string()))
-    } else {
-        Err(StateError::Quarantine(
-            "the quarantine record does not hold a time".into(),
-        ))
-    }
+    Record::decode(&text)
+        .map(Some)
+        .ok_or_else(|| StateError::Quarantine("the quarantine record is not readable".into()))
 }
 
 /// `YYYYMMDDTHHMMSSZ`. The stamp becomes part of a file name, so a record
@@ -176,12 +242,12 @@ fn target(dir: &Path, stamp: &str, suffix: &str) -> PathBuf {
     dir.join(format!("{DB}.broken-{stamp}{suffix}"))
 }
 
-/// Records the quarantine, then moves the files. O(1): three renames.
+/// Starts a quarantine: picks a free name and writes the phase 1 record.
+/// `earlier` are the preserved paths of a notice nobody dismissed yet.
 ///
 /// # Errors
-/// A rename or the record failed. Nothing is deleted; the record stays so
-/// the next start resumes.
-pub(super) fn quarantine(dir: &Path, now_secs: u64) -> Result<QuarantineNotice, StateError> {
+/// No free name, or the record could not be written. Nothing was moved.
+pub(super) fn begin(dir: &Path, now_secs: u64, earlier: Vec<String>) -> Result<Record, StateError> {
     let stamp = (0..1_000)
         .map(|i| format_stamp(now_secs.saturating_add(i)))
         .find(|stamp| {
@@ -190,19 +256,26 @@ pub(super) fn quarantine(dir: &Path, now_secs: u64) -> Result<QuarantineNotice, 
                 .all(|suffix| !target(dir, stamp, suffix).exists())
         })
         .ok_or_else(|| StateError::Quarantine("no free quarantine name".into()))?;
-    write_record(dir, &stamp)?;
-    finish(dir, &stamp)
+    let record = Record {
+        phase: Phase::Renaming,
+        stamp,
+        paths: earlier,
+    };
+    write_record(dir, &record)?;
+    Ok(record)
 }
 
-/// Runs the renames that remain for `stamp`, removes the record and returns
-/// the notice. Safe to run again after any partial run.
+/// Phase 1: runs the renames that remain, then records phase 2 with the full
+/// paths of the preserved files. Safe to run again after any partial run.
+/// O(1): three renames.
 ///
 /// # Errors
-/// A rename failed, or a source and its target both exist. The record stays.
-pub(super) fn finish(dir: &Path, stamp: &str) -> Result<QuarantineNotice, StateError> {
+/// A rename failed, or a source and its target both exist. The record stays
+/// in phase 1.
+pub(super) fn finish_renames(dir: &Path, mut record: Record) -> Result<Record, StateError> {
     for suffix in SUFFIXES {
         let from = dir.join(format!("{DB}{suffix}"));
-        let to = target(dir, stamp, suffix);
+        let to = target(dir, &record.stamp, suffix);
         if !from.exists() {
             continue;
         }
@@ -216,27 +289,43 @@ pub(super) fn finish(dir: &Path, stamp: &str) -> Result<QuarantineNotice, StateE
         fs::rename(&from, &to)
             .map_err(|e| StateError::Quarantine(format!("rename {}: {e}", from.display())))?;
     }
-    fs::remove_file(dir.join(RECORD))
-        .map_err(|e| StateError::Quarantine(format!("remove the quarantine record: {e}")))?;
     sync_dir(dir);
-    let files = SUFFIXES
-        .iter()
-        .filter(|suffix| target(dir, stamp, suffix).exists())
-        .map(|suffix| format!("{DB}.broken-{stamp}{suffix}"))
-        .collect();
-    Ok(QuarantineNotice {
-        folder: dir.display().to_string(),
-        files,
-    })
+    for suffix in SUFFIXES {
+        let moved = target(dir, &record.stamp, suffix);
+        if moved.exists() {
+            record.paths.push(moved.display().to_string());
+        }
+    }
+    record.phase = Phase::Creating;
+    write_record(dir, &record)?;
+    Ok(record)
+}
+
+/// Phase 3: the fresh database is committed.
+pub(super) fn notice_pending(dir: &Path, mut record: Record) -> Result<Record, StateError> {
+    record.phase = Phase::NoticePending;
+    write_record(dir, &record)?;
+    Ok(record)
+}
+
+/// Phase 4: the user dismissed the notice. Removes the record.
+pub(super) fn done(dir: &Path) -> Result<(), StateError> {
+    match fs::remove_file(dir.join(RECORD)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(StateError::Quarantine(format!("remove the record: {e}"))),
+    }
+    sync_dir(dir);
+    Ok(())
 }
 
 /// Writes the record whole through a temporary file and a rename, so a
-/// crash leaves a complete record or none.
-fn write_record(dir: &Path, stamp: &str) -> Result<(), StateError> {
+/// crash leaves the old record or the new one.
+fn write_record(dir: &Path, record: &Record) -> Result<(), StateError> {
     let io = |e: std::io::Error| StateError::Quarantine(format!("quarantine record: {e}"));
     let temporary = dir.join(format!("{RECORD}.tmp"));
     let mut file = fs::File::create(&temporary).map_err(io)?;
-    file.write_all(stamp.as_bytes()).map_err(io)?;
+    file.write_all(record.encode().as_bytes()).map_err(io)?;
     file.sync_all().map_err(io)?;
     drop(file);
     fs::rename(&temporary, dir.join(RECORD)).map_err(io)?;

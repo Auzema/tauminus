@@ -179,8 +179,8 @@ pub struct RecentRecord {
     pub used_ms: i64,
 }
 
-/// What the user is told once a quarantine has finished: the folder and the
-/// preserved names. The notice stays pending until it is dismissed.
+/// What the user is told after a quarantine: the folder and the preserved
+/// names. The notice stays pending, at each window, until it is dismissed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuarantineNotice {
     pub folder: String,
@@ -272,9 +272,11 @@ pub trait StateStore: Send + Sync + 'static {
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>>;
 
     // The quarantine notice.
-    /// The notice a finished quarantine left, until it is dismissed.
+    /// The notice a finished quarantine left. It is returned each time until
+    /// [`dismiss_notice`](Self::dismiss_notice).
     fn pending_notice(&self) -> BoxFuture<'_, Result<Option<QuarantineNotice>, StateError>>;
-    /// Clears the notice. Does nothing when none is pending.
+    /// Clears the notice and ends the quarantine record. Does nothing when
+    /// none is pending.
     fn dismiss_notice(&self) -> BoxFuture<'_, Result<(), StateError>>;
 }
 

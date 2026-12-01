@@ -114,6 +114,19 @@ fn set_version(dir: &Dir, version: i64) {
     conn.pragma_update(None, "user_version", version).unwrap();
 }
 
+/// Writes a quarantine record as the store does, for restart tests.
+fn write_record(dir: &Dir, phase: u8, paths: &[String]) {
+    let json = serde_json::json!({ "phase": phase, "time": STAMP, "paths": paths });
+    fs::write(dir.0.join("state.db.quarantine"), json.to_string()).unwrap();
+}
+
+fn preserved(dir: &Dir, suffix: &str) -> String {
+    dir.0
+        .join(format!("state.db.broken-{STAMP}{suffix}"))
+        .display()
+        .to_string()
+}
+
 fn garbage() -> Vec<u8> {
     vec![b'x'; 4096]
 }
@@ -123,7 +136,7 @@ fn data_survives_a_reopen() {
     let dir = Dir::new("reopen");
     seeded(&dir);
     let opened = open(&dir);
-    assert!(opened.quarantined.is_none());
+    assert!(opened.notice.is_none());
     let found = futures_block(opened.store.workspaces()).unwrap();
     assert_eq!(found, [workspace("w1")]);
     let conn = Connection::open(dir.db()).unwrap();
@@ -167,7 +180,7 @@ fn a_newer_version_is_refused_in_place_and_start_empty_quarantines_it() {
     assert_eq!(fs::read(dir.db()).unwrap(), before);
 
     let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
-    let notice = opened.quarantined.unwrap();
+    let notice = opened.notice.unwrap();
     assert!(notice.files.contains(&format!("state.db.broken-{STAMP}")));
     assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
     let preserved = Connection::open(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap();
@@ -175,7 +188,7 @@ fn a_newer_version_is_refused_in_place_and_start_empty_quarantines_it() {
 }
 
 #[test]
-fn a_corrupt_file_is_renamed_with_its_sidecars_and_the_event_is_reported_once() {
+fn a_corrupt_file_is_renamed_with_its_sidecars_and_the_notice_is_reported_until_it_is_dismissed() {
     let dir = Dir::new("corrupt");
     fs::create_dir_all(&dir.0).unwrap();
     fs::write(dir.db(), garbage()).unwrap();
@@ -183,10 +196,7 @@ fn a_corrupt_file_is_renamed_with_its_sidecars_and_the_event_is_reported_once() 
     fs::write(dir.0.join("state.db-shm"), b"shm bytes").unwrap();
 
     let opened = open(&dir);
-    let notice = opened
-        .quarantined
-        .clone()
-        .expect("the quarantine is reported");
+    let notice = opened.notice.clone().expect("the quarantine is reported");
     assert_eq!(
         notice.files,
         [
@@ -208,8 +218,8 @@ fn a_corrupt_file_is_renamed_with_its_sidecars_and_the_event_is_reported_once() 
     // move is checked, not its bytes.
     assert!(dir.0.join(format!("state.db.broken-{STAMP}-shm")).exists());
     assert!(
-        !dir.0.join("state.db.quarantine").exists(),
-        "the record is removed"
+        dir.0.join("state.db.quarantine").exists(),
+        "the record stays until the notice is dismissed"
     );
     assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
     assert_eq!(
@@ -218,17 +228,18 @@ fn a_corrupt_file_is_renamed_with_its_sidecars_and_the_event_is_reported_once() 
     );
     drop(opened);
 
-    // The next start reports nothing, and the notice stays until dismissed.
+    // Every start reports the notice until it is dismissed.
     let again = open(&dir);
-    assert!(again.quarantined.is_none(), "reported once");
+    assert_eq!(again.notice.as_ref(), Some(&notice));
     assert_eq!(
         futures_block(again.store.pending_notice()).unwrap(),
         Some(notice)
     );
     futures_block(again.store.dismiss_notice()).unwrap();
+    assert!(!dir.0.join("state.db.quarantine").exists());
     drop(again);
     let last = open(&dir);
-    assert!(last.quarantined.is_none());
+    assert!(last.notice.is_none());
     assert_eq!(futures_block(last.store.pending_notice()).unwrap(), None);
 }
 
@@ -243,8 +254,15 @@ fn a_second_quarantine_in_the_same_second_gets_its_own_name() {
     let _ = fs::remove_file(dir.0.join("state.db-shm"));
     fs::write(dir.db(), garbage()).unwrap();
     let opened = open(&dir);
-    let notice = opened.quarantined.unwrap();
-    assert_eq!(notice.files, ["state.db.broken-20261201T000001Z"]);
+    let notice = opened.notice.unwrap();
+    // The first notice was never dismissed, so both quarantines are listed.
+    assert_eq!(
+        notice.files,
+        [
+            format!("state.db.broken-{STAMP}"),
+            "state.db.broken-20261201T000001Z".to_string()
+        ]
+    );
     assert!(dir.0.join(format!("state.db.broken-{STAMP}")).exists());
 }
 
@@ -273,7 +291,7 @@ fn a_file_that_fails_the_integrity_check_is_quarantined() {
 
     let opened = open(&dir);
     assert!(
-        opened.quarantined.is_some(),
+        opened.notice.is_some(),
         "damaged pages are confirmed corruption"
     );
     assert_eq!(futures_block(opened.store.all_tabs()).unwrap().len(), 0);
@@ -285,7 +303,7 @@ fn an_interrupted_quarantine_resumes_and_creates_no_fresh_file_before_it_ends() 
     let dir = Dir::new("resume");
     fs::create_dir_all(&dir.0).unwrap();
     // The record, the main file already moved, the WAL still in place.
-    fs::write(dir.0.join("state.db.quarantine"), STAMP).unwrap();
+    write_record(&dir, 1, &[]);
     fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
     fs::write(dir.0.join("state.db-wal"), b"wal bytes").unwrap();
 
@@ -303,9 +321,7 @@ fn an_interrupted_quarantine_resumes_and_creates_no_fresh_file_before_it_ends() 
     // With the target free, the resume finishes the remaining rename.
     fs::remove_file(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap();
     let opened = open(&dir);
-    let notice = opened
-        .quarantined
-        .expect("the resumed quarantine is reported");
+    let notice = opened.notice.expect("the resumed quarantine is reported");
     assert_eq!(
         notice.files,
         [
@@ -317,7 +333,6 @@ fn an_interrupted_quarantine_resumes_and_creates_no_fresh_file_before_it_ends() 
         fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
         b"wal bytes"
     );
-    assert!(!dir.0.join("state.db.quarantine").exists());
     assert!(dir.db().exists());
     assert_eq!(
         futures_block(opened.store.pending_notice())
@@ -332,11 +347,11 @@ fn an_interrupted_quarantine_resumes_and_creates_no_fresh_file_before_it_ends() 
 fn a_record_with_nothing_left_to_move_still_ends_in_a_fresh_file() {
     let dir = Dir::new("resume-done");
     fs::create_dir_all(&dir.0).unwrap();
-    fs::write(dir.0.join("state.db.quarantine"), format!("{STAMP}\n")).unwrap();
+    write_record(&dir, 1, &[]);
     fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
     let opened = open(&dir);
-    assert!(opened.quarantined.is_some());
-    assert!(!dir.0.join("state.db.quarantine").exists());
+    assert!(opened.notice.is_some());
+    assert!(dir.db().exists());
 }
 
 #[test]
@@ -354,7 +369,7 @@ fn a_wal_without_its_main_file_is_set_aside_with_a_notice() {
     fs::create_dir_all(&dir.0).unwrap();
     fs::write(dir.0.join("state.db-wal"), b"committed?").unwrap();
     let opened = open(&dir);
-    let notice = opened.quarantined.unwrap();
+    let notice = opened.notice.unwrap();
     assert_eq!(notice.files, [format!("state.db.broken-{STAMP}-wal")]);
 }
 
@@ -411,7 +426,7 @@ fn a_migration_failure_on_a_healthy_file_leaves_it_in_place_and_is_not_quarantin
         .execute_batch("DROP TABLE workspaces")
         .unwrap();
     let opened = open(&dir);
-    assert!(opened.quarantined.is_none());
+    assert!(opened.notice.is_none());
 }
 
 #[cfg(unix)]
@@ -574,4 +589,116 @@ fn the_layout_class_check_rejects_an_unknown_class_in_the_file() {
     let conn = Connection::open(dir.db()).unwrap();
     let refused = conn.execute("INSERT INTO device_layouts VALUES ('tablet', '{}')", []);
     assert!(refused.is_err());
+}
+
+#[test]
+fn a_restart_right_after_the_final_rename_creates_the_fresh_database() {
+    let dir = Dir::new("after-rename");
+    fs::create_dir_all(&dir.0).unwrap();
+    // Phase 1 record, every file already moved, no state.db yet.
+    write_record(&dir, 1, &[]);
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}-wal")), b"wal").unwrap();
+    assert!(!dir.db().exists());
+
+    let opened = open(&dir);
+    let notice = opened.notice.clone().expect("the notice is pending");
+    assert_eq!(
+        notice.files,
+        [
+            format!("state.db.broken-{STAMP}"),
+            format!("state.db.broken-{STAMP}-wal")
+        ]
+    );
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        garbage()
+    );
+    let record = fs::read_to_string(dir.0.join("state.db.quarantine")).unwrap();
+    assert!(record.contains("\"phase\":3"), "{record}");
+    assert!(record.contains(&preserved(&dir, "-wal")), "{record}");
+}
+
+#[test]
+fn a_restart_after_the_fresh_database_is_created_keeps_it_and_shows_the_notice() {
+    let dir = Dir::new("after-create");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    {
+        let opened = open(&dir);
+        futures_block(opened.store.put_workspace(workspace("fresh"))).unwrap();
+    }
+    // The process died after the fresh database was placed and before the
+    // record moved to phase 3.
+    write_record(&dir, 2, &[preserved(&dir, "")]);
+    let opened = open(&dir);
+    assert_eq!(
+        opened.notice.expect("the notice is pending").files,
+        [format!("state.db.broken-{STAMP}")]
+    );
+    assert_eq!(
+        futures_block(opened.store.workspaces()).unwrap(),
+        [workspace("fresh")],
+        "the committed fresh database is kept"
+    );
+    assert!(
+        fs::read_to_string(dir.0.join("state.db.quarantine"))
+            .unwrap()
+            .contains("\"phase\":3")
+    );
+}
+
+#[test]
+fn a_restart_in_phase_two_never_reuses_a_half_built_database() {
+    let dir = Dir::new("half-built");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
+    write_record(&dir, 2, &[preserved(&dir, "")]);
+    // Leftovers of a crashed creation, under the temporary name only.
+    fs::write(dir.0.join("state.db.creating"), garbage()).unwrap();
+    fs::write(dir.0.join("state.db.creating-wal"), b"half").unwrap();
+
+    let opened = open(&dir);
+    assert!(opened.notice.is_some());
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+    assert!(!dir.0.join("state.db.creating").exists());
+    assert!(!dir.0.join("state.db.creating-wal").exists());
+}
+
+#[test]
+fn a_restart_before_the_notice_is_dismissed_returns_it_with_the_files_untouched() {
+    let dir = Dir::new("before-dismiss");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    fs::write(dir.0.join("state.db-wal"), b"wal bytes").unwrap();
+    let first = open(&dir).notice.unwrap();
+    {
+        let opened = open(&dir);
+        futures_block(opened.store.put_workspace(workspace("after"))).unwrap();
+    }
+    for _ in 0..2 {
+        let opened = open(&dir);
+        assert_eq!(opened.notice.as_ref(), Some(&first));
+        assert_eq!(
+            futures_block(opened.store.workspaces()).unwrap(),
+            [workspace("after")]
+        );
+        assert_eq!(
+            fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+            garbage()
+        );
+        assert_eq!(
+            fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
+            b"wal bytes"
+        );
+    }
+    let opened = open(&dir);
+    futures_block(opened.store.dismiss_notice()).unwrap();
+    drop(opened);
+    assert!(open(&dir).notice.is_none());
+    assert!(
+        dir.names().iter().any(|n| n.contains("broken")),
+        "dismissing deletes nothing"
+    );
 }
