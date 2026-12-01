@@ -7,6 +7,47 @@ spec, [spec.md](spec.md); from v0.6 on, each version names the spec sections it
 delivers. Feature sources and library choices are in
 [feature-parity.md](feature-parity.md).
 
+## Current plan: the workspace rebuild
+
+The work from v0.6 on is delivered as one EPIC, [#91](https://github.com/KKloudTarus/tauminus/issues/91), in eleven
+milestones. Each milestone ends in an app a user can use, old code the new design does not need
+is deleted along the way, and the last milestone closes the EPIC with the security and
+performance gates. The plan, its decisions log, the architecture plan and the coverage table are
+in [plan/epic.md](plan/epic.md); requirement ids are in [plan/requirements.md](plan/requirements.md)
+and the issue index in [plan/issues.md](plan/issues.md). The look and behaviour of every screen
+come from the UI reference, [nghiadaulau/remote-workbench](https://github.com/nghiadaulau/remote-workbench).
+
+| Milestone | After it, a user can |
+|---|---|
+| M1 Clear the ground | launch into a local terminal inside the new window frame, in the new themes, and reach every existing feature from the palette. The AI assistant and the external editor flow are gone. |
+| M2 Workspace tree and tabs | organise work as Host, Project and Tab on This computer and on saved hosts, split panes, find anything in the palette, collapse the sidebar to the rail, and get the last workspace back at launch. |
+| M3 Hosts and connections | add an SSH host through the five steps, see what the host has, pick its default shell, watch its connection on three axes, and keep working through a network drop with cached panes and locked input. |
+| M4 Runtimes and session discovery | see the tmux and Herdr sessions of a host, attach them as tabs in the right project, detach without ending them, quit to the tray, and find live sessions attached again at the next launch. |
+| M5 Agents and the Agents list | start Claude Code or Codex from New tab on any host, see every agent session of every host in one list with its true status, get a notification when one needs input, and resume a conversation after its session is gone. |
+| M6 Guarded hosts and agent safety | run an agent on a production host knowing every shell command it tries is checked, and that a dangerous one waits for the typed host name. |
+| M7 Files, editor and Git | browse a project's files on any host, edit a file with auto save off production hosts, stage and commit changes, read a diff in its own tab and send line notes to an agent. |
+| M8 Transfers, tunnels and preview | copy files between any two hosts with conflicts resolved per file, follow the queue from the status bar, forward a port with a clear view of tunnel and service state, and open the service as a preview tab. |
+| M9 Host tools, Settings and updates | manage keys, snippets and session logs in Host tools, change any setting in one dialog with App and Host scopes, rebind shortcuts, update the app in two steps and update a host's dependencies, with no old dialog left. |
+| M10 Phone layout | use every surface of the app at phone width: four bottom tabs, a terminal with a key row, agent answers as keys, hosts as cards, and Files, Changes, Ports, Transfers and Preview under More. |
+| M11 Security and performance | rely on published budgets and a reviewed security posture: the terminal, editor and lists meet their gates in CI, the guard, vault, IPC and agent paths have a written threat review with fixes, and dependencies are audited. |
+
+The version sections below keep the history of v0.1 to v0.5 and the scope lists written before
+this plan. Where they differ from the plan, the plan wins until `M1-03` rewrites them.
+
+### After the EPIC
+
+Always-on daemon, relay and native phone apps. A Tauminus daemon on the host keeps work going with no client attached. It listens on a unix socket reached through SSH and installs only after the user's yes. A relay, self-hosted or hosted, lets a phone reach hosts behind NAT with end-to-end encryption, pairing by QR code and per-device revocation. iOS and Android apps reuse the phone layout of this EPIC through a mobile composition root. This epic also brings one user on several devices in one session with Take control, agent sleep, settings stored on the host, phone approvals signed by the device key, and push messages that carry only a wake-up. It owes ADRs for the daemon, the relay protocol and the mobile composition root.
+
+Worktrees and the task loop with forge integrations. A Git worktree per task on any host, with the agent and host chosen per worktree and setup commands per project. One prompt fans out to several agents with a compare view. The `tauminus` command lets an agent create worktrees and workers under a grant checked against its parent session. The review loop grows: drafted commit messages and pull requests, issues from GitHub and Linear, failing checks and review comments sent back to the agent, merge and push as reviewed actions, and replay of an agent run with its tool calls on the timeline. Agent tokens in the vault arrive here with the forge tokens.
+
+Chat view and the in-app browser with Design Mode. Each agent session can show a chat view as a second process that resumes the same conversation from structured output, never from the screen. Content is sanitised, links ask, remote images do not load. The preview tab of this EPIC grows into a browser with Design Mode, which sends a picked element's selector, HTML and styles to an agent after showing the payload. A mobile emulator view and PDF preview belong here.
+
+Hub, teams and automations. The Hub serves team vaults on the finished team protocol, with roles, revocation, SSO, provisioning, team session logs, an admin log and admin-enforced guard rules that apply to agents. Live terminal sharing with one controller at a time arrives with it. Automations start supervised agent runs from outside events and schedules, never on a guarded host and never in full access. Export of hosts, groups, snippets and workspaces, vault backup and restore, and private key export ship as the data portability item.
+
+Cloud machines and the hosted offering. A cloud VM per worktree through the user's own cloud command-line tools, with a quota, an expiry, a tag, cleanup of leftovers and a host key pinned from console output. The hosted offering provides the relay with push, the Hub, webhook intake and managed VMs for users who prefer not to run them. Both speak the same protocol as the self-hosted parts, and each hosted part ships with a test that proves it stores only ciphertext.
+
+---
+
 Rules that apply to every version:
 
 - Every behavior change ships with tests in the same pull request.
