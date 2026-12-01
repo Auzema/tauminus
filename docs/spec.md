@@ -115,7 +115,8 @@ Relationship rules:
   project can hold plain, tmux and Herdr tabs at once; a whole project is never
   labelled "tmux".
 - A session's identity is host + runtime instance (an id for each install or
-  start of a runtime on that host) + the id the runtime gives the session.
+  start of a runtime on that host; a runtime that keeps its sessions across a
+  restart keeps its instance) + the id the runtime gives the session.
   Renaming a session creates no copy; attaching again never reruns a task.
 - When a host's runtime is reinstalled, or another runtime answers at the same
   place, the user is told, and old sessions are never merged with new ones.
@@ -176,9 +177,11 @@ Sources, in order of precedence:
 1. The agent CLI's hooks or official integration.
 2. **OSC 7501**, the open Program Status Protocol that herdr-core reads:
    `idle`, `working`, `done`, `blocked`, `error`, with a `kind` of
-   `permission`, `question` or `auth` where the program sends one. Whether
-   herdr-core carries the kind is checked before relying on it; without a kind
-   from any source, Needs input shows no kind.
+   `permission`, `question` or `auth` where the program sends one.
+   herdr-core 0.1.22 carries the kind: it stores and reports it on a `blocked`
+   status (checked 2026-12-01, [ADR 0044](adr/0044-runtimes-and-herdr.md)).
+   Which agent CLIs send it is checked per agent; without a kind from any
+   source, Needs input shows no kind.
 3. Screen rules per agent, matched against the end of the buffer (never the
    part the user scrolled to).
 4. Only a known running process.
@@ -716,6 +719,10 @@ rebound.
   - A watching device takes control by choosing **Take control**. Once control
     transfers, the runtime accepts input and resize only from the new holder.
   - Moving focus on one device never changes another device's view.
+  - Controller and watcher roles for tmux belong to the later daemon and relay
+    work (10-R3 to 10-R6). Until then a tmux session attached from two devices
+    has two ordinary tmux clients and accepts input from both
+    ([ADR 0044](adr/0044-runtimes-and-herdr.md)).
 
 Survival by runtime (the expected defaults; Session info shows what the
 runtime reports):

@@ -39,7 +39,7 @@ Fixed structure: **Host → Project → Tab → Pane**.
 - 1-R10 Vault: personal or team resources (hosts, identities, keys, snippets, more) with its own access rights and sync policy.
 - 1-R11 The same repository on two hosts is two projects.
 - 1-R12 Project origin and session runtime are separate attributes. One project can hold plain, tmux and Herdr tabs at once; a project is never labelled "tmux".
-- 1-R13 Session identity = host + runtime instance (an id per install or start of a runtime on that host) + the id the runtime gives the session. Renaming creates no copy; attaching again never reruns a task.
+- 1-R13 Session identity = host + runtime instance (an id per install or start of a runtime on that host; a runtime that keeps its sessions across a restart keeps its instance) + the id the runtime gives the session. Renaming creates no copy; attaching again never reruns a task.
 - 1-R14 When a host's runtime is reinstalled, or another runtime answers at the same place, the user is told and old sessions are never merged with new ones.
 - 1-R15 The agent CLI's conversation reference (`claude --resume`, `codex resume` id) is stored apart, used only to resume that conversation, never as session identity.
 - 1-R16 Every action that runs a command, starts an agent, reads or writes a file or forwards a port has a definite target host and project.
@@ -66,7 +66,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 ### 2.3 Status sources and trust (spec:172-201)
 
 - 2.3-R1 Precedence: (1) the agent CLI's hooks or official integration; (2) OSC 7501 (`idle`, `working`, `done`, `blocked`, `error`, with `kind` `permission`, `question` or `auth` where sent); (3) screen rules per agent, matched against the end of the buffer, never the part the user scrolled to; (4) only a known running process.
-- 2.3-R2 Whether herdr-core carries the OSC 7501 kind is checked before relying on it. Without a kind from any source, Needs input shows no kind.
+- 2.3-R2 herdr-core 0.1.22 carries the OSC 7501 kind (checked 2026-12-01, ADR 0044). Which agent CLIs send it is checked per agent. Without a kind from any source, Needs input shows no kind.
 - 2.3-R3 A live hook beats screen rules. When the process exits, the hook loses precedence.
 - 2.3-R4 A report older than one already applied from the same source is ignored.
 - 2.3-R5 Screen rules may set activity, never a Completed result: a turn they see end is Unconfirmed. OSC 9, OSC 777 and BEL are weak evidence of Needs input only.

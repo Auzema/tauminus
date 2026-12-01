@@ -1,6 +1,6 @@
 # ADR 0017: Reconnecting, and tmux
 
-- Status: accepted, amended 2026-11-30 (timings from spec 4.6, persistent-session reconnect from spec 10), amended 2026-12-01 (a backend link per host)
+- Status: accepted, amended 2026-11-30 (timings from spec 4.6, persistent-session reconnect from spec 10), amended 2026-12-01 (a backend link per host), amended 2026-12-01 (named-session shortcut removed by ADR 0044)
 - Date: 2026-10-23
 
 ## Context
@@ -85,6 +85,9 @@ since they were meant for it. A broadcast secret latched to the pane is
 forgotten.
 
 ### tmux keeps the work
+
+Superseded 2026-12-01 by [ADR 0044](0044-runtimes-and-herdr.md) (see the last
+amendment). The text below describes the removed behaviour.
 
 A plain SSH terminal is tied to its connection. When the link is lost, the
 remote process is unverified until the host reports it. The existing
@@ -198,3 +201,12 @@ the pane owns no timer and no retry.
   not show that processes stopped (spec 2.4).
 - A background connection never installs, updates, restarts or replaces a
   runtime ([ADR 0043](0043-host-installs.md)).
+
+## Amendment: named-session shortcut removed
+
+Amended 2026-12-01 by [ADR 0044](0044-runtimes-and-herdr.md). The section "tmux
+keeps the work" described a host or group setting that ran
+`new-session -A -s NAME` on every connect. That setting, the `-A` command and
+the rule on startup snippets for a host that joins tmux are removed. A session
+is attached by a verified key and created only on an explicit open. The rules on
+login-shell `PATH` and on session names written by Tauminus carry over.

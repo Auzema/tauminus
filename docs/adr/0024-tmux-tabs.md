@@ -1,6 +1,6 @@
 # ADR 0024: tmux windows as tabs
 
-- Status: accepted
+- Status: accepted, partly superseded by [ADR 0044](0044-runtimes-and-herdr.md) on 2026-12-01. Superseded: joining the session on every connect (the `tmux_tabs` setting and `new-session -A`), what closing a tab does, and the refusal of a session with a split window. The control-mode parser, flow control and pane-as-session decisions stand.
 - Date: 2026-10-24
 
 ## Context

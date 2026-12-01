@@ -1,6 +1,6 @@
 # ADR 0037: Agent status from evidence
 
-- Status: accepted, amended 2026-11-30 (two layers, OSC 7501, screen rules)
+- Status: accepted, amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance)
 - Date: 2026-11-30
 
 ## Context
@@ -105,8 +105,9 @@ events were lost, it fetches the full state again. No daemon is needed.
 ### Session identity
 
 A session is identified by host, runtime instance (an id for each install or
-start of tmux or herdr-core on that host) and the id the runtime gives the
-session. A reinstalled runtime, or another runtime answering at the same
+start of tmux or herdr-core on that host; a core that keeps its terminals
+across a restart keeps its instance, [ADR 0044](0044-runtimes-and-herdr.md))
+and the id the runtime gives the session. A reinstalled runtime, or another runtime answering at the same
 place, is reported to the user and never merged with the old sessions. The
 agent CLI's own conversation reference (for `claude --resume`, `codex resume`)
 is stored apart and used only to resume a conversation, never as the session's
@@ -130,8 +131,9 @@ identity.
 - Screen rules break when a CLI changes its output. Their version is shown in
   Explain status, and a stale rule degrades to Unknown, not to a wrong state.
 - The kinds of Needs input (permission, question, sign-in) are only as good as
-  the source: OSC 7501 documents `blocked`, so whether it carries the kind is
-  checked against herdr-core before relying on it.
+  the source: OSC 7501 documents `blocked`. herdr-core 0.1.22 carries the kind
+  (checked 2026-12-01, spec 2.3-R2, [ADR 0044](0044-runtimes-and-herdr.md)). Which
+  agent CLIs send it is checked per agent in the `M5-01` spike.
 - Tests feed recorded evidence streams through the state machine: a silent
   agent stays at its last state or Unknown, a dropped connection is stale and
   not finished, a turn seen only by screen rules ends Unconfirmed, and an older

@@ -261,10 +261,11 @@ undo, and the instructions name it per family.
 - With sessions running, the Update dialog lists them first (spec 22.3) and
   offers **Postpone**. The default button is Postpone.
 - A repository that carries tmux older than 3.2 installs it and the check
-  reports Needs update. The tab view of [ADR 0024](0024-tmux-tabs.md) stays
-  off for that host with the reason. Plain terminals keep working. ADR 0044
-  (pull request 254) decides the fate of the named-session shortcut of ADR
-  0017. No source build is offered.
+  reports Needs update. Control-mode tabs (path A of
+  [ADR 0044](0044-runtimes-and-herdr.md)) stay off for that host with the
+  reason. Existing sessions attach by path B and plain terminals keep working.
+  ADR 0044 removes the named-session shortcut of ADR 0017. No source build is
+  offered.
 - A host that cannot reach its repositories fails in the package manager and
   shows its message. Tauminus does not push a package from this computer over
   SFTP, because that makes Tauminus the distributor of a binary for each
