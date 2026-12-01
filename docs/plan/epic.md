@@ -50,7 +50,7 @@ The EPIC closes when every line below holds on Linux, macOS and Windows in CI.
 
 1. All 140 issues are closed. Each milestone's demo test (`M1-13`, `M2-17`, `M3-13`, `M4-12`, `M5-14`, `M6-11`, `M7-13`, `M8-12`, `M9-13`, `M10-10`, `M11-11`) passes.
 2. Coverage: every in-scope requirement ID in section 6 maps to at least one closed issue. The deferred list (#233) is unchanged or re-approved by the owner.
-3. Deletion: every path in the deletion map (section 3.9) is gone or reshaped as stated. `M11-10` proves it with a scripted search that returns 0 hits for the removed symbols.
+3. Deletion: every path in the deletion map (section 3.11) is gone or reshaped as stated. `M11-10` proves it with a scripted search that returns 0 hits for the removed symbols.
 4. Terminal budgets (`docs/benchmarks.md`): dropped frames under 5% in the flood scenarios, input latency under 50 ms at p99, webview RSS stable within 50 MB after a run.
 5. Editor budgets (ADR 0041): a 50 000 line file opens under 200 ms after its bytes arrive, a key renders under 16 ms, a terminal pane beside it keeps 60 fps.
 6. Standing budgets hold: history search over 1 million lines under 100 ms, the guard's slowest 64 KiB line under 0.1 s, host search under 60 ms at 10 000 hosts.
