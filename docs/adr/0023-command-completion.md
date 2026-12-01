@@ -1,6 +1,6 @@
 # ADR 0023: Completing the command being typed
 
-- Status: accepted, amended 2026-11-30 (history suggestions)
+- Status: accepted, amended 2026-11-30 (history suggestions), amended 2026-12-01 (send gate, no paths)
 - Date: 2026-10-23
 
 ## Context
@@ -137,3 +137,89 @@ suggestions. A setting turns them off, per host or for the app.
   O(n) with n ≤ 5 000, under a millisecond.
 - On a production host a suggestion can fill a dangerous command; the guard
   still reads it at Enter, the same as a typed one.
+
+## Amendment: accepting goes through the send gate, and paths stay out
+
+Amended 2026-12-01. Plan decisions D41 and D44 of
+[the workspace rebuild](../plan/epic.md). Spec requirements:
+[15-R4 and R5](../spec.md#15-snippets-autocomplete-broadcast). The decisions
+above and the history amendment of 2026-11-30 stand, except where this section
+says otherwise.
+
+### The accept rule
+
+Taking a completion entry and accepting a history suggestion are the same act
+for the rules below. Each types text into the pane the list or the suggestion
+belongs to, and into the other members of the broadcast group when one is on.
+
+1. **Before anything is typed**, the pane checks again that the host, the
+   prompt and the typed prefix are what they were when the list or the
+   suggestion appeared. A line that changed in between types nothing. This is
+   the rule of the original decision, now also for suggestions.
+2. **Every target goes through the send gate**
+   ([ADR 0012](0012-broadcast-input.md)), the source pane included. The gate
+   reads each target's status at that moment and skips a target that is an
+   agent session in Needs input, Unknown or stale. A skipped target is named in
+   a notice, and the others receive the text. A gate that cannot answer skips
+   the target. A skipped source types nothing and shows the list or
+   suggestion as it was.
+3. **The text goes in as typed keys**, through the pane's
+   `TerminalController.type`, without Enter. Broadcast members receive the
+   same keys and the authentication-prompt checks of ADR 0012 apply to each.
+4. **The guard reads the line at Enter** ([ADR 0006](0006-prod-guard.md)), as
+   for any typed line. Accepting never presses Enter, so a suggestion or an
+   entry cannot run a command by itself.
+5. **A confirmation does not apply.** A target skipped by the gate is not
+   offered Confirm and send for an accept, since the text is a fragment of a
+   line the user has not finished. The user types in that pane.
+
+This changes one sentence of the history amendment. It said accepting "uses
+the current broadcast group and skips ineligible targets under ADR 0012 and
+spec 15". Ineligible now includes a target the gate refuses, and the source is
+checked too.
+
+Right, End and Ctrl+Right take a suggestion only while one shows. The
+shortcut registry ([ADR 0040](0040-shortcuts-leave-shell-keys.md)) lists them
+as keys of the suggestion: fixed, not rebindable, and passed to the terminal
+the rest of the time. Opening the completion list stays Ctrl+Shift+Space, a
+registry action.
+
+### Paths stay out of completion
+
+Completion offers no file or directory path, on any host and on This computer.
+The sources are the committed static specs, the host's history and its
+snippets, and nothing else. Nothing runs on a host to complete a word, and the
+app does not read a file system to do it: a path needs the host's current
+directory and its files, and a shell that sends OSC 133 marks does not send
+its directory. The shell's own Tab completes paths.
+
+- A history suggestion may contain a path, as the text of a past command. It
+  is not a completion of the word being typed.
+- An option's fixed values come from the spec only. A value that names a file
+  gets nothing.
+- Spec 15-R4 listed "paths" among the sources. The spec line and
+  `docs/plan/requirements.md` are amended with this ADR to read "commands,
+  arguments, history and snippets" and to say that no path is completed
+  ([spec 15](../spec.md#15-snippets-autocomplete-broadcast)). The spec and
+  this ADR agree.
+- Branch, pod and unit names stay out for the same reason, as in the
+  consequences above.
+
+### Failure and restart
+
+Both lists and suggestions are state of the pane. Nothing is stored, so a
+restart, a crash or a webview remount leaves nothing to repair, and the pane
+shows none until the next marked prompt. A history that cannot be read (the
+vault is locked, the sealed file fails to open) gives no suggestion. A static
+spec that fails to load gives no entries for its command. Neither stops the
+shell's own keys.
+
+### Consequences
+
+- An accept into a broadcast group of 16 costs 16 gate reads, O(n) in
+  targets, and 16 `type` calls. The list walk of O(w·f) and the history scan of
+  at most 5 000 commands are unchanged.
+- A user typing at an agent pane in Needs input is not offered a completion
+  there (it is not at a marked shell prompt) and cannot have text pushed into
+  that pane by a broadcast accept elsewhere.
+- Users who expected file names in the list use the shell's Tab.

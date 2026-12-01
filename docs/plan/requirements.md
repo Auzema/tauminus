@@ -430,7 +430,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 15-R1 Snippets: create, edit, delete, search, group in folders; content, description and input variables, all of which must be filled before a run.
 - 15-R2 Paste a snippet into the input to edit it, or run it by an explicit action. Run on one or many sessions, with results kept apart per target.
 - 15-R3 A startup snippet is not run again on each reconnect unless asked. Snippets are shared through a vault according to its rights.
-- 15-R4 Autocomplete per shell and host from commands, arguments, paths, history and snippets; it can be turned off.
+- 15-R4 Autocomplete per shell and host from commands, arguments, history and snippets; it can be turned off. It completes no file or directory path ([ADR 0023](../adr/0023-command-completion.md)).
 - 15-R5 On bash and sh, a suggestion from the host's history shows in dim text after the cursor; Right or End accepts it, Ctrl+Right one word. Shells with their own suggestions (fish, zsh, PowerShell) get none from Tauminus; Tab, Up, Down and Ctrl+R stay the shell's (ADR 0023).
 - 15-R6 Only the source pane shows the preview. Accepting inserts text without Enter and follows the same target rules as typed broadcast input.
 - 15-R7 Credential suggestions appear only at a matching prompt and need the user to pick one. Secrets are never written to output or history.
