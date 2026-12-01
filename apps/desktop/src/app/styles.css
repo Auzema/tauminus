@@ -4,211 +4,40 @@
  */
 
 @import "tailwindcss";
+@import "../design/tokens.css";
 @import "@xterm/xterm/css/xterm.css";
 /* Bundled, so the app looks the same on every OS and never fetches a font. */
-@import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/geist/wght.css";
 @import "@fontsource-variable/jetbrains-mono/wght.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * Design tokens. The terminal theme reads the same variables, so the UI and
- * the terminal never drift apart. Terminal colors are hex because xterm.js
- * also uses them for WebGL glyph atlases.
- *
- * Surfaces stack from --background (window chrome) up to --surface-3
- * (dialogs, popovers). Lines are translucent so they read on any surface.
- * Every ANSI color keeps 4.5:1 or more against --terminal-background except
- * black and bright black, which exist to be dim; theme-contrast.test.ts checks it.
+ * Legacy names. Every value comes from design/tokens.css; new code uses the
+ * --tm-* tokens and these aliases go away as the old screens are replaced.
  */
 :root {
-  --background: #f4f4f6;
-  --foreground: #16171c;
-  --surface-1: #fafafb;
-  --surface-2: #ececf0;
-  --surface-3: #ffffff;
-  --line: rgb(18 20 30 / 0.09);
-  --line-strong: rgb(18 20 30 / 0.16);
-  --muted: #474c57;
-  --faint: #636773;
-  --accent: #4b56d2;
-  --accent-soft: rgb(75 86 210 / 0.12);
-  --accent-fg: #ffffff;
-  --ok: #157f4a;
-  --warn: #a15c00;
-  --danger: #c4282f;
-  --prod: #c42028;
-  --prod-soft: rgb(196 32 40 / 0.1);
-  --prod-fill: #c42028;
-  --scrim: rgb(20 22 30 / 0.28);
-  --avatar-l: 0.5;
-  --shadow-lg: 0 1px 2px rgb(16 18 27 / 0.06), 0 12px 32px -6px rgb(16 18 27 / 0.18);
-
-  --terminal-background: #ffffff;
-  --terminal-foreground: #1f2329;
-  --terminal-cursor: #4b56d2;
-  --terminal-selection: #d3d8f5;
-  --terminal-black: #24292f;
-  --terminal-red: #cf222e;
-  --terminal-green: #116329;
-  --terminal-yellow: #7d4e00;
-  --terminal-blue: #0550ae;
-  --terminal-magenta: #8250df;
-  --terminal-cyan: #1b6d74;
-  --terminal-white: #57606a;
-  --terminal-bright-black: #6e7781;
-  --terminal-bright-red: #a40e26;
-  --terminal-bright-green: #1a7f37;
-  --terminal-bright-yellow: #845400;
-  --terminal-bright-blue: #0969da;
-  --terminal-bright-magenta: #6f42c1;
-  --terminal-bright-cyan: #136b80;
-  --terminal-bright-white: #424a53;
-
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not(.light) {
-    --background: #0a0b0e;
-    --foreground: #e8e9ed;
-    --surface-1: #0f1014;
-    --surface-2: #181a20;
-    --surface-3: #16181e;
-    --line: rgb(255 255 255 / 0.07);
-    --line-strong: rgb(255 255 255 / 0.13);
-    --muted: #b0b4bf;
-    --faint: #868a99;
-    --accent: #8f9bff;
-    --accent-soft: rgb(143 155 255 / 0.14);
-    --accent-fg: #0b0c1a;
-    --ok: #4fd69b;
-    --warn: #f3bd5a;
-    --danger: #ff7b7b;
-    --prod: #f0474e;
-    --prod-soft: rgb(240 71 78 / 0.14);
-    --prod-fill: #d0303a;
-    --scrim: rgb(0 0 0 / 0.55);
-    --avatar-l: 0.78;
-    --shadow-lg: 0 0 0 1px rgb(0 0 0 / 0.4), 0 20px 48px -8px rgb(0 0 0 / 0.65);
-
-    --terminal-background: #0e0f13;
-    --terminal-foreground: #dfe1e8;
-    --terminal-cursor: #8f9bff;
-    --terminal-selection: #2b3150;
-    --terminal-black: #2a2d37;
-    --terminal-red: #f2727a;
-    --terminal-green: #46cf8f;
-    --terminal-yellow: #f0c25a;
-    --terminal-blue: #6fa6ff;
-    --terminal-magenta: #c693f5;
-    --terminal-cyan: #5fcde4;
-    --terminal-white: #c4c7d1;
-    --terminal-bright-black: #6a6f7e;
-    --terminal-bright-red: #ff959b;
-    --terminal-bright-green: #74e3b0;
-    --terminal-bright-yellow: #ffd986;
-    --terminal-bright-blue: #9cc2ff;
-    --terminal-bright-magenta: #dcb6ff;
-    --terminal-bright-cyan: #8fe2f2;
-    --terminal-bright-white: #f5f6f9;
-
-    color-scheme: dark;
-  }
-}
-
-.dark {
-  --background: #0a0b0e;
-  --foreground: #e8e9ed;
-  --surface-1: #0f1014;
-  --surface-2: #181a20;
-  --surface-3: #16181e;
-  --line: rgb(255 255 255 / 0.07);
-  --line-strong: rgb(255 255 255 / 0.13);
-  --muted: #b0b4bf;
-  --faint: #868a99;
-  --accent: #8f9bff;
-  --accent-soft: rgb(143 155 255 / 0.14);
-  --accent-fg: #0b0c1a;
-  --ok: #4fd69b;
-  --warn: #f3bd5a;
-  --danger: #ff7b7b;
-  --prod: #f0474e;
-  --prod-soft: rgb(240 71 78 / 0.14);
-  --prod-fill: #d0303a;
-  --scrim: rgb(0 0 0 / 0.55);
-  --avatar-l: 0.78;
-  --shadow-lg: 0 0 0 1px rgb(0 0 0 / 0.4), 0 20px 48px -8px rgb(0 0 0 / 0.65);
-
-  --terminal-background: #0e0f13;
-  --terminal-foreground: #dfe1e8;
-  --terminal-cursor: #8f9bff;
-  --terminal-selection: #2b3150;
-  --terminal-black: #2a2d37;
-  --terminal-red: #f2727a;
-  --terminal-green: #46cf8f;
-  --terminal-yellow: #f0c25a;
-  --terminal-blue: #6fa6ff;
-  --terminal-magenta: #c693f5;
-  --terminal-cyan: #5fcde4;
-  --terminal-white: #c4c7d1;
-  --terminal-bright-black: #6a6f7e;
-  --terminal-bright-red: #ff959b;
-  --terminal-bright-green: #74e3b0;
-  --terminal-bright-yellow: #ffd986;
-  --terminal-bright-blue: #9cc2ff;
-  --terminal-bright-magenta: #dcb6ff;
-  --terminal-bright-cyan: #8fe2f2;
-  --terminal-bright-white: #f5f6f9;
-
-  color-scheme: dark;
-}
-
-.light {
-  --background: #f4f4f6;
-  --foreground: #16171c;
-  --surface-1: #fafafb;
-  --surface-2: #ececf0;
-  --surface-3: #ffffff;
-  --line: rgb(18 20 30 / 0.09);
-  --line-strong: rgb(18 20 30 / 0.16);
-  --muted: #474c57;
-  --faint: #636773;
-  --accent: #4b56d2;
-  --accent-soft: rgb(75 86 210 / 0.12);
-  --accent-fg: #ffffff;
-  --ok: #157f4a;
-  --warn: #a15c00;
-  --danger: #c4282f;
-  --prod: #c42028;
-  --prod-soft: rgb(196 32 40 / 0.1);
-  --prod-fill: #c42028;
-  --scrim: rgb(20 22 30 / 0.28);
-  --avatar-l: 0.5;
-  --shadow-lg: 0 1px 2px rgb(16 18 27 / 0.06), 0 12px 32px -6px rgb(16 18 27 / 0.18);
-
-  --terminal-background: #ffffff;
-  --terminal-foreground: #1f2329;
-  --terminal-cursor: #4b56d2;
-  --terminal-selection: #d3d8f5;
-  --terminal-black: #24292f;
-  --terminal-red: #cf222e;
-  --terminal-green: #116329;
-  --terminal-yellow: #7d4e00;
-  --terminal-blue: #0550ae;
-  --terminal-magenta: #8250df;
-  --terminal-cyan: #1b6d74;
-  --terminal-white: #57606a;
-  --terminal-bright-black: #6e7781;
-  --terminal-bright-red: #a40e26;
-  --terminal-bright-green: #1a7f37;
-  --terminal-bright-yellow: #845400;
-  --terminal-bright-blue: #0969da;
-  --terminal-bright-magenta: #6f42c1;
-  --terminal-bright-cyan: #136b80;
-  --terminal-bright-white: #424a53;
-
-  color-scheme: light;
+  --background: var(--tm-bg);
+  --foreground: var(--tm-text);
+  --surface-1: var(--tm-rail);
+  --surface-2: var(--tm-pane);
+  --surface-3: var(--tm-elev);
+  --line: var(--tm-line);
+  --line-strong: var(--tm-line-strong);
+  --muted: var(--tm-muted);
+  --faint: var(--tm-dim);
+  --accent: var(--tm-accent);
+  --accent-soft: var(--tm-accent-soft);
+  --accent-fg: var(--tm-on-accent);
+  --ok: var(--tm-green);
+  --warn: var(--tm-amber);
+  --danger: var(--tm-red);
+  --prod: var(--tm-red);
+  --prod-soft: var(--tm-prod-soft);
+  --prod-fill: var(--tm-prod-fill);
+  --scrim: var(--tm-scrim);
+  --avatar-l: var(--tm-avatar-l);
+  --shadow-lg: var(--tm-shadow-lg);
 }
 
 @theme inline {
@@ -231,8 +60,36 @@
   --color-prod-soft: var(--prod-soft);
   --color-prod-fill: var(--prod-fill);
   --color-terminal: var(--terminal-background);
+  --color-primary: var(--tm-primary);
+  --color-primary-hover: var(--tm-primary-hover);
+  --color-on-primary: var(--tm-on-primary);
+  --color-hover: var(--tm-hover);
+  --color-pressed: var(--tm-pressed);
+  --color-off: var(--tm-off);
+  --color-status-attention: var(--tm-status-attention);
+  --color-status-progress: var(--tm-status-progress);
+  --color-status-completed: var(--tm-status-completed);
+  --color-status-idle: var(--tm-status-idle);
+  --shadow-elev-1: var(--tm-elev-1);
+  --shadow-elev-2: var(--tm-elev-2);
+  --shadow-elev-3: var(--tm-elev-3);
+  --color-stage: var(--tm-stage);
+  --color-danger-bg: var(--tm-red-soft);
+  --color-danger-line: var(--tm-danger-line);
+  --color-warn-bg: var(--tm-warn-bg);
+  --color-warn-line: var(--tm-warn-line);
+  --color-close-hover: var(--tm-close-hover);
+  --color-focus-border: var(--tm-focus-border);
+  --color-tooltip: var(--tm-tooltip-bg);
+  --color-tooltip-fg: var(--tm-tooltip-fg);
+  --color-scroll: var(--tm-scroll);
+  --color-scroll-hover: var(--tm-scroll-hover);
+  --color-select: var(--tm-select);
+  --color-text-2: var(--tm-text2);
+  --default-transition-duration: var(--tm-dur-fast);
+  --default-transition-timing-function: var(--tm-ease);
   --font-sans:
-    "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI",
+    "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI",
     system-ui, sans-serif;
   --font-mono:
     "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono",
@@ -249,6 +106,10 @@
     margin: 0;
     overflow: hidden;
     background: var(--background);
+  }
+
+  html {
+    font-size: var(--tm-fs-root);
   }
 
   body {
@@ -284,7 +145,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: var(--tm-focus-ring);
     outline-offset: 1px;
   }
 
@@ -309,7 +170,7 @@
     align-items: center;
     justify-content: center;
     gap: 0.375rem;
-    min-height: 2rem;
+    min-height: var(--tm-ctl-h);
     padding: 0 0.75rem;
     border: 1px solid var(--line-strong);
     border-radius: 0.5rem;
@@ -318,9 +179,9 @@
     font-weight: 500;
     white-space: nowrap;
     transition:
-      background-color 120ms,
-      border-color 120ms,
-      color 120ms;
+      background-color var(--tm-dur-fast),
+      border-color var(--tm-dur-fast),
+      color var(--tm-dur-fast);
   }
   .btn:hover:not(:disabled) {
     background: var(--surface-2);
@@ -329,7 +190,7 @@
     opacity: 0.45;
   }
   .btn-sm {
-    min-height: 1.75rem;
+    min-height: var(--tm-ctl-h-sm);
     padding: 0 0.5rem;
     border-radius: 0.375rem;
     font-size: 0.8125rem;
@@ -342,11 +203,11 @@
   }
   .btn-primary {
     border-color: transparent;
-    background: var(--accent);
-    color: var(--accent-fg);
+    background: var(--tm-primary);
+    color: var(--tm-on-primary);
   }
   .btn-primary:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 88%, var(--foreground));
+    background: var(--tm-primary-hover);
   }
   .btn-danger {
     border-color: color-mix(in srgb, var(--danger) 40%, transparent);
@@ -375,8 +236,8 @@
     border-radius: 0.375rem;
     color: var(--muted);
     transition:
-      background-color 120ms,
-      color 120ms;
+      background-color var(--tm-dur-fast),
+      color var(--tm-dur-fast);
   }
   .icon-btn:hover {
     background: var(--surface-2);
@@ -420,15 +281,15 @@
     color: var(--foreground);
     outline: none;
     transition:
-      border-color 120ms,
-      box-shadow 120ms;
+      border-color var(--tm-dur-fast),
+      box-shadow var(--tm-dur-fast);
   }
   .field::placeholder {
     color: var(--faint);
   }
   .field:focus {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    border-color: var(--tm-muted);
+    box-shadow: none;
   }
   .field:disabled {
     opacity: 0.5;
@@ -468,7 +329,7 @@
   /* Solid, like every live-production cue: it has to be seen at a glance. */
   .chip-prod {
     background: var(--prod-fill);
-    color: #ffffff;
+    color: var(--tm-on-primary);
     font-weight: 700;
     letter-spacing: 0.02em;
   }
@@ -481,7 +342,7 @@
     color: var(--foreground);
     box-shadow: var(--shadow-lg);
     font-size: 0.875rem;
-    animation: panel-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    animation: panel-in var(--tm-dur) var(--tm-ease);
   }
   .panel h2 {
     font-size: 0.9375rem;
@@ -569,19 +430,19 @@
     }
   }
 
-  /* Touch screens get 40 px targets. */
+  /* Touch screens get 40 px targets and 16 px field text, whatever UI Size says. */
   @media (pointer: coarse) {
     .btn {
-      min-height: 2.5rem;
+      min-height: var(--tm-touch-target);
     }
     .icon-btn {
-      width: 2.5rem;
-      height: 2.5rem;
+      width: var(--tm-touch-target);
+      height: var(--tm-touch-target);
     }
     .field {
-      min-height: 2.5rem;
+      min-height: var(--tm-touch-target);
       /* Under 16 px, mobile browsers zoom the page when a field takes focus. */
-      font-size: 1rem !important;
+      font-size: var(--tm-touch-field-text) !important;
     }
   }
 }
@@ -602,7 +463,7 @@
 }
 
 .drawer {
-  animation: drawer-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: drawer-in var(--tm-dur) var(--tm-ease);
 }
 
 @keyframes drawer-in {

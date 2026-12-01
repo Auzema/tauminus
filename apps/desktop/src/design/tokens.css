@@ -1,0 +1,500 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+/*
+ * Design tokens, the only file in the app that writes a color value.
+ * UI colors are oklch under --tm-* names. Terminal colors are hex because
+ * xterm.js reads them for its WebGL glyph atlas.
+ *
+ * Light is the default, `.dark` and `.light` force a theme, and with neither
+ * class the system preference decides. theme-contrast.test.ts checks every
+ * text pair against WCAG 2.2 (4.5:1 for text, 3:1 for the cursor and the dim
+ * terminal colour); raw-colors.test.ts keeps colors out of other files.
+ */
+
+:root {
+  --tm-bg: oklch(0.985 0.002 250);
+  --tm-rail: oklch(0.965 0.004 250);
+  --tm-pane: oklch(1 0 0);
+  --tm-elev: oklch(1 0 0);
+  --tm-select: oklch(0.92 0.02 250);
+  --tm-text: oklch(0.22 0.015 250);
+  --tm-text2: oklch(0.34 0.015 250);
+  --tm-muted: oklch(0.45 0.015 250);
+  --tm-dim: oklch(0.51 0.015 250);
+  --tm-accent: oklch(0.5 0.14 255);
+  --tm-green: oklch(0.495 0.12 150);
+  --tm-amber: oklch(0.515 0.12 65);
+  --tm-red: oklch(0.53 0.17 25);
+  --tm-sky: oklch(0.5 0.1 220);
+  --tm-primary: oklch(0.52 0.17 258);
+  --tm-primary-hover: oklch(0.47 0.17 258);
+  --tm-on-primary: oklch(0.99 0 0);
+  --tm-danger-bg: oklch(0.96 0.02 20);
+  --tm-warn-bg: oklch(0.97 0.03 85);
+  --tm-diff-add-bg: oklch(0.95 0.04 150);
+  --tm-diff-add-fg: oklch(0.35 0.09 150);
+  --tm-diff-del-bg: oklch(0.95 0.03 20);
+  --tm-diff-del-fg: oklch(0.42 0.13 25);
+  --tm-tooltip-bg: oklch(0.25 0.015 250);
+  --tm-tooltip-fg: oklch(0.98 0.003 250);
+  --tm-syn-kw: oklch(0.48 0.17 305);
+  --tm-syn-type: oklch(0.5 0.1 190);
+  --tm-syn-fn: oklch(0.48 0.15 255);
+  --tm-syn-str: oklch(0.48 0.13 145);
+  --tm-syn-num: oklch(0.55 0.14 55);
+  --tm-syn-com: oklch(0.565 0.012 250);
+  --tm-syn-const: oklch(0.55 0.16 40);
+  --tm-syn-prop: oklch(0.48 0.1 230);
+  --tm-syn-dec: oklch(0.55 0.13 85);
+  --tm-syn-op: oklch(0.48 0.02 250);
+  --tm-syn-head: oklch(0.45 0.16 255);
+  --tm-syn-var: oklch(0.52 0.16 25);
+  --tm-fi-ts: oklch(0.5 0.15 250);
+  --tm-fi-js: oklch(0.61 0.14 85);
+  --tm-fi-rs: oklch(0.55 0.15 45);
+  --tm-fi-py: oklch(0.5 0.12 230);
+  --tm-fi-json: oklch(0.6 0.13 75);
+  --tm-fi-key: oklch(0.58 0.12 75);
+  --tm-fi-folder: oklch(0.61 0.14 75);
+  --tm-fi-md: oklch(0.5 0.1 230);
+  --tm-fi-cfg: oklch(0.5 0.08 160);
+  --tm-fi-sh: oklch(0.5 0.13 140);
+  --tm-git-m: oklch(0.515 0.13 70);
+  --tm-git-a: oklch(0.495 0.13 150);
+  --tm-git-d: oklch(0.53 0.17 25);
+  --tm-git-new: oklch(0.525 0.13 40);
+  --tm-status-attention: oklch(0.515 0.12 65);
+  --tm-status-progress: oklch(0.5 0.14 255);
+  --tm-status-completed: oklch(0.5 0.09 190);
+  --tm-status-idle: oklch(0.51 0.015 250);
+  --tm-hover: oklch(0.25 0.02 250 / 0.055);
+  --tm-pressed: oklch(0.25 0.02 250 / 0.1);
+  --tm-off: oklch(0.86 0.008 250);
+  --tm-focus-border: oklch(0.55 0.13 255);
+  --tm-danger-line: oklch(0.82 0.07 20);
+  --tm-warn-line: oklch(0.8 0.08 80);
+  --tm-close-hover: oklch(0.58 0.2 27);
+  --tm-stage: oklch(0.9 0.006 250);
+  --tm-scroll: oklch(0.3 0.02 250 / 0.18);
+  --tm-scroll-hover: oklch(0.3 0.02 250 / 0.34);
+  --tm-elev-1: 0 1px 2px oklch(0.3 0.02 250 / 0.08);
+  --tm-elev-2: 0 8px 24px oklch(0.3 0.02 250 / 0.12);
+  --tm-elev-3: 0 16px 48px oklch(0.3 0.02 250 / 0.18);
+  --tm-red-soft: oklch(0.96 0.02 20);
+  --tm-on-accent: oklch(0.99 0 0);
+  --tm-prod-fill: oklch(0.5 0.17 25);
+  --tm-line: oklch(0.2 0.02 250 / 0.09);
+  --tm-line-strong: oklch(0.2 0.02 250 / 0.16);
+  --tm-accent-soft: oklch(0.5 0.14 255 / 0.12);
+  --tm-prod-soft: oklch(0.53 0.17 25 / 0.07);
+  --tm-scrim: oklch(0.2 0.02 250 / 0.28);
+  --tm-shadow-lg: 0 1px 2px oklch(0.2 0.02 250 / 0.06), 0 12px 32px -6px oklch(0.2 0.02 250 / 0.18);
+  --tm-avatar-l: 0.5;
+
+  --terminal-background: #ffffff;
+  --terminal-foreground: #1f2329;
+  --terminal-cursor: #4b56d2;
+  --terminal-selection: #d3d8f5;
+  --terminal-black: #24292f;
+  --terminal-red: #cf222e;
+  --terminal-green: #116329;
+  --terminal-yellow: #7d4e00;
+  --terminal-blue: #0550ae;
+  --terminal-magenta: #8250df;
+  --terminal-cyan: #1b6d74;
+  --terminal-white: #57606a;
+  --terminal-bright-black: #6e7781;
+  --terminal-bright-red: #a40e26;
+  --terminal-bright-green: #1a7f37;
+  --terminal-bright-yellow: #845400;
+  --terminal-bright-blue: #0969da;
+  --terminal-bright-magenta: #6f42c1;
+  --terminal-bright-cyan: #136b80;
+  --terminal-bright-white: #424a53;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    --tm-bg: oklch(0.205 0.008 250);
+    --tm-rail: oklch(0.22 0.008 250);
+    --tm-pane: oklch(0.245 0.009 250);
+    --tm-elev: oklch(0.285 0.01 250);
+    --tm-select: oklch(0.315 0.012 250);
+    --tm-text: oklch(0.93 0.006 250);
+    --tm-text2: oklch(0.82 0.008 250);
+    --tm-muted: oklch(0.72 0.012 250);
+    --tm-dim: oklch(0.685 0.014 250);
+    --tm-accent: oklch(0.77 0.07 250);
+    --tm-green: oklch(0.8 0.07 150);
+    --tm-amber: oklch(0.82 0.09 80);
+    --tm-red: oklch(0.77 0.09 22);
+    --tm-sky: oklch(0.8 0.08 220);
+    --tm-primary: oklch(0.55 0.15 258);
+    --tm-primary-hover: oklch(0.54 0.15 258);
+    --tm-on-primary: oklch(0.99 0 0);
+    --tm-danger-bg: oklch(0.3 0.04 15);
+    --tm-warn-bg: oklch(0.29 0.03 80);
+    --tm-diff-add-bg: oklch(0.3 0.04 150);
+    --tm-diff-add-fg: oklch(0.86 0.05 150);
+    --tm-diff-del-bg: oklch(0.3 0.04 15);
+    --tm-diff-del-fg: oklch(0.85 0.05 15);
+    --tm-tooltip-bg: oklch(0.93 0.006 250);
+    --tm-tooltip-fg: oklch(0.2 0.01 250);
+    --tm-syn-kw: oklch(0.76 0.12 305);
+    --tm-syn-type: oklch(0.8 0.1 185);
+    --tm-syn-fn: oklch(0.8 0.1 245);
+    --tm-syn-str: oklch(0.8 0.11 145);
+    --tm-syn-num: oklch(0.8 0.11 60);
+    --tm-syn-com: oklch(0.66 0.012 250);
+    --tm-syn-const: oklch(0.78 0.12 40);
+    --tm-syn-prop: oklch(0.82 0.08 220);
+    --tm-syn-dec: oklch(0.84 0.12 95);
+    --tm-syn-op: oklch(0.72 0.03 250);
+    --tm-syn-head: oklch(0.8 0.11 245);
+    --tm-syn-var: oklch(0.8 0.1 25);
+    --tm-fi-ts: oklch(0.72 0.12 250);
+    --tm-fi-js: oklch(0.82 0.13 92);
+    --tm-fi-rs: oklch(0.72 0.13 45);
+    --tm-fi-py: oklch(0.74 0.1 230);
+    --tm-fi-json: oklch(0.8 0.11 85);
+    --tm-fi-key: oklch(0.8 0.1 80);
+    --tm-fi-folder: oklch(0.8 0.12 80);
+    --tm-fi-md: oklch(0.74 0.08 230);
+    --tm-fi-cfg: oklch(0.74 0.06 160);
+    --tm-fi-sh: oklch(0.76 0.12 140);
+    --tm-git-m: oklch(0.8 0.11 80);
+    --tm-git-a: oklch(0.76 0.12 150);
+    --tm-git-d: oklch(0.72 0.13 22);
+    --tm-git-new: oklch(0.72 0.11 40);
+    --tm-status-attention: oklch(0.82 0.09 80);
+    --tm-status-progress: oklch(0.77 0.07 250);
+    --tm-status-completed: oklch(0.8 0.08 190);
+    --tm-status-idle: oklch(0.685 0.014 250);
+    --tm-hover: oklch(1 0 0 / 0.055);
+    --tm-pressed: oklch(1 0 0 / 0.09);
+    --tm-off: oklch(0.38 0.012 250);
+    --tm-focus-border: oklch(0.62 0.07 250);
+    --tm-danger-line: oklch(0.45 0.08 18);
+    --tm-warn-line: oklch(0.5 0.06 80);
+    --tm-close-hover: oklch(0.58 0.2 27);
+    --tm-stage: oklch(0.17 0.008 250);
+    --tm-scroll: oklch(1 0 0 / 0.16);
+    --tm-scroll-hover: oklch(1 0 0 / 0.3);
+    --tm-elev-1: 0 1px 2px oklch(0 0 0 / 0.3);
+    --tm-elev-2: 0 8px 24px oklch(0 0 0 / 0.35);
+    --tm-elev-3: 0 16px 48px oklch(0 0 0 / 0.45);
+    --tm-red-soft: oklch(0.3 0.04 15);
+    --tm-on-accent: oklch(0.2 0.02 270);
+    --tm-prod-fill: oklch(0.5 0.17 25);
+    --tm-line: oklch(1 0 0 / 0.07);
+    --tm-line-strong: oklch(1 0 0 / 0.13);
+    --tm-accent-soft: oklch(0.77 0.07 250 / 0.14);
+    --tm-prod-soft: oklch(0.77 0.09 22 / 0.1);
+    --tm-scrim: oklch(0 0 0 / 0.55);
+    --tm-shadow-lg: 0 0 0 1px oklch(0 0 0 / 0.4), 0 20px 48px -8px oklch(0 0 0 / 0.65);
+    --tm-avatar-l: 0.78;
+
+    --terminal-background: #0e0f13;
+    --terminal-foreground: #dfe1e8;
+    --terminal-cursor: #8f9bff;
+    --terminal-selection: #2b3150;
+    --terminal-black: #2a2d37;
+    --terminal-red: #f2727a;
+    --terminal-green: #46cf8f;
+    --terminal-yellow: #f0c25a;
+    --terminal-blue: #6fa6ff;
+    --terminal-magenta: #c693f5;
+    --terminal-cyan: #5fcde4;
+    --terminal-white: #c4c7d1;
+    --terminal-bright-black: #6a6f7e;
+    --terminal-bright-red: #ff959b;
+    --terminal-bright-green: #74e3b0;
+    --terminal-bright-yellow: #ffd986;
+    --terminal-bright-blue: #9cc2ff;
+    --terminal-bright-magenta: #dcb6ff;
+    --terminal-bright-cyan: #8fe2f2;
+    --terminal-bright-white: #f5f6f9;
+
+    color-scheme: dark;
+  }
+}
+
+.dark {
+  --tm-bg: oklch(0.205 0.008 250);
+  --tm-rail: oklch(0.22 0.008 250);
+  --tm-pane: oklch(0.245 0.009 250);
+  --tm-elev: oklch(0.285 0.01 250);
+  --tm-select: oklch(0.315 0.012 250);
+  --tm-text: oklch(0.93 0.006 250);
+  --tm-text2: oklch(0.82 0.008 250);
+  --tm-muted: oklch(0.72 0.012 250);
+  --tm-dim: oklch(0.685 0.014 250);
+  --tm-accent: oklch(0.77 0.07 250);
+  --tm-green: oklch(0.8 0.07 150);
+  --tm-amber: oklch(0.82 0.09 80);
+  --tm-red: oklch(0.77 0.09 22);
+  --tm-sky: oklch(0.8 0.08 220);
+  --tm-primary: oklch(0.55 0.15 258);
+  --tm-primary-hover: oklch(0.54 0.15 258);
+  --tm-on-primary: oklch(0.99 0 0);
+  --tm-danger-bg: oklch(0.3 0.04 15);
+  --tm-warn-bg: oklch(0.29 0.03 80);
+  --tm-diff-add-bg: oklch(0.3 0.04 150);
+  --tm-diff-add-fg: oklch(0.86 0.05 150);
+  --tm-diff-del-bg: oklch(0.3 0.04 15);
+  --tm-diff-del-fg: oklch(0.85 0.05 15);
+  --tm-tooltip-bg: oklch(0.93 0.006 250);
+  --tm-tooltip-fg: oklch(0.2 0.01 250);
+  --tm-syn-kw: oklch(0.76 0.12 305);
+  --tm-syn-type: oklch(0.8 0.1 185);
+  --tm-syn-fn: oklch(0.8 0.1 245);
+  --tm-syn-str: oklch(0.8 0.11 145);
+  --tm-syn-num: oklch(0.8 0.11 60);
+  --tm-syn-com: oklch(0.66 0.012 250);
+  --tm-syn-const: oklch(0.78 0.12 40);
+  --tm-syn-prop: oklch(0.82 0.08 220);
+  --tm-syn-dec: oklch(0.84 0.12 95);
+  --tm-syn-op: oklch(0.72 0.03 250);
+  --tm-syn-head: oklch(0.8 0.11 245);
+  --tm-syn-var: oklch(0.8 0.1 25);
+  --tm-fi-ts: oklch(0.72 0.12 250);
+  --tm-fi-js: oklch(0.82 0.13 92);
+  --tm-fi-rs: oklch(0.72 0.13 45);
+  --tm-fi-py: oklch(0.74 0.1 230);
+  --tm-fi-json: oklch(0.8 0.11 85);
+  --tm-fi-key: oklch(0.8 0.1 80);
+  --tm-fi-folder: oklch(0.8 0.12 80);
+  --tm-fi-md: oklch(0.74 0.08 230);
+  --tm-fi-cfg: oklch(0.74 0.06 160);
+  --tm-fi-sh: oklch(0.76 0.12 140);
+  --tm-git-m: oklch(0.8 0.11 80);
+  --tm-git-a: oklch(0.76 0.12 150);
+  --tm-git-d: oklch(0.72 0.13 22);
+  --tm-git-new: oklch(0.72 0.11 40);
+  --tm-status-attention: oklch(0.82 0.09 80);
+  --tm-status-progress: oklch(0.77 0.07 250);
+  --tm-status-completed: oklch(0.8 0.08 190);
+  --tm-status-idle: oklch(0.685 0.014 250);
+  --tm-hover: oklch(1 0 0 / 0.055);
+  --tm-pressed: oklch(1 0 0 / 0.09);
+  --tm-off: oklch(0.38 0.012 250);
+  --tm-focus-border: oklch(0.62 0.07 250);
+  --tm-danger-line: oklch(0.45 0.08 18);
+  --tm-warn-line: oklch(0.5 0.06 80);
+  --tm-close-hover: oklch(0.58 0.2 27);
+  --tm-stage: oklch(0.17 0.008 250);
+  --tm-scroll: oklch(1 0 0 / 0.16);
+  --tm-scroll-hover: oklch(1 0 0 / 0.3);
+  --tm-elev-1: 0 1px 2px oklch(0 0 0 / 0.3);
+  --tm-elev-2: 0 8px 24px oklch(0 0 0 / 0.35);
+  --tm-elev-3: 0 16px 48px oklch(0 0 0 / 0.45);
+  --tm-red-soft: oklch(0.3 0.04 15);
+  --tm-on-accent: oklch(0.2 0.02 270);
+  --tm-prod-fill: oklch(0.5 0.17 25);
+  --tm-line: oklch(1 0 0 / 0.07);
+  --tm-line-strong: oklch(1 0 0 / 0.13);
+  --tm-accent-soft: oklch(0.77 0.07 250 / 0.14);
+  --tm-prod-soft: oklch(0.77 0.09 22 / 0.1);
+  --tm-scrim: oklch(0 0 0 / 0.55);
+  --tm-shadow-lg: 0 0 0 1px oklch(0 0 0 / 0.4), 0 20px 48px -8px oklch(0 0 0 / 0.65);
+  --tm-avatar-l: 0.78;
+
+  --terminal-background: #0e0f13;
+  --terminal-foreground: #dfe1e8;
+  --terminal-cursor: #8f9bff;
+  --terminal-selection: #2b3150;
+  --terminal-black: #2a2d37;
+  --terminal-red: #f2727a;
+  --terminal-green: #46cf8f;
+  --terminal-yellow: #f0c25a;
+  --terminal-blue: #6fa6ff;
+  --terminal-magenta: #c693f5;
+  --terminal-cyan: #5fcde4;
+  --terminal-white: #c4c7d1;
+  --terminal-bright-black: #6a6f7e;
+  --terminal-bright-red: #ff959b;
+  --terminal-bright-green: #74e3b0;
+  --terminal-bright-yellow: #ffd986;
+  --terminal-bright-blue: #9cc2ff;
+  --terminal-bright-magenta: #dcb6ff;
+  --terminal-bright-cyan: #8fe2f2;
+  --terminal-bright-white: #f5f6f9;
+
+  color-scheme: dark;
+}
+
+.light {
+  --tm-bg: oklch(0.985 0.002 250);
+  --tm-rail: oklch(0.965 0.004 250);
+  --tm-pane: oklch(1 0 0);
+  --tm-elev: oklch(1 0 0);
+  --tm-select: oklch(0.92 0.02 250);
+  --tm-text: oklch(0.22 0.015 250);
+  --tm-text2: oklch(0.34 0.015 250);
+  --tm-muted: oklch(0.45 0.015 250);
+  --tm-dim: oklch(0.51 0.015 250);
+  --tm-accent: oklch(0.5 0.14 255);
+  --tm-green: oklch(0.495 0.12 150);
+  --tm-amber: oklch(0.515 0.12 65);
+  --tm-red: oklch(0.53 0.17 25);
+  --tm-sky: oklch(0.5 0.1 220);
+  --tm-primary: oklch(0.52 0.17 258);
+  --tm-primary-hover: oklch(0.47 0.17 258);
+  --tm-on-primary: oklch(0.99 0 0);
+  --tm-danger-bg: oklch(0.96 0.02 20);
+  --tm-warn-bg: oklch(0.97 0.03 85);
+  --tm-diff-add-bg: oklch(0.95 0.04 150);
+  --tm-diff-add-fg: oklch(0.35 0.09 150);
+  --tm-diff-del-bg: oklch(0.95 0.03 20);
+  --tm-diff-del-fg: oklch(0.42 0.13 25);
+  --tm-tooltip-bg: oklch(0.25 0.015 250);
+  --tm-tooltip-fg: oklch(0.98 0.003 250);
+  --tm-syn-kw: oklch(0.48 0.17 305);
+  --tm-syn-type: oklch(0.5 0.1 190);
+  --tm-syn-fn: oklch(0.48 0.15 255);
+  --tm-syn-str: oklch(0.48 0.13 145);
+  --tm-syn-num: oklch(0.55 0.14 55);
+  --tm-syn-com: oklch(0.565 0.012 250);
+  --tm-syn-const: oklch(0.55 0.16 40);
+  --tm-syn-prop: oklch(0.48 0.1 230);
+  --tm-syn-dec: oklch(0.55 0.13 85);
+  --tm-syn-op: oklch(0.48 0.02 250);
+  --tm-syn-head: oklch(0.45 0.16 255);
+  --tm-syn-var: oklch(0.52 0.16 25);
+  --tm-fi-ts: oklch(0.5 0.15 250);
+  --tm-fi-js: oklch(0.61 0.14 85);
+  --tm-fi-rs: oklch(0.55 0.15 45);
+  --tm-fi-py: oklch(0.5 0.12 230);
+  --tm-fi-json: oklch(0.6 0.13 75);
+  --tm-fi-key: oklch(0.58 0.12 75);
+  --tm-fi-folder: oklch(0.61 0.14 75);
+  --tm-fi-md: oklch(0.5 0.1 230);
+  --tm-fi-cfg: oklch(0.5 0.08 160);
+  --tm-fi-sh: oklch(0.5 0.13 140);
+  --tm-git-m: oklch(0.515 0.13 70);
+  --tm-git-a: oklch(0.495 0.13 150);
+  --tm-git-d: oklch(0.53 0.17 25);
+  --tm-git-new: oklch(0.525 0.13 40);
+  --tm-status-attention: oklch(0.515 0.12 65);
+  --tm-status-progress: oklch(0.5 0.14 255);
+  --tm-status-completed: oklch(0.5 0.09 190);
+  --tm-status-idle: oklch(0.51 0.015 250);
+  --tm-hover: oklch(0.25 0.02 250 / 0.055);
+  --tm-pressed: oklch(0.25 0.02 250 / 0.1);
+  --tm-off: oklch(0.86 0.008 250);
+  --tm-focus-border: oklch(0.55 0.13 255);
+  --tm-danger-line: oklch(0.82 0.07 20);
+  --tm-warn-line: oklch(0.8 0.08 80);
+  --tm-close-hover: oklch(0.58 0.2 27);
+  --tm-stage: oklch(0.9 0.006 250);
+  --tm-scroll: oklch(0.3 0.02 250 / 0.18);
+  --tm-scroll-hover: oklch(0.3 0.02 250 / 0.34);
+  --tm-elev-1: 0 1px 2px oklch(0.3 0.02 250 / 0.08);
+  --tm-elev-2: 0 8px 24px oklch(0.3 0.02 250 / 0.12);
+  --tm-elev-3: 0 16px 48px oklch(0.3 0.02 250 / 0.18);
+  --tm-red-soft: oklch(0.96 0.02 20);
+  --tm-on-accent: oklch(0.99 0 0);
+  --tm-prod-fill: oklch(0.5 0.17 25);
+  --tm-line: oklch(0.2 0.02 250 / 0.09);
+  --tm-line-strong: oklch(0.2 0.02 250 / 0.16);
+  --tm-accent-soft: oklch(0.5 0.14 255 / 0.12);
+  --tm-prod-soft: oklch(0.53 0.17 25 / 0.07);
+  --tm-scrim: oklch(0.2 0.02 250 / 0.28);
+  --tm-shadow-lg: 0 1px 2px oklch(0.2 0.02 250 / 0.06), 0 12px 32px -6px oklch(0.2 0.02 250 / 0.18);
+  --tm-avatar-l: 0.5;
+
+  --terminal-background: #ffffff;
+  --terminal-foreground: #1f2329;
+  --terminal-cursor: #4b56d2;
+  --terminal-selection: #d3d8f5;
+  --terminal-black: #24292f;
+  --terminal-red: #cf222e;
+  --terminal-green: #116329;
+  --terminal-yellow: #7d4e00;
+  --terminal-blue: #0550ae;
+  --terminal-magenta: #8250df;
+  --terminal-cyan: #1b6d74;
+  --terminal-white: #57606a;
+  --terminal-bright-black: #6e7781;
+  --terminal-bright-red: #a40e26;
+  --terminal-bright-green: #1a7f37;
+  --terminal-bright-yellow: #845400;
+  --terminal-bright-blue: #0969da;
+  --terminal-bright-magenta: #6f42c1;
+  --terminal-bright-cyan: #136b80;
+  --terminal-bright-white: #424a53;
+
+  color-scheme: light;
+}
+
+:root {
+  /* Scales shared by both themes. */
+  --tm-radius-sm: 4px;
+  --tm-radius: 6px;
+  --tm-radius-lg: 10px;
+  --tm-space-1: 4px;
+  --tm-space-2: 8px;
+  --tm-space-3: 12px;
+  --tm-space-4: 16px;
+  --tm-space-6: 24px;
+  --tm-font-ui: "Geist Variable", system-ui, sans-serif;
+  --tm-font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --tm-fs-root: 16px;
+  --tm-fs-2xs: 10px;
+  --tm-fs-xs: 11px;
+  --tm-fs-sm: 12px;
+  --tm-fs-md: 13px;
+  --tm-fs-lg: 14px;
+  --tm-fs-xl: 16px;
+  /* Fixed pixels: UI Size and density never shrink a touch target or its text. */
+  --tm-touch-target: 40px;
+  --tm-touch-field-text: 16px;
+  --tm-ctl-h: 32px;
+  --tm-ctl-h-sm: 28px;
+  --tm-dur-fast: 120ms;
+  --tm-dur: 180ms;
+  --tm-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Focus is neutral, never the accent. */
+  --tm-focus-ring: 1px solid var(--tm-muted);
+}
+
+/* Settings > Appearance writes these attributes on the root element. */
+:root[data-ui-size="small"] {
+  --tm-fs-root: 15px;
+  --tm-fs-2xs: 9px;
+  --tm-fs-xs: 10px;
+  --tm-fs-sm: 11px;
+  --tm-fs-md: 12px;
+  --tm-fs-lg: 13px;
+  --tm-fs-xl: 15px;
+}
+
+:root[data-ui-size="large"] {
+  --tm-fs-root: 17px;
+  --tm-fs-2xs: 11px;
+  --tm-fs-xs: 12px;
+  --tm-fs-sm: 13px;
+  --tm-fs-md: 14px;
+  --tm-fs-lg: 15px;
+  --tm-fs-xl: 17px;
+}
+
+:root[data-density="compact"] {
+  --tm-ctl-h: 28px;
+  --tm-ctl-h-sm: 24px;
+}
+
+:root[data-density="comfortable"] {
+  --tm-ctl-h: 36px;
+  --tm-ctl-h-sm: 30px;
+}
+
+:root[data-motion="reduced"] {
+  --tm-dur-fast: 1ms;
+  --tm-dur: 1ms;
+}

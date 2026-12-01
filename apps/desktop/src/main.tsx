@@ -34,7 +34,7 @@ await Promise.race([
   Promise.all([
     document.fonts.load('13px "JetBrains Mono Variable"'),
     document.fonts.load('600 13px "JetBrains Mono Variable"'),
-    document.fonts.load('14px "Inter Variable"'),
+    document.fonts.load('14px "Geist Variable"'),
   ]),
   new Promise((resolve) => setTimeout(resolve, 500)),
 ]).catch(() => {});
