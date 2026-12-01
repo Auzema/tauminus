@@ -49,7 +49,7 @@ Each item below is deferred to a later epic (section 5) or stated as satisfied w
 The EPIC closes when every line below holds on Linux, macOS and Windows in CI.
 
 1. All 140 issues are closed. Each milestone's demo test (`M1-13`, `M2-17`, `M3-13`, `M4-12`, `M5-14`, `M6-11`, `M7-13`, `M8-12`, `M9-13`, `M10-10`, `M11-11`) passes.
-2. Coverage: every in-scope requirement ID in section 6 maps to at least one closed issue. The deferred list is unchanged or re-approved by the owner.
+2. Coverage: every in-scope requirement ID in section 6 maps to at least one closed issue. The deferred list (#233) is unchanged or re-approved by the owner.
 3. Deletion: every path in the deletion map (section 3.9) is gone or reshaped as stated. `M11-10` proves it with a scripted search that returns 0 hits for the removed symbols.
 4. Terminal budgets (`docs/benchmarks.md`): dropped frames under 5% in the flood scenarios, input latency under 50 ms at p99, webview RSS stable within 50 MB after a run.
 5. Editor budgets (ADR 0041): a 50 000 line file opens under 200 ms after its bytes arrive, a key renders under 16 ms, a terminal pane beside it keeps 60 fps.
@@ -145,7 +145,7 @@ Interaction and accessibility
 - I2 Dialogs trap focus and return it on close. Escape closes when safe. Unsaved content asks first.
 - I3 Icon controls have screen-reader names. Status is never told by colour alone.
 - I4 An unavailable action stays visible with its reason.
-- I5 Reduced motion is respected. No repeating animation, no `backdrop-filter`, no `filter`.
+- I5 Reduced motion is respected. No `backdrop-filter`, no `filter`. The only repeating animation is a busy spinner: 16 px or less, `transform` only, outside the terminal surface, stopped under reduced motion.
 - I6 Every empty state leads to an action.
 - I7 App content stays apart from terminal output. Nothing is injected into the terminal area. No pane title bar. Suggestions are decorations.
 - I8 App shortcuts leave shell keys alone. Labels match the binding in effect. Settings names clashes.
@@ -198,7 +198,7 @@ Each row gives the conflict or gap, the resolution, and the issue that carries i
 | D11 | UI: a startup option "Host tools" exists; spec 3-R3 has two options. | Two options: Restore last workspace and New local terminal. | `M2-15` |
 | D12 | UI: split toggles a 4-pane grid; spec 7.1-R2 asks for horizontal and vertical splits; the code has a tested split tree of up to 16 panes. | The split tree stays. The reference supplies the look: one rounded container, 1 px hairlines, dimmed panes without focus. | `M2-10` |
 | D13 | UI: project avatars load from a forge over the network; the webview makes no network request (CSP). | Kept, moved to the backend. The backend fetches the owner's avatar for GitHub remotes, caches it on disk and hands it to the webview as a local asset. The setting Show repository avatars turns it off; off or failed shows the forge mark or a folder icon. The webview still makes no network request. | `M2-05`, `M2-18` |
-| D14 | UI: busy buttons and the Saving pill spin; `docs/design.md` bans repeating animation. | Rule I5 stays. Busy states show a static mark and text. | `M1-08` |
+| D14 | UI: busy buttons and the Saving pill spin; `docs/design.md` banned repeating animation because a software-composited webview repaints over the terminal. | Busy states keep a spinner. `docs/design.md` now allows one kind: 16 px or less, `transform` only, outside the terminal surface, only while busy, static under reduced motion. `M11-03` measures it beside a terminal under load. | `M1-07`, `M1-08`, `M11-03` |
 | D15 | UI: accent focus rules, two switch designs, two syntax palettes and hard-coded phone colours remain in `tau.css`. | Port only the rules in force (`src/tau/tau.css:1688-1695`, `1907-1915`, `2029-2030`). Every colour is a token. | `M1-07`, `M10-02` |
 | D16 | UI: fonts load from a remote stylesheet. | Geist and JetBrains Mono are bundled as files. | `M1-07` |
 | D17 | UI: the reference has no Unassigned group and no Assign session dialog; spec 6.3 requires both. | Built from spec 6.3 with the tree row and dialog primitives. | `M4-06`, `M4-07` |
@@ -692,6 +692,8 @@ The table below lists the plan's issues. It maps each spec section to the issues
 Check result: 435 requirement IDs in requirements.md, 0 in-scope IDs without an issue, 65 IDs deferred in full and listed below.
 
 ### Requirements deferred on purpose
+
+Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks each of these one by one, with its spec text.
 
 | Requirement | Reason | Where it goes |
 |---|---|---|

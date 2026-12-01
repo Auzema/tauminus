@@ -54,9 +54,14 @@ after the components layer.
   adapts them.
 - On a coarse pointer, buttons, icon buttons, and fields grow to 40 px.
 - Hover-only actions also show on `pointer-coarse`, since touch has no hover.
-- No `backdrop-filter`, no `filter`, no animation that repeats. On Linux the
-  webview often composites in software, and every such effect costs a repaint
-  over the terminal.
+- No `backdrop-filter` and no `filter`. On Linux the webview often composites
+  in software, and every such effect costs a repaint over the terminal.
+- A busy state may show a spinner: a mark of 16 px or less that rotates with
+  `transform` only, on a control outside the terminal surface, and only while
+  the work runs. It never sits over or inside a terminal pane. Under reduced
+  motion it stops and the control shows a static mark and its text. No other
+  animation repeats. A spinner beside a terminal under load must keep dropped
+  frames under 5% (`docs/benchmarks.md`).
 - The terminal never shows ligatures: commands appear as the bytes that run.
 
 ## Screenshots

@@ -746,7 +746,7 @@ Each rule lists its source. Treat these as acceptance criteria on every issue.
 - I2 Dialogs trap focus and return it on close; Escape closes when safe; unsaved content asks first (24).
 - I3 Icon controls have screen-reader names. Status is never told by colour alone (24). Agents list icons name their exact status to screen readers and in tooltips; on touch the word shows (9.2).
 - I4 An unavailable action stays visible with its reason (24).
-- I5 Reduced motion is respected (24). No repeating animation, no `backdrop-filter`, no `filter` (`docs/design.md`).
+- I5 Reduced motion is respected (24). No `backdrop-filter`, no `filter`. The only repeating animation is a busy spinner: 16 px or less, `transform` only, outside the terminal surface, stopped under reduced motion (`docs/design.md`).
 - I6 Every empty state leads to an action (24).
 - I7 App content is kept apart from terminal output; characters a CLI renders are never changed; nothing is injected into the terminal area; no pane title bar (24, 7.1). Suggestions are decorations, never buffer writes (ADR 0023).
 - I8 App shortcuts leave shell keys alone; labels always match the binding in effect; Settings names clashes (7.3, 22.2, ADR 0040).
