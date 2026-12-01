@@ -11,8 +11,8 @@ use super::{
     DeviceClass, InventoryCacheRecord, MAX_INVENTORY_HOSTS, MAX_MAPPINGS, MAX_RECENT_KINDS,
     MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES,
     QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
-    WorkspaceRecord, check_inventory, check_key, check_layout, check_pane_tree, check_seen,
-    check_setting,
+    WorkspaceRecord, check_inventory, check_key, check_layout, check_pane_tree, check_replacement,
+    check_seen, check_setting,
 };
 use crate::ports::BoxFuture;
 
@@ -143,6 +143,57 @@ impl StateStore for MemoryStateStore {
                 (&a.workspace_id, a.position, &a.id).cmp(&(&b.workspace_id, b.position, &b.id))
             });
             Ok(all)
+        })
+    }
+
+    fn replace_workspace(
+        &self,
+        workspace: WorkspaceRecord,
+        tabs: Vec<TabRecord>,
+        pane_trees: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            check_replacement(&workspace, &tabs, &pane_trees)?;
+            full(&s.workspaces, &workspace.id, MAX_WORKSPACES, "workspaces")?;
+            if tabs.iter().any(|t| {
+                s.tabs
+                    .get(&t.id)
+                    .is_some_and(|old| old.workspace_id != workspace.id)
+            }) {
+                return Err(StateError::Invalid {
+                    what: "tab id",
+                    why: "another workspace uses it",
+                });
+            }
+            let others = s
+                .tabs
+                .values()
+                .filter(|t| t.workspace_id != workspace.id)
+                .count();
+            if others + tabs.len() > MAX_TABS {
+                return Err(StateError::Limit {
+                    what: "tabs",
+                    max: MAX_TABS,
+                });
+            }
+            let old: Vec<String> = s
+                .tabs
+                .values()
+                .filter(|t| t.workspace_id == workspace.id)
+                .map(|t| t.id.clone())
+                .collect();
+            for id in old {
+                s.tabs.remove(&id);
+                s.pane_trees.remove(&id);
+            }
+            for tab in tabs {
+                s.tabs.insert(tab.id.clone(), tab);
+            }
+            for (tab_id, tree) in pane_trees {
+                s.pane_trees.insert(tab_id, tree);
+            }
+            s.workspaces.insert(workspace.id.clone(), workspace);
+            Ok(())
         })
     }
 

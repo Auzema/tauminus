@@ -59,10 +59,16 @@ pub const MAX_SESSIONS: usize = 2_000;
 pub const MAX_SEEN_MARKS: usize = 10_000;
 /// Confirmed session-to-project mappings in all.
 pub const MAX_MAPPINGS: usize = 10_000;
-/// Hosts with a cached inventory.
-pub const MAX_INVENTORY_HOSTS: usize = 10_000;
+/// Hosts with a cached inventory. With [`MAX_INVENTORY_BYTES`] the cache
+/// takes at most 64 MiB.
+pub const MAX_INVENTORY_HOSTS: usize = 2_000;
 /// Bytes of one cached inventory.
-pub const MAX_INVENTORY_BYTES: usize = 64 * 1024;
+pub const MAX_INVENTORY_BYTES: usize = 32 * 1024;
+/// Tab rows a load returns. Writes stop at [`MAX_TABS`]; a file edited by
+/// hand or by another program may hold more, and a load of it is refused
+/// past this bound instead of reading without limit. It is five times the
+/// write bound, enough for the 10 000-row load budget.
+pub const MAX_TABS_LOADED: usize = 10_000;
 /// Recents kept per kind; the oldest drop first.
 pub const MAX_RECENTS_PER_KIND: usize = 50;
 /// Distinct recents kinds.
@@ -111,6 +117,12 @@ pub enum StateError {
     /// The store's writer is gone.
     #[error("the workspace store is closed")]
     Closed,
+    /// Another window or process has the workspace file open.
+    #[error("the workspace file is open in another window")]
+    InUse,
+    /// The writer's queue is full; nothing was queued. Try again.
+    #[error("the workspace store is busy")]
+    Busy,
 }
 
 /// A named workspace.
@@ -208,6 +220,17 @@ pub trait StateStore: Send + Sync + 'static {
     /// Every tab, by workspace id, position, id. The bound applies to writes;
     /// a load returns what the file holds.
     fn all_tabs(&self) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>>;
+    /// Replaces one workspace in a single transaction: the workspace row, all
+    /// its tabs (the old ones are removed) and the pane trees given by tab id.
+    /// All or nothing. Every tab must carry `workspace.id`, tab ids must be
+    /// unique and not used by another workspace, and a tree must name one of
+    /// the tabs. A restore or a layout save is this one call, not one per tab.
+    fn replace_workspace(
+        &self,
+        workspace: WorkspaceRecord,
+        tabs: Vec<TabRecord>,
+        pane_trees: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<(), StateError>>;
     /// Removes a tab and its pane tree. True when it existed.
     fn delete_tab(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>>;
 
@@ -374,6 +397,56 @@ impl RecentRecord {
         }
         text("recent item", &self.item, MAX_PATH_BYTES)
     }
+}
+
+/// Checks what [`StateStore::replace_workspace`] takes, before anything is
+/// written: each record, that the tabs belong to the workspace and are
+/// unique, and that each tree names a tab and fits.
+///
+/// # Errors
+/// The first problem found.
+pub fn check_replacement(
+    workspace: &WorkspaceRecord,
+    tabs: &[TabRecord],
+    pane_trees: &[(String, String)],
+) -> Result<(), StateError> {
+    workspace.check()?;
+    if tabs.len() > MAX_TABS {
+        return Err(StateError::Limit {
+            what: "tabs",
+            max: MAX_TABS,
+        });
+    }
+    let mut ids = std::collections::HashSet::with_capacity(tabs.len());
+    for tab in tabs {
+        tab.check()?;
+        if tab.workspace_id != workspace.id {
+            return Err(StateError::Invalid {
+                what: "tab",
+                why: "it belongs to another workspace",
+            });
+        }
+        if !ids.insert(tab.id.as_str()) {
+            return Err(StateError::Invalid {
+                what: "tab id",
+                why: "it appears twice",
+            });
+        }
+    }
+    let mut with_tree = std::collections::HashSet::with_capacity(pane_trees.len());
+    for (tab_id, tree) in pane_trees {
+        check_pane_tree(tree)?;
+        if !ids.contains(tab_id.as_str()) {
+            return Err(StateError::Missing("tab"));
+        }
+        if !with_tree.insert(tab_id.as_str()) {
+            return Err(StateError::Invalid {
+                what: "pane tree",
+                why: "a tab has two",
+            });
+        }
+    }
+    Ok(())
 }
 
 /// # Errors

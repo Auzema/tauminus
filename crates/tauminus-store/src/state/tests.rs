@@ -374,59 +374,43 @@ fn a_wal_without_its_main_file_is_set_aside_with_a_notice() {
 }
 
 #[test]
-fn a_migration_failure_on_a_healthy_file_leaves_it_in_place_and_is_not_quarantined() {
-    let dir = Dir::new("migration-fails");
+fn a_migration_failure_on_a_healthy_file_is_not_corruption_and_shows_no_sql() {
+    // The judgement itself: a failure that is not corruption, on a file that
+    // passes integrity_check, is a Migration error and not a quarantine.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE t (x)").unwrap();
+    let blocked = conn
+        .execute_batch("CREATE TABLE t (x); -- CREATE TABLE secret_ddl")
+        .unwrap_err();
+    match super::judge_migration(&conn, &blocked) {
+        super::Failure::Error(StateError::Migration(text)) => {
+            assert!(!text.contains("secret_ddl"), "{text}");
+            assert!(!text.contains("CREATE TABLE"), "{text}");
+        }
+        super::Failure::Error(other) => panic!("{other:?}"),
+        super::Failure::Corrupt(why) => panic!("quarantined a healthy file: {why}"),
+    }
+}
+
+#[test]
+fn a_version_zero_file_that_already_holds_tables_is_foreign_and_quarantined() {
+    let dir = Dir::new("foreign-v0");
     fs::create_dir_all(&dir.0).unwrap();
     {
-        // A healthy version 0 file whose `workspaces` table blocks the
-        // first migration: CREATE TABLE fails mid-transaction.
         let conn = Connection::open(dir.db()).unwrap();
         conn.execute_batch(
-            "CREATE TABLE workspaces (x TEXT); INSERT INTO workspaces VALUES ('keep');",
+            "CREATE TABLE workspaces (x TEXT); INSERT INTO workspaces VALUES ('theirs');",
         )
         .unwrap();
     }
-    let error = open_err(&dir);
-    assert!(matches!(error, StateError::Migration(_)), "{error:?}");
-    assert_eq!(
-        dir.names()
-            .iter()
-            .filter(|n| n.starts_with("state.db"))
-            .count(),
-        dir.names()
-            .iter()
-            .filter(|n| *n == "state.db" || *n == "state.db-wal" || *n == "state.db-shm")
-            .count(),
-        "nothing was renamed: {:?}",
-        dir.names()
-    );
-    {
-        let conn = Connection::open(dir.db()).unwrap();
-        assert_eq!(
-            schema::version(&conn).unwrap(),
-            0,
-            "the version did not move"
-        );
-        let kept: String = conn
-            .query_row("SELECT x FROM workspaces", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(kept, "keep");
-        let tables: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(tables, 1, "the rolled-back migration left no table behind");
-    }
-    // The next start retries, and succeeds once the cause is gone.
-    Connection::open(dir.db())
-        .unwrap()
-        .execute_batch("DROP TABLE workspaces")
-        .unwrap();
     let opened = open(&dir);
-    assert!(opened.notice.is_none());
+    assert!(opened.notice.is_some());
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+    let kept = Connection::open(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap();
+    let value: String = kept
+        .query_row("SELECT x FROM workspaces", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "theirs", "nothing of theirs is lost");
 }
 
 #[cfg(unix)]
@@ -436,11 +420,9 @@ fn a_read_only_file_is_a_retryable_error_and_stays_in_place() {
 
     let dir = Dir::new("read-only");
     fs::create_dir_all(&dir.0).unwrap();
-    {
-        let conn = Connection::open(dir.db()).unwrap();
-        conn.execute_batch("CREATE TABLE keep (x TEXT); INSERT INTO keep VALUES ('data');")
-            .unwrap();
-    }
+    // An empty file is a healthy version 0 database that must be migrated,
+    // and the migration cannot write to it.
+    fs::write(dir.db(), b"").unwrap();
     fs::set_permissions(dir.db(), fs::Permissions::from_mode(0o444)).unwrap();
     if fs::OpenOptions::new().write(true).open(dir.db()).is_ok() {
         return; // running as root: permissions do not apply
@@ -456,12 +438,10 @@ fn a_read_only_file_is_a_retryable_error_and_stays_in_place() {
         "{:?}",
         dir.names()
     );
-    fs::set_permissions(dir.db(), fs::Permissions::from_mode(0o644)).unwrap();
-    let conn = Connection::open(dir.db()).unwrap();
-    let kept: String = conn
-        .query_row("SELECT x FROM keep", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(kept, "data");
+    assert_eq!(fs::metadata(dir.db()).unwrap().len(), 0);
+    // Once the cause is gone the next start succeeds.
+    fs::set_permissions(dir.db(), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(open(&dir).notice.is_none());
 }
 
 #[test]
@@ -717,7 +697,13 @@ fn snapshot(dir: &Dir) -> Snapshot {
             Some(((*name).to_string(), bytes, modified))
         })
         .collect();
-    (dir.names(), files)
+    // The lock file is the store's own and is created by every open.
+    let names = dir
+        .names()
+        .into_iter()
+        .filter(|n| n != "state.db.lock")
+        .collect();
+    (names, files)
 }
 
 /// A crash image: a database whose version 99 lives only in an uncheckpointed
@@ -779,9 +765,9 @@ fn a_refused_newer_version_in_a_checkpointed_file_creates_no_sidecar() {
     let dir = Dir::new("refuse-main-only");
     seeded(&dir);
     set_version(&dir, 99);
-    assert_eq!(dir.names(), ["state.db"]);
+    assert_eq!(snapshot(&dir).0, ["state.db"]);
     refuse_and_compare(&dir);
-    assert_eq!(dir.names(), ["state.db"]);
+    assert_eq!(snapshot(&dir).0, ["state.db"], "no sidecar appears");
 }
 
 #[test]
@@ -822,8 +808,8 @@ fn an_unusable_record_names_its_path_and_start_empty_moves_it_aside() {
             panic!("{name}: {error:?}")
         };
         assert!(
-            text.contains(&dir.0.join("state.db.quarantine").display().to_string()),
-            "{name}: {text}"
+            text.contains("state.db.quarantine") && !text.contains(&dir.0.display().to_string()),
+            "the file name, not the path: {name}: {text}"
         );
 
         let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
@@ -871,8 +857,8 @@ fn a_phase_one_conflict_names_both_files_and_start_empty_clears_it() {
     let StateError::Quarantine(text) = &error else {
         panic!("{error:?}")
     };
-    assert!(text.contains(&dir.db().display().to_string()), "{text}");
-    assert!(text.contains(&format!("state.db.broken-{STAMP}")), "{text}");
+    assert!(text.contains("state.db and state.db.broken-"), "{text}");
+    assert!(!text.contains(&dir.0.display().to_string()), "{text}");
     assert!(!dir.0.join("state.db.creating").exists());
 
     let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
@@ -908,7 +894,8 @@ fn a_phase_two_record_over_a_corrupt_database_names_it_and_start_empty_clears_it
     let StateError::Quarantine(text) = &error else {
         panic!("{error:?}")
     };
-    assert!(text.contains(&dir.db().display().to_string()), "{text}");
+    assert!(text.contains("state.db"), "{text}");
+    assert!(!text.contains(&dir.0.display().to_string()), "{text}");
 
     let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
     assert!(opened.notice.unwrap().files.len() >= 3);
@@ -953,4 +940,363 @@ fn a_stray_creation_file_is_removed_when_no_record_exists() {
         dir.names()
     );
     assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 1);
+}
+
+// Security and bounds.
+
+#[cfg(unix)]
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+#[test]
+fn the_folder_is_private_and_every_file_the_store_creates_is_0600() {
+    let dir = Dir::new("modes");
+    let nested = Dir(dir.0.join("a").join("b"));
+    let opened = SqliteStateStore::open_at(&nested.0, NOW).unwrap();
+    futures_block(opened.store.put_workspace(workspace("w1"))).unwrap();
+    assert_eq!(mode(&nested.0), 0o700);
+    for name in ["state.db", "state.db-wal", "state.db.lock"] {
+        assert_eq!(mode(&nested.0.join(name)), 0o600, "{name}");
+    }
+    drop(opened);
+
+    let damaged = Dir::new("modes-quarantine");
+    fs::create_dir_all(&damaged.0).unwrap();
+    fs::write(damaged.db(), garbage()).unwrap();
+    let opened = open(&damaged);
+    assert!(opened.notice.is_some());
+    for name in ["state.db", "state.db.quarantine", "state.db.lock"] {
+        assert_eq!(mode(&damaged.0.join(name)), 0o600, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_planted_link_at_a_temporary_name_never_receives_a_write() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Dir::new("link-tmp");
+    fs::create_dir_all(&dir.0).unwrap();
+    let victim = dir.0.join("victim");
+    fs::write(&victim, b"precious").unwrap();
+    symlink(&victim, dir.0.join("state.db.quarantine.tmp")).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    let opened = open(&dir);
+    assert!(opened.notice.is_some(), "the quarantine still ends");
+    assert_eq!(fs::read(&victim).unwrap(), b"precious");
+    drop(opened);
+
+    let dir = Dir::new("link-creating");
+    fs::create_dir_all(&dir.0).unwrap();
+    let victim = dir.0.join("victim");
+    fs::write(&victim, b"precious").unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
+    write_record(&dir, 2, &[preserved(&dir, "")]);
+    symlink(&victim, dir.0.join("state.db.creating")).unwrap();
+    let opened = open(&dir);
+    assert!(opened.notice.is_some());
+    assert_eq!(fs::read(&victim).unwrap(), b"precious");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_at_a_store_name_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    for name in [
+        "state.db",
+        "state.db.lock",
+        "state.db.quarantine",
+        "state.db-wal",
+    ] {
+        let dir = Dir::new("link-refused");
+        fs::create_dir_all(&dir.0).unwrap();
+        let victim = dir.0.join("victim");
+        fs::write(&victim, b"precious").unwrap();
+        symlink(&victim, dir.0.join(name)).unwrap();
+        let error = open_err(&dir);
+        assert!(
+            matches!(error, StateError::Unavailable(_)),
+            "{name}: {error:?}"
+        );
+        assert!(error.to_string().contains(name), "{error}");
+        assert_eq!(fs::read(&victim).unwrap(), b"precious", "{name}");
+    }
+}
+
+#[test]
+fn a_second_open_of_one_folder_is_refused_as_in_use() {
+    let dir = Dir::new("lock");
+    let first = open(&dir);
+    assert_eq!(open_err(&dir), StateError::InUse);
+    assert_eq!(
+        SqliteStateStore::start_empty(&dir.0, NOW).unwrap_err(),
+        StateError::InUse
+    );
+    let from_thread = {
+        let path = dir.0.clone();
+        std::thread::spawn(move || SqliteStateStore::open_at(&path, NOW).map(|_| ()))
+            .join()
+            .unwrap()
+    };
+    assert_eq!(from_thread, Err(StateError::InUse));
+    drop(first);
+    assert!(
+        SqliteStateStore::open_at(&dir.0, NOW).is_ok(),
+        "the lock is released"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_move_that_stopped_between_the_link_and_the_removal_finishes() {
+    let dir = Dir::new("half-move");
+    fs::create_dir_all(&dir.0).unwrap();
+    write_record(&dir, 1, &[]);
+    fs::write(dir.db(), garbage()).unwrap();
+    fs::hard_link(dir.db(), dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap();
+    let opened = open(&dir);
+    assert_eq!(
+        opened.notice.unwrap().files,
+        [format!("state.db.broken-{STAMP}")]
+    );
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        garbage()
+    );
+}
+
+#[test]
+fn a_move_never_replaces_a_file() {
+    let dir = Dir::new("no-replace");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join("a"), b"a").unwrap();
+    fs::write(dir.0.join("b"), b"b").unwrap();
+    let error = files::move_no_replace(&dir.0.join("a"), &dir.0.join("b")).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(dir.0.join("b")).unwrap(), b"b");
+    files::move_no_replace(&dir.0.join("a"), &dir.0.join("c")).unwrap();
+    assert!(!dir.0.join("a").exists());
+    assert_eq!(fs::read(dir.0.join("c")).unwrap(), b"a");
+}
+
+fn hostile(dir: &Dir, sql: &str) {
+    seeded(dir);
+    let conn = Connection::open(dir.db()).unwrap();
+    conn.execute_batch(sql).unwrap();
+}
+
+#[test]
+fn a_file_with_a_view_a_trigger_or_an_extra_object_is_quarantined() {
+    for (name, sql) in [
+        ("view", "CREATE VIEW v AS SELECT 1"),
+        (
+            "trigger",
+            "CREATE TRIGGER t AFTER INSERT ON device_settings BEGIN DELETE FROM sessions; END",
+        ),
+        ("table", "CREATE TABLE extra (x)"),
+        (
+            "index",
+            "CREATE INDEX extra_index ON device_settings (value)",
+        ),
+    ] {
+        let dir = Dir::new(&format!("hostile-{name}"));
+        hostile(&dir, sql);
+        let opened = open(&dir);
+        assert!(opened.notice.is_some(), "{name}");
+        assert_eq!(
+            futures_block(opened.store.workspaces()).unwrap().len(),
+            0,
+            "{name}"
+        );
+        let kept = Connection::open(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap();
+        let objects = schema::objects(&kept).unwrap();
+        assert!(
+            objects.iter().any(|(_, n, _)| n == "workspaces"),
+            "{name}: kept whole"
+        );
+    }
+}
+
+#[test]
+fn the_connection_is_hardened() {
+    let dir = Dir::new("harden");
+    drop(open(&dir));
+    let conn = super::connect(&dir.db()).ok().unwrap();
+    let flag = |pragma: &str| -> i64 { conn.query_row(pragma, [], |r| r.get(0)).unwrap() };
+    assert_eq!(flag("PRAGMA trusted_schema"), 0);
+    assert_eq!(flag("PRAGMA cell_size_check"), 1);
+    assert_eq!(flag("PRAGMA foreign_keys"), 1);
+    let pages = flag("PRAGMA max_page_count");
+    let page_size = flag("PRAGMA page_size");
+    assert_eq!(pages * page_size, schema::MAX_DB_BYTES);
+    assert!(
+        conn.db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE)
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_runaway_statement_is_interrupted_and_the_writer_keeps_working() {
+    let dir = Dir::new("runaway");
+    let opened = open(&dir);
+    opened
+        .store
+        .set_job_budget(std::time::Duration::from_millis(200));
+    let started = Instant::now();
+    let result = futures_block(opened.store.run(|conn| {
+        db_count(conn, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT COUNT(*) FROM c")
+    }));
+    assert!(
+        matches!(result, Err(StateError::Unavailable(_))),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    futures_block(opened.store.put_workspace(workspace("after"))).unwrap();
+}
+
+fn db_count(conn: &Connection, sql: &str) -> Result<i64, StateError> {
+    conn.query_row(sql, [], |r| r.get(0))
+        .map_err(|e| files::state_error(&e))
+}
+
+#[test]
+fn a_full_queue_fails_with_busy_at_once() {
+    let dir = Dir::new("busy");
+    let opened = open(&dir);
+    let store = opened.store;
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let blocker = store.run(move |_| {
+        started_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        Ok(())
+    });
+    started_rx.recv().unwrap();
+    let queued: Vec<_> = (0..super::QUEUE_JOBS)
+        .map(|i| store.put_mapping(format!("k{i}"), "p".into()))
+        .collect();
+    let refused = futures_block(store.put_mapping("one-more".into(), "p".into()));
+    assert_eq!(refused, Err(StateError::Busy));
+    let refused_read = futures_block(store.workspaces());
+    assert_eq!(refused_read, Err(StateError::Busy), "reads share the queue");
+    release_tx.send(()).unwrap();
+    futures_block(async {
+        blocker.await.unwrap();
+        for call in queued {
+            call.await.unwrap();
+        }
+    });
+    assert_eq!(
+        futures_block(store.mappings()).unwrap().len(),
+        super::QUEUE_JOBS
+    );
+}
+
+fn raw(dir: &Dir) -> Connection {
+    Connection::open(dir.db()).unwrap()
+}
+
+#[test]
+fn a_value_over_its_bound_in_the_file_is_an_error_not_a_load() {
+    let dir = Dir::new("over");
+    seeded(&dir);
+    {
+        let conn = raw(&dir);
+        conn.execute(
+            "INSERT INTO tabs (id, workspace_id, position, title) VALUES ('t', 'w1', 0, ?1)",
+            [&"x".repeat(2048)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO device_settings VALUES ('big', ?1)",
+            [&"x".repeat(20_000)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO pane_trees VALUES ('t', ?1)",
+            [&"x".repeat(70_000)],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO device_layouts VALUES ('phone', ?1)",
+            [&"x".repeat(70_000)],
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let store = &opened.store;
+    assert!(matches!(
+        futures_block(store.all_tabs()),
+        Err(StateError::Corrupt(_))
+    ));
+    assert!(matches!(
+        futures_block(store.tabs("w1".into())),
+        Err(StateError::Corrupt(_))
+    ));
+    assert!(matches!(
+        futures_block(store.setting("big".into())),
+        Err(StateError::Corrupt(_))
+    ));
+    assert!(matches!(
+        futures_block(store.settings()),
+        Err(StateError::Corrupt(_))
+    ));
+    assert!(matches!(
+        futures_block(store.pane_tree("t".into())),
+        Err(StateError::Corrupt(_))
+    ));
+    assert!(matches!(
+        futures_block(store.layout(tauminus_app::state::DeviceClass::Phone)),
+        Err(StateError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn a_list_with_more_rows_than_its_cap_is_refused() {
+    let dir = Dir::new("rows-over");
+    seeded(&dir);
+    {
+        let mut conn = raw(&dir);
+        let tx = conn.transaction().unwrap();
+        for i in 0..=tauminus_app::state::MAX_SETTINGS {
+            tx.execute(
+                "INSERT INTO device_settings VALUES (?1, 'v')",
+                [format!("k{i:05}")],
+            )
+            .unwrap();
+        }
+        for i in 0..=tauminus_app::state::MAX_TABS_LOADED {
+            tx.execute(
+                "INSERT INTO tabs (id, workspace_id, position, title) VALUES (?1, 'w1', 0, 't')",
+                [format!("t{i:05}")],
+            )
+            .unwrap();
+        }
+        for i in 0..=tauminus_app::state::MAX_WORKSPACES {
+            tx.execute(
+                "INSERT OR IGNORE INTO workspaces (id, name, position) VALUES (?1, 'n', 0)",
+                [format!("w{i:03}")],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let opened = open(&dir);
+    let store = &opened.store;
+    assert!(matches!(
+        futures_block(store.settings()),
+        Err(StateError::Limit { .. })
+    ));
+    assert!(matches!(
+        futures_block(store.all_tabs()),
+        Err(StateError::Limit { .. })
+    ));
+    assert!(matches!(
+        futures_block(store.workspaces()),
+        Err(StateError::Limit { .. })
+    ));
 }

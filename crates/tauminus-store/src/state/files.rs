@@ -22,6 +22,7 @@ use super::schema;
 
 pub(super) const DB: &str = "state.db";
 const RECORD: &str = "state.db.quarantine";
+pub(super) const LOCK: &str = "state.db.lock";
 /// The files that belong to one database, as suffixes of `state.db`.
 const SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 
@@ -59,9 +60,46 @@ pub(super) fn cause(error: &rusqlite::Error) -> Cause {
     error.sqlite_error_code().map_or(Cause::Other, classify)
 }
 
-/// A SQLite error as the port reports it.
+/// A stored value that is over its byte bound: the file was not written by
+/// this store.
+#[derive(Debug)]
+pub(super) struct OverLimit;
+
+impl std::fmt::Display for OverLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a stored value is over its limit")
+    }
+}
+
+impl std::error::Error for OverLimit {}
+
+/// The text of a SQLite error without the SQL it came from: a failed
+/// statement's error can carry its text, and the DDL is not for the user.
+pub(super) fn safe_text(error: &rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, message) => {
+            message.clone().unwrap_or_else(|| failure.to_string())
+        }
+        rusqlite::Error::SqlInputError { error, msg, .. } => {
+            format!("{error}: {msg}")
+        }
+        rusqlite::Error::FromSqlConversionFailure(_, _, source) if source.is::<OverLimit>() => {
+            OverLimit.to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
+/// A SQLite error as the port reports it. The detail goes to the log.
 pub(super) fn state_error(error: &rusqlite::Error) -> StateError {
-    let text = error.to_string();
+    tracing::warn!(%error, "state.db call failed");
+    let text = safe_text(error);
+    if matches!(
+        error,
+        rusqlite::Error::FromSqlConversionFailure(_, _, source) if source.is::<OverLimit>()
+    ) {
+        return StateError::Corrupt(text);
+    }
     match cause(error) {
         Cause::Corrupt => StateError::Corrupt(text),
         Cause::Retryable => StateError::Unavailable(text),
@@ -99,15 +137,17 @@ impl Scratch {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
                 Err(e) => {
-                    return Err(StateError::Unavailable(format!("{}: {e}", path.display())));
+                    tracing::warn!(path = %path.display(), error = %e, "cannot create the scratch folder");
+                    return Err(StateError::Unavailable(
+                        "a scratch folder for the check could not be created".into(),
+                    ));
                 }
             }
         }
-        Err(StateError::Unavailable(format!(
-            "no scratch folder under {}: {}",
-            base.display(),
-            last.map(|e| e.to_string()).unwrap_or_default()
-        )))
+        tracing::warn!(base = %base.display(), error = ?last, "no free scratch folder name");
+        Err(StateError::Unavailable(
+            "a scratch folder for the check could not be created".into(),
+        ))
     }
 }
 
@@ -144,9 +184,10 @@ pub(super) fn diagnose(dir: &Path) -> Result<Health, StateError> {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
+                tracing::warn!(path = %from.display(), error = %e, "cannot copy to check");
                 return Err(StateError::Unavailable(format!(
-                    "copy {} to check it: {e}",
-                    from.display()
+                    "{} could not be copied to be checked",
+                    short_name(&from)
                 )));
             }
         }
@@ -168,10 +209,30 @@ pub(super) fn diagnose(dir: &Path) -> Result<Health, StateError> {
         });
     }
     match integrity(&conn) {
-        Ok(None) => Ok(Health::Healthy),
-        Ok(Some(problem)) => Ok(Health::Corrupt(problem)),
-        Err(e) => judge(&e),
+        Ok(None) => {}
+        Ok(Some(problem)) => return Ok(Health::Corrupt(problem)),
+        Err(e) => return judge(&e),
     }
+    // A file this store did not make is set aside, not adopted: a version 0
+    // file that already holds objects, or a current file whose schema is not
+    // the one the migrations build.
+    if version == 0 {
+        return match schema::foreign(&conn) {
+            Ok(false) => Ok(Health::Healthy),
+            Ok(true) => Ok(Health::Corrupt(
+                "the file holds tables this store did not create".into(),
+            )),
+            Err(e) => judge(&e),
+        };
+    }
+    if version == supported {
+        return match schema::verify(&conn) {
+            Ok(None) => Ok(Health::Healthy),
+            Ok(Some(problem)) => Ok(Health::Corrupt(problem)),
+            Err(e) => judge(&e),
+        };
+    }
+    Ok(Health::Healthy)
 }
 
 fn judge(error: &rusqlite::Error) -> Result<Health, StateError> {
@@ -291,16 +352,16 @@ pub(super) fn read_record(dir: &Path) -> Result<Option<Record>, StateError> {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "quarantine record unreadable");
             return Err(StateError::Quarantine(format!(
-                "the quarantine record {} cannot be read: {e}",
-                path.display()
+                "the quarantine record {RECORD} cannot be read"
             )));
         }
     };
     Record::decode(&text).map(Some).ok_or_else(|| {
+        tracing::warn!(path = %path.display(), "quarantine record does not parse");
         StateError::Quarantine(format!(
-            "the quarantine record {} is not readable; starting empty moves it aside",
-            path.display()
+            "the quarantine record {RECORD} is not readable; starting empty moves it aside"
         ))
     })
 }
@@ -321,11 +382,10 @@ pub(super) fn set_record_aside(dir: &Path, now_secs: u64) -> Result<String, Stat
         })
         .find(|path| !path.exists())
         .ok_or_else(|| StateError::Quarantine("no free name for the quarantine record".into()))?;
-    fs::rename(&from, &to).map_err(|e| {
+    move_no_replace(&from, &to).map_err(|e| {
+        tracing::warn!(from = %from.display(), to = %to.display(), error = %e, "cannot move the record aside");
         StateError::Quarantine(format!(
-            "move the quarantine record {} to {}: {e}",
-            from.display(),
-            to.display()
+            "the quarantine record {RECORD} could not be moved aside"
         ))
     })?;
     sync_dir(dir);
@@ -393,15 +453,26 @@ pub(super) fn finish_renames(dir: &Path, mut record: Record) -> Result<Record, S
         if !from.exists() {
             continue;
         }
-        if to.exists() {
-            return Err(StateError::Quarantine(format!(
-                "{} and {} both exist",
-                from.display(),
-                to.display()
-            )));
+        if to.exists() && same_file(&from, &to) {
+            // A crash between the link and the removal: finish the move.
+            fs::remove_file(&from).map_err(|e| {
+                tracing::warn!(path = %from.display(), error = %e, "cannot remove the old name");
+                StateError::Quarantine(format!("{} could not be moved", short_name(&from)))
+            })?;
+            continue;
         }
-        fs::rename(&from, &to)
-            .map_err(|e| StateError::Quarantine(format!("rename {}: {e}", from.display())))?;
+        move_no_replace(&from, &to).map_err(|e| {
+            tracing::warn!(from = %from.display(), to = %to.display(), error = %e, "rename failed");
+            if to.exists() {
+                StateError::Quarantine(format!(
+                    "{} and {} both exist",
+                    short_name(&from),
+                    short_name(&to)
+                ))
+            } else {
+                StateError::Quarantine(format!("{} could not be moved", short_name(&from)))
+            }
+        })?;
     }
     sync_dir(dir);
     for suffix in SUFFIXES {
@@ -436,15 +507,104 @@ pub(super) fn done(dir: &Path) -> Result<(), StateError> {
 /// Writes the record whole through a temporary file and a rename, so a
 /// crash leaves the old record or the new one.
 fn write_record(dir: &Path, record: &Record) -> Result<(), StateError> {
-    let io = |e: std::io::Error| StateError::Quarantine(format!("quarantine record: {e}"));
+    let fail = |e: std::io::Error| {
+        tracing::warn!(error = %e, dir = %dir.display(), "cannot write the quarantine record");
+        StateError::Quarantine(format!(
+            "the quarantine record {RECORD} could not be written"
+        ))
+    };
     let temporary = dir.join(format!("{RECORD}.tmp"));
-    let mut file = fs::File::create(&temporary).map_err(io)?;
-    file.write_all(record.encode().as_bytes()).map_err(io)?;
-    file.sync_all().map_err(io)?;
+    let mut file = replace_private(&temporary).map_err(fail)?;
+    file.write_all(record.encode().as_bytes()).map_err(fail)?;
+    file.sync_all().map_err(fail)?;
     drop(file);
-    fs::rename(&temporary, dir.join(RECORD)).map_err(io)?;
+    fs::rename(&temporary, dir.join(RECORD)).map_err(fail)?;
     sync_dir(dir);
     Ok(())
+}
+
+/// The last part of a path, for messages. Full paths go to the log only.
+pub(super) fn short_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| "?".into(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Creates a file that must not exist yet, mode 0600 on Unix. `create_new`
+/// is `O_CREAT | O_EXCL`, which fails on a symbolic link at the name instead
+/// of following it.
+pub(super) fn create_new_private(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Removes a stale file at `path`, then creates it new and private.
+pub(super) fn replace_private(path: &Path) -> std::io::Result<fs::File> {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    create_new_private(path)
+}
+
+/// Refuses a symbolic link or anything but a regular file at the names the
+/// store reads or writes: a planted link would make a write land elsewhere.
+///
+/// # Errors
+/// [`StateError::Unavailable`] naming the file.
+pub(super) fn check_regular(dir: &Path) -> Result<(), StateError> {
+    for name in ["state.db", "state.db-wal", "state.db-shm", RECORD, LOCK] {
+        match fs::symlink_metadata(dir.join(name)) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                tracing::warn!(path = %dir.join(name).display(), "not a regular file");
+                return Err(StateError::Unavailable(format!(
+                    "{name} is a link or not a regular file"
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!(path = %dir.join(name).display(), error = %e, "cannot examine");
+                return Err(StateError::Unavailable(format!(
+                    "{name} cannot be examined"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves `from` to `to` without ever replacing `to`: a hard link fails when
+/// the target exists, then the source name is removed. Where hard links are
+/// not supported it falls back to an existence check and a rename.
+pub(super) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    match fs::hard_link(from, to) {
+        Ok(()) => fs::remove_file(from),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if to.exists() => Err(std::io::ErrorKind::AlreadyExists.into()),
+        Err(_) => fs::rename(from, to),
+    }
+}
+
+/// True when both names are the same file: the state after a crash between
+/// the link and the removal in [`move_no_replace`].
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        match (fs::metadata(a), fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
 }
 
 /// Makes renames durable where the platform allows; a failure only widens

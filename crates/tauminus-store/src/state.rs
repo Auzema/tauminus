@@ -9,10 +9,27 @@
 //! order they were made and a read-modify-write step cannot interleave with
 //! another write.
 //!
+//! Queue policy: the queue holds [`QUEUE_JOBS`] jobs. A call made while it is
+//! full is not queued and fails at once with [`StateError::Busy`]; it never
+//! waits, so an async worker is never blocked by a slow disk. Reads share the
+//! queue, so a burst of writes can make a read fail with `Busy` too. A job
+//! that runs longer than [`JOB_BUDGET`] is interrupted (a runaway statement
+//! cannot hold the writer for good).
+//!
+//! Files: the folder is created 0700 and every file this store creates is
+//! 0600. An exclusive lock on `state.db.lock` is held from the start of open
+//! to the drop of the store, so a second window or process gets
+//! [`StateError::InUse`]. A link or a non-regular file at any of the store's
+//! names is refused. A file is moved only with [`files::move_no_replace`], so
+//! a move never replaces a file. SQLite runs with a untrusted-schema setting
+//! off, defensive mode on, cell-size checks and a page limit; the schema must
+//! match the migrations exactly (no view, trigger or extra object), else the
+//! file is treated as foreign and quarantined.
+//!
 //! The schema version is `user_version`. [`SqliteStateStore::open`]:
 //!
 //! 1. resumes a quarantine from its record, if one exists (see below);
-//! 2. examines an existing file through a read-only connection: a newer
+//! 2. examines an existing file on a copy, so the real files are not touched: a newer
 //!    version is refused in place with [`StateError::NewerVersion`], a file
 //!    that is not a database or fails `integrity_check` is quarantined, and
 //!    any other failure is a retryable error that moves nothing;
@@ -28,21 +45,32 @@
 //!
 //! Complexity: a read or write by key is O(log n) in the rows of its table.
 //! A write that adds a row to a capped table also counts the table, O(cap)
-//! with cap at most 10 000. List loads are O(rows). Open is O(size of the
-//! file) for the integrity check.
+//! with cap at most 10 000 (a bounded constant, not a scan of the whole
+//! file). List loads are O(rows) and refuse more rows than their cap. Open is O(size of the
+//! file) for the integrity check: about 150 ms at 140 MiB. Dropping the store
+//! waits for the queued jobs and the writer to finish, so drop it on a
+//! blocking thread, not on an async worker, when the queue may be long.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::config::DbConfig;
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use tauminus_app::ports::BoxFuture;
 use tauminus_app::state::{
-    DeviceClass, InventoryCacheRecord, MAX_INVENTORY_HOSTS, MAX_MAPPINGS, MAX_RECENT_KINDS,
-    MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES,
-    QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
-    WorkspaceRecord, check_inventory, check_key, check_layout, check_pane_tree, check_seen,
-    check_setting,
+    DeviceClass, InventoryCacheRecord, MAX_ID_BYTES, MAX_INVENTORY_BYTES, MAX_INVENTORY_HOSTS,
+    MAX_LAYOUT_BYTES, MAX_MAPPINGS, MAX_NAME_BYTES, MAX_PANE_TREE_BYTES, MAX_PATH_BYTES,
+    MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTING_BYTES,
+    MAX_SETTINGS, MAX_TABS, MAX_TABS_LOADED, MAX_WORKSPACES, QuarantineNotice, RecentRecord,
+    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, check_inventory, check_key,
+    check_layout, check_pane_tree, check_replacement, check_seen, check_setting,
 };
 
 mod files;
@@ -51,6 +79,11 @@ mod schema;
 mod tests;
 
 use files::{Cause, Health, Phase, Record, state_error};
+
+/// Jobs the writer's queue holds before a call fails with `Busy`.
+pub const QUEUE_JOBS: usize = 1024;
+/// How long one job may run before SQLite is told to interrupt it.
+pub const JOB_BUDGET: Duration = Duration::from_secs(10);
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -64,19 +97,24 @@ pub struct StateOpened {
 }
 
 /// The SQLite state store. Dropping it closes the connection after the
-/// queued jobs have run.
+/// queued jobs have run, then releases the lock.
 #[derive(Debug)]
 pub struct SqliteStateStore {
     dir: PathBuf,
-    queue: Option<mpsc::Sender<Job>>,
+    queue: Option<mpsc::SyncSender<Job>>,
     writer: Option<JoinHandle<()>>,
+    /// How long a job may run, in milliseconds.
+    budget_ms: Arc<AtomicU64>,
+    /// Held until the store is dropped; declared last so it drops last.
+    _lock: File,
 }
 
 impl SqliteStateStore {
-    /// Opens `state.db` in `dir`, creating the folder and the file. Blocking:
-    /// call it off the async workers.
+    /// Opens `state.db` in `dir`, creating the folder (0700) and the file
+    /// (0600). Blocking: call it off the async workers.
     ///
     /// # Errors
+    /// [`StateError::InUse`] when another window holds the file;
     /// [`StateError::NewerVersion`] for a file a newer build wrote (left
     /// untouched); [`StateError::Migration`] or [`StateError::Unavailable`]
     /// for a healthy file that cannot be used now (left in place);
@@ -103,8 +141,9 @@ impl SqliteStateStore {
     }
 
     fn open_with(dir: &Path, now_secs: u64, reset: bool) -> Result<StateOpened, StateError> {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| StateError::Unavailable(format!("{}: {e}", dir.display())))?;
+        create_dir_private(dir)?;
+        let lock = lock(dir)?;
+        files::check_regular(dir)?;
         // Starting empty also clears what stops a start: a record that
         // cannot be read, or one whose resume fails, is moved aside and
         // listed in the notice. Nothing is deleted.
@@ -179,18 +218,36 @@ impl SqliteStateStore {
         };
         let notice = record.as_ref().map(|r| r.notice(dir));
         Ok(StateOpened {
-            store: Self::spawn(dir.to_path_buf(), conn),
+            store: Self::spawn(dir.to_path_buf(), conn, lock),
             notice,
         })
     }
 
-    fn spawn(dir: PathBuf, mut conn: Connection) -> Self {
-        let (queue, jobs) = mpsc::channel::<Job>();
+    fn spawn(dir: PathBuf, mut conn: Connection, lock: File) -> Self {
+        let (queue, jobs) = mpsc::sync_channel::<Job>(QUEUE_JOBS);
+        let budget_ms = Arc::new(AtomicU64::new(
+            u64::try_from(JOB_BUDGET.as_millis()).unwrap_or(u64::MAX),
+        ));
+        let deadline = Arc::new(AtomicU64::new(u64::MAX));
+        let base = Instant::now();
+        let elapsed = move || u64::try_from(base.elapsed().as_millis()).unwrap_or(u64::MAX);
+        {
+            let deadline = Arc::clone(&deadline);
+            // Called every 1000 SQLite virtual-machine steps; true interrupts.
+            let _ = conn.progress_handler(
+                1000,
+                Some(move || elapsed() > deadline.load(Ordering::Relaxed)),
+            );
+        }
+        let budget = Arc::clone(&budget_ms);
         let writer = std::thread::Builder::new()
             .name("tauminus-state".into())
             .spawn(move || {
                 for job in jobs {
+                    let limit = elapsed().saturating_add(budget.load(Ordering::Relaxed));
+                    deadline.store(limit, Ordering::Relaxed);
                     job(&mut conn);
+                    deadline.store(u64::MAX, Ordering::Relaxed);
                 }
             })
             .ok();
@@ -198,10 +255,13 @@ impl SqliteStateStore {
             dir,
             queue: Some(queue),
             writer,
+            budget_ms,
+            _lock: lock,
         }
     }
 
-    /// Queues `work` now and returns the future of its result.
+    /// Queues `work` now and returns the future of its result. A full queue
+    /// fails the call with `Busy` without waiting.
     fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, StateError> + Send + 'static,
@@ -210,16 +270,27 @@ impl SqliteStateStore {
         let job: Job = Box::new(move |conn| {
             let _ = reply.send(work(conn));
         });
-        let sent = self
-            .queue
-            .as_ref()
-            .is_some_and(|queue| queue.send(job).is_ok());
+        let sent = match &self.queue {
+            Some(queue) => match queue.try_send(job) {
+                Ok(()) => Ok(()),
+                Err(mpsc::TrySendError::Full(_)) => Err(StateError::Busy),
+                Err(mpsc::TrySendError::Disconnected(_)) => Err(StateError::Closed),
+            },
+            None => Err(StateError::Closed),
+        };
         Box::pin(async move {
-            if !sent {
-                return Err(StateError::Closed);
-            }
+            sent?;
             answer.await.unwrap_or(Err(StateError::Closed))
         })
+    }
+
+    /// Sets how long one job may run before it is interrupted. The default is
+    /// [`JOB_BUDGET`].
+    pub fn set_job_budget(&self, budget: Duration) {
+        self.budget_ms.store(
+            u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -238,9 +309,55 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Creates the folder, 0700 on Unix where it is new.
+fn create_dir_private(dir: &Path) -> Result<(), StateError> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).map_err(|e| {
+        tracing::warn!(path = %dir.display(), error = %e, "cannot create the state folder");
+        StateError::Unavailable("the folder for the workspace file could not be created".into())
+    })
+}
+
+/// Takes the exclusive lock on `state.db.lock`; it lasts as long as the
+/// returned file lives. The lock file is created new (never through a link)
+/// or opened when it exists as a regular file.
+fn lock(dir: &Path) -> Result<File, StateError> {
+    let path = dir.join(files::LOCK);
+    let file =
+        match files::create_new_private(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                files::check_regular(dir)?;
+                File::options().read(true).write(true).open(&path).map_err(|e| {
+                tracing::warn!(path = %path.display(), error = %e, "cannot open the lock file");
+                StateError::Unavailable("the lock file could not be opened".into())
+            })?
+            }
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "cannot create the lock file");
+                return Err(StateError::Unavailable(
+                    "the lock file could not be created".into(),
+                ));
+            }
+        };
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(StateError::InUse),
+        Err(std::fs::TryLockError::Error(e)) => {
+            tracing::warn!(path = %path.display(), error = %e, "cannot lock");
+            Err(StateError::Unavailable(
+                "the lock file could not be locked".into(),
+            ))
+        }
+    }
+}
+
 /// Why a connection could not be made ready.
 enum Failure {
-    /// The migration failed and the file no longer passes its integrity check.
+    /// The file is corrupt, foreign, or failed its checks after a migration.
     Corrupt(String),
     Error(StateError),
 }
@@ -258,6 +375,15 @@ impl Failure {
             Self::Corrupt(why) => StateError::Corrupt(why),
             Self::Error(error) => error,
         }
+    }
+}
+
+/// A SQLite error while making the connection ready.
+fn setup_failure(error: &rusqlite::Error) -> Failure {
+    if files::cause(error) == Cause::Corrupt {
+        Failure::Corrupt(files::safe_text(error))
+    } else {
+        Failure::Error(state_error(error))
     }
 }
 
@@ -282,20 +408,24 @@ fn advance(dir: &Path, mut record: Record) -> Result<(Record, bool), StateError>
     Ok((record, made))
 }
 
-/// Phase 2. A `state.db` here was renamed into place complete, so it is kept
-/// if it examines as healthy. Otherwise the fresh database is built under a
-/// temporary name, closed (which folds its WAL in) and renamed to `state.db`;
-/// a leftover temporary file from a crashed attempt is this store's own and
-/// is discarded, never reused. Returns whether a database was created.
+/// Phase 2. A `state.db` here was placed complete, so it is kept if it
+/// examines as healthy. Otherwise the fresh database is built under a
+/// temporary name, closed (which folds its WAL in) and linked to `state.db`
+/// without replacing anything; a leftover temporary file from a crashed
+/// attempt is this store's own and is discarded, never reused. Returns
+/// whether a database was created.
 fn create_fresh(dir: &Path) -> Result<bool, StateError> {
     let main = files::main_path(dir);
     if main.exists() {
+        files::remove_stray_creating(dir);
         return match files::diagnose(dir)? {
             Health::Healthy => Ok(false),
-            Health::Corrupt(why) => Err(StateError::Quarantine(format!(
-                "the fresh database {} is unusable: {why}",
-                main.display()
-            ))),
+            Health::Corrupt(why) => {
+                tracing::warn!(path = %main.display(), %why, "the fresh database is unusable");
+                Err(StateError::Quarantine(
+                    "the fresh state.db is unusable; starting empty sets it aside".into(),
+                ))
+            }
         };
     }
     let building = dir.join("state.db.creating");
@@ -304,41 +434,83 @@ fn create_fresh(dir: &Path) -> Result<bool, StateError> {
     for suffix in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(dir.join(format!("state.db.creating{suffix}")));
     }
-    std::fs::rename(&building, &main)
-        .map_err(|e| StateError::Quarantine(format!("place the fresh database: {e}")))?;
+    files::move_no_replace(&building, &main).map_err(|e| {
+        tracing::warn!(error = %e, "cannot place the fresh database");
+        StateError::Quarantine("the fresh state.db could not be put in place".into())
+    })?;
     Ok(true)
 }
 
-/// Opens the file, sets WAL, and migrates. A failed migration is judged by
-/// [`judge_migration`].
+/// Opens the file, hardens the connection, sets WAL, and migrates. A failed
+/// migration is judged by [`judge_migration`].
 fn connect(path: &Path) -> Result<Connection, Failure> {
-    let mut conn = Connection::open(path).map_err(|e| Failure::Error(state_error(&e)))?;
-    conn.busy_timeout(std::time::Duration::from_secs(2))
-        .map_err(|e| Failure::Error(state_error(&e)))?;
+    // Create the file private before SQLite does: its WAL and shm files
+    // take the main file's permissions.
+    match files::create_new_private(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot create the database file");
+            return Err(Failure::Error(StateError::Unavailable(
+                "state.db could not be created".into(),
+            )));
+        }
+    }
+    let flags = OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let mut conn = Connection::open_with_flags(path, flags).map_err(|e| setup_failure(&e))?;
+    harden(&conn).map_err(|e| setup_failure(&e))?;
+    conn.busy_timeout(Duration::from_secs(2))
+        .map_err(|e| setup_failure(&e))?;
     conn.pragma_update(None, "foreign_keys", true)
-        .map_err(|e| Failure::Error(state_error(&e)))?;
+        .map_err(|e| setup_failure(&e))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
-        .map_err(|e| Failure::Error(state_error(&e)))?;
+        .map_err(|e| setup_failure(&e))?;
     conn.pragma_update(None, "synchronous", "NORMAL")
-        .map_err(|e| Failure::Error(state_error(&e)))?;
+        .map_err(|e| setup_failure(&e))?;
+    let version = schema::version(&conn).map_err(|e| setup_failure(&e))?;
+    if version == 0 && schema::foreign(&conn).map_err(|e| setup_failure(&e))? {
+        return Err(Failure::Corrupt(
+            "the file holds tables this store did not create".into(),
+        ));
+    }
     if let Err(error) = schema::migrate(&mut conn, schema::MIGRATIONS) {
         return Err(judge_migration(&conn, &error));
     }
-    Ok(conn)
+    match schema::verify(&conn) {
+        Ok(None) => Ok(conn),
+        Ok(Some(problem)) => Err(Failure::Corrupt(problem)),
+        Err(e) => Err(setup_failure(&e)),
+    }
+}
+
+/// Settings for a file that may not be ours: schema functions and views
+/// untrusted, defensive mode, cell-size checks, and a page limit from the
+/// size bound.
+fn harden(conn: &Connection) -> rusqlite::Result<()> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.pragma_update(None, "cell_size_check", true)?;
+    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let pages = schema::MAX_DB_BYTES / page_size.max(512);
+    conn.pragma_update_and_check(None, "max_page_count", pages, |row| row.get::<_, i64>(0))?;
+    Ok(())
 }
 
 /// A migration failed and rolled back. A file that still passes
 /// `integrity_check` is healthy: the error is retryable and the file stays.
 /// Corruption, or an integrity check that cannot run because of it, is the
-/// only verdict that leads to quarantine.
+/// only verdict that leads to quarantine. The SQL is logged, never shown.
 fn judge_migration(conn: &Connection, error: &rusqlite::Error) -> Failure {
+    tracing::warn!(%error, "the schema migration failed and was rolled back");
     if files::cause(error) == Cause::Corrupt {
-        return Failure::Corrupt(error.to_string());
+        return Failure::Corrupt(files::safe_text(error));
     }
     match files::integrity(conn) {
         Ok(Some(problem)) => Failure::Corrupt(problem),
-        Err(check) if files::cause(&check) == Cause::Corrupt => Failure::Corrupt(check.to_string()),
-        Ok(None) | Err(_) => Failure::Error(StateError::Migration(error.to_string())),
+        Err(check) if files::cause(&check) == Cause::Corrupt => {
+            Failure::Corrupt(files::safe_text(&check))
+        }
+        Ok(None) | Err(_) => Failure::Error(StateError::Migration(files::safe_text(error))),
     }
 }
 
@@ -363,7 +535,8 @@ fn exists(tx: &Transaction<'_>, sql: &str, key: &str) -> Result<bool, StateError
     db(tx.query_row(sql, [key], |_| Ok(())).optional()).map(|row| row.is_some())
 }
 
-/// Refuses a new row when `table` holds `max` rows. O(rows), at most `max`.
+/// Refuses a new row when `table` holds `max` rows. The count is O(rows),
+/// and rows are at most `max`: a bounded constant per new row.
 fn room(
     tx: &Transaction<'_>,
     table: &str,
@@ -381,7 +554,58 @@ fn position(value: i64) -> u32 {
     u32::try_from(value).unwrap_or(0)
 }
 
+/// SQL that is true when any listed text column is over its byte bound. A
+/// stored value past the bound means a file this store did not write; the
+/// row mapper turns it into an error.
+fn over(columns: &[(&str, usize)]) -> String {
+    let tests: Vec<String> = columns
+        .iter()
+        .map(|(column, max)| format!("length(CAST({column} AS BLOB)) > {max}"))
+        .collect();
+    format!("COALESCE({}, 0)", tests.join(" OR "))
+}
+
+fn check_over(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<()> {
+    if row.get::<_, bool>(index)? {
+        return Err(rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Integer,
+            Box::new(files::OverLimit),
+        ));
+    }
+    Ok(())
+}
+
+/// Collects at most `cap` rows; one more is [`StateError::Limit`].
+fn capped<T>(
+    rows: impl Iterator<Item = rusqlite::Result<T>>,
+    cap: usize,
+    what: &'static str,
+) -> Result<Vec<T>, StateError> {
+    let all = rows.take(cap + 1).map(db).collect::<Result<Vec<_>, _>>()?;
+    if all.len() > cap {
+        return Err(StateError::Limit { what, max: cap });
+    }
+    Ok(all)
+}
+
+const TAB_COLUMNS: &str =
+    "id, workspace_id, position, host_id, project_id, folder, title, session_id";
+
+fn tab_over() -> String {
+    over(&[
+        ("id", MAX_ID_BYTES),
+        ("workspace_id", MAX_ID_BYTES),
+        ("host_id", MAX_ID_BYTES),
+        ("project_id", MAX_ID_BYTES),
+        ("session_id", MAX_ID_BYTES),
+        ("folder", MAX_PATH_BYTES),
+        ("title", MAX_NAME_BYTES),
+    ])
+}
+
 fn tab_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<TabRecord> {
+    check_over(row, 8)?;
     Ok(TabRecord {
         id: row.get(0)?,
         workspace_id: row.get(1)?,
@@ -394,10 +618,25 @@ fn tab_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<TabRecord> {
     })
 }
 
-const TAB_COLUMNS: &str =
-    "id, workspace_id, position, host_id, project_id, folder, title, session_id";
+fn tab_query(filter: &str, limit: usize) -> String {
+    format!(
+        "SELECT {TAB_COLUMNS}, {} FROM tabs {filter} LIMIT {}",
+        tab_over(),
+        limit + 1
+    )
+}
+
+fn session_over() -> String {
+    over(&[
+        ("id", MAX_ID_BYTES),
+        ("host_id", MAX_ID_BYTES),
+        ("kind", MAX_NAME_BYTES),
+        ("status", MAX_NAME_BYTES),
+    ])
+}
 
 fn session_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    check_over(row, 6)?;
     Ok(SessionRecord {
         id: row.get(0)?,
         host_id: row.get(1)?,
@@ -408,14 +647,107 @@ fn session_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     })
 }
 
-fn pairs(conn: &Connection, sql: &str) -> Result<Vec<(String, String)>, StateError> {
-    let mut statement = db(conn.prepare_cached(sql))?;
-    let rows = db(statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?;
-    rows.map(db).collect()
+fn session_query(filter: &str, limit: usize) -> String {
+    format!(
+        "SELECT id, host_id, kind, status, created_ms, updated_ms, {} FROM sessions {filter} LIMIT {}",
+        session_over(),
+        limit + 1
+    )
+}
+
+/// A value read back, rejected when over its bound.
+fn bounded_text(
+    conn: &Connection,
+    table: &str,
+    value: &str,
+    key_column: &str,
+    key: &str,
+    max: usize,
+) -> Result<Option<String>, StateError> {
+    let flag = over(&[(value, max)]);
+    let sql = format!("SELECT {value}, {flag} FROM {table} WHERE {key_column} = ?1");
+    db(conn
+        .query_row(&sql, [key], |row| {
+            check_over(row, 1)?;
+            row.get(0)
+        })
+        .optional())
+}
+
+/// Key and value pairs of a two-column table, in key order, capped.
+fn pairs(
+    conn: &Connection,
+    table: &str,
+    key: (&str, usize),
+    value: (&str, usize),
+    cap: usize,
+    what: &'static str,
+) -> Result<Vec<(String, String)>, StateError> {
+    let sql = format!(
+        "SELECT {k}, {v}, {flag} FROM {table} ORDER BY {k} LIMIT {limit}",
+        k = key.0,
+        v = value.0,
+        flag = over(&[key, value]),
+        limit = cap + 1
+    );
+    let mut statement = db(conn.prepare_cached(&sql))?;
+    let rows = db(statement.query_map([], |r| {
+        check_over(r, 2)?;
+        Ok((r.get(0)?, r.get(1)?))
+    }))?;
+    capped(rows, cap, what)
 }
 
 fn delete_by_key(conn: &Connection, sql: &str, key: &str) -> Result<bool, StateError> {
     Ok(db(conn.execute(sql, [key]))? > 0)
+}
+
+fn upsert_tab(tx: &Transaction<'_>, tab: &TabRecord) -> Result<(), StateError> {
+    db(tx.execute(
+        "INSERT INTO tabs (id, workspace_id, position, host_id, project_id, folder, title, session_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT (id) DO UPDATE SET
+            workspace_id = excluded.workspace_id,
+            position = excluded.position,
+            host_id = excluded.host_id,
+            project_id = excluded.project_id,
+            folder = excluded.folder,
+            title = excluded.title,
+            session_id = excluded.session_id",
+        params![
+            tab.id,
+            tab.workspace_id,
+            tab.position,
+            tab.host_id,
+            tab.project_id,
+            tab.folder,
+            tab.title,
+            tab.session_id
+        ],
+    ))?;
+    Ok(())
+}
+
+fn upsert_workspace(tx: &Transaction<'_>, w: &WorkspaceRecord) -> Result<(), StateError> {
+    db(tx.execute(
+        "INSERT INTO workspaces (id, name, position, active_tab)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (id) DO UPDATE SET
+            name = excluded.name,
+            position = excluded.position,
+            active_tab = excluded.active_tab",
+        params![w.id, w.name, w.position, w.active_tab],
+    ))?;
+    Ok(())
+}
+
+fn upsert_pane_tree(tx: &Transaction<'_>, tab_id: &str, tree: &str) -> Result<(), StateError> {
+    db(tx.execute(
+        "INSERT INTO pane_trees (tab_id, tree) VALUES (?1, ?2)
+         ON CONFLICT (tab_id) DO UPDATE SET tree = excluded.tree",
+        params![tab_id, tree],
+    ))?;
+    Ok(())
 }
 
 impl StateStore for SqliteStateStore {
@@ -426,26 +758,26 @@ impl StateStore for SqliteStateStore {
                 if !exists(tx, "SELECT 1 FROM workspaces WHERE id = ?1", &w.id)? {
                     room(tx, "workspaces", MAX_WORKSPACES, "workspaces")?;
                 }
-                db(tx.execute(
-                    "INSERT INTO workspaces (id, name, position, active_tab)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT (id) DO UPDATE SET
-                        name = excluded.name,
-                        position = excluded.position,
-                        active_tab = excluded.active_tab",
-                    params![w.id, w.name, w.position, w.active_tab],
-                ))?;
-                Ok(())
+                upsert_workspace(tx, &w)
             })
         })
     }
 
     fn workspaces(&self) -> BoxFuture<'_, Result<Vec<WorkspaceRecord>, StateError>> {
         self.run(|conn| {
-            let mut statement = db(conn.prepare_cached(
-                "SELECT id, name, position, active_tab FROM workspaces ORDER BY position, id",
-            ))?;
+            let sql = format!(
+                "SELECT id, name, position, active_tab, {} FROM workspaces
+                 ORDER BY position, id LIMIT {}",
+                over(&[
+                    ("id", MAX_ID_BYTES),
+                    ("name", MAX_NAME_BYTES),
+                    ("active_tab", MAX_ID_BYTES)
+                ]),
+                MAX_WORKSPACES + 1
+            );
+            let mut statement = db(conn.prepare_cached(&sql))?;
             let rows = db(statement.query_map([], |r| {
+                check_over(r, 4)?;
                 Ok(WorkspaceRecord {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -453,7 +785,7 @@ impl StateStore for SqliteStateStore {
                     active_tab: r.get(3)?,
                 })
             }))?;
-            rows.map(db).collect()
+            capped(rows, MAX_WORKSPACES, "workspaces")
         })
     }
 
@@ -469,46 +801,30 @@ impl StateStore for SqliteStateStore {
         self.run(move |conn| {
             tab.check()?;
             write(conn, |tx| {
-                if !exists(tx, "SELECT 1 FROM workspaces WHERE id = ?1", &tab.workspace_id)? {
+                if !exists(
+                    tx,
+                    "SELECT 1 FROM workspaces WHERE id = ?1",
+                    &tab.workspace_id,
+                )? {
                     return Err(StateError::Missing("workspace"));
                 }
                 if !exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab.id)? {
                     room(tx, "tabs", MAX_TABS, "tabs")?;
                 }
-                db(tx.execute(
-                    "INSERT INTO tabs (id, workspace_id, position, host_id, project_id, folder, title, session_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                     ON CONFLICT (id) DO UPDATE SET
-                        workspace_id = excluded.workspace_id,
-                        position = excluded.position,
-                        host_id = excluded.host_id,
-                        project_id = excluded.project_id,
-                        folder = excluded.folder,
-                        title = excluded.title,
-                        session_id = excluded.session_id",
-                    params![
-                        tab.id,
-                        tab.workspace_id,
-                        tab.position,
-                        tab.host_id,
-                        tab.project_id,
-                        tab.folder,
-                        tab.title,
-                        tab.session_id
-                    ],
-                ))?;
-                Ok(())
+                upsert_tab(tx, &tab)
             })
         })
     }
 
     fn tabs(&self, workspace_id: String) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>> {
         self.run(move |conn| {
-            let mut statement = db(conn.prepare_cached(&format!(
-                "SELECT {TAB_COLUMNS} FROM tabs WHERE workspace_id = ?1 ORDER BY position, id"
-            )))?;
+            let sql = tab_query(
+                "WHERE workspace_id = ?1 ORDER BY position, id",
+                MAX_TABS_LOADED,
+            );
+            let mut statement = db(conn.prepare_cached(&sql))?;
             let rows = db(statement.query_map([&workspace_id], tab_from))?;
-            rows.map(db).collect()
+            capped(rows, MAX_TABS_LOADED, "tabs")
         })
     }
 
@@ -516,14 +832,54 @@ impl StateStore for SqliteStateStore {
         self.run(|conn| {
             // A table scan in id order, then one sort in memory: cheaper
             // than 10 000 index-to-row lookups for the same order.
-            let mut statement =
-                db(conn.prepare_cached(&format!("SELECT {TAB_COLUMNS} FROM tabs")))?;
+            let sql = tab_query("", MAX_TABS_LOADED);
+            let mut statement = db(conn.prepare_cached(&sql))?;
             let rows = db(statement.query_map([], tab_from))?;
-            let mut tabs = rows.map(db).collect::<Result<Vec<_>, _>>()?;
+            let mut tabs = capped(rows, MAX_TABS_LOADED, "tabs")?;
             tabs.sort_unstable_by(|a, b| {
                 (&a.workspace_id, a.position, &a.id).cmp(&(&b.workspace_id, b.position, &b.id))
             });
             Ok(tabs)
+        })
+    }
+
+    fn replace_workspace(
+        &self,
+        workspace: WorkspaceRecord,
+        tabs: Vec<TabRecord>,
+        pane_trees: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(move |conn| {
+            check_replacement(&workspace, &tabs, &pane_trees)?;
+            write(conn, |tx| {
+                if !exists(tx, "SELECT 1 FROM workspaces WHERE id = ?1", &workspace.id)? {
+                    room(tx, "workspaces", MAX_WORKSPACES, "workspaces")?;
+                }
+                upsert_workspace(tx, &workspace)?;
+                // The old tabs go, and their pane trees with them.
+                db(tx.execute("DELETE FROM tabs WHERE workspace_id = ?1", [&workspace.id]))?;
+                // What remains belongs to other workspaces.
+                let others: i64 = db(tx.query_row("SELECT COUNT(*) FROM tabs", [], |r| r.get(0)))?;
+                if usize::try_from(others).unwrap_or(usize::MAX) + tabs.len() > MAX_TABS {
+                    return Err(StateError::Limit {
+                        what: "tabs",
+                        max: MAX_TABS,
+                    });
+                }
+                for tab in &tabs {
+                    if exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab.id)? {
+                        return Err(StateError::Invalid {
+                            what: "tab id",
+                            why: "another workspace uses it",
+                        });
+                    }
+                    upsert_tab(tx, tab)?;
+                }
+                for (tab_id, tree) in &pane_trees {
+                    upsert_pane_tree(tx, tab_id, tree)?;
+                }
+                Ok(())
+            })
         })
     }
 
@@ -543,25 +899,21 @@ impl StateStore for SqliteStateStore {
                 if !exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab_id)? {
                     return Err(StateError::Missing("tab"));
                 }
-                db(tx.execute(
-                    "INSERT INTO pane_trees (tab_id, tree) VALUES (?1, ?2)
-                     ON CONFLICT (tab_id) DO UPDATE SET tree = excluded.tree",
-                    params![tab_id, tree],
-                ))?;
-                Ok(())
+                upsert_pane_tree(tx, &tab_id, &tree)
             })
         })
     }
 
     fn pane_tree(&self, tab_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
         self.run(move |conn| {
-            db(conn
-                .query_row(
-                    "SELECT tree FROM pane_trees WHERE tab_id = ?1",
-                    [&tab_id],
-                    |r| r.get(0),
-                )
-                .optional())
+            bounded_text(
+                conn,
+                "pane_trees",
+                "tree",
+                "tab_id",
+                &tab_id,
+                MAX_PANE_TREE_BYTES,
+            )
         })
     }
 
@@ -583,13 +935,14 @@ impl StateStore for SqliteStateStore {
 
     fn layout(&self, class: DeviceClass) -> BoxFuture<'_, Result<Option<String>, StateError>> {
         self.run(move |conn| {
-            db(conn
-                .query_row(
-                    "SELECT layout FROM device_layouts WHERE class = ?1",
-                    [class.as_str()],
-                    |r| r.get(0),
-                )
-                .optional())
+            bounded_text(
+                conn,
+                "device_layouts",
+                "layout",
+                "class",
+                class.as_str(),
+                MAX_LAYOUT_BYTES,
+            )
         })
     }
 
@@ -612,18 +965,28 @@ impl StateStore for SqliteStateStore {
 
     fn setting(&self, id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
         self.run(move |conn| {
-            db(conn
-                .query_row(
-                    "SELECT value FROM device_settings WHERE id = ?1",
-                    [&id],
-                    |r| r.get(0),
-                )
-                .optional())
+            bounded_text(
+                conn,
+                "device_settings",
+                "value",
+                "id",
+                &id,
+                MAX_SETTING_BYTES,
+            )
         })
     }
 
     fn settings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>> {
-        self.run(|conn| pairs(conn, "SELECT id, value FROM device_settings ORDER BY id"))
+        self.run(|conn| {
+            pairs(
+                conn,
+                "device_settings",
+                ("id", MAX_ID_BYTES),
+                ("value", MAX_SETTING_BYTES),
+                MAX_SETTINGS,
+                "settings",
+            )
+        })
     }
 
     fn delete_setting(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
@@ -663,22 +1026,17 @@ impl StateStore for SqliteStateStore {
     fn session(&self, id: String) -> BoxFuture<'_, Result<Option<SessionRecord>, StateError>> {
         self.run(move |conn| {
             db(conn
-                .query_row(
-                    "SELECT id, host_id, kind, status, created_ms, updated_ms FROM sessions WHERE id = ?1",
-                    [&id],
-                    session_from,
-                )
+                .query_row(&session_query("WHERE id = ?1", 0), [&id], session_from)
                 .optional())
         })
     }
 
     fn sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, StateError>> {
         self.run(|conn| {
-            let mut statement = db(conn.prepare_cached(
-                "SELECT id, host_id, kind, status, created_ms, updated_ms FROM sessions ORDER BY id",
-            ))?;
+            let sql = session_query("ORDER BY id", MAX_SESSIONS);
+            let mut statement = db(conn.prepare_cached(&sql))?;
             let rows = db(statement.query_map([], session_from))?;
-            rows.map(db).collect()
+            capped(rows, MAX_SESSIONS, "session records")
         })
     }
 
@@ -760,13 +1118,14 @@ impl StateStore for SqliteStateStore {
 
     fn mapping(&self, session_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
         self.run(move |conn| {
-            db(conn
-                .query_row(
-                    "SELECT project_id FROM mappings WHERE session_id = ?1",
-                    [&session_id],
-                    |r| r.get(0),
-                )
-                .optional())
+            bounded_text(
+                conn,
+                "mappings",
+                "project_id",
+                "session_id",
+                &session_id,
+                MAX_ID_BYTES,
+            )
         })
     }
 
@@ -774,7 +1133,11 @@ impl StateStore for SqliteStateStore {
         self.run(|conn| {
             pairs(
                 conn,
-                "SELECT session_id, project_id FROM mappings ORDER BY session_id",
+                "mappings",
+                ("session_id", MAX_ID_BYTES),
+                ("project_id", MAX_ID_BYTES),
+                MAX_MAPPINGS,
+                "mappings",
             )
         })
     }
@@ -825,17 +1188,18 @@ impl StateStore for SqliteStateStore {
         host_id: String,
     ) -> BoxFuture<'_, Result<Option<InventoryCacheRecord>, StateError>> {
         self.run(move |conn| {
+            let sql = format!(
+                "SELECT payload, fetched_ms, {} FROM inventory_cache WHERE host_id = ?1",
+                over(&[("payload", MAX_INVENTORY_BYTES)])
+            );
             db(conn
-                .query_row(
-                    "SELECT payload, fetched_ms FROM inventory_cache WHERE host_id = ?1",
-                    [&host_id],
-                    |r| {
-                        Ok(InventoryCacheRecord {
-                            payload: r.get(0)?,
-                            fetched_ms: r.get(1)?,
-                        })
-                    },
-                )
+                .query_row(&sql, [&host_id], |r| {
+                    check_over(r, 2)?;
+                    Ok(InventoryCacheRecord {
+                        payload: r.get(0)?,
+                        fetched_ms: r.get(1)?,
+                    })
+                })
                 .optional())
         })
     }
@@ -888,17 +1252,22 @@ impl StateStore for SqliteStateStore {
 
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>> {
         self.run(move |conn| {
-            let mut statement = db(conn.prepare_cached(
-                "SELECT kind, item, used_ms FROM recents WHERE kind = ?1 ORDER BY used_ms DESC, item",
-            ))?;
+            let sql = format!(
+                "SELECT kind, item, used_ms, {} FROM recents WHERE kind = ?1
+                 ORDER BY used_ms DESC, item LIMIT {}",
+                over(&[("kind", MAX_ID_BYTES), ("item", MAX_PATH_BYTES)]),
+                MAX_RECENTS_PER_KIND + 1
+            );
+            let mut statement = db(conn.prepare_cached(&sql))?;
             let rows = db(statement.query_map([&kind], |r| {
+                check_over(r, 3)?;
                 Ok(RecentRecord {
                     kind: r.get(0)?,
                     item: r.get(1)?,
                     used_ms: r.get(2)?,
                 })
             }))?;
-            rows.map(db).collect()
+            capped(rows, MAX_RECENTS_PER_KIND, "recents")
         })
     }
 

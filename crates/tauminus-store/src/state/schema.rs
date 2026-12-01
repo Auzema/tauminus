@@ -78,6 +78,12 @@ CREATE TABLE recents (
 CREATE INDEX recents_by_time ON recents (kind, used_ms DESC, item);
 ";
 
+/// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and
+/// this port put the worst case near 250 MiB (2 000 tabs of 64 KiB pane trees
+/// and their fields, 64 MiB of inventory cache, settings, sessions, marks);
+/// twice that leaves room for free pages and indexes.
+pub(super) const MAX_DB_BYTES: i64 = 512 * 1024 * 1024;
+
 /// The version `MIGRATIONS` brings a file to.
 pub(super) fn latest() -> i64 {
     i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX)
@@ -106,4 +112,57 @@ pub(super) fn migrate(conn: &mut Connection, steps: &[&str]) -> rusqlite::Result
     }
     tx.pragma_update(None, "user_version", target)?;
     tx.commit()
+}
+
+/// A schema object as `sqlite_master` lists it: type, name and the SQL.
+pub(super) type Object = (String, String, Option<String>);
+
+/// Every object in the file, in name order. O(objects).
+pub(super) fn objects(conn: &Connection) -> rusqlite::Result<Vec<Object>> {
+    let mut statement =
+        conn.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    rows.collect()
+}
+
+/// The objects the migrations create, built once on an in-memory database.
+fn expected() -> &'static [Object] {
+    static EXPECTED: std::sync::OnceLock<Vec<Object>> = std::sync::OnceLock::new();
+    EXPECTED.get_or_init(|| {
+        let built = Connection::open_in_memory().and_then(|mut conn| {
+            migrate(&mut conn, MIGRATIONS)?;
+            objects(&conn)
+        });
+        built.unwrap_or_default()
+    })
+}
+
+/// A file at the latest version must hold exactly the objects the migrations
+/// create: no view, no trigger, no extra table or index, and the same SQL.
+/// A file from an attacker or another program fails here. Returns what
+/// differs, or `None`. O(objects).
+pub(super) fn verify(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    let found = objects(conn)?;
+    let expected = expected();
+    if found == expected {
+        return Ok(None);
+    }
+    let unknown = found.iter().find(|object| !expected.contains(object));
+    let missing = expected.iter().find(|object| !found.contains(object));
+    Ok(Some(match (unknown, missing) {
+        (Some((kind, name, _)), _) => format!("unexpected {kind} {name} in the schema"),
+        (None, Some((kind, name, _))) => format!("the schema lacks {kind} {name}"),
+        (None, None) => "the schema differs".to_string(),
+    }))
+}
+
+/// A file at version 0 that already holds objects was not made by this
+/// store.
+pub(super) fn foreign(conn: &Connection) -> rusqlite::Result<bool> {
+    let user_objects: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(user_objects > 0)
 }

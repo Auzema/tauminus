@@ -31,6 +31,8 @@ macro_rules! state_store_contract_tests {
         $crate::state_store_contract_tests!(@list $make;
             workspaces_round_trip,
             tabs_round_trip,
+            replace_workspace_is_one_all_or_nothing_step,
+            replace_workspace_respects_the_workspace_bound,
             pane_trees_round_trip,
             layouts_round_trip,
             settings_round_trip,
@@ -171,6 +173,122 @@ pub async fn tabs_round_trip(store: Arc<dyn StateStore>) {
     assert!(store.tabs("w1".into()).await.unwrap().is_empty());
     assert_eq!(store.pane_tree("t2".into()).await.unwrap(), None);
     assert_eq!(store.all_tabs().await.unwrap().len(), 1);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn replace_workspace_is_one_all_or_nothing_step(store: Arc<dyn StateStore>) {
+    let tabs = vec![tab("t1", "w1", 0), tab("t2", "w1", 1)];
+    let trees = vec![("t2".to_string(), "{\"a\":1}".to_string())];
+    store
+        .replace_workspace(workspace("w1", 3), tabs.clone(), trees)
+        .await
+        .unwrap();
+    assert_eq!(store.workspaces().await.unwrap(), [workspace("w1", 3)]);
+    assert_eq!(store.tabs("w1".into()).await.unwrap(), tabs);
+    assert_eq!(
+        store.pane_tree("t2".into()).await.unwrap().as_deref(),
+        Some("{\"a\":1}")
+    );
+
+    // A second replacement drops the old tabs and their trees.
+    store.put_workspace(workspace("w2", 0)).await.unwrap();
+    store.put_tab(tab("other", "w2", 0)).await.unwrap();
+    store
+        .replace_workspace(workspace("w1", 4), vec![tab("t3", "w1", 0)], vec![])
+        .await
+        .unwrap();
+    let ids: Vec<String> = store
+        .tabs("w1".into())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(ids, ["t3"]);
+    assert_eq!(store.pane_tree("t2".into()).await.unwrap(), None);
+    assert_eq!(
+        store.tabs("w2".into()).await.unwrap().len(),
+        1,
+        "other workspaces stay"
+    );
+
+    // Each refusal leaves everything as it was.
+    let before = (
+        store.workspaces().await.unwrap(),
+        store.all_tabs().await.unwrap(),
+    );
+    let refused = [
+        store
+            .replace_workspace(workspace("w1", 9), vec![tab("x", "w2", 0)], vec![])
+            .await,
+        store
+            .replace_workspace(workspace("w1", 9), vec![tab("other", "w1", 0)], vec![])
+            .await,
+        store
+            .replace_workspace(
+                workspace("w1", 9),
+                vec![tab("d", "w1", 0), tab("d", "w1", 1)],
+                vec![],
+            )
+            .await,
+        store
+            .replace_workspace(
+                workspace("w1", 9),
+                vec![tab("d", "w1", 0)],
+                vec![("nope".into(), "{}".into())],
+            )
+            .await,
+        store
+            .replace_workspace(
+                workspace("w1", 9),
+                vec![tab("d", "w1", 0)],
+                vec![("d".into(), "x".repeat(MAX_PANE_TREE_BYTES + 1))],
+            )
+            .await,
+        store
+            .replace_workspace(workspace(" ", 9), vec![], vec![])
+            .await,
+    ];
+    for result in refused {
+        assert!(result.is_err(), "{result:?}");
+    }
+    let too_many: Vec<TabRecord> = (0..=MAX_TABS)
+        .map(|i| tab(&format!("m{i}"), "w1", 0))
+        .collect();
+    assert!(matches!(
+        store
+            .replace_workspace(workspace("w1", 9), too_many, vec![])
+            .await,
+        Err(StateError::Limit { max: MAX_TABS, .. })
+    ));
+    assert_eq!(
+        (
+            store.workspaces().await.unwrap(),
+            store.all_tabs().await.unwrap()
+        ),
+        before
+    );
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn replace_workspace_respects_the_workspace_bound(store: Arc<dyn StateStore>) {
+    store.put_workspace(workspace("w1", 0)).await.unwrap();
+    for i in 0..MAX_WORKSPACES {
+        let _ = store.put_workspace(workspace(&format!("f{i:02}"), 0)).await;
+    }
+    assert!(matches!(
+        store
+            .replace_workspace(workspace("brand-new", 0), vec![], vec![])
+            .await,
+        Err(StateError::Limit { .. })
+    ));
+    store
+        .replace_workspace(workspace("w1", 1), vec![tab("t", "w1", 0)], vec![])
+        .await
+        .unwrap();
+    assert_eq!(store.tabs("w1".into()).await.unwrap().len(), 1);
 }
 
 /// # Panics
