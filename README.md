@@ -2,42 +2,58 @@
 
 A terminal and coding-agent workspace across all your hosts.
 
-Tauminus is an open-source desktop app built with Rust and Tauri. It opens a
-local shell at once and adds SSH hosts when you need them. Work is organised
-as Host, Project and Tab, so every terminal, coding agent, file and diff sits
-where it runs. It is built for people who run agents and services on real
-servers, production included:
+Tauminus is an open-source desktop app built with Rust, Tauri 2 and React. It
+opens a local shell at once and adds SSH hosts when you need them. Work is
+organised as Host, Project and Tab, so every terminal, coding agent, file and
+diff sits where it runs. It is built for people who run agents and services on
+real servers, production included.
 
-- **Agents on every host.** Run Claude Code, Codex, OpenCode, Gemini CLI or any
-  other agent CLI on this computer or on a remote host, inside tmux or Herdr so
-  it survives a lost connection. One Agents list shows every session on every
-  host, with a status taken from the agent's own events, never guessed from a
-  timer.
+## What it does
+
+Shipped in v0.1 to v0.5 and in the current build:
+
+- **Terminal and SSH.** Local shells and SSH with keys, certificates, agent,
+  passwords, FIDO2, ProxyJump, ProxyCommand, SOCKS5 and HTTP proxies, and
+  OpenSSH `known_hosts` rules. Tabs and split panes. Telnet, serial and Mosh.
 - **A guard for production.** Commands typed on a host tagged `prod` are
-  checked before they are sent, and so are the shell commands an agent runs
-  there. A check that fails or times out denies the command.
-- **A real workspace.** File tree and editor, Git changes and diffs, SFTP
-  transfers, port forwards with web previews, snippets, broadcast input,
-  searchable history and session recordings, all without leaving the session.
-- **Local-first.** No account. Secrets stay in an encrypted vault on your
-  device. Sync, when you turn it on, is end-to-end encrypted through storage
-  you choose (git, S3 or a folder).
+  checked before Enter reaches the host. A check that fails or times out
+  denies the command.
+- **Hosts, vault and history.** Saved hosts with groups and `~/.ssh/config`
+  import, an encrypted vault, searchable encrypted history and session
+  recordings.
+- **Files and tunnels.** SFTP, port forwarding, snippets, broadcast input,
+  auto-reconnect with tmux, triggers and command completion.
+- **Local-first.** No account. Secrets stay in the vault on your device. Sync
+  is end-to-end encrypted through a folder, a git remote or S3-compatible
+  storage you choose.
+- **Updates.** Signed builds update in place when you ask.
+
+Planned in the rebuild below, not in the app yet:
+
+- **Agents on every host.** Run any coding agent CLI on this computer or on a
+  remote host, inside tmux or Herdr so it survives a lost connection. One
+  Agents list shows every session on every host, with a status taken from the
+  agent's own events and never guessed from a timer.
+- **The guard on agent commands.** Every shell command an agent runs on a
+  guarded host is checked first, and a high-impact command on a production
+  host waits for the typed host name.
+- **A real workspace.** File tree and editor, Git changes and diffs, transfers
+  between hosts, tunnels with web previews, and the same workspace at phone
+  width.
 - **Your hosts stay yours.** Nothing is installed or changed on a host without
   your yes, and nothing is required on it beyond SSH.
 
 ## Status
 
-v0.1 to v0.5 shipped the terminal and SSH foundation: local shells and SSH
-(keys, certificates, agent, passwords, FIDO2, ProxyJump, ProxyCommand, SOCKS5
-and HTTP proxies, OpenSSH `known_hosts` rules), tabs and split panes, saved
-hosts with `~/.ssh/config` import, the prod guard on typed commands, encrypted
-vault and searchable history, SFTP, port forwarding, snippets, broadcast,
-auto-reconnect with tmux, Telnet, serial, Mosh, session recording, triggers,
-command completion, end-to-end encrypted sync and auto-update.
+v0.1 to v0.5 shipped the terminal and SSH client described above.
 
-The app is now being rebuilt into the agent workspace described above. The
-work is tracked in [EPIC #91](https://github.com/KKloudTarus/tauminus/issues/91),
-in eleven milestones:
+The app is being rebuilt into the agent workspace in
+[EPIC #91](https://github.com/KKloudTarus/tauminus/issues/91), in eleven
+milestones. M1 is in progress: the AI assistant and the external editor flow
+for remote files are removed, the design tokens and the Geist font are in, and
+the adapter dependency check runs in CI. The state database, the settings
+store, the control primitives and the new window frame are next. M2 to M11 are
+planned. [docs/roadmap.md](docs/roadmap.md) has the status of each.
 
 | Milestone | After it, you can |
 |---|---|
@@ -83,13 +99,14 @@ cargo xtask ci      # every check CI runs
 ```
 
 Setup details and contribution rules: [CONTRIBUTING.md](CONTRIBUTING.md).
-Code layout and data flow: [docs/architecture.md](docs/architecture.md).
 
 ## Documents
 
 - What each feature does: [docs/spec.md](docs/spec.md).
 - The delivery plan, decisions and coverage: [docs/plan/epic.md](docs/plan/epic.md).
-- Versions and exit criteria: [docs/roadmap.md](docs/roadmap.md).
+- Milestones, their status and the shipped versions: [docs/roadmap.md](docs/roadmap.md).
+- Code layout, data flow and storage: [docs/architecture.md](docs/architecture.md).
+- Open technical risks: [docs/feature-parity.md](docs/feature-parity.md).
 - Decisions and their reasons: [docs/adr/](docs/adr/).
 - Visual rules: [docs/design.md](docs/design.md).
 

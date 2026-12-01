@@ -1,61 +1,238 @@
 # Architecture
 
-How the code is split, how a terminal session flows through it, and where new
-code goes. Decisions behind this layout are in [ADR 0003](adr/0003-workspace-layout.md).
+How the code is split, how a terminal session flows through it, where state
+lives, and where new code goes. Decisions behind this layout are in
+[ADR 0003](adr/0003-workspace-layout.md). The target architecture of the
+workspace rebuild is in [plan/epic.md section 3](plan/epic.md#3-architecture-plan).
+Where this file describes the code, it describes the code on `main`. Planned
+parts are marked as planned and name the issue that builds them.
 
 ## Layout
+
+The Cargo workspace has 19 members: 17 crates under `crates/`, the desktop
+shell `apps/desktop/src-tauri` (package `tauminus-desktop`) and `xtask`.
 
 ```
 Cargo.toml                 virtual workspace manifest
 crates/
   tauminus-domain/         rules and types, no I/O, no runtime
-  tauminus-app/            use cases (SessionManager, LocalShells) and ports
-  tauminus-sync/           adapter: encrypted sync of hosts and snippets through a folder or git
+  tauminus-app/            use cases and ports
+  tauminus-charset/        adapter: host character sets to and from UTF-8, and other tools' file encodings
+  tauminus-cli/            leaf: runs the user's own CLIs with a fixed argv, a deadline and capped output
+  tauminus-cloud/          adapter: hosts from cloud accounts through the providers' CLIs
+  tauminus-fido/           leaf: FIDO2 assertions from USB security keys (ctap-hid-fido2)
   tauminus-import/         adapter: hosts from CSV, PuTTY, MobaXterm and SecureCRT files
-  tauminus-fido/           port and adapter: FIDO2 assertions from USB security keys (ctap-hid-fido2)
+  tauminus-mosh/           adapter: the upstream mosh-client on a PTY
   tauminus-presence/       adapter: Touch ID, Windows Hello, polkit before the keychain unlocks
   tauminus-pty/            adapter: local shells over portable-pty
-  tauminus-ssh/            adapter: SSH shells over russh, known_hosts, auth, proxies, ssh_config import
-  tauminus-store/          adapter: saved hosts in one JSON file, written atomically
+  tauminus-secrets/        adapter: secrets from 1Password, Bitwarden and HashiCorp Vault CLIs
+  tauminus-serial/         adapter: serial ports over serialport
+  tauminus-ssh/            adapter: SSH over russh, known_hosts, auth, proxies, SFTP, forwards, ssh_config import
+  tauminus-store/          adapter: hosts, snippets, triggers, vault, history and recordings on disk
+  tauminus-sync/           adapter: encrypted sync through a folder, a git remote or S3-compatible storage
+  tauminus-team/           leaf: the team vault protocol (ADR 0034), pure
+  tauminus-telnet/         adapter: Telnet over TCP
 apps/desktop/
   src-tauri/               Tauri shell: composition root, IPC commands, wire types
   src/
-    app/                   React root, global styles, design tokens
-    features/terminal/     TerminalController, TerminalView, input queue, ack batching, renderer choice
-    features/workspace/    tabs, split-pane layout tree, PaneTree and TabBar views
-    features/keymap/       shortcut parsing, defaults per platform, user overrides
-    features/ssh/          quick connect, destination parsing, host key and secret prompts
-    features/hosts/        saved hosts sidebar, search, host and group editors
-    app/                   AppShell (actions, theme, palette state), App, CommandPalette
-    ipc/                   the only code that imports @tauri-apps; bindings.ts is generated
-xtask/                     `cargo xtask ci`, `deps`, `bindings`
-docs/                      roadmap, ADRs, benchmarks
+    app/                   AppShell, App, CommandPalette, theme, global styles
+    design/                tokens.css and its rules test
+    features/              one folder per feature, listed in "The view side"
+    ipc/                   the only code that imports @tauri-apps; bindings.ts is generated; fake-*.ts for tests
+  e2e/                     Playwright specs against the fakes
+xtask/                     `cargo xtask ci | rust | web | deps | bindings`
+docs/                      spec, ADRs, plan, roadmap, benchmarks
 ```
+
+`tauminus-team` is used by no other crate yet. The Hub that serves it is in
+the teams epic of [roadmap.md](roadmap.md).
 
 ## Dependency direction
 
-```
-tauminus-desktop ──► tauminus-pty ──────► tauminus-app ──► tauminus-domain
-        │      ├───► tauminus-ssh ──────►      ▲
-        │      └───► tauminus-presence ─►      │
-        └──────────────────────────────────────┘
-```
+Layers point inward:
 
-- `tauminus-domain` depends on `thiserror` only. No tokio, no serde.
-- `tauminus-app` depends on the domain and on tokio for channels, timers, and
-  task spawning.
-- Adapters depend on `tauminus-app` to implement its ports. They depend on
-  each other only through the leaf crates and composition edges listed in
-  [ADR 0003](adr/0003-workspace-layout.md#edges-between-adapters).
-- `tauminus-desktop` wires adapters into use cases and is the only crate that
-  knows about Tauri or specta.
+```
+tauminus-desktop (composition root)
+        │
+        ▼
+ adapters (tauminus-pty, -ssh, -store, ...)
+        │
+        ▼
+tauminus-app ──► tauminus-domain
+```
 
 The compiler enforces the direction, because a crate can only use what its
-manifest lists. Two checks keep the manifests honest: `cargo xtask deps`
-allowlists the normal dependencies of the domain and app crates, and
-`deny.toml` bans `portable-pty` outside `tauminus-pty`, `russh` outside
-`tauminus-ssh`, and `tauri` and `specta` outside the desktop shell. The
-domain keeps serde out too: `tauminus-store` maps hosts to its file format.
+manifest lists. Three checks keep the manifests honest:
+
+- `cargo xtask deps` allowlists the normal dependencies of the two inner crates
+  (`LAYER_RULES` in `xtask/src/main.rs`) and checks every adapter manifest
+  against the edge list of [ADR 0003](adr/0003-workspace-layout.md#edges-between-adapters)
+  (`ADAPTERS`, `LEAVES` and `COMPOSITION_EDGES`). A crate that is not in the
+  adapter table fails the check, and so does a table entry with no crate.
+- `deny.toml` bans each driver outside its adapter: `portable-pty` outside
+  `tauminus-pty`, `russh` outside `tauminus-ssh`, `encoding_rs` outside
+  `tauminus-charset`, `serialport` outside `tauminus-serial`, `keyring-core`
+  outside `tauminus-store`, `reqwest` outside `tauminus-sync` and the updater,
+  `arboard` outside the desktop shell, and `tauri` and `specta` outside the
+  desktop shell and their plugins.
+- `cargo xtask ci` runs both, plus format, clippy, tests and the frontend
+  checks.
+
+### The domain
+
+`tauminus-domain` depends on eight crates, none of them with I/O:
+
+| Crate | Used for |
+|---|---|
+| `thiserror` | error types |
+| `regex`, `regex-syntax` | highlight rules, matched and checked with one engine ([ADR 0020](adr/0020-highlight-sets.md)) |
+| `zmodem2` | the Zmodem protocol as a state machine the caller drives ([ADR 0025](adr/0025-zmodem-receive.md)) |
+| `memchr` | the substring search for a Zmodem offer in each output chunk |
+| `data-encoding`, `flate2`, `md5` | base64, zlib and the MD5 check of trzsz lines ([ADR 0031](adr/0031-trzsz.md)) |
+
+No tokio, no serde, no driver. Wire types live in the desktop shell, and
+`tauminus-store` maps hosts to its file format.
+
+### The app crate
+
+`tauminus-app` depends on `tauminus-domain`, `thiserror`, `tracing`, `zeroize`,
+`sha2` (a fingerprint another device cannot match with a different host,
+[ADR 0030](adr/0030-sync.md)) and `tokio` for channels, timers and task
+spawning. Use cases such as `SessionManager`, `LocalShells`, `SshSessions`,
+`HostBook` and the vault live here, with the ports adapters implement
+(`ports.rs`).
+
+### Adapters
+
+An adapter depends on `tauminus-app` and `tauminus-domain`, plus only the
+crates in the next table. Edges as `cargo metadata` reports them for normal
+dependencies:
+
+| Adapter | Other `tauminus` crates it uses |
+|---|---|
+| `tauminus-charset` | domain |
+| `tauminus-cli` | none (leaf) |
+| `tauminus-cloud` | app, cli, domain |
+| `tauminus-fido` | none (leaf) |
+| `tauminus-import` | app, charset, domain |
+| `tauminus-mosh` | app, domain, pty |
+| `tauminus-presence` | app |
+| `tauminus-pty` | app, domain |
+| `tauminus-secrets` | app, cli, domain |
+| `tauminus-serial` | app, charset, domain |
+| `tauminus-ssh` | app, charset, domain, fido |
+| `tauminus-store` | app, domain |
+| `tauminus-sync` | app, domain, store |
+| `tauminus-team` | none (leaf) |
+| `tauminus-telnet` | app, charset, domain |
+
+Leaves any adapter may use: `tauminus-charset`, `tauminus-cli`,
+`tauminus-fido`, `tauminus-team`. Composition edges, each allowed in one
+direction only: `ssh` to `pty`, `ssh` to `mosh`, `mosh` to `pty`, `sync` to
+`store`. The `ssh` to `pty` and `ssh` to `mosh` edges are allowed and unused
+today. Any other edge between adapters needs the ADR 0003 list changed first.
+
+`tauminus-desktop` depends on 15 of the 17 crates. It does not use
+`tauminus-charset` directly or `tauminus-team`. It is the only crate that
+knows Tauri or specta.
+
+### Planned crates
+
+Not in the workspace yet. Each one lands with the issue named, and the issue
+changes the ADR 0003 table and `xtask` first.
+
+| Crate | Role | Milestone |
+|---|---|---|
+| `tauminus-agents` | adapter: launch plans per agent CLI, capability matrix, hook and notify parsers, journal reader, screen rules | M5 |
+| `tauminus-runtime` | adapter: tmux and Herdr inventory, listing parsers, attach and end commands, run through a `HostExec` port | M4 |
+| `tauminus-guard` | binary: the host helper that checks an agent's shell commands; depends on `tauminus-domain` only; static builds for Linux and macOS | M6 |
+
+The plan adds `tauminus-agents` to `tauminus-cli` and `tauminus-runtime` to
+`tauminus-cli` to the edge list. `tauminus-store` gains `state.rs`,
+`projects.rs` and `settings.rs`. `tauminus-app` gains the use cases `Projects`,
+`Workspaces`, `SettingsBook` and `HostLinks`, among others. The full list is in
+[plan/epic.md section 3.1](plan/epic.md#31-target-crates).
+
+### Removed in the rebuild
+
+- The AI assistant (issue #95, [ADR 0022](adr/0022-ai-assistant.md)): the
+  `tauminus-ai` crate, the `ai` modules of the domain, app, store and desktop
+  crates, the `ai_*` commands and the assistant dialog.
+- The external editor flow for remote files (issue #96): the `sftp_edit`,
+  `edit_done` and `edits_status` commands and `src-tauri/src/edit.rs`. A light
+  editor on CodeMirror 6 returns in M7 ([ADR 0041](adr/0041-editor.md)).
+
+Later milestones delete more, per the
+[deletion map](plan/epic.md#311-deletion-map).
+
+## IPC and generated bindings
+
+The webview reaches the backend only through `apps/desktop/src/ipc`. The
+lint rule `no-restricted-imports` in `apps/desktop/oxlint.config.ts` blocks
+`@tauri-apps/**` everywhere else. `ipc/index.ts` is the typed entry point, and
+each area has a client interface with a real and a fake implementation
+(`fake-*.ts`). Vitest and Playwright run against the fakes.
+
+Commands are Rust functions in `apps/desktop/src-tauri/src`, registered with
+`tauri-specta`. Wire types live in `src-tauri/src/ipc.rs`. Three files name the
+same set of commands and a test keeps them equal:
+
+| File | Role |
+|---|---|
+| `src-tauri/src/command_names.rs` | the list of command names (106 today); `build.rs` generates an `allow-*` permission for each |
+| `src-tauri/capabilities/main.json` | the permissions the main window holds |
+| `src/ipc/bindings.ts` | generated TypeScript for every command and channel |
+
+After any change to a command, run `cargo xtask bindings` and commit
+`bindings.ts`. `cargo test -p tauminus-desktop` regenerates it, the test
+`command_lists_agree` fails when the three differ, and CI fails when the
+committed copy differs from the generated one. A new command touches all three
+files.
+
+Terminal output uses a `Channel<OutputChunk>` that delivers raw `ArrayBuffer`
+bytes ([ADR 0003](adr/0003-workspace-layout.md#typed-ipc-with-tauri-specta)).
+The bindings hold no `ai_*`, `sftp_edit`, `edit_done` or `edits_status`
+command. `ssh_open`, `session_probe` and the four `tmux_*` commands still
+exist and are removed in M3 and M4.
+
+## State storage
+
+On disk today, in the app's config directory, all written by the backend:
+
+| File | Holds |
+|---|---|
+| `hosts.json` | hosts, groups, forwards |
+| `snippets.json`, `triggers.json` | snippets, triggers |
+| `vault.json` | identities, encrypted (see Vault) |
+| `history.db`, `history.pending` | encrypted history and entries recorded while locked (see History) |
+| `recordings/` | session recordings |
+| `known_hosts` | host keys Tauminus recorded, hashed, mode 0600 |
+| `sync-review.json` | sync review state |
+| `transfers/` | what an upload needs to resume |
+
+The webview still keeps seven keys in its own storage: `tauminus.theme`,
+`tauminus.keymap`, `tauminus.sidebar`, `tauminus.workspaces`,
+`tauminus.vault.idleMinutes`, `tauminus.updates.auto` and
+`tauminus.updates.last`.
+
+[ADR 0042](adr/0042-device-state.md) decides the target and replaces the
+webview keys. Planned, not in the code yet:
+
+| File | Holds | Syncs | Issue |
+|---|---|---|---|
+| `projects.json` | projects and their order | yes, from M9 | M2 (`#107`) |
+| `settings.json` | shared app values and per-host overrides | yes, from M9 | M1 (`#101`) |
+| `state.db` | workspaces, tabs, pane trees, device layout, device-only settings, session records, last agent status, seen marks, confirmed mappings, inventory cache, recents | never | M1 (`#100`) |
+
+`state.db` is SQLite in WAL mode with one writer, the backend. A row update is
+O(log n), where rewriting a JSON file per layout change would be O(file size).
+It holds no secret and has no cipher. The schema version is in `user_version`.
+A newer version is refused in place, and a corrupt file moves to
+`state.db.broken-<time>` with a notice. `projects.json` and `settings.json` keep
+the `hosts.json` pattern: versioned, atomic write, conflict check before each
+write. After M1 (`#101`) and M2 (`#106`) the webview keeps nothing under
+`tauminus.*`. Device layout, seen marks, agent modes and session records never
+sync.
 
 ## A terminal session, end to end
 
@@ -152,22 +329,45 @@ every session.
 
 ### Workspace
 
-`Workspace` holds the tabs and, per tab, an immutable split-pane tree
-(`layout.ts`) with these invariants: a split has at least two children; its
-sizes are positive and sum to 100; no split repeats its parent's direction
-(such children are flattened); ids are unique. A seeded property test applies
-2,000 random sequences of splits, closes, and resizes and checks every
-invariant after each step. Spatial focus (`neighbor`) maps the tree to unit
-rectangles and picks the pane beyond the current edge with the smallest gap,
-then the largest overlap.
+The webview owns tabs and layout today. `Workspace` (`features/workspace/workspace.ts`)
+holds the tabs and, per tab, an immutable split-pane tree (`layout.ts`) with
+these invariants: a split has at least two children; its sizes are positive
+and sum to 100; no split repeats its parent's direction (such children are
+flattened); ids are unique. A seeded property test applies 2000 random
+sequences of splits, closes and resizes and checks every invariant after each
+step. Spatial focus (`neighbor`) maps the tree to unit rectangles and picks
+the pane beyond the current edge with the smallest gap, then the largest
+overlap.
 
-Limits: 16 panes per tab, 64 panes in total to match the backend's session
-limit. A pane whose shell exits with code 0 closes itself; any other exit
-stays open so its message can be read.
+Limits: 16 panes per tab (`MAX_PANES_PER_TAB`) and 64 panes in total
+(`MAX_PANES`), matching the backend's session limit. A pane whose shell exits
+with code 0 closes itself; any other exit stays open so its message can be
+read.
 
-App shortcuts avoid keys the shell needs: Ctrl+Shift on Linux and Windows,
-Cmd on macOS. Plain Ctrl+K stays with the shell (kill to end of line), so the
-palette is Ctrl+Shift+P, or Cmd+K on macOS. Chords match on
+Saved workspaces sit in webview storage under `tauminus.workspaces`
+(`features/workspace/saved.ts`, [ADR 0013](adr/0013-workspaces-and-status-dots.md)).
+A saved tab stores the host's id and never an endpoint, a jump host or a proxy
+command, so a connection is always read from `hosts.json` when the tab opens.
+
+The rebuild changes the model, and none of it is in the code yet:
+
+- A tab belongs to one host and one project, and the sidebar shows the tree
+  Host, Project, Tab with an icon rail (M2, spec 7.4; `Sidebar.tsx` and
+  `TabBar.tsx` are replaced).
+- Workspaces, tabs, pane trees and the device layout move to `state.db`
+  ([ADR 0042](adr/0042-device-state.md), `#100` and `#106`). The split tree and
+  its tests stay.
+- A tab whose host or folder is gone stays in place with an error. It does not
+  open a local shell, which replaces the rule of ADR 0013.
+- Status dots by colour give way to marks with their own shape and name
+  (plan decision D29).
+
+App shortcuts avoid keys the shell needs, with one table per platform in
+[ADR 0040](adr/0040-shortcuts-leave-shell-keys.md): Ctrl+Shift on Linux and
+Windows, Cmd on macOS. Plain Ctrl+K stays with the shell (kill to end of
+line), so the palette is Ctrl+Shift+P on Linux and Windows and Cmd+Shift+P on
+macOS, where Cmd+K clears the scrollback. The bindings are in
+`features/keymap/keymap.ts` (`palette.open`). Chords match on
 `KeyboardEvent.code`, so an input method such as Telex cannot move them.
 
 ### SSH sessions
@@ -269,7 +469,8 @@ imports them. Searching needs the vault open. Details in
 [ADR 0008](adr/0008-history.md).
 
 Costs: a search is an FTS5 match read newest first, so it stops at the
-result limit: 9 ms at the 95th percentile over a million lines. Recording
+result limit: each of 13 queries has a 95th percentile under 3 ms over a
+million lines, and CI fails over 100 ms ([ADR 0008](adr/0008-history.md)). Recording
 one command is one insert, or one seal and fsync while locked. Pruning is
 O(n) and runs on unlock and every 500 commands.
 
@@ -314,6 +515,11 @@ pane; Enter goes on only if the user picks Run. Later input waits behind
 the check, so keystrokes stay in order. Details in
 [ADR 0006](adr/0006-prod-guard.md) and [the guide](prod-guard.md).
 
+Agent tool calls do not pass through `CommandGuard`. [ADR 0038](adr/0038-agents-on-guarded-hosts.md)
+gives them a check on the host: the `tauminus-guard` helper (planned, M6) runs
+`Policy::check` from the domain on every shell command of a tool call and
+fails closed. A guard check that fails or times out denies.
+
 ### Complexity
 
 | Operation | Time | Space |
@@ -339,9 +545,35 @@ the check, so keystrokes stay in order. Details in
 
 ### The view side
 
+The frontend is React 19 with no router and no state library. One `AppShell`
+class (`app/shell.ts`) holds actions, dialogs and palette state, and stores are
+classes read through `useSyncExternalStore`. `App.tsx` is the window frame.
+`design/tokens.css` is the one stylesheet that writes a colour.
+`app/styles.css` still holds the old classes until M1 and M2 replace them.
+
+`features/` holds one folder per feature:
+
+| Folder | Holds |
+|---|---|
+| `terminal` | `TerminalController`, `TerminalView`, input queue, ack batching, output scheduler, WebGL budget, command guard, zmodem and trigger watchers |
+| `workspace` | tabs, split-pane layout tree, `PaneTree`, `TabBar`, broadcast, saved workspaces |
+| `hosts` | saved hosts sidebar, search, host and group editors, cloud and file import menus |
+| `ssh` | quick connect, destination parsing, host key and secret prompts |
+| `keymap` | shortcut parsing, defaults per platform, user overrides |
+| `vault`, `history`, `recording`, `snippets`, `triggers`, `complete` | their dialogs and stores |
+| `files`, `forwards`, `sync`, `updates`, `serial` | SFTP view, forwards, sync, update banner, serial dialog |
+
 `TerminalController` lives outside React and owns the `Terminal` and its
 session. `TerminalView` attaches it to a DOM node on mount and detaches it on
-unmount; moving a pane remounts the view without touching the session.
+unmount; moving a pane remounts the view without touching the session. Terminal
+bytes never enter React state.
+
+The plan splits `AppShell`: commands move to `app/commands.ts`, each feature
+owns its controller, and new folders (`sidebar`, `projects`, `agents`,
+`inspector`, `editor`, `git`, `transfer`, `preview`, `settings`, `start`,
+`mobile`, `hosttools`) arrive with their milestones
+([plan/epic.md section 3.10](plan/epic.md#310-frontend-structure)). Legacy
+dialogs stay reachable from the palette until their replacements land.
 
 Every pane parses its output on the one main thread. xterm.js parses for up
 to 12 ms before it yields, so three panes flooding at once ran back to back,
@@ -376,14 +608,15 @@ terminal renders nothing on WebKitGTK.
 | A rule that holds for any transport (size limits, flow control) | `tauminus-domain` |
 | A use case (open, write, close a session) | `tauminus-app` |
 | A port a use case needs (launcher, store, clock) | `tauminus-app/src/ports.rs` |
-| Talking to the OS, network, or a library | a new or existing adapter crate under `crates/` |
-| An IPC command or wire type | `apps/desktop/src-tauri/src/{commands,ipc}.rs` |
-| A UI feature | `apps/desktop/src/features/<feature>/` |
+| Talking to the OS, network, or a library | a new or existing adapter crate under `crates/`, listed in the ADR 0003 table and in `xtask` first |
+| An IPC command or wire type | `apps/desktop/src-tauri/src/` (`commands.rs`, `ipc.rs`, a module per area), then `cargo xtask bindings` |
+| A UI feature | `apps/desktop/src/features/<feature>/`, with colours from `design/tokens.css` |
 | A backend call from the UI | `apps/desktop/src/ipc/` |
 
 ### Adding a transport
 
-SSH went in this way; serial or Mosh would follow the same steps.
+SSH, Telnet, serial and Mosh went in this way. The next transport follows
+the same steps.
 
 1. An adapter crate turns the transport into a `TerminalStream`: bounded
    input and event channels plus a `Terminator`.
@@ -393,9 +626,3 @@ SSH went in this way; serial or Mosh would follow the same steps.
    as they are.
 3. A `deny.toml` ban keeps the transport library inside its crate.
 4. A command in the desktop shell, then regenerated bindings.
-
-## Generated code
-
-`apps/desktop/src/ipc/bindings.ts` comes from the Rust command signatures via
-tauri-specta. `cargo test -p tauminus-desktop` regenerates it, and CI fails if
-the committed copy differs.

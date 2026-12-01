@@ -7,9 +7,7 @@
 
 People who run servers keep logins in 1Password, Bitwarden or
 HashiCorp Vault. Copying them into the Tauminus vault (ADR 0007) makes a
-second copy to keep in step and to lose. `docs/feature-parity.md` ranks
-"credentials from 1Password, Bitwarden, HashiCorp Vault at connect time"
-ninth among features beyond Termius.
+second copy to keep in step and to lose.
 
 Today `Login::resolve` reads an identity's password, key and passphrase
 from the vault before the connection opens, and the authenticator

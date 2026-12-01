@@ -41,8 +41,25 @@ The machines differ, so the 15% gap against the WebGL run is indicative.
 
 ## 2026-10-21: russh against OpenSSH (spike)
 
-See [feature-parity.md](feature-parity.md#verified-by-experiment): 263 to
-278 MiB/s for 256 MiB of stdout over one SSH channel on loopback.
+A spike on 2026-10-21 ran `russh` 0.64.1 and `russh-sftp` 3.0.1 against two
+OpenSSH 10.6p1 servers on Linux, one acting as a jump host. All 11 checks passed.
+
+| Check | Result |
+|---|---|
+| `known_hosts` match | pass |
+| `known_hosts` changed key | rejected with "server key changed at line 1" |
+| Ed25519 public key | pass |
+| OpenSSH user certificate | pass; `sshd` logged `ED25519-CERT ... CA ED25519` |
+| ssh-agent | pass |
+| PTY shell and `window_change` | pass; `stty size` reported `40 132` |
+| 256 MiB stdout | 263 to 278 MiB/s in 32 KiB chunks; OpenSSH client measured the same way: 198 to 216 MiB/s |
+| Local forward (`direct-tcpip`) | pass |
+| ProxyJump | pass |
+| Remote forward (`tcpip-forward`) | pass |
+| SFTP 4 MiB write, read, list | 64 ms |
+
+Not covered: password and keyboard-interactive (the lab `sshd` ran without root
+and without PAM), FIDO2, Windows, macOS.
 
 ## 2026-10-21: four panes, cold start, idle memory (v0.1 exit criteria)
 
