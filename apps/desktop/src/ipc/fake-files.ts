@@ -9,7 +9,6 @@
 import type {
   ChangeSpec,
   DroppedFiles,
-  EditView,
   EntryView,
   FilesClient,
   Listing,
@@ -87,7 +86,6 @@ export function fakeFiles(): FilesClient {
     ["/home/ops/deploy/run.sh", FILE(300)],
   ]);
   const transfers = new Map<number, TransferView>();
-  const edits = new Map<number, EditView>();
   let next = 1;
   const sessions = new Set<number>();
   let drop: ((files: DroppedFiles) => void) | undefined;
@@ -216,21 +214,6 @@ export function fakeFiles(): FilesClient {
       transfers.set(transfer, { ...view, status: { kind: "cancelled" } });
       return Promise.resolve(true);
     },
-    edit: (id, path) => {
-      const node = remote.get(path);
-      if (!node || node.dir) return Promise.reject(new Error("only a file can be edited"));
-      const edit = next++;
-      edits.set(edit, {
-        id: edit,
-        session: id,
-        remote: path,
-        local: `/tmp/edit/${nameOf(path)}`,
-        state: { kind: "watching" },
-      });
-      return Promise.resolve(edit);
-    },
-    editDone: (edit) => Promise.resolve(edits.delete(edit)),
-    edits: () => Promise.resolve([...edits.values()]),
     onDrop: (onDrop) => {
       drop = onDrop;
       return Promise.resolve();

@@ -192,23 +192,9 @@ next try. One new login runs per session at a time, and one refused or
 cancelled stops the retries of the whole session, so a dead password
 never counts against the account once per transfer. Two downloads to one local file never run together.
 
-Editing a remote file downloads it into a new private folder (0700, in
-the per-user runtime folder when there is one) and opens it with
-`TAUMINUS_EDITOR`, or `open -t` on macOS, Notepad on Windows, or the
-first text editor found on Linux, as a program with the path as its last
-argument, never through the file's type association. A link is resolved
-first, so saves reach the file it points at. Files over 64 MiB are not
-opened, the download stops at that size whatever the server said before,
-and at most 16 edits run. Once a second the copy's size and time are
-checked, and its content hashed only when they moved; a change uploads,
-on the session's current connection, only while the server's copy is the
-one downloaded, and never resumes an older save. If someone else changed
-it, uploads stop. A copy whose last save did not reach the server is
-kept when the edit ends, marked, and the view shows where; later starts
-leave it, and the user removes it (on Linux it goes at logout with the
-runtime folder). Others are removed.
-At start, only folders of instances no longer running are removed, and
-only inside a root that is a private folder of this user.
+Editing a remote file in an external editor was part of this ADR. It is
+superseded by [ADR 0041](0041-editor.md): the flow was removed in M1 and the
+in-app editor replaces it in M7.
 
 Files dropped on the window from the OS reach the view through a channel
 it registers, so the window needs no permission to listen to app events.

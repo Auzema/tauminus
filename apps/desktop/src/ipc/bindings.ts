@@ -309,11 +309,6 @@ export const commands = {
 	transferCancel: (id: number) => __TAURI_INVOKE<boolean>("transfer_cancel", { id }),
 	/**  Sends each later drop of files on the window to `on_drop`. */
 	fileDrops: (onDrop: Channel<DroppedFiles>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
-	/**  Opens a remote file in a local text editor and uploads each save. */
-	sftpEdit: (id: number, remote: string) => typedError<number, CommandError>(__TAURI_INVOKE("sftp_edit", { id, remote })),
-	/**  Ends an edit: a last save goes up, then its folder is removed. */
-	editDone: (id: number) => __TAURI_INVOKE<boolean>("edit_done", { id }),
-	editsStatus: () => __TAURI_INVOKE<EditView[]>("edits_status"),
 	/**
 	 *  Checks the readings of a command line about to run on a saved host
 	 *  against its prod guard. Lines are never logged: they may hold a secret
@@ -567,23 +562,6 @@ export type DroppedFiles = {
 	/**  Where they were dropped, in CSS pixels from the window's top left. */
 	x: number | null,
 	y: number | null,
-};
-
-export type EditState = 
-/**  Open in the editor; nothing saved since it opened. */
-{ kind: "watching" } | 
-/**  The last save went to the server. */
-{ kind: "saved" } | { kind: "uploading" } | 
-/**  Someone changed the server's copy; uploads stopped so it is not lost. */
-{ kind: "conflict" } | { kind: "failed"; reason: string };
-
-export type EditView = {
-	id: number,
-	session: number,
-	remote: string,
-	/**  The copy being edited, for taking changes from after a conflict. */
-	local: string,
-	state: EditState,
 };
 
 /**  A character set a host's shell may speak, by its WHATWG name. */

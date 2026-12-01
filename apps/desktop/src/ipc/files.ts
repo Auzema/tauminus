@@ -6,7 +6,6 @@ import { Channel } from "@tauri-apps/api/core";
 import {
   type ChangeSpec,
   type DroppedFiles,
-  type EditView,
   type EntryView,
   type Listing,
   type SftpHandle,
@@ -15,7 +14,7 @@ import {
 } from "./bindings.ts";
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
-export type { ChangeSpec, DroppedFiles, EditView, EntryView, Listing, SftpHandle, TransferView };
+export type { ChangeSpec, DroppedFiles, EntryView, Listing, SftpHandle, TransferView };
 
 /** Files on saved hosts and on this machine, and the transfers between them. */
 export interface FilesClient {
@@ -29,11 +28,6 @@ export interface FilesClient {
   upload(id: number, local: string, into: string, overwrite: boolean): Promise<number>;
   transfers(): Promise<TransferView[]>;
   cancel(transfer: number): Promise<boolean>;
-  /** Opens a remote file in a local text editor; each save goes back up. */
-  edit(id: number, remote: string): Promise<number>;
-  /** Ends an edit after its last save went up. */
-  editDone(edit: number): Promise<boolean>;
-  edits(): Promise<EditView[]>;
   /** Calls `onDrop` with each later drop of files on the window. */
   onDrop(onDrop: (files: DroppedFiles) => void): Promise<void>;
 }
@@ -65,9 +59,6 @@ export const tauriFiles: FilesClient = {
     unwrap(commands.transferUpload(id, local, into, overwrite)),
   transfers: () => commands.transfersStatus(),
   cancel: (transfer) => commands.transferCancel(transfer),
-  edit: (id, remote) => unwrap(commands.sftpEdit(id, remote)),
-  editDone: (edit) => commands.editDone(edit),
-  edits: () => commands.editsStatus(),
   onDrop: (onDrop) => {
     const drops = new Channel<DroppedFiles>();
     drops.onmessage = onDrop;

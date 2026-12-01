@@ -6,7 +6,6 @@ import { messageOf } from "@/features/hosts/hosts-store.ts";
 import {
   type AnswerSpec,
   type ChangeSpec,
-  type EditView,
   type EntryView,
   type FilesClient,
   type PromptKind,
@@ -32,8 +31,6 @@ export interface FilesState {
   readonly remote: Side;
   /** This session's transfers, oldest first. */
   readonly transfers: readonly TransferView[];
-  /** Files open in a local editor. */
-  readonly edits: readonly EditView[];
   /** Replace a file of the same name at the destination. */
   readonly overwrite: boolean;
   /** Why files could not be queued, until the next copy or dismissal. */
@@ -109,7 +106,6 @@ export class FilesStore {
     local: EMPTY_SIDE,
     remote: EMPTY_SIDE,
     transfers: [],
-    edits: [],
     overwrite: false,
     notice: undefined,
     prompt: undefined,
@@ -155,8 +151,6 @@ export class FilesStore {
 
   close(): void {
     this.#stopWatching();
-    // Open edits end with the view; each sends its last save first.
-    for (const edit of this.#state.edits) void this.#client.editDone(edit.id);
     if (this.#session !== undefined) void this.#client.close(this.#session);
     this.#session = undefined;
     this.#set({ ...this.#state, status: "closed" });
@@ -241,27 +235,6 @@ export class FilesStore {
       this.#setSide("remote", { error: messageOf(error) });
       return false;
     }
-  }
-
-  /** Opens the selected remote file in a local editor. */
-  async edit(): Promise<void> {
-    const session = this.#session;
-    const { remote } = this.#state;
-    const name = [...remote.selected][0];
-    if (session === undefined || name === undefined) return;
-    try {
-      await this.#client.edit(session, joinPath(remote.path, name));
-      this.#set({ ...this.#state, notice: undefined });
-    } catch (error) {
-      this.#set({ ...this.#state, notice: `${name}: ${messageOf(error)}` });
-    }
-    this.#watch();
-    await this.#readTransfers();
-  }
-
-  async editDone(edit: number): Promise<void> {
-    await this.#client.editDone(edit);
-    await this.#readTransfers();
   }
 
   cancel(transfer: number): Promise<boolean> {
@@ -356,9 +329,8 @@ export class FilesStore {
 
   async #readTransfersOnce(session: number): Promise<void> {
     const watched = this.#watched;
-    const [all, edits] = await Promise.all([this.#client.transfers(), this.#client.edits()]);
+    const all = await this.#client.transfers();
     const mine = all.filter((t) => t.session === session);
-    const myEdits = edits.filter((e) => e.session === session);
     const before = new Map(this.#state.transfers.map((t) => [t.id, t.status.kind]));
     const landed = new Set<"local" | "remote">();
     for (const t of mine) {
@@ -367,9 +339,9 @@ export class FilesStore {
         landed.add(t.direction === "download" ? "local" : "remote");
       }
     }
-    this.#set({ ...this.#state, transfers: mine, edits: myEdits });
+    this.#set({ ...this.#state, transfers: mine });
     const busy = mine.some((t) => t.status.kind === "running" || t.status.kind === "waiting");
-    if (!busy && myEdits.length === 0 && watched === this.#watched) {
+    if (!busy && watched === this.#watched) {
       this.#stopWatching();
     }
     for (const side of landed) this.#reloadSoon(side);

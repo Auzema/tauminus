@@ -54,7 +54,6 @@ export type { UpdatesClient, UpdateView } from "./updates.ts";
 export {
   type ChangeSpec,
   type DroppedFiles,
-  type EditView,
   type EntryView,
   type FilesClient,
   type Listing,

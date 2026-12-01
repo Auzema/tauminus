@@ -9,7 +9,6 @@ mod clipboard;
 mod cloud;
 mod commands;
 mod drops;
-mod edit;
 mod files;
 mod fill;
 mod forwards;
@@ -138,9 +137,6 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         files::transfers_status,
         files::transfer_cancel,
         drops::file_drops,
-        edit::sftp_edit,
-        edit::edit_done,
-        edit::edits_status,
         hosts::guard_check,
         links::open_link,
         clipboard::clipboard_read_text,
@@ -252,7 +248,6 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home.clone()));
     app.manage(drops::Drops::default());
-    app.manage(Arc::new(edit::Edits::new(edit::edit_root())));
     app.manage(Arc::new(tauminus_app::Forwards::new(connections)));
     manage_terminals(app, connector, &sessions);
     let recording_sessions = Arc::clone(&sessions);

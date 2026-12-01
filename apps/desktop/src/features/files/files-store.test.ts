@@ -148,23 +148,3 @@ describe("helpers", () => {
     ).toEqual(["z", "a", "b"]);
   });
 });
-
-describe("editing", () => {
-  it("lists an open edit until it is done", async () => {
-    const store = await opened();
-    store.select("remote", "app.log");
-    await store.edit();
-    expect(store.getSnapshot().edits.map((e) => [e.remote, e.state.kind])).toEqual([
-      ["/home/ops/app.log", "watching"],
-    ]);
-    await store.editDone(store.getSnapshot().edits[0]?.id ?? 0);
-    expect(store.getSnapshot().edits).toEqual([]);
-  });
-
-  it("says why a folder cannot be edited", async () => {
-    const store = await opened();
-    store.select("remote", "deploy");
-    await store.edit();
-    expect(store.getSnapshot().notice).toMatch(/deploy: only a file can be edited/);
-  });
-});

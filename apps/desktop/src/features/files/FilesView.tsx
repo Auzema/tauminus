@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
-import type { EditView, EntryView, FilesClient, TransferView } from "@/ipc/index.ts";
+import type { EntryView, FilesClient, TransferView } from "@/ipc/index.ts";
 
 import { type FilesStore, type Side, joinPath, modeText, parseMode } from "./files-store.ts";
 
@@ -118,7 +118,6 @@ export function FilesView({
             <Pane title="This computer" which="local" side={state.local} store={store} />
             <Pane title={hostLabel} which="remote" side={state.remote} store={store} />
           </div>
-          <Edits edits={state.edits} onDone={(id) => void store.editDone(id)} />
           <Transfers transfers={state.transfers} store={store} />
         </>
       )}
@@ -393,14 +392,6 @@ function RemoteActions({ store, side }: { store: FilesStore; side: Side }) {
       <button
         type="button"
         className={BUTTON}
-        disabled={entry?.kind !== "file"}
-        onClick={() => void store.edit()}
-      >
-        Edit
-      </button>
-      <button
-        type="button"
-        className={BUTTON}
         disabled={!only}
         onClick={() => only && begin({ kind: "rename", name: only }, only)}
       >
@@ -510,34 +501,3 @@ const TransferRow = memo(function TransferRow({
     </li>
   );
 });
-
-const EDIT_STATES: Record<EditView["state"]["kind"], string> = {
-  watching: "open in the editor; each save goes to the server",
-  saved: "saved to the server",
-  uploading: "saving to the server…",
-  conflict: "changed on the server since it opened; not saved over it. Your copy:",
-  failed: "",
-};
-
-function Edits({ edits, onDone }: { edits: readonly EditView[]; onDone: (id: number) => void }) {
-  if (edits.length === 0) return null;
-  return (
-    <ul aria-label="Editing" className="border-t border-current/10 px-4 py-2">
-      {edits.map((e) => (
-        <li key={e.id} className="flex items-center gap-3 py-0.5 text-xs">
-          <span className="w-64 truncate font-mono">{e.remote}</span>
-          <span className="min-w-0 flex-1 truncate opacity-80">
-            {e.state.kind === "failed" ? e.state.reason : EDIT_STATES[e.state.kind]}
-            {e.state.kind === "failed" && " Your copy:"}
-            {(e.state.kind === "conflict" || e.state.kind === "failed") && (
-              <span className="ml-1 font-mono">{e.local}</span>
-            )}
-          </span>
-          <button type="button" className={BUTTON} onClick={() => onDone(e.id)}>
-            Done
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}

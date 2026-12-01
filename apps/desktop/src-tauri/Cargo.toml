@@ -25,8 +25,6 @@ open.workspace = true
 serde.workspace = true
 # tauri::generate_context! reads plugin configuration with it.
 serde_json.workspace = true
-# Already in the tree through tauminus-ssh; hashes a file being edited.
-sha2 = "0.11"
 specta.workspace = true
 specta-typescript.workspace = true
 tauminus-ai.workspace = true
@@ -55,10 +53,9 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-# Already in the tree; the uid that owns a private edit folder, whether
-# the instance that left an edit folder still runs, and the open flags of
-# files sent to `rz` (through its `libc`).
-nix = { version = "0.28", default-features = false, features = ["fs", "signal", "user"] }
+# Already in the tree; the open flags of files sent to `rz` (through its
+# `libc`).
+nix = { version = "0.28", default-features = false, features = ["fs"] }
 
 # USB security keys sign for FIDO2 key files (ADR 0027). Windows reaches
 # keys only through webauthn.dll; there, an agent signs.

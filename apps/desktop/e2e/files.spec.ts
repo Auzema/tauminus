@@ -83,15 +83,3 @@ test("makes, renames, changes, and deletes on the server", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(view(page)).toHaveCount(0);
 });
-
-test("opens a remote file for editing until it is done", async ({ page }) => {
-  await remote(page)
-    .getByRole("button", { name: /app\.log/ })
-    .click();
-  await view(page).getByRole("button", { name: "Edit" }).click();
-  const editing = view(page).getByRole("list", { name: "Editing" });
-  await expect(editing).toContainText("/home/ops/app.log");
-  await expect(editing).toContainText("each save goes to the server");
-  await editing.getByRole("button", { name: "Done" }).click();
-  await expect(editing).toHaveCount(0);
-});
