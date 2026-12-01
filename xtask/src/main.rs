@@ -267,17 +267,20 @@ const NOT_ADAPTERS: &[&str] = &["tauminus-domain", "tauminus-app", "tauminus-des
 /// composition edges. O(p * d) for p workspace packages with d dependencies
 /// each. Dev-dependencies are not checked, as in `layer_violations`.
 fn adapter_violations(metadata: &serde_json::Value) -> Vec<String> {
-    let packages = metadata["packages"]
-        .as_array()
-        .map_or(&[][..], Vec::as_slice);
+    let Some(packages) = metadata["packages"].as_array() else {
+        return vec!["cargo metadata has no packages list".to_string()];
+    };
     let workspace: Vec<&str> = packages
         .iter()
         .filter_map(|package| package["name"].as_str())
         .collect();
     let mut violations = Vec::new();
+    if workspace.len() != packages.len() {
+        violations.push("cargo metadata has a package without a name".to_string());
+    }
     for name in &workspace {
-        if name.starts_with("tauminus-") && !NOT_ADAPTERS.contains(name) && !ADAPTERS.contains(name)
-        {
+        // Every member is an adapter or a known non-adapter, whatever its name.
+        if *name != "xtask" && !NOT_ADAPTERS.contains(name) && !ADAPTERS.contains(name) {
             violations.push(format!(
                 "{name} is not in the adapter table: change the edge list in ADR 0003 first, then add it to ADAPTERS in xtask/src/main.rs"
             ));
@@ -295,9 +298,10 @@ fn adapter_violations(metadata: &serde_json::Value) -> Vec<String> {
         if !ADAPTERS.contains(&name) {
             continue;
         }
-        let dependencies = package["dependencies"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice);
+        let Some(dependencies) = package["dependencies"].as_array() else {
+            violations.push(format!("{name} has no dependencies list in cargo metadata"));
+            continue;
+        };
         for dependency in dependencies {
             if dependency["kind"] == "dev" {
                 continue;
@@ -598,6 +602,13 @@ mod tests {
             "[dev-dependencies]\ntauminus-ssh = { path = \"../tauminus-ssh\" }",
         );
         assert_eq!(Fixture::new("dev", &[dev], &[]).check(), "");
+    }
+
+    #[test]
+    fn manifest_with_an_unprefixed_unlisted_adapter_fails() {
+        let message = Fixture::new("unprefixed", &[], &["workspace-metrics"]).check();
+        assert!(message.contains("workspace-metrics"), "{message}");
+        assert!(message.contains("ADR 0003"), "{message}");
     }
 
     #[test]
