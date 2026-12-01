@@ -2010,3 +2010,51 @@ fn a_failed_migration_on_a_file_in_wal_mode_leaves_it_and_its_wal_untouched() {
         "so is the WAL"
     );
 }
+
+#[test]
+fn a_migration_that_commits_before_a_failed_schema_check_keeps_its_wal_and_is_quarantined_whole() {
+    // A WAL-mode version 0 file with committed frames. The injected step
+    // commits a table the schema does not have, so the migration succeeds
+    // and the schema check fails.
+    let dir = Dir::new("commit-then-verify");
+    let source = Dir::new("commit-then-verify-source");
+    fs::create_dir_all(&source.0).unwrap();
+    fs::create_dir_all(&dir.0).unwrap();
+    let conn = Connection::open(source.db()).unwrap();
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))
+        .unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn.execute_batch("CREATE TABLE t (x); DROP TABLE t;")
+        .unwrap();
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        fs::copy(source.0.join(name), dir.0.join(name)).unwrap();
+    }
+    drop(conn);
+    let main = fs::read(dir.db()).unwrap();
+    let wal_before = fs::metadata(dir.0.join("state.db-wal")).unwrap().len();
+
+    match super::connect_with(&dir.db(), &["CREATE TABLE odd (x)"]) {
+        Err(super::Failure::Corrupt(_)) => {}
+        Err(super::Failure::Error(other)) => panic!("{other:?}"),
+        Ok(_) => panic!("the schema check passed"),
+    }
+    assert_eq!(
+        fs::read(dir.db()).unwrap(),
+        main,
+        "closing did not checkpoint the committed migration into the main file"
+    );
+    assert!(
+        fs::metadata(dir.0.join("state.db-wal")).unwrap().len() > wal_before,
+        "the migration's frames wait in the WAL"
+    );
+
+    // The file now has the migrated schema; the next start quarantines the
+    // database with its WAL.
+    let opened = open(&dir);
+    assert!(opened.notice.is_some());
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        main
+    );
+    assert!(dir.0.join(format!("state.db.broken-{STAMP}-wal")).exists());
+}

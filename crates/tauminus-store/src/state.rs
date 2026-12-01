@@ -568,9 +568,17 @@ fn connect(path: &Path) -> Result<Connection, Failure> {
 ///
 /// The order matters. The file is inspected first (version, foreign
 /// objects), with nothing written. The migration comes next, in the file's
-/// own journal mode: a failure rolls back and leaves the main file's bytes as
-/// they were. Only after a migration and a schema check that passed does the
-/// journal switch to WAL, which rewrites the header.
+/// own journal mode: a migration that fails rolls back and leaves the main
+/// file's bytes as they were. A migration that commits and is followed by a
+/// failed schema check does not: the file then holds the migrated schema, and
+/// the quarantine rules apply to it. Only after a migration and a schema
+/// check that both passed does the journal switch to WAL, which rewrites the
+/// header.
+///
+/// Closing the connection on any failure return does not checkpoint
+/// (`NO_CKPT_ON_CLOSE` is still on), so a WAL-mode file keeps its WAL as it
+/// is, the committed migration frames included, and the quarantine moves
+/// `state.db`, `-wal` and `-shm` together.
 fn connect_with(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
     // Create the file private before SQLite does: its WAL and shm files
     // take the main file's permissions.
@@ -622,8 +630,11 @@ fn connect_with(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
         Err(e) => return Err(setup_failure(&e)),
     }
     // Only now, with the migration and the schema check passed, may closing
-    // the connection checkpoint. Until here every failure return leaves the
-    // main file's bytes as found, in any journal mode, WAL included.
+    // the connection checkpoint. Until here a failed migration leaves the
+    // main file's bytes and the WAL as found, in any journal mode. If the
+    // migration committed and the schema check failed, the file has the
+    // migrated schema; closing still does not checkpoint, so a WAL keeps its
+    // frames, and the quarantine renames the database with its WAL and shm.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
         .map_err(|e| setup_failure(&e))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
