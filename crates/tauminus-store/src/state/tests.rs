@@ -1,0 +1,577 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use rusqlite::{Connection, ErrorCode};
+use tauminus_app::state::contract::Fixture;
+use tauminus_app::state::{StateError, StateStore, TabRecord, WorkspaceRecord};
+
+use super::files::{self, Cause};
+use super::schema;
+use super::{SqliteStateStore, StateOpened};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let mut suffix = [0u8; 8];
+        rand::TryRng::try_fill_bytes(&mut rand::rngs::SysRng, &mut suffix).unwrap();
+        let suffix = suffix.iter().fold(String::new(), |mut out, b| {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+            out
+        });
+        Self(std::env::temp_dir().join(format!("tauminus-state-{name}-{suffix}")))
+    }
+
+    fn db(&self) -> PathBuf {
+        self.0.join("state.db")
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.0)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const NOW: u64 = 1_796_083_200; // 2026-12-01T00:00:00Z
+const STAMP: &str = "20261201T000000Z";
+
+fn make() -> Fixture {
+    let dir = Dir::new("contract");
+    let opened = SqliteStateStore::open(&dir.0).unwrap();
+    (Arc::new(opened.store), Box::new(dir))
+}
+
+mod contract {
+    use super::*;
+
+    tauminus_app::state_store_contract_tests!(make);
+}
+
+fn workspace(id: &str) -> WorkspaceRecord {
+    WorkspaceRecord {
+        id: id.into(),
+        name: id.into(),
+        position: 0,
+        active_tab: None,
+    }
+}
+
+fn tab(id: &str, workspace_id: &str) -> TabRecord {
+    TabRecord {
+        id: id.into(),
+        workspace_id: workspace_id.into(),
+        position: 0,
+        host_id: Some("h".into()),
+        project_id: None,
+        folder: None,
+        title: id.into(),
+        session_id: None,
+    }
+}
+
+fn open(dir: &Dir) -> StateOpened {
+    SqliteStateStore::open_at(&dir.0, NOW).unwrap()
+}
+
+fn open_err(dir: &Dir) -> StateError {
+    SqliteStateStore::open_at(&dir.0, NOW).unwrap_err()
+}
+
+/// A healthy file at the current version, closed, with one workspace.
+fn seeded(dir: &Dir) {
+    let opened = open(dir);
+    futures_block(opened.store.put_workspace(workspace("w1"))).unwrap();
+}
+
+fn futures_block<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+fn set_version(dir: &Dir, version: i64) {
+    let conn = Connection::open(dir.db()).unwrap();
+    conn.pragma_update(None, "user_version", version).unwrap();
+}
+
+fn garbage() -> Vec<u8> {
+    vec![b'x'; 4096]
+}
+
+#[test]
+fn data_survives_a_reopen() {
+    let dir = Dir::new("reopen");
+    seeded(&dir);
+    let opened = open(&dir);
+    assert!(opened.quarantined.is_none());
+    let found = futures_block(opened.store.workspaces()).unwrap();
+    assert_eq!(found, [workspace("w1")]);
+    let conn = Connection::open(dir.db()).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    assert_eq!(schema::version(&conn).unwrap(), schema::latest());
+}
+
+#[test]
+fn a_newer_version_is_refused_in_place_and_start_empty_quarantines_it() {
+    let dir = Dir::new("newer");
+    seeded(&dir);
+    set_version(&dir, 99);
+    let before = fs::read(dir.db()).unwrap();
+
+    let error = open_err(&dir);
+    assert_eq!(
+        error,
+        StateError::NewerVersion {
+            found: 99,
+            supported: schema::latest()
+        }
+    );
+    assert!(error.to_string().contains("99"), "{error}");
+    assert_eq!(
+        fs::read(dir.db()).unwrap(),
+        before,
+        "the main file is untouched"
+    );
+    assert!(
+        dir.names()
+            .iter()
+            .all(|n| !n.contains("broken") && !n.contains("quarantine")),
+        "{:?}",
+        dir.names()
+    );
+    // A second start refuses again; the refusal changes nothing.
+    assert!(matches!(open_err(&dir), StateError::NewerVersion { .. }));
+    assert_eq!(fs::read(dir.db()).unwrap(), before);
+
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    let notice = opened.quarantined.unwrap();
+    assert!(notice.files.contains(&format!("state.db.broken-{STAMP}")));
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+    let preserved = Connection::open(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap();
+    assert_eq!(schema::version(&preserved).unwrap(), 99);
+}
+
+#[test]
+fn a_corrupt_file_is_renamed_with_its_sidecars_and_the_event_is_reported_once() {
+    let dir = Dir::new("corrupt");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    fs::write(dir.0.join("state.db-wal"), b"wal bytes").unwrap();
+    fs::write(dir.0.join("state.db-shm"), b"shm bytes").unwrap();
+
+    let opened = open(&dir);
+    let notice = opened
+        .quarantined
+        .clone()
+        .expect("the quarantine is reported");
+    assert_eq!(
+        notice.files,
+        [
+            format!("state.db.broken-{STAMP}"),
+            format!("state.db.broken-{STAMP}-wal"),
+            format!("state.db.broken-{STAMP}-shm"),
+        ]
+    );
+    assert_eq!(notice.folder, dir.0.display().to_string());
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        garbage()
+    );
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
+        b"wal bytes"
+    );
+    // SQLite rebuilds the shm file when it looks at a WAL, so only its
+    // move is checked, not its bytes.
+    assert!(dir.0.join(format!("state.db.broken-{STAMP}-shm")).exists());
+    assert!(
+        !dir.0.join("state.db.quarantine").exists(),
+        "the record is removed"
+    );
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+    assert_eq!(
+        futures_block(opened.store.pending_notice()).unwrap(),
+        Some(notice.clone())
+    );
+    drop(opened);
+
+    // The next start reports nothing, and the notice stays until dismissed.
+    let again = open(&dir);
+    assert!(again.quarantined.is_none(), "reported once");
+    assert_eq!(
+        futures_block(again.store.pending_notice()).unwrap(),
+        Some(notice)
+    );
+    futures_block(again.store.dismiss_notice()).unwrap();
+    drop(again);
+    let last = open(&dir);
+    assert!(last.quarantined.is_none());
+    assert_eq!(futures_block(last.store.pending_notice()).unwrap(), None);
+}
+
+#[test]
+fn a_second_quarantine_in_the_same_second_gets_its_own_name() {
+    let dir = Dir::new("twice");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    drop(open(&dir));
+    fs::remove_file(dir.db()).unwrap();
+    let _ = fs::remove_file(dir.0.join("state.db-wal"));
+    let _ = fs::remove_file(dir.0.join("state.db-shm"));
+    fs::write(dir.db(), garbage()).unwrap();
+    let opened = open(&dir);
+    let notice = opened.quarantined.unwrap();
+    assert_eq!(notice.files, ["state.db.broken-20261201T000001Z"]);
+    assert!(dir.0.join(format!("state.db.broken-{STAMP}")).exists());
+}
+
+#[test]
+fn a_file_that_fails_the_integrity_check_is_quarantined() {
+    let dir = Dir::new("integrity");
+    {
+        let opened = open(&dir);
+        futures_block(async {
+            opened.store.put_workspace(workspace("w1")).await.unwrap();
+            for i in 0..300 {
+                let mut t = tab(&format!("t{i}"), "w1");
+                t.title = "x".repeat(500);
+                opened.store.put_tab(t).await.unwrap();
+            }
+        });
+    }
+    let mut bytes = fs::read(dir.db()).unwrap();
+    assert!(bytes.len() > 4096 * 8, "{}", bytes.len());
+    for byte in &mut bytes[4096 * 3..4096 * 6] {
+        *byte = 0xff;
+    }
+    fs::write(dir.db(), bytes).unwrap();
+    let _ = fs::remove_file(dir.0.join("state.db-wal"));
+    let _ = fs::remove_file(dir.0.join("state.db-shm"));
+
+    let opened = open(&dir);
+    assert!(
+        opened.quarantined.is_some(),
+        "damaged pages are confirmed corruption"
+    );
+    assert_eq!(futures_block(opened.store.all_tabs()).unwrap().len(), 0);
+    assert!(dir.0.join(format!("state.db.broken-{STAMP}")).exists());
+}
+
+#[test]
+fn an_interrupted_quarantine_resumes_and_creates_no_fresh_file_before_it_ends() {
+    let dir = Dir::new("resume");
+    fs::create_dir_all(&dir.0).unwrap();
+    // The record, the main file already moved, the WAL still in place.
+    fs::write(dir.0.join("state.db.quarantine"), STAMP).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
+    fs::write(dir.0.join("state.db-wal"), b"wal bytes").unwrap();
+
+    // The WAL's target is taken: the resume cannot finish, so the store
+    // stays closed and no state.db appears beside the half-moved files.
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}-wal")), b"other").unwrap();
+    assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+    assert!(
+        !dir.db().exists(),
+        "no fresh database while the record exists"
+    );
+    assert!(dir.0.join("state.db.quarantine").exists());
+    assert_eq!(fs::read(dir.0.join("state.db-wal")).unwrap(), b"wal bytes");
+
+    // With the target free, the resume finishes the remaining rename.
+    fs::remove_file(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap();
+    let opened = open(&dir);
+    let notice = opened
+        .quarantined
+        .expect("the resumed quarantine is reported");
+    assert_eq!(
+        notice.files,
+        [
+            format!("state.db.broken-{STAMP}"),
+            format!("state.db.broken-{STAMP}-wal")
+        ]
+    );
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
+        b"wal bytes"
+    );
+    assert!(!dir.0.join("state.db.quarantine").exists());
+    assert!(dir.db().exists());
+    assert_eq!(
+        futures_block(opened.store.pending_notice())
+            .unwrap()
+            .unwrap()
+            .files,
+        notice.files
+    );
+}
+
+#[test]
+fn a_record_with_nothing_left_to_move_still_ends_in_a_fresh_file() {
+    let dir = Dir::new("resume-done");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join("state.db.quarantine"), format!("{STAMP}\n")).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
+    let opened = open(&dir);
+    assert!(opened.quarantined.is_some());
+    assert!(!dir.0.join("state.db.quarantine").exists());
+}
+
+#[test]
+fn a_record_that_holds_no_time_keeps_the_store_closed() {
+    let dir = Dir::new("bad-record");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join("state.db.quarantine"), "../../etc/passwd").unwrap();
+    assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+    assert!(!dir.db().exists());
+}
+
+#[test]
+fn a_wal_without_its_main_file_is_set_aside_with_a_notice() {
+    let dir = Dir::new("orphan-wal");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join("state.db-wal"), b"committed?").unwrap();
+    let opened = open(&dir);
+    let notice = opened.quarantined.unwrap();
+    assert_eq!(notice.files, [format!("state.db.broken-{STAMP}-wal")]);
+}
+
+#[test]
+fn a_migration_failure_on_a_healthy_file_leaves_it_in_place_and_is_not_quarantined() {
+    let dir = Dir::new("migration-fails");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        // A healthy version 0 file whose `workspaces` table blocks the
+        // first migration: CREATE TABLE fails mid-transaction.
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE workspaces (x TEXT); INSERT INTO workspaces VALUES ('keep');",
+        )
+        .unwrap();
+    }
+    let error = open_err(&dir);
+    assert!(matches!(error, StateError::Migration(_)), "{error:?}");
+    assert_eq!(
+        dir.names()
+            .iter()
+            .filter(|n| n.starts_with("state.db"))
+            .count(),
+        dir.names()
+            .iter()
+            .filter(|n| *n == "state.db" || *n == "state.db-wal" || *n == "state.db-shm")
+            .count(),
+        "nothing was renamed: {:?}",
+        dir.names()
+    );
+    {
+        let conn = Connection::open(dir.db()).unwrap();
+        assert_eq!(
+            schema::version(&conn).unwrap(),
+            0,
+            "the version did not move"
+        );
+        let kept: String = conn
+            .query_row("SELECT x FROM workspaces", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, "keep");
+        let tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 1, "the rolled-back migration left no table behind");
+    }
+    // The next start retries, and succeeds once the cause is gone.
+    Connection::open(dir.db())
+        .unwrap()
+        .execute_batch("DROP TABLE workspaces")
+        .unwrap();
+    let opened = open(&dir);
+    assert!(opened.quarantined.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_is_a_retryable_error_and_stays_in_place() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = Dir::new("read-only");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute_batch("CREATE TABLE keep (x TEXT); INSERT INTO keep VALUES ('data');")
+            .unwrap();
+    }
+    fs::set_permissions(dir.db(), fs::Permissions::from_mode(0o444)).unwrap();
+    if fs::OpenOptions::new().write(true).open(dir.db()).is_ok() {
+        return; // running as root: permissions do not apply
+    }
+    let error = open_err(&dir);
+    assert!(
+        matches!(error, StateError::Migration(_) | StateError::Unavailable(_)),
+        "{error:?}"
+    );
+    assert!(dir.db().exists());
+    assert!(
+        dir.names().iter().all(|n| !n.contains("broken")),
+        "{:?}",
+        dir.names()
+    );
+    fs::set_permissions(dir.db(), fs::Permissions::from_mode(0o644)).unwrap();
+    let conn = Connection::open(dir.db()).unwrap();
+    let kept: String = conn
+        .query_row("SELECT x FROM keep", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, "data");
+}
+
+#[test]
+fn only_corruption_codes_lead_to_quarantine() {
+    for code in [ErrorCode::NotADatabase, ErrorCode::DatabaseCorrupt] {
+        assert_eq!(files::classify(code), Cause::Corrupt, "{code:?}");
+    }
+    for code in [
+        ErrorCode::DatabaseBusy,
+        ErrorCode::DatabaseLocked,
+        ErrorCode::DiskFull,
+        ErrorCode::ReadOnly,
+        ErrorCode::CannotOpen,
+        ErrorCode::PermissionDenied,
+        ErrorCode::SystemIoFailure,
+        ErrorCode::OutOfMemory,
+    ] {
+        assert_eq!(files::classify(code), Cause::Retryable, "{code:?}");
+    }
+    for code in [
+        ErrorCode::ConstraintViolation,
+        ErrorCode::Unknown,
+        ErrorCode::TooBig,
+    ] {
+        assert_eq!(files::classify(code), Cause::Other, "{code:?}");
+    }
+}
+
+#[test]
+fn a_migration_is_one_transaction_and_only_moves_forward() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let tables = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    schema::migrate(&mut conn, &["CREATE TABLE a (x)"]).unwrap();
+    assert_eq!((schema::version(&conn).unwrap(), tables(&conn)), (1, 1));
+
+    // The second step succeeds and the third fails: neither is kept.
+    let failing = [
+        "CREATE TABLE a (x)",
+        "CREATE TABLE b (x)",
+        "CREATE TABLE b (x)",
+    ];
+    assert!(schema::migrate(&mut conn, &failing).is_err());
+    assert_eq!((schema::version(&conn).unwrap(), tables(&conn)), (1, 1));
+
+    // Steps that already ran are not run again.
+    schema::migrate(&mut conn, &["CREATE TABLE a (x)", "CREATE TABLE b (x)"]).unwrap();
+    assert_eq!((schema::version(&conn).unwrap(), tables(&conn)), (2, 2));
+
+    // A version above the steps runs nothing and lowers nothing.
+    schema::migrate(&mut conn, &["CREATE TABLE a (x)"]).unwrap();
+    assert_eq!(schema::version(&conn).unwrap(), 2);
+}
+
+#[test]
+fn the_stamp_is_utc_time() {
+    assert_eq!(files::format_stamp(0), "19700101T000000Z");
+    assert_eq!(files::format_stamp(NOW), STAMP);
+    assert_eq!(
+        files::format_stamp(951_782_400 + 86_399),
+        "20000229T235959Z"
+    );
+    assert_eq!(files::format_stamp(4_102_444_800), "21000101T000000Z");
+}
+
+/// The bound is 50 ms in a release build. A debug build runs SQLite's
+/// bundled C at -O0 and Rust unoptimised, so it gets 2 s: the check there
+/// guards against an accidental O(n^2), not against the budget.
+#[test]
+fn ten_thousand_tab_rows_load_within_the_budget() {
+    let dir = Dir::new("ten-thousand");
+    drop(open(&dir));
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO workspaces (id, name, position) VALUES ('w1', 'w1', 0)",
+            [],
+        )
+        .unwrap();
+        {
+            let mut insert = tx
+                .prepare(
+                    "INSERT INTO tabs (id, workspace_id, position, host_id, project_id, folder, title, session_id)
+                     VALUES (?1, 'w1', ?2, 'host-1', 'project-1', '/srv/app/some/folder', ?3, NULL)",
+                )
+                .unwrap();
+            for i in 0..10_000_i64 {
+                insert
+                    .execute(rusqlite::params![
+                        format!("tab-{i:05}"),
+                        i,
+                        format!("Tab {i}")
+                    ])
+                    .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let opened = open(&dir);
+    let started = Instant::now();
+    let tabs = futures_block(opened.store.all_tabs()).unwrap();
+    let took = started.elapsed();
+    assert_eq!(tabs.len(), 10_000);
+    assert_eq!(tabs[0].id, "tab-00000");
+    assert_eq!(tabs[9_999].id, "tab-09999");
+    let budget = if cfg!(debug_assertions) {
+        std::time::Duration::from_secs(2)
+    } else {
+        std::time::Duration::from_millis(50)
+    };
+    assert!(took < budget, "{took:?} against {budget:?}");
+}
+
+#[test]
+fn the_layout_class_check_rejects_an_unknown_class_in_the_file() {
+    let dir = Dir::new("class");
+    drop(open(&dir));
+    let conn = Connection::open(dir.db()).unwrap();
+    let refused = conn.execute("INSERT INTO device_layouts VALUES ('tablet', '{}')", []);
+    assert!(refused.is_err());
+}

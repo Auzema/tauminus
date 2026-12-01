@@ -27,7 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 tauminus-app.workspace = true
 tauminus-domain.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 
 # The command history: SQLite with FTS5, encrypted page by page with
 # SQLCipher, built from source with a vendored OpenSSL so every platform
@@ -59,6 +59,7 @@ windows-native-keyring-store = "1.1.0"
 zbus-secret-service-keyring-store = { version = "1.0.1", default-features = false, features = ["rt-async-io-crypto-rust"] }
 
 [dev-dependencies]
+tauminus-app = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing-subscriber.workspace = true
 
