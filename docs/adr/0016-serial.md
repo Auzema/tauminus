@@ -16,7 +16,8 @@ consoles use 115200 8N1 with no flow control.
 
 A serial port has no address and no login; it is a device on this
 computer. "Open a serial port" in the palette lists what is attached,
-with what the system says each one is, and opens the choice in a tab.
+with what the system says each one is, and opens the choice in a tab of the
+Home project on This computer.
 A workspace keeps a serial pane's port and settings and opens it again,
 and lists the port among what it will open before it does.
 

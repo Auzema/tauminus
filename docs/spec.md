@@ -197,7 +197,7 @@ Sources, in order of precedence:
   source last confirmed it. A repeat report updates the confirmation time.
   A status stays as its source reported it; a lost connection marks it stale.
 - The same words and icons appear in the Agents list, tabs, panes and
-  notifications; project cards carry no status (7.4). The Needs input count is
+  notifications; project rows carry no status (7.4). The Needs input count is
   one number everywhere.
 
 ### 2.4 Host status
@@ -216,6 +216,11 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
 - A host that is Connected but cannot open a terminal shows the reason and
   keeps its connection state. The host row shows the blocking runtime issue
   alongside that state.
+- **Disabled** is the user's choice. A host becomes Disabled only through
+  **Disable host** in its menu and leaves that state only through **Enable
+  host**. A disabled host makes no connection and no retry. Its tabs and
+  Agents rows stay as cached, with the time last known. Nothing makes a host
+  Disabled by itself.
 - A lost connection does not show that processes stopped. Connection rules are
   in 4.6.
 
@@ -293,9 +298,13 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
   compared on every later connect. A changed or revoked host key is
   **blocked**; the stored key and the key the server offers are both shown,
   and a trusted key is never replaced automatically.
-- Mosh, Telnet and Serial where the environment allows, saying which
-  precondition is missing otherwise. Serial: device, baud rate, data bits,
-  parity, stop bits, flow control.
+- Mosh and Telnet where the environment allows, saying which precondition is
+  missing otherwise.
+- Serial is a device on This computer, not a host. **Open a serial port** in the
+  command palette lists the attached ports and opens the choice in a tab of
+  the **Home** project on This computer. It is never saved as a host. Its
+  settings are device, baud rate, data bits, parity, stop bits and flow
+  control, and the workspace keeps them to open the port again.
 - Disconnect; reconnect by hand or automatically by setting; cancel a
   reconnect.
 
@@ -509,7 +518,8 @@ own message and action.
 - Another shell can be chosen for the new session only. An agent starts in the
   project folder.
 - Opening a preview again selects the project's existing preview tab.
-- **Host settings** opens Settings scoped to the current host.
+- **Host settings** is a row of the **Preview & settings** group. It opens
+  Settings on the **Terminal** group, scoped to the current host.
 - New tab has no Open file and no Open diff.
 
 ### 7.3 Local terminal shortcut
@@ -523,12 +533,23 @@ receive it ([ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)).
 
 ### 7.4 Sidebar and Inspector (desktop)
 
-- A tree **Hosts → Projects → Tabs**, with host rows and project rows at the
-  same indent. Each project is a card listing its tabs inside it. A project's
-  tab list starts collapsed; an arrow at the card's right edge, shown on hover
-  and on keyboard focus, opens and closes it, and only the arrow does.
-  Clicking a host row opens or closes its projects.
-- Project names are brighter than host names. Project cards show no agent
+- A tree **Hosts → Projects → Tabs**. The hosts form one flat list with **This
+  computer** first and no group headings. Projects indent under their host and
+  tabs under their project, each level under a faint guide line. Groups stay in
+  the data model for inherited settings (4.1) and are edited in Host tools; the
+  sidebar does not show them.
+- A project's tab list starts collapsed. An arrow before the project name,
+  shown on hover and on keyboard focus (always on a touch screen), opens and
+  closes it, and only the arrow does. Clicking a project selects it. Clicking
+  a host row opens or closes its projects.
+- A host row shows its operating system mark, its name, a **prod** tag when it
+  has one, and its status at the right edge. The add-project and more buttons
+  follow the status on hover and on keyboard focus (always on a touch screen).
+- **Reorder:** hosts and projects move by drag and drop, or with Alt+Up and
+  Alt+Down on the focused row. This computer always stays first and cannot be
+  moved. A project moves only among the projects of its own host. The order is
+  kept per device.
+- Project names are brighter than host names. Project rows show no agent
   status and no tab count. A host row shows its connection state and any
   runtime issue that blocks terminals.
 - A collapsible **Agents** region below Hosts (9.2), and a contextual
@@ -1029,8 +1050,9 @@ runtime reports):
 ### 22.1 Access and structure
 
 - Opens from the app menu, the command palette, a shortcut, the end of the
-  sidebar or rail, or **Host settings** in the launcher (the Terminal group,
-  scoped to the current host). One Settings dialog.
+  sidebar or rail, or **Host settings** in the launcher's Preview & settings
+  group, which opens the Terminal group scoped to the current host. One
+  Settings dialog.
 - Search by name, keyword or group.
 
 | Group | Contents |
