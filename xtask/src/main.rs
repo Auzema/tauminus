@@ -498,4 +498,112 @@ mod tests {
         assert_eq!(adapter_violations(&metadata), Vec::<String>::new());
         assert_eq!(layer_violations(&metadata), Vec::<String>::new());
     }
+
+    /// A throwaway workspace with every inner crate and adapter, written to disk so
+    /// the check runs through the real `cargo metadata` and `check_layers` path.
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new(name: &str, deps: &[(&str, &str)], extra_crates: &[&str]) -> Self {
+            let root = std::env::temp_dir().join(format!("xtask-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let crates: Vec<&str> = ["tauminus-domain", "tauminus-app"]
+                .into_iter()
+                .chain(ADAPTERS.iter().copied())
+                .chain(extra_crates.iter().copied())
+                .collect();
+            std::fs::create_dir_all(&root).expect("create fixture root");
+            std::fs::write(
+                root.join("Cargo.toml"),
+                "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
+            )
+            .expect("write workspace manifest");
+            for krate in crates {
+                let dir = root.join("crates").join(krate);
+                std::fs::create_dir_all(dir.join("src")).expect("create crate dir");
+                std::fs::write(dir.join("src/lib.rs"), "").expect("write lib.rs");
+                let mut lines = String::new();
+                for (_, line) in deps.iter().filter(|(from, _)| *from == krate) {
+                    lines.push_str(line);
+                    lines.push('\n');
+                }
+                std::fs::write(
+                    dir.join("Cargo.toml"),
+                    format!(
+                        "[package]\nname = \"{krate}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n{lines}"
+                    ),
+                )
+                .expect("write crate manifest");
+            }
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let status = std::process::Command::new(cargo)
+                .args(["generate-lockfile", "--offline"])
+                .current_dir(&root)
+                .status()
+                .expect("run cargo generate-lockfile");
+            assert!(status.success(), "fixture lockfile");
+            Self(root)
+        }
+
+        fn check(&self) -> String {
+            super::check_layers(&self.0)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const STORE_TO_SSH: (&str, &str) = (
+        "tauminus-store",
+        "[dependencies]\ntauminus-ssh = { path = \"../tauminus-ssh\" }",
+    );
+
+    #[test]
+    fn manifest_with_an_unlisted_adapter_edge_fails_naming_both_crates() {
+        let message = Fixture::new("edge", &[STORE_TO_SSH], &[]).check();
+        assert!(message.contains("tauminus-store"), "{message}");
+        assert!(message.contains("tauminus-ssh"), "{message}");
+    }
+
+    #[test]
+    fn manifest_edge_through_a_rename_a_build_or_a_target_table_fails() {
+        let renamed = (
+            "tauminus-store",
+            "[dependencies]\nother = { package = \"tauminus-ssh\", path = \"../tauminus-ssh\" }",
+        );
+        let build = (
+            "tauminus-store",
+            "[build-dependencies]\ntauminus-ssh = { path = \"../tauminus-ssh\" }",
+        );
+        let target = (
+            "tauminus-store",
+            "[target.'cfg(windows)'.dependencies]\ntauminus-ssh = { path = \"../tauminus-ssh\" }",
+        );
+        for (name, dep) in [("rename", renamed), ("build", build), ("target", target)] {
+            let message = Fixture::new(name, &[dep], &[]).check();
+            assert!(message.contains("tauminus-ssh"), "{name}: {message}");
+        }
+    }
+
+    #[test]
+    fn manifest_with_a_dev_dependency_between_adapters_passes() {
+        let dev = (
+            "tauminus-store",
+            "[dev-dependencies]\ntauminus-ssh = { path = \"../tauminus-ssh\" }",
+        );
+        assert_eq!(Fixture::new("dev", &[dev], &[]).check(), "");
+    }
+
+    #[test]
+    fn manifest_with_an_adapter_missing_from_the_table_fails_with_the_fix() {
+        let message = Fixture::new("unlisted", &[], &["tauminus-newcomer"]).check();
+        assert!(message.contains("tauminus-newcomer"), "{message}");
+        assert!(message.contains("ADR 0003"), "{message}");
+    }
 }

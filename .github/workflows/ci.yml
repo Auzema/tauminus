@@ -101,7 +101,6 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Layer dependency rules
-        if: runner.os == 'Linux'
         run: cargo xtask deps
 
       - name: Clippy
