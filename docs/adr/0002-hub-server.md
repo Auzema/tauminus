@@ -40,5 +40,5 @@ project does not run a hosted Hub in the first releases.
 - Teams need to operate a service. Small teams can use git or S3 sync with
   shared keys and skip the Hub, without revocation.
 - The Hub is a second product with its own threat model, tests, and security
-  review before v0.6 ships.
+  review before v1.0 ships.
 - A hosted Hub can come later without changing the protocol.

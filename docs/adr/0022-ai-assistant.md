@@ -1,6 +1,6 @@
 # ADR 0022: The AI assistant
 
-- Status: accepted
+- Status: accepted; superseded by removal (2026-12-01)
 - Date: 2026-10-23
 
 ## Context
@@ -100,3 +100,16 @@ run button and no tool use.
 - One request per pane at a time; there is no streaming and no chat.
 - A server that wants a native API other than OpenAI's needs a proxy, or
   a second adapter behind the same port.
+
+## Superseded by removal
+
+2026-12-01. The functional spec has no AI assistant, so the workspace rebuild
+(EPIC [#91](https://github.com/KKloudTarus/tauminus/issues/91)) removes it: the `tauminus-ai` crate, its use cases and
+store file, the dialog and the per-host output setting
+([#95](https://github.com/KKloudTarus/tauminus/issues/95)). The store file is not one of the
+four documents of [ADR 0042](0042-device-state.md). The text above stays as the
+record of what was built.
+
+Spec 9 covers coding agents, which run in the user's own terminal and are not
+this assistant. The rule that a command an agent proposes passes the prod guard
+now applies to agent tool calls ([ADR 0038](0038-agents-on-guarded-hosts.md)).

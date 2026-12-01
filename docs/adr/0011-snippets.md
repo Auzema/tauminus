@@ -1,6 +1,6 @@
 # ADR 0011: Snippets
 
-- Status: accepted
+- Status: accepted, amended 2026-12-01 (startup snippets and reconnect)
 - Date: 2026-10-23
 
 ## Context
@@ -82,3 +82,12 @@ path each time the session comes up, reconnects included.
   is the next step if that proves common.
 - Running a snippet on many hosts at once, and broadcast input, build on
   `type` and are a separate change.
+
+## Amendment: startup snippets do not rerun after a reconnect
+
+2026-12-01, to follow spec 4.6 and 15. A startup snippet runs when a session
+starts. It does not run again after an automatic reconnect, and never into an
+attached tmux or Herdr session: a command that may already have changed the host
+is never sent again by itself. The user can run it again by choice. This
+replaces the sentence above that startup snippets take the same path each time
+the session comes up, reconnects included.

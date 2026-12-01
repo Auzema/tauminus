@@ -5,7 +5,7 @@
 
 ## Context
 
-v0.6 brings team vaults to the Hub (ADR 0002): shared hosts, snippets
+v1.0 brings team vaults to the Hub (ADR 0002): shared hosts, snippets
 and credentials, roles (view, edit, admin), sharing a host without its
 credentials, and revoking a member with key rotation. Its exit criteria:
 a revoked member cannot decrypt data written after the revoke, and the
@@ -164,6 +164,6 @@ read.
   keep only the newest version of each item once the sync layer says
   which that is.
 - This is a protocol of the project's own, so the Hub's security review
-  (a v0.6 exit criterion) covers it with this ADR as its specification.
+  (a v1.0 exit criterion) covers it with this ADR as its specification.
 - The tests for the exit criteria run on the protocol first, and again
   through the Hub once it serves it.

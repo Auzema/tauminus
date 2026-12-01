@@ -29,7 +29,7 @@ put long-lived keys in the vault, and Azure and GCP would need an OAuth
 client of Tauminus's own; they cost weeks and new crates. The CLIs add
 none, page through results themselves, and come with documented JSON.
 A native path, using a token the CLI mints, is left for the mobile apps
-(v1.0), which have no CLIs.
+(v0.8), which have no CLIs.
 
 The commands, each with a fixed argument list, no shell, no input, and
 a pager turned off:

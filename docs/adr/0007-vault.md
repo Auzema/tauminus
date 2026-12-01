@@ -112,7 +112,7 @@ POSIX `sh` (Windows OpenSSH) reports the failure.
 
 ## Consequences
 
-- One vault per machine. Team vaults (v0.6, ADR 0034) seal their own
+- One vault per machine. Team vaults (v1.0, ADR 0034) seal their own
   keys to each member's devices.
 - A user who forgets the master password and has no keychain slot loses the
   vault. The setup dialog says so.
