@@ -117,10 +117,16 @@ pub(super) fn migrate(conn: &mut Connection, steps: &[&str]) -> rusqlite::Result
 /// A schema object as `sqlite_master` lists it: type, name and the SQL.
 pub(super) type Object = (String, String, Option<String>);
 
-/// Every object in the file, in name order. O(objects).
+/// Every object the store or a user made, in name order, without SQLite's
+/// own `sqlite_`-prefixed ones (`sqlite_stat1` after `ANALYZE` or
+/// `PRAGMA optimize`, `sqlite_sequence`, automatic indexes). The prefix is
+/// compared literally; in LIKE the underscore matches any character.
+/// O(objects).
 pub(super) fn objects(conn: &Connection) -> rusqlite::Result<Vec<Object>> {
-    let mut statement =
-        conn.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")?;
+    let mut statement = conn.prepare(
+        "SELECT type, name, sql FROM sqlite_master
+         WHERE substr(name, 1, 7) <> 'sqlite_' ORDER BY type, name",
+    )?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     rows.collect()
 }

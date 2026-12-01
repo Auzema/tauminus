@@ -1854,3 +1854,117 @@ fn a_failed_flush_when_dismissing_is_reported() {
     assert!(matches!(error, StateError::Quarantine(_)));
     files::done(&dir.0).unwrap();
 }
+
+// Review round four.
+
+#[test]
+fn sqlites_own_objects_do_not_make_a_healthy_file_look_tampered() {
+    let dir = Dir::new("analyze");
+    seeded(&dir);
+    {
+        let conn = raw(&dir);
+        conn.execute_batch("ANALYZE").unwrap();
+        let stat: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'sqlite_stat1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stat, 1, "ANALYZE made sqlite_stat1");
+    }
+    let opened = open(&dir);
+    assert!(opened.notice.is_none(), "not quarantined");
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 1);
+    drop(opened);
+    // A user table that only starts like SQLite's is still foreign.
+    raw(&dir)
+        .execute_batch("CREATE TABLE sqlitedata (x)")
+        .unwrap();
+    assert!(open(&dir).notice.is_some());
+}
+
+#[test]
+fn a_negative_schema_version_is_foreign_and_quarantined() {
+    let dir = Dir::new("negative");
+    seeded(&dir);
+    set_version(&dir, -5);
+    let original = fs::read(dir.db()).unwrap();
+    match super::connect(&dir.db()) {
+        Err(super::Failure::Corrupt(_)) => {}
+        Err(super::Failure::Error(e)) => panic!("{e:?}"),
+        Ok(_) => panic!("a negative version was adopted"),
+    }
+    assert_eq!(
+        fs::read(dir.db()).unwrap(),
+        original,
+        "connect wrote nothing"
+    );
+    let opened = open(&dir);
+    assert!(opened.notice.is_some());
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn connect_refuses_a_newer_version_without_writing() {
+    let dir = Dir::new("connect-newer");
+    seeded(&dir);
+    set_version(&dir, 99);
+    // Opening a WAL-mode file creates its -wal and -shm even to read, which
+    // is why the diagnosis works on a copy; the guarantee here is that the
+    // main file is not written.
+    let main = || {
+        let meta = fs::metadata(dir.db()).unwrap();
+        (fs::read(dir.db()).unwrap(), meta.modified().unwrap())
+    };
+    let before = main();
+    match super::connect(&dir.db()) {
+        Err(super::Failure::Error(StateError::NewerVersion { found, supported })) => {
+            assert_eq!((found, supported), (99, schema::latest()));
+        }
+        Err(super::Failure::Corrupt(why)) => panic!("wrong refusal: {why}"),
+        Err(super::Failure::Error(other)) => panic!("wrong refusal: {other:?}"),
+        Ok(_) => panic!("a newer file was opened for use"),
+    }
+    assert_eq!(
+        main(),
+        before,
+        "the main file's bytes and time are unchanged"
+    );
+}
+
+#[test]
+fn a_failed_migration_leaves_the_main_file_byte_identical() {
+    let dir = Dir::new("migration-bytes");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        // A healthy version 0 file with no objects, not an empty one.
+        let conn = Connection::open(dir.db()).unwrap();
+        conn.execute_batch("CREATE TABLE t (x); DROP TABLE t; VACUUM;")
+            .unwrap();
+    }
+    let before = fs::read(dir.db()).unwrap();
+    assert_ne!(before.len(), 0);
+    let failing = ["CREATE TABLE a (x)", "CREATE TABLE a (x)"];
+    match super::connect_with(&dir.db(), &failing) {
+        Err(super::Failure::Error(StateError::Migration(_))) => {}
+        Err(super::Failure::Error(other)) => panic!("{other:?}"),
+        Err(super::Failure::Corrupt(why)) => panic!("quarantined a healthy file: {why}"),
+        Ok(_) => panic!("the migration cannot succeed"),
+    }
+    assert_eq!(
+        fs::read(dir.db()).unwrap(),
+        before,
+        "the header was not rewritten"
+    );
+    assert_eq!(snapshot(&dir).0, ["state.db"], "no WAL or shm appeared");
+    // The same file migrates normally afterwards and ends in WAL mode.
+    let conn = super::connect(&dir.db()).ok().unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+}

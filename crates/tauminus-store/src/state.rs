@@ -9,6 +9,14 @@
 //! order they were made and a read-modify-write step cannot interleave with
 //! another write.
 //!
+//! Durability: the connection runs with `synchronous=NORMAL` in WAL mode.
+//! Every transaction is atomic, so a crash or a power loss never leaves half
+//! of a write. A power loss (not a process crash) may drop the last
+//! transactions that were committed but not yet synced, such as the latest
+//! layout, session record or seen-mark write. Per-commit durability is not
+//! promised. The quarantine record is different: it and the folder are
+//! flushed before the step they order (see `files::sync_dir`).
+//!
 //! Queue policy: the queue holds [`QUEUE_JOBS`] jobs. A call made while it is
 //! full is not queued and fails at once with [`StateError::Busy`]; it never
 //! waits, so an async worker is never blocked by a slow disk. Reads share the
@@ -553,6 +561,17 @@ fn create_fresh(dir: &Path) -> Result<bool, StateError> {
 /// Opens the file, hardens the connection, sets WAL, and migrates. A failed
 /// migration is judged by [`judge_migration`].
 fn connect(path: &Path) -> Result<Connection, Failure> {
+    connect_with(path, schema::MIGRATIONS)
+}
+
+/// [`connect`] with the migration steps given, so a test can make one fail.
+///
+/// The order matters. The file is inspected first (version, foreign
+/// objects), with nothing written. The migration comes next, in the file's
+/// own journal mode: a failure rolls back and leaves the main file's bytes as
+/// they were. Only after a migration and a schema check that passed does the
+/// journal switch to WAL, which rewrites the header.
+fn connect_with(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
     // Create the file private before SQLite does: its WAL and shm files
     // take the main file's permissions.
     match files::create_new_private(path) {
@@ -576,9 +595,19 @@ fn connect(path: &Path) -> Result<Connection, Failure> {
         .map_err(|e| setup_failure(&e))?;
     conn.pragma_update(None, "foreign_keys", true)
         .map_err(|e| setup_failure(&e))?;
-    // Read-only inspection comes before anything that writes: a foreign file
-    // must reach quarantine byte for byte as it was found.
     let version = schema::version(&conn).map_err(|e| setup_failure(&e))?;
+    let supported = schema::latest();
+    // Refused here as well as in the diagnosis: a file swapped between the
+    // two, or a caller that skipped the diagnosis, is still not written to.
+    if version > supported {
+        return Err(Failure::Error(StateError::NewerVersion {
+            found: version,
+            supported,
+        }));
+    }
+    if version < 0 {
+        return Err(Failure::Corrupt("the schema version is negative".into()));
+    }
     if version == 0 && schema::foreign(&conn).map_err(|e| setup_failure(&e))? {
         return Err(Failure::Corrupt(
             "the file holds tables this store did not create".into(),
@@ -586,20 +615,21 @@ fn connect(path: &Path) -> Result<Connection, Failure> {
     }
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
         .map_err(|e| setup_failure(&e))?;
+    if let Err(error) = schema::migrate(&mut conn, steps) {
+        return Err(judge_migration(&conn, &error));
+    }
+    match schema::verify(&conn) {
+        Ok(None) => {}
+        Ok(Some(problem)) => return Err(Failure::Corrupt(problem)),
+        Err(e) => return Err(setup_failure(&e)),
+    }
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
         .map_err(|e| setup_failure(&e))?;
     conn.pragma_update(None, "journal_size_limit", files::WAL_KEEP_BYTES)
         .map_err(|e| setup_failure(&e))?;
     conn.pragma_update(None, "synchronous", "NORMAL")
         .map_err(|e| setup_failure(&e))?;
-    if let Err(error) = schema::migrate(&mut conn, schema::MIGRATIONS) {
-        return Err(judge_migration(&conn, &error));
-    }
-    match schema::verify(&conn) {
-        Ok(None) => Ok(conn),
-        Ok(Some(problem)) => Err(Failure::Corrupt(problem)),
-        Err(e) => Err(setup_failure(&e)),
-    }
+    Ok(conn)
 }
 
 /// Settings for a file that may not be ours: schema functions and views

@@ -282,6 +282,10 @@ pub(super) fn diagnose(dir: &Path) -> Result<Health, StateError> {
             supported,
         });
     }
+    if version < 0 {
+        // Neither refused as newer nor migrated: not a value this store writes.
+        return Ok(Health::Corrupt("the schema version is negative".into()));
+    }
     match integrity(&conn) {
         Ok(None) => {}
         Ok(Some(problem)) => return Ok(Health::Corrupt(problem)),

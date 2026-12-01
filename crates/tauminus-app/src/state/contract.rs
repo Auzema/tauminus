@@ -43,6 +43,7 @@ macro_rules! state_store_contract_tests {
             recents_move_to_front_and_keep_the_newest,
             a_fresh_store_has_no_notice,
             writes_over_a_bound_are_refused,
+            the_other_tables_refuse_rows_over_their_bounds,
             empty_keys_are_refused,
             oversized_lookup_keys_are_refused,
             writes_apply_in_the_order_they_were_made,
@@ -569,6 +570,77 @@ pub async fn writes_over_a_bound_are_refused(store: Arc<dyn StateStore>) {
         store.push_recent(recent("one-more", "item", 1)).await,
         Err(StateError::Limit { .. })
     ));
+}
+
+/// Settings, session records, seen marks, mappings and cached inventories
+/// each stop at their bound: a new key is `Limit`, a known key still works.
+///
+/// # Panics
+/// When the store breaks the contract.
+pub async fn the_other_tables_refuse_rows_over_their_bounds(store: Arc<dyn StateStore>) {
+    use super::{MAX_INVENTORY_HOSTS, MAX_MAPPINGS, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS};
+    let is_limit = |r: Result<(), StateError>| matches!(r, Err(StateError::Limit { .. }));
+
+    for i in 0..MAX_SETTINGS {
+        store
+            .put_setting(format!("k{i:05}"), "v".into())
+            .await
+            .unwrap();
+    }
+    assert!(is_limit(
+        store.put_setting("extra".into(), "v".into()).await
+    ));
+    store
+        .put_setting("k00000".into(), "again".into())
+        .await
+        .unwrap();
+    assert_eq!(store.settings().await.unwrap().len(), MAX_SETTINGS);
+
+    for i in 0..MAX_SESSIONS {
+        store
+            .put_session(session(&format!("s{i:05}")))
+            .await
+            .unwrap();
+    }
+    assert!(is_limit(store.put_session(session("extra")).await));
+    store.put_session(session("s00000")).await.unwrap();
+    assert!(store.delete_session("s00001".into()).await.unwrap());
+    store.put_session(session("extra")).await.unwrap();
+
+    for i in 0..MAX_SEEN_MARKS {
+        store.note_seen(format!("s{i:05}"), 1).await.unwrap();
+    }
+    assert!(is_limit(store.note_seen("extra".into(), 1).await.map(drop)));
+    assert_eq!(store.note_seen("s00000".into(), 7).await.unwrap(), 7);
+
+    for i in 0..MAX_MAPPINGS {
+        store
+            .put_mapping(format!("s{i:05}"), "p".into())
+            .await
+            .unwrap();
+    }
+    assert!(is_limit(
+        store.put_mapping("extra".into(), "p".into()).await
+    ));
+    store
+        .put_mapping("s00000".into(), "q".into())
+        .await
+        .unwrap();
+
+    let entry = InventoryCacheRecord {
+        payload: "{}".into(),
+        fetched_ms: 1,
+    };
+    for i in 0..MAX_INVENTORY_HOSTS {
+        store
+            .put_inventory(format!("h{i:05}"), entry.clone())
+            .await
+            .unwrap();
+    }
+    assert!(is_limit(
+        store.put_inventory("extra".into(), entry.clone()).await
+    ));
+    store.put_inventory("h00000".into(), entry).await.unwrap();
 }
 
 /// # Panics
