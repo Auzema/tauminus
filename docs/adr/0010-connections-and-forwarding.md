@@ -1,6 +1,6 @@
 # ADR 0010: Shared SSH connections, port forwarding, and SFTP
 
-- Status: accepted
+- Status: accepted, amended 2026-12-01 (the transfer queue and the tunnel model)
 - Date: 2026-10-23
 
 ## Context
@@ -209,3 +209,268 @@ it registers, so the window needs no permission to listen to app events.
   OpenSSH. SOCKS authentication and Unix-socket listeners would close
   that and are left for later.
 - Forwards keep running after the vault locks, as shells do.
+
+## Amendment 2026-12-01: the transfer queue and the tunnel model (M8)
+
+The decisions above stand, with three replaced. "Transfers run one at a time per
+session, four at once in all" is replaced by the next section. The sentences
+"a login that fails waits for the next try" and "One new login runs per session
+at a time, and one refused or cancelled stops the retries of the whole session,
+so a dead password never counts against the account once per transfer" are
+replaced by "Login failures across transfers" below. "Saving a host
+stops any of its running rules that the edit removed or changed" holds for a
+host edit and for a removed rule, and no longer holds for an edit of a rule's
+fields (see Apply and Restart). The queue follows
+[spec 13.2](../spec.md#132-the-transfer-queue) and tunnels follow
+[spec 14.1](../spec.md#141-tunnels). The preview that reads tunnel state is in
+[ADR 0046](0046-preview-view.md).
+
+### Transfers: states, concurrency and pause
+
+**The setting.** `files.concurrent` is an integer from 1 to 8, default 3. It is a
+device setting ([ADR 0042](0042-device-state.md)), since a transfer runs on the
+device that started it. The queue reads it at each scheduling step. A value
+outside 1 to 8 is clamped when read. A value that is not an integer reads as
+3 and the Settings page reports it. Raising it promotes queued items at once.
+Lowering it interrupts nothing: running transfers finish and no item starts
+until fewer than the new limit run. It replaces `MAX_RUNNING = 4` in
+`crates/tauminus-app/src/files.rs`.
+
+**One transfer per session.** The text above says one at a time per session. The
+code has `PER_SESSION = 4`, so the two disagree today. This amendment keeps the
+text: each running transfer holds an SFTP session of its own on the host's shared
+connection, and `PER_SESSION` becomes 1. The browse session of a pane stays
+separate, as does the one of project files. A worker slot keeps its SFTP session
+and serves the next item for the same host on it, so a folder of 1 000 small
+files pays the session open (about 2 round trips) once per slot, not once per
+file. An idle session closes after 30 s.
+
+**States** ([spec 2.5](../spec.md#25-other-sets)):
+
+| State | Meaning | Leaves by |
+|---|---|---|
+| Queued | Waiting for a slot, or for a session on a host that is at its limit. It has a place in the order (its sequence number). | a slot frees: Transferring. Cancel: Cancelled. Pause: Paused. A refused host login (see Login failures across transfers): Failed. |
+| Transferring | Holds a slot and a session. Bytes move, or it waits for the connection (see below). | all bytes written and the size check passes: Completed. Error: Failed. Pause: Paused. Cancel: Cancelled. |
+| Paused | The user stopped it. It holds no slot and no session. The part file and its record stay. | Resume: Queued at its old place. Cancel: Cancelled. |
+| Completed | The finished file is in place and checked. | cleared from history |
+| Failed | Stopped with a cause. The part file stays when a resume can use it. | Retry: Queued. Cancel or clear: Cancelled or removed. |
+| Cancelled | Stopped by the user. Part files and records are removed. | cleared from history |
+
+- Pause closes the file handle and ends the requests in flight. The part file,
+  `.tauminus-part` or `.tauminus-part-<random>`, and its record stay. The row says
+  "Paused, resumes from 412 MiB" when the record is valid. It says "Paused, will
+  transfer again" when there is no record or the server gave no modification time
+  (spec 13.2-R2). The rules that decide this are the resume rules above, in the
+  domain.
+- Resume goes through Queued and keeps the item's place, so a paused item is not
+  sent to the end. Putting it back is O(q) in the queue length q, at most 1 000.
+  The tail check of the resume rules runs when it becomes Transferring. A mismatch
+  starts the file over and the row says why.
+- A transfer cut off by a dropped connection stays Transferring and shows "Waiting
+  for the connection, retry in 5 s". It holds its slot while it waits and logs in
+  again after 2, 5 and 10 s as above. After the third failure of the connection itself it is Failed with
+  the cause. A refused login is a different rule and fires on the first refusal
+  (see Login failures across transfers). It is never Completed without the size check. Pause and Cancel work during
+  the wait.
+- A host-to-host copy is one item. It holds one slot, and one session channel on
+  each of the two connections.
+- Queued and Paused items live in memory. A quit or a crash drops them. Part files
+  and records stay on disk, so adding the same file again resumes. The quit dialog
+  lists running and queued transfers (spec 10).
+- At most 1 000 items wait or run (`MAX_QUEUED`). Finished items are kept to 200
+  (`KEEP_FINISHED`). Both stay.
+
+**Login failures across transfers.** Each running transfer has its own session,
+so the old guard "one refused login stops the whole session" no longer covers
+them. `Connections` keeps a login verdict per saved host id instead:
+
+- A drop of a live connection is retried by each affected transfer after 2, 5 and
+  10 s as above. The retries of one host share one login through the per-host lock
+  of `Connections`: 8 transfers cost one login attempt per round, not 8.
+- The first login for a host that ends refused (a wrong password or code, a key
+  the server turns down) or cancelled (the user closes the prompt) sets the
+  verdict `Refused` with that error. It is set on the first refusal, not the
+  third, so a dead credential is tried once.
+- While the verdict stands, no session of that host tries the credential. Every
+  Transferring item of the host that waits for a retry, and every Queued item of
+  it, ends as Failed with the same error. Items of other hosts are not touched.
+  A Failed item keeps its part file, so Retry resumes. A Paused item is not
+  touched: it keeps its place and holds no session. Resume is a user action that
+  clears the verdict, so it logs in again and asks as the vault or the host
+  requires.
+- The verdict clears on a user action: Retry or Resume on an item of the host,
+  Reconnect, an edit of the host or its identity, or unlocking the vault. The next
+  login then asks for a password or code as the vault or the host requires.
+- The stored-password mark of [ADR 0017](0017-reconnect.md) applies as that ADR
+  states it. A stored password a server turns down is not sent again, by any
+  pane, transfer or host, for that user name until the app quits. The user is
+  asked instead, and a typed password the server takes clears the mark.
+
+**Sessions per connection.** A server limits session channels per connection, and
+10 is the common value (plan decision D47). A connection already carries the
+project-files session, the SFTP page's browse session, a journal tail and one
+`HostExec` call at a time. That leaves about 6 for transfers. A setting of 7 or 8
+can meet a host that refuses. A refused channel open (`ResourceShortage` or
+`AdministrativelyProhibited`) does not fail the item. The item stays Queued with
+the cause "this host allows N sessions". N is the number of transfers running on
+that host at that moment, at least 1, and it holds for the life of that
+connection. A new connection tries the full setting again. The item retries when
+a channel on that host closes, and every 30 s. One open per host is in flight.
+
+**Memory.** Each transfer keeps up to its window in flight, 8 MiB at most (see
+SFTP above). That is 24 MiB at the default of 3 and 64 MiB at 8, for all
+transfers together.
+
+**Scheduling.** The queue is a FIFO ordered by sequence number. Promotion takes
+the first item whose host has room: O(1) when no host is at its limit, O(q) with
+q at most 1 000 when one is.
+
+### Tunnels: three facts
+
+Three facts are kept and shown apart
+([spec 14.1-R9](../spec.md#141-tunnels)). None derives from another.
+
+| Fact | Where it lives | Values |
+|---|---|---|
+| The saved rule | `hosts.json` | kind, label, bind, listen port, destination, project, auto start |
+| Rule state (the tunnel) | `RuleState` in `forwards.rs`, memory only | Stopped, Starting, Active, Failed with a cause. Failed has the refinement PortInUse. |
+| Service state | memory only, next to the rule state | Not checked, Answers at HH:MM, Not responding with a cause at HH:MM, Not applicable |
+
+"Destination not responding" of spec 2.5 is shown when the rule is Active and the
+service is Not responding. It is not a rule state, so it can never read as Error,
+and an Error never reads as Active. A rule that is Stopped shows Saved. A Dynamic
+rule has no fixed destination and its service state is Not applicable.
+
+The `project` field is new on a rule. The revision numbers of `hosts.json` are
+already in use: version 3 is startup snippets, and the writer is at 13
+(`crates/tauminus-store/src/format.rs`). ADR 0044 (pull request 254) moves the
+file to 14. The field lands on the next revision after the highest one in `main`
+when `M8-07` merges: 14 if ADR 0044 (pull request 254) has not landed, 15 if it has. The
+pull request names the number, and the second of two changes to land takes the
+next one. The plan is:
+
+- The format reader accepts every version up to its own. A file of an older
+  version loads with no project on any rule.
+- Every save writes the build's version, as it does today. A rule with a project
+  is therefore in a file that an older build refuses by version, in place and
+  without rewriting it. The strict reader rejects unknown fields, so an older
+  build never loads the file and drops the field.
+- On the sync wire, the writer writes the lowest version that holds its content
+  (section "Wire version" of [ADR 0030](0030-sync.md)). While no rule has a
+  project, the hosts wire stays at its current value (`HOSTS_WIRE_VERSION`, 12
+  today), and older devices keep syncing. The first rule with a project raises
+  that object to the new revision. A device that cannot read it stops syncing
+  hosts and says why, which is what ADR 0030 does today for a newer hosts
+  version. A user who never sets a project sees no change.
+- Removing every project from the rules lowers the wire value again at the next
+  sync. The local file keeps its version.
+- A project id on a rule that names no project in `projects.json` shows as
+  "project missing". It is never deleted by the loader.
+- The rule record, not the host record, carries the field. Rule state and service
+  state are never written to the file or synced.
+
+The tests of `M8-07` cover a file of the previous version, a file one version
+newer than the build, the wire value with and without a project, and the
+revision number against `main` at merge.
+
+### When the service probe runs
+
+A probe is one attempt with a 5 s limit, and it sends no byte. For a Local rule it
+opens a `direct-tcpip` channel to the destination on the rule's connection and
+closes it at once. For a Remote rule it connects to the destination from this
+machine and closes. A Dynamic rule has no probe. At most one probe per rule is in
+flight.
+
+It runs in exactly three cases:
+
+1. Once, when a rule becomes Active: Start, start on connect, a restart after
+   Apply, and the return after a reconnect.
+2. When the user presses Check. At most one per 2 s per rule.
+3. When a preview connection fails to reach the destination
+   ([ADR 0046](0046-preview-view.md)). At most one per 2 s per rule.
+
+It never runs on a timer, when a page or dialog opens, for a Stopped or Starting
+rule, from preflight, or on a host the link has lost. A probe needs a running
+tunnel and logs in to nothing. When the rule leaves Active, the service state
+resets to Not checked, since a stopped tunnel proves nothing about the service.
+
+A probe is a TCP connect that carries no data. Some servers count that as an
+aborted connection and block a client address after enough of them. That is the
+reason for the three cases, and for the 2 s floor.
+
+### A busy port names its owner
+
+A bind that fails with `AddrInUse` after the bind retries of `tunnel.rs` (`BIND_RETRIES = 20` tries,
+`BIND_RETRY_EVERY` = 50 ms apart)
+returns `PortInUse` with the address that was busy, the owner and a suggestion.
+`PermissionDenied` on bind, the server's refusal of `tcpip-forward` (`Denied`) and
+a closed connection are separate errors with their own text.
+
+- **Owner.** First the app's own table: another rule of this app holds the port,
+  and the error names its host and label. Otherwise one lookup per conflict, for a
+  listener on this machine only:
+  - Linux: the socket's inode from `/proc/net/tcp` and `/proc/net/tcp6`, matched
+    against `/proc/<pid>/fd` of the processes this user may read, and the name from
+    `/proc/<pid>/comm`.
+  - macOS: `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpc`, run by argument vector with
+    no shell and the port formatted from a `u16`.
+  - Windows: `GetExtendedTcpTable` with the listener owner-pid class, and the
+    image name by `QueryFullProcessImageNameW`.
+
+  The lookup has a 2 s limit and an output cap of 64 KiB. A name is stripped of
+  control and bidirectional characters and cut to 64 characters, since a process
+  chooses it. A process of another user that the lookup cannot read gives
+  "unknown". Unknown is shown as unknown and never guessed. A Remote rule has no
+  owner lookup, because the holder is on the server.
+- **Suggestion.** The first free port among the 50 above the busy one, found by
+  binding each on the rule's bind address and closing it. It stays at 1024 or
+  above and 65535 or below, so near the top fewer than 50 are tried. A suggestion
+  is not a reservation, and the start with it can still fail. The user may type
+  any other port. Port 0 never conflicts.
+
+### Apply and Restart
+
+A running tunnel holds the rule it started with (`Running.forward`). Editing the
+saved rule does not touch it. The row shows "Changes pending" while the saved
+rule differs from the running one.
+
+- Label, project and auto start take effect at once, since they do not change
+  traffic.
+- Kind, bind, listen port and destination need **Apply**. Apply restarts this one
+  rule with the saved values. The confirmation states how many connections it
+  closes. A rule that is Starting refuses Apply until it is Active or Failed.
+- **Restart** is Apply for a rule with nothing pending, such as after a refusal
+  from the server.
+- If the bind address and port are unchanged, Apply stops the rule, waits up to 2 s
+  for the old listener to let go (`RELEASE`), and starts it. A failed start leaves
+  the rule Failed with the cause.
+- If the bind or port changed, Apply starts the new listener first and stops the
+  old one after it is up. A failed start leaves the old rule running, with the
+  failure shown beside it. A rule with port 0 gets a new port each time, and the
+  row shows it.
+- Deleting a running rule asks first and then stops it. A host edit that changes
+  the address, port, user, jump chain or identity stops the host's running rules,
+  as before.
+- A rule with auto start starts again when the host link returns. A rule without it
+  stays Stopped, and the row says the link was lost at that time. Nothing else
+  starts a rule.
+
+### Consequences of the amendment
+
+- A default of 3 slots and up to 24 MiB in flight replace a fixed 4. A user on a
+  fast link can raise it. A server with a low session limit holds the count down
+  by itself and says so.
+- A transfer slot costs one session channel on its host. Together with project
+  files and the journal, transfers can exhaust a server's 10 channels. The
+  learned limit keeps items Queued with a cause.
+- Pause and resume rest on the part files and records that exist today. No new
+  on-disk format is added. A queue is not restored after a quit.
+- A tunnel edit no longer ends a running tunnel, so a client that depends on a
+  port keeps working until the user applies the change. The row says what is
+  pending.
+- Probes are rare and bounded. A service that fails between probes shows its last
+  answer until the next probe, with the time of that answer.
+- The owner lookup runs only on a conflict. It adds one OS-specific module per
+  platform, each tested with a fake listener.
+- Each item above needs tests in the changes that implement it (`M8-02` for the
+  queue, `M8-07` for tunnels).

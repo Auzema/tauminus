@@ -566,7 +566,7 @@ Each milestone ends in an app a user can use. Until a legacy dialog is replaced,
   3. Adding a job never opens the queue. A lost connection never marks a job complete (test).
   4. A busy port names its owner when known and offers the next free port (test).
   5. "Tunnel running, service not responding" shows as two facts (test).
-  6. In the preview view `window.__TAURI__` and `__TAURI_INTERNALS__` are undefined and `invoke` fails (test).
+  6. In the preview view `window.__TAURI__` is undefined and `invoke` of every command and plugin call fails, and no capability matches the pair (window `main`, webview `preview-N`) by webview label or by window label (tests, ADR 0046).
   7. A preview forward refuses a request whose Host header names another address (test).
   8. Closing a preview tab stops no tunnel and no process (test).
 - Demo script (`M8-12`): open Host tools, SFTP, copy two files from This computer to `dev-box` where one exists, choose Keep both, watch the queue from the status bar, start a Local tunnel to `dev-box:3000`, see Service not responding, start the fixture server, open the preview tab, close it, see the tunnel still Active.
