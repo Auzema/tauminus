@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
-use tauminus_app::state::{QuarantineNotice, StateError};
+use tauminus_app::state::{
+    MAX_ID_BYTES, MAX_NAME_BYTES, MAX_PANE_TREE_BYTES, MAX_PATH_BYTES, MAX_TABS, QuarantineNotice,
+    StateError,
+};
 
 use super::schema;
 
@@ -168,7 +171,21 @@ const COPY_BUDGETS: [(&str, u64); 3] = [
 ];
 /// The database's budget equals the size the store lets SQLite grow to.
 pub(super) const MAX_COPY_DB_BYTES: u64 = 512 * 1024 * 1024;
-pub(super) const MAX_COPY_WAL_BYTES: u64 = 128 * 1024 * 1024;
+/// The WAL a legal write can leave behind after an unclean exit. The largest
+/// transaction is a replacement of `MAX_TABS` tabs with a full pane tree and
+/// full fields each: `MAX_TABS * (MAX_PANE_TREE_BYTES + 5 * MAX_ID_BYTES +
+/// MAX_PATH_BYTES + MAX_NAME_BYTES)`, 137 MiB. The WAL holds every page the
+/// transaction touches, and a page the cache spills mid-transaction and
+/// changes again is written twice, so twice the payload is the bound; 32 MiB
+/// more covers frame headers, index pages and a small write after it. About
+/// 306 MiB. After a checkpoint `journal_size_limit` truncates the WAL to
+/// 64 MiB, so only a crash leaves more than that.
+pub(super) const MAX_COPY_WAL_BYTES: u64 = 2 * WORST_TRANSACTION_BYTES + 32 * 1024 * 1024;
+/// Payload bytes of the largest accepted write.
+pub(super) const WORST_TRANSACTION_BYTES: u64 =
+    (MAX_TABS * (MAX_PANE_TREE_BYTES + 5 * MAX_ID_BYTES + MAX_PATH_BYTES + MAX_NAME_BYTES)) as u64;
+/// What `journal_size_limit` keeps of the WAL after a checkpoint.
+pub(super) const WAL_KEEP_BYTES: i64 = 64 * 1024 * 1024;
 pub(super) const MAX_COPY_SHM_BYTES: u64 = 1024 * 1024;
 /// Time the check of the copy may take before SQLite is interrupted.
 const DIAGNOSE_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
@@ -454,7 +471,7 @@ pub(super) fn set_record_aside(dir: &Path, now_secs: u64) -> Result<String, Stat
             "the quarantine record {RECORD} could not be moved aside"
         ))
     })?;
-    sync_dir(dir);
+    sync_dir(dir)?;
     Ok(to.display().to_string())
 }
 
@@ -540,7 +557,7 @@ pub(super) fn finish_renames(dir: &Path, mut record: Record) -> Result<Record, S
             }
         })?;
     }
-    sync_dir(dir);
+    sync_dir(dir)?;
     for suffix in SUFFIXES {
         let moved = target(dir, &record.stamp, suffix);
         if moved.exists() {
@@ -566,7 +583,7 @@ pub(super) fn done(dir: &Path) -> Result<(), StateError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(StateError::Quarantine(format!("remove the record: {e}"))),
     }
-    sync_dir(dir);
+    sync_dir(dir)?;
     Ok(())
 }
 
@@ -589,7 +606,7 @@ fn write_record(dir: &Path, record: &Record) -> Result<(), StateError> {
     file.sync_all().map_err(fail)?;
     drop(file);
     fs::rename(&temporary, dir.join(RECORD)).map_err(fail)?;
-    sync_dir(dir);
+    sync_dir(dir)?;
     Ok(())
 }
 
@@ -701,15 +718,62 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Makes renames durable where the platform allows; a failure only widens
-/// the crash window the record already covers.
-fn sync_dir(dir: &Path) {
+/// Flushes the folder so the renames and creations in it are durable.
+///
+/// Fail closed: where a directory flush is supported, an error is returned
+/// and the caller stops, so the record never runs ahead of the moves it
+/// orders. Two cases are not errors. Where the filesystem does not support a
+/// directory flush (`Unsupported` or `InvalidInput`, as some network
+/// filesystems answer), the flush is skipped. On Windows a directory cannot
+/// be opened for a flush: there, rename durability relies on the filesystem,
+/// and the record phases keep a restart safe regardless, because the record
+/// file itself is flushed before the first move and each move is resumed
+/// file by file, whichever subset of them survived.
+fn sync_dir(dir: &Path) -> Result<(), StateError> {
+    match flush_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            tracing::debug!(error = %e, "directory flush is not supported here");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(dir = %dir.display(), error = %e, "cannot flush the state folder");
+            Err(StateError::Quarantine(
+                "the state folder could not be flushed to disk".into(),
+            ))
+        }
+    }
+}
+
+fn flush_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if let Some(result) = FLUSH_HOOK.with(|hook| hook.borrow_mut().as_mut().map(|f| f(dir))) {
+        return result;
+    }
     #[cfg(unix)]
-    if let Ok(handle) = fs::File::open(dir) {
-        let _ = handle.sync_all();
+    {
+        fs::File::open(dir)?.sync_all()
     }
     #[cfg(not(unix))]
-    let _ = dir;
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+type FlushHook = Box<dyn FnMut(&Path) -> std::io::Result<()>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Replaces the folder flush on this thread, for tests.
+    pub(super) static FLUSH_HOOK: std::cell::RefCell<Option<FlushHook>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// UTC time as `YYYYMMDDTHHMMSSZ`.

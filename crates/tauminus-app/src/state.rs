@@ -336,6 +336,15 @@ fn opt_id(what: &'static str, value: Option<&str>) -> Result<(), StateError> {
     value.map_or(Ok(()), |v| id(what, v))
 }
 
+/// Checks a key given to a read or a delete: only its length, so a lookup of
+/// a key nothing was stored under is `None`, not an error.
+///
+/// # Errors
+/// Over [`MAX_ID_BYTES`].
+pub fn check_lookup(what: &'static str, value: &str) -> Result<(), StateError> {
+    text(what, value, MAX_ID_BYTES)
+}
+
 /// Checks a key of a keyed table: not empty, at most [`MAX_ID_BYTES`].
 ///
 /// # Errors

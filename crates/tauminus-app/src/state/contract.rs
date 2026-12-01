@@ -44,6 +44,7 @@ macro_rules! state_store_contract_tests {
             a_fresh_store_has_no_notice,
             writes_over_a_bound_are_refused,
             empty_keys_are_refused,
+            oversized_lookup_keys_are_refused,
             writes_apply_in_the_order_they_were_made,
             concurrent_tasks_lose_no_update
         );
@@ -604,6 +605,35 @@ pub async fn empty_keys_are_refused(store: Arc<dyn StateStore>) {
         Err(StateError::Limit { .. })
     ));
     assert!(store.workspaces().await.unwrap().is_empty());
+}
+
+/// A key given to a read or a delete is length-checked, so no call carries an
+/// unbounded string. A key nothing was stored under is `None`, not an error.
+///
+/// # Panics
+/// When the store breaks the contract.
+pub async fn oversized_lookup_keys_are_refused(store: Arc<dyn StateStore>) {
+    let long = || "k".repeat(super::MAX_ID_BYTES + 1);
+    let limit =
+        |r: Result<(), StateError>| assert!(matches!(r, Err(StateError::Limit { .. })), "{r:?}");
+    limit(store.tabs(long()).await.map(drop));
+    limit(store.delete_workspace(long()).await.map(drop));
+    limit(store.delete_tab(long()).await.map(drop));
+    limit(store.pane_tree(long()).await.map(drop));
+    limit(store.setting(long()).await.map(drop));
+    limit(store.delete_setting(long()).await.map(drop));
+    limit(store.session(long()).await.map(drop));
+    limit(store.delete_session(long()).await.map(drop));
+    limit(store.seen(long()).await.map(drop));
+    limit(store.forget_seen(long()).await.map(drop));
+    limit(store.mapping(long()).await.map(drop));
+    limit(store.delete_mapping(long()).await.map(drop));
+    limit(store.inventory(long()).await.map(drop));
+    limit(store.delete_inventory(long()).await.map(drop));
+    limit(store.recents(long()).await.map(drop));
+    let longest = "k".repeat(super::MAX_ID_BYTES);
+    assert_eq!(store.setting(longest.clone()).await.unwrap(), None);
+    assert!(!store.delete_setting(longest).await.unwrap());
 }
 
 /// Futures made in an order apply in that order, whichever is awaited first.

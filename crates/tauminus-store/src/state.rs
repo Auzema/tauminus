@@ -70,7 +70,7 @@ use tauminus_app::state::{
     MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTING_BYTES,
     MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, QuarantineNotice, RecentRecord, SessionRecord,
     StateError, StateStore, TabRecord, WorkspaceRecord, check_inventory, check_key, check_layout,
-    check_pane_tree, check_replacement, check_seen, check_setting,
+    check_lookup, check_pane_tree, check_replacement, check_seen, check_setting,
 };
 
 mod files;
@@ -588,6 +588,8 @@ fn connect(path: &Path) -> Result<Connection, Failure> {
         .map_err(|e| setup_failure(&e))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
         .map_err(|e| setup_failure(&e))?;
+    conn.pragma_update(None, "journal_size_limit", files::WAL_KEEP_BYTES)
+        .map_err(|e| setup_failure(&e))?;
     conn.pragma_update(None, "synchronous", "NORMAL")
         .map_err(|e| setup_failure(&e))?;
     if let Err(error) = schema::migrate(&mut conn, schema::MIGRATIONS) {
@@ -937,7 +939,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn delete_workspace(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &id));
+        self.run_sized(len(&id), move |conn| {
             write(conn, |tx| {
                 delete_by_key(tx, "DELETE FROM workspaces WHERE id = ?1", &id)
             })
@@ -964,7 +967,10 @@ impl StateStore for SqliteStateStore {
     }
 
     fn tabs(&self, workspace_id: String) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>> {
-        self.run(move |conn| load_tabs(conn, Some(&workspace_id), MAX_TABS))
+        early!(check_lookup("key", &workspace_id));
+        self.run_sized(len(&workspace_id), move |conn| {
+            load_tabs(conn, Some(&workspace_id), MAX_TABS)
+        })
     }
 
     fn all_tabs(&self) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>> {
@@ -1020,7 +1026,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn delete_tab(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &id));
+        self.run_sized(len(&id), move |conn| {
             write(conn, |tx| {
                 delete_by_key(tx, "DELETE FROM tabs WHERE id = ?1", &id)
             })
@@ -1041,7 +1048,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn pane_tree(&self, tab_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &tab_id));
+        self.run_sized(len(&tab_id), move |conn| {
             bounded_text(
                 conn,
                 "pane_trees",
@@ -1100,7 +1108,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn setting(&self, id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &id));
+        self.run_sized(len(&id), move |conn| {
             bounded_text(
                 conn,
                 "device_settings",
@@ -1126,7 +1135,10 @@ impl StateStore for SqliteStateStore {
     }
 
     fn delete_setting(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(move |conn| delete_by_key(conn, "DELETE FROM device_settings WHERE id = ?1", &id))
+        early!(check_lookup("key", &id));
+        self.run_sized(len(&id), move |conn| {
+            delete_by_key(conn, "DELETE FROM device_settings WHERE id = ?1", &id)
+        })
     }
 
     fn put_session(&self, s: SessionRecord) -> BoxFuture<'_, Result<(), StateError>> {
@@ -1163,7 +1175,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn session(&self, id: String) -> BoxFuture<'_, Result<Option<SessionRecord>, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &id));
+        self.run_sized(len(&id), move |conn| {
             db(conn
                 .query_row(&session_query("WHERE id = ?1", 0), [&id], session_from)
                 .optional())
@@ -1180,7 +1193,10 @@ impl StateStore for SqliteStateStore {
     }
 
     fn delete_session(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(move |conn| delete_by_key(conn, "DELETE FROM sessions WHERE id = ?1", &id))
+        early!(check_lookup("key", &id));
+        self.run_sized(len(&id), move |conn| {
+            delete_by_key(conn, "DELETE FROM sessions WHERE id = ?1", &id)
+        })
     }
 
     fn note_seen(&self, session_id: String, seq: u64) -> BoxFuture<'_, Result<u64, StateError>> {
@@ -1207,7 +1223,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn seen(&self, session_id: String) -> BoxFuture<'_, Result<Option<u64>, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &session_id));
+        self.run_sized(len(&session_id), move |conn| {
             let mark: Option<i64> = db(conn
                 .query_row(
                     "SELECT seq FROM seen_marks WHERE session_id = ?1",
@@ -1220,7 +1237,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn forget_seen(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &session_id));
+        self.run_sized(len(&session_id), move |conn| {
             delete_by_key(
                 conn,
                 "DELETE FROM seen_marks WHERE session_id = ?1",
@@ -1256,7 +1274,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn mapping(&self, session_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &session_id));
+        self.run_sized(len(&session_id), move |conn| {
             bounded_text(
                 conn,
                 "mappings",
@@ -1282,7 +1301,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn delete_mapping(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &session_id));
+        self.run_sized(len(&session_id), move |conn| {
             delete_by_key(
                 conn,
                 "DELETE FROM mappings WHERE session_id = ?1",
@@ -1326,7 +1346,8 @@ impl StateStore for SqliteStateStore {
         &self,
         host_id: String,
     ) -> BoxFuture<'_, Result<Option<InventoryCacheRecord>, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &host_id));
+        self.run_sized(len(&host_id), move |conn| {
             let sql = format!(
                 "SELECT payload, fetched_ms, {} FROM inventory_cache WHERE host_id = ?1",
                 over(&[("payload", MAX_INVENTORY_BYTES)])
@@ -1344,7 +1365,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn delete_inventory(&self, host_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &host_id));
+        self.run_sized(len(&host_id), move |conn| {
             delete_by_key(
                 conn,
                 "DELETE FROM inventory_cache WHERE host_id = ?1",
@@ -1390,7 +1412,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>> {
-        self.run(move |conn| {
+        early!(check_lookup("key", &kind));
+        self.run_sized(len(&kind), move |conn| {
             let sql = format!(
                 "SELECT kind, item, used_ms, {} FROM recents WHERE kind = ?1
                  ORDER BY used_ms DESC, item LIMIT {}",

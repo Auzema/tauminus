@@ -1607,3 +1607,250 @@ fn a_record_keeps_only_its_latest_paths() {
     assert_eq!(read.paths.last().unwrap(), "/x/state.db.broken-99");
     assert_eq!(read.paths[0], "/x/state.db.broken-36");
 }
+
+// Review round three: WAL budget, lookup charges, directory flush.
+
+fn long_id(i: usize) -> String {
+    format!("{i:0>256}")
+}
+
+/// The largest accepted write: 2 000 tabs, every field at its limit, each
+/// with a full 64 KiB pane tree, in one `replace_workspace`.
+fn max_replacement() -> (WorkspaceRecord, Vec<TabRecord>, Vec<(String, String)>) {
+    let workspace = WorkspaceRecord {
+        id: "w".repeat(256),
+        name: "n".repeat(1024),
+        position: 0,
+        active_tab: None,
+    };
+    let tabs: Vec<TabRecord> = (0..tauminus_app::state::MAX_TABS)
+        .map(|i| TabRecord {
+            id: long_id(i),
+            workspace_id: workspace.id.clone(),
+            position: u32::try_from(i).unwrap(),
+            host_id: Some("h".repeat(256)),
+            project_id: Some("p".repeat(256)),
+            folder: Some("f".repeat(4096)),
+            title: "t".repeat(1024),
+            session_id: Some("s".repeat(256)),
+        })
+        .collect();
+    let trees = tabs
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let filler = char::from(b'a' + u8::try_from(i % 26).unwrap());
+            (
+                t.id.clone(),
+                filler
+                    .to_string()
+                    .repeat(tauminus_app::state::MAX_PANE_TREE_BYTES),
+            )
+        })
+        .collect();
+    (workspace, tabs, trees)
+}
+
+#[test]
+fn the_wal_a_maximum_write_leaves_after_an_unclean_exit_is_within_the_startup_budget() {
+    let dir = Dir::new("max-write");
+    let crashed = Dir::new("max-write-crash");
+    let (workspace, tabs, trees) = max_replacement();
+    let store = open(&dir).store;
+    futures_block(store.replace_workspace(workspace.clone(), tabs.clone(), trees.clone())).unwrap();
+
+    // An unclean exit: the files as they are while the store is open, with
+    // the WAL the write left and nothing checkpointed or closed.
+    fs::create_dir_all(&crashed.0).unwrap();
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        if dir.0.join(name).exists() {
+            fs::copy(dir.0.join(name), crashed.0.join(name)).unwrap();
+        }
+    }
+    drop(store);
+    let wal = fs::metadata(crashed.0.join("state.db-wal")).unwrap().len();
+    assert!(
+        wal > 100 * 1024 * 1024,
+        "the write did leave a large WAL: {wal}"
+    );
+    assert!(
+        wal < files::MAX_COPY_WAL_BYTES,
+        "{wal} against {}",
+        files::MAX_COPY_WAL_BYTES
+    );
+
+    let reopened = open(&crashed);
+    assert!(reopened.notice.is_none(), "healthy, not quarantined");
+    let loaded = futures_block(reopened.store.all_tabs()).unwrap();
+    assert_eq!(loaded.len(), tauminus_app::state::MAX_TABS);
+    assert_eq!(loaded[0], tabs[0]);
+    assert_eq!(
+        futures_block(reopened.store.pane_tree(tabs[1999].id.clone())).unwrap(),
+        Some(trees[1999].1.clone())
+    );
+}
+
+#[test]
+fn the_wal_budget_follows_from_the_write_bounds() {
+    let worst = files::WORST_TRANSACTION_BYTES;
+    assert_eq!(worst, 2_000 * (65_536 + 5 * 256 + 4_096 + 1_024));
+    assert_eq!(files::MAX_COPY_WAL_BYTES, 2 * worst + 32 * 1024 * 1024);
+}
+
+#[test]
+fn keys_of_reads_and_deletes_are_charged_to_the_pending_budget() {
+    let dir = Dir::new("lookup-charge");
+    let store = open(&dir).store;
+    store.set_pending_budget(1024);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let blocker = store.run(move |_| {
+        started_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        Ok(())
+    });
+    started_rx.recv().unwrap();
+
+    let key = "k".repeat(256);
+    let mut first_busy = None;
+    for i in 0..8 {
+        let outcome = if i % 2 == 0 {
+            poll_once(store.setting(key.clone())).map(|r| r.map(drop))
+        } else {
+            poll_once(store.delete_setting(key.clone())).map(|r| r.map(drop))
+        };
+        if let Some(result) = outcome {
+            assert_eq!(result, Err(StateError::Busy));
+            first_busy.get_or_insert(i);
+        }
+    }
+    assert_eq!(first_busy, Some(4), "1 024 bytes hold four 256-byte keys");
+    assert_eq!(store.pending.load(Ordering::Relaxed), 1024);
+
+    let over = "k".repeat(257);
+    let before = store.pending.load(Ordering::Relaxed);
+    for result in [
+        poll_once(store.setting(over.clone())).unwrap().map(drop),
+        poll_once(store.delete_setting(over.clone()))
+            .unwrap()
+            .map(drop),
+        poll_once(store.pane_tree(over.clone())).unwrap().map(drop),
+        poll_once(store.recents(over)).unwrap().map(drop),
+    ] {
+        assert!(
+            matches!(result, Err(StateError::Limit { .. })),
+            "{result:?}"
+        );
+    }
+    assert_eq!(
+        store.pending.load(Ordering::Relaxed),
+        before,
+        "refused calls are not queued"
+    );
+
+    release_tx.send(()).unwrap();
+    futures_block(blocker).unwrap();
+    futures_block(store.workspaces()).unwrap();
+    assert_eq!(store.pending.load(Ordering::Relaxed), 0);
+}
+
+fn fail_flush_number(n: usize) {
+    let mut calls = 0;
+    files::FLUSH_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            calls += 1;
+            if calls == n {
+                Err(std::io::Error::other("injected flush failure"))
+            } else {
+                Ok(())
+            }
+        }));
+    });
+}
+
+fn clear_flush_hook() {
+    files::FLUSH_HOOK.with(|hook| *hook.borrow_mut() = None);
+}
+
+#[test]
+fn a_failed_flush_before_the_moves_stops_the_quarantine_in_phase_one() {
+    let dir = Dir::new("flush-first");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    fail_flush_number(1); // after the record is written, before any move
+    let error = open_err(&dir);
+    clear_flush_hook();
+    assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
+    assert_eq!(fs::read(dir.db()).unwrap(), garbage(), "nothing moved");
+    let record = fs::read_to_string(dir.0.join("state.db.quarantine")).unwrap();
+    assert!(record.contains("\"phase\":1"), "{record}");
+    assert!(dir.names().iter().all(|n| !n.contains("broken")));
+    // The next start resumes from the record.
+    let opened = open(&dir);
+    assert!(opened.notice.is_some());
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        garbage()
+    );
+}
+
+#[test]
+fn a_failed_flush_after_the_moves_keeps_the_record_in_phase_one() {
+    let dir = Dir::new("flush-second");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    fail_flush_number(2); // after the renames, before the record says so
+    let error = open_err(&dir);
+    clear_flush_hook();
+    assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
+    let record = fs::read_to_string(dir.0.join("state.db.quarantine")).unwrap();
+    assert!(record.contains("\"phase\":1"), "{record}");
+    assert!(
+        !dir.db().exists(),
+        "no fresh database before the record advances"
+    );
+    let opened = open(&dir);
+    assert!(opened.notice.is_some());
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        garbage()
+    );
+}
+
+#[test]
+fn a_failed_flush_after_the_fresh_database_keeps_the_record_in_phase_two() {
+    let dir = Dir::new("flush-third");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    fail_flush_number(4); // writing the phase 3 record
+    let error = open_err(&dir);
+    clear_flush_hook();
+    assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
+    let opened = open(&dir);
+    assert!(opened.notice.is_some(), "the restart reaches the notice");
+}
+
+#[test]
+fn a_flush_the_platform_does_not_support_is_skipped() {
+    let dir = Dir::new("flush-unsupported");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    files::FLUSH_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|_| Err(std::io::ErrorKind::Unsupported.into())));
+    });
+    let result = SqliteStateStore::open_at(&dir.0, NOW);
+    clear_flush_hook();
+    assert!(result.unwrap().notice.is_some());
+}
+
+#[test]
+fn a_failed_flush_when_dismissing_is_reported() {
+    let dir = Dir::new("flush-dismiss");
+    fs::create_dir_all(&dir.0).unwrap();
+    write_record(&dir, 3, &[]);
+    fail_flush_number(1);
+    let error = files::done(&dir.0).unwrap_err();
+    clear_flush_hook();
+    assert!(matches!(error, StateError::Quarantine(_)));
+    files::done(&dir.0).unwrap();
+}

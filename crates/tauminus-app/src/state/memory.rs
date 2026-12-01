@@ -11,8 +11,8 @@ use super::{
     DeviceClass, InventoryCacheRecord, MAX_INVENTORY_HOSTS, MAX_MAPPINGS, MAX_RECENT_KINDS,
     MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES,
     QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
-    WorkspaceRecord, check_inventory, check_key, check_layout, check_pane_tree, check_replacement,
-    check_seen, check_setting,
+    WorkspaceRecord, check_inventory, check_key, check_layout, check_lookup, check_pane_tree,
+    check_replacement, check_seen, check_setting,
 };
 use crate::ports::BoxFuture;
 
@@ -96,6 +96,7 @@ impl StateStore for MemoryStateStore {
 
     fn delete_workspace(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
         self.run(|s| {
+            check_lookup("key", &id)?;
             let existed = s.workspaces.remove(&id).is_some();
             let gone: Vec<String> = s
                 .tabs
@@ -125,6 +126,7 @@ impl StateStore for MemoryStateStore {
 
     fn tabs(&self, workspace_id: String) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>> {
         self.run(|s| {
+            check_lookup("key", &workspace_id)?;
             let mut all: Vec<_> = s
                 .tabs
                 .values()
@@ -199,6 +201,7 @@ impl StateStore for MemoryStateStore {
 
     fn delete_tab(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
         self.run(|s| {
+            check_lookup("key", &id)?;
             s.pane_trees.remove(&id);
             Ok(s.tabs.remove(&id).is_some())
         })
@@ -217,7 +220,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn pane_tree(&self, tab_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
-        self.run(|s| Ok(s.pane_trees.get(&tab_id).cloned()))
+        self.run(|s| {
+            check_lookup("key", &tab_id)?;
+            Ok(s.pane_trees.get(&tab_id).cloned())
+        })
     }
 
     fn put_layout(
@@ -246,7 +252,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn setting(&self, id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
-        self.run(|s| Ok(s.settings.get(&id).cloned()))
+        self.run(|s| {
+            check_lookup("key", &id)?;
+            Ok(s.settings.get(&id).cloned())
+        })
     }
 
     fn settings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>> {
@@ -259,7 +268,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn delete_setting(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(|s| Ok(s.settings.remove(&id).is_some()))
+        self.run(|s| {
+            check_lookup("key", &id)?;
+            Ok(s.settings.remove(&id).is_some())
+        })
     }
 
     fn put_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), StateError>> {
@@ -272,7 +284,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn session(&self, id: String) -> BoxFuture<'_, Result<Option<SessionRecord>, StateError>> {
-        self.run(|s| Ok(s.sessions.get(&id).cloned()))
+        self.run(|s| {
+            check_lookup("key", &id)?;
+            Ok(s.sessions.get(&id).cloned())
+        })
     }
 
     fn sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, StateError>> {
@@ -280,7 +295,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn delete_session(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(|s| Ok(s.sessions.remove(&id).is_some()))
+        self.run(|s| {
+            check_lookup("key", &id)?;
+            Ok(s.sessions.remove(&id).is_some())
+        })
     }
 
     fn note_seen(&self, session_id: String, seq: u64) -> BoxFuture<'_, Result<u64, StateError>> {
@@ -294,11 +312,17 @@ impl StateStore for MemoryStateStore {
     }
 
     fn seen(&self, session_id: String) -> BoxFuture<'_, Result<Option<u64>, StateError>> {
-        self.run(|s| Ok(s.seen.get(&session_id).copied()))
+        self.run(|s| {
+            check_lookup("key", &session_id)?;
+            Ok(s.seen.get(&session_id).copied())
+        })
     }
 
     fn forget_seen(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(|s| Ok(s.seen.remove(&session_id).is_some()))
+        self.run(|s| {
+            check_lookup("key", &session_id)?;
+            Ok(s.seen.remove(&session_id).is_some())
+        })
     }
 
     fn put_mapping(
@@ -316,7 +340,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn mapping(&self, session_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
-        self.run(|s| Ok(s.mappings.get(&session_id).cloned()))
+        self.run(|s| {
+            check_lookup("key", &session_id)?;
+            Ok(s.mappings.get(&session_id).cloned())
+        })
     }
 
     fn mappings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>> {
@@ -329,7 +356,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn delete_mapping(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(|s| Ok(s.mappings.remove(&session_id).is_some()))
+        self.run(|s| {
+            check_lookup("key", &session_id)?;
+            Ok(s.mappings.remove(&session_id).is_some())
+        })
     }
 
     fn put_inventory(
@@ -354,11 +384,17 @@ impl StateStore for MemoryStateStore {
         &self,
         host_id: String,
     ) -> BoxFuture<'_, Result<Option<InventoryCacheRecord>, StateError>> {
-        self.run(|s| Ok(s.inventory.get(&host_id).cloned()))
+        self.run(|s| {
+            check_lookup("key", &host_id)?;
+            Ok(s.inventory.get(&host_id).cloned())
+        })
     }
 
     fn delete_inventory(&self, host_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
-        self.run(|s| Ok(s.inventory.remove(&host_id).is_some()))
+        self.run(|s| {
+            check_lookup("key", &host_id)?;
+            Ok(s.inventory.remove(&host_id).is_some())
+        })
     }
 
     fn push_recent(&self, recent: RecentRecord) -> BoxFuture<'_, Result<(), StateError>> {
@@ -380,7 +416,10 @@ impl StateStore for MemoryStateStore {
     }
 
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>> {
-        self.run(|s| Ok(s.recents.get(&kind).cloned().unwrap_or_default()))
+        self.run(|s| {
+            check_lookup("key", &kind)?;
+            Ok(s.recents.get(&kind).cloned().unwrap_or_default())
+        })
     }
 
     fn pending_notice(&self) -> BoxFuture<'_, Result<Option<QuarantineNotice>, StateError>> {
