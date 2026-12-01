@@ -167,7 +167,8 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     ),
 ];
 
-fn check_layers(root: &Path) -> Result<()> {
+/// `cargo metadata` for the workspace members, without their dependencies.
+fn workspace_metadata(root: &Path) -> Result<serde_json::Value> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
@@ -180,9 +181,13 @@ fn check_layers(root: &Path) -> Result<()> {
     if !output.status.success() {
         bail!("cargo metadata failed with {}", output.status);
     }
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&output.stdout).context("cargo metadata returned invalid JSON")?;
-    let violations = layer_violations(&metadata);
+    serde_json::from_slice(&output.stdout).context("cargo metadata returned invalid JSON")
+}
+
+fn check_layers(root: &Path) -> Result<()> {
+    let metadata = workspace_metadata(root)?;
+    let mut violations = layer_violations(&metadata);
+    violations.extend(adapter_violations(&metadata));
     if violations.is_empty() {
         return Ok(());
     }
@@ -216,6 +221,102 @@ fn layer_violations(metadata: &serde_json::Value) -> Vec<String> {
     violations
 }
 
+/// Every adapter crate. A workspace crate named `tauminus-*` that is neither the
+/// domain, the app crate nor the desktop shell must be listed here, and adding
+/// one means changing ADR 0003 first (`### Edges between adapters`).
+const ADAPTERS: &[&str] = &[
+    "tauminus-ai",
+    "tauminus-charset",
+    "tauminus-cli",
+    "tauminus-cloud",
+    "tauminus-fido",
+    "tauminus-import",
+    "tauminus-mosh",
+    "tauminus-presence",
+    "tauminus-pty",
+    "tauminus-secrets",
+    "tauminus-serial",
+    "tauminus-ssh",
+    "tauminus-store",
+    "tauminus-sync",
+    "tauminus-team",
+    "tauminus-telnet",
+];
+
+/// Crates with no port of their own, which any adapter may use (ADR 0003).
+const LEAVES: &[&str] = &[
+    "tauminus-charset",
+    "tauminus-cli",
+    "tauminus-fido",
+    "tauminus-team",
+];
+
+/// Edges where one transport is built on another: `(from, to)` (ADR 0003).
+const COMPOSITION_EDGES: &[(&str, &str)] = &[
+    ("tauminus-ssh", "tauminus-pty"),
+    ("tauminus-ssh", "tauminus-mosh"),
+    ("tauminus-mosh", "tauminus-pty"),
+    ("tauminus-sync", "tauminus-store"),
+];
+
+/// Crates that are not adapters: the two inner layers, which `LAYER_RULES`
+/// checks, and the composition root, which may depend on any of them.
+const NOT_ADAPTERS: &[&str] = &["tauminus-domain", "tauminus-app", "tauminus-desktop"];
+
+/// An adapter may depend on the app and domain crates, the leaf crates, and its
+/// composition edges. O(p * d) for p workspace packages with d dependencies
+/// each. Dev-dependencies are not checked, as in `layer_violations`.
+fn adapter_violations(metadata: &serde_json::Value) -> Vec<String> {
+    let packages = metadata["packages"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let workspace: Vec<&str> = packages
+        .iter()
+        .filter_map(|package| package["name"].as_str())
+        .collect();
+    let mut violations = Vec::new();
+    for name in &workspace {
+        if name.starts_with("tauminus-") && !NOT_ADAPTERS.contains(name) && !ADAPTERS.contains(name)
+        {
+            violations.push(format!(
+                "{name} is not in the adapter table: change the edge list in ADR 0003 first, then add it to ADAPTERS in xtask/src/main.rs"
+            ));
+        }
+    }
+    for adapter in ADAPTERS {
+        if !workspace.contains(adapter) {
+            violations.push(format!(
+                "{adapter} is in the adapter table but not in the workspace: remove it from ADAPTERS"
+            ));
+        }
+    }
+    for package in packages {
+        let name = package["name"].as_str().unwrap_or_default();
+        if !ADAPTERS.contains(&name) {
+            continue;
+        }
+        let dependencies = package["dependencies"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        for dependency in dependencies {
+            if dependency["kind"] == "dev" {
+                continue;
+            }
+            let to = dependency["name"].as_str().unwrap_or_default();
+            if !workspace.contains(&to) || NOT_ADAPTERS.contains(&to) && to != "tauminus-desktop" {
+                continue;
+            }
+            let allowed = LEAVES.contains(&to) || COMPOSITION_EDGES.contains(&(name, to));
+            if !allowed {
+                violations.push(format!(
+                    "{name} must not depend on {to}: adapters may use only tauminus-app, tauminus-domain, the leaf crates and the composition edges of ADR 0003"
+                ));
+            }
+        }
+    }
+    violations
+}
+
 fn cargo(root: &Path, args: &[&str]) -> Result<()> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     run_command(Command::new(cargo).args(args).current_dir(root))
@@ -237,7 +338,7 @@ fn run_command(command: &mut Command) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::layer_violations;
+    use super::{ADAPTERS, adapter_violations, layer_violations};
 
     fn metadata(domain_deps: &[(&str, Option<&str>)]) -> serde_json::Value {
         let deps: Vec<_> = domain_deps
@@ -285,5 +386,116 @@ mod tests {
     fn missing_crate_is_reported() {
         let found = layer_violations(&serde_json::json!({ "packages": [] }));
         assert_eq!(found.len(), 2);
+    }
+
+    /// A workspace of the real adapters plus the inner crates, with `extra`
+    /// edges `(from, to)` and `extra_crates` added on top.
+    fn adapters(extra: &[(&str, &str)], extra_crates: &[&str]) -> serde_json::Value {
+        let mut packages: Vec<serde_json::Value> = ADAPTERS
+            .iter()
+            .chain(["tauminus-domain", "tauminus-app", "tauminus-desktop"].iter())
+            .chain(extra_crates.iter())
+            .map(|name| {
+                let mut deps = vec![serde_json::json!({ "name": "tauminus-app", "kind": null })];
+                for (from, to) in extra {
+                    if from == name {
+                        deps.push(serde_json::json!({ "name": to, "kind": null }));
+                    }
+                }
+                serde_json::json!({ "name": name, "dependencies": deps })
+            })
+            .collect();
+        packages.push(serde_json::json!({ "name": "xtask", "dependencies": [] }));
+        serde_json::json!({ "packages": packages })
+    }
+
+    #[test]
+    fn the_listed_adapter_edges_pass() {
+        let edges = [
+            ("tauminus-ssh", "tauminus-pty"),
+            ("tauminus-ssh", "tauminus-mosh"),
+            ("tauminus-ssh", "tauminus-fido"),
+            ("tauminus-mosh", "tauminus-pty"),
+            ("tauminus-sync", "tauminus-store"),
+            ("tauminus-cloud", "tauminus-cli"),
+            ("tauminus-import", "tauminus-charset"),
+        ];
+        assert_eq!(
+            adapter_violations(&adapters(&edges, &[])),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn an_unlisted_edge_between_adapters_names_both_crates() {
+        let found = adapter_violations(&adapters(&[("tauminus-store", "tauminus-ssh")], &[]));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("tauminus-store must not depend on tauminus-ssh"));
+    }
+
+    #[test]
+    fn a_composition_edge_does_not_work_backwards() {
+        let found = adapter_violations(&adapters(&[("tauminus-pty", "tauminus-ssh")], &[]));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("tauminus-pty must not depend on tauminus-ssh"));
+    }
+
+    #[test]
+    fn an_adapter_missing_from_the_table_must_be_added_to_adr_0003_first() {
+        let found = adapter_violations(&adapters(&[], &["tauminus-agents"]));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("tauminus-agents is not in the adapter table"));
+        assert!(found[0].contains("ADR 0003"));
+    }
+
+    #[test]
+    fn a_table_entry_without_a_crate_is_reported() {
+        let mut metadata = adapters(&[], &[]);
+        let packages = metadata["packages"].as_array_mut().unwrap();
+        packages.retain(|package| package["name"] != "tauminus-telnet");
+        let found = adapter_violations(&metadata);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0]
+                .starts_with("tauminus-telnet is in the adapter table but not in the workspace")
+        );
+    }
+
+    #[test]
+    fn dev_dependencies_between_adapters_are_not_checked() {
+        let mut metadata = adapters(&[], &[]);
+        let store = metadata["packages"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|package| package["name"] == "tauminus-store")
+            .unwrap();
+        store["dependencies"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "name": "tauminus-ssh", "kind": "dev" }));
+        assert_eq!(adapter_violations(&metadata), Vec::<String>::new());
+    }
+
+    #[test]
+    fn third_party_and_inner_dependencies_are_not_adapter_edges() {
+        let mut metadata = adapters(&[], &[]);
+        let ssh = metadata["packages"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|package| package["name"] == "tauminus-ssh")
+            .unwrap();
+        let deps = ssh["dependencies"].as_array_mut().unwrap();
+        deps.push(serde_json::json!({ "name": "russh", "kind": null }));
+        deps.push(serde_json::json!({ "name": "tauminus-domain", "kind": null }));
+        assert_eq!(adapter_violations(&metadata), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_real_workspace_passes() {
+        let metadata = super::workspace_metadata(&super::workspace_root()).unwrap();
+        assert_eq!(adapter_violations(&metadata), Vec::<String>::new());
+        assert_eq!(layer_violations(&metadata), Vec::<String>::new());
     }
 }

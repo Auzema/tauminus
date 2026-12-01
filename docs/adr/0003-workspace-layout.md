@@ -66,9 +66,12 @@ other crates:
   `tauminus-pty`, and `tauminus-sync` on `tauminus-store` (sync reads and
   writes the records the store owns).
 
-Any other edge between adapters needs this list changed first. Today
-`cargo xtask deps` checks only the domain and app crates; extending it to the
-adapter manifests is the first item of v0.6.
+Any other edge between adapters needs this list changed first.
+`cargo xtask deps` checks the domain and app crates against their allowlists
+and every adapter manifest against this list. A `tauminus-*` crate that is not
+in its adapter table (`ADAPTERS` in `xtask/src/main.rs`) fails the check, as
+does a table entry with no crate, so a new adapter starts with a change to this
+ADR. Dev-dependencies are not checked.
 
 ### Frontend tooling
 

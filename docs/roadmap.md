@@ -258,7 +258,7 @@ window buttons, Quit), 15 (skipping sessions in Needs input), 17, 21, 22, 24,
 
 ### Scope
 
-- [ ] Groundwork: `cargo xtask deps` checks adapter manifests against the edges in ADR 0003
+- [x] Groundwork: `cargo xtask deps` checks adapter manifests against the edges in ADR 0003
 - [ ] Spike: event-driven status for Claude Code and Codex on a 2-hop ProxyJump host, measuring the share of sessions left at Unknown and the delay from event to UI
 - [ ] Host, Project, Tab, Pane: projects in a backend store, synced under ADR 0030; a tab's runtime is plain, tmux or Herdr
 - [ ] Launch restores the last workspace or opens a local terminal at once, never a start screen; a restore that cannot fully happen (a Herdr space that no longer exists) shows a banner with its actions; Start (Open local terminal, Connect host, Open project, Restore session) opens from the menu and the palette
