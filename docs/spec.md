@@ -534,6 +534,15 @@ tab**. By default, app shortcuts leave the keys a shell uses for editing alone;
 a user can bind such a key, and Settings warns that the terminal will no longer
 receive it ([ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)).
 
+The defaults for every app action are one table in ADR 0040, read from one
+registry that feeds labels, key matching and the Settings editor. A few that a
+user meets daily: split right **Ctrl+Shift+D** and split down **Ctrl+Shift+E**
+(⌘D and ⌘⇧D), maximise pane **Ctrl+Shift+Enter**, close pane **Ctrl+Shift+X**,
+close tab **Ctrl+Shift+W** (⌘W), save **Ctrl+S** or **⌘S** only while the editor
+has focus, and Settings **Ctrl+,** or **⌘,**. `Ctrl+\` is never bound.
+Interrupt, clear screen and reverse search go to the terminal and cannot be
+rebound.
+
 ### 7.4 Sidebar and Inspector (desktop)
 
 - A tree **Hosts → Projects → Tabs**. The hosts form one flat list with **This
@@ -582,7 +591,8 @@ receive it ([ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)).
 
 ### 7.6 Command palette
 
-- Opens with **Ctrl+Shift+P** (Windows and Linux) or **⌘⇧P** (macOS). Finds
+- Opens with **Ctrl+Shift+P** (Windows and Linux) or **⌘⇧P** (macOS), as in the
+  table of ADR 0040. Finds
   hosts, projects, tabs, agents, actions and settings. With an empty query it
   starts with recent items.
 - Groups with headings: **Recent**, **Navigate**, **Terminal & agents**,

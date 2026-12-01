@@ -7,7 +7,8 @@
  * Terminals pass most keys to the shell, so app shortcuts use modifiers the
  * shell rarely needs: Ctrl+Shift on Linux and Windows (as Windows Terminal and
  * GNOME Terminal do) and Cmd on macOS. Plain Ctrl+K stays with the shell,
- * where it kills to the end of the line.
+ * where it kills to the end of the line. The default table, with the reasons
+ * for Ctrl+S, Ctrl+Shift+D and E, and Ctrl+comma, is in ADR 0040.
  *
  * A chord is normalized to one string ("ctrl+shift+t"), so lookup is a single
  * `Map` access: O(1) per keystroke. Letters follow the printed key on Latin
