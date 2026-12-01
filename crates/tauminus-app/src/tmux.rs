@@ -7,7 +7,7 @@
 //! One channel with no PTY carries the control client. Each tmux window
 //! shows one pane, and each shown pane is a session of its own in the
 //! [`SessionManager`], so output batching, flow control, recording,
-//! triggers, the prod guard, and the AI assistant work on it unchanged.
+//! triggers, and the prod guard work on it unchanged.
 //!
 //! One task reads the channel and hands each pane's output to that pane's
 //! queue without waiting: a pane the view falls behind on never holds up

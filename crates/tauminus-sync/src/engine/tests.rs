@@ -261,6 +261,108 @@ async fn a_delete_wins_over_a_later_edit_on_another_device() {
 }
 
 #[tokio::test]
+async fn a_snapshot_is_written_at_the_hosts_version_older_peers_read() {
+    // The newest hosts version a peer from before version 13 accepts.
+    const OLDEST_PEER_READS: u32 = 12;
+    let (a, _b, root) = pair("wire").await;
+    a.hosts
+        .edit(|i| i.put_host(new_host("h1", "db", "db.internal")))
+        .await
+        .unwrap();
+    a.sync().await;
+    let target = Folder::new(root.join("target"));
+    let key = join(&target, "correct horse").unwrap();
+    let mut seen = 0;
+    for name in target.list().unwrap() {
+        let Ok(object) = target.get(&name, MAX_PLAIN) else {
+            continue;
+        };
+        let Ok(packed) = key.open(&name, &object) else {
+            continue;
+        };
+        let Ok(plain) = unpack(&packed, MAX_PLAIN) else {
+            continue;
+        };
+        let Ok(header) = serde_json::from_slice::<Header>(&plain) else {
+            continue;
+        };
+        // The check an older reader runs before it parses the doc.
+        assert!(header.hosts_version <= OLDEST_PEER_READS, "{name}");
+        assert_eq!(header.hosts_version, interchange::HOSTS_WIRE_VERSION);
+        seen += 1;
+    }
+    assert!(seen > 0, "no object was read back");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Every object on the target that opens, with its name and payload JSON.
+fn objects(target: &Folder, key: &SyncKey) -> Vec<(String, Value)> {
+    target
+        .list()
+        .unwrap()
+        .into_iter()
+        .filter_map(|name| {
+            let object = target.get(&name, MAX_PLAIN).ok()?;
+            let packed = key.open(&name, &object).ok()?;
+            let plain = unpack(&packed, MAX_PLAIN).ok()?;
+            Some((name, serde_json::from_slice(&plain).ok()?))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_peer_s_retired_ai_output_survives_a_merge_and_a_republish_unchanged() {
+    let (a, b, root) = pair("legacy").await;
+    let target = Folder::new(root.join("target"));
+    let key = join(&target, "correct horse").unwrap();
+    a.hosts
+        .edit(|i| i.put_host(new_host("h1", "db", "db.internal")))
+        .await
+        .unwrap();
+    a.sync().await;
+    // Model an older build's object: its host record holds an explicit
+    // `aiOutput: false`, which the review list's approval covers.
+    // A record on the wire is `[deleted, {field: [ms, n, device, value]}]`.
+    let (name, mut payload) = objects(&target, &key)
+        .into_iter()
+        .find(|(_, p)| p["doc"]["records"]["host:h1"].is_array())
+        .expect("a's object");
+    let mut cell = payload["doc"]["records"]["host:h1"][1]["label"].clone();
+    cell[3] = serde_json::json!(false);
+    payload["doc"]["records"]["host:h1"][1]["settings.aiOutput"] = cell.clone();
+    target.remove(&name).unwrap();
+    target
+        .put_new(
+            &name,
+            &key.seal(&name, &pack(payload.to_string().as_bytes()).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+    // The new build merges, saves its local files, and republishes.
+    b.sync().await;
+    b.sync().await;
+    assert!(b.host("h1").await.is_some());
+    let local = std::fs::read_to_string(root.join("b").join("hosts.json")).unwrap();
+    assert!(!local.contains("aiOutput"), "{local}");
+    // What b published still holds the field, same value and same stamp, and
+    // none of its objects tombstones it, so an old reader rebuilds the same
+    // record and its approval still covers it.
+    let mut b_objects = 0;
+    for (n, p) in objects(&target, &key) {
+        if p["device"] == payload["device"] {
+            continue;
+        }
+        assert_eq!(
+            p["doc"]["records"]["host:h1"][1]["settings.aiOutput"], cell,
+            "{n}"
+        );
+        b_objects += 1;
+    }
+    assert!(b_objects > 0, "b published nothing");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn a_wrong_passphrase_and_a_newer_device_stop_the_sync() {
     let (a, b, root) = pair("refuse").await;
     let target = Folder::new(root.join("target"));

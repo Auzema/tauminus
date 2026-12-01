@@ -139,10 +139,6 @@ for (const size of SIZES) {
       await page.keyboard.press("Escape");
       await page.keyboard.press("Escape");
 
-      await command(page, "Ask AI for a command");
-      await shot(page, `${prefix}-13-ai`);
-      await page.keyboard.press("Escape");
-
       await command(page, "connect to ssh host");
       await shot(page, `${prefix}-10-connect`);
       await page.keyboard.press("Escape");

@@ -442,7 +442,7 @@ async fn a_shown_pane_draws_its_screen_then_streams_and_takes_keys() {
             .is_some_and(|k| k == b"pwd\r")
     })
     .await;
-    // The meta is the saved host's, so the guard and the AI apply as on SSH.
+    // The meta is the saved host's, so the guard applies as on SSH.
     assert_eq!(world.sessions.meta(id).unwrap().kind, SessionKind::Ssh);
     assert!(world.sessions.meta(id).unwrap().host.is_some());
 }

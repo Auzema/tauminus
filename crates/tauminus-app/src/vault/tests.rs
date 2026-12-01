@@ -20,7 +20,6 @@ pub(crate) struct Memory {
     failing: StdMutex<Option<VaultError>>,
     history: Arc<StdMutex<Option<HistoryKeys>>>,
     recordings: Arc<StdMutex<Option<[u8; 32]>>>,
-    ai_key: Arc<StdMutex<Option<AiKey>>>,
     sync: Arc<StdMutex<Option<SyncSetup>>>,
     review: Arc<StdMutex<Option<[u8; 32]>>>,
 }
@@ -168,15 +167,6 @@ impl OpenVault for MemoryOpen {
             },
             made,
         ))
-    }
-
-    fn ai_key(&self) -> Result<Option<AiKey>, VaultError> {
-        Ok(self.owner.ai_key.lock().unwrap().clone())
-    }
-
-    fn set_ai_key(&mut self, key: Option<&AiKey>) -> Result<(), VaultError> {
-        self.owner.ai_key.lock().unwrap().clone_from(&key.cloned());
-        Ok(())
     }
 
     fn review_key(&mut self) -> Result<(Zeroizing<[u8; 32]>, bool), VaultError> {

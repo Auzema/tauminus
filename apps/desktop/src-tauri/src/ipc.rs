@@ -109,8 +109,8 @@ pub(crate) enum ErrorCode {
     /// This host cannot do it: an old tmux, say. The view takes the
     /// plain way instead.
     Unsupported,
-    /// A setting forbids it, such as a host that does not let the AI
-    /// assistant read its output.
+    /// The state of the session forbids it, such as a transfer that is
+    /// still running.
     NotAllowed,
     /// Another device changed this saved host: the view shows what a
     /// connect to it now does, and the user accepts it first.

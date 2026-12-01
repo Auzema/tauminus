@@ -7,7 +7,6 @@ import { createRoot } from "react-dom/client";
 import { App } from "@/app/App.tsx";
 import { AppShell } from "@/app/shell.ts";
 import {
-  aiClient,
   filesClient,
   tmuxClient,
   forwardsClient,
@@ -54,7 +53,6 @@ const shell = new AppShell({
   files: await filesClient(),
   serial: await serialClient(),
   recordings: await recordingsClient(),
-  ai: await aiClient(),
   tmux: await tmuxClient(),
   zmodem: await zmodemClient(),
   snippets: await snippetsClient(

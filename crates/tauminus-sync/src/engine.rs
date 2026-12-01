@@ -27,7 +27,7 @@ use tauminus_app::ports::{
 };
 use tauminus_store::interchange;
 
-use crate::doc::{Clash, Doc, Record, clashes, stamp_with};
+use crate::doc::{Clash, Doc, Record, clashes, keep_legacy_fields, stamp_with};
 use crate::flat::{Flat, flatten, unflatten};
 use crate::identities;
 use crate::seal::SyncKey;
@@ -107,7 +107,7 @@ impl<'a> PayloadOut<'a> {
     fn of(state: &'a State, now: u64) -> Self {
         Self {
             schema: SCHEMA,
-            hosts_version: interchange::HOSTS_VERSION,
+            hosts_version: interchange::HOSTS_WIRE_VERSION,
             snippets_version: interchange::SNIPPETS_VERSION,
             device: &state.device,
             seq: state.seq,
@@ -795,8 +795,9 @@ impl Inner {
         // The base is the merged state as saved here: a value the checks
         // normalized, or a repair, is a change of this device's, stamped
         // so the others take it too.
-        let (base, normalized) =
-            stamp_with(merged, None, &saved.flat()?, &mut state.clock, now, true);
+        let mut saved_flat = saved.flat()?;
+        keep_legacy_fields(&mut saved_flat, &merged);
+        let (base, normalized) = stamp_with(merged, None, &saved_flat, &mut state.clock, now, true);
         let changed = base != state.doc;
         // An edit of this device's goes out now. A base only the others
         // changed goes out too, a little later: an object holding what was
@@ -1345,14 +1346,9 @@ fn join_docs(
     } else {
         state.doc.clone()
     };
-    let (mut mine, mut changed) = stamp_with(
-        base,
-        staged,
-        &encoded.flat()?,
-        &mut state.clock,
-        now,
-        !first,
-    );
+    let mut flat = encoded.flat()?;
+    keep_legacy_fields(&mut flat, &base);
+    let (mut mine, mut changed) = stamp_with(base, staged, &flat, &mut state.clock, now, !first);
     let mut found = Vec::new();
     if first {
         take_theirs(

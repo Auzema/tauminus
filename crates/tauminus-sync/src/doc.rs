@@ -259,6 +259,30 @@ pub fn stamp(
     stamp_with(base.clone(), None, current, clock, now_ms, tombstones)
 }
 
+/// Flat fields a retired feature wrote and this build no longer models.
+/// The local files drop them, so a record encoded from them lacks the field
+/// and [`stamp`] would read that as a deletion and publish it, changing the
+/// record on a peer that still uses the field.
+const LEGACY_FIELDS: [&str; 1] = ["settings.aiOutput"];
+
+/// Puts back, in `current`, the legacy fields that live records of `base`
+/// hold with a value, so that stamping sees them unchanged. A peer that
+/// clears one still does: its tombstone merges in as any other. O(r).
+pub fn keep_legacy_fields(current: &mut BTreeMap<String, BTreeMap<String, Value>>, base: &Doc) {
+    for (key, values) in current {
+        let Some(record) = base.records.get(key).filter(|r| r.alive()) else {
+            continue;
+        };
+        for field in LEGACY_FIELDS {
+            if let Some(cell) = record.fields.get(field).filter(|c| !c.value.is_null()) {
+                values
+                    .entry(field.to_owned())
+                    .or_insert_with(|| cell.value.clone());
+            }
+        }
+    }
+}
+
 /// [`stamp`], where a value that `staged` holds keeps `staged`'s stamp:
 /// a merge saved here before its base was, so the values it brought are
 /// the other devices', not edits of this one's.

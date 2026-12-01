@@ -21,7 +21,7 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 flate2 = "1.1.10"
 hkdf = "0.13.0"
 # S3: SigV4 signs with HMAC-SHA256; responses list keys in XML. Both
-# already in the tree, as is the HTTP client the AI assistant uses.
+# already in the tree, as is the HTTP client.
 hmac = "0.13"
 quick-xml = "0.42"
 reqwest.workspace = true

@@ -225,7 +225,6 @@ fn layer_violations(metadata: &serde_json::Value) -> Vec<String> {
 /// domain, the app crate nor the desktop shell must be listed here, and adding
 /// one means changing ADR 0003 first (`### Edges between adapters`).
 const ADAPTERS: &[&str] = &[
-    "tauminus-ai",
     "tauminus-charset",
     "tauminus-cli",
     "tauminus-cloud",

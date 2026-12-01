@@ -4,7 +4,6 @@
 //! Composition root: builds the adapters, hands them to the use cases, and
 //! exposes the use cases to the webview as IPC commands.
 
-mod ai;
 mod clipboard;
 mod cloud;
 mod commands;
@@ -68,13 +67,6 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         zmodem::zmodem_choose::<tauri::Wry>,
         zmodem::zmodem_cancel,
         zmodem::zmodem_reveal,
-        ai::ai_settings_get,
-        ai::ai_settings_set,
-        ai::ai_key_set,
-        ai::ai_key_clear,
-        ai::ai_ask,
-        ai::ai_preview,
-        ai::ai_explain,
         commands::session_write_bytes,
         commands::session_resize,
         commands::session_probe,
@@ -252,7 +244,6 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     manage_terminals(app, connector, &sessions);
     let recording_sessions = Arc::clone(&sessions);
     let fill_sessions = Arc::clone(&sessions);
-    let ai_sessions = Arc::clone(&sessions);
     app.manage(sessions);
 
     let store = Arc::new(JsonHostStore::new(config_dir.join("hosts.json")));
@@ -289,7 +280,7 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         _ => None,
     };
     app.manage(fill::FillState(fill));
-    manage_assistant(app, ai_sessions, Arc::clone(&vault), &config_dir, &trust);
+    remove_retired_ai_settings(&config_dir);
     manage_sync(app, &vault, &config_dir, trust);
     app.manage(vault);
     let local = ssh::local_user().unwrap_or_default();
@@ -421,41 +412,14 @@ fn manage_terminals<R: tauri::Runtime>(
     app.manage(SshSessions::new(connector, Arc::clone(sessions)));
 }
 
-/// The AI assistant, off until the user turns it on; it needs the saved
-/// hosts to find whether a session's host lets it read its output.
-fn manage_assistant<R: tauri::Runtime>(
-    app: &tauri::App<R>,
-    sessions: Arc<SessionManager>,
-    vault: Arc<Vault>,
-    config_dir: &std::path::Path,
-    trust: &Result<Arc<tauminus_app::trust::Trust>, String>,
-) {
-    let snippets = match &*app.state::<snippets::Snippets>() {
-        snippets::Snippets::Ready(book) => Some(Arc::clone(book)),
-        snippets::Snippets::Unavailable(_) => None,
-    };
-    let assistant = match &*app.state::<hosts::Hosts>() {
-        hosts::Hosts::Ready(book) => match trust {
-            // Without the review list no saved host lends its output.
-            Err(reason) => Err(reason.clone()),
-            Ok(trust) => tauminus_ai::OpenAiCompatible::new().map(|transport| {
-                Arc::new(
-                    tauminus_app::Assistant::new(
-                        sessions,
-                        Arc::clone(book),
-                        vault,
-                        Arc::new(tauminus_store::JsonAiSettingsStore::new(
-                            config_dir.join("ai.json"),
-                        )),
-                        Arc::new(transport),
-                    )
-                    .with_trust(Arc::clone(trust), snippets),
-                )
-            }),
-        },
-        hosts::Hosts::Unavailable(_) => Err("saved hosts could not be read".to_owned()),
-    };
-    app.manage(ai::AiState(assistant));
+/// Deletes `ai.json`, the settings file of the retired AI assistant. A
+/// file that is already gone is the normal case.
+fn remove_retired_ai_settings(config_dir: &std::path::Path) {
+    if let Err(error) = std::fs::remove_file(config_dir.join("ai.json"))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "could not remove the retired ai.json");
+    }
 }
 
 pub fn run() -> anyhow::Result<()> {

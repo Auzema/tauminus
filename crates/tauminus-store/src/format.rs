@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The file format, versions 1 to 10. Domain types stay free of serde; these types
+//! The file format, versions 1 to 13. Domain types stay free of serde; these types
 //! translate at the boundary and validate everything they read.
 
 use std::path::PathBuf;
@@ -18,24 +18,14 @@ use tauminus_domain::{
 /// build refuses a newer file instead of dropping fields it does not know.
 /// Version 2 adds forwarding rules, version 3 startup snippets, version 4
 /// encodings, version 5 Telnet hosts, version 6 tmux sessions, version 7
-/// Mosh hosts, version 8 highlight sets, version 9 the AI's leave
+/// Mosh hosts, version 8 highlight sets, version 9 the AI assistant's leave
 /// to read output, version 10 tmux windows as tabs, version 11 the agent
-/// a host signs with, and version 12 the cloud instance a host came from;
-/// a file is written as the lowest version that
-/// holds what it has, so a build from before a feature keeps reading files
-/// that do not use it.
-pub(crate) const VERSION: u32 = 12;
-const VERSION_WITHOUT_ORIGIN: u32 = 11;
-const VERSION_WITHOUT_IDENTITY_AGENT: u32 = 10;
-const VERSION_WITHOUT_TMUX_TABS: u32 = 9;
-const VERSION_WITHOUT_AI: u32 = 8;
-const VERSION_WITHOUT_TRIGGERS: u32 = 7;
-const VERSION_WITHOUT_MOSH: u32 = 6;
-const VERSION_WITHOUT_TMUX: u32 = 5;
-const VERSION_WITHOUT_TELNET: u32 = 4;
-const VERSION_WITHOUT_ENCODING: u32 = 3;
-const VERSION_WITHOUT_STARTUP: u32 = 2;
-const VERSION_WITHOUT_FORWARDS: u32 = 1;
+/// a host signs with, and version 12 the cloud instance a host came from.
+/// Version 13 drops the AI assistant's leave: a file of version 9 to 12
+/// is read without it, and every save writes version 13.
+pub(crate) const VERSION: u32 = 13;
+/// The oldest version this build reads.
+const VERSION_OLDEST: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,8 +135,10 @@ struct SettingsRecord {
     identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ai_output: Option<bool>,
+    /// Written by versions 9 to 12 for a feature that no longer exists:
+    /// read and dropped, never written.
+    #[serde(default, rename = "aiOutput", skip_serializing)]
+    _retired: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tmux_tabs: Option<bool>,
     /// A WHATWG label from the list the app offers.
@@ -191,7 +183,6 @@ impl SettingsRecord {
             && self.forward_agent.is_none()
             && self.identity.is_none()
             && self.history.is_none()
-            && self.ai_output.is_none()
             && self.tmux_tabs.is_none()
             && self.encoding.is_none()
             && self.tmux.is_none()
@@ -227,53 +218,18 @@ enum MethodRecord {
 }
 
 pub(crate) fn to_json(inventory: &Inventory) -> Result<Vec<u8>, serde_json::Error> {
-    let identity_agent = inventory
-        .hosts()
-        .any(|h| h.settings.identity_agent.is_some())
-        || inventory
-            .groups()
-            .any(|g| g.settings.identity_agent.is_some());
-    let tmux_tabs = inventory.hosts().any(|h| h.settings.tmux_tabs.is_some())
-        || inventory.groups().any(|g| g.settings.tmux_tabs.is_some());
-    let ai = inventory.hosts().any(|h| h.settings.ai_output.is_some())
-        || inventory.groups().any(|g| g.settings.ai_output.is_some());
-    let triggers = inventory.hosts().any(|h| !h.settings.triggers.is_empty())
-        || inventory.groups().any(|g| !g.settings.triggers.is_empty());
-    let mosh = inventory.hosts().any(|h| h.protocol == Protocol::Mosh);
-    let tmux = inventory.hosts().any(|h| h.settings.tmux.is_some())
-        || inventory.groups().any(|g| g.settings.tmux.is_some());
-    let telnet = inventory.hosts().any(|h| h.protocol == Protocol::Telnet);
-    let encoding = inventory.hosts().any(|h| h.settings.encoding.is_some())
-        || inventory.groups().any(|g| g.settings.encoding.is_some());
-    let startup = inventory.hosts().any(|h| !h.startup.is_empty());
-    let forwards = inventory.hosts().any(|h| !h.forwards.is_empty());
-    let origin = inventory.hosts().any(|h| h.origin.is_some());
+    to_json_at(inventory, VERSION)
+}
+
+/// As [`to_json`], with `version` in the file. The records are the same:
+/// version 13 only dropped an optional field, so a reader of version 12
+/// reads them.
+pub(crate) fn to_json_at(
+    inventory: &Inventory,
+    version: u32,
+) -> Result<Vec<u8>, serde_json::Error> {
     let file = File {
-        version: if origin {
-            VERSION
-        } else if identity_agent {
-            VERSION_WITHOUT_ORIGIN
-        } else if tmux_tabs {
-            VERSION_WITHOUT_IDENTITY_AGENT
-        } else if ai {
-            VERSION_WITHOUT_TMUX_TABS
-        } else if triggers {
-            VERSION_WITHOUT_AI
-        } else if mosh {
-            VERSION_WITHOUT_TRIGGERS
-        } else if tmux {
-            VERSION_WITHOUT_MOSH
-        } else if telnet {
-            VERSION_WITHOUT_TMUX
-        } else if encoding {
-            VERSION_WITHOUT_TELNET
-        } else if startup {
-            VERSION_WITHOUT_ENCODING
-        } else if forwards {
-            VERSION_WITHOUT_STARTUP
-        } else {
-            VERSION_WITHOUT_FORWARDS
-        },
+        version,
         groups: inventory
             .groups()
             .map(|g| GroupRecord {
@@ -317,7 +273,7 @@ pub(crate) fn from_json(bytes: &[u8]) -> Result<Inventory, String> {
 /// checks across them. O(n).
 pub(crate) fn parts(bytes: &[u8]) -> Result<(Vec<Group>, Vec<Host>), String> {
     let file: File = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if !(VERSION_WITHOUT_FORWARDS..=VERSION).contains(&file.version) {
+    if !(VERSION_OLDEST..=VERSION).contains(&file.version) {
         return Err(format!(
             "it is version {}, and this build reads version {VERSION}; update Tauminus",
             file.version
@@ -439,7 +395,7 @@ fn settings_record(s: &Settings) -> SettingsRecord {
         forward_agent: s.forward_agent,
         identity: s.identity.as_ref().map(ToString::to_string),
         history: s.history,
-        ai_output: s.ai_output,
+        _retired: None,
         tmux_tabs: s.tmux_tabs,
         encoding: s.encoding.map(|e| e.label().to_owned()),
         tmux: s.tmux.as_ref().map(|t| {
@@ -544,7 +500,6 @@ fn settings(r: SettingsRecord) -> Result<Settings, String> {
         guard: guard(r.guard)?,
         forward_agent: r.forward_agent,
         history: r.history,
-        ai_output: r.ai_output,
         tmux_tabs: r.tmux_tabs,
         encoding: r
             .encoding

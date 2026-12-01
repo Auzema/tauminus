@@ -75,10 +75,6 @@ pub(crate) struct SettingsSpec {
     /// Record commands in the history; `null` inherits (on at the root).
     #[serde(default)]
     pub(crate) history: Option<bool>,
-    /// Let the AI assistant read this host's output; `null` inherits (off
-    /// at the root).
-    #[serde(default)]
-    pub(crate) ai_output: Option<bool>,
     /// Show the tmux session's windows as tabs; `null` inherits (off at
     /// the root).
     #[serde(default)]
@@ -442,7 +438,6 @@ fn settings_spec(s: &Settings) -> SettingsSpec {
         identity_agent: s.identity_agent.as_ref().map(IdentityAgent::to_config),
         forward_agent: s.forward_agent,
         history: s.history,
-        ai_output: s.ai_output,
         tmux_tabs: s.tmux_tabs,
         encoding: s.encoding.map(EncodingSpec::from),
         tmux: s.tmux.as_ref().map(|t| {
@@ -613,7 +608,6 @@ fn settings(spec: SettingsSpec) -> Result<Settings, CommandError> {
         guard: guard_settings(spec.guard)?,
         forward_agent: spec.forward_agent,
         history: spec.history,
-        ai_output: spec.ai_output,
         tmux_tabs: spec.tmux_tabs,
         encoding: spec.encoding.map(Encoding::from),
         tmux: tmux(spec.tmux)?,

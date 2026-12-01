@@ -5657,21 +5657,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
-name = "tauminus-ai"
-version = "0.0.0"
-dependencies = [
- "reqwest",
- "rustls",
- "rustls-platform-verifier",
- "serde",
- "serde_json",
- "tauminus-app",
- "tauminus-domain",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "tauminus-app"
 version = "0.0.0"
 dependencies = [
@@ -5725,7 +5710,6 @@ dependencies = [
  "serde_json",
  "specta",
  "specta-typescript",
- "tauminus-ai",
  "tauminus-app",
  "tauminus-cli",
  "tauminus-cloud",

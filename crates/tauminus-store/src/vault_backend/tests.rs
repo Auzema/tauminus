@@ -454,27 +454,28 @@ fn recording_keys_are_made_once_and_outlive_a_password_change() {
 }
 
 #[test]
-fn the_ai_key_is_kept_with_its_origin_and_can_be_removed() {
-    use tauminus_app::vault::AiKey;
+fn a_retired_ai_key_record_unlocks_and_is_gone_after_the_next_save() {
     let (_dir, backend) = backend(Arc::default());
-    let mut open = backend.create(&secret("correct horse")).unwrap();
-    assert!(open.ai_key().unwrap().is_none());
-    open.set_ai_key(Some(&AiKey {
-        origin: "https://api.openai.com".into(),
-        key: secret("sk-test"),
-    }))
-    .unwrap();
-    open.save().unwrap();
+    backend
+        .create(&secret("correct horse"))
+        .unwrap()
+        .save()
+        .unwrap();
+    // Written as an older build wrote it: the record is in the file.
+    let mut raw = backend.file.open_with_password(b"correct horse").unwrap();
+    raw.put("ai-key", b"https://api.example\0sk-test".to_vec())
+        .unwrap();
+    raw.save(&backend.file).unwrap();
+    let has_record = || {
+        let raw = backend.file.open_with_password(b"correct horse").unwrap();
+        raw.get("ai-key").is_some()
+    };
+    assert!(has_record());
     let mut open = backend.unlock(&secret("correct horse")).unwrap();
-    let key = open.ai_key().unwrap().unwrap();
-    assert_eq!(key.origin, "https://api.openai.com");
-    assert_eq!(key.key.as_str(), "sk-test");
     assert!(open.identities().unwrap().is_empty(), "not an identity");
-    assert!(!format!("{key:?}").contains("sk-test"));
-    open.set_ai_key(None).unwrap();
+    assert!(has_record(), "unlocking alone does not rewrite the file");
     open.save().unwrap();
-    let open = backend.unlock(&secret("correct horse")).unwrap();
-    assert!(open.ai_key().unwrap().is_none());
+    assert!(!has_record());
 }
 
 #[test]

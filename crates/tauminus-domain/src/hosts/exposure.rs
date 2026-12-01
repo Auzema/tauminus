@@ -91,7 +91,6 @@ fn settings_lines(out: &mut Vec<Exposed>, level: usize, place: &str, settings: &
         env,
         identity,
         history,
-        ai_output,
         encoding,
         tmux,
         tmux_tabs,
@@ -124,7 +123,6 @@ fn settings_lines(out: &mut Vec<Exposed>, level: usize, place: &str, settings: &
         forward_agent,
         identity,
         history,
-        ai_output,
         encoding,
         tmux,
         tmux_tabs

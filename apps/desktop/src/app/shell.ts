@@ -33,7 +33,6 @@ import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { HighlightSource } from "@/features/terminal/highlighter.ts";
 import type {
   ImportKind,
-  AiClient,
   FilesClient,
   ForwardsClient,
   HistoryClient,
@@ -116,22 +115,12 @@ export const ACTION_LABELS: Record<Action, string> = {
   "triggers.open": "Highlight sets and triggers",
   "captures.open": "Captured lines: what trigger rules kept",
   "terminal.fillPassword": "Type this host's password at its prompt",
-  "ai.ask": "Ask AI for a command",
-  "ai.explain": "Explain this pane's output with AI",
-  "ai.settings": "AI assistant settings",
   "terminal.complete": "Complete the command being typed",
   "tmux.newWindow": "New tmux window",
   "tmux.detach": "Detach from tmux, leaving its windows running",
   "updates.check": "Check for updates",
   "updates.auto": "Check for updates at start: turn on or off",
 };
-
-export interface AssistantOpen {
-  mode: "ask" | "explain" | "settings";
-  pane: PaneId | undefined;
-  /** The pane's session when the dialog opened; none for settings alone. */
-  session: number | undefined;
-}
 
 interface ShellState {
   paletteOpen: boolean;
@@ -146,11 +135,6 @@ interface ShellState {
   recordingsOpen: boolean;
   triggersOpen: boolean;
   capturesOpen: boolean;
-  /**
-   * The AI assistant's dialog, and the pane it was opened from: its
-   * session is what it asks about, and where a command may be put.
-   */
-  assistant: AssistantOpen | undefined;
   /**
    * A snippet waiting for its placeholders to be filled in, and the saved
    * hosts to run it on, if it runs on hosts rather than the focused pane.
@@ -209,8 +193,6 @@ export class AppShell {
   readonly serial: SerialClient | undefined;
   /** Session recordings, when this window keeps them. */
   readonly recordings: RecordingsClient | undefined;
-  /** The AI assistant, when this window has a backend for it. */
-  readonly ai: AiClient | undefined;
   /** Files hosts send with `sz`, for every pane. */
   readonly zmodem: ZmodemHub | undefined;
   readonly #tmuxClient: TmuxClient | undefined;
@@ -269,7 +251,6 @@ export class AppShell {
     triggers?: TriggersClient;
     serial?: SerialClient;
     recordings?: RecordingsClient;
-    ai?: AiClient;
     tmux?: TmuxClient;
     zmodem?: ZmodemClient;
     renderer?: RendererPreference;
@@ -320,7 +301,6 @@ export class AppShell {
     this.workspaces = new SavedWorkspaces(options.storage);
     this.serial = options.serial;
     this.recordings = options.recordings;
-    this.ai = options.ai;
     this.zmodem = options.zmodem ? new ZmodemHub(options.zmodem) : undefined;
     this.#tmuxClient = options.tmux;
     this.#state = {
@@ -336,7 +316,6 @@ export class AppShell {
       recordingsOpen: false,
       triggersOpen: false,
       capturesOpen: false,
-      assistant: undefined,
       snippetToFill: undefined,
       snippetHosts: undefined,
       files: undefined,
@@ -525,36 +504,6 @@ export class AppShell {
     if (!this.forwards) return;
     this.setForwardsOpen(true);
     void this.forwards.toggle(hostId, ruleId);
-  }
-
-  /**
-   * Opens the AI assistant on the focused pane. Asking and explaining need
-   * a pane with a session; settings do not.
-   */
-  openAssistant(mode: AssistantOpen["mode"]): void {
-    if (!this.ai) return;
-    const pane = this.workspace.activeTab?.focused;
-    const session = pane ? this.workspace.terminal(pane)?.sessionId : undefined;
-    const usable = mode === "settings" || session !== undefined;
-    this.#set({
-      ...this.#state,
-      assistant: { mode: usable ? mode : "settings", pane, session },
-    });
-  }
-
-  closeAssistant(): void {
-    if (!this.#state.assistant) return;
-    this.#set({ ...this.#state, assistant: undefined });
-    this.#focusActivePane();
-  }
-
-  /**
-   * Puts an AI's command on `pane`'s line without Enter; `false` when the
-   * pane is gone or not at a prompt, and nothing was typed.
-   */
-  insertSuggestion(pane: PaneId | undefined, command: string): boolean {
-    const controller = pane ? this.workspace.terminal(pane) : undefined;
-    return controller?.insertCommand(command) ?? false;
   }
 
   /**
@@ -1453,15 +1402,6 @@ export class AppShell {
         return;
       case "terminal.fillPassword":
         this.#fillPassword();
-        return;
-      case "ai.ask":
-        this.openAssistant("ask");
-        return;
-      case "ai.explain":
-        this.openAssistant("explain");
-        return;
-      case "ai.settings":
-        this.openAssistant("settings");
         return;
       case "updates.check":
         void this.updates?.check();

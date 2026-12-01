@@ -8,7 +8,6 @@
 //! commands. Nothing in this crate knows about Tauri or a specific transport
 //! library.
 
-mod ai;
 pub mod cloud;
 mod connections;
 #[cfg(test)]
@@ -33,7 +32,6 @@ mod triggers;
 pub mod trust;
 pub mod vault;
 
-pub use ai::{AiSettings, AiSettingsInput, Assistant, AssistantError, Preview, Reply};
 pub use connections::{Connections, Login, LoginError};
 pub use files::{
     Direction, Files, FilesError, MAX_RUNNING, MAX_SESSIONS, PER_SESSION, TransferState,

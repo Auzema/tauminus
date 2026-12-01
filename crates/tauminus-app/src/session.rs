@@ -117,7 +117,7 @@ struct SessionControl {
     tap: TapSlot,
     /// Bytes of output the session has shown.
     received: AtomicU64,
-    /// The last of it: a prompt, or what the AI assistant may explain.
+    /// The last of it: the prompt a password fill looks for.
     recent: Mutex<Recent>,
     /// `received` when a password was last filled. 0 at first, which no
     /// fill sees: a fill needs a prompt, so output.

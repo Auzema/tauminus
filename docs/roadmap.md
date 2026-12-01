@@ -204,7 +204,7 @@ Goal: beat Termius Pro.
 - [x] Highlight sets per host and group
 - [x] Autocomplete from forked Fig specs for bash and zsh hosts whose shell marks its prompt (OSC 133)
 - [x] Password suggestion at detected prompts from identities
-- [x] AI assistant, off by default: text to command, explain error; user key or local model; every command passes the prod guard
+- [x] ~~AI assistant, off by default: text to command, explain error; user key or local model; every command passes the prod guard~~ Removed in the rebuild (EPIC #91, issue #95); see [ADR 0022](adr/0022-ai-assistant.md).
 - [x] `tmux` control mode: `tmux` windows as native tabs (tmux 3.2+, one pane per window)
 - [x] FIDO2 `sk-` keys through the agent: `ed25519-sk` and `ecdsa-sk` log in, tested in CI with OpenSSH's test provider (`ci/sk-agent.sh`)
 - [x] Direct FIDO2 signing with `ctap-hid-fido2`, with no agent, on Linux and macOS; Windows signs through the agent (ADR 0027)

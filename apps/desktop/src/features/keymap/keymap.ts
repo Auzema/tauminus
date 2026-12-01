@@ -59,9 +59,6 @@ export type Action =
   | "triggers.open"
   | "captures.open"
   | "terminal.fillPassword"
-  | "ai.ask"
-  | "ai.explain"
-  | "ai.settings"
   | "terminal.complete"
   | "tmux.newWindow"
   | "tmux.detach"
@@ -112,9 +109,6 @@ export const ACTIONS: readonly Action[] = [
   "triggers.open",
   "captures.open",
   "terminal.fillPassword",
-  "ai.ask",
-  "ai.explain",
-  "ai.settings",
   "terminal.complete",
   "tmux.newWindow",
   "tmux.detach",
@@ -171,9 +165,6 @@ const OTHER: Bindings = {
   "triggers.open": [],
   "captures.open": [],
   "terminal.fillPassword": ["ctrl+shift+l"],
-  "ai.ask": [],
-  "ai.explain": [],
-  "ai.settings": [],
   // Not Ctrl+Space, which sends NUL (set-mark in Emacs keys); never Tab.
   "terminal.complete": ["ctrl+shift+space"],
   "tmux.newWindow": [],
@@ -227,9 +218,6 @@ const MAC: Bindings = {
   "triggers.open": [],
   "captures.open": [],
   "terminal.fillPassword": ["meta+shift+l"],
-  "ai.ask": [],
-  "ai.explain": [],
-  "ai.settings": [],
   // Not Ctrl+Space, which sends NUL (set-mark in Emacs keys); never Tab.
   "terminal.complete": ["ctrl+shift+space"],
   "tmux.newWindow": [],

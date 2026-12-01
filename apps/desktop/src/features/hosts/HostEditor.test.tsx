@@ -65,7 +65,6 @@ describe("withSession", () => {
     const settings = {
       forwardAgent: true,
       history: false,
-      aiOutput: true,
       tmuxTabs: true,
       encoding: "Shift_JIS" as const,
       tmux: "work",
@@ -78,7 +77,6 @@ describe("withSession", () => {
     expect(withSession(settings, sessionFields({}))).toEqual({
       forwardAgent: null,
       history: null,
-      aiOutput: null,
       tmuxTabs: null,
       encoding: null,
       tmux: null,
@@ -92,7 +90,6 @@ describe("withSession", () => {
       {
         forwardAgent: "inherit",
         history: "inherit",
-        aiOutput: "inherit",
         tmuxTabs: "inherit",
         encoding: "inherit",
         tmux: "inherit",
@@ -114,7 +111,6 @@ describe("withSession", () => {
         {
           forwardAgent: "inherit",
           history: "inherit",
-          aiOutput: "inherit",
           tmuxTabs: "inherit",
           encoding: "inherit",
           tmux: "inherit",
@@ -128,7 +124,6 @@ describe("withSession", () => {
         {
           forwardAgent: "inherit",
           history: "inherit",
-          aiOutput: "inherit",
           tmuxTabs: "inherit",
           encoding: "inherit",
           tmux: "inherit",

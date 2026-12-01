@@ -7,12 +7,13 @@
 
 use tauminus_domain::{Inventory, Library, Repair};
 
-/// `inventory` as `hosts.json` holds it. O(H + G).
+/// `inventory` as the sync wire holds it: version [`HOSTS_WIRE_VERSION`], so
+/// a peer that reads up to version 12 accepts it. O(H + G).
 ///
 /// # Errors
 /// Serialization failing, which it does not for a valid inventory.
 pub fn hosts_to_json(inventory: &Inventory) -> Result<Vec<u8>, String> {
-    crate::format::to_json(inventory).map_err(|e| e.to_string())
+    crate::format::to_json_at(inventory, HOSTS_WIRE_VERSION).map_err(|e| e.to_string())
 }
 
 /// The inventory `hosts.json`'s JSON holds, repaired where a merge broke
@@ -42,8 +43,12 @@ pub fn snippets_from_json(bytes: &[u8]) -> Result<Library, String> {
     crate::snippets::from_json(bytes)
 }
 
-/// The newest `hosts.json` version this build reads and writes.
+/// The newest `hosts.json` version this build reads and writes on disk.
 pub const HOSTS_VERSION: u32 = crate::format::VERSION;
+/// The hosts version written to other devices: the last one a build from
+/// before the AI assistant's removal reads. Version 13 changed no record
+/// but dropped an optional field, so the wire stays at 12.
+pub const HOSTS_WIRE_VERSION: u32 = 12;
 /// The newest `snippets.json` version this build reads and writes.
 pub const SNIPPETS_VERSION: u32 = crate::snippets::VERSION;
 
@@ -83,8 +88,7 @@ mod tests {
         host.group = Some(GroupId::parse("g1").unwrap());
         inventory.put_host(host).unwrap();
         let bytes = hosts_to_json(&inventory).unwrap();
-        // The oldest version that holds what the list has.
-        assert!(hosts_version(&bytes).is_some_and(|v| v <= u64::from(HOSTS_VERSION)));
+        assert_eq!(hosts_version(&bytes), Some(u64::from(HOSTS_WIRE_VERSION)));
         assert_eq!(hosts_from_json(&bytes).unwrap(), (inventory, vec![]));
 
         let mut library = Library::default();
@@ -101,6 +105,39 @@ mod tests {
             .unwrap();
         let bytes = snippets_to_json(&library).unwrap();
         assert_eq!(snippets_from_json(&bytes).unwrap(), library);
+    }
+
+    #[test]
+    fn a_snapshot_is_version_12_and_carries_no_ai_output() {
+        let mut inventory = Inventory::default();
+        inventory.put_group(group("g1", None)).unwrap();
+        let bytes = hosts_to_json(&inventory).unwrap();
+        // A reader that only knows format 12 refuses anything newer.
+        assert_eq!(hosts_version(&bytes), Some(12));
+        assert!(!String::from_utf8(bytes).unwrap().contains("aiOutput"));
+    }
+
+    #[test]
+    fn a_format_12_document_with_ai_output_reads_without_it() {
+        let document = br#"{"version": 12, "groups": [{"id": "g1", "name": "g1", "settings": {"aiOutput": true}}], "hosts": [{"id": "h1", "label": "db", "address": "db.internal", "group": "g1", "settings": {"aiOutput": true, "user": "root"}}]}"#;
+        let (inventory, repairs) = hosts_from_json(document).unwrap();
+        assert_eq!(repairs, vec![]);
+        assert_eq!(inventory.hosts().count(), 1);
+        let again = String::from_utf8(hosts_to_json(&inventory).unwrap()).unwrap();
+        assert!(!again.contains("aiOutput"));
+        assert!(again.contains("root"));
+    }
+
+    #[test]
+    fn an_older_device_s_hosts_document_with_the_retired_leave_reads_without_it() {
+        let document = br#"{"version": 9, "groups": [{"id": "g1", "name": "g1", "settings": {"aiOutput": true}}], "hosts": [{"id": "h1", "label": "db", "address": "db.internal", "group": "g1", "settings": {"aiOutput": false}}]}"#;
+        assert_eq!(hosts_version(document), Some(9));
+        let (inventory, repairs) = hosts_from_json(document).unwrap();
+        assert_eq!(repairs, vec![]);
+        assert_eq!(inventory.hosts().count(), 1);
+        assert_eq!(inventory.groups().count(), 1);
+        let again = hosts_to_json(&inventory).unwrap();
+        assert!(!String::from_utf8(again).unwrap().contains("aiOutput"));
     }
 
     #[test]
