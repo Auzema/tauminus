@@ -1,6 +1,7 @@
 # ADR 0042: Device state lives in a local database; projects and settings sync as documents
 
-- Status: accepted, amended 2026-12-01 (install runs)
+- Status: accepted, amended 2026-12-01 (install runs; editor save cleanup
+  records)
 - Date: 2026-12-01
 
 ## Context
@@ -204,3 +205,21 @@ dialog), `argv_digest`, `started_at`, `ended_at` and `outcome` (`succeeded`,
 `failed` or `interrupted`). The row is written before the first command. A row
 with no `ended_at` at the next start becomes `interrupted`. The table holds no
 log text. It never syncs. Deleting the host removes its rows.
+
+## Amendment: editor save cleanup records
+
+2026-12-01, for the M7 editor ([ADR 0041](0041-editor.md), amended in the
+same change). The list of what `state.db` holds gains one row type.
+
+- A cleanup record names a staged file that a save may leave on a host:
+  host id, target path, staged path and creation time. The editor writes it
+  before it creates the staged file (`.<name>.tauminus-save-<random>`) and
+  deletes it once the staged file is renamed onto the target or removed.
+- The next save of the same target removes the staged paths recorded for it,
+  after `lstat` shows a regular file with that name, and never the path of a
+  save in flight. The record survives a restart.
+- At most 8 records exist per target. Past that no record is written, and the
+  Not saved message names the leftover.
+- A record holds paths and times and no file contents or secret, so the file
+  needs no cipher. It is device state: it never syncs, and deleting a host
+  deletes its records without touching the host.

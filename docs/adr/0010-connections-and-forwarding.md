@@ -1,6 +1,7 @@
 # ADR 0010: Shared SSH connections, port forwarding, and SFTP
 
-- Status: accepted, amended 2026-12-01 (the transfer queue and the tunnel model)
+- Status: accepted, amended 2026-12-01 (the transfer queue and the tunnel model;
+  file access for the editor and the tree)
 - Date: 2026-10-23
 
 ## Context
@@ -474,3 +475,96 @@ rule differs from the running one.
   platform, each tested with a fake listener.
 - Each item above needs tests in the changes that implement it (`M8-02` for the
   queue, `M8-07` for tunnels).
+
+## Amendment: file access for the editor and the tree (M7)
+
+2026-12-01, for milestone M7. The decisions above stand. M7 adds a second user of SFTP: the file tree, the
+editor and Git status of a project ([ADR 0041](0041-editor.md), amended in
+the same change). This section says which connection they use and what they do when
+it ends.
+
+### The shared connection
+
+- File access for a saved host uses the host's shared connection, the entry
+  `Connections` keeps for that saved host id. It does not open a login of its
+  own and never borrows a shell's connection, which a shell does not share
+  (above). It takes a lease on the same `Connection` that forwards and
+  transfers hold, so one login serves all of them while it lives.
+- `ProjectFiles` opens one SFTP session per host for browsing and editing,
+  separate from the sessions of transfers. A listing or a save is then not
+  queued behind a transfer's requests on its own session. The sessions still
+  share the connection's window, so a bulk transfer or forward slows them, as
+  this ADR already records for listings.
+- That session is closed after 5 minutes without a request, and when the host
+  has no project view open. The lease then drops. A later request reopens it
+  through `Connections`.
+- Reuse rules are the ones above: the connection is reused only while it is
+  open and the host resolves to the same target and identity, a locked vault
+  stops reuse, and two requests at once share one login. A host with a shell
+  open and no forward or transfer logs in once more for file access, which on
+  a host with one-time codes means a second prompt. The cost is the one this
+  ADR already states for SFTP and forwards.
+- Project files exist for saved hosts and for This computer. An ad hoc target
+  from the connect dialog is never reused (above), so it has no project and no
+  file tree.
+- Requests keep the 30 s timer of this ADR. A listing keeps its limits: 100 000
+  entries, 32 MiB of names, names over 4 KiB skipped.
+
+### This computer
+
+A project on This computer reads and writes the local file system directly
+from the backend. It opens no SSH connection, no loopback login and no SFTP
+session, and `Connections` has no entry for it. It passes the same contract
+tests as the SFTP implementation. Local paths come from the user and the
+project, never from a server, so the name checks for server-chosen names do
+not apply to them. The name checks do apply to names that SFTP returns.
+
+The app layer keeps depending on tokio `sync` only. The local implementation
+and the SFTP implementation of the file port sit in adapter crates, and
+`cargo xtask deps` stays the check.
+
+### When the connection ends
+
+- The `watch` of the connection fires, every request in flight fails with the
+  closed error, and the tree and the editor show the host as not connected with
+  Reconnect. The tree keeps its last listing on screen, marked as not current.
+- Reads and listings are retried by the user (Retry, Reconnect). Nothing is
+  retried by itself.
+- A write is never replayed after a loss. Transfers resume after 2, 5 and 10 s
+  because a partial copy and a record let them continue safely. A save has the
+  buffer as its source and the user as its trigger. A save that was in flight
+  ends as Not saved, and ADR 0041 lists what can remain on the host.
+- Reconnect goes through `Connections`, so it asks for a password or a code
+  only when the vault or the host requires it, and a refused or cancelled
+  login stops the retries of the whole host, as for transfers.
+
+### Replacing a file
+
+- `rename` keeps its rule: it never replaces a file. A rename the user asks for
+  in the tree still never replaces unless the user answers Replace to the
+  conflict question (ADR 0041).
+- The editor replaces a file only with `posix-rename@openssh.com` on a staged
+  file, which the server applies atomically. The session records whether the
+  server advertised it when SFTP opened (`posix_rename`).
+- The removal-then-rename fallback in `rename_over` stays for uploads, where a
+  partial copy and a record let a failed finish be repeated. The editor does
+  not call it. When the extension is missing, the file port returns
+  `CannotReplace`, the staged file is removed and the original is untouched.
+- The editor's staged file is `.<name>.tauminus-save-<random>`, created with
+  `EXCL` and mode 0600, in the target's folder. It follows the upload rules of
+  this ADR: no write through a link planted at the name, the final mode set on
+  the handle, no setuid, setgid or sticky bit. A resume record does not exist
+  for it, since a failed save starts again from the buffer.
+
+### Consequences
+
+- A project's Files tab keeps a connection alive while it is in use, up to 5
+  minutes after its last request. A server with a low `MaxSessions` sees one
+  more channel per host with a project open. Ten exec channels per connection
+  is the common limit (plan decision D47), and Git status takes one for the
+  duration of a call.
+- File access and forwards share fate, as the Consequences above say. A broken
+  connection stops the tree, the editor and the tunnels together, and each
+  reports it.
+- The editor's save is slower on a connection a bulk transfer fills. The share
+  floor mentioned under SFTP is the step to take if that proves too slow.
