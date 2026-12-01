@@ -1,0 +1,538 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The contract every [`StateStore`] passes. It is written once here and
+//! run against the in-memory fake and the SQLite adapter by
+//! [`state_store_contract_tests!`](crate::state_store_contract_tests).
+//!
+//! Each scenario takes a fresh, empty store.
+
+#![allow(
+    clippy::assert_is_empty,
+    reason = "assert_eq! on a list needs a typed empty array; is_empty reads better"
+)]
+
+use std::sync::Arc;
+
+use super::{
+    DeviceClass, InventoryCacheRecord, MAX_LAYOUT_BYTES, MAX_PANE_TREE_BYTES, MAX_RECENT_KINDS,
+    MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES, RecentRecord, SessionRecord, StateError,
+    StateStore, TabRecord, WorkspaceRecord,
+};
+
+/// A store and whatever must outlive it (a temporary folder).
+pub type Fixture = (Arc<dyn StateStore>, Box<dyn std::any::Any + Send>);
+
+/// Writes one test per scenario. `$make` is an expression of type
+/// `fn() -> Fixture`.
+#[macro_export]
+macro_rules! state_store_contract_tests {
+    ($make:expr) => {
+        $crate::state_store_contract_tests!(@list $make;
+            workspaces_round_trip,
+            tabs_round_trip,
+            pane_trees_round_trip,
+            layouts_round_trip,
+            settings_round_trip,
+            sessions_round_trip,
+            seen_marks_never_decrease,
+            mappings_round_trip,
+            inventory_round_trip,
+            recents_move_to_front_and_keep_the_newest,
+            a_fresh_store_has_no_notice,
+            writes_over_a_bound_are_refused,
+            empty_keys_are_refused,
+            writes_apply_in_the_order_they_were_made,
+            concurrent_tasks_lose_no_update
+        );
+    };
+    (@list $make:expr; $($name:ident),* $(,)?) => {
+        $(
+            #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn $name() {
+                let (store, _guard) = ($make)();
+                $crate::state::contract::$name(store).await;
+            }
+        )*
+    };
+}
+
+fn workspace(id: &str, position: u32) -> WorkspaceRecord {
+    WorkspaceRecord {
+        id: id.into(),
+        name: format!("Workspace {id}"),
+        position,
+        active_tab: None,
+    }
+}
+
+fn tab(id: &str, workspace_id: &str, position: u32) -> TabRecord {
+    TabRecord {
+        id: id.into(),
+        workspace_id: workspace_id.into(),
+        position,
+        host_id: Some("host-1".into()),
+        project_id: Some("project-1".into()),
+        folder: Some("/srv/app".into()),
+        title: format!("Tab {id}"),
+        session_id: None,
+    }
+}
+
+fn session(id: &str) -> SessionRecord {
+    SessionRecord {
+        id: id.into(),
+        host_id: "host-1".into(),
+        kind: "agent".into(),
+        status: Some("running".into()),
+        created_ms: 1_000,
+        updated_ms: 2_000,
+    }
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn workspaces_round_trip(store: Arc<dyn StateStore>) {
+    assert!(store.workspaces().await.unwrap().is_empty());
+    store.put_workspace(workspace("b", 1)).await.unwrap();
+    store.put_workspace(workspace("a", 2)).await.unwrap();
+    let mut with_active = workspace("c", 0);
+    with_active.active_tab = Some("t1".into());
+    store.put_workspace(with_active.clone()).await.unwrap();
+    let ids: Vec<String> = store
+        .workspaces()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    assert_eq!(ids, ["c", "b", "a"], "position order");
+    assert_eq!(store.workspaces().await.unwrap()[0], with_active);
+
+    let mut renamed = workspace("b", 1);
+    renamed.name = "Renamed".into();
+    store.put_workspace(renamed.clone()).await.unwrap();
+    assert_eq!(store.workspaces().await.unwrap()[1], renamed);
+    assert_eq!(store.workspaces().await.unwrap().len(), 3);
+
+    assert!(store.delete_workspace("b".into()).await.unwrap());
+    assert!(!store.delete_workspace("b".into()).await.unwrap());
+    assert_eq!(store.workspaces().await.unwrap().len(), 2);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn tabs_round_trip(store: Arc<dyn StateStore>) {
+    assert_eq!(
+        store.put_tab(tab("t1", "nope", 0)).await,
+        Err(StateError::Missing("workspace"))
+    );
+    store.put_workspace(workspace("w1", 0)).await.unwrap();
+    store.put_workspace(workspace("w2", 1)).await.unwrap();
+    store.put_tab(tab("t2", "w1", 1)).await.unwrap();
+    store.put_tab(tab("t1", "w1", 0)).await.unwrap();
+    let mut bare = tab("t3", "w2", 0);
+    bare.host_id = None;
+    bare.project_id = None;
+    bare.folder = None;
+    bare.session_id = Some("s1".into());
+    store.put_tab(bare.clone()).await.unwrap();
+
+    let first: Vec<String> = store
+        .tabs("w1".into())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(first, ["t1", "t2"]);
+    assert_eq!(store.tabs("w2".into()).await.unwrap(), [bare]);
+    let all: Vec<String> = store
+        .all_tabs()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(all, ["t1", "t2", "t3"]);
+
+    let mut moved = tab("t1", "w1", 5);
+    moved.title = "Moved".into();
+    store.put_tab(moved.clone()).await.unwrap();
+    assert_eq!(store.tabs("w1".into()).await.unwrap()[1], moved);
+
+    store.put_pane_tree("t1".into(), "{}".into()).await.unwrap();
+    assert!(store.delete_tab("t1".into()).await.unwrap());
+    assert!(!store.delete_tab("t1".into()).await.unwrap());
+    assert_eq!(store.pane_tree("t1".into()).await.unwrap(), None);
+
+    store.put_pane_tree("t2".into(), "{}".into()).await.unwrap();
+    assert!(store.delete_workspace("w1".into()).await.unwrap());
+    assert!(store.tabs("w1".into()).await.unwrap().is_empty());
+    assert_eq!(store.pane_tree("t2".into()).await.unwrap(), None);
+    assert_eq!(store.all_tabs().await.unwrap().len(), 1);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn pane_trees_round_trip(store: Arc<dyn StateStore>) {
+    assert_eq!(
+        store.put_pane_tree("t1".into(), "{}".into()).await,
+        Err(StateError::Missing("tab"))
+    );
+    store.put_workspace(workspace("w1", 0)).await.unwrap();
+    store.put_tab(tab("t1", "w1", 0)).await.unwrap();
+    assert_eq!(store.pane_tree("t1".into()).await.unwrap(), None);
+    let tree = r#"{"split":"row","children":["ä","đ"]}"#.to_string();
+    store
+        .put_pane_tree("t1".into(), tree.clone())
+        .await
+        .unwrap();
+    assert_eq!(store.pane_tree("t1".into()).await.unwrap(), Some(tree));
+    store
+        .put_pane_tree("t1".into(), "{\"v\":2}".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.pane_tree("t1".into()).await.unwrap().as_deref(),
+        Some("{\"v\":2}")
+    );
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn layouts_round_trip(store: Arc<dyn StateStore>) {
+    assert_eq!(store.layout(DeviceClass::Desktop).await.unwrap(), None);
+    store
+        .put_layout(DeviceClass::Desktop, "{\"sidebar\":280}".into())
+        .await
+        .unwrap();
+    assert_eq!(store.layout(DeviceClass::Phone).await.unwrap(), None);
+    store
+        .put_layout(DeviceClass::Phone, "{\"sheet\":1}".into())
+        .await
+        .unwrap();
+    store
+        .put_layout(DeviceClass::Desktop, "{\"sidebar\":300}".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.layout(DeviceClass::Desktop).await.unwrap().as_deref(),
+        Some("{\"sidebar\":300}")
+    );
+    assert_eq!(
+        store.layout(DeviceClass::Phone).await.unwrap().as_deref(),
+        Some("{\"sheet\":1}")
+    );
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn settings_round_trip(store: Arc<dyn StateStore>) {
+    assert_eq!(store.setting("font".into()).await.unwrap(), None);
+    store
+        .put_setting("zoom".into(), "110".into())
+        .await
+        .unwrap();
+    store
+        .put_setting("font".into(), "mono".into())
+        .await
+        .unwrap();
+    store
+        .put_setting("font".into(), "serif".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.setting("font".into()).await.unwrap().as_deref(),
+        Some("serif")
+    );
+    assert_eq!(
+        store.settings().await.unwrap(),
+        [
+            ("font".into(), "serif".into()),
+            ("zoom".into(), "110".into())
+        ]
+    );
+    assert!(store.delete_setting("font".into()).await.unwrap());
+    assert!(!store.delete_setting("font".into()).await.unwrap());
+    assert_eq!(store.settings().await.unwrap().len(), 1);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn sessions_round_trip(store: Arc<dyn StateStore>) {
+    assert_eq!(store.session("s1".into()).await.unwrap(), None);
+    store.put_session(session("s2")).await.unwrap();
+    let mut s1 = session("s1");
+    s1.status = None;
+    store.put_session(s1.clone()).await.unwrap();
+    assert_eq!(store.session("s1".into()).await.unwrap(), Some(s1));
+    let mut updated = session("s2");
+    updated.status = Some("waiting".into());
+    updated.updated_ms = 9_000;
+    store.put_session(updated.clone()).await.unwrap();
+    let all = store.sessions().await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1], updated, "id order");
+    assert!(store.delete_session("s2".into()).await.unwrap());
+    assert!(!store.delete_session("s2".into()).await.unwrap());
+    assert_eq!(store.sessions().await.unwrap().len(), 1);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn seen_marks_never_decrease(store: Arc<dyn StateStore>) {
+    assert_eq!(store.seen("s1".into()).await.unwrap(), None);
+    assert_eq!(store.note_seen("s1".into(), 5).await.unwrap(), 5);
+    assert_eq!(store.note_seen("s1".into(), 3).await.unwrap(), 5);
+    assert_eq!(store.note_seen("s1".into(), 9).await.unwrap(), 9);
+    assert_eq!(store.seen("s1".into()).await.unwrap(), Some(9));
+    assert_eq!(store.note_seen("s1".into(), 0).await.unwrap(), 9);
+    assert_eq!(store.note_seen("s2".into(), 0).await.unwrap(), 0);
+    assert!(matches!(
+        store.note_seen("s1".into(), u64::MAX).await,
+        Err(StateError::Invalid { .. })
+    ));
+    assert!(store.forget_seen("s1".into()).await.unwrap());
+    assert!(!store.forget_seen("s1".into()).await.unwrap());
+    assert_eq!(store.seen("s1".into()).await.unwrap(), None);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn mappings_round_trip(store: Arc<dyn StateStore>) {
+    assert_eq!(store.mapping("s1".into()).await.unwrap(), None);
+    store.put_mapping("s2".into(), "p2".into()).await.unwrap();
+    store.put_mapping("s1".into(), "p1".into()).await.unwrap();
+    store.put_mapping("s1".into(), "p3".into()).await.unwrap();
+    assert_eq!(
+        store.mapping("s1".into()).await.unwrap().as_deref(),
+        Some("p3")
+    );
+    assert_eq!(
+        store.mappings().await.unwrap(),
+        [("s1".into(), "p3".into()), ("s2".into(), "p2".into())]
+    );
+    assert!(store.delete_mapping("s1".into()).await.unwrap());
+    assert!(!store.delete_mapping("s1".into()).await.unwrap());
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn inventory_round_trip(store: Arc<dyn StateStore>) {
+    assert_eq!(store.inventory("h1".into()).await.unwrap(), None);
+    let first = InventoryCacheRecord {
+        payload: "{\"sessions\":[]}".into(),
+        fetched_ms: 10,
+    };
+    store.put_inventory("h1".into(), first).await.unwrap();
+    let second = InventoryCacheRecord {
+        payload: "{\"sessions\":[1]}".into(),
+        fetched_ms: 20,
+    };
+    store
+        .put_inventory("h1".into(), second.clone())
+        .await
+        .unwrap();
+    assert_eq!(store.inventory("h1".into()).await.unwrap(), Some(second));
+    assert!(store.delete_inventory("h1".into()).await.unwrap());
+    assert!(!store.delete_inventory("h1".into()).await.unwrap());
+    assert_eq!(store.inventory("h1".into()).await.unwrap(), None);
+}
+
+fn recent(kind: &str, item: &str, used_ms: i64) -> RecentRecord {
+    RecentRecord {
+        kind: kind.into(),
+        item: item.into(),
+        used_ms,
+    }
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn recents_move_to_front_and_keep_the_newest(store: Arc<dyn StateStore>) {
+    assert!(store.recents("host".into()).await.unwrap().is_empty());
+    store.push_recent(recent("host", "a", 1)).await.unwrap();
+    store.push_recent(recent("host", "b", 2)).await.unwrap();
+    store.push_recent(recent("folder", "x", 3)).await.unwrap();
+    store.push_recent(recent("host", "a", 3)).await.unwrap();
+    let items: Vec<String> = store
+        .recents("host".into())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.item)
+        .collect();
+    assert_eq!(items, ["a", "b"], "a again moves to the front");
+    assert_eq!(store.recents("host".into()).await.unwrap()[0].used_ms, 3);
+    assert_eq!(store.recents("folder".into()).await.unwrap().len(), 1);
+
+    for i in 0..(MAX_RECENTS_PER_KIND + 10) {
+        let time = 100 + i64::try_from(i).unwrap();
+        store
+            .push_recent(recent("cmd", &format!("c{i}"), time))
+            .await
+            .unwrap();
+    }
+    let list = store.recents("cmd".into()).await.unwrap();
+    assert_eq!(list.len(), MAX_RECENTS_PER_KIND);
+    assert_eq!(list[0].item, format!("c{}", MAX_RECENTS_PER_KIND + 9));
+    assert_eq!(list.last().unwrap().item, "c10", "the oldest ten dropped");
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn a_fresh_store_has_no_notice(store: Arc<dyn StateStore>) {
+    assert_eq!(store.pending_notice().await.unwrap(), None);
+    store.dismiss_notice().await.unwrap();
+    assert_eq!(store.pending_notice().await.unwrap(), None);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn writes_over_a_bound_are_refused(store: Arc<dyn StateStore>) {
+    for i in 0..MAX_WORKSPACES {
+        store
+            .put_workspace(workspace(&format!("w{i:02}"), 0))
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store.put_workspace(workspace("extra", 0)).await,
+        Err(StateError::Limit {
+            max: MAX_WORKSPACES,
+            ..
+        })
+    ));
+    store.put_workspace(workspace("w00", 7)).await.unwrap();
+    assert_eq!(store.workspaces().await.unwrap().len(), MAX_WORKSPACES);
+
+    for i in 0..MAX_TABS {
+        let ws = format!("w{:02}", i % MAX_WORKSPACES);
+        store.put_tab(tab(&format!("t{i}"), &ws, 0)).await.unwrap();
+    }
+    assert!(matches!(
+        store.put_tab(tab("extra", "w00", 0)).await,
+        Err(StateError::Limit { max: MAX_TABS, .. })
+    ));
+    let mut replaced = tab("t0", "w00", 0);
+    replaced.title = "still allowed".into();
+    store.put_tab(replaced).await.unwrap();
+    assert_eq!(store.all_tabs().await.unwrap().len(), MAX_TABS);
+
+    let fits = "x".repeat(MAX_PANE_TREE_BYTES);
+    store.put_pane_tree("t0".into(), fits).await.unwrap();
+    let over = "x".repeat(MAX_PANE_TREE_BYTES + 1);
+    assert!(matches!(
+        store.put_pane_tree("t0".into(), over).await,
+        Err(StateError::Limit {
+            max: MAX_PANE_TREE_BYTES,
+            ..
+        })
+    ));
+    assert_eq!(
+        store.pane_tree("t0".into()).await.unwrap().map(|t| t.len()),
+        Some(MAX_PANE_TREE_BYTES),
+        "a refused write leaves the old tree"
+    );
+    let over_layout = "x".repeat(MAX_LAYOUT_BYTES + 1);
+    assert!(matches!(
+        store.put_layout(DeviceClass::Phone, over_layout).await,
+        Err(StateError::Limit { .. })
+    ));
+    for i in 0..MAX_RECENT_KINDS {
+        store
+            .push_recent(recent(&format!("k{i}"), "item", 1))
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store.push_recent(recent("one-more", "item", 1)).await,
+        Err(StateError::Limit { .. })
+    ));
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn empty_keys_are_refused(store: Arc<dyn StateStore>) {
+    assert!(matches!(
+        store.put_workspace(workspace("", 0)).await,
+        Err(StateError::Invalid { .. })
+    ));
+    assert!(matches!(
+        store.put_setting(String::new(), "v".into()).await,
+        Err(StateError::Invalid { .. })
+    ));
+    assert!(matches!(
+        store.put_mapping("s".into(), String::new()).await,
+        Err(StateError::Invalid { .. })
+    ));
+    let long = "x".repeat(super::MAX_ID_BYTES + 1);
+    assert!(matches!(
+        store.put_session(session(&long)).await,
+        Err(StateError::Limit { .. })
+    ));
+    assert!(store.workspaces().await.unwrap().is_empty());
+}
+
+/// Futures made in an order apply in that order, whichever is awaited first.
+///
+/// # Panics
+/// When the store breaks the contract.
+pub async fn writes_apply_in_the_order_they_were_made(store: Arc<dyn StateStore>) {
+    let first = store.put_setting("k".into(), "1".into());
+    let second = store.put_setting("k".into(), "2".into());
+    let third = store.put_setting("k".into(), "3".into());
+    let (third, second, first) = tokio::join!(third, second, first);
+    third.unwrap();
+    second.unwrap();
+    first.unwrap();
+    assert_eq!(
+        store.setting("k".into()).await.unwrap().as_deref(),
+        Some("3")
+    );
+
+    let read_before = store.setting("k".into());
+    let write = store.put_setting("k".into(), "4".into());
+    let (w, r) = tokio::join!(write, read_before);
+    w.unwrap();
+    assert_eq!(
+        r.unwrap().as_deref(),
+        Some("3"),
+        "a read made first sees the old value"
+    );
+}
+
+/// Tasks on other threads write at once; every write lands and a
+/// read-modify-write step loses nothing.
+///
+/// # Panics
+/// When the store breaks the contract.
+pub async fn concurrent_tasks_lose_no_update(store: Arc<dyn StateStore>) {
+    store.put_workspace(workspace("w1", 0)).await.unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..32_u64 {
+        let store = Arc::clone(&store);
+        tasks.push(tokio::spawn(async move {
+            store.put_tab(tab(&format!("t{i}"), "w1", 0)).await.unwrap();
+            store.note_seen("s".into(), i * 3 % 32).await.unwrap();
+            store
+                .push_recent(recent("host", &format!("h{i}"), i64::try_from(i).unwrap()))
+                .await
+                .unwrap();
+            store
+                .put_setting(format!("k{i}"), format!("v{i}"))
+                .await
+                .unwrap();
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert_eq!(store.tabs("w1".into()).await.unwrap().len(), 32);
+    assert_eq!(store.seen("s".into()).await.unwrap(), Some(31));
+    assert_eq!(store.recents("host".into()).await.unwrap().len(), 32);
+    let settings = store.settings().await.unwrap();
+    assert_eq!(settings.len(), 32);
+    assert!(settings.iter().all(|(k, v)| k[1..] == v[1..]));
+}

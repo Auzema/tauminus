@@ -25,6 +25,7 @@ mod serial;
 mod session;
 mod snippets;
 mod ssh;
+pub mod state;
 pub mod sync;
 mod telnet;
 mod tmux;

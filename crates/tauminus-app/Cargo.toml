@@ -20,6 +20,10 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 zeroize.workspace = true
 
+[features]
+# The in-memory state store and the contract suite, for adapter tests.
+testing = []
+
 [dev-dependencies]
 # A host running `sz`, for the transfer tests.
 zmodem2.workspace = true

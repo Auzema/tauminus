@@ -1,0 +1,372 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! An in-memory [`StateStore`] for tests. It passes the same contract suite
+//! as the SQLite adapter ([`super::contract`]).
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+use super::{
+    DeviceClass, InventoryCacheRecord, MAX_INVENTORY_HOSTS, MAX_MAPPINGS, MAX_RECENT_KINDS,
+    MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES,
+    QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
+    WorkspaceRecord, check_inventory, check_key, check_layout, check_pane_tree, check_seen,
+    check_setting,
+};
+use crate::ports::BoxFuture;
+
+#[derive(Debug, Default)]
+struct Inner {
+    workspaces: BTreeMap<String, WorkspaceRecord>,
+    tabs: BTreeMap<String, TabRecord>,
+    pane_trees: BTreeMap<String, String>,
+    layouts: BTreeMap<DeviceClass, String>,
+    settings: BTreeMap<String, String>,
+    sessions: BTreeMap<String, SessionRecord>,
+    seen: BTreeMap<String, u64>,
+    mappings: BTreeMap<String, String>,
+    inventory: BTreeMap<String, InventoryCacheRecord>,
+    recents: BTreeMap<String, Vec<RecentRecord>>,
+    notice: Option<QuarantineNotice>,
+}
+
+/// The state store held in memory. Calls apply when made, under one lock.
+#[derive(Debug, Default)]
+pub struct MemoryStateStore {
+    inner: Mutex<Inner>,
+}
+
+impl MemoryStateStore {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A store that starts with a quarantine notice pending.
+    #[must_use]
+    pub fn with_notice(notice: QuarantineNotice) -> Self {
+        let store = Self::default();
+        store.lock().notice = Some(notice);
+        store
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Inner) -> Result<T, StateError>,
+    ) -> BoxFuture<'_, Result<T, StateError>> {
+        let result = f(&mut self.lock());
+        Box::pin(std::future::ready(result))
+    }
+}
+
+fn full<V>(
+    map: &BTreeMap<String, V>,
+    key: &str,
+    max: usize,
+    what: &'static str,
+) -> Result<(), StateError> {
+    if !map.contains_key(key) && map.len() >= max {
+        return Err(StateError::Limit { what, max });
+    }
+    Ok(())
+}
+
+impl StateStore for MemoryStateStore {
+    fn put_workspace(&self, workspace: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            workspace.check()?;
+            full(&s.workspaces, &workspace.id, MAX_WORKSPACES, "workspaces")?;
+            s.workspaces.insert(workspace.id.clone(), workspace);
+            Ok(())
+        })
+    }
+
+    fn workspaces(&self) -> BoxFuture<'_, Result<Vec<WorkspaceRecord>, StateError>> {
+        self.run(|s| {
+            let mut all: Vec<_> = s.workspaces.values().cloned().collect();
+            all.sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
+            Ok(all)
+        })
+    }
+
+    fn delete_workspace(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
+        self.run(|s| {
+            let existed = s.workspaces.remove(&id).is_some();
+            let gone: Vec<String> = s
+                .tabs
+                .values()
+                .filter(|t| t.workspace_id == id)
+                .map(|t| t.id.clone())
+                .collect();
+            for tab in gone {
+                s.tabs.remove(&tab);
+                s.pane_trees.remove(&tab);
+            }
+            Ok(existed)
+        })
+    }
+
+    fn put_tab(&self, tab: TabRecord) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            tab.check()?;
+            if !s.workspaces.contains_key(&tab.workspace_id) {
+                return Err(StateError::Missing("workspace"));
+            }
+            full(&s.tabs, &tab.id, MAX_TABS, "tabs")?;
+            s.tabs.insert(tab.id.clone(), tab);
+            Ok(())
+        })
+    }
+
+    fn tabs(&self, workspace_id: String) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>> {
+        self.run(|s| {
+            let mut all: Vec<_> = s
+                .tabs
+                .values()
+                .filter(|t| t.workspace_id == workspace_id)
+                .cloned()
+                .collect();
+            all.sort_by(|a, b| (a.position, &a.id).cmp(&(b.position, &b.id)));
+            Ok(all)
+        })
+    }
+
+    fn all_tabs(&self) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>> {
+        self.run(|s| {
+            let mut all: Vec<_> = s.tabs.values().cloned().collect();
+            all.sort_by(|a, b| {
+                (&a.workspace_id, a.position, &a.id).cmp(&(&b.workspace_id, b.position, &b.id))
+            });
+            Ok(all)
+        })
+    }
+
+    fn delete_tab(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
+        self.run(|s| {
+            s.pane_trees.remove(&id);
+            Ok(s.tabs.remove(&id).is_some())
+        })
+    }
+
+    fn put_pane_tree(&self, tab_id: String, tree: String) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            check_key("tab id", &tab_id)?;
+            check_pane_tree(&tree)?;
+            if !s.tabs.contains_key(&tab_id) {
+                return Err(StateError::Missing("tab"));
+            }
+            s.pane_trees.insert(tab_id, tree);
+            Ok(())
+        })
+    }
+
+    fn pane_tree(&self, tab_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
+        self.run(|s| Ok(s.pane_trees.get(&tab_id).cloned()))
+    }
+
+    fn put_layout(
+        &self,
+        class: DeviceClass,
+        layout: String,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            check_layout(&layout)?;
+            s.layouts.insert(class, layout);
+            Ok(())
+        })
+    }
+
+    fn layout(&self, class: DeviceClass) -> BoxFuture<'_, Result<Option<String>, StateError>> {
+        self.run(|s| Ok(s.layouts.get(&class).cloned()))
+    }
+
+    fn put_setting(&self, id: String, value: String) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            check_setting(&id, &value)?;
+            full(&s.settings, &id, MAX_SETTINGS, "settings")?;
+            s.settings.insert(id, value);
+            Ok(())
+        })
+    }
+
+    fn setting(&self, id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
+        self.run(|s| Ok(s.settings.get(&id).cloned()))
+    }
+
+    fn settings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>> {
+        self.run(|s| {
+            Ok(s.settings
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect())
+        })
+    }
+
+    fn delete_setting(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
+        self.run(|s| Ok(s.settings.remove(&id).is_some()))
+    }
+
+    fn put_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            session.check()?;
+            full(&s.sessions, &session.id, MAX_SESSIONS, "session records")?;
+            s.sessions.insert(session.id.clone(), session);
+            Ok(())
+        })
+    }
+
+    fn session(&self, id: String) -> BoxFuture<'_, Result<Option<SessionRecord>, StateError>> {
+        self.run(|s| Ok(s.sessions.get(&id).cloned()))
+    }
+
+    fn sessions(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, StateError>> {
+        self.run(|s| Ok(s.sessions.values().cloned().collect()))
+    }
+
+    fn delete_session(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
+        self.run(|s| Ok(s.sessions.remove(&id).is_some()))
+    }
+
+    fn note_seen(&self, session_id: String, seq: u64) -> BoxFuture<'_, Result<u64, StateError>> {
+        self.run(|s| {
+            check_seen(&session_id, seq)?;
+            full(&s.seen, &session_id, MAX_SEEN_MARKS, "seen marks")?;
+            let mark = s.seen.entry(session_id).or_insert(seq);
+            *mark = (*mark).max(seq);
+            Ok(*mark)
+        })
+    }
+
+    fn seen(&self, session_id: String) -> BoxFuture<'_, Result<Option<u64>, StateError>> {
+        self.run(|s| Ok(s.seen.get(&session_id).copied()))
+    }
+
+    fn forget_seen(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
+        self.run(|s| Ok(s.seen.remove(&session_id).is_some()))
+    }
+
+    fn put_mapping(
+        &self,
+        session_id: String,
+        project_id: String,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            check_key("session id", &session_id)?;
+            check_key("project id", &project_id)?;
+            full(&s.mappings, &session_id, MAX_MAPPINGS, "mappings")?;
+            s.mappings.insert(session_id, project_id);
+            Ok(())
+        })
+    }
+
+    fn mapping(&self, session_id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
+        self.run(|s| Ok(s.mappings.get(&session_id).cloned()))
+    }
+
+    fn mappings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>> {
+        self.run(|s| {
+            Ok(s.mappings
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect())
+        })
+    }
+
+    fn delete_mapping(&self, session_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
+        self.run(|s| Ok(s.mappings.remove(&session_id).is_some()))
+    }
+
+    fn put_inventory(
+        &self,
+        host_id: String,
+        entry: InventoryCacheRecord,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            check_inventory(&host_id, &entry)?;
+            full(
+                &s.inventory,
+                &host_id,
+                MAX_INVENTORY_HOSTS,
+                "cached inventories",
+            )?;
+            s.inventory.insert(host_id, entry);
+            Ok(())
+        })
+    }
+
+    fn inventory(
+        &self,
+        host_id: String,
+    ) -> BoxFuture<'_, Result<Option<InventoryCacheRecord>, StateError>> {
+        self.run(|s| Ok(s.inventory.get(&host_id).cloned()))
+    }
+
+    fn delete_inventory(&self, host_id: String) -> BoxFuture<'_, Result<bool, StateError>> {
+        self.run(|s| Ok(s.inventory.remove(&host_id).is_some()))
+    }
+
+    fn push_recent(&self, recent: RecentRecord) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            recent.check()?;
+            if !s.recents.contains_key(&recent.kind) && s.recents.len() >= MAX_RECENT_KINDS {
+                return Err(StateError::Limit {
+                    what: "recent kinds",
+                    max: MAX_RECENT_KINDS,
+                });
+            }
+            let list = s.recents.entry(recent.kind.clone()).or_default();
+            list.retain(|r| r.item != recent.item);
+            list.push(recent);
+            list.sort_by(|a, b| b.used_ms.cmp(&a.used_ms).then_with(|| a.item.cmp(&b.item)));
+            list.truncate(MAX_RECENTS_PER_KIND);
+            Ok(())
+        })
+    }
+
+    fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>> {
+        self.run(|s| Ok(s.recents.get(&kind).cloned().unwrap_or_default()))
+    }
+
+    fn pending_notice(&self) -> BoxFuture<'_, Result<Option<QuarantineNotice>, StateError>> {
+        self.run(|s| Ok(s.notice.clone()))
+    }
+
+    fn dismiss_notice(&self) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            s.notice = None;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::state::contract::Fixture;
+
+    fn make() -> Fixture {
+        (Arc::new(MemoryStateStore::new()), Box::new(()))
+    }
+
+    crate::state_store_contract_tests!(make);
+
+    #[tokio::test]
+    async fn a_pending_notice_stays_until_it_is_dismissed() {
+        let notice = QuarantineNotice {
+            folder: "/data".into(),
+            files: vec!["state.db.broken-20261201T000000Z".into()],
+        };
+        let store = MemoryStateStore::with_notice(notice.clone());
+        assert_eq!(store.pending_notice().await.unwrap(), Some(notice.clone()));
+        assert_eq!(store.pending_notice().await.unwrap(), Some(notice));
+        store.dismiss_notice().await.unwrap();
+        assert_eq!(store.pending_notice().await.unwrap(), None);
+    }
+}
