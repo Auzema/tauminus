@@ -1968,3 +1968,45 @@ fn a_failed_migration_leaves_the_main_file_byte_identical() {
         .unwrap();
     assert_eq!(mode, "wal");
 }
+
+#[test]
+fn a_failed_migration_on_a_file_in_wal_mode_leaves_it_and_its_wal_untouched() {
+    // A healthy version 0 file already in WAL mode, with committed frames
+    // that are not checkpointed: closing a connection would fold them into
+    // the main file.
+    let dir = Dir::new("migration-wal");
+    let source = Dir::new("migration-wal-source");
+    fs::create_dir_all(&source.0).unwrap();
+    fs::create_dir_all(&dir.0).unwrap();
+    let conn = Connection::open(source.db()).unwrap();
+    conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))
+        .unwrap();
+    conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    conn.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1); DROP TABLE t;")
+        .unwrap();
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        fs::copy(source.0.join(name), dir.0.join(name)).unwrap();
+    }
+    drop(conn);
+    let main = fs::read(dir.db()).unwrap();
+    let wal = fs::read(dir.0.join("state.db-wal")).unwrap();
+    assert_ne!(wal.len(), 0, "committed frames wait in the WAL");
+
+    let failing = ["CREATE TABLE a (x)", "CREATE TABLE a (x)"];
+    match super::connect_with(&dir.db(), &failing) {
+        Err(super::Failure::Error(StateError::Migration(_))) => {}
+        Err(super::Failure::Error(other)) => panic!("{other:?}"),
+        Err(super::Failure::Corrupt(why)) => panic!("quarantined a healthy file: {why}"),
+        Ok(_) => panic!("the migration cannot succeed"),
+    }
+    assert_eq!(
+        fs::read(dir.db()).unwrap(),
+        main,
+        "the main file is untouched"
+    );
+    assert_eq!(
+        fs::read(dir.0.join("state.db-wal")).unwrap(),
+        wal,
+        "so is the WAL"
+    );
+}

@@ -558,8 +558,8 @@ fn create_fresh(dir: &Path) -> Result<bool, StateError> {
     Ok(true)
 }
 
-/// Opens the file, hardens the connection, sets WAL, and migrates. A failed
-/// migration is judged by [`judge_migration`].
+/// Opens the file, hardens the connection, inspects it, migrates, and then
+/// sets WAL. A failed migration is judged by [`judge_migration`].
 fn connect(path: &Path) -> Result<Connection, Failure> {
     connect_with(path, schema::MIGRATIONS)
 }
@@ -587,8 +587,8 @@ fn connect_with(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
     let flags = OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut conn = Connection::open_with_flags(path, flags).map_err(|e| setup_failure(&e))?;
     harden(&conn).map_err(|e| setup_failure(&e))?;
-    // Until the file has passed inspection, closing the connection must not
-    // checkpoint its WAL into it.
+    // Until the migration and the schema check have passed, closing the
+    // connection must not checkpoint its WAL into the main file.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
         .map_err(|e| setup_failure(&e))?;
     conn.busy_timeout(Duration::from_secs(2))
@@ -613,8 +613,6 @@ fn connect_with(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
             "the file holds tables this store did not create".into(),
         ));
     }
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
-        .map_err(|e| setup_failure(&e))?;
     if let Err(error) = schema::migrate(&mut conn, steps) {
         return Err(judge_migration(&conn, &error));
     }
@@ -623,6 +621,11 @@ fn connect_with(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
         Ok(Some(problem)) => return Err(Failure::Corrupt(problem)),
         Err(e) => return Err(setup_failure(&e)),
     }
+    // Only now, with the migration and the schema check passed, may closing
+    // the connection checkpoint. Until here every failure return leaves the
+    // main file's bytes as found, in any journal mode, WAL included.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)
+        .map_err(|e| setup_failure(&e))?;
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
         .map_err(|e| setup_failure(&e))?;
     conn.pragma_update(None, "journal_size_limit", files::WAL_KEEP_BYTES)
