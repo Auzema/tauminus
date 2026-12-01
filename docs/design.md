@@ -49,9 +49,14 @@ after the components layer.
 
 ## Layout rules
 
-- Under 640 px the host list is a drawer over the terminal, and `modal` and
-  `overlay > panel` become bottom sheets. Write dialogs once; the stylesheet
-  adapts them.
+- The phone layout applies when the window is under 760 px wide, or under
+  500 px high on a coarse pointer (a phone in landscape). The stylesheet still
+  switches at 640 px today; the phone layout issue (plan id `M10-02`) moves it
+  to this rule.
+- Dialogs go full screen under 640 px of container width or 560 px of height.
+  Until then, under 640 px the host list is a drawer over the terminal, and
+  `modal` and `overlay > panel` become bottom sheets. Write dialogs once; the
+  stylesheet adapts them.
 - On a coarse pointer, buttons, icon buttons, and fields grow to 40 px.
 - Hover-only actions also show on `pointer-coarse`, since touch has no hover.
 - No `backdrop-filter` and no `filter`. On Linux the webview often composites

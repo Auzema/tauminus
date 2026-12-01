@@ -1132,17 +1132,29 @@ actions**; there is no "Update all".
   as each device allows; a layout per device, never a shrunken desktop.
   Features that depend on hardware or the OS state their conditions.
 - **Mobile:**
+  - The phone layout is a responsive layout of the same webview, not a second
+    app and not a shell of its own. It applies when the window is under 760 px
+    wide, or under 500 px high on a coarse pointer (a phone in landscape).
+    Dialogs go full screen under 640 px of container width or 560 px of
+    height. Native apps reuse this layout in a later release.
   - Bottom navigation: **Terminal**, **Agents**, **Hosts**, **More**.
     - **Terminal:** the open session; its header names the tab, opens a sheet
       of the project's tabs and panes, swipes to the previous or next tab, and
-      has a New tab button that opens the launcher (7.2).
+      has a New tab button that opens the launcher (7.2). The panes of the
+      project are part of that sheet; there is no separate Panes screen.
     - **Agents:** the same groups as on desktop, with a badge counting agents
-      in Needs input.
+      in Needs input. **Needs input** is the first group of the list.
     - **Hosts:** hosts with their connection state, projects as cards with
       their markers and tabs; a project's menu opens its Files and Changes; Add
-      host at the end.
-    - **More:** Files, Changes, Ports and forwarding, transfers, preview, Host
-      tools, Settings, session sharing, Start.
+      host at the end. A host's settings open Settings in Host scope, and its
+      keys are reached through Host tools.
+    - **More:** the rows, in this order: **Files**, **Changes**, **Ports**,
+      **Transfers**, **Preview**, **Host tools**, **Settings**, **Session
+      sharing** and **Start**. Every screen of the phone has a way in from this
+      list, the tab sheet or a host row.
+  - **Session sharing** is shown disabled, with the reason, until a relay
+    exists (section 31). Push notifications and the native apps wait for the
+    relay and for the apps themselves; the layout ships first.
   - Extra terminal keys and an area for writing long prompts; that area shows
     the target host and project before sending to the selected pane. Copy and
     paste, picking files and images, and voice input where the device supports
