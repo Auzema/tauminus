@@ -209,6 +209,9 @@ impl SqliteStateStore {
         }
         if let Some(current) = record.take() {
             if current.phase == Phase::NoticePending {
+                // Shown only once the record is known durable, as in the
+                // other phases.
+                files::sync_dir(dir)?;
                 record = Some(current);
             } else {
                 let (current, made) = advance(dir, current)?;
@@ -519,6 +522,9 @@ fn advance(dir: &Path, mut record: Record) -> Result<(Record, bool), StateError>
         record = files::finish_renames(dir, record)?;
     }
     if record.phase == Phase::Creating {
+        // The phase 2 record must be durable before a fresh state.db can
+        // appear beside the moved files.
+        files::sync_dir(dir)?;
         made = create_fresh(dir)?;
         record = files::notice_pending(dir, record)?;
     }

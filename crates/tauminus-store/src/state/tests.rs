@@ -1768,6 +1768,15 @@ fn fail_flush_number(n: usize) {
     });
 }
 
+/// Every flush fails until the hook is cleared.
+fn fail_every_flush() {
+    files::FLUSH_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|_| {
+            Err(std::io::Error::other("injected flush failure"))
+        }));
+    });
+}
+
 fn clear_flush_hook() {
     files::FLUSH_HOOK.with(|hook| *hook.borrow_mut() = None);
 }
@@ -1799,7 +1808,7 @@ fn a_failed_flush_after_the_moves_keeps_the_record_in_phase_one() {
     let dir = Dir::new("flush-second");
     fs::create_dir_all(&dir.0).unwrap();
     fs::write(dir.db(), garbage()).unwrap();
-    fail_flush_number(2); // after the renames, before the record says so
+    fail_flush_number(3); // after the renames, before the record says so
     let error = open_err(&dir);
     clear_flush_hook();
     assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
@@ -1822,7 +1831,7 @@ fn a_failed_flush_after_the_fresh_database_keeps_the_record_in_phase_two() {
     let dir = Dir::new("flush-third");
     fs::create_dir_all(&dir.0).unwrap();
     fs::write(dir.db(), garbage()).unwrap();
-    fail_flush_number(4); // writing the phase 3 record
+    fail_flush_number(6); // writing the phase 3 record
     let error = open_err(&dir);
     clear_flush_hook();
     assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
@@ -2057,4 +2066,76 @@ fn a_migration_that_commits_before_a_failed_schema_check_keeps_its_wal_and_is_qu
         main
     );
     assert!(dir.0.join(format!("state.db.broken-{STAMP}-wal")).exists());
+}
+
+#[test]
+fn a_restart_flushes_before_the_first_move_and_moves_nothing_if_it_fails() {
+    let dir = Dir::new("flush-restart");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    fs::write(dir.0.join("state.db-wal"), b"wal bytes").unwrap();
+    // First start: the flush after the marker's rename fails, so the marker
+    // is visible and not known durable.
+    fail_flush_number(1);
+    assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+    clear_flush_hook();
+
+    // Restart: the flush fails again. The resume must not move anything.
+    fail_every_flush();
+    let error = open_err(&dir);
+    clear_flush_hook();
+    assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
+    assert_eq!(
+        fs::read(dir.db()).unwrap(),
+        garbage(),
+        "state.db did not move"
+    );
+    assert_eq!(fs::read(dir.0.join("state.db-wal")).unwrap(), b"wal bytes");
+    assert!(
+        dir.names().iter().all(|n| !n.contains("broken")),
+        "{:?}",
+        dir.names()
+    );
+    let record = fs::read_to_string(dir.0.join("state.db.quarantine")).unwrap();
+    assert!(record.contains("\"phase\":1"), "{record}");
+
+    // Once the flush works the resume moves the whole set.
+    let opened = open(&dir);
+    assert_eq!(opened.notice.unwrap().files.len(), 2);
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
+        b"wal bytes"
+    );
+}
+
+#[test]
+fn a_phase_two_restart_flushes_before_a_fresh_database_appears() {
+    let dir = Dir::new("flush-phase-two");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
+    write_record(&dir, 2, &[preserved(&dir, "")]);
+    fail_every_flush();
+    let error = open_err(&dir);
+    clear_flush_hook();
+    assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
+    assert!(
+        !dir.db().exists(),
+        "no fresh database before the record is durable"
+    );
+    assert!(!dir.0.join("state.db.creating").exists());
+    assert!(open(&dir).notice.is_some());
+}
+
+#[test]
+fn a_phase_three_restart_shows_the_notice_only_after_the_flush() {
+    let dir = Dir::new("flush-phase-three");
+    fs::create_dir_all(&dir.0).unwrap();
+    drop(open(&dir));
+    fs::write(dir.0.join(format!("state.db.broken-{STAMP}")), garbage()).unwrap();
+    write_record(&dir, 3, &[preserved(&dir, "")]);
+    fail_every_flush();
+    let error = open_err(&dir);
+    clear_flush_hook();
+    assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
+    assert!(open(&dir).notice.is_some());
 }

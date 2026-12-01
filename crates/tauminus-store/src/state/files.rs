@@ -534,6 +534,11 @@ pub(super) fn begin(dir: &Path, now_secs: u64, earlier: Vec<String>) -> Result<R
 /// A rename failed, or a source and its target both exist. The record stays
 /// in phase 1.
 pub(super) fn finish_renames(dir: &Path, mut record: Record) -> Result<Record, StateError> {
+    // A record that is visible is not yet known to be durable: the flush that
+    // followed its rename may have failed. Flush before the first move, and
+    // move nothing if that fails, so a power loss cannot leave a partly
+    // moved set without the record that ties it together.
+    sync_dir(dir)?;
     for suffix in SUFFIXES {
         let from = dir.join(format!("{DB}{suffix}"));
         let to = target(dir, &record.stamp, suffix);
@@ -581,6 +586,11 @@ pub(super) fn notice_pending(dir: &Path, mut record: Record) -> Result<Record, S
 }
 
 /// Phase 4: the user dismissed the notice. Removes the record.
+///
+/// Nothing moves after this step, so the order it needs is only that the
+/// removal is eventually durable. If the flush fails the error is reported;
+/// after a power loss the record may come back in phase 3, which shows the
+/// notice once more and is dismissed again. Nothing is lost either way.
 pub(super) fn done(dir: &Path) -> Result<(), StateError> {
     match fs::remove_file(dir.join(RECORD)) {
         Ok(()) => {}
@@ -733,7 +743,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// and the record phases keep a restart safe regardless, because the record
 /// file itself is flushed before the first move and each move is resumed
 /// file by file, whichever subset of them survived.
-fn sync_dir(dir: &Path) -> Result<(), StateError> {
+pub(super) fn sync_dir(dir: &Path) -> Result<(), StateError> {
     match flush_dir(dir) {
         Ok(()) => Ok(()),
         Err(e)
