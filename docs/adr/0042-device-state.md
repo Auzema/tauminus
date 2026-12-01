@@ -1,6 +1,6 @@
 # ADR 0042: Device state lives in a local database; projects and settings sync as documents
 
-- Status: accepted
+- Status: accepted, amended 2026-12-01 (install runs)
 - Date: 2026-12-01
 
 ## Context
@@ -192,3 +192,15 @@ marks.
   its record, and so does deleting the host.
 - The backend needs a port for each store in `tauminus-app` and a SQLite adapter
   in `tauminus-store`; the domain gains no SQLite type.
+
+## Amendment: install runs
+
+Amended 2026-12-01 for [ADR 0043](0043-host-installs.md).
+
+`state.db` also holds the table `install_runs`, one row per install or update
+the user confirmed on a host: `id`, `host_id`, `runtime`, `account` (the
+effective user the commands ran as), `argv` (the ordered list as shown in the
+dialog), `argv_digest`, `started_at`, `ended_at` and `outcome` (`succeeded`,
+`failed` or `interrupted`). The row is written before the first command. A row
+with no `ended_at` at the next start becomes `interrupted`. The table holds no
+log text. It never syncs. Deleting the host removes its rows.
