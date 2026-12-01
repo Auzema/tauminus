@@ -218,7 +218,8 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
   alongside that state.
 - **Disabled** is the user's choice. A host becomes Disabled only through
   **Disable host** in its menu and leaves that state only through **Enable
-  host**. A disabled host makes no connection and no retry. Its tabs and
+  host**. Disable host closes the active client link and cancels pending retries. A
+  disabled host makes no connection and no retry. Its tabs and
   Agents rows stay as cached, with the time last known. Nothing makes a host
   Disabled by itself.
 - A lost connection does not show that processes stopped. Connection rules are
@@ -304,7 +305,9 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
   command palette lists the attached ports and opens the choice in a tab of
   the **Home** project on This computer. It is never saved as a host. Its
   settings are device, baud rate, data bits, parity, stop bits and flow
-  control, and the workspace keeps them to open the port again.
+  control, and the workspace keeps them to open the port again. When a port is
+  unavailable or access is denied, the tab says which of the two it is and what
+  to change.
 - Disconnect; reconnect by hand or automatically by setting; cancel a
   reconnect.
 
@@ -547,8 +550,8 @@ receive it ([ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)).
   follow the status on hover and on keyboard focus (always on a touch screen).
 - **Reorder:** hosts and projects move by drag and drop, or with Alt+Up and
   Alt+Down on the focused row. This computer always stays first and cannot be
-  moved. A project moves only among the projects of its own host. The order is
-  kept per device.
+  moved. A project moves only among the projects of its own host. The order
+  is saved in the host and project documents and syncs with them.
 - Project names are brighter than host names. Project rows show no agent
   status and no tab count. A host row shows its connection state and any
   runtime issue that blocks terminals.
