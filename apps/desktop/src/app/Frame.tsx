@@ -113,6 +113,9 @@ export function Frame({
   // leaves a scrim behind or brings the sheet back later.
   const navSheetOpen = navSheet && mode === "narrow";
   const inspectorSheetOpen = inspectorSheet && mode !== "wide";
+  // The Inspector docks in wide, which ends its sheet for good: shrinking
+  // again must not bring the modal back without a click.
+  if (mode === "wide" && inspectorSheet) setInspectorSheet(false);
   const navDocked = mode !== "narrow" && sidebarOpen;
   const inspectorDocked = mode === "wide" && inspectorOpen && inspector !== undefined;
   const dismiss = useCallback(() => {

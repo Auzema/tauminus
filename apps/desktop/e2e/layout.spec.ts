@@ -90,9 +90,14 @@ test.describe("on a phone", () => {
     await expect(search).toHaveValue("zz");
     await expect(focusedScreen(page)).not.toContainText("zz");
 
-    await page.keyboard.press("Escape"); // clears the search
-    await page.keyboard.press("Escape"); // closes the drawer
+    await page.keyboard.press("Escape");
+    // The first Escape only clears the query; the drawer stays.
+    await expect(search).toHaveValue("");
+    await expect(sidebar(page)).toBeVisible();
+    await page.keyboard.press("Escape");
     await expect(sidebar(page)).toHaveCount(0);
+    // Focus returns to the terminal a frame after the drawer goes.
+    await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
     await page.keyboard.type("echo back");
     await expect(focusedScreen(page)).toContainText("echo back");
   });
