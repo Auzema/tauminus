@@ -60,10 +60,14 @@ export function Menu({ x, y, label, items, onClose, opener }: MenuProps) {
     if (!el) return;
     // Cut to the window so a long menu scrolls instead of overflowing it.
     el.style.maxHeight = `${window.innerHeight - 16}px`;
+    // The used size keeps its fraction of a pixel, which offsetWidth rounds away
+    // (text is fractionally wide on some platforms), and ignores the pop-in
+    // transform, which getBoundingClientRect would include.
+    const used = getComputedStyle(el);
     const at = clampToWindow(
       x,
       y,
-      { w: el.offsetWidth, h: el.offsetHeight },
+      { w: parseFloat(used.width), h: parseFloat(used.height) },
       { w: window.innerWidth, h: window.innerHeight },
     );
     el.style.left = `${at.left}px`;

@@ -5,11 +5,11 @@
 // `src/ipc/fake-files.ts`: home is /home/me here and /home/ops there.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const focusedScreen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
-const view = (page: Page) => page.getByRole("dialog", { name: "Files on db" });
+const sidebar = (page: Page) => frame(page).sidebar;
+const focusedScreen = (page: Page) => frame(page).focusedScreen;
+const view = (page: Page) => dialogs(page).named("Files on db");
 const remote = (page: Page) => view(page).getByRole("list", { name: "db entries" });
 const local = (page: Page) => view(page).getByRole("list", { name: "This computer entries" });
 
@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const dialog = page.getByRole("dialog", { name: "New host" });
+  const dialog = dialogs(page).named("New host");
   await dialog.getByLabel("Name").fill("db");
   await dialog.getByLabel("Address").fill("db.internal");
   await dialog.getByRole("button", { name: "Save" }).click();

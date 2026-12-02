@@ -17,6 +17,7 @@ mod mosh;
 mod output;
 mod password_prompt;
 mod placement;
+mod preview;
 mod project;
 mod recording;
 mod runtime;
@@ -59,6 +60,12 @@ pub use mosh::{MOSH_SERVER_SCRIPT, MoshConnect, MoshError, MoshKey};
 pub use output::{OutputBatcher, ReadyBatches};
 pub use password_prompt::{PROMPT_TAIL, PasswordPrompt, last_line, password_prompt};
 pub use placement::{DiscoveredSession, Placement, UnassignedReason, Window, place};
+pub use preview::{
+    Body, Feed, HeadGate, HeadInfo, HeadPolicy, HeadVerdict, MAX_CHUNK_LINE, MAX_HEAD,
+    MAX_PATH as MAX_PREVIEW_PATH, NavigationError, Piece, PreviewFailure, REMOTE_UNKNOWN_TEXT,
+    Refusal, RefusalClass, Reply, Stop, address_path, allow_navigation, check_path, judge_head,
+    preview_origin, reply_for, report_url,
+};
 pub use project::{
     HOME_ID, HostPath, HostRef, MAX_PATH, MAX_PROJECTS, MAX_PROJECTS_PER_HOST, OsFamily, PathError,
     Project, ProjectError, ProjectId, ProjectList, ProjectOrigin, default_name,

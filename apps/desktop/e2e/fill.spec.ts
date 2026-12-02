@@ -6,14 +6,15 @@
 // `FAKE_IDENTITY_PASSWORD` in `src/ipc/fake.ts`.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const vault = (page: Page) => page.getByRole("dialog", { name: "Vault" });
-const pane = (page: Page) => page.locator('section[data-pane-id][data-focused="true"]');
+const sidebar = (page: Page) => frame(page).sidebar;
+const vault = (page: Page) => dialogs(page).named("Vault");
+const pane = (page: Page) => frame(page).focusedPane;
 const screen = (page: Page) => pane(page).locator(".xterm-rows");
 
 async function run(page: Page, command: string) {
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  await expect(frame(page).terminalInput).toBeFocused();
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
 }
@@ -26,7 +27,7 @@ async function connected(page: Page) {
   await vault(page).getByRole("button", { name: "Create vault" }).click();
   await vault(page).getByRole("button", { name: "Close" }).click();
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const editor = page.getByRole("dialog", { name: "New host" });
+  const editor = dialogs(page).named("New host");
   await editor.getByLabel("Name").fill("vaulted");
   await editor.getByLabel("Address").fill("vault.test");
   await editor.getByRole("button", { name: "Save" }).click();

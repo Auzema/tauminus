@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -157,6 +157,32 @@ describe("Menu", () => {
     expect(Math.round(r?.right ?? 0)).toBeLessThanOrEqual(window.innerWidth - 8);
     expect(Math.round(r?.bottom ?? 0)).toBeLessThanOrEqual(window.innerHeight - 8);
     expect(Math.round(r?.left ?? 0)).toBeGreaterThanOrEqual(8);
+  });
+
+  it("stays 8 px inside the window when its width is a fraction of a pixel", async () => {
+    // offsetWidth rounds, so a box 233.4 px wide used to end 0.4 px past the margin.
+    // Text widths are fractional on some platforms; here the width is set outright.
+    const style = document.createElement("style");
+    style.textContent = ".tm-menu { min-width: 233.4px; }";
+    document.head.append(style);
+    onTestFinished(() => style.remove());
+    const screen = await render(<Row log={[]} />);
+    screen
+      .getByTestId("row")
+      .element()
+      .dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: window.innerWidth + 500,
+          clientY: window.innerHeight + 500,
+        }),
+      );
+    await expect.poll(menu).not.toBeNull();
+    await Promise.all((menu()?.getAnimations() ?? []).map((a) => a.finished));
+    const r = menu()?.getBoundingClientRect();
+    expect(r?.width).toBeCloseTo(233.4, 1);
+    expect(r?.right ?? 0).toBeLessThanOrEqual(window.innerWidth - 8);
   });
 
   it("works inside a Dialog without losing the Dialog's opener", async () => {

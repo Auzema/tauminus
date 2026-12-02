@@ -5,16 +5,16 @@
 // follows the shared fake vault.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const vault = (page: Page) => page.getByRole("dialog", { name: "Vault" });
-const history = (page: Page) => page.getByRole("dialog", { name: "Command history" });
-const screen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const vault = (page: Page) => dialogs(page).named("Vault");
+const history = (page: Page) => dialogs(page).named("Command history");
+const screen = (page: Page) => frame(page).focusedScreen;
 
 async function run(page: Page, command: string) {
   // Focus comes back to the terminal a frame after a dialog closes.
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  await expect(frame(page).terminalInput).toBeFocused();
   await page.keyboard.type(command);
   // Enter after the echo, as a person types: the recorder takes keys the
   // screen does not show for a password typed with echo off.

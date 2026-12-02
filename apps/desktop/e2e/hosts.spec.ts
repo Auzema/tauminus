@@ -6,10 +6,10 @@
 // hosts in `src/ipc/fake.ts`.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const focusedScreen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const focusedScreen = (page: Page) => frame(page).focusedScreen;
 
 async function importConfig(page: Page) {
   await sidebar(page).getByRole("button", { name: "Import 3 hosts from ~/.ssh/config" }).click();
@@ -21,7 +21,7 @@ async function newHost(
   fields: { name: string; address: string; user?: string; group?: string; tags?: string },
 ) {
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const dialog = page.getByRole("dialog", { name: "New host" });
+  const dialog = dialogs(page).named("New host");
   await dialog.getByLabel("Name").fill(fields.name);
   await dialog.getByLabel("Address").fill(fields.address);
   if (fields.user) await dialog.getByLabel("User (blank inherits)").fill(fields.user);
@@ -67,7 +67,7 @@ test("imports another client's sessions from the menu and the palette", async ({
 
   // Again from the palette: the host is already saved.
   await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
+  const input = palettePage(page).input;
   await input.fill("Import hosts from SecureCRT");
   await input.press("Enter");
   await expect(sidebar(page).getByRole("status")).toHaveText(
@@ -78,7 +78,7 @@ test("imports another client's sessions from the menu and the palette", async ({
 test("imports a cloud account after showing what would change", async ({ page }) => {
   await sidebar(page).getByRole("button", { name: "Import hosts" }).click();
   await sidebar(page).getByRole("menuitem", { name: "From a cloud account…" }).click();
-  const dialog = page.getByRole("dialog", { name: "Import from a cloud account" });
+  const dialog = dialogs(page).named("Import from a cloud account");
   await dialog.getByLabel("Provider").selectOption("digitalOcean");
   await dialog.getByRole("button", { name: "List" }).click();
   await expect(dialog.getByText("web-1 203.0.113.7 (nyc3)")).toBeVisible();
@@ -97,12 +97,12 @@ test("connects to a saved host through its prompts", async ({ page }) => {
   await sidebar(page)
     .getByRole("button", { name: /^prompt alice@prompt\.test/ })
     .click();
-  await page.getByRole("button", { name: "Trust once" }).click();
-  const password = page.getByRole("dialog", { name: "Password for alice@prompt.test" });
+  await dialogs(page).trustOnce.click();
+  const password = dialogs(page).named("Password for alice@prompt.test");
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
   await expect(focusedScreen(page)).toContainText("Welcome to prompt.test");
-  await expect(page.getByRole("tab", { name: /^prompt/ })).toHaveAttribute("aria-selected", "true");
+  await expect(frame(page).tab({ name: /^prompt/ })).toHaveAttribute("aria-selected", "true");
 });
 
 test("searches by any field and connects to the best match with Enter", async ({ page }) => {
@@ -113,7 +113,7 @@ test("searches by any field and connects to the best match with Enter", async ({
   await expect(results.getByRole("listitem")).toHaveCount(1);
   await expect(results).toContainText("kbd");
   await search.press("Enter");
-  await expect(page.getByRole("dialog", { name: "New host: kbd.test" })).toBeVisible();
+  await expect(dialogs(page).named("New host: kbd.test")).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
 
   await search.fill("nothing-like-this");
@@ -128,7 +128,7 @@ test("adds and edits a host", async ({ page }) => {
   await expect(row).toBeVisible();
 
   await sidebar(page).getByRole("button", { name: "Edit web" }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit web" });
+  const dialog = dialogs(page).named("Edit web");
   await dialog.getByLabel("Port").fill("2222");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(
@@ -138,7 +138,7 @@ test("adds and edits a host", async ({ page }) => {
 
 test("a host inherits its group's user until it sets its own", async ({ page }) => {
   await sidebar(page).getByRole("button", { name: "New group" }).click();
-  const groupDialog = page.getByRole("dialog", { name: "New group" });
+  const groupDialog = dialogs(page).named("New group");
   await groupDialog.getByLabel("Name").fill("prod");
   await groupDialog.getByLabel("User").fill("ops");
   await groupDialog.getByRole("button", { name: "Save" }).click();
@@ -148,7 +148,7 @@ test("a host inherits its group's user until it sets its own", async ({ page }) 
 
   // Removing the group keeps the host, now at the top level.
   await sidebar(page).getByRole("button", { name: "Edit group prod" }).click();
-  const edit = page.getByRole("dialog", { name: "Edit group prod" });
+  const edit = dialogs(page).named("Edit group prod");
   await edit.getByRole("button", { name: "Delete" }).click();
   await expect(edit).toBeVisible();
   await edit.getByRole("button", { name: "Confirm delete" }).click();
@@ -158,7 +158,7 @@ test("a host inherits its group's user until it sets its own", async ({ page }) 
 test("deleting a host takes a second click", async ({ page }) => {
   await newHost(page, { name: "temp", address: "temp.internal" });
   await sidebar(page).getByRole("button", { name: "Edit temp" }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit temp" });
+  const dialog = dialogs(page).named("Edit temp");
   await dialog.getByRole("button", { name: "Delete" }).click();
   await expect(dialog.getByRole("button", { name: "Confirm delete" })).toBeVisible();
   await dialog.getByRole("button", { name: "Confirm delete" }).click();
@@ -166,7 +166,7 @@ test("deleting a host takes a second click", async ({ page }) => {
 });
 
 test("the sidebar toggles and remembers its state", async ({ page }) => {
-  await page.locator('section[data-pane-id][data-focused="true"]').click();
+  await frame(page).focusedPane.click();
   await page.keyboard.press("Control+Shift+H");
   await expect(sidebar(page)).toHaveCount(0);
   await page.reload();
@@ -181,8 +181,8 @@ async function connectProd(page: Page) {
   await sidebar(page)
     .getByRole("button", { name: /^db ops@prompt\.test/ })
     .click();
-  await page.getByRole("button", { name: "Trust once" }).click();
-  const password = page.getByRole("dialog", { name: "Password for ops@prompt.test" });
+  await dialogs(page).trustOnce.click();
+  const password = dialogs(page).named("Password for ops@prompt.test");
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
   await expect(focusedScreen(page)).toContainText("Welcome to prompt.test");
@@ -190,17 +190,14 @@ async function connectProd(page: Page) {
 
 test("marks a prod host's pane and tab, and asks before a dangerous command", async ({ page }) => {
   await connectProd(page);
-  await expect(page.locator('section[data-pane-id][data-focused="true"]')).toHaveAttribute(
-    "data-guarded",
-    "true",
-  );
-  await expect(page.getByRole("tab", { name: /^PROD db/ })).toBeVisible();
+  await expect(frame(page).focusedPane).toHaveAttribute("data-guarded", "true");
+  await expect(frame(page).tab({ name: /^PROD db/ })).toBeVisible();
   await expect(page.getByTestId("prod-status")).toContainText("PROD · db");
 
   await page.keyboard.type("rm -rf /srv");
   await expect(focusedScreen(page)).toContainText("$ rm -rf /srv");
   await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Run this on db?" });
+  const dialog = dialogs(page).named("Run this on db?");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId("guard-text")).toHaveText("rm -rf /srv");
   await expect(dialog.getByTestId("guard-findings")).toContainText("Deletes files recursively");
@@ -218,7 +215,7 @@ test("marks a prod host's pane and tab, and asks before a dangerous command", as
   await page.keyboard.type("echo fine");
   await page.keyboard.press("Enter");
   await expect(focusedScreen(page)).toContainText(/^.*fine\s*\$/m);
-  await expect(page.getByRole("dialog", { name: /Run this/ })).toHaveCount(0);
+  await expect(dialogs(page).named(/Run this/)).toHaveCount(0);
 });
 
 test("asks before a multi-line paste into a prod host", async ({ page, context }) => {
@@ -226,7 +223,7 @@ test("asks before a multi-line paste into a prod host", async ({ page, context }
   await connectProd(page);
   await page.evaluate(() => navigator.clipboard.writeText("echo one\necho two\n"));
   await page.keyboard.press("Control+Shift+V");
-  const dialog = page.getByRole("dialog", { name: "Paste 2 lines into db?" });
+  const dialog = dialogs(page).named("Paste 2 lines into db?");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByTestId("guard-text")).toHaveText("echo one\necho two");
   await dialog.getByRole("button", { name: "Cancel" }).click();
@@ -240,14 +237,14 @@ test("asks before a multi-line paste into a prod host", async ({ page, context }
 test("turning the guard off in the editor removes the frame", async ({ page }) => {
   await connectProd(page);
   await sidebar(page).getByRole("button", { name: "Edit db" }).click();
-  const editor = page.getByRole("dialog", { name: "Edit db" });
+  const editor = dialogs(page).named("Edit db");
   await editor.getByText("Prod guard").click();
   await editor
     .getByRole("combobox", { name: "Check commands before they run" })
     .selectOption("off");
   await editor.getByRole("button", { name: "Save" }).click();
   await expect(page.getByTestId("prod-status")).toHaveCount(0);
-  await page.locator('section[data-pane-id][data-focused="true"]').click();
+  await frame(page).focusedPane.click();
   await page.keyboard.type("rm -rf /srv");
   await page.keyboard.press("Enter");
   await expect(focusedScreen(page)).toContainText("rm: command not found");
@@ -256,7 +253,7 @@ test("turning the guard off in the editor removes the frame", async ({ page }) =
 test("sets agent forwarding and environment variables, with a warning", async ({ page }) => {
   await newHost(page, { name: "app", address: "app.internal" });
   await sidebar(page).getByRole("button", { name: "Edit app" }).click();
-  let editor = page.getByRole("dialog", { name: "Edit app" });
+  let editor = dialogs(page).named("Edit app");
   await editor.getByText("Session").click();
   await editor.getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" }).selectOption("on");
   await expect(editor).toContainText("Anyone with root on the server can use your agent");
@@ -268,7 +265,7 @@ test("sets agent forwarding and environment variables, with a warning", async ({
   await expect(editor).toHaveCount(0);
 
   await sidebar(page).getByRole("button", { name: "Edit app" }).click();
-  editor = page.getByRole("dialog", { name: "Edit app" });
+  editor = dialogs(page).named("Edit app");
   await editor.getByText("Session").click();
   await expect(
     editor.getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" }),
@@ -279,7 +276,7 @@ test("sets agent forwarding and environment variables, with a warning", async ({
 test("keeps the editor's buttons in reach in a short window", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 560 });
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const editor = page.getByRole("dialog", { name: "New host" });
+  const editor = dialogs(page).named("New host");
   const save = editor.getByRole("button", { name: "Save" });
   await expect(save).toBeInViewport();
   await editor.getByLabel("Name").fill("web");

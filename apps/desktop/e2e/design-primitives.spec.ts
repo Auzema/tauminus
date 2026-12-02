@@ -6,6 +6,7 @@
 // the real media query, which a Vitest component test cannot switch.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
+import { dialogs } from "./pages/index.ts";
 
 const GALLERY = "/design-gallery.html";
 
@@ -84,7 +85,7 @@ for (const [size, width] of [
   test(`Dialog ${size} is ${width} px wide`, async ({ page }) => {
     await page.goto(GALLERY);
     await page.getByRole("button", { name: `Open ${size}` }).click();
-    const dialog = page.getByRole("dialog", { name: `Dialog ${size}` });
+    const dialog = dialogs(page).named(`Dialog ${size}`);
     await expect(dialog).toBeVisible();
     await settled(dialog);
     const box = await dialog.boundingBox();
@@ -107,7 +108,7 @@ test("Dialog keeps focus, asks before discarding and returns focus to the opener
   await page.mouse.click(4, 4);
   await expect(page.getByRole("button", { name: "Discard" })).toBeVisible();
   await page.getByRole("button", { name: "Discard" }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(dialogs(page).named()).toHaveCount(0);
   await expect(opener).toBeFocused();
 });
 
@@ -285,8 +286,8 @@ test("a coarse pointer gives the primitives 40 px targets and 16 px field text",
   await page.keyboard.press("Escape");
   // Dialog Close.
   await page.getByRole("button", { name: "Open md" }).tap();
-  await settled(page.getByRole("dialog"));
-  const close = await page.getByRole("dialog").getByRole("button", { name: "Close" }).boundingBox();
+  await settled(dialogs(page).named());
+  const close = await dialogs(page).named().getByRole("button", { name: "Close" }).boundingBox();
   expect(close?.width).toBeGreaterThanOrEqual(40);
   expect(close?.height).toBeGreaterThanOrEqual(40);
   await context.close();
@@ -400,8 +401,8 @@ test("a second press outside a dirty dialog keeps the confirmation and the typed
 test("a bare dialog with a title is named by its title", async ({ page }) => {
   await page.goto(GALLERY);
   await page.getByRole("button", { name: "Open bare" }).click();
-  await expect(page.getByRole("dialog", { name: "Bare title" })).toBeVisible();
-  await expect(page.getByRole("dialog")).toMatchAriaSnapshot(`
+  await expect(dialogs(page).named("Bare title")).toBeVisible();
+  await expect(dialogs(page).named()).toMatchAriaSnapshot(`
     - dialog "Bare title":
       - paragraph: No header here
   `);
@@ -415,7 +416,7 @@ for (const [name, viewport] of [
     await page.setViewportSize(viewport);
     await page.goto(GALLERY);
     await page.getByRole("button", { name: "Open md" }).click();
-    const dialog = page.getByRole("dialog", { name: "Dialog md" });
+    const dialog = dialogs(page).named("Dialog md");
     await expect(dialog).toBeVisible();
     await settled(dialog);
     const box = await dialog.boundingBox();
@@ -432,7 +433,7 @@ test("a Dialog stays a centred box on a roomy window", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 760 });
   await page.goto(GALLERY);
   await page.getByRole("button", { name: "Open md" }).click();
-  const dialog = page.getByRole("dialog", { name: "Dialog md" });
+  const dialog = dialogs(page).named("Dialog md");
   await settled(dialog);
   const box = await dialog.boundingBox();
   expect(box?.width).toBe(540);

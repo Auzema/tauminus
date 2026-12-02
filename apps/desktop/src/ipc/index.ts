@@ -6,6 +6,8 @@
 import type { TextClipboard } from "./clipboard.ts";
 import type { FilesClient } from "./files.ts";
 import type { FakeRules, ForwardsClient } from "./forwards.ts";
+import type { PreviewClient } from "./preview.ts";
+import type { FakeRule } from "./fake-preview.ts";
 import type { SerialClient } from "./serial.ts";
 import type { ProjectsClient } from "./projects.ts";
 import type { SnippetsClient } from "./snippets.ts";
@@ -77,6 +79,16 @@ export {
   type ServiceSpec,
   tauriForwards,
 } from "./forwards.ts";
+export {
+  type PreviewAvailability,
+  type PreviewBounds,
+  type PreviewClient,
+  type PreviewEventSpec,
+  type PreviewFailureClass,
+  type PreviewOpenInput,
+  type PreviewOpenedSpec,
+  tauriPreview,
+} from "./preview.ts";
 export {
   type FlowSpec,
   type ParitySpec,
@@ -282,6 +294,19 @@ export async function forwardsClient(
   return (await import("./forwards.ts")).tauriForwards;
 }
 
+/**
+ * The isolated preview view; the `e2e` build keeps the backend's rules in
+ * memory, reading a saved rule through `rules`.
+ */
+export async function previewClient(
+  rules: (rule: string) => FakeRule | undefined,
+): Promise<PreviewClient> {
+  if (import.meta.env.MODE === "e2e") {
+    return (await import("./fake-preview.ts")).fakePreview(rules);
+  }
+  return (await import("./preview.ts")).tauriPreview;
+}
+
 /** Serial ports; the `e2e` build lists two that do not exist. */
 export async function serialClient(): Promise<SerialClient> {
   if (import.meta.env.MODE === "e2e") {
@@ -306,7 +331,7 @@ export async function snippetsClient(
  */
 export async function projectsClient(): Promise<ProjectsClient> {
   if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake-projects.ts")).fakeProjects({ home: "/home/me" });
+    return (await import("./fake-seed.ts")).fakeSeededProjects();
   }
   return (await import("./projects.ts")).tauriProjects;
 }

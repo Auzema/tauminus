@@ -15,6 +15,7 @@ import type {
   HostsClient,
   HostsView,
 } from "./hosts.ts";
+import { readSeed } from "./fake-seed.ts";
 import { SessionCommandError } from "./sessions.ts";
 
 const ME = "me";
@@ -137,6 +138,17 @@ export function fakeHosts(): HostsClient {
     hosts = [...hosts.filter((h) => h.id !== host.id), host];
     addresses.set(host.id, host.address);
   };
+
+  const seed = readSeed();
+  for (const group of seed?.groups ?? []) {
+    groups.push({
+      id: group.id,
+      name: group.name,
+      parent: group.parent ?? null,
+      settings: group.settings ?? {},
+    });
+  }
+  for (const host of seed?.hosts ?? []) saveHost(host);
 
   return {
     list: async () => view(),

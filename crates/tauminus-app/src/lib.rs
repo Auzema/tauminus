@@ -22,6 +22,7 @@ mod hosts;
 mod local;
 mod mosh;
 pub mod ports;
+mod preview;
 mod projects;
 pub mod recording;
 mod serial;
@@ -44,12 +45,18 @@ pub use files::{
 };
 pub use fill::{Fill, FillError, Offer};
 pub use forwards::{
-    CheckError, Failure, Forwards, HostMark, Phase, RuleSource, RuleState, StartError, Ticket,
+    CheckError, Failure, Forwards, HostMark, Phase, PreviewSource, PreviewSourceError, RuleSource,
+    RuleState, StartError, Ticket,
 };
 pub use host_access::{BookLogins, LoginSource, Routed, SshHosts};
 pub use hosts::{Duplicated, HostBook, HostBookError, IMPORT_GROUP, ImportReport, Reading};
 pub use local::LocalShells;
 pub use mosh::{MoshOpenError, MoshSessions};
+pub use preview::{
+    Bounds, MAX_PREVIEWS, OpenPreview, PreviewError, PreviewEvent, PreviewEvents, PreviewHost,
+    PreviewHostError, PreviewId, PreviewListener, PreviewOpened, PreviewStarter, PreviewStatus,
+    Previews,
+};
 pub use projects::{AddedProject, GitInfo, ProjectEntry, Projects, ProjectsError};
 pub use serial::SerialSessions;
 pub use session::{RECENT_OUTPUT, SessionConfig, SessionError, SessionManager, SessionSlot};

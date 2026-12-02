@@ -5,13 +5,14 @@
 // fake shell, whose `integrate` makes its prompts carry OSC 133 marks.
 
 import { type Page, expect, test } from "@playwright/test";
+import { frame } from "./pages/index.ts";
 
-const pane = (page: Page) => page.locator('section[data-pane-id][data-focused="true"]');
+const pane = (page: Page) => frame(page).focusedPane;
 const screen = (page: Page) => pane(page).locator(".xterm-rows");
 const list = (page: Page) => pane(page).getByTestId("completion");
 
 async function run(page: Page, command: string) {
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  await expect(frame(page).terminalInput).toBeFocused();
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
 }
