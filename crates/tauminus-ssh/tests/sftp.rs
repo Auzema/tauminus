@@ -1404,6 +1404,166 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn a_zero_byte_file_still_copies() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        std::fs::write(a.scratch.path("empty"), b"").unwrap();
+        let moved = copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "empty", "empty"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved, 0);
+        assert_eq!(std::fs::metadata(b.scratch.path("empty")).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_source_and_a_read_only_destination_keep_their_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 2 * MIB).await;
+        let mode = |dir: &Setup, name: &str| {
+            std::fs::metadata(dir.scratch.path(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o400),
+        )
+        .unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "target"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mode(&b, "target"), 0o400);
+        // Replacing an existing 0400 file: the narrower of the two.
+        std::fs::write(b.scratch.path("old"), b"old").unwrap();
+        std::fs::set_permissions(
+            b.scratch.path("old"),
+            std::fs::Permissions::from_mode(0o400),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "old"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mode(&b, "old"), 0o400);
+        assert_eq!(
+            sha256(&b.scratch.path("old")).await,
+            sha256(&a.scratch.path("source")).await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refuses_to_set_modes_never_publishes_a_wider_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(a) = setup().await else { return };
+        let Some(b) = setup_with("internal-sftp -P setstat,fsetstat").await else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 2 * MIB).await;
+        // 0400 asked, 0600 is all the server leaves: refused, part kept.
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o400),
+        )
+        .unwrap();
+        let copy_job = job(&a, &b, "source", "target");
+        let result = copy(&*a.sftp, &*b.sftp, &copy_job, progress().0, never()).await;
+        let Err(SftpError::Server(why)) = &result else {
+            panic!("{result:?}");
+        };
+        assert!(why.contains("mode"), "{why}");
+        assert!(!b.scratch.path("target").exists(), "nothing is published");
+        assert_eq!(
+            part_files(&b.scratch.0),
+            1,
+            "the part file waits for a resume"
+        );
+        // 0644 asked: the file stays 0600, narrower, and is published.
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let mut wide = job(&a, &b, "source", "wide");
+        wide.owner = 2;
+        copy(&*a.sftp, &*b.sftp, &wide, progress().0, never())
+            .await
+            .unwrap();
+        let mode = std::fs::metadata(b.scratch.path("wide"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn a_refused_rename_keeps_the_part_file_and_says_so_while_a_real_conflict_still_ends_exists()
+     {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        let mut keeping = job(&a, &b, "source", "target");
+        keeping.overwrite = false;
+        let (tx, mut rx) = progress();
+        let folder = b.scratch.0.clone();
+        // The folder turns read-only once the bytes are in: the rename of
+        // the part file into place is refused, and nothing is in the way.
+        let watcher = tokio::spawn(async move {
+            let _ = rx.wait_for(|p| p.done >= 60 * MIB as u64).await;
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        });
+        let result = copy(&*a.sftp, &*b.sftp, &keeping, tx, never()).await;
+        watcher.abort();
+        std::fs::set_permissions(&b.scratch.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(&result, Err(SftpError::Server(_))),
+            "a refusal is not a conflict: {result:?}"
+        );
+        assert_eq!(part_files(&b.scratch.0), 1, "the part file is kept");
+        assert!(state_entries(&a) > 0, "and its records");
+        assert!(!b.scratch.path("target").exists());
+        // The next try goes through, and leaves nothing behind.
+        copy(&*a.sftp, &*b.sftp, &keeping, progress().0, never())
+            .await
+            .unwrap();
+        assert_eq!(part_files(&b.scratch.0), 0);
+        assert_eq!(state_entries(&a), 0);
+        assert_eq!(
+            sha256(&b.scratch.path("target")).await,
+            sha256(&a.scratch.path("source")).await
+        );
+    }
+
+    #[tokio::test]
     async fn a_discard_removes_the_part_file_on_the_destination() {
         let (Some(a), Some(b)) = (setup().await, setup().await) else {
             return;

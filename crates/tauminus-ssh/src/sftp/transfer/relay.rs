@@ -30,6 +30,14 @@ pub(in crate::sftp) async fn open_read(
     sftp: Sftp,
     path: &str,
 ) -> Result<Arc<dyn RemoteRead>, SftpError> {
+    let attrs = sftp.raw.stat(path).await.map_err(server_error)?.attrs;
+    // The entry reads an unknown size as 0; a copy of "nothing" would
+    // publish an empty file. Refused before the destination is touched.
+    if attrs.size.is_none() {
+        return Err(SftpError::Server(
+            "the source host does not report the file size".into(),
+        ));
+    }
     let mut entry = sftp.stat_path(path).await?;
     if entry.kind != EntryKind::File {
         return Err(SftpError::Server(format!("{path} is not a file")));
@@ -101,6 +109,11 @@ impl RemoteRead for Reader {
                 .await
                 .map_err(server_error)?
                 .attrs;
+            if attrs.size.is_none() {
+                return Err(SftpError::Server(
+                    "the source host does not report the file size".into(),
+                ));
+            }
             let mut entry = crate::sftp::entry(self.entry.name.clone(), &attrs);
             entry.kind = self.entry.kind;
             Ok(entry)
@@ -247,6 +260,29 @@ impl Writer {
         self.ended.store(true, Ordering::Relaxed);
     }
 
+    /// Fails unless the open part file has no more access than `mode`.
+    /// A file made private (0600) and left so by a server that refuses the
+    /// change is fine for any mode that includes owner read and write, and
+    /// nothing else is.
+    async fn verify_mode(&self, handle: &str, mode: u32) -> Result<(), SftpError> {
+        let actual = self
+            .sftp
+            .raw
+            .fstat(handle)
+            .await
+            .ok()
+            .and_then(|a| a.attrs.permissions)
+            .map(|p| p & 0o777)
+            .or((mode & 0o600 == 0o600).then_some(0o600));
+        if actual.is_some_and(|actual| actual & !mode == 0) {
+            return Ok(());
+        }
+        Err(SftpError::Server(format!(
+            "the destination host would not set the file's mode to {mode:04o}, \
+             so the copy was not published"
+        )))
+    }
+
     async fn save(&self) -> std::io::Result<()> {
         let (part, owner) = {
             let slot = self.slot();
@@ -335,9 +371,10 @@ impl RemoteWrite for Writer {
                 (slot.part.clone(), slot.handle.clone())
             };
             // Mode and time are set on the handle, so nothing at a path is
-            // followed. Some servers refuse them (AWS Transfer by default):
-            // the file is the point, and the part file was made private, so
-            // a refusal leaves it narrower, never wider.
+            // followed. A server may refuse the time (the copy goes on
+            // without it) or both (the part file stays as private as it was
+            // made). The mode is verified below: a file is never published
+            // with more access than it was meant to have.
             let mode = copy_mode(meta.mode, self.existing_mode);
             let time = meta.modified.and_then(|t| u32::try_from(t).ok());
             let attrs = FileAttributes {
@@ -359,6 +396,7 @@ impl RemoteWrite for Writer {
                 };
                 let _ = self.sftp.raw.fsetstat(handle.as_str(), only_mode).await;
             }
+            self.verify_mode(&handle, mode).await?;
             self.sftp
                 .raw
                 .close(handle.as_str())
@@ -366,18 +404,22 @@ impl RemoteWrite for Writer {
                 .map_err(server_error)?;
             if self.job.overwrite {
                 self.sftp.rename_over(&part, &self.job.to).await?;
-            } else if self
+            } else if let Err(error) = self
                 .sftp
                 .raw
                 .rename(part.as_str(), self.job.to.as_str())
                 .await
-                .is_err()
             {
-                // A file appeared there meanwhile: SFTP 3's rename does not
-                // replace it, and neither does this.
-                let _ = self.sftp.raw.remove(part.as_str()).await;
-                self.forget().await;
-                return Err(SftpError::Exists(self.job.to.clone()));
+                // SFTP 3's rename does not replace a file: the target is in
+                // the way only when it can be seen there. Any other failure
+                // (a lost connection, a refusal) keeps the part file and
+                // its records, so the copy resumes.
+                if self.sftp.raw.lstat(self.job.to.as_str()).await.is_ok() {
+                    let _ = self.sftp.raw.remove(part.as_str()).await;
+                    self.forget().await;
+                    return Err(SftpError::Exists(self.job.to.clone()));
+                }
+                return Err(server_error(error));
             }
             self.forget().await;
             Ok(())

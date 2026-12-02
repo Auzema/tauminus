@@ -285,6 +285,8 @@ pub(crate) struct Store {
     pub(crate) checkpoints: AtomicUsize,
     /// Paths the fake server resolves to another (links), for `canonicalize`.
     pub(crate) resolves: Mutex<std::collections::BTreeMap<String, String>>,
+    /// The server reports no size for a file it opens for reading.
+    pub(crate) no_size: AtomicBool,
     /// `canonicalize` never answers.
     pub(crate) canon_stalls: AtomicBool,
     /// `canonicalize` fails.
@@ -602,7 +604,13 @@ impl crate::ports::SftpPort for FakeSftp {
     ) -> BoxFuture<'a, Result<Arc<dyn crate::ports::RemoteRead>, crate::ports::SftpError>> {
         let store = Arc::clone(&self.store);
         let found = store.files.lock().unwrap().get(path).cloned();
+        let unsized_source = store.no_size.load(Ordering::SeqCst);
         Box::pin(async move {
+            if unsized_source {
+                return Err(crate::ports::SftpError::Server(
+                    "the source host does not report the file size".into(),
+                ));
+            }
             let file =
                 found.ok_or_else(|| crate::ports::SftpError::Server(format!("no {path}")))?;
             Ok(Arc::new(FakeReader {

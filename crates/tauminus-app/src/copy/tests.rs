@@ -489,3 +489,20 @@ async fn a_cancel_does_not_wait_for_the_server_to_resolve_the_paths() {
     assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
     assert!(w.src.store.reads.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_source_that_reports_no_size_is_refused_before_the_destination_is_opened() {
+    let w = world(pattern(1000), Some(7), Some(0o644));
+    w.src.store.no_size.store(true, Ordering::SeqCst);
+    let result = run(&w, &job("/srv/a.bin", "/out/a.bin")).await;
+    let Err(SftpError::Server(why)) = &result else {
+        panic!("{result:?}");
+    };
+    assert!(why.contains("does not report the file size"), "{why}");
+    assert!(
+        w.dst.store.opened.lock().unwrap().is_empty(),
+        "nothing opened"
+    );
+    assert!(w.dst.store.parts.lock().unwrap().is_empty());
+    assert!(w.dst.store.files.lock().unwrap().is_empty());
+}
