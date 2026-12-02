@@ -183,6 +183,18 @@ pub(crate) struct FakeConnection {
     pub(crate) starts: Mutex<Vec<(u16, usize)>>,
     /// Each listener's port, with the receiver that closes when it stops.
     pub(crate) listening: Mutex<Vec<(bool, Bind, watch::Receiver<()>)>>,
+    /// Each preview listener started on this connection.
+    pub(crate) previews: Arc<Mutex<Vec<FakePreview>>>,
+}
+
+/// A preview listener the fake connection opened.
+pub(crate) struct FakePreview {
+    pub(crate) port: u16,
+    pub(crate) read_only: bool,
+    /// Closes once the listener is dropped.
+    pub(crate) stopped: watch::Receiver<()>,
+    /// Lets a test report what the listener saw.
+    pub(crate) status: Arc<watch::Sender<crate::preview::PreviewStatus>>,
 }
 
 /// SFTP whose transfers take `delay` each and remember what ran.
@@ -400,7 +412,27 @@ impl SshConnection for FakeConnection {
                     answer
                 })
             });
-            Ok(ForwardHandle::new(port, status, stop, finished).with_probe(probe))
+            let handle = ForwardHandle::new(port, status, stop, finished).with_probe(probe);
+            if forward.kind() != tauminus_domain::ForwardKind::Local {
+                return Ok(handle);
+            }
+            let previews = Arc::clone(&self.previews);
+            let starter = crate::preview::PreviewStarter::new(move |read_only| {
+                let mut previews = previews.lock().unwrap();
+                let port = 41_000 + u16::try_from(previews.len()).unwrap();
+                let (status_tx, status) = watch::channel(crate::preview::PreviewStatus::default());
+                let (stop, stopped) = watch::channel(());
+                let (_, finished) = watch::channel(());
+                previews.push(FakePreview {
+                    port,
+                    read_only,
+                    stopped,
+                    status: Arc::new(status_tx),
+                });
+                let listener = crate::preview::PreviewListener::new(port, status, stop, finished);
+                Box::pin(async move { Ok(listener) })
+            });
+            Ok(handle.with_preview(starter))
         })
     }
 

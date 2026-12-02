@@ -1,0 +1,485 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use tauminus_domain::{
+    Bind, BindAddress, Destination, Forward, ForwardRule, HostName, Label, PreviewFailure,
+};
+
+use super::*;
+use crate::connections::{Connections, Login};
+use crate::fakes::{FakeClock, FakeConnector, FakePorts, login, prompter};
+use crate::ports::{Clock, LocalPorts, SshConnector};
+
+const BOUNDS: Bounds = Bounds {
+    x: 10.0,
+    y: 20.0,
+    width: 800.0,
+    height: 600.0,
+};
+
+#[derive(Default)]
+struct FakeHost {
+    calls: Mutex<Vec<String>>,
+    refuse_create: std::sync::atomic::AtomicBool,
+}
+
+impl FakeHost {
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl PreviewHost for FakeHost {
+    fn create(
+        &self,
+        label: &str,
+        port: u16,
+        _bounds: Bounds,
+        _events: PreviewEvents,
+    ) -> Result<(), PreviewHostError> {
+        if self.refuse_create.load(Ordering::Relaxed) {
+            return Err(PreviewHostError("no room".into()));
+        }
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("create {label} {port}"));
+        Ok(())
+    }
+
+    fn navigate(&self, label: &str, url: &str) -> Result<(), PreviewHostError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("navigate {label} {url}"));
+        Ok(())
+    }
+
+    fn reload(&self, label: &str) -> Result<(), PreviewHostError> {
+        self.calls.lock().unwrap().push(format!("reload {label}"));
+        Ok(())
+    }
+
+    fn place(&self, label: &str, _bounds: Bounds) -> Result<(), PreviewHostError> {
+        self.calls.lock().unwrap().push(format!("place {label}"));
+        Ok(())
+    }
+
+    fn close(&self, label: &str) {
+        self.calls.lock().unwrap().push(format!("close {label}"));
+    }
+}
+
+fn rule(id: &str, forward: Forward) -> ForwardRule {
+    ForwardRule {
+        id: ForwardId::parse(id).unwrap(),
+        label: Label::parse(id).unwrap(),
+        forward,
+        auto_start: false,
+        project: None,
+    }
+}
+
+fn bind(port: u16) -> Bind {
+    Bind {
+        address: BindAddress::Loopback,
+        port,
+    }
+}
+
+fn to(host: &str, port: u16) -> Destination {
+    Destination::new(HostName::parse(host).unwrap(), port).unwrap()
+}
+
+fn local(id: &str) -> ForwardRule {
+    rule(
+        id,
+        Forward::Local {
+            bind: bind(0),
+            to: to("dev-box", 3000),
+        },
+    )
+}
+
+struct Rig {
+    connector: Arc<FakeConnector>,
+    forwards: Arc<Forwards>,
+    host: Arc<FakeHost>,
+    previews: Previews,
+    login: Login,
+    events: Arc<Mutex<Vec<PreviewEvent>>>,
+}
+
+fn rig() -> Rig {
+    let connector = Arc::new(FakeConnector::default());
+    let connections = Arc::new(Connections::new(
+        Arc::clone(&connector) as Arc<dyn SshConnector>
+    ));
+    let ports = Arc::new(FakePorts::default());
+    let forwards = Arc::new(Forwards::with_clock(
+        connections,
+        ports as Arc<dyn LocalPorts>,
+        Arc::new(FakeClock::default()) as Arc<dyn Clock>,
+    ));
+    let host = Arc::new(FakeHost::default());
+    let previews = Previews::new(
+        Arc::clone(&forwards),
+        Arc::clone(&host) as Arc<dyn PreviewHost>,
+    );
+    Rig {
+        connector,
+        forwards,
+        host,
+        previews,
+        login: login("db", "db.internal"),
+        events: Arc::default(),
+    }
+}
+
+impl Rig {
+    async fn start(&self, rule: &ForwardRule) {
+        let ticket = self.forwards.ticket(&self.login.host, &rule.id);
+        self.forwards
+            .start(&self.login, rule, ticket, prompter())
+            .await
+            .unwrap();
+    }
+
+    fn request(&self, project: &str, rule: &str) -> OpenPreview {
+        let sink = Arc::clone(&self.events);
+        OpenPreview {
+            project: ProjectId::parse(project).unwrap(),
+            host: self.login.host.clone(),
+            rule: ForwardId::parse(rule).unwrap(),
+            prod: false,
+            confirmed: false,
+            allow_writes: false,
+            bounds: BOUNDS,
+            events: Arc::new(move |event| sink.lock().unwrap().push(event)),
+        }
+    }
+
+    fn connection(&self) -> Arc<crate::fakes::FakeConnection> {
+        Arc::clone(&self.connector.made.lock().unwrap()[0])
+    }
+}
+
+#[tokio::test]
+async fn an_active_local_rule_opens_a_view_on_its_own_listener() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let opened = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert_eq!(opened.label, "preview-1");
+    assert_eq!(opened.origin, format!("http://127.0.0.1:{}", opened.port));
+    assert_eq!(
+        rig.host.calls(),
+        [format!("create preview-1 {}", opened.port)]
+    );
+    let connection = rig.connection();
+    let previews = connection.previews.lock().unwrap();
+    assert_eq!(previews.len(), 1);
+    assert!(!previews[0].read_only);
+    assert_eq!(previews[0].port, opened.port);
+    assert_eq!(rig.previews.list().len(), 1);
+}
+
+#[tokio::test]
+async fn a_rule_that_is_not_active_has_no_preview() {
+    let rig = rig();
+    let error = rig
+        .previews
+        .open(rig.request("p1", "web"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreviewError::TunnelNotRunning), "{error}");
+    assert_eq!(error.to_string(), "Tunnel not running");
+    assert_eq!(rig.host.calls().len(), 0);
+
+    rig.start(&local("web")).await;
+    rig.forwards
+        .stop(&rig.login.host, &ForwardId::parse("web").unwrap());
+    let error = rig
+        .previews
+        .open(rig.request("p1", "web"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreviewError::TunnelNotRunning), "{error}");
+}
+
+#[tokio::test]
+async fn a_dropped_connection_ends_the_preview_source() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let connection = rig.connection();
+    connection.forwards.lock().unwrap()[0]
+        .send_modify(|s| s.ended = Some("the connection closed".into()));
+    let error = rig
+        .previews
+        .open(rig.request("p1", "web"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreviewError::TunnelNotRunning), "{error}");
+}
+
+#[tokio::test]
+async fn remote_and_dynamic_rules_have_no_preview() {
+    let rig = rig();
+    rig.start(&rule("socks", Forward::Dynamic { bind: bind(0) }))
+        .await;
+    rig.start(&rule(
+        "back",
+        Forward::Remote {
+            bind: bind(0),
+            to: to("localhost", 3000),
+        },
+    ))
+    .await;
+    for id in ["socks", "back"] {
+        let error = rig.previews.open(rig.request("p1", id)).await.unwrap_err();
+        assert!(
+            matches!(error, PreviewError::NotPreviewable),
+            "{id}: {error}"
+        );
+    }
+    assert!(rig.connection().previews.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn one_view_per_project_and_eight_in_all() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let error = rig
+        .previews
+        .open(rig.request("p1", "web"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreviewError::ProjectHasOne), "{error}");
+    for n in 2..=8 {
+        let opened = rig
+            .previews
+            .open(rig.request(&format!("p{n}"), "web"))
+            .await
+            .unwrap();
+        assert_eq!(opened.label, format!("preview-{n}"));
+    }
+    let error = rig
+        .previews
+        .open(rig.request("p9", "web"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreviewError::TooMany), "{error}");
+    // A closed view frees its label.
+    assert!(rig.previews.close("preview-3").await);
+    let again = rig.previews.open(rig.request("p9", "web")).await.unwrap();
+    assert_eq!(again.label, "preview-3");
+}
+
+#[tokio::test]
+async fn closing_frees_the_view_and_its_listener_and_leaves_the_tunnel_running() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let opened = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let connection = rig.connection();
+    let tunnel_stop = connection.stops.lock().unwrap()[0].clone();
+    let preview_stop = connection.previews.lock().unwrap()[0].stopped.clone();
+    assert!(rig.previews.close(&opened.label).await);
+    assert!(
+        rig.host.calls().contains(&"close preview-1".to_owned()),
+        "the webview is gone"
+    );
+    assert!(
+        preview_stop.has_changed().is_err(),
+        "the preview listener closed"
+    );
+    // The tunnel's own listener and state are as they were.
+    assert!(
+        tunnel_stop.has_changed().is_ok(),
+        "the tunnel listener runs"
+    );
+    let states = rig.forwards.list();
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].phase, crate::Phase::Active);
+    assert_eq!(states[0].status.ended, None);
+    assert_eq!(rig.previews.list().len(), 0);
+    assert!(
+        !rig.previews.close(&opened.label).await,
+        "a second close is a no-op"
+    );
+    assert!(matches!(
+        rig.previews.reload(&opened.label),
+        Err(PreviewError::NoSuchPreview(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_view_that_cannot_be_created_gives_back_its_slot_and_listener() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    rig.host.refuse_create.store(true, Ordering::Relaxed);
+    let error = rig
+        .previews
+        .open(rig.request("p1", "web"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreviewError::Host(_)), "{error}");
+    assert_eq!(rig.previews.list().len(), 0);
+    let stopped = rig.connection().previews.lock().unwrap()[0].stopped.clone();
+    assert!(stopped.has_changed().is_err());
+    rig.host.refuse_create.store(false, Ordering::Relaxed);
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+}
+
+#[tokio::test]
+async fn navigation_stays_inside_the_preview_and_the_rest_is_reported() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let opened = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let origin = opened.origin.clone();
+
+    rig.previews.navigate("preview-1", "/docs?x=1").unwrap();
+    rig.previews
+        .navigate("preview-1", &format!("{origin}/a#b"))
+        .unwrap();
+    rig.previews
+        .navigate("preview-1", "http://dev-box:3000/c")
+        .unwrap();
+    let navigated: Vec<String> = rig
+        .host
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("navigate"))
+        .collect();
+    assert_eq!(
+        navigated,
+        [
+            format!("navigate preview-1 {origin}/docs?x=1"),
+            format!("navigate preview-1 {origin}/a#b"),
+            format!("navigate preview-1 {origin}/c"),
+        ]
+    );
+
+    for url in [
+        "http://internal.example/",
+        "https://dev-box:3000/",
+        "http://localhost:3000/",
+        "http://[::1]/",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+    ] {
+        let error = rig.previews.navigate("preview-1", url).unwrap_err();
+        assert!(
+            matches!(error, PreviewError::Navigation(NavigationError::Outside)),
+            "{url}: {error}"
+        );
+    }
+    let after: Vec<String> = rig
+        .host
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("navigate"))
+        .collect();
+    assert_eq!(after.len(), 3, "nothing else was loaded");
+    let events = rig.events.lock().unwrap();
+    assert_eq!(events.len(), 6);
+    assert_eq!(
+        events[0],
+        PreviewEvent::Blocked {
+            url: "http://internal.example/".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn reload_and_place_reach_the_view() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    rig.previews.reload("preview-1").unwrap();
+    rig.previews.place("preview-1", BOUNDS).unwrap();
+    let calls = rig.host.calls();
+    assert!(calls.contains(&"reload preview-1".to_owned()));
+    assert!(calls.contains(&"place preview-1".to_owned()));
+}
+
+#[tokio::test]
+async fn each_failure_class_reaches_the_tab() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let status = Arc::clone(&rig.connection().previews.lock().unwrap()[0].status);
+    let classes = [
+        PreviewFailure::TunnelNotRunning,
+        PreviewFailure::DnsError,
+        PreviewFailure::TlsError,
+        PreviewFailure::ServiceNotResponding("Connection refused".into()),
+    ];
+    for class in &classes {
+        status.send_modify(|s| s.failure = Some(class.clone()));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !rig
+                .events
+                .lock()
+                .unwrap()
+                .contains(&PreviewEvent::Failed(class.clone()))
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{class:?} was not reported"));
+    }
+    // Only the service class asks the service whether it answers.
+    assert_eq!(rig.connection().service.asked.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_prod_host_asks_first_and_passes_reads_only_until_writes_are_allowed() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let mut request = rig.request("p1", "web");
+    request.prod = true;
+    let error = rig.previews.open(request).await.unwrap_err();
+    assert!(matches!(error, PreviewError::NeedsConfirmation), "{error}");
+    assert!(
+        rig.host.calls().is_empty(),
+        "nothing opened before the answer"
+    );
+
+    let mut request = rig.request("p1", "web");
+    request.prod = true;
+    request.confirmed = true;
+    rig.previews.open(request).await.unwrap();
+    assert!(rig.connection().previews.lock().unwrap()[0].read_only);
+
+    let mut request = rig.request("p2", "web");
+    request.prod = true;
+    request.confirmed = true;
+    request.allow_writes = true;
+    rig.previews.open(request).await.unwrap();
+    assert!(!rig.connection().previews.lock().unwrap()[1].read_only);
+
+    // A host that is not prod is never read only.
+    rig.previews.open(rig.request("p3", "web")).await.unwrap();
+    assert!(!rig.connection().previews.lock().unwrap()[2].read_only);
+}
+
+#[tokio::test]
+async fn closing_every_view_closes_every_listener() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    for n in 1..=3 {
+        rig.previews
+            .open(rig.request(&format!("p{n}"), "web"))
+            .await
+            .unwrap();
+    }
+    rig.previews.close_all().await;
+    assert_eq!(rig.previews.list().len(), 0);
+    for preview in rig.connection().previews.lock().unwrap().iter() {
+        assert!(preview.stopped.has_changed().is_err());
+    }
+}
