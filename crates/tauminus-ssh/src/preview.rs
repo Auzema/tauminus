@@ -43,9 +43,10 @@ const OPEN_DEADLINE: Duration = Duration::from_secs(15);
 /// How long an open may stay unanswered before the preview's listener is
 /// torn down, since a peer that never answers holds a slot of the cap.
 const OPEN_UPPER: Duration = Duration::from_secs(120);
-/// Upstream opens in flight at once per listener, answered or not. Past
-/// it a connection fails at once.
-const MAX_PENDING_OPENS: usize = 16;
+/// Upstream opens in flight at once per SSH connection, answered or not,
+/// shared by every preview listener on it. Past it a connection fails at
+/// once.
+pub(crate) const MAX_PENDING_OPENS: usize = 16;
 
 /// The limits of one listener, apart from its connection cap.
 #[derive(Clone, Copy)]
@@ -53,7 +54,6 @@ struct Tuning {
     linger: Duration,
     open_deadline: Duration,
     open_upper: Duration,
-    pending_opens: usize,
 }
 
 impl Default for Tuning {
@@ -62,7 +62,6 @@ impl Default for Tuning {
             linger: REFUSED_LINGER,
             open_deadline: OPEN_DEADLINE,
             open_upper: OPEN_UPPER,
-            pending_opens: MAX_PENDING_OPENS,
         }
     }
 }
@@ -71,6 +70,9 @@ impl Default for Tuning {
 pub(crate) enum Remote {
     Channel(russh::Channel<russh::client::Msg>),
     Tcp(TcpStream),
+    /// A test stand-in that counts its closes.
+    #[cfg(test)]
+    Probe(Arc<std::sync::atomic::AtomicUsize>),
 }
 
 impl Remote {
@@ -81,6 +83,10 @@ impl Remote {
                 let _ = channel.close().await;
             }
             Self::Tcp(stream) => drop(stream),
+            #[cfg(test)]
+            Self::Probe(closes) => {
+                closes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
         }
     }
 }
@@ -148,11 +154,25 @@ impl Upstream for TcpUpstream {
 pub(crate) fn starter(connection: Arc<Connection>, to: Destination) -> PreviewStarter {
     let closed = connection.closed_watch();
     let ledger = Arc::clone(&connection.ledger);
+    let opens = Arc::clone(&connection.preview_opens);
     let upstream: Arc<dyn Upstream> = Arc::new(SshUpstream { connection, to });
     PreviewStarter::new(move |read_only| {
-        let (upstream, ledger, closed) =
-            (Arc::clone(&upstream), Arc::clone(&ledger), closed.clone());
-        Box::pin(async move { start(upstream, ledger, closed, read_only) })
+        let (upstream, ledger, closed, opens) = (
+            Arc::clone(&upstream),
+            Arc::clone(&ledger),
+            closed.clone(),
+            Arc::clone(&opens),
+        );
+        Box::pin(async move {
+            start_with(
+                upstream,
+                ledger,
+                closed,
+                read_only,
+                opens,
+                Tuning::default(),
+            )
+        })
     })
 }
 
@@ -185,11 +205,13 @@ pub async fn start_local_preview(
     });
     // Held by the listener's tasks, so it never reports a closed connection.
     let (closed_tx, closed) = watch::channel(false);
-    let listener = start(
+    let listener = start_with(
         upstream,
         Arc::new(Ledger::new(crate::pipe::BUDGET, crate::pipe::STALL)),
         closed,
         read_only,
+        Arc::new(Semaphore::new(MAX_PENDING_OPENS)),
+        Tuning::default(),
     )?;
     tokio::spawn({
         let mut status = listener.watch();
@@ -268,21 +290,32 @@ impl Shared {
 
 /// Binds 127.0.0.1 on a port the OS picks and serves it. One address only:
 /// no `::1`, so no second origin for the page.
+#[cfg(test)]
 fn start(
     upstream: Arc<dyn Upstream>,
     ledger: Arc<Ledger>,
     closed: watch::Receiver<bool>,
     read_only: bool,
 ) -> Result<PreviewListener, TunnelError> {
-    start_with(upstream, ledger, closed, read_only, Tuning::default())
+    let opens = Arc::new(Semaphore::new(MAX_PENDING_OPENS));
+    start_with(
+        upstream,
+        ledger,
+        closed,
+        read_only,
+        opens,
+        Tuning::default(),
+    )
 }
 
-/// [`start`] with its limits given.
+/// Binds and serves. `opens` is the budget of upstream opens in flight, one
+/// per SSH connection and so shared by every listener on it.
 fn start_with(
     upstream: Arc<dyn Upstream>,
     ledger: Arc<Ledger>,
     closed: watch::Receiver<bool>,
     read_only: bool,
+    opens: Arc<Semaphore>,
     tuning: Tuning,
 ) -> Result<PreviewListener, TunnelError> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
@@ -299,7 +332,7 @@ fn start_with(
         port,
         read_only,
         tuning,
-        opens: Arc::new(Semaphore::new(tuning.pending_opens)),
+        opens,
         dead: watch::Sender::new(false),
         ledger,
         slots: Arc::new(Semaphore::new(MAX_OPEN)),
@@ -320,6 +353,9 @@ async fn accept_loop(shared: Arc<Shared>, listener: tokio::net::TcpListener) {
                 if *shared.closed.borrow() {
                     shared.failed(PreviewFailure::TunnelNotRunning);
                 }
+                // Terminal: whoever watches retires the view on this
+                // listener, whatever opens are still outstanding.
+                shared.status.send_modify(|s| s.ended = true);
                 return;
             }
             accepted = listener.accept() => accepted,
@@ -341,12 +377,46 @@ async fn accept_loop(shared: Arc<Shared>, listener: tokio::net::TcpListener) {
     }
 }
 
+/// A channel opened for a connection, and the permit of its open. It is
+/// closed on drop unless taken, so a result queued for a receiver that left
+/// is not left behind. The permit comes back once the channel is closed or
+/// handed over by [`Guarded::take`].
+struct Guarded {
+    remote: Option<Remote>,
+    permit: Option<OwnedSemaphorePermit>,
+}
+
+impl Guarded {
+    /// Hands the channel over and releases the permit.
+    fn take(mut self) -> Option<Remote> {
+        self.permit.take();
+        self.remote.take()
+    }
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        let (Some(remote), permit) = (self.remote.take(), self.permit.take()) else {
+            return;
+        };
+        let close = async move {
+            remote.close().await;
+            drop(permit);
+        };
+        // With no runtime to close on, dropping the channel is all there is.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(close);
+        }
+    }
+}
+
 /// Opens the upstream on a task of its own and waits for its answer. The
 /// task keeps the open until the SSH library answers, whatever the waiter
-/// does: an answer nobody waits for is closed, and an open that stays
-/// unanswered past the upper bound takes the listener down. Its permit
-/// comes back only once the open has answered and what it opened is closed
-/// or handed over. `None` when the task panicked.
+/// does: an answer nobody receives is closed, and an open that stays
+/// unanswered past the upper bound takes the listener down. The permit,
+/// from the connection's budget, comes back only once the open has
+/// answered and what it opened is closed or handed over. `None` when the
+/// task panicked.
 async fn open_owned(
     shared: Arc<Shared>,
     peer: SocketAddr,
@@ -369,12 +439,23 @@ async fn open_owned(
                 open.await
             }
         };
-        if let Err(Ok(remote)) = done.send(opened) {
-            remote.close().await;
-        }
-        drop(permit);
+        // A sent result is only queued. If its receiver is dropped before
+        // it reads, dropping the queue drops the guard, which closes.
+        let _ = done.send(match opened {
+            Ok(remote) => Ok(Guarded {
+                remote: Some(remote),
+                permit: Some(permit),
+            }),
+            Err(failure) => {
+                drop(permit);
+                Err(failure)
+            }
+        });
     });
-    answer.await.ok()
+    match answer.await.ok()? {
+        Ok(guarded) => guarded.take().map(Ok),
+        Err(failure) => Some(Err(failure)),
+    }
 }
 
 /// What reading the first head of a connection came to.
@@ -505,6 +586,8 @@ async fn serve(shared: Arc<Shared>, mut socket: TcpStream, peer: SocketAddr, _sl
             let (read, write) = tcp_halves(stream);
             pipe_with(socket, read, write, ledger, stop, Some(hooks)).await
         }
+        #[cfg(test)]
+        Remote::Probe(_) => return,
     };
     match result {
         Err(crate::pipe::PipeError::Tls) => shared.failed(PreviewFailure::TlsError),

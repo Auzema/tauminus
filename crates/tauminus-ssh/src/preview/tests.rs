@@ -500,6 +500,7 @@ fn lingering(host: &Host, linger: Duration) -> Preview {
         ledger,
         closed_rx,
         false,
+        Arc::new(Semaphore::new(MAX_PENDING_OPENS)),
         Tuning {
             linger,
             ..Tuning::default()
@@ -653,7 +654,12 @@ impl Upstream for Stub {
     }
 }
 
-fn stubbed(to: Option<u16>, tuning: Tuning) -> (Preview, Arc<Stub>) {
+fn stubbed(to: Option<u16>, tuning: Tuning, cap: usize) -> (Preview, Arc<Stub>) {
+    stubbed_on(to, tuning, Arc::new(Semaphore::new(cap)))
+}
+
+/// As [`stubbed`], on a budget of opens that other listeners may share.
+fn stubbed_on(to: Option<u16>, tuning: Tuning, opens: Arc<Semaphore>) -> (Preview, Arc<Stub>) {
     let stub = Arc::new(Stub {
         to,
         started: Arc::default(),
@@ -663,7 +669,7 @@ fn stubbed(to: Option<u16>, tuning: Tuning) -> (Preview, Arc<Stub>) {
     let (closed, closed_rx) = watch::channel(false);
     let ledger = Arc::new(Ledger::new(crate::pipe::BUDGET, crate::pipe::STALL));
     let upstream: Arc<dyn Upstream> = Arc::clone(&stub) as Arc<dyn Upstream>;
-    let listener = start_with(upstream, ledger, closed_rx, false, tuning).unwrap();
+    let listener = start_with(upstream, ledger, closed_rx, false, opens, tuning).unwrap();
     (Preview { listener, closed }, stub)
 }
 
@@ -674,9 +680,9 @@ async fn a_confirmation_after_the_user_deadline_is_closed_and_gives_its_permit_b
         Some(service.local_addr().unwrap().port()),
         Tuning {
             open_deadline: Duration::from_millis(100),
-            pending_opens: 1,
             ..Tuning::default()
         },
+        1,
     );
     let mut first = preview.connect().await;
     first.write_all(&preview.get("/")).await.unwrap();
@@ -721,9 +727,9 @@ async fn a_peer_that_never_answers_holds_at_most_the_cap() {
         None,
         Tuning {
             open_deadline: Duration::from_millis(50),
-            pending_opens: 2,
             ..Tuning::default()
         },
+        2,
     );
     let mut pages = Vec::new();
     for _ in 0..5 {
@@ -755,6 +761,7 @@ async fn an_open_past_the_upper_bound_takes_the_listener_down_without_dropping_i
             open_upper: Duration::from_millis(100),
             ..Tuning::default()
         },
+        MAX_PENDING_OPENS,
     );
     let port = preview.listener.port();
     let mut page = preview.connect().await;
@@ -779,4 +786,71 @@ async fn an_open_past_the_upper_bound_takes_the_listener_down_without_dropping_i
         0,
         "the open is still owned"
     );
+}
+
+#[tokio::test]
+async fn a_replacement_listener_shares_the_connections_budget_with_outstanding_opens() {
+    // One budget of one open, as a connection has one for all its listeners.
+    let budget = Arc::new(Semaphore::new(1));
+    let tuning = Tuning {
+        open_deadline: Duration::from_millis(50),
+        ..Tuning::default()
+    };
+    let (old, old_stub) = stubbed_on(None, tuning, Arc::clone(&budget));
+    let mut page = old.connect().await;
+    page.write_all(&old.get("/")).await.unwrap();
+    assert_eq!(Preview::read_all(&mut page).await, b"");
+    assert_eq!(old_stub.started.load(Ordering::SeqCst), 1);
+    // The old preview closes, its open still outstanding. The replacement
+    // on the same connection meets the same budget, not a fresh one.
+    drop(old);
+    let (new, new_stub) = stubbed_on(None, tuning, Arc::clone(&budget));
+    let mut page = new.connect().await;
+    page.write_all(&new.get("/")).await.unwrap();
+    assert_eq!(Preview::read_all(&mut page).await, b"");
+    assert_eq!(
+        new_stub.started.load(Ordering::SeqCst),
+        0,
+        "the outstanding open still holds the permit"
+    );
+    assert_eq!(budget.available_permits(), 0);
+}
+
+#[tokio::test]
+async fn a_queued_channel_nobody_received_is_closed_and_frees_its_permit() {
+    let closes = Arc::new(AtomicUsize::new(0));
+    let budget = Arc::new(Semaphore::new(1));
+    let permit = Arc::clone(&budget).try_acquire_owned().unwrap();
+    // The worker's send succeeds, the receiver is dropped before it reads.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    assert!(
+        tx.send(Guarded {
+            remote: Some(Remote::Probe(Arc::clone(&closes))),
+            permit: Some(permit),
+        })
+        .is_ok()
+    );
+    drop(rx);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while closes.load(Ordering::SeqCst) == 0 || budget.available_permits() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the queued channel was closed and the permit came back");
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
+    // A guard that was taken hands the channel over and is not closed.
+    let permit = Arc::clone(&budget).try_acquire_owned().unwrap();
+    let kept = Guarded {
+        remote: Some(Remote::Probe(Arc::clone(&closes))),
+        permit: Some(permit),
+    };
+    assert!(kept.take().is_some());
+    assert_eq!(
+        budget.available_permits(),
+        1,
+        "the permit comes back when handed over"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
 }
