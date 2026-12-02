@@ -23,6 +23,9 @@ const BOUNDS: Bounds = Bounds {
 #[derive(Default)]
 struct FakeHost {
     calls: Mutex<Vec<String>>,
+    /// While true, `navigate` records its call and then waits, so a test
+    /// can act between a lookup and its dispatch.
+    pause: (Mutex<bool>, std::sync::Condvar),
     refuse_create: std::sync::atomic::AtomicBool,
 }
 
@@ -55,6 +58,11 @@ impl PreviewHost for FakeHost {
             .lock()
             .unwrap()
             .push(format!("navigate {label} {url}"));
+        let (paused, wake) = &self.pause;
+        let mut paused = paused.lock().unwrap();
+        while *paused {
+            paused = wake.wait(paused).unwrap();
+        }
         Ok(())
     }
 
@@ -651,5 +659,93 @@ async fn a_cancelled_start_keeps_its_slot_until_the_webview_and_listener_are_gon
             .calls()
             .contains(&format!("create preview-1 {}", third.port)),
         "now the label is free"
+    );
+}
+
+#[tokio::test]
+async fn a_listener_that_ends_for_good_retires_its_view_and_frees_the_slot() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let (status, stopped) = {
+        let connection = rig.connection();
+        let previews = connection.previews.lock().unwrap();
+        (Arc::clone(&previews[0].status), previews[0].stopped.clone())
+    };
+    // An open stayed unanswered past the bound: the listener ended with a
+    // service failure, not with its connection.
+    status.send_modify(|s| {
+        s.failure = Some(PreviewFailure::ServiceNotResponding("no answer".into()));
+        s.ended = true;
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !rig.previews.list().is_empty() || stopped.has_changed().is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the view was retired");
+    assert!(rig.host.calls().contains(&"close preview-1".to_owned()));
+    assert!(
+        rig.events.lock().unwrap().contains(&PreviewEvent::Failed(
+            PreviewFailure::ServiceNotResponding("no answer".into())
+        )),
+        "the tab was told why"
+    );
+    // The slot is free again once teardown is done.
+    let again = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert_eq!(again.id, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_and_reopening_between_lookup_and_dispatch_never_touches_the_replacement() {
+    let rig = Arc::new(rig());
+    rig.start(&local("web")).await;
+    let old = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    *rig.host.pause.0.lock().unwrap() = true;
+    let dispatching = {
+        let rig = Arc::clone(&rig);
+        tokio::task::spawn_blocking(move || rig.previews.navigate(old.id, "/old"))
+    };
+    // The dispatch is in the host, paused.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !rig.host.calls().iter().any(|c| c.starts_with("navigate")) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the dispatch reached the host");
+    // A close now has to wait for the dispatch: retirement and dispatch
+    // take the same lock.
+    let closing = {
+        let rig = Arc::clone(&rig);
+        tokio::spawn(async move { rig.previews.close(old.id).await })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(!closing.is_finished(), "the close waits for the dispatch");
+    {
+        let (paused, wake) = &rig.host.pause;
+        *paused.lock().unwrap() = false;
+        wake.notify_all();
+    }
+    dispatching.await.unwrap().unwrap();
+    assert!(closing.await.unwrap());
+    let new = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert_ne!(new.id, old.id);
+    let calls = rig.host.calls();
+    let navigate = calls
+        .iter()
+        .position(|c| c.starts_with("navigate"))
+        .unwrap();
+    let close = calls.iter().position(|c| c == "close preview-1").unwrap();
+    let create = calls
+        .iter()
+        .rposition(|c| c.starts_with("create preview-1"))
+        .unwrap();
+    assert!(navigate < close && close < create, "{calls:?}");
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("navigate")).count(),
+        1,
+        "nothing reached the replacement"
     );
 }

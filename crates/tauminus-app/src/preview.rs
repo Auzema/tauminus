@@ -44,6 +44,9 @@ pub struct PreviewStatus {
     pub open: usize,
     /// Why the last load failed, until the next one works.
     pub failure: Option<PreviewFailure>,
+    /// The listener has ended for good: its connection closed, or an open
+    /// stayed unanswered past the bound. The view on it is retired.
+    pub ended: bool,
 }
 
 impl PreviewStatus {
@@ -442,28 +445,31 @@ impl Previews {
         tokio::spawn(async move {
             let mut last: Option<PreviewFailure> = None;
             while status.changed().await.is_ok() {
-                let failure = status.borrow_and_update().failure.clone();
-                if failure == last {
-                    continue;
-                }
-                last.clone_from(&failure);
-                let Some(failure) = failure else { continue };
+                let (failure, ended) = {
+                    let seen = status.borrow_and_update();
+                    (seen.failure.clone(), seen.ended)
+                };
                 // Only while this open is still the one on the label.
-                if !lock(&table)
+                let current = lock(&table)
                     .slots
                     .get(&label)
-                    .is_some_and(|s| s.id == id && !s.closing)
-                {
+                    .is_some_and(|s| s.id == id && !s.closing);
+                if !current {
                     return;
                 }
-                if matches!(failure, PreviewFailure::ServiceNotResponding(_)) {
-                    let _ = forwards.preview_failed(&host, &rule).await;
+                if failure != last {
+                    last.clone_from(&failure);
+                    if let Some(failure) = failure.clone() {
+                        if matches!(failure, PreviewFailure::ServiceNotResponding(_)) {
+                            let _ = forwards.preview_failed(&host, &rule).await;
+                        }
+                        events(PreviewEvent::Failed(failure));
+                    }
                 }
-                let gone = failure == PreviewFailure::TunnelNotRunning;
-                events(PreviewEvent::Failed(failure));
-                if gone {
-                    // The listener is gone with its connection: the view
-                    // would stay attached to an address nothing serves.
+                // The listener is gone, with its connection or with an open
+                // that never answered: the view would stay attached to an
+                // address nothing serves.
+                if ended || failure == Some(PreviewFailure::TunnelNotRunning) {
                     retire(&table, &window, id).await;
                     return;
                 }
@@ -480,18 +486,25 @@ impl Previews {
     ///
     /// [`PreviewError`].
     pub fn navigate(&self, id: PreviewId, text: &str) -> Result<(), PreviewError> {
-        let (label, port, destination, events) = self.view(id)?;
-        match address_path(port, destination.host.as_str(), destination.port(), text) {
-            Ok(path) => Ok(self
-                .host
-                .navigate(&label, &format!("{}{path}", preview_origin(port)))?),
-            Err(error) => {
-                events(PreviewEvent::Blocked {
-                    url: report_url(text),
-                });
-                Err(error.into())
+        self.dispatch(id, |host, label, view| {
+            match address_path(
+                view.listener.port(),
+                view.destination.host.as_str(),
+                view.destination.port(),
+                text,
+            ) {
+                Ok(path) => Ok(host.navigate(
+                    label,
+                    &format!("{}{path}", preview_origin(view.listener.port())),
+                )?),
+                Err(error) => {
+                    (view.events)(PreviewEvent::Blocked {
+                        url: report_url(text),
+                    });
+                    Err(error.into())
+                }
             }
-        }
+        })
     }
 
     /// Reloads the page. Cookies and storage of the view stay.
@@ -500,8 +513,7 @@ impl Previews {
     ///
     /// [`PreviewError`].
     pub fn reload(&self, id: PreviewId) -> Result<(), PreviewError> {
-        let (label, ..) = self.view(id)?;
-        Ok(self.host.reload(&label)?)
+        self.dispatch(id, |host, label, _| Ok(host.reload(label)?))
     }
 
     /// Moves the view with its tab.
@@ -510,8 +522,7 @@ impl Previews {
     ///
     /// [`PreviewError`].
     pub fn place(&self, id: PreviewId, bounds: Bounds) -> Result<(), PreviewError> {
-        let (label, ..) = self.view(id)?;
-        Ok(self.host.place(&label, bounds)?)
+        self.dispatch(id, |host, label, _| Ok(host.place(label, bounds)?))
     }
 
     /// Closes the view: the webview and its data go, and the preview
@@ -553,10 +564,16 @@ impl Previews {
         views
     }
 
-    fn view(
+    /// Runs `call` on the view of open `id` with the table locked, so
+    /// closing and reopening cannot slip between the lookup and the host
+    /// call and aim it at a replacement that took the label. Retirement
+    /// takes the same lock to start, and a retiring slot is not found. The
+    /// host calls are quick and take no lock of this table.
+    fn dispatch<T>(
         &self,
         id: PreviewId,
-    ) -> Result<(String, u16, Destination, PreviewEvents), PreviewError> {
+        call: impl FnOnce(&dyn PreviewHost, &str, &Open) -> Result<T, PreviewError>,
+    ) -> Result<T, PreviewError> {
         let table = lock(&self.table);
         let (label, open) = table
             .slots
@@ -564,12 +581,7 @@ impl Previews {
             .find(|(_, slot)| slot.id == id && !slot.closing)
             .and_then(|(label, slot)| Some((label, slot.open.as_ref()?)))
             .ok_or(PreviewError::NoSuchPreview(id))?;
-        Ok((
-            label.clone(),
-            open.listener.port(),
-            open.destination.clone(),
-            Arc::clone(&open.events),
-        ))
+        call(&*self.host, label, open)
     }
 }
 
