@@ -306,6 +306,8 @@ async fn pipe(
         while sending.len() < MAX_REQUESTS
             && let Some(Chunk { at, data, held, .. }) = waiting.pop_front()
         {
+            // In order of offset: `waiting` holds the reads as issued.
+            writer.feed(at, &data);
             let writer = Arc::clone(writer);
             sending.push_back(Task(tokio::spawn(async move {
                 let len = data.len() as u64;

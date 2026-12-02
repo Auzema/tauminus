@@ -1106,6 +1106,11 @@ pub trait RemoteWrite: Send + Sync + 'static {
     fn tail(&self, from: u64, to: u64) -> BoxFuture<'_, Option<Vec<u8>>>;
     /// Drops the partial copy and starts over at offset 0.
     fn restart(&self) -> BoxFuture<'_, Result<(), SftpError>>;
+    /// Shows the writer the bytes the next [`RemoteWrite::write`] at `at`
+    /// carries. Called in order of offset, before the write is sent, so a
+    /// writer sees the file's bytes in sequence (a digest of them, say)
+    /// although the writes land in any order.
+    fn feed(&self, at: u64, data: &[u8]);
     fn write(&self, offset: u64, data: Vec<u8>) -> BoxFuture<'_, Result<(), SftpError>>;
     /// Every byte before `upto` is written, in order.
     fn acked(&self, upto: u64);

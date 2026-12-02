@@ -343,6 +343,8 @@ pub(crate) struct Store {
     pub(crate) finish_delay: Mutex<Duration>,
     /// How many partial copies were dropped for a mismatch.
     pub(crate) restarts: AtomicUsize,
+    /// Every [`RemoteWrite::feed`](crate::ports::RemoteWrite::feed), in order.
+    pub(crate) fed: Mutex<Vec<(u64, Vec<u8>)>>,
     /// Mode and time each finished copy was given.
     pub(crate) finished: Mutex<Vec<(String, crate::ports::CopyMeta)>>,
     /// Bytes the fake gives per read and takes per write.
@@ -450,6 +452,9 @@ impl crate::ports::RemoteWrite for FakeWriter {
         }
         self.offset.store(0, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
+    }
+    fn feed(&self, at: u64, data: &[u8]) {
+        self.store.fed.lock().unwrap().push((at, data.to_vec()));
     }
     fn write(
         &self,

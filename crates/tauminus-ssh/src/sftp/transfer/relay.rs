@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use sha2::{Digest, Sha256};
 use tauminus_app::ports::{
     BoxFuture, CopyMeta, EntryKind, HostCopy, RemoteEntry, RemoteRead, RemoteWrite, SftpError,
 };
@@ -129,6 +130,41 @@ impl RemoteRead for Reader {
     }
 }
 
+/// A SHA-256 of the part file's bytes from offset 0, as they are fed in
+/// order. `None` once the bytes are not known from the start: a part file
+/// that was continued (its prefix was written by an earlier run and is not
+/// read back), or a feed out of sequence.
+struct Hashing {
+    sha: Option<Sha256>,
+    upto: u64,
+}
+
+impl Hashing {
+    fn from(offset: u64) -> Self {
+        Self {
+            sha: (offset == 0).then(Sha256::new),
+            upto: offset,
+        }
+    }
+
+    /// Takes the bytes at `at`: the next ones, or the digest is dropped.
+    fn feed(&mut self, at: u64, data: &[u8]) {
+        if self.upto != at {
+            self.sha = None;
+        }
+        if let Some(sha) = self.sha.as_mut() {
+            sha.update(data);
+            self.upto += data.len() as u64;
+        }
+    }
+
+    /// The digest of `[0, size)`, when exactly those bytes were fed.
+    fn digest(&self, size: u64) -> Option<[u8; 32]> {
+        let sha = self.sha.as_ref()?;
+        (self.upto == size).then(|| sha.clone().finalize().into())
+    }
+}
+
 /// The open part file.
 struct Slot {
     part: String,
@@ -148,6 +184,7 @@ struct Writer {
     acked: AtomicU64,
     /// [`RemoteWrite::finish`] ran: nothing is left to keep or remove.
     ended: AtomicBool,
+    hashing: Mutex<Hashing>,
 }
 
 /// Opens the destination of `job`: the part file its record names when it
@@ -228,6 +265,7 @@ pub(in crate::sftp) async fn open_write(
         offset: AtomicU64::new(offset),
         acked: AtomicU64::new(offset),
         ended: AtomicBool::new(false),
+        hashing: Mutex::new(Hashing::from(offset)),
     }))
 }
 
@@ -310,6 +348,20 @@ impl Writer {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn hashing(&self) -> std::sync::MutexGuard<'_, Hashing> {
+        self.hashing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The digest of the whole part file, when every byte of it was fed
+    /// from offset 0 in this run.
+    fn proof(&self) -> Option<Proof> {
+        let digest = self.hashing().digest(self.now.size)?;
+        Some(Proof {
+            size: self.now.size,
+            digest,
+        })
+    }
+
     /// The copy is over, in place or removed: no part file or record is
     /// left to keep, and an abort has nothing to do. A copy that fails
     /// before this point keeps its part file for [`RemoteWrite::abort`]
@@ -360,29 +412,40 @@ impl Writer {
     /// written the original stays aside, with the record as it is; a file
     /// that cannot be deleted keeps the record, and the next copy of this
     /// target deletes it.
-    async fn finish_swap(&self, old: &str) -> Result<(), SftpError> {
-        let proof = write_swap(
+    async fn finish_swap(&self, old: &str, proof: Option<Proof>) -> Result<(), SftpError> {
+        let written = write_swap(
             &self.swap_path(),
             &Swap {
                 state: SwapState::Published,
-                identity: None,
+                proof: None,
                 login: self.job.to_login.clone(),
                 target: self.job.to.clone(),
                 aside: old.to_owned(),
             },
         )
         .await;
-        if let Err(error) = proof {
+        if let Err(error) = written {
             self.forget().await;
             // The data is in place; only the record of it is not. Say so,
-            // and where the rest is, so nothing is transferred again.
+            // and where the rest is, so nothing is transferred again. With
+            // a digest in the `moved` record the next try proves the target
+            // is this copy and settles it; without one only a person can.
+            let then = if proof.is_some() {
+                format!(
+                    "Free space or fix {}, then copy or cancel this transfer again to settle it",
+                    self.swap_path().display()
+                )
+            } else {
+                format!(
+                    "Check {}, then delete {old} if it is not needed",
+                    self.job.to
+                )
+            };
             return Err(SftpError::Server(format!(
                 "the copy is in place at {to}, and no new transfer is needed. Its record \
                  could not be saved ({error}), so the file it replaced was kept as {old}. \
-                 Free space or fix {record}, then copy or cancel this transfer again to \
-                 settle it",
+                 {then}",
                 to = self.job.to,
-                record = self.swap_path().display()
             )));
         }
         match self.sftp.raw.remove(old).await {
@@ -546,8 +609,13 @@ impl RemoteWrite for Writer {
             };
             self.offset.store(0, Ordering::Relaxed);
             self.acked.store(0, Ordering::Relaxed);
+            *self.hashing() = Hashing::from(0);
             Ok(())
         })
+    }
+
+    fn feed(&self, at: u64, data: &[u8]) {
+        self.hashing().feed(at, data);
     }
 
     fn write(&self, offset: u64, data: Vec<u8>) -> BoxFuture<'_, Result<(), SftpError>> {
@@ -601,22 +669,9 @@ impl RemoteWrite for Writer {
             // under its `.tauminus-old-` name.
             let mut aside = None;
             let mut judged_by = None;
-            // What the part will be at the target, if the aside file has
-            // the mode the lookup just showed.
-            let predicted = meta
-                .modified
-                .and_then(|t| u32::try_from(t).ok())
-                .map(|modified| {
-                    let looked = current
-                        .as_ref()
-                        .filter(|a| !a.is_symlink())
-                        .and_then(|a| a.permissions);
-                    Identity {
-                        size: self.now.size,
-                        modified,
-                        mode: copy_mode(meta.mode, looked),
-                    }
-                });
+            // The content the part will put at the target, so a publish
+            // whose record is lost can be told from a foreign file.
+            let proof = self.proof();
             if self.job.overwrite && current.is_some() {
                 if current.as_ref().is_some_and(FileAttributes::is_dir) {
                     return Err(SftpError::Server(format!(
@@ -637,7 +692,7 @@ impl RemoteWrite for Writer {
                     &self.swap_path(),
                     &Swap {
                         state: SwapState::Moved,
-                        identity: predicted,
+                        proof,
                         login: self.job.to_login.clone(),
                         target: self.job.to.clone(),
                         aside: name.clone(),
@@ -668,7 +723,7 @@ impl RemoteWrite for Writer {
                     self.forget().await;
                     Ok(())
                 }
-                (Ok(()), Some(old)) => self.finish_swap(&old).await,
+                (Ok(()), Some(old)) => self.finish_swap(&old, proof).await,
                 (Err(SftpError::Exists(_)), None) if !self.job.overwrite => {
                     self.conflict(&part, &handle).await
                 }
@@ -749,38 +804,27 @@ enum SwapState {
 /// never taken for an absent file.
 struct Swap {
     state: SwapState,
-    /// What the part file will be at the target: written before the target
-    /// moves, so a copy published but not recorded as such can be told from
-    /// a foreign file.
-    identity: Option<Identity>,
+    /// The size and digest of what the part file puts at the target,
+    /// written before the target moves, so a copy published but not
+    /// recorded as such can be told from a foreign file. `None` when the
+    /// part file's bytes are not all known (a continued part file).
+    proof: Option<Proof>,
     /// The destination's login fingerprint: a swap of another is not ours.
     login: String,
     target: String,
     aside: String,
 }
 
-const SWAP_VERSION: &str = "tauminus-swap 3";
+const SWAP_VERSION: &str = "tauminus-swap 4";
 
-/// Size, time and mode of the file a swap publishes. A file at the target
-/// with exactly these is the one this swap published (a different file of
-/// the same size is told apart by its time and mode).
+/// The content a swap publishes: its size and SHA-256. A file at the
+/// target with the same bytes is exactly what the copy would have made.
+/// Attributes are never proof: another file can have the same size, time
+/// and mode.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Identity {
+struct Proof {
     size: u64,
-    /// Seconds since the epoch, as set on the part file.
-    modified: u32,
-    mode: u32,
-}
-
-impl Identity {
-    /// Whether `attrs`, as a server reports a file, are this identity.
-    fn is(&self, attrs: &FileAttributes) -> bool {
-        attrs
-            .permissions
-            .is_some_and(|p| p & 0o170_000 == 0o100_000 && p & 0o7777 == self.mode)
-            && attrs.size == Some(self.size)
-            && attrs.mtime == Some(self.modified)
-    }
+    digest: [u8; 32],
 }
 
 async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
@@ -791,9 +835,9 @@ async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
             SwapState::Moved => "moved",
             SwapState::Published => "published",
         },
-        swap.identity.map_or_else(
+        swap.proof.map_or_else(
             || "-".to_owned(),
-            |i| format!("{} {} {}", i.size, i.modified, i.mode)
+            |p| format!("{} {}", p.size, data_encoding::HEXLOWER.encode(&p.digest))
         ),
         hex(&swap.login),
         hex(&swap.target),
@@ -850,22 +894,21 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
         Some("published") => SwapState::Published,
         _ => return Err(bad_swap(path, "has no known state")),
     };
-    let identity = match lines.next() {
+    let proof = match lines.next() {
         Some("-") => None,
         Some(text) => {
-            let numbers: Vec<&str> = text.split(' ').collect();
-            let [size, modified, mode] = numbers[..] else {
-                return Err(bad_swap(path, "has a damaged identity"));
+            let parsed = text.split_once(' ').and_then(|(size, digest)| {
+                let size = size.parse().ok()?;
+                let digest = data_encoding::HEXLOWER.decode(digest.as_bytes()).ok()?;
+                Some(Proof {
+                    size,
+                    digest: digest.try_into().ok()?,
+                })
+            });
+            let Some(proof) = parsed else {
+                return Err(bad_swap(path, "has a damaged digest"));
             };
-            let parsed = (size.parse(), modified.parse(), mode.parse());
-            let (Ok(size), Ok(modified), Ok(mode)) = parsed else {
-                return Err(bad_swap(path, "has a damaged identity"));
-            };
-            Some(Identity {
-                size,
-                modified,
-                mode,
-            })
+            Some(proof)
         }
         None => return Err(bad_swap(path, "is damaged")),
     };
@@ -883,7 +926,7 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
     }
     Ok(Some(Swap {
         state,
-        identity,
+        proof,
         login,
         target,
         aside,
@@ -957,13 +1000,13 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
                 Ok(())
             }
             // The publish may have succeeded with the record of it lost: a
-            // target that is exactly what the swap was to publish (size,
-            // time and mode of a regular file) is that file. Anything else
-            // is not proven ours, and the original is never deleted on a
-            // guess.
+            // target whose bytes are the ones the swap was to publish is
+            // what the copy makes, and deleting the original then is what a
+            // finished copy does. Anything else is not proven ours, and the
+            // original is never deleted on a guess.
             SwapState::Moved => {
-                let ours = match (&target, swap.identity) {
-                    (Some(attrs), Some(identity)) => identity.is(attrs),
+                let ours = match (&target, swap.proof) {
+                    (Some(attrs), Some(proof)) => holds(sftp, &swap.target, attrs, proof).await?,
                     _ => false,
                 };
                 if !ours {
@@ -987,11 +1030,83 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
     }
 }
 
+/// Whether the file at `path` holds exactly the bytes of `proof`: a
+/// regular file of that size (the cheap filter, nothing is read
+/// otherwise) whose SHA-256 is the recorded one. A lost link is
+/// [`SftpError::Closed`], so the queue tries again; any other failure to
+/// read it is a no, and the original stays.
+///
+/// Cost: O(size) bytes read and hashed, in chunks of the server's read
+/// length, so memory is O(chunk) whatever the size. It runs only on this
+/// recovery path (a `moved` record with both files there), never on a
+/// normal copy.
+async fn holds(
+    sftp: &Sftp,
+    path: &str,
+    attrs: &FileAttributes,
+    proof: Proof,
+) -> Result<bool, SftpError> {
+    if !attrs.is_regular() || attrs.is_symlink() || attrs.size != Some(proof.size) {
+        return Ok(false);
+    }
+    let handle = match sftp
+        .raw
+        .open(path, OpenFlags::READ, FileAttributes::default())
+        .await
+    {
+        Ok(opened) => opened.handle,
+        Err(error) => return lost_or_no(error),
+    };
+    let read = digest_of(sftp, &handle, proof.size).await;
+    // The file must still be that size: bytes appended after the hashed
+    // ones would not be the copy.
+    let size = sftp.raw.fstat(handle.as_str()).await.map(|a| a.attrs.size);
+    let _ = sftp.raw.close(handle.as_str()).await;
+    match (read, size) {
+        (Ok(Some(digest)), Ok(Some(size))) => Ok(digest == proof.digest && size == proof.size),
+        (Err(error), _) | (_, Err(error)) => lost_or_no(error),
+        _ => Ok(false),
+    }
+}
+
+/// The SHA-256 of `[0, size)` of an open file, or `None` when it ends
+/// before `size`.
+async fn digest_of(
+    sftp: &Sftp,
+    handle: &str,
+    size: u64,
+) -> Result<Option<[u8; 32]>, russh_sftp::client::error::Error> {
+    let mut sha = Sha256::new();
+    let mut at = 0;
+    while at < size {
+        let len = u32::try_from((size - at).min(u64::from(sftp.read_len))).unwrap_or(u32::MAX);
+        match sftp.raw.read(handle, at, len).await {
+            Ok(data) if !data.data.is_empty() && data.data.len() <= len as usize => {
+                sha.update(&data.data);
+                at += data.data.len() as u64;
+            }
+            Ok(_) => return Ok(None),
+            Err(error) if is_eof(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(sha.finalize().into()))
+}
+
+fn lost_or_no(error: russh_sftp::client::error::Error) -> Result<bool, SftpError> {
+    match server_error(error) {
+        SftpError::Closed => Err(SftpError::Closed),
+        _ => Ok(false),
+    }
+}
+
 fn kept_aside(swap: &Swap) -> SftpError {
     SftpError::Server(format!(
-        "a file is at {} that this copy did not make; the file it was to replace \
-         is kept as {}",
-        swap.target, swap.aside
+        "a file is at {target} that this copy cannot prove it made; the file it was to \
+         replace is kept as {aside}. Check {target}: if it is the file you want, delete \
+         {aside}; if not, move {aside} back to {target}. Then try again",
+        target = swap.target,
+        aside = swap.aside
     ))
 }
 
@@ -1097,6 +1212,32 @@ mod tests {
             error_message: String::new(),
             language_tag: String::new(),
         })
+    }
+
+    #[test]
+    fn a_digest_covers_exactly_the_bytes_fed_from_offset_zero() {
+        let whole: [u8; 32] = Sha256::digest(b"abcdef").into();
+        let mut hashing = Hashing::from(0);
+        hashing.feed(0, b"abc");
+        assert_eq!(hashing.digest(6), None, "not all of it yet");
+        hashing.feed(3, b"def");
+        assert_eq!(hashing.digest(6), Some(whole));
+        assert_eq!(hashing.digest(7), None, "a size it was not fed");
+        // A gap, or a repeat, drops it for good.
+        let mut gap = Hashing::from(0);
+        gap.feed(0, b"abc");
+        gap.feed(4, b"ef");
+        gap.feed(3, b"def");
+        assert_eq!(gap.digest(6), None);
+        // A continued part file: its prefix was never fed.
+        let mut continued = Hashing::from(3);
+        continued.feed(3, b"def");
+        assert_eq!(continued.digest(6), None);
+        // Restarted at 0, it is whole again.
+        let mut restarted = Hashing::from(0);
+        restarted.feed(0, b"abcdef");
+        assert_eq!(restarted.digest(6), Some(whole));
+        assert_eq!(Hashing::from(0).digest(0), Some(Sha256::digest(b"").into()));
     }
 
     #[test]

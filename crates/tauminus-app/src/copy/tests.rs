@@ -197,6 +197,63 @@ async fn an_interrupted_copy_resumes_from_the_destination_part_file() {
     assert_eq!(w.dst.store.restarts.load(Ordering::SeqCst), 0);
 }
 
+/// What the writer was fed, joined, and whether it came in one run of
+/// offsets from `start`.
+fn fed_from(w: &World, start: u64) -> Option<Vec<u8>> {
+    let fed = w.dst.store.fed.lock().unwrap();
+    let mut out = Vec::new();
+    let mut at = start;
+    for (offset, data) in fed.iter() {
+        if *offset != at {
+            return None;
+        }
+        at += data.len() as u64;
+        out.extend_from_slice(data);
+    }
+    Some(out)
+}
+
+#[tokio::test]
+async fn the_writer_is_fed_every_byte_in_order_before_it_is_written() {
+    let size = 5 * MIB + 3;
+    let w = world(pattern(size), Some(42), Some(0o644));
+    // Slow writes keep many in flight, so they may finish in any order.
+    *w.dst.store.write_delay.lock().unwrap() = Duration::from_millis(1);
+    run(&w, &job("/srv/a.bin", "/out/a.bin")).await.unwrap();
+    assert_eq!(fed_from(&w, 0).as_deref(), Some(&pattern(size)[..]));
+}
+
+#[tokio::test]
+async fn a_resumed_copy_feeds_only_the_rest_and_a_restart_feeds_from_zero() {
+    let size = 3 * MIB;
+    let w = world(pattern(size), Some(42), Some(0o644));
+    let copy_job = job("/srv/a.bin", "/out/a.bin");
+    *w.dst.store.cut_at.lock().unwrap() = Some(MIB as u64);
+    let _ = run(&w, &copy_job).await;
+    let acked = w.dst.store.parts.lock().unwrap()["/out/a.bin"].acked;
+    w.dst.store.fed.lock().unwrap().clear();
+    run(&w, &copy_job).await.unwrap();
+    let start = usize::try_from(acked).unwrap();
+    assert_eq!(
+        fed_from(&w, acked).as_deref(),
+        Some(&pattern(size)[start..])
+    );
+
+    let w = world(pattern(size), Some(42), Some(0o644));
+    *w.dst.store.cut_at.lock().unwrap() = Some(MIB as u64);
+    let _ = run(&w, &copy_job).await;
+    {
+        let mut parts = w.dst.store.parts.lock().unwrap();
+        let part = parts.get_mut("/out/a.bin").unwrap();
+        let end = usize::try_from(part.acked).unwrap();
+        part.data[end - 10] ^= 0xff;
+    }
+    w.dst.store.fed.lock().unwrap().clear();
+    run(&w, &copy_job).await.unwrap();
+    assert_eq!(w.dst.store.restarts.load(Ordering::SeqCst), 1);
+    assert_eq!(fed_from(&w, 0).as_deref(), Some(&pattern(size)[..]));
+}
+
 #[tokio::test]
 async fn a_part_file_that_does_not_match_the_source_starts_over() {
     let size = 3 * MIB;
