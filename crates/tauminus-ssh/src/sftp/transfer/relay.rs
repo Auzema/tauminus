@@ -859,7 +859,7 @@ fn plan_publish(
 async fn rename_refuses_existing(sftp: &Sftp, target: &str) -> Result<bool, SftpError> {
     // Short names in the target's folder, not derived from its name: a
     // long file name leaves no room to add to it.
-    let tag = tag() as u32;
+    let tag = u32::try_from(tag() & 0xffff_ffff).unwrap_or_default();
     let folder = remote_parent(target).unwrap_or(".");
     let (a, b) = (
         remote_join(folder, &format!(".tmp-{tag:08x}")),

@@ -2151,7 +2151,11 @@ mod host_to_host {
                 sha256(&a.scratch.path("source")).await,
                 "{micros} us"
             );
-            assert!(aside_files(&b.scratch.0).is_empty(), "after {micros} us");
+            assert_eq!(
+                aside_files(&b.scratch.0),
+                Vec::<std::path::PathBuf>::new(),
+                "after {micros} us"
+            );
             assert_eq!(part_files(&b.scratch.0), 0, "after {micros} us");
             assert_eq!(
                 state_entries(&a),
@@ -2232,8 +2236,8 @@ mod host_to_host {
             sha256(&b.scratch.path(&name)).await,
             sha256(&a.scratch.path("source")).await
         );
-        assert!(aside_files(&b.scratch.0).is_empty());
-        assert!(swap_leftovers(&b.scratch.0).is_empty());
+        assert_eq!(aside_files(&b.scratch.0), Vec::<std::path::PathBuf>::new());
+        assert_eq!(swap_leftovers(&b.scratch.0), Vec::<String>::new());
     }
 
     #[tokio::test]
