@@ -1618,3 +1618,234 @@ async fn a_session_cut_by_a_cancel_or_an_error_is_not_handed_to_the_next_transfe
     until(&files, after, |t| t.status == TransferStatus::Completed).await;
     assert!(opens() > before, "a new session after an error");
 }
+
+/// Cancels a running download of `name` while every discard fails as a
+/// lost connection, so it waits for a session.
+async fn cancelled_with_a_waiting_discard(
+    files: &Files,
+    fake: &FakeSftp,
+    id: u64,
+    name: &str,
+) -> u64 {
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    *fake.discard_error.lock().unwrap() = Some("closed".into());
+    let transfer = download(files, id, name);
+    until(files, transfer, |t| t.progress.done >= 1).await;
+    assert!(files.cancel(transfer));
+    until(files, transfer, |t| t.leftover.is_some()).await;
+    transfer
+}
+
+#[tokio::test]
+async fn a_panic_in_a_discard_of_a_paused_item_frees_its_target() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.progress.done >= 1).await;
+    files.pause(transfer).unwrap();
+    until(&files, transfer, |t| t.status == TransferStatus::Paused).await;
+    fake.discard_panics.store(true, Ordering::SeqCst);
+    assert!(files.cancel(transfer));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    fake.discard_panics.store(false, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::ZERO;
+    let again = queue_again(&files, id, "big").await;
+    until(&files, again, |t| t.status == TransferStatus::Completed).await;
+}
+
+#[tokio::test]
+async fn a_panic_in_a_retried_discard_frees_its_key_and_the_others_still_run() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    let a = cancelled_with_a_waiting_discard(&files, &fake, id, "a").await;
+    let b = cancelled_with_a_waiting_discard(&files, &fake, id, "b").await;
+    *fake.discard_error.lock().unwrap() = None;
+    fake.discard_panics.store(true, Ordering::SeqCst);
+    files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    // The first retry panicked and lost its entry, but its key is free.
+    assert!(get(&files, a).leftover.is_some());
+    // The next entry in the same round still ran.
+    assert_eq!(get(&files, b).leftover, None);
+    *fake.delay.lock().unwrap() = Duration::ZERO;
+    let again = queue_again(&files, id, "a").await;
+    until(&files, again, |t| t.status == TransferStatus::Completed).await;
+}
+
+#[tokio::test]
+async fn a_transfer_added_while_a_retry_runs_supersedes_the_entry_behind_it() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    let _a = cancelled_with_a_waiting_discard(&files, &fake, id, "a").await;
+    let b = cancelled_with_a_waiting_discard(&files, &fake, id, "b").await;
+    *fake.discard_error.lock().unwrap() = None;
+    *fake.discard_delay.lock().unwrap() = Duration::from_millis(200);
+    let before = fake.discard_calls.load(Ordering::SeqCst);
+    files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    // The retry is inside the first discard: a new transfer of b arrives.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let newer = download(&files, id, "b");
+    until(&files, newer, |t| t.progress.done >= 1).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let calls = fake.discard_calls.load(Ordering::SeqCst) - before;
+    assert_eq!(calls, 1, "only the entry in front ran");
+    assert!(
+        fake.part.lock().unwrap().is_some(),
+        "the newer part file stays"
+    );
+    assert_eq!(get(&files, b).leftover, None);
+    files.cancel(newer);
+}
+
+#[tokio::test]
+async fn the_note_stays_until_a_discard_succeeds_and_says_when_no_tries_are_left() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    let transfer = cancelled_with_a_waiting_discard(&files, &fake, id, "big").await;
+    let first = get(&files, transfer).leftover.unwrap();
+    for round in 1..=DISCARD_TRIES {
+        files
+            .open(&login("db", "db.internal"), prompter())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let note = get(&files, transfer).leftover.unwrap();
+        if round < DISCARD_TRIES {
+            assert_eq!(note, first, "still waiting after session {round}");
+        }
+    }
+    let note = get(&files, transfer).leftover.unwrap();
+    assert!(note.contains("no more tries are left"), "{note}");
+    assert!(
+        note.contains("until this file is transferred again"),
+        "{note}"
+    );
+    // No more retries: a working session does not clear it.
+    *fake.discard_error.lock().unwrap() = None;
+    let calls = fake.discard_calls.load(Ordering::SeqCst);
+    files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(fake.discard_calls.load(Ordering::SeqCst), calls);
+    assert!(get(&files, transfer).leftover.is_some());
+}
+
+#[tokio::test]
+async fn a_failed_discard_note_goes_when_the_same_file_is_downloaded_again() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    *fake.discard_error.lock().unwrap() = Some("permission denied".into());
+    let old = download(&files, id, "big");
+    until(&files, old, |t| t.progress.done >= 1).await;
+    assert!(files.cancel(old));
+    let row = until(&files, old, |t| t.leftover.is_some()).await;
+    assert!(row.leftover.unwrap().contains("permission denied"));
+    *fake.discard_error.lock().unwrap() = None;
+    let newer = queue_again(&files, id, "big").await;
+    assert_eq!(get(&files, old).leftover, None);
+    files.cancel(newer);
+}
+
+#[tokio::test]
+async fn a_new_upload_does_not_claim_the_old_part_file_is_gone() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    *fake.discard_error.lock().unwrap() = Some("closed".into());
+    let old = files
+        .upload(id, Path::new("/tmp/a/x"), "/srv", true, "/tmp/s".into())
+        .unwrap();
+    until(&files, old, |t| t.progress.done >= 1).await;
+    assert!(files.cancel(old));
+    until(&files, old, |t| t.leftover.is_some()).await;
+    *fake.discard_error.lock().unwrap() = None;
+    // Another local file to the same remote name.
+    let newer = loop {
+        match files.upload(id, Path::new("/tmp/b/x"), "/srv", true, "/tmp/s".into()) {
+            Err(FilesError::Busy(_)) => tokio::time::sleep(Duration::from_millis(2)).await,
+            other => break other.unwrap(),
+        }
+    };
+    let note = get(&files, old).leftover.expect("the note stays");
+    assert!(note.contains("may remain on the host"), "{note}");
+    // A waiting retry no longer runs for it.
+    let calls = fake.discard_calls.load(Ordering::SeqCst);
+    files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(fake.discard_calls.load(Ordering::SeqCst), calls);
+    files.cancel(newer);
+}
+
+#[tokio::test]
+async fn waiting_discards_are_capped_when_pushed_again_too() {
+    let (_, files) = files();
+    let id = open(&files).await;
+    let transfer = download(&files, id, "a");
+    until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    let mut state = files.inner.lock();
+    for n in 0..MAX_QUEUED + 5 {
+        let mut p = pending_for_state(&state, transfer);
+        p.id = 10_000 + n as u64;
+        push_pending(&mut state, p);
+    }
+    assert_eq!(state.pending.len(), MAX_QUEUED);
+    assert_eq!(state.pending[0].id, 10_005, "the oldest went");
+}
+
+fn pending_for_state(state: &State, id: u64) -> Pending {
+    let item = state.items.get(&id).expect("listed");
+    Pending {
+        id,
+        key: format!("k{id}"),
+        target: item.target.clone(),
+        tries: 1,
+    }
+}
+
+#[tokio::test]
+async fn a_session_left_idle_again_is_not_evicted_by_its_earlier_stay() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let _ = id;
+    let session = Arc::clone(&sftp(&connector)) as Arc<dyn SftpPort>;
+    let host = login("db", "db.internal").host;
+    keep_idle(&files.inner, &host, Arc::clone(&session));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let taken = take_idle(&files.inner, &host).expect("pooled");
+    keep_idle(&files.inner, &host, taken);
+    // The first stay's expiry (200 ms) passes: the second has 100 ms left.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        take_idle(&files.inner, &host).is_some(),
+        "not evicted early"
+    );
+    keep_idle(&files.inner, &host, session);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        take_idle(&files.inner, &host).is_none(),
+        "gone after its own expiry"
+    );
+}
