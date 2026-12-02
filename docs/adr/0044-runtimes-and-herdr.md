@@ -1,6 +1,6 @@
 # ADR 0044: Runtimes, session keys and the Herdr adapter
 
-- Status: accepted
+- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys)
 - Date: 2026-12-01
 
 ## Context
@@ -143,7 +143,9 @@ Parsing rules, from the runs above:
 - `TAUMINUS_SESSION` carries a 128-bit random token (32 hex digits) that the app
   stores in the session record. The `$N` id does not exist before the
   session does, and the hook of [ADR 0037](0037-agent-status-from-events.md)
-  needs the variable at first start. `-e` needs tmux 3.2.
+  needs the variable at first start. `-e` needs tmux 3.2. Amended 2026-12-02:
+  every pane of the session inherits it, so the journal is keyed by a second
+  token per agent launch, `TAUMINUS_AGENT` (ADR 0037).
 - No server. `list-sessions` then exits with 1 and prints `no server running` or
   `error connecting to <socket> (No such file or directory)`. Both read as
   runtime Not running. Any other failure reads as Check failed with its text.
@@ -458,9 +460,11 @@ shows no kind when no source gives one.
    on PR #5172 reports `blocked` with `kind=permission` from one of them. It was
    not reproduced. Blocks: which agents show a kind in
    Needs input. Decided by the spike `M5-01`; until then no kind is shown for an
-   agent.
+   agent. Settled 2026-12-02: both measured CLIs send `kind=permission`.
 2. **Whether herdr-core's query reply lists `kinds=`.** Blocks nothing here.
    A CLI that gates the kind on that list needs it in the `M5-01` spike.
+   Settled 2026-12-02 from source, not run: the CLI checks only that the reply
+   starts with `?`.
 3. **The JSON that `hc ls --json`, `hc get --json` and `hc events --json`
    print.** Taken from the OpenRPC schema and `cli.rs` ("JSON when piped or
    `--json`"), not run. The same holds for the `hc <semver>` text of
@@ -476,7 +480,9 @@ shows no kind when no source gives one.
 6. **Versions before 0.1.22, and Windows hosts.** Not read or run. Blocks support
    claims outside the range above.
 7. **Whether tmux forwards OSC 7501 in a redraw** (path B). Blocks the claim
-   "hooks only" on path B from assumption to fact. `M5-01`.
+   "hooks only" on path B from assumption to fact. `M5-01`. Settled
+   2026-12-02 for tmux 3.4: nothing passes on a plain attach, so path B has
+   hooks only.
 8. **tmux below 3.4.** The inventory formats were run on 3.4 only. Blocks the
    claim that path B and the inventory work on 3.0 and 3.1, which are outside
    the supported range for control mode already.

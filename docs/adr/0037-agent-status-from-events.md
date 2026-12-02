@@ -1,6 +1,6 @@
 # ADR 0037: Agent status from evidence
 
-- Status: accepted, amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance), amended 2026-12-02 (spike `M5-01` results: one journal per host, Codex hook trust, OSC 7501 per agent and through tmux)
+- Status: accepted, amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance), amended 2026-12-02 (spike `M5-01` results: one journal per host with generations, agent keys, Codex hook trust, OSC 7501 per agent and through tmux, Cancelling as a view state)
 - Date: 2026-11-30
 
 ## Context
@@ -33,7 +33,8 @@ adopts both.
 A session always carries two independent values, plus metadata:
 
 - **Activity now:** Starting, Working, Needs input, Idle, Cancelling, Unknown.
-  Needs input has a kind (permission, question or sign-in) when the source
+  Amended 2026-12-02: Cancelling is a view state of the device that sent the
+  cancel, and the state machine never holds it. Needs input has a kind (permission, question or sign-in) when the source
   gives one.
 - **Result of the last turn:** none, Completed, Failed, Cancelled,
   Interrupted, Unconfirmed.
@@ -41,9 +42,8 @@ A session always carries two independent values, plus metadata:
   - Completed needs evidence of success; a turn that ended without it is
     Unconfirmed.
   - Interrupted means the agent stopped or died without anyone asking.
-  - Cancelled follows only a confirmation; Cancelling falls back to the
-    previous activity, with the reason, when none comes. The wait is a view
-    state, amended 2026-12-02 below.
+  - Cancelled follows only a confirmation; when none comes, the view returns
+    to the evidenced activity with the reason (amended 2026-12-02 below).
 - **Unseen:** Completed and Failed stay marked unseen until the user opens the
   session, counted per device.
 - **Changed at**, **confirmed at**, and **source** track the last change and
@@ -95,14 +95,13 @@ Codex runs `-c hooks` only with a flag that needs the user's yes, and `notify`
 is dropped as evidence. An agent whose hooks can only live in its user config
 gets an entry there after the user's yes in preflight, and the entry is listed in the
 host's settings so it can be removed. The hook command appends one JSON line
-per event to `~/.local/state/tauminus/agents/<session>.jsonl` on the host,
-mode 0600. Amended 2026-12-02: one journal per host replaces the file per
-session.
+per event to a journal on the host, mode 0600. Amended 2026-12-02: one journal
+per host, set out below, replaces the file per session.
 
-The desktop reads that file over an SSH exec channel from a byte offset. On
-reconnect it first fetches the session's full current state, then continues
-from the offset, so events written while the laptop slept arrive in order. If
-events were lost, it fetches the full state again. No daemon is needed.
+The desktop reads the journal over an SSH exec channel from its stored
+position, so events written while the laptop slept arrive in order. Amended
+2026-12-02: the position names the journal generation, and the amendment below
+sets what the reader does after a rotation or a gap. No daemon is needed.
 
 ### Session identity
 
@@ -122,16 +121,16 @@ identity.
 - `tauminus-app`: the `AgentEventSource` port, a bounded channel of evidence
   (ADR 0003), and the `AgentSessions` use case.
 - `tauminus-agents` (new adapter): per-agent launch argv, the settings file,
-  the parsers for hook and notify JSON, and the screen rule sets.
+  the parsers for hook JSON, and the screen rule sets. Amended 2026-12-02:
+  `notify` is dropped as evidence.
 
 ## Consequences
 
 - Each agent has a capability matrix. An agent with no source above process
   shows Unknown for its whole run, and the UI says why.
-- The JSONL file is user data on the host. It is listed in the session info
-  and removed with the session. Amended 2026-12-02: the journal is shared by
-  the host's sessions, listed in the host's settings, and a closed session's
-  lines leave it at the next rotation.
+- The journal is user data on the host. Amended 2026-12-02: the host's
+  sessions share it, the host's settings list it, and a session's lines leave
+  it when rotation drops the older file.
 - Screen rules break when a CLI changes its output. Their version is shown in
   Explain status, and a stale rule degrades to Unknown, not to a wrong state.
 - The kinds of Needs input (permission, question, sign-in) are only as good as
@@ -152,18 +151,19 @@ CSV stayed on the test machine; nothing of it is in the repository.
 
 ### What each CLI offers
 
-Measured with Claude Code 2.1.332 and Codex 0.169.0.
+Measured with Claude Code 2.1.332 and Codex 0.169.0. Text marked "read from
+the bundle" was read in the CLI's own code and not run.
 
 | | Claude Code | Codex |
 |---|---|---|
 | Hooks per run | Yes. `--settings` with a file or inline JSON. The hooks add to the user's own hooks. | Only with `--dangerously-bypass-hook-trust`. Without it, `-c hooks.<Event>=[...]` is skipped with no message. The flag also runs untrusted hooks from the user and project layers, so it needs the user's yes in preflight. `-c notify=[...]` runs without it. |
 | Hook events seen | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Notification` (`permission_prompt`), `Stop`, `SubagentStop`, `SessionEnd` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`. No `Notification`. |
-| OSC 7501 | Sent only after the terminal answers `OSC 7501 ; ? ST`. The check is a reply that starts with `?`. Keys `state`, `app=claude-code`, `id`, `kind`, `progress`, `title` and `msg` (both base64). States seen: `idle`, `working`, `blocked`, `done`, `clear`. | Sent without a query. Keys `state`, `app=codex`, `kind`. States seen: `idle`, `working`, `blocked`, `clear`. Reports `idle` at launch. |
-| `kind` | `permission` seen. The CLI bundle also holds `question` and `auth`. | `permission` seen. |
+| OSC 7501 | Sent only after the terminal answers `OSC 7501 ; ? ST`. The check is a reply that starts with `?` (read from the bundle). Keys `state`, `app=claude-code`, `id`, `kind`, `progress`, `title` and `msg` (both base64). States seen: `idle`, `working`, `blocked`, `done`, `clear`. | Sent without a query. Keys `state`, `app=codex`, `kind`. States seen: `idle`, `working`, `blocked`, `clear`. Reports `idle` at launch. |
+| `kind` | `permission` seen. `question` and `auth` were not seen (read from the bundle). | `permission` seen. |
 | OSC 7501 through tmux 3.4, plain attach | None. The query reaches tmux, tmux does not answer, and the CLI sends no report. | None. The pane wrote 6 to 8 reports per session; the attached client received 0, in 5 of 5 sessions. |
 | Pre-tool hook | `PreToolUse`. Exit 2 blocked `touch`, also under `bypassPermissions`. | `PreToolUse`. Exit 2 blocked `touch`; the TUI printed "PreToolUse Blocked". |
 | Resume | `claude --resume <id>`, printed on exit | `codex resume <id>`, printed on exit; `codex exec resume <id>` |
-| Turn end on cancel | No hook after Esc on a permission prompt | `Interrupt` |
+| Turn end on cancel | No hook after Esc on a permission prompt. Esc while working was not measured. | `Interrupt` on every Esc |
 
 A raw OSC 7501 written in a tmux pane did not reach the attached client with
 `allow-passthrough` off or on. The `ESC P tmux;` wrapped form passed with
@@ -200,8 +200,18 @@ Nearest-rank percentiles, journal on tmpfs where `tail` uses inotify:
 | Codex | 158 | 8.979 ms | 13.458 ms | 42.048 ms |
 | Both | 278 | 9.069 ms | 13.182 ms | 42.048 ms |
 
-The hook itself took p50 8.465 ms and p95 12.552 ms from start to write. From
-write to read the delay was p50 0.549 ms and p95 0.771 ms.
+The hook itself took p50 8.465 ms and p95 12.552 ms from start to write. It
+was a Python script that held the sequence lock only. From write to read the
+delay was p50 0.549 ms and p95 0.771 ms.
+
+The CLI adds its own time before the hook starts. From Enter to the start of
+the first `UserPromptSubmit` hook (N 20 per CLI), Claude Code took p50
+96.5 ms and p95 174.4 ms, and Codex took p50 640.7 ms, p95 771.8 ms and up to
+991.5 ms. Enter is taken as the checkpoint 1 s after it, so these values are
+low by the few milliseconds the driver needed to read the screen. The app's
+path from the reader to the screen is outside this spike. Event to UI is
+therefore the sum of the CLI's time, the hook, the chain and the app; the
+spike measured the first three.
 
 GNU `tail` polls instead of using inotify on a file system it treats as
 remote, which on this machine was overlayfs. The same events then took
@@ -232,27 +242,80 @@ checkpoints: ready, 1 s after submit, turn end, after each answer, and exit.
   needs a channel per session, and 10 sessions per connection is the common
   server limit. The XDG state folder survives a reboot and sits on a local
   file system in the common case.
-- Each line carries the session key and a sequence number per session. The
-  number lives in `agents/seq/<session>`. The hook takes an exclusive `flock`
-  on that file, increments it, appends the line, and only then releases it,
-  so the numbers of one session reach the journal in order. The reader drops
-  a line whose number is not above the last applied for that session and
-  source.
-- A line is at most 4 KiB, written once with `O_APPEND`. 16 writers of 2000
-  lines of 4096 bytes left 0 torn lines on overlayfs and on tmpfs.
-- The reader rotates the file on connect, before it starts to tail, when the
-  file is over 8 MiB. Every hook holds a shared `flock` on
-  `agents/journal.lock` while it appends. Rotation takes that lock exclusive,
-  writes the newest line of each session that is still open into a new file,
-  renames the new file over `events.jsonl`, and keeps the old one as
-  `events.jsonl.1`, replacing an older one. A line written before the lock is
-  in the old file, and a line written after it is in the new one, so no line
-  falls between them. The lines of closed sessions leave the journal this way.
-  The spike checked the rename with `tail -F`: it followed the new file over
-  the chain. Rotation under concurrent hooks is a test of `M5-04`.
-- The hook exits without writing when `TAUMINUS_SESSION` is unset. Claude Code
-  `-p` and `codex exec` ran the hook without it, and no journal file was
-  created.
+- Keys: each agent launch gets its own key in `TAUMINUS_AGENT`, a 128-bit
+  random token (32 hex digits) set in the environment of the agent's command
+  only. `TAUMINUS_SESSION` ([ADR 0044](0044-runtimes-and-herdr.md)) is set on
+  the runtime session, so every pane of a tmux session inherits it. It still
+  names the runtime session and the guard check of ADR 0038 still uses it.
+  Journal lines and sequence files are keyed by `TAUMINUS_AGENT`. The hook
+  exits without writing when either variable is unset or malformed. Claude
+  Code `-p` and `codex exec` ran the hook with `TAUMINUS_SESSION` unset, and no
+  journal file was created.
+- Line: one JSON object with the agent key, the sequence number, the host time
+  in milliseconds, the hook event name, the Needs input kind when the event
+  gives one, and the tool name. Nothing else is written: no prompt text, tool
+  input, message or file content, because they can hold secrets and have no
+  bound. These fields keep a line far below 4 KiB, so the 4 KiB cap is a
+  check. A line over it is not written, and the reader sees a gap.
+- Hook contract: the status hook always exits 0 and writes nothing to stdout
+  or stderr, so it never blocks or decides a tool call. The guard hook of
+  ADR 0038 is a separate command. Each lock wait is bounded at 1 s; on timeout
+  the hook exits 0 without writing. Locks use the `flock(2)` system call,
+  which Linux and macOS both have, and never the `flock(1)` tool. The hook's
+  language is chosen in `M5-04`.
+- Order of a write: take an exclusive lock on `agents/seq/<agent>`, increment
+  the number, take a shared lock on `agents/journal.lock`, open `events.jsonl`
+  with `O_WRONLY|O_APPEND|O_CREAT` and mode 0600, write the line once, close,
+  and release both locks. If the journal lock times out the number is spent,
+  and the reader sees a gap. A line of at most 4 KiB written once with
+  `O_APPEND` did not tear: 16 writers of 2000 lines of 4096 bytes left 0 torn
+  lines on overlayfs and on tmpfs.
+- Order on read: the reader drops a line whose number is not above the last
+  applied for that agent key. A number that skips is lost evidence. The
+  session is marked stale with the gap named in Explain status, and its next
+  event clears the mark. Stale changes no activity and no result.
+- Generation: the first line of each journal file is a header with a
+  generation number and its creation time. The first journal of a host starts
+  at 1. The device stores its position per host as (generation, byte offset).
+- Rotation: when the file is over 8 MiB, on connect or while tailing, the
+  reader takes `journal.lock` exclusive (bounded at 1 s, retried at the next
+  check), writes `events.jsonl.new` with mode 0600 holding the header of the
+  next generation, `fsync`s it, renames `events.jsonl` to `events.jsonl.1`
+  (replacing an older one), renames the new file to `events.jsonl`, and
+  releases the lock. No line is copied. A hook opens the file only after it
+  holds the shared lock, so each line lands in the file that is current while
+  it writes.
+- Reading after a rotation: a stored generation equal to the current header
+  continues at its offset. One below reads `events.jsonl.1` from the offset to
+  its end, then the current file from its start. Any other value, a missing
+  position, or a header generation below the stored one (the journal was
+  recreated, so per-agent numbers restart) reads `events.jsonl.1` and the
+  current file from their start and marks the host's sessions stale until
+  their next event. These two files are the full state on the host; nothing
+  else holds it. Several devices keep their own positions, and a device loses
+  lines only when two rotations pass while it is away.
+- Sequence files: the hook deletes `agents/seq/<agent>` after it writes the
+  `SessionEnd` line. Rotation deletes sequence files older than the header of
+  `events.jsonl.1`, which covers agents that died without `SessionEnd`.
+- The spike checked a rename with `tail -F`: it followed the new file over the
+  chain. Rotation under concurrent hooks, the read after a rotation and two
+  devices on one host are tests of `M5-04`.
+
+### Codex hooks and the trust flag
+
+`--dangerously-bypass-hook-trust` also runs the hooks of the user and project
+layers that Codex would otherwise hold for review, and those hooks run outside
+the guard.
+
+- On a guarded host (ADR 0038) Tauminus never passes the flag. Codex there
+  gets status from OSC 7501 outside tmux, from screen rules and from the
+  process; inside tmux on path B, from screen rules and the process. Its guard
+  stays the approval policy of ADR 0038.
+- On another host the flag is passed only after the user's yes for that host
+  and project folder. The question lists the hook files of the user and
+  project layers with a digest of each. A changed digest or a new file asks
+  again before the next launch.
+- Without a yes, the sources are those of a guarded host.
 
 ### Precedence without a timer
 
@@ -262,18 +325,26 @@ from a lower source does not change the status. Explain status shows it as a
 disagreement, with both sources, their reports and their times (D48). A
 denied permission in Claude Code is the measured case: the hook says Needs
 input, OSC 7501 says `idle`, and the session shows Needs input with the
-disagreement until the next hook event.
+disagreement until the next hook event. When no lower source reports, as for
+Claude Code inside tmux, Explain status shows the last hook event, its time and
+the known limit of this CLI version: no hook fires on Esc at a permission
+prompt. A denial changes no status, so it sends no notification; the one sent
+when Needs input began stays the only one.
 
 ### The cancel wait
 
-Cancelling lives in the view. The UI shows it while its own cancel request is
-open. Evidence of the cancel, such as the Codex `Interrupt` hook, sets
-Cancelled. After 10 s without evidence the request ends, the view returns to
-the last evidenced status, and it shows the reason. The wait never writes
-agent state. Claude Code sends no hook after Esc, so its cancel ends this way
-unless a later event arrives. The 10 s bound ends the user's request in the
-view. It never sets or clears a status, so the rule that no timer changes
-status holds.
+Cancelling is not a value of the state machine. The device that sent a cancel
+shows Cancelling on the tab and in the Agents list, under In progress as spec
+9.2-R2 groups it, while its request is open. Other devices show the evidenced
+activity. Evidence of the cancel sets Cancelled. Codex fires `Interrupt` on
+every Esc, also one typed straight into the terminal. Each is a user asking to
+stop, so it sets the result Cancelled whether or not a Tauminus request is
+open. Interrupted stays for an agent that stopped or died without anyone
+asking. After 10 s without evidence the request ends, the view returns to the
+last evidenced status, and it shows the reason. The 10 s bound ends the
+user's request in the view. It never sets or clears a status, so the rule that
+no timer changes status holds. Claude Code sends no hook after Esc on a
+permission prompt, so that cancel ends this way unless a later event arrives.
 
 ### The kind of Needs input
 
@@ -294,3 +365,11 @@ and sign-in were not seen, so they show only when a source sends them.
   tested. Until it is, Claude Code in tmux has hooks and screen rules.
 - The delay of a hook on a host where the journal sits on NFS or another
   remote file system was not measured beyond the poll bound above.
+- Claude Code: whether a hook fires on Esc while working, and whether the idle
+  `Notification` fires after a denied permission, which would end that Needs
+  input with evidence.
+- Whether a `PreToolUse` hook of the user or project layer that returns allow
+  can pass over the guard's deny or the supervised approval. The ADR 0038
+  tests check it per CLI before an agent runs on a guarded host.
+- Whether Codex hooks follow the exit code and stdout rules of Claude Code
+  hooks.
