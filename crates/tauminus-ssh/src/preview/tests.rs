@@ -495,7 +495,17 @@ fn lingering(host: &Host, linger: Duration) -> Preview {
         host: "127.0.0.1".into(),
         port: host.port,
     });
-    let listener = start_with(upstream, ledger, closed_rx, false, linger).unwrap();
+    let listener = start_with(
+        upstream,
+        ledger,
+        closed_rx,
+        false,
+        Tuning {
+            linger,
+            ..Tuning::default()
+        },
+    )
+    .unwrap();
     Preview { listener, closed }
 }
 
@@ -599,4 +609,174 @@ async fn an_open_the_connection_gave_up_on_still_runs_to_its_end_and_is_closed()
         "the open ran to its end"
     );
     drop(closed);
+}
+
+/// Counts what the preview did with an open.
+struct Guard(Arc<AtomicUsize>, bool);
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// An upstream that answers when told to, or never. `dropped` counts opens
+/// that were dropped before they answered, which is what leaves a channel
+/// behind.
+struct Stub {
+    to: Option<u16>,
+    started: Arc<AtomicUsize>,
+    dropped: Arc<AtomicUsize>,
+    release: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Upstream for Stub {
+    fn open(&self, _peer: SocketAddr) -> BoxFuture<'_, Result<Remote, PreviewFailure>> {
+        Box::pin(async move {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            let mut guard = Guard(Arc::clone(&self.dropped), false);
+            let Some(port) = self.to else {
+                std::future::pending::<()>().await;
+                unreachable!();
+            };
+            let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            while !self.release.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            guard.1 = true;
+            Ok(Remote::Tcp(stream))
+        })
+    }
+}
+
+fn stubbed(to: Option<u16>, tuning: Tuning) -> (Preview, Arc<Stub>) {
+    let stub = Arc::new(Stub {
+        to,
+        started: Arc::default(),
+        dropped: Arc::default(),
+        release: Arc::default(),
+    });
+    let (closed, closed_rx) = watch::channel(false);
+    let ledger = Arc::new(Ledger::new(crate::pipe::BUDGET, crate::pipe::STALL));
+    let upstream: Arc<dyn Upstream> = Arc::clone(&stub) as Arc<dyn Upstream>;
+    let listener = start_with(upstream, ledger, closed_rx, false, tuning).unwrap();
+    (Preview { listener, closed }, stub)
+}
+
+#[tokio::test]
+async fn a_confirmation_after_the_user_deadline_is_closed_and_gives_its_permit_back() {
+    let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (preview, stub) = stubbed(
+        Some(service.local_addr().unwrap().port()),
+        Tuning {
+            open_deadline: Duration::from_millis(100),
+            pending_opens: 1,
+            ..Tuning::default()
+        },
+    );
+    let mut first = preview.connect().await;
+    first.write_all(&preview.get("/")).await.unwrap();
+    let (mut accepted, _) = service.accept().await.unwrap();
+    // The page gives up at the deadline, and the open is still in flight.
+    assert_eq!(Preview::read_all(&mut first).await, b"");
+    assert!(matches!(
+        preview.listener.status().failure,
+        Some(PreviewFailure::ServiceNotResponding(_))
+    ));
+    // Its permit is out, so a second connection fails at once, unopened.
+    let mut second = preview.connect().await;
+    second.write_all(&preview.get("/")).await.unwrap();
+    assert_eq!(Preview::read_all(&mut second).await, b"");
+    assert_eq!(stub.started.load(Ordering::SeqCst), 1, "no second open");
+    // The library answers late: the worker closes what it opened.
+    stub.release.store(true, Ordering::SeqCst);
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), accepted.read_to_end(&mut rest))
+        .await
+        .expect("the late channel was closed")
+        .unwrap();
+    assert_eq!(rest, b"");
+    assert_eq!(
+        stub.dropped.load(Ordering::SeqCst),
+        0,
+        "no open was dropped"
+    );
+    // The permit is back: a third connection opens.
+    let mut third = preview.connect().await;
+    third.write_all(&preview.get("/")).await.unwrap();
+    let (_third_side, _) = tokio::time::timeout(Duration::from_secs(3), service.accept())
+        .await
+        .expect("a permit came back")
+        .unwrap();
+    assert_eq!(stub.started.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_peer_that_never_answers_holds_at_most_the_cap() {
+    let (preview, stub) = stubbed(
+        None,
+        Tuning {
+            open_deadline: Duration::from_millis(50),
+            pending_opens: 2,
+            ..Tuning::default()
+        },
+    );
+    let mut pages = Vec::new();
+    for _ in 0..5 {
+        let mut page = preview.connect().await;
+        page.write_all(&preview.get("/")).await.unwrap();
+        pages.push(page);
+    }
+    for page in &mut pages {
+        assert_eq!(Preview::read_all(page).await, b"");
+    }
+    assert_eq!(
+        stub.started.load(Ordering::SeqCst),
+        2,
+        "only the cap was opened"
+    );
+    assert_eq!(
+        stub.dropped.load(Ordering::SeqCst),
+        0,
+        "and none was dropped"
+    );
+}
+
+#[tokio::test]
+async fn an_open_past_the_upper_bound_takes_the_listener_down_without_dropping_it() {
+    let (preview, stub) = stubbed(
+        None,
+        Tuning {
+            open_deadline: Duration::from_secs(30),
+            open_upper: Duration::from_millis(100),
+            ..Tuning::default()
+        },
+    );
+    let port = preview.listener.port();
+    let mut page = preview.connect().await;
+    page.write_all(&preview.get("/")).await.unwrap();
+    assert_eq!(
+        Preview::read_all(&mut page).await,
+        b"",
+        "the connection ended"
+    );
+    settle().await;
+    assert!(
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        preview.listener.status().failure,
+        Some(PreviewFailure::ServiceNotResponding(_))
+    ));
+    assert_eq!(
+        stub.dropped.load(Ordering::SeqCst),
+        0,
+        "the open is still owned"
+    );
 }

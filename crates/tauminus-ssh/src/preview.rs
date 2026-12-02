@@ -37,9 +37,35 @@ use crate::tunnel::{bind_error, bind_one};
 
 /// Connections one preview carries at once (a tunnel allows 256).
 pub(crate) const MAX_OPEN: usize = 64;
-/// How long the server may take to open a channel, or a local
-/// destination to accept a connection.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a page waits for its upstream to open. Only the wait ends
+/// then: the open itself is kept until the SSH library answers.
+const OPEN_DEADLINE: Duration = Duration::from_secs(15);
+/// How long an open may stay unanswered before the preview's listener is
+/// torn down, since a peer that never answers holds a slot of the cap.
+const OPEN_UPPER: Duration = Duration::from_secs(120);
+/// Upstream opens in flight at once per listener, answered or not. Past
+/// it a connection fails at once.
+const MAX_PENDING_OPENS: usize = 16;
+
+/// The limits of one listener, apart from its connection cap.
+#[derive(Clone, Copy)]
+struct Tuning {
+    linger: Duration,
+    open_deadline: Duration,
+    open_upper: Duration,
+    pending_opens: usize,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            linger: REFUSED_LINGER,
+            open_deadline: OPEN_DEADLINE,
+            open_upper: OPEN_UPPER,
+            pending_opens: MAX_PENDING_OPENS,
+        }
+    }
+}
 
 /// The far end of one connection of a preview.
 pub(crate) enum Remote {
@@ -83,15 +109,14 @@ impl Upstream for SshUpstream {
                 peer.ip().to_string(),
                 u32::from(peer.port()),
             );
-            match tokio::time::timeout(OPEN_TIMEOUT, opening).await {
-                Ok(Ok(channel)) => Ok(Remote::Channel(channel)),
+            // No timeout here: dropping the SSH library's open future would
+            // leave a channel the server confirms later with no one to close
+            // it. The caller's worker owns this future until it answers.
+            match opening.await {
+                Ok(channel) => Ok(Remote::Channel(channel)),
                 // The server's reason text is dropped by the SSH library, so a
                 // refusal reads as the service not responding, never as DNS.
-                Ok(Err(error)) => Err(PreviewFailure::from_connect(&error.to_string())),
-                Err(_) => Err(PreviewFailure::ServiceNotResponding(format!(
-                    "no answer in {} s",
-                    OPEN_TIMEOUT.as_secs()
-                ))),
+                Err(error) => Err(PreviewFailure::from_connect(&error.to_string())),
             }
         })
     }
@@ -107,21 +132,12 @@ struct TcpUpstream {
 impl Upstream for TcpUpstream {
     fn open(&self, _peer: SocketAddr) -> BoxFuture<'_, Result<Remote, PreviewFailure>> {
         Box::pin(async move {
-            match tokio::time::timeout(
-                OPEN_TIMEOUT,
-                TcpStream::connect((self.host.as_str(), self.port)),
-            )
-            .await
-            {
-                Ok(Ok(stream)) => {
+            match TcpStream::connect((self.host.as_str(), self.port)).await {
+                Ok(stream) => {
                     let _ = stream.set_nodelay(true);
                     Ok(Remote::Tcp(stream))
                 }
-                Ok(Err(error)) => Err(PreviewFailure::from_connect(&error.to_string())),
-                Err(_) => Err(PreviewFailure::ServiceNotResponding(format!(
-                    "no answer in {} s",
-                    OPEN_TIMEOUT.as_secs()
-                ))),
+                Err(error) => Err(PreviewFailure::from_connect(&error.to_string())),
             }
         })
     }
@@ -190,7 +206,13 @@ struct Shared {
     upstream: Arc<dyn Upstream>,
     port: u16,
     read_only: bool,
-    linger: Duration,
+    tuning: Tuning,
+    /// Opens in flight. A permit is held until the open has answered and
+    /// what it opened is closed or handed to a connection.
+    opens: Arc<Semaphore>,
+    /// Set when an open stayed unanswered past the upper bound: the
+    /// listener closes.
+    dead: watch::Sender<bool>,
     ledger: Arc<Ledger>,
     slots: Arc<Semaphore>,
     status: Arc<watch::Sender<PreviewStatus>>,
@@ -227,7 +249,9 @@ impl Shared {
     async fn ended(&self) {
         let mut stop = self.stop.clone();
         let mut closed = self.closed.clone();
+        let mut dead = self.dead.subscribe();
         tokio::select! {
+            _ = dead.wait_for(|dead| *dead) => {}
             _ = stop.changed() => {}
             _ = closed.wait_for(|closed| *closed) => {}
         }
@@ -250,16 +274,16 @@ fn start(
     closed: watch::Receiver<bool>,
     read_only: bool,
 ) -> Result<PreviewListener, TunnelError> {
-    start_with(upstream, ledger, closed, read_only, REFUSED_LINGER)
+    start_with(upstream, ledger, closed, read_only, Tuning::default())
 }
 
-/// [`start`] with the time the host may keep answering after refused bytes.
+/// [`start`] with its limits given.
 fn start_with(
     upstream: Arc<dyn Upstream>,
     ledger: Arc<Ledger>,
     closed: watch::Receiver<bool>,
     read_only: bool,
-    linger: Duration,
+    tuning: Tuning,
 ) -> Result<PreviewListener, TunnelError> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let listener = bind_one(address).map_err(|source| bind_error(address, source))?;
@@ -274,7 +298,9 @@ fn start_with(
         upstream,
         port,
         read_only,
-        linger,
+        tuning,
+        opens: Arc::new(Semaphore::new(tuning.pending_opens)),
+        dead: watch::Sender::new(false),
         ledger,
         slots: Arc::new(Semaphore::new(MAX_OPEN)),
         status: Arc::new(status_tx),
@@ -315,20 +341,38 @@ async fn accept_loop(shared: Arc<Shared>, listener: tokio::net::TcpListener) {
     }
 }
 
-/// Opens the upstream on a task of its own and waits for it. If the wait is
-/// cancelled, the task still runs the open to its end and closes what it
-/// opened, so a channel the server confirms after we gave up is not left
-/// behind. `None` when the task panicked.
+/// Opens the upstream on a task of its own and waits for its answer. The
+/// task keeps the open until the SSH library answers, whatever the waiter
+/// does: an answer nobody waits for is closed, and an open that stays
+/// unanswered past the upper bound takes the listener down. Its permit
+/// comes back only once the open has answered and what it opened is closed
+/// or handed over. `None` when the task panicked.
 async fn open_owned(
-    upstream: Arc<dyn Upstream>,
+    shared: Arc<Shared>,
     peer: SocketAddr,
+    permit: OwnedSemaphorePermit,
 ) -> Option<Result<Remote, PreviewFailure>> {
     let (done, answer) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        let opened = upstream.open(peer).await;
+        let upstream = Arc::clone(&shared.upstream);
+        let mut open = std::pin::pin!(upstream.open(peer));
+        let opened = tokio::select! {
+            opened = &mut open => opened,
+            () = tokio::time::sleep(shared.tuning.open_upper) => {
+                // Not dropped: the library may still confirm it. The
+                // listener closes, and this task waits for the answer.
+                shared.failed(PreviewFailure::ServiceNotResponding(format!(
+                    "an open had no answer in {} s; the preview closed",
+                    shared.tuning.open_upper.as_secs()
+                )));
+                shared.dead.send_replace(true);
+                open.await
+            }
+        };
         if let Err(Ok(remote)) = done.send(opened) {
             remote.close().await;
         }
+        drop(permit);
     });
     answer.await.ok()
 }
@@ -409,12 +453,32 @@ async fn serve(shared: Arc<Shared>, mut socket: TcpStream, peer: SocketAddr, _sl
         }
     };
     // Only now does the host hear of this connection.
+    let Ok(permit) = Arc::clone(&shared.opens).try_acquire_owned() else {
+        // Opens that never answered hold the cap: fail fast, not a queue.
+        shared.failed(PreviewFailure::ServiceNotResponding(
+            "too many opens are waiting for the service".to_owned(),
+        ));
+        return;
+    };
+    let answer = open_owned(Arc::clone(&shared), peer, permit);
     let opened = tokio::select! {
-        opened = open_owned(Arc::clone(&shared.upstream), peer) => opened,
+        opened = tokio::time::timeout(shared.tuning.open_deadline, answer) => opened,
         () = shared.ended() => return,
     };
-    let Some(opened) = opened else { return };
     let remote = match opened {
+        Err(_) => {
+            // Only the wait ends. The worker keeps the open until it
+            // answers, and closes what it opened.
+            shared.failed(PreviewFailure::ServiceNotResponding(format!(
+                "no answer in {} s",
+                shared.tuning.open_deadline.as_secs()
+            )));
+            return;
+        }
+        Ok(None) => return,
+        Ok(Some(opened)) => opened,
+    };
+    let remote = match remote {
         Ok(remote) => remote,
         Err(failure) => {
             debug!(?failure, "a preview connection could not reach its service");
@@ -428,7 +492,7 @@ async fn serve(shared: Arc<Shared>, mut socket: TcpStream, peer: SocketAddr, _sl
         pending,
         status: Arc::clone(&shared.status),
         activity: Arc::new(Activity::new()),
-        linger: shared.linger,
+        linger: shared.tuning.linger,
     };
     let ledger = Arc::clone(&shared.ledger);
     let stop = shared.stop.clone();
