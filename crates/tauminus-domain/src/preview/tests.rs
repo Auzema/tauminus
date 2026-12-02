@@ -733,3 +733,51 @@ fn a_prod_host_refuses_a_read_that_carries_a_write() {
         policy(),
     );
 }
+
+#[test]
+fn a_prod_host_reads_query_keys_as_a_framework_would_and_fails_closed() {
+    let read = |query: &str| {
+        format!("GET /x?{query} HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n\r\n").into_bytes()
+    };
+    // Every spelling of `_method` is an override.
+    for query in [
+        "_method=DELETE",
+        "_METHOD=DELETE",
+        "_Method=put",
+        "%5Fmethod=DELETE",
+        "%5fMETHOD=DELETE",
+        "_%6Dethod=DELETE",
+        "%5F%6d%65%74%68%6F%64=DELETE",
+        "a=1&%5Fmethod",
+        "a=1&_m%65thod=x#frag",
+        // Decoded twice by a framework.
+        "%255Fmethod=DELETE",
+        "%25255Fmethod=DELETE",
+    ] {
+        let r = refusal(&read(query), prod());
+        assert_eq!(r.class, RefusalClass::ReadOnly, "{query}");
+    }
+    // Keys that cannot be decoded safely are refused, not guessed.
+    for query in [
+        "%=1", "%4=1", "%zz=1", "a%=1", "%ff%fe=1", "%C3=1", "%255=1",
+    ] {
+        let r = refusal(&read(query), prod());
+        assert_eq!(r.class, RefusalClass::ReadOnly, "{query}");
+    }
+    // Normal keys pass, including ones that look close.
+    for query in [
+        "a=1",
+        "q=%5Fmethod",
+        "method=1",
+        "my_method=1",
+        "_methods=1",
+        "x+y=1&z=%20",
+        "name=caf%C3%A9",
+        "%C3%A9=1",
+        "",
+    ] {
+        passes(&read(query), prod());
+    }
+    // With writes allowed none of it is refused.
+    passes(&read("%5Fmethod=DELETE"), policy());
+}

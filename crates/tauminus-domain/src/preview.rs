@@ -386,17 +386,66 @@ fn is_plain_read(method: &[u8], target: &[u8], body: Body, overrides: bool, upgr
     let query_override = target.iter().position(|b| *b == b'?').is_some_and(|q| {
         target[q + 1..]
             .split(|b| matches!(b, b'&' | b'#'))
-            .any(|pair| {
-                pair.split(|b| *b == b'=')
-                    .next()
-                    .is_some_and(|k| k.eq_ignore_ascii_case(b"_method"))
-            })
+            .filter_map(|pair| pair.split(|b| *b == b'=').next())
+            .any(key_is_override)
     });
     matches!(method, b"GET" | b"HEAD" | b"OPTIONS")
         && !upgrade
         && body == Body::None
         && !overrides
         && !query_override
+}
+
+/// One decoding of a query key: `%XX` to its byte and `+` to a space.
+/// `None` when a `%` is not followed by two hex digits.
+fn percent_decode(key: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(key.len());
+    let mut i = 0;
+    while i < key.len() {
+        match key[i] {
+            b'%' => {
+                let hex = key.get(i + 1..i + 3)?;
+                let text = std::str::from_utf8(hex).ok()?;
+                out.push(u8::from_str_radix(text, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether a query key may be a method override on a prod host. Fails
+/// closed: the key is decoded up to three times, since a framework may
+/// decode more than once, and one that cannot be decoded, is not UTF-8, or
+/// still holds a percent sequence after that is refused, as is any stage
+/// that reads `_method` in any case.
+fn key_is_override(raw: &[u8]) -> bool {
+    let mut key = raw.to_vec();
+    for _ in 0..3 {
+        let Some(decoded) = percent_decode(&key) else {
+            return true;
+        };
+        let Ok(text) = std::str::from_utf8(&decoded) else {
+            return true;
+        };
+        if text.eq_ignore_ascii_case("_method") {
+            return true;
+        }
+        if decoded == key {
+            return false;
+        }
+        key = decoded;
+    }
+    // Still changing after three rounds: not a key a person typed.
+    true
 }
 
 /// The body framing of a request, or why two parsers could disagree.
