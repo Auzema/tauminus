@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -22,6 +22,8 @@ function frame(over: Partial<FrameProps> = {}): FrameProps {
     onSidebarOpenChange: () => {},
     menu: [],
     onSearch: () => {},
+    navSheet: false,
+    onNavSheetChange: () => {},
     ...over,
   };
 }
@@ -29,12 +31,18 @@ function frame(over: Partial<FrameProps> = {}): FrameProps {
 const currentMode = () =>
   document.querySelector("[data-frame-mode]")?.getAttribute("data-frame-mode");
 
+/** A frame that keeps its sheet state, as the shell does. */
+function Harness(props: Partial<FrameProps>) {
+  const [sheet, setSheet] = useState(false);
+  return <Frame {...frame(props)} navSheet={sheet} onNavSheetChange={setSheet} />;
+}
+
 /** Renders the frame in a box `width` px wide; the body measures that box. */
 async function at(width: number, props: Partial<FrameProps> = {}) {
   setTheme("light");
   const view = await render(
     <div style={{ width, height: 600 }}>
-      <Frame {...frame(props)} />
+      <Harness {...props} />
     </div>,
   );
   return { view, mode: currentMode };
@@ -94,7 +102,7 @@ describe("Frame", () => {
     expect(open).toEqual([false]);
     await view.rerender(
       <div style={{ width: 1200, height: 600 }}>
-        <Frame {...frame({ sidebarOpen: false })} />
+        <Harness sidebarOpen={false} />
       </div>,
     );
     expect(document.querySelector('nav[aria-label="Hosts"]')).toBeNull();

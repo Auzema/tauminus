@@ -6,6 +6,7 @@ import {
   createContext,
   use,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -59,6 +60,11 @@ export interface FrameProps {
   onSearch: () => void;
   /** A sheet went away: hand the keyboard back to the work area. */
   onDismiss?: () => void;
+  /** Whether the narrow window's sidebar sheet is open. Held by the caller so a command can open it. */
+  navSheet: boolean;
+  onNavSheetChange: (open: boolean) => void;
+  /** The layout mode, each time it changes. */
+  onModeChange?: (mode: FrameMode) => void;
   shortcuts?: { sidebar?: string; palette?: string };
 }
 
@@ -80,6 +86,9 @@ export function Frame({
   menu,
   onSearch,
   onDismiss,
+  navSheet,
+  onNavSheetChange,
+  onModeChange,
   shortcuts,
 }: FrameProps) {
   const body = useRef<HTMLDivElement>(null);
@@ -98,7 +107,7 @@ export function Frame({
   const mode = frameMode(width);
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [navSheet, setNavSheet] = useState(false);
+  useEffect(() => onModeChange?.(mode), [mode, onModeChange]);
   const [inspectorSheet, setInspectorSheet] = useState(false);
   // A sheet that no longer applies is closed, so growing the window never
   // leaves a scrim behind or brings the sheet back later.
@@ -107,9 +116,9 @@ export function Frame({
   const navDocked = mode !== "narrow" && sidebarOpen;
   const inspectorDocked = mode === "wide" && inspectorOpen && inspector !== undefined;
   const dismiss = useCallback(() => {
-    setNavSheet(false);
+    onNavSheetChange(false);
     onDismiss?.();
-  }, [onDismiss]);
+  }, [onDismiss, onNavSheetChange]);
   const closeInspectorSheet = useCallback(() => {
     setInspectorSheet(false);
     onDismiss?.();
@@ -134,7 +143,7 @@ export function Frame({
             pressed={navShown}
             {...(shortcuts?.sidebar ? { kbd: shortcuts.sidebar } : {})}
             onClick={() =>
-              mode === "narrow" ? setNavSheet(!navSheet) : onSidebarOpenChange(!sidebarOpen)
+              mode === "narrow" ? onNavSheetChange(!navSheet) : onSidebarOpenChange(!sidebarOpen)
             }
           />
           <AppMenu entries={menu} />

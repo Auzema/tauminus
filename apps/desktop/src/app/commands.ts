@@ -140,7 +140,7 @@ export function registerCommands(shell: AppShell): void {
     () => shell.setTheme(nextTheme(shell.getState().theme)),
   );
   add("hosts.toggle", "Show or hide saved hosts", "Hosts", ["sidebar", "panel"], () =>
-    shell.setSidebarOpen(!shell.getState().sidebarOpen),
+    shell.toggleSidebar(),
   );
   add(
     "app.startScreen",
@@ -370,7 +370,7 @@ export function registerCommands(shell: AppShell): void {
     ["hosts.importCsv", "Import hosts from a CSV file"],
   ] as const) {
     add(id, label, "Hosts", ["import", "migrate"], () => {
-      shell.setSidebarOpen(true);
+      shell.showSidebar(true);
       const kind = IMPORTS[id];
       const done = kind === undefined ? shell.hosts.importConfig() : shell.hosts.importFrom(kind);
       return done.then(

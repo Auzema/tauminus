@@ -94,6 +94,10 @@ describe("CommandRegistry", () => {
 
 describe("the shell's commands", () => {
   it("registers every former keymap action under its own id", () => {
+    // The 51 actions before #102: the 48 below, and these 3 that #243 removed with the AI assistant.
+    const removed = ["ai.ask", "ai.explain", "ai.settings"];
+    expect(ACTIONS.length + removed.length).toBe(51);
+    for (const id of removed) expect(ACTIONS).not.toContain(id);
     const app = bare();
     const missing = ACTIONS.filter((action) => !app.commands.has(action));
     expect(missing).toEqual([]);

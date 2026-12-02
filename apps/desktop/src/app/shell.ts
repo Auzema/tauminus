@@ -56,6 +56,7 @@ import type {
 } from "@/ipc/index.ts";
 import { SessionCommandError } from "@/ipc/index.ts";
 
+import type { FrameMode } from "./frame.ts";
 import { CommandRegistry, registerCommands } from "./commands.ts";
 import { LegacyBridge } from "./legacy-bridge.ts";
 import { type ThemePreference, applyTheme, loadTheme, saveTheme } from "./theme.ts";
@@ -73,6 +74,10 @@ const SIDEBAR_STORAGE_KEY = "tauminus.sidebar";
 interface ShellState {
   paletteOpen: boolean;
   sidebarOpen: boolean;
+  /** The layout the frame is in; a narrow window shows the sidebar as a sheet. */
+  frameMode: FrameMode;
+  /** Whether the narrow window's sidebar sheet is open. Never saved. */
+  navSheet: boolean;
   theme: ThemePreference;
 }
 
@@ -239,6 +244,8 @@ export class AppShell {
     this.#state = {
       paletteOpen: false,
       sidebarOpen: readFlag(options.storage, SIDEBAR_STORAGE_KEY, true),
+      frameMode: "wide",
+      navSheet: false,
       theme: loadTheme(options.storage),
     };
     this.legacy = new LegacyBridge(() => this.focusActivePane());
@@ -1213,6 +1220,35 @@ export class AppShell {
     if (this.#state.sidebarOpen === open) return;
     if (persist) writeFlag(this.#storage, SIDEBAR_STORAGE_KEY, open);
     this.#set({ ...this.#state, sidebarOpen: open });
+  }
+
+  /** The frame's layout changed. A sheet that no longer applies closes. */
+  setFrameMode(mode: FrameMode): void {
+    if (this.#state.frameMode === mode) return;
+    this.#set({
+      ...this.#state,
+      frameMode: mode,
+      navSheet: mode === "narrow" && this.#state.navSheet,
+    });
+  }
+
+  setNavSheet(open: boolean): void {
+    if (this.#state.navSheet === open) return;
+    this.#set({ ...this.#state, navSheet: open });
+  }
+
+  /**
+   * Shows or hides the saved hosts where the user sees them: the sheet of a
+   * narrow window, which saves no choice, else the docked list, which does.
+   */
+  showSidebar(open: boolean): void {
+    if (this.#state.frameMode === "narrow") this.setNavSheet(open);
+    else this.setSidebarOpen(open);
+  }
+
+  toggleSidebar(): void {
+    const { frameMode, navSheet, sidebarOpen } = this.#state;
+    this.showSidebar(!(frameMode === "narrow" ? navSheet : sidebarOpen));
   }
 
   /** Opens an SSH session in a new tab. Returns false at the pane limit. */

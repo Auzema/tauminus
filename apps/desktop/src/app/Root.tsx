@@ -36,7 +36,7 @@ export function Root({ shell }: { shell: AppShell }) {
   const active = tabs.find((tab) => tab.id === activeTabId);
   // The compiler caches a call on `workspace` that no hook reads, so the focused pane is read through the store.
   const focusedSpec = useSyncExternalStore(workspace.subscribe, () => workspace.focusedSpec());
-  const { sidebarOpen } = useSyncExternalStore(shell.subscribe, shell.getState);
+  const { sidebarOpen, navSheet } = useSyncExternalStore(shell.subscribe, shell.getState);
   // Typing and clicking keep an open vault from locking. Capture phase: the
   // terminal handles its keys before they would bubble here.
   useEffect(() => {
@@ -88,6 +88,9 @@ export function Root({ shell }: { shell: AppShell }) {
         status={statusHostOf(focusedSpec)}
         sidebarOpen={sidebarOpen}
         onSidebarOpenChange={(open) => shell.setSidebarOpen(open)}
+        navSheet={navSheet}
+        onNavSheetChange={(open) => shell.setNavSheet(open)}
+        onModeChange={(mode) => shell.setFrameMode(mode)}
         menu={menu}
         onSearch={() => shell.setPaletteOpen(true)}
         onDismiss={() => shell.focusActivePane()}

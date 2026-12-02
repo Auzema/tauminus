@@ -144,4 +144,48 @@ describe("Root", () => {
     await expect.element(sync).toBeVisible();
     expect(sync.element().textContent).toContain("not available in this window");
   });
+
+  it("opens the sidebar sheet of a narrow window from hosts.toggle, and saves no choice", async () => {
+    localStorage.setItem("tauminus.sidebar", "1");
+    const app = shell();
+    app.workspace.newTab();
+    await render(
+      <div style={{ width: 500, height: 600 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
+    expect(app.commands.run("hosts.toggle")).toEqual({ status: "ran" });
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Sidebar"]')).not.toBeNull());
+    expect(app.getState().navSheet).toBe(true);
+    expect(localStorage.getItem("tauminus.sidebar")).toBe("1");
+    app.commands.run("hosts.toggle");
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Sidebar"]')).toBeNull());
+    // An import shows the list it adds to, in the sheet, and still saves nothing.
+    app.commands.run("hosts.importCsv");
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Sidebar"]')).not.toBeNull());
+    expect(localStorage.getItem("tauminus.sidebar")).toBe("1");
+  });
+
+  it("docks the sidebar in a medium window, where toggling saves the choice the user sees", async () => {
+    localStorage.setItem("tauminus.sidebar", "1");
+    const app = shell();
+    app.workspace.newTab();
+    await render(
+      <div style={{ width: 900, height: 600 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("medium"));
+    expect(document.querySelector('aside[aria-label="Hosts"]')).not.toBeNull();
+    app.commands.run("hosts.toggle");
+    await vi.waitFor(() => expect(document.querySelector('aside[aria-label="Hosts"]')).toBeNull());
+    expect(document.querySelector('[aria-label="Sidebar"]')).toBeNull();
+    expect(localStorage.getItem("tauminus.sidebar")).toBe("0");
+    app.commands.run("hosts.importCsv");
+    await vi.waitFor(() =>
+      expect(document.querySelector('aside[aria-label="Hosts"]')).not.toBeNull(),
+    );
+    expect(app.getState().navSheet).toBe(false);
+  });
 });

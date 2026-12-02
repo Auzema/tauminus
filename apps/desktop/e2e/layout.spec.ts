@@ -110,12 +110,13 @@ test.describe("on a phone", () => {
     await expect(editor).toHaveCount(0);
     await expect(sidebar(page)).toBeVisible();
 
-    // The button focus came back to shows its tooltip, and the first Escape
-    // hides that; the next one closes the drawer.
-    await expect(async () => {
-      await page.keyboard.press("Escape");
-      await expect(sidebar(page)).toHaveCount(0, { timeout: 500 });
-    }).toPass();
+    // Focus returns to the button that opened the editor, and a focused
+    // button shows its tooltip at once. The first Escape hides the tooltip
+    // and goes no further (docs/design.md), so the drawer needs a second.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(sidebar(page)).toHaveCount(0);
 
     await hostsButton(page).click();
     await sidebar(page)
