@@ -40,7 +40,10 @@
 //! 4. Weak evidence never joins the live set and only suggests Needs input
 //!    with no kind, while no hook, OSC 7501 or screen source is live.
 //!    [`AgentState::source`] then says [`Source::Weak`], and the
-//!    view shows the Needs input as a suggestion.
+//!    view shows the Needs input as a suggestion. A suggestion is no turn:
+//!    an exit, an Idle report, a `clear` or a session end after it ends no
+//!    turn and keeps the result. Issue #149: weak evidence can only suggest
+//!    Needs input.
 //! 5. Only a cancel report ([`HookReport::Cancelled`]) sets Cancelled, at any
 //!    activity: Codex sends `Interrupt` on every Esc, and ADR 0037 takes each
 //!    one as the user asking to stop. Cancelling is a view state of the device
@@ -81,13 +84,6 @@ pub enum Activity {
     Idle,
     /// Not enough reliable data.
     Unknown,
-}
-
-impl Activity {
-    /// Whether a turn is known to be in progress.
-    const fn in_turn(self) -> bool {
-        matches!(self, Self::Working | Self::NeedsInput)
-    }
 }
 
 /// How the last turn ended (spec 2.2). `Option::None` means not known, never
@@ -313,7 +309,7 @@ impl Evidence {
                 ScreenReport::NeedsInput(kind) => Step::NeedsInput(kind),
                 ScreenReport::TurnEnded => Step::End(TurnResult::Unconfirmed),
             },
-            Self::Weak(_) => Step::NeedsInput(None),
+            Self::Weak(_) => Step::Suggest,
             Self::Process(..) => return None,
         })
     }
@@ -325,6 +321,8 @@ enum Step {
     Idle,
     Working,
     NeedsInput(Option<InputKind>),
+    /// Weak evidence: Needs input, suggested only.
+    Suggest,
     End(TurnResult),
     Cancel,
     /// OSC 7501 `clear`: the source withdraws its status. A turn in progress
@@ -340,16 +338,26 @@ struct View {
     /// `Some` only while `activity` is `NeedsInput`.
     kind: Option<InputKind>,
     result: Option<TurnResult>,
+    /// Whether only weak evidence suggested this Needs input, with no turn
+    /// known to run. `false` unless `activity` is `NeedsInput`.
+    suggested: bool,
 }
 
 impl View {
+    /// Whether a turn is known to be in progress. A Needs input that weak
+    /// evidence only suggested is not one (module rule 4).
+    const fn in_turn(self) -> bool {
+        matches!(self.activity, Activity::Working | Activity::NeedsInput) && !self.suggested
+    }
+
     /// The view after `step`, and whether the step ended a turn.
     fn after(self, step: Step) -> (Self, bool) {
-        let in_turn = self.activity.in_turn();
+        let in_turn = self.in_turn();
         let to = |activity, result| Self {
             activity,
             kind: None,
             result,
+            suggested: false,
         };
         match step {
             Step::Working => (to(Activity::Working, self.result), false),
@@ -366,6 +374,19 @@ impl View {
                     activity: Activity::NeedsInput,
                     kind: kind.or(kept),
                     result: self.result,
+                    suggested: false,
+                };
+                (view, false)
+            }
+            // A suggestion keeps a Needs input as it is, and outside a turn
+            // starts no turn.
+            Step::Suggest if self.activity == Activity::NeedsInput => (self, false),
+            Step::Suggest => {
+                let view = Self {
+                    activity: Activity::NeedsInput,
+                    kind: None,
+                    result: self.result,
+                    suggested: !in_turn,
                 };
                 (view, false)
             }
@@ -397,7 +418,7 @@ impl Ended {
     /// The result shown after the exit: a turn still in progress in `run`
     /// ended with the exit.
     fn result(self) -> Option<TurnResult> {
-        if self.run.activity.in_turn() {
+        if self.run.in_turn() {
             Some(self.cause.turn_result())
         } else {
             self.run.result
@@ -443,6 +464,7 @@ impl AgentState {
                 activity,
                 kind: None,
                 result: None,
+                suggested: false,
             },
             result_serial: 0,
             source: None,
@@ -690,8 +712,9 @@ impl AgentState {
                     activity: Activity::Unknown,
                     kind: None,
                     result: ended.result(),
+                    suggested: false,
                 };
-                self.commit(view, Source::Process, at, self.view.activity.in_turn());
+                self.commit(view, Source::Process, at, self.view.in_turn());
             }
         }
     }
@@ -708,13 +731,17 @@ impl AgentState {
         if matches!(step, Step::Release) && ended.holder != Some(source) {
             return;
         }
-        ended.run = ended.run.after(step).0;
+        let (run, ended_turn) = ended.run.after(step);
+        ended.run = run;
         self.ended = Some(ended);
         let view = View {
             result: ended.result(),
             ..self.view
         };
-        if view != self.view {
+        // As before the exit, a turn end while stale counts as a new result
+        // even when it repeats the shown one: the start of its turn may be
+        // in the gap.
+        if view != self.view || (ended_turn && self.stale.is_some()) {
             self.commit(view, source, at, true);
             self.stale = None;
         }

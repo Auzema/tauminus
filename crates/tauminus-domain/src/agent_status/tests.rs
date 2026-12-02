@@ -973,3 +973,122 @@ fn clock_ticks_alone_never_change_a_status() {
         }
     }
 }
+
+/// States a bell can suggest Needs input in: no evidence yet, a launch, and
+/// a finished turn whose source withdrew. Each with the bell applied.
+fn belled_states() -> Vec<(AgentState, AgentState)> {
+    let done = run(
+        start(),
+        &[
+            osc(1, StatusState::Working),
+            osc(2, StatusState::Done),
+            osc(3, StatusState::Clear),
+        ],
+    );
+    [start(), AgentState::launched(HostTime(0)), done]
+        .into_iter()
+        .map(|before| {
+            let belled = apply(before, weak(1));
+            assert_eq!(belled.activity(), Activity::NeedsInput);
+            assert_eq!(belled.source(), Some(Source::Weak));
+            (before, belled)
+        })
+        .collect()
+}
+
+/// Issue #149: weak evidence can only suggest Needs input, so an exit after
+/// a bell ends no turn.
+#[test]
+fn a_bell_then_an_exit_ends_no_turn() {
+    for (before, belled) in belled_states() {
+        for exit in [
+            CRASHED,
+            ProcessReport::Exited(ExitCause::Signal { signal: 9 }),
+        ] {
+            let exited = apply(belled, process(2, exit));
+            assert_eq!(exited.activity(), Activity::Unknown);
+            assert_eq!(exited.result(), before.result(), "a bell then {exit:?}");
+            assert_eq!(exited.result_serial(), before.result_serial());
+            // A late hook line sees no turn the bell started either.
+            let late = apply(exited, hook(1, HookReport::SessionEnded));
+            assert_eq!(late.result(), before.result());
+        }
+    }
+    // A second bell keeps the suggestion a suggestion.
+    let twice = run(start(), &[weak(1), weak(2), process(3, CRASHED)]);
+    assert_eq!(twice.result(), None);
+}
+
+#[test]
+fn a_bell_then_idle_or_a_release_ends_no_turn() {
+    for (before, belled) in belled_states() {
+        for end in [
+            screen(1, ScreenReport::Idle),
+            osc(4, StatusState::Idle),
+            hook(1, HookReport::Idle),
+        ] {
+            let idle = apply(belled, end);
+            assert_eq!(idle.activity(), Activity::Idle);
+            assert_eq!(idle.result(), before.result(), "a bell then {end:?}");
+            assert_eq!(idle.result_serial(), before.result_serial());
+        }
+        let session = apply(belled, hook(1, HookReport::SessionEnded));
+        assert_eq!(session.activity(), Activity::Unknown);
+        assert_eq!(session.result(), before.result());
+        assert_eq!(session.result_serial(), before.result_serial());
+    }
+}
+
+#[test]
+fn a_real_turn_with_a_bell_still_ends_interrupted() {
+    // Evidence from a status source makes the suggested Needs input a turn.
+    let confirmed = run(
+        start(),
+        &[
+            weak(1),
+            screen(1, ScreenReport::NeedsInput(None)),
+            process(2, CRASHED),
+        ],
+    );
+    assert_eq!(confirmed.result(), Some(TurnResult::Interrupted));
+
+    let exited = run(
+        start(),
+        &[hook(1, HookReport::Working), weak(1), process(1, CRASHED)],
+    );
+    assert_eq!(exited.result(), Some(TurnResult::Interrupted));
+    let idle = run(
+        start(),
+        &[
+            hook(1, HookReport::Working),
+            weak(1),
+            hook(2, HookReport::Idle),
+        ],
+    );
+    assert_eq!(idle.result(), Some(TurnResult::Unconfirmed));
+}
+
+#[test]
+fn a_late_turn_end_while_stale_is_a_new_result() {
+    let done = run(
+        start(),
+        &[
+            hook(1, HookReport::Working),
+            hook(2, HookReport::TurnEnded(Outcome::Completed)),
+        ],
+    );
+    let seen = done.result_serial();
+    // Line 3, the start of the next turn, is lost; the process exits; line 4
+    // ends that turn after the exit.
+    let exited = apply(done.mark_gap(Source::Hook), process(1, CLEAN));
+    assert_eq!(exited.result(), Some(TurnResult::Completed));
+    assert!(!exited.is_unseen(seen));
+    let late = apply(exited, hook(4, HookReport::TurnEnded(Outcome::Completed)));
+    assert_eq!(late.result(), Some(TurnResult::Completed));
+    assert_eq!(late.result_serial(), seen + 1);
+    assert!(late.is_unseen(seen));
+    assert!(!late.is_stale());
+    // Fresh, a repeat after the exit is a confirmation.
+    let again = apply(late, hook(5, HookReport::TurnEnded(Outcome::Completed)));
+    assert_eq!(again.result_serial(), late.result_serial());
+}
