@@ -350,9 +350,10 @@ export const commands = {
 	transfersClearHistory: () => __TAURI_INVOKE<number>("transfers_clear_history"),
 	/**
 	 *  The view handled these finished transfers: they may be dropped from the
-	 *  list as the history setting says. Unknown or unfinished ids are ignored.
+	 *  list as the history setting says. A row that is being cleaned or changed
+	 *  since its revision, and an unknown or unfinished id, are ignored.
 	 */
-	transfersAck: (ids: number[]) => __TAURI_INVOKE<void>("transfers_ack", { ids }),
+	transfersAck: (acks: AckSpec[]) => __TAURI_INVOKE<void>("transfers_ack", { acks }),
 	/**  Sends each later drop of files on the window to `on_drop`. */
 	fileDrops: (onDrop: Channel<DroppedFiles>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
 	/**
@@ -475,6 +476,15 @@ export const commands = {
 };
 
 /* Types */
+/**
+ *  A transfer outcome the view handled: the row and the revision of it that
+ *  the view applied.
+ */
+export type AckSpec = {
+	id: number,
+	revision: number,
+};
+
 /**  What a rule does when it matches. */
 export type ActionSpec = 
 /**  Colours the match where it shows. */
@@ -1553,6 +1563,11 @@ export type TransferView = {
 	leftover: string | null,
 	/**  Its part files are being removed: `leftover` is final once false. */
 	cleaning: boolean,
+	/**
+	 *  Moves on with every change of the row: an acknowledgement names the
+	 *  one the view handled.
+	 */
+	revision: number,
 };
 
 export type TriggerSetInput = {

@@ -17,6 +17,12 @@ import { type PromptHandler, SessionCommandError, promptChannel } from "./sessio
 
 export type { ChangeSpec, DroppedFiles, EntryView, Listing, ResumeSpec, SftpHandle, TransferView };
 
+/** A finished transfer the view handled, as the revision of it that was applied. */
+export interface TransferAck {
+  readonly id: number;
+  readonly revision: number;
+}
+
 /** Files on saved hosts and on this machine, and the transfers between them. */
 export interface FilesClient {
   open(host: string, onPrompt: PromptHandler): Promise<SftpHandle>;
@@ -47,12 +53,14 @@ export interface FilesClient {
   /** Removes the finished rows from the list. No file is touched. */
   clearHistory(): Promise<number>;
   /**
-   * Says the view handled the outcome of these finished transfers, so the
-   * history setting may drop them. Until then a finished row stays listed:
-   * a view that closes before it handles a read leaves the outcome for the
-   * next one. Unknown or unfinished ids are ignored.
+   * Says the view handled the outcome of these finished transfers, each as
+   * the revision of it that the view applied, so the history setting may drop
+   * them. Until then a finished row stays listed: a view that closes before
+   * it handles a read leaves the outcome for the next one. A row still being
+   * cleaned, one that changed since the revision, and an unknown or
+   * unfinished id are ignored.
    */
-  ackTransfers(transfers: readonly number[]): Promise<void>;
+  ackTransfers(acks: readonly TransferAck[]): Promise<void>;
   /** Calls `onDrop` with each later drop of files on the window. */
   onDrop(onDrop: (files: DroppedFiles) => void): Promise<void>;
 }
@@ -91,7 +99,7 @@ export const tauriFiles: FilesClient = {
   resume: (transfer) => unwrap(commands.transferResume(transfer)).then(() => {}),
   retry: (transfer) => unwrap(commands.transferRetry(transfer)).then(() => {}),
   clearHistory: () => commands.transfersClearHistory(),
-  ackTransfers: (transfers) => commands.transfersAck([...transfers]),
+  ackTransfers: (acks) => commands.transfersAck(acks.map((a) => ({ ...a }))),
   onDrop: (onDrop) => {
     const drops = new Channel<DroppedFiles>();
     drops.onmessage = onDrop;

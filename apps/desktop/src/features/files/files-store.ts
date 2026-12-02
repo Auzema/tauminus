@@ -79,6 +79,9 @@ export function modeText(mode: number | null | undefined): string {
   return text;
 }
 
+/** The key an outcome is acknowledged under: the row, its state and its revision. */
+const keyOf = (t: TransferView) => `${t.id}:${t.status.kind}:${t.revision}`;
+
 /** Longest the store reads on for a cleanup alone. The backend ends one in seconds. */
 const CLEANING_LIMIT_MS = 120_000;
 
@@ -100,7 +103,7 @@ export class FilesStore {
   #readAgain = false;
   /** Counts calls to watch, so a read that began before one never stops the timer. */
   #watched = 0;
-  /** Finished outcomes this store acknowledged, as `id:state`. */
+  /** Finished outcomes this store acknowledged, as `id:state:revision`. */
   readonly #acked = new Set<string>();
   /** When reading began only for a cleanup, in ms; `undefined` while none runs. */
   #cleaningSince: number | undefined;
@@ -422,17 +425,23 @@ export class FilesStore {
    */
   #acknowledge(rows: readonly TransferView[]): void {
     if (this.#state.status === "closed") return;
+    // A Cancelled row is final only once its cleanup ended: acknowledging it
+    // earlier could let a stale acknowledgement meet the warning. Each
+    // revision of a row is acknowledged once, so the final one is too.
     const fresh = rows.filter(
       (t) =>
         ["completed", "failed", "cancelled"].includes(t.status.kind) &&
-        !this.#acked.has(`${t.id}:${t.status.kind}`),
+        !t.cleaning &&
+        !this.#acked.has(keyOf(t)),
     );
     if (fresh.length === 0) return;
-    for (const t of fresh) this.#acked.add(`${t.id}:${t.status.kind}`);
-    void this.#client.ackTransfers(fresh.map((t) => t.id)).catch(() => {
-      // Not acknowledged: the row stays listed, which is harmless.
-      for (const t of fresh) this.#acked.delete(`${t.id}:${t.status.kind}`);
-    });
+    for (const t of fresh) this.#acked.add(keyOf(t));
+    void this.#client
+      .ackTransfers(fresh.map((t) => ({ id: t.id, revision: t.revision })))
+      .catch(() => {
+        // Not acknowledged: the row stays listed, which is harmless.
+        for (const t of fresh) this.#acked.delete(keyOf(t));
+      });
   }
 
   /**

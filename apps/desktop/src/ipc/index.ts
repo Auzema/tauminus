@@ -63,6 +63,7 @@ export {
   type Listing,
   type ResumeSpec,
   type SftpHandle,
+  type TransferAck,
   type TransferView,
   tauriFiles,
 } from "./files.ts";

@@ -13,8 +13,8 @@ fn machine(n: usize) -> (Machine, Vec<u64>) {
 
 /// Acknowledges every finished item, as a view that handled them all.
 fn ack_all(m: &mut Machine) {
-    let ids: Vec<u64> = m.list().iter().map(|s| s.id).collect();
-    m.acknowledge(&ids);
+    let acks: Vec<(u64, u64)> = m.list().iter().map(|s| (s.id, s.revision)).collect();
+    m.acknowledge(&acks);
 }
 
 fn none() -> HashSet<u64> {
@@ -289,11 +289,13 @@ fn an_acknowledgement_for_a_stale_or_unfinished_id_is_ignored_and_repeats_are_ha
     assert_eq!(m.start_next(1), Some(ids[0]));
     m.finish(ids[0], Outcome::Done).unwrap();
     // An unknown id, a queued one and the finished one, twice.
-    m.acknowledge(&[999, ids[1], ids[0], ids[0]]);
-    m.acknowledge(&[ids[0]]);
+    let rev = |m: &Machine, id: u64| m.snapshot(id).unwrap().revision;
+    let (r0, r1) = (rev(&m, ids[0]), rev(&m, ids[1]));
+    m.acknowledge(&[(999, 1), (ids[1], r1), (ids[0], r0), (ids[0], r0)]);
+    m.acknowledge(&[(ids[0], r0)]);
     assert_eq!(m.prune_history(0, &none()), vec![ids[0]]);
     // The queued item is untouched, and an id that was pruned is ignored.
-    m.acknowledge(&[ids[0], ids[1]]);
+    m.acknowledge(&[(ids[0], r0), (ids[1], r1)]);
     assert_eq!(m.list().len(), 1);
     assert_eq!(m.start_next(1), Some(ids[1]));
     m.finish(ids[1], Outcome::Done).unwrap();
@@ -302,6 +304,43 @@ fn an_acknowledgement_for_a_stale_or_unfinished_id_is_ignored_and_repeats_are_ha
         Vec::<u64>::new(),
         "its outcome is unread"
     );
+}
+
+#[test]
+fn an_acknowledgement_for_an_older_revision_does_nothing() {
+    let (mut m, ids) = machine(1);
+    assert_eq!(m.start_next(1), Some(ids[0]));
+    m.finish(ids[0], Outcome::Done).unwrap();
+    let given = m.snapshot(ids[0]).unwrap().revision;
+    // Something about the row changed after it was given: a cleanup ended.
+    m.touch(ids[0]);
+    let now = m.snapshot(ids[0]).unwrap().revision;
+    assert_ne!(given, now);
+    m.acknowledge(&[(ids[0], given)]);
+    assert_eq!(
+        m.prune_history(0, &none()),
+        Vec::<u64>::new(),
+        "the stale ack did nothing"
+    );
+    m.acknowledge(&[(ids[0], now)]);
+    assert_eq!(m.prune_history(0, &none()), vec![ids[0]]);
+}
+
+#[test]
+fn every_change_of_state_moves_the_revision_on() {
+    let (mut m, ids) = machine(1);
+    let rev = |m: &Machine| m.snapshot(ids[0]).unwrap().revision;
+    let mut seen = vec![rev(&m)];
+    assert_eq!(m.start_next(1), Some(ids[0]));
+    seen.push(rev(&m));
+    m.finish(ids[0], Outcome::Failed("x".into())).unwrap();
+    seen.push(rev(&m));
+    m.retry(ids[0]).unwrap();
+    seen.push(rev(&m));
+    let mut sorted = seen.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), seen.len(), "{seen:?}");
 }
 
 #[test]
@@ -378,7 +417,7 @@ fn a_held_item_stays_even_when_read() {
     let held: HashSet<u64> = [ids[0]].into_iter().collect();
     assert_eq!(m.prune_history(0, &held), vec![ids[1]]);
     // Something changed about it since: it counts as unread again.
-    m.undeliver(ids[0]);
+    m.touch(ids[0]);
     assert_eq!(m.prune_history(0, &none()), Vec::<u64>::new());
     ack_all(&mut m);
     assert_eq!(m.prune_history(0, &none()), vec![ids[0]]);

@@ -160,6 +160,9 @@ pub(crate) struct TransferView {
     pub(crate) leftover: Option<String>,
     /// Its part files are being removed: `leftover` is final once false.
     pub(crate) cleaning: bool,
+    /// Moves on with every change of the row: an acknowledgement names the
+    /// one the view handled.
+    pub(crate) revision: u32,
 }
 
 impl From<TransferState> for TransferView {
@@ -200,6 +203,7 @@ impl From<TransferState> for TransferView {
             seconds_left: state.seconds_left.map(as_number),
             leftover: state.leftover,
             cleaning: state.cleaning,
+            revision: u32::try_from(state.revision).unwrap_or(u32::MAX),
         }
     }
 }
@@ -584,17 +588,30 @@ pub(crate) fn transfer_retry(files: State<'_, Arc<Files>>, id: u32) -> Result<()
     Ok(files.retry(u64::from(id))?)
 }
 
+/// A transfer outcome the view handled: the row and the revision of it that
+/// the view applied.
+#[derive(Debug, Clone, Copy, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AckSpec {
+    pub(crate) id: u32,
+    pub(crate) revision: u32,
+}
+
 /// The view handled these finished transfers: they may be dropped from the
-/// list as the history setting says. Unknown or unfinished ids are ignored.
+/// list as the history setting says. A row that is being cleaned or changed
+/// since its revision, and an unknown or unfinished id, are ignored.
 #[tauri::command]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "Tauri injects State by value into command handlers"
 )]
-pub(crate) fn transfers_ack(files: State<'_, Arc<Files>>, ids: Vec<u32>) {
-    let ids: Vec<u64> = ids.into_iter().map(u64::from).collect();
-    files.acknowledge(&ids);
+pub(crate) fn transfers_ack(files: State<'_, Arc<Files>>, acks: Vec<AckSpec>) {
+    let acks: Vec<(u64, u64)> = acks
+        .into_iter()
+        .map(|a| (u64::from(a.id), u64::from(a.revision)))
+        .collect();
+    files.acknowledge(&acks);
 }
 
 /// Removes the finished rows from the list. No file is touched.
