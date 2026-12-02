@@ -665,3 +665,71 @@ fn a_reported_url_is_clean_and_short() {
     assert!(shown.len() <= 200);
     assert!(!shown.contains('\u{202e}') && !shown.contains('\0'));
 }
+
+#[test]
+fn only_this_origins_own_requests_and_address_bar_loads_pass() {
+    for site in ["same-site", "cross-site", "Same-Site"] {
+        let head = request("GET", &format!("Sec-Fetch-Site: {site}\r\n"));
+        assert_eq!(status(&head), Some(403), "{site}");
+    }
+    let own = format!("Origin: http://127.0.0.1:{PORT}\r\n");
+    passes(
+        &request("POST", &format!("{own}Content-Length: 1\r\n")),
+        policy(),
+    );
+    passes(
+        &request("GET", &format!("{own}Sec-Fetch-Site: same-origin\r\n")),
+        policy(),
+    );
+    for origin in [
+        "null",
+        "http://127.0.0.1:41001",
+        "http://localhost:41000",
+        "https://127.0.0.1:41000",
+        "http://internal.example",
+        "",
+    ] {
+        let head = request("GET", &format!("Origin: {origin}\r\n"));
+        assert_eq!(status(&head), Some(403), "{origin:?}");
+    }
+    let two = request("GET", &format!("{own}{own}"));
+    assert_eq!(status(&two), Some(403));
+    // A WebSocket handshake from another preview's page.
+    let ws = request(
+        "GET",
+        "Upgrade: websocket\r\nOrigin: http://127.0.0.1:41001\r\nSec-Fetch-Site: same-site\r\n",
+    );
+    assert_eq!(status(&ws), Some(403));
+    let own_ws = request("GET", &format!("Upgrade: websocket\r\n{own}"));
+    assert!(passes(&own_ws, policy()).upgrade);
+}
+
+#[test]
+fn a_prod_host_refuses_a_read_that_carries_a_write() {
+    let refused = |head: Vec<u8>| {
+        let r = refusal(&head, prod());
+        assert_eq!((r.class, r.status), (RefusalClass::ReadOnly, Some(405)));
+    };
+    refused(request("GET", "Content-Length: 3\r\n"));
+    refused(request("OPTIONS", "Transfer-Encoding: chunked\r\n"));
+    for name in [
+        "X-HTTP-Method-Override",
+        "x-method-override",
+        "X-Http-Method",
+    ] {
+        refused(request("GET", &format!("{name}: DELETE\r\n")));
+    }
+    for query in ["/x?_method=DELETE", "/x?a=1&_METHOD=put", "/x?_method"] {
+        let head = format!("GET {query} HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n\r\n");
+        refused(head.into_bytes());
+    }
+    // Plain reads and similar names still pass.
+    passes(&request("GET", "Content-Length: 0\r\n"), prod());
+    let head = format!("GET /x?a=_method&b=1 HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\n\r\n");
+    passes(head.as_bytes(), prod());
+    // With writes allowed, none of it is refused.
+    passes(
+        &request("GET", "X-HTTP-Method-Override: DELETE\r\n"),
+        policy(),
+    );
+}

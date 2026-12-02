@@ -5,6 +5,12 @@
 //! HTTP/1.1 request heads a preview forward lets through, where a request
 //! ends, which addresses the view may load, and how a failed load is named.
 //!
+//! Cross-origin requests are refused: `Sec-Fetch-Site` may only be
+//! `same-origin` or `none`, and an `Origin` must be this listener's own.
+//! The prod read-only gate passes only bodiless `GET`, `HEAD` and `OPTIONS`
+//! without method overrides. A `GET` that changes state by itself is out
+//! of scope.
+//!
 //! The listener in the SSH adapter feeds the bytes a page sends to a
 //! [`HeadGate`], which says what goes on to the host and when to stop. No
 //! byte of a head reaches the host before [`judge_head`] has passed it.
@@ -283,7 +289,9 @@ fn judge(head: &[u8], policy: HeadPolicy) -> Result<HeadInfo, Refusal> {
     let mut lengths: Vec<&[u8]> = Vec::new();
     let mut encodings: Vec<&[u8]> = Vec::new();
     let mut upgrades: Vec<&[u8]> = Vec::new();
-    let mut cross_site = false;
+    let mut fetch_sites: Vec<&[u8]> = Vec::new();
+    let mut origins: Vec<&[u8]> = Vec::new();
+    let mut overrides = false;
     for line in lines {
         if matches!(line.first(), Some(b' ' | b'\t')) {
             // Obsolete line folding.
@@ -306,7 +314,18 @@ fn judge(head: &[u8], policy: HeadPolicy) -> Result<HeadInfo, Refusal> {
         } else if name.eq_ignore_ascii_case(b"upgrade") {
             upgrades.push(value);
         } else if name.eq_ignore_ascii_case(b"sec-fetch-site") {
-            cross_site |= value.eq_ignore_ascii_case(b"cross-site");
+            fetch_sites.push(value);
+        } else if name.eq_ignore_ascii_case(b"origin") {
+            origins.push(value);
+        } else if [
+            &b"x-http-method-override"[..],
+            b"x-method-override",
+            b"x-http-method",
+        ]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+        {
+            overrides = true;
         }
     }
 
@@ -318,7 +337,19 @@ fn judge(head: &[u8], policy: HeadPolicy) -> Result<HeadInfo, Refusal> {
         refusal.host = Some(keep_host(host));
         return Err(refusal);
     }
-    if cross_site {
+    // A page of another preview, or of any other origin, reaches this
+    // listener at the right Host. Only this origin's own requests, and
+    // address-bar loads, pass.
+    let own_origin = format!("http://127.0.0.1:{}", policy.port);
+    let fetch_ok = fetch_sites
+        .iter()
+        .all(|v| v.eq_ignore_ascii_case(b"same-origin") || v.eq_ignore_ascii_case(b"none"));
+    let origin_ok = match origins.as_slice() {
+        [] => true,
+        [one] => one.eq_ignore_ascii_case(own_origin.as_bytes()),
+        _ => false,
+    };
+    if !fetch_ok || !origin_ok {
         return Err(Refusal::new(C::CrossSite, 403));
     }
 
@@ -326,7 +357,19 @@ fn judge(head: &[u8], policy: HeadPolicy) -> Result<HeadInfo, Refusal> {
 
     if policy.read_only {
         let reads = matches!(method, b"GET" | b"HEAD" | b"OPTIONS");
-        if !reads || !upgrades.is_empty() {
+        // A body, a method override header or a `_method` query key turns a
+        // read into a write at a framework that honours them. A GET that
+        // changes state by itself is out of scope.
+        let query_override = target.iter().position(|b| *b == b'?').is_some_and(|q| {
+            target[q + 1..]
+                .split(|b| matches!(b, b'&' | b'#'))
+                .any(|pair| {
+                    pair.split(|b| *b == b'=')
+                        .next()
+                        .is_some_and(|k| k.eq_ignore_ascii_case(b"_method"))
+                })
+        });
+        if !reads || !upgrades.is_empty() || body != Body::None || overrides || query_override {
             return Err(Refusal::new(C::ReadOnly, 405));
         }
     }
