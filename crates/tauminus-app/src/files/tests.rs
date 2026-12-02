@@ -1439,8 +1439,35 @@ mod host_to_host {
         assert_eq!(rows.len(), 1, "the success stays until it is acknowledged");
         assert_eq!(rows[0].status, TransferStatus::Completed);
         assert_eq!(files.transfers(), rows, "a read alone gives it away");
-        files.acknowledge(&[failing]);
+        files.acknowledge(&[(failing, rows[0].revision)]);
         assert_eq!(files.transfers(), Vec::new(), "then the setting applies");
+    }
+
+    #[tokio::test]
+    async fn a_copy_row_whose_cleanup_changes_it_is_not_pruned_by_an_old_acknowledgement() {
+        let size = 6 * 1024 * 1024;
+        let (connector, files, from, to) = two_hosts(size).await;
+        files.set_limits(TransferLimits {
+            history_keep: 0,
+            ..TransferLimits::default()
+        });
+        let dst = side(&connector, 1);
+        dst.sftp.size.store(size as u64, Ordering::SeqCst);
+        *dst.sftp.store.write_delay.lock().unwrap() = Duration::from_millis(40);
+        let id = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, id, |t| t.progress.done >= 512 * 1024).await;
+        files.pause(id).unwrap();
+        until(&files, id, |t| t.status == TransferStatus::Paused).await;
+        *dst.sftp.discard_error.lock().unwrap() = Some("closed".into());
+        assert!(files.cancel(id));
+        let row = until(&files, id, |t| t.leftover.is_some()).await;
+        // What the view applied before the note came is stale now.
+        files.acknowledge(&[(id, row.revision.saturating_sub(1))]);
+        assert_eq!(files.transfers().len(), 1, "the row with a note stays");
+        files.acknowledge(&[(id, row.revision)]);
+        assert_eq!(files.transfers(), Vec::new());
     }
 
     #[tokio::test]
