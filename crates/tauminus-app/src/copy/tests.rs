@@ -458,11 +458,34 @@ async fn a_copy_that_cannot_check_it_is_not_onto_itself_fails_when_it_would_repl
     let mut replacing = job("/srv/a.bin", "/out/a.bin");
     one_host(&mut replacing);
     let result = run(&w, &replacing).await;
-    assert!(matches!(result, Err(SftpError::Server(_))), "{result:?}");
+    let Err(SftpError::Server(why)) = &result else {
+        panic!("{result:?}");
+    };
+    assert!(why.contains("no realpath"), "{why}");
+    assert!(why.contains("without replacing"), "{why}");
     assert!(w.src.store.reads.lock().unwrap().is_empty());
     // Without replacing, an existing target is refused on its own.
     let mut keeping = replacing.clone();
     keeping.overwrite = false;
     run(&w, &keeping).await.unwrap();
     assert_eq!(stored(&w, "/out/a.bin").data, pattern(1000));
+}
+
+#[tokio::test]
+async fn a_cancel_does_not_wait_for_the_server_to_resolve_the_paths() {
+    let w = world(pattern(1000), Some(7), Some(0o644));
+    w.src.store.canon_stalls.store(true, Ordering::SeqCst);
+    let mut same_host = job("/srv/a.bin", "/out/a.bin");
+    one_host(&mut same_host);
+    let (stop, cancel) = watch::channel(());
+    let stopper = async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(stop);
+    };
+    let (result, ()) = tokio::join!(
+        copy(&w.src, &w.dst, &same_host, channel().0, cancel),
+        stopper
+    );
+    assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
+    assert!(w.src.store.reads.lock().unwrap().is_empty());
 }

@@ -175,8 +175,12 @@ pub(in crate::sftp) async fn open_write(
         _ => None,
     };
     let (part, handle, offset, owner) = if let Some(kept) = kept {
-        // A resumed part file is now this run's to discard.
-        write_owner(&record, job.owner).await?;
+        // A resumed part file is now this run's to discard. When that
+        // cannot be written the handle is closed, not left open.
+        if let Err(error) = write_owner(&record, job.owner).await {
+            let _ = sftp.raw.close(kept.1.as_str()).await;
+            return Err(error);
+        }
         kept
     } else {
         if let Some((_, (old, _, _))) = &recorded

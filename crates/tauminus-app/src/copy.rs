@@ -102,17 +102,22 @@ async fn copy_within(
     budget: Arc<Semaphore>,
 ) -> Result<u64, SftpError> {
     if job.from_host == job.to_host {
-        match same_file(from, to, job).await {
-            Some(true) => return Err(SftpError::Exists(job.to.clone())),
+        let checked = tokio::select! {
+            checked = same_file(from, to, job) => checked,
+            _ = cancel.changed() => return Err(SftpError::Cancelled),
+        };
+        match checked {
+            Ok(true) => return Err(SftpError::Exists(job.to.clone())),
             // Replacing is what a copy onto itself would ruin, and nothing
             // else protects it: fail closed. Without replacing, an
             // existing target is refused when the copy opens it.
-            None if job.overwrite => {
-                return Err(SftpError::Server(
-                    "could not check that the destination is a different file".into(),
-                ));
+            Err(error) if job.overwrite => {
+                return Err(SftpError::Server(format!(
+                    "could not check that the destination is a different file ({error}); \
+                     try again, or copy without replacing"
+                )));
             }
-            Some(false) | None => {}
+            Ok(false) | Err(_) => {}
         }
     }
     let reader = from.open_read(&job.from).await?;
@@ -146,15 +151,19 @@ async fn copy_within(
 /// server resolves the paths (links and `..` included). A destination that
 /// does not exist yet is its folder's real path and its name. `None` when
 /// a path could not be resolved.
-async fn same_file(from: &dyn SftpPort, to: &dyn SftpPort, job: &HostCopy) -> Option<bool> {
-    let source = from.canonicalize(&job.from).await.ok()?;
+async fn same_file(
+    from: &dyn SftpPort,
+    to: &dyn SftpPort,
+    job: &HostCopy,
+) -> Result<bool, SftpError> {
+    let source = from.canonicalize(&job.from).await?;
     let (folder, name) = match job.to.rsplit_once('/') {
         Some(("", name)) => ("/", name),
         Some(split) => split,
         None => (".", job.to.as_str()),
     };
-    let folder = to.canonicalize(folder).await.ok()?;
-    Some(remote_join(&folder, name) == source)
+    let folder = to.canonicalize(folder).await?;
+    Ok(remote_join(&folder, name) == source)
 }
 
 /// The source must be the file that was copied, and the destination takes

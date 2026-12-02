@@ -41,8 +41,8 @@ use tokio::sync::watch;
 
 use crate::connections::{Connections, Login};
 use crate::ports::{
-    ConnectError, Download, HostCopy, Prompter, SftpError, SftpPort, TransferJob, TransferProgress,
-    Upload,
+    ConnectError, Download, HostCopy, OWNER_ID_BITS, Prompter, SftpError, SftpPort, TransferJob,
+    TransferProgress, Upload,
 };
 
 /// Most SFTP sessions open at once.
@@ -243,6 +243,10 @@ struct Inner {
     connections: Arc<Connections>,
     state: Mutex<State>,
     started: tokio::time::Instant,
+    /// Seconds since the epoch when this run began, the high bits of every
+    /// owner token: item ids restart at 1 in each run, so a part file's
+    /// owner from an earlier run is told from a live one by them.
+    epoch: u64,
 }
 
 pub struct Files {
@@ -272,8 +276,17 @@ impl Files {
                 connections,
                 state: Mutex::default(),
                 started: tokio::time::Instant::now(),
+                epoch: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(1, |d| d.as_secs().max(1)),
             }),
         }
+    }
+
+    /// The owner token of item `id` in this run: see [`Inner::epoch`] and
+    /// [`OWNER_ID_BITS`].
+    pub fn owner_token(&self, id: u64) -> u64 {
+        (self.inner.epoch << OWNER_ID_BITS) | (id & ((1 << OWNER_ID_BITS) - 1))
     }
 
     /// What the queue reads from the settings now.
@@ -708,10 +721,11 @@ impl Files {
             // The part file is recorded as this item's, so a discard for an
             // older row of the same file leaves it alone.
             let mut target = target;
+            let owner = self.owner_token(id);
             match &mut target.job {
-                TransferJob::Download(job) => job.owner = id,
-                TransferJob::Upload(job) => job.owner = id,
-                TransferJob::Copy(job) => job.owner = id,
+                TransferJob::Download(job) => job.owner = owner,
+                TransferJob::Upload(job) => job.owner = owner,
+                TransferJob::Copy(job) => job.owner = owner,
             }
             // A new transfer of the file resumes or replaces what a
             // cancelled one could not remove.
@@ -783,7 +797,11 @@ fn check_source(
 }
 
 /// `path` with repeated and trailing separators, `.` and `..` folded, as an
-/// absolute or relative remote path. Links are not followed.
+/// absolute or relative remote path. Links are not followed, so a `..`
+/// after a link is folded as if the link were a folder: `/l/../f` is `/f`
+/// here and the link's parent's `f` on the server. Two spellings that
+/// differ only so are not seen as one file; the copy asks the server for
+/// the real paths when it starts.
 fn lexical(path: &str) -> String {
     let absolute = path.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();

@@ -1389,6 +1389,55 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn a_copy_carries_its_own_owner_token_to_the_adapter() {
+        let (connector, files, from, to) = two_hosts(1000).await;
+        let id = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        settle(&files).await;
+        let opened = side(&connector, 1)
+            .sftp
+            .store
+            .opened
+            .lock()
+            .unwrap()
+            .clone();
+        assert_eq!(opened[0].owner, files.owner_token(id));
+        assert_ne!(opened[0].owner, 0);
+    }
+
+    #[tokio::test]
+    async fn a_refused_retry_leaks_no_key() {
+        let (connector, files, from, to) = two_hosts(1000).await;
+        let (src, dst) = (side(&connector, 0), side(&connector, 1));
+        dst.sftp.store.files.lock().unwrap().insert(
+            "/out/a.bin".into(),
+            FakeFile {
+                data: b"mine".to_vec(),
+                ..FakeFile::default()
+            },
+        );
+        let copy = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, copy, |t| t.status == TransferStatus::Failed).await;
+        *src.sftp.delay.lock().unwrap() = Duration::from_millis(500);
+        let upload = files
+            .upload(from, Path::new("/tmp/a.bin"), "/srv", true, "/tmp/s".into())
+            .unwrap();
+        until(&files, upload, |t| t.status == TransferStatus::Transferring).await;
+        assert!(matches!(files.retry(copy), Err(FilesError::Busy(_))));
+        // The refused retry took the copy's target and must have given it
+        // back: an upload to it, and another copy to it, are not Busy.
+        let up = files.upload(to, Path::new("/tmp/a.bin"), "/out", true, "/tmp/s".into());
+        assert!(up.is_ok(), "{up:?}");
+        settle(&files).await;
+        let again = files.copy(from, "/srv/a.bin", to, "/out", true, "/tmp/s".into());
+        assert!(again.is_ok(), "{again:?}");
+        settle(&files).await;
+    }
+
+    #[tokio::test]
     async fn two_copies_to_one_target_are_not_queued_together() {
         let (_, files, from, to) = two_hosts(10).await;
         files
@@ -2129,6 +2178,15 @@ async fn each_job_carries_its_own_owner_token_to_the_adapter() {
         .unwrap();
     settle(&files).await;
     let fake = sftp(&connector);
-    assert_eq!(fake.downloads.lock().unwrap()[0].owner, a);
-    assert_eq!(fake.uploads.lock().unwrap()[0].owner, b);
+    assert_eq!(
+        fake.downloads.lock().unwrap()[0].owner,
+        files.owner_token(a)
+    );
+    assert_eq!(fake.uploads.lock().unwrap()[0].owner, files.owner_token(b));
+    assert_ne!(files.owner_token(a), files.owner_token(b));
+    assert_eq!(files.owner_token(a) & ((1 << OWNER_ID_BITS) - 1), a);
+    assert!(
+        files.owner_token(a) >> OWNER_ID_BITS > 0,
+        "the run is in it"
+    );
 }

@@ -1017,6 +1017,11 @@ pub struct Upload {
     pub owner: u64,
 }
 
+/// Low bits of an owner token that hold the queue item id; the bits above
+/// them name the run of the program that made it. A part file recorded for
+/// an owner of an earlier run belongs to no live item.
+pub const OWNER_ID_BITS: u32 = 24;
+
 /// A file to copy from one server to another through this machine. The
 /// copy is written beside `to` under a temporary name on the destination
 /// and renamed over it once complete; `state` is a local directory that

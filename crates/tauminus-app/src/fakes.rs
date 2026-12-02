@@ -285,10 +285,14 @@ pub(crate) struct Store {
     pub(crate) checkpoints: AtomicUsize,
     /// Paths the fake server resolves to another (links), for `canonicalize`.
     pub(crate) resolves: Mutex<std::collections::BTreeMap<String, String>>,
+    /// `canonicalize` never answers.
+    pub(crate) canon_stalls: AtomicBool,
     /// `canonicalize` fails.
     pub(crate) canon_fails: AtomicBool,
     /// What `fstat` says the time of the open file is, over the file's.
     pub(crate) fstat_modified: Mutex<Option<u64>>,
+    /// The copies opened on this server, as the adapter received them.
+    pub(crate) opened: Mutex<Vec<crate::ports::HostCopy>>,
     /// Targets whose record of a partial copy is on disk.
     pub(crate) records: Mutex<std::collections::BTreeSet<String>>,
     /// How long `finish` takes.
@@ -620,6 +624,7 @@ impl crate::ports::SftpPort for FakeSftp {
         source: &'a crate::ports::RemoteEntry,
     ) -> BoxFuture<'a, Result<Arc<dyn crate::ports::RemoteWrite>, crate::ports::SftpError>> {
         let store = Arc::clone(&self.store);
+        store.opened.lock().unwrap().push(job.clone());
         Box::pin(async move {
             if !job.overwrite && store.files.lock().unwrap().contains_key(&job.to) {
                 return Err(crate::ports::SftpError::Exists(job.to.clone()));
@@ -666,7 +671,11 @@ impl crate::ports::SftpPort for FakeSftp {
     ) -> BoxFuture<'a, Result<String, crate::ports::SftpError>> {
         let resolved = self.store.resolves.lock().unwrap().get(path).cloned();
         let broken = self.store.canon_fails.load(Ordering::SeqCst);
+        let stalled = self.store.canon_stalls.load(Ordering::SeqCst);
         Box::pin(async move {
+            if stalled {
+                std::future::pending::<()>().await;
+            }
             if broken {
                 return Err(crate::ports::SftpError::Server("no realpath".into()));
             }

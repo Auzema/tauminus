@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use russh_sftp::client::error::Error as RawError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use tauminus_app::ports::{
-    Download, EntryKind, HostCopy, SftpError, TransferJob, TransferProgress, Upload,
+    Download, EntryKind, HostCopy, OWNER_ID_BITS, SftpError, TransferJob, TransferProgress, Upload,
 };
 use tauminus_domain::{Source, Start, plan, tail_start};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -324,9 +324,13 @@ async fn read_owner(record: &Path) -> Option<u64> {
 }
 
 /// Whether a job of `owner` may remove a part file recorded for
-/// `recorded`: unless both are known and differ.
+/// `recorded`: unless both are known and differ. An owner of an earlier run
+/// of the program (the bits above [`OWNER_ID_BITS`]) is gone, so what it
+/// left is anyone's to remove.
 fn may_discard(owner: u64, recorded: Option<u64>) -> bool {
-    owner == 0 || recorded.is_none_or(|r| r == 0 || r == owner)
+    owner == 0
+        || recorded
+            .is_none_or(|r| r == 0 || r == owner || r >> OWNER_ID_BITS != owner >> OWNER_ID_BITS)
 }
 
 /// Whether `source`, the record beside a partial download, was made for
@@ -746,7 +750,10 @@ async fn prepare_part(
             && here == there
             && let Some(handle) = open_resumable(sftp, part, offset, *owner).await
         {
-            write_owner(record, job.owner).await?;
+            if let Err(error) = write_owner(record, job.owner).await {
+                let _ = sftp.raw.close(handle.as_str()).await;
+                return Err(error);
+            }
             return Ok((part.clone(), handle, offset, *owner));
         }
     }
@@ -867,17 +874,27 @@ async fn fresh_part(
         .await
         .ok()
         .and_then(|a| a.attrs.uid);
-    write_record(record, now).await?;
-    write_owner(record, job_owner).await?;
     let acked = AtomicU64::new(0);
-    PartRecord {
-        path: part_record,
-        part: &part,
-        acked: &acked,
-        uid: owner,
+    let saved = async {
+        write_record(record, now).await?;
+        write_owner(record, job_owner).await?;
+        PartRecord {
+            path: part_record,
+            part: &part,
+            acked: &acked,
+            uid: owner,
+        }
+        .save()
+        .await?;
+        Ok::<(), SftpError>(())
     }
-    .save()
-    .await?;
+    .await;
+    if let Err(error) = saved {
+        // No record names the new part file: it must not outlive the try.
+        let _ = sftp.raw.close(handle.as_str()).await;
+        let _ = sftp.raw.remove(part.as_str()).await;
+        return Err(error);
+    }
     Ok((part, handle, 0, owner))
 }
 
@@ -1231,6 +1248,10 @@ mod tests {
         assert!(may_discard(5, Some(0)));
         assert!(may_discard(5, Some(5)));
         assert!(!may_discard(5, Some(6)));
+        // Owners of another run are gone: their files are anyone's.
+        let (now, before) = (7 << OWNER_ID_BITS, 6 << OWNER_ID_BITS);
+        assert!(may_discard(now | 3, Some(before | 9)));
+        assert!(!may_discard(now | 3, Some(now | 9)));
     }
 
     #[test]

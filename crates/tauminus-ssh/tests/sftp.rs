@@ -1086,14 +1086,21 @@ mod host_to_host {
             sha256(&b.scratch.path("target")).await,
             sha256(&a.scratch.path("source")).await
         );
-        // No temporary file: nothing new in the temp folder but the scratch
-        // folders other tests made, and no file of the data's size on this
-        // machine beyond the source and the target themselves.
-        let new: Vec<String> = temp_names().difference(&before).cloned().collect();
-        assert!(
-            new.iter().all(|n| n.starts_with("tauminus-it-")),
-            "left in the temp folder: {new:?}"
-        );
+        // No temporary file: nothing new in the temp folder that holds file
+        // data. Entries other tests make there meanwhile are small or are
+        // folders, so only a new file of the data's order (1 MiB or more),
+        // or one named as a part file, counts.
+        let temp = std::env::temp_dir();
+        let left: Vec<String> = temp_names()
+            .difference(&before)
+            .filter(|name| {
+                let big = std::fs::symlink_metadata(temp.join(name))
+                    .is_ok_and(|m| m.is_file() && m.len() >= MIB as u64);
+                big || name.contains(".tauminus-part")
+            })
+            .cloned()
+            .collect();
+        assert!(left.is_empty(), "left in the temp folder: {left:?}");
         assert_eq!(big_files(&a.scratch.0), ["source"]);
         assert_eq!(big_files(&b.scratch.0), ["target"]);
         // No part file or record is left on either server or here.
@@ -1269,6 +1276,130 @@ mod host_to_host {
         b.sftp.discard(&TransferJob::Copy(older)).await.unwrap();
         assert_eq!(part_files(&b.scratch.0), 1, "the newer owner's file stays");
         b.sftp.discard(&TransferJob::Copy(newer)).await.unwrap();
+        assert_eq!(part_files(&b.scratch.0), 0);
+    }
+
+    fn state_entries(a: &Setup) -> usize {
+        std::fs::read_dir(a.scratch.path("state")).map_or(0, Iterator::count)
+    }
+
+    #[tokio::test]
+    async fn the_owner_file_goes_with_the_record_however_a_copy_ends() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        // Complete.
+        let mut done = job(&a, &b, "source", "target");
+        done.owner = 9;
+        copy(&*a.sftp, &*b.sftp, &done, progress().0, never())
+            .await
+            .unwrap();
+        assert_eq!(state_entries(&a), 0, "after a completed copy");
+        // The target appears while it runs: Exists at the rename.
+        let mut refusing = job(&a, &b, "source", "other");
+        refusing.owner = 9;
+        refusing.overwrite = false;
+        let (tx, mut rx) = progress();
+        let target = b.scratch.path("other");
+        let watcher = tokio::spawn(async move {
+            let _ = rx.wait_for(|p| p.done >= 8 * MIB as u64).await;
+            std::fs::write(target, b"theirs").unwrap();
+        });
+        let result = copy(&*a.sftp, &*b.sftp, &refusing, tx, never()).await;
+        watcher.abort();
+        assert!(matches!(result, Err(SftpError::Exists(_))), "{result:?}");
+        assert_eq!(state_entries(&a), 0, "after the Exists path");
+        assert_eq!(part_files(&b.scratch.0), 0);
+        // Stopped, with nothing to resume.
+        let mut fresh = job(&a, &b, "source", "third");
+        fresh.owner = 9;
+        fresh.resume = false;
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &fresh, tx, cancel)
+        })
+        .await;
+        assert_eq!(state_entries(&a), 0, "after an abort that keeps nothing");
+        assert_eq!(part_files(&b.scratch.0), 0);
+    }
+
+    #[tokio::test]
+    async fn a_resumed_part_file_is_the_resumer_s_and_an_older_owner_cannot_discard_it() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        let mut first = job(&a, &b, "source", "target");
+        first.owner = 5;
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &first, tx, cancel)
+        })
+        .await;
+        let mut second = first.clone();
+        second.owner = 7;
+        interrupted(24 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &second, tx, cancel)
+        })
+        .await;
+        b.sftp.discard(&TransferJob::Copy(first)).await.unwrap();
+        assert_eq!(part_files(&b.scratch.0), 1, "the resumer's file stays");
+        b.sftp.discard(&TransferJob::Copy(second)).await.unwrap();
+        assert_eq!(part_files(&b.scratch.0), 0);
+    }
+
+    #[tokio::test]
+    async fn a_state_folder_that_cannot_be_written_fails_a_resume_and_the_next_one_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 32 * MIB).await;
+        let mut copy_job = job(&a, &b, "source", "target");
+        copy_job.owner = 5;
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &copy_job, tx, cancel)
+        })
+        .await;
+        let state = a.scratch.path("state");
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let mut again = copy_job.clone();
+        again.owner = 6;
+        let blocked = copy(&*a.sftp, &*b.sftp, &again, progress().0, never()).await;
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(blocked.is_err(), "{blocked:?}");
+        // The failed try left the part file for the one after it.
+        let moved = copy(&*a.sftp, &*b.sftp, &again, progress().0, never())
+            .await
+            .unwrap();
+        assert!(moved < 32 * MIB as u64, "resumed, moved {moved}");
+        assert_eq!(
+            sha256(&b.scratch.path("target")).await,
+            sha256(&a.scratch.path("source")).await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_part_file_left_by_an_earlier_run_is_anyone_s_to_discard() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 32 * MIB).await;
+        // Owner tokens: the run in the high bits, the item id below.
+        let shift = tauminus_app::ports::OWNER_ID_BITS;
+        let mut earlier = job(&a, &b, "source", "target");
+        earlier.owner = (6 << shift) | 9;
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &earlier, tx, cancel)
+        })
+        .await;
+        // Same run, another item: refused. Another run: its owner is gone.
+        let mut same_run = earlier.clone();
+        same_run.owner = (6 << shift) | 3;
+        b.sftp.discard(&TransferJob::Copy(same_run)).await.unwrap();
+        assert_eq!(part_files(&b.scratch.0), 1);
+        let mut later = earlier.clone();
+        later.owner = (7 << shift) | 3;
+        b.sftp.discard(&TransferJob::Copy(later)).await.unwrap();
         assert_eq!(part_files(&b.scratch.0), 0);
     }
 
