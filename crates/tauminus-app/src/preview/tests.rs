@@ -172,7 +172,7 @@ async fn an_active_local_rule_opens_a_view_on_its_own_listener() {
     let rig = rig();
     rig.start(&local("web")).await;
     let opened = rig.previews.open(rig.request("p1", "web")).await.unwrap();
-    assert_eq!(opened.label, "preview-1");
+    assert_eq!(opened.id, 1);
     assert_eq!(opened.origin, format!("http://127.0.0.1:{}", opened.port));
     assert_eq!(
         rig.host.calls(),
@@ -264,7 +264,7 @@ async fn one_view_per_project_and_eight_in_all() {
             .open(rig.request(&format!("p{n}"), "web"))
             .await
             .unwrap();
-        assert_eq!(opened.label, format!("preview-{n}"));
+        assert_eq!(opened.id, n);
     }
     let error = rig
         .previews
@@ -273,9 +273,15 @@ async fn one_view_per_project_and_eight_in_all() {
         .unwrap_err();
     assert!(matches!(error, PreviewError::TooMany), "{error}");
     // A closed view frees its label.
-    assert!(rig.previews.close("preview-3").await);
+    assert!(rig.previews.close(3).await);
     let again = rig.previews.open(rig.request("p9", "web")).await.unwrap();
-    assert_eq!(again.label, "preview-3");
+    assert_eq!(again.id, 9);
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-3 {}", again.port)),
+        "the label is reused, the id is not"
+    );
 }
 
 #[tokio::test]
@@ -286,7 +292,7 @@ async fn closing_frees_the_view_and_its_listener_and_leaves_the_tunnel_running()
     let connection = rig.connection();
     let tunnel_stop = connection.stops.lock().unwrap()[0].clone();
     let preview_stop = connection.previews.lock().unwrap()[0].stopped.clone();
-    assert!(rig.previews.close(&opened.label).await);
+    assert!(rig.previews.close(opened.id).await);
     assert!(
         rig.host.calls().contains(&"close preview-1".to_owned()),
         "the webview is gone"
@@ -306,11 +312,11 @@ async fn closing_frees_the_view_and_its_listener_and_leaves_the_tunnel_running()
     assert_eq!(states[0].status.ended, None);
     assert_eq!(rig.previews.list().len(), 0);
     assert!(
-        !rig.previews.close(&opened.label).await,
+        !rig.previews.close(opened.id).await,
         "a second close is a no-op"
     );
     assert!(matches!(
-        rig.previews.reload(&opened.label),
+        rig.previews.reload(opened.id),
         Err(PreviewError::NoSuchPreview(_))
     ));
 }
@@ -340,13 +346,9 @@ async fn navigation_stays_inside_the_preview_and_the_rest_is_reported() {
     let opened = rig.previews.open(rig.request("p1", "web")).await.unwrap();
     let origin = opened.origin.clone();
 
-    rig.previews.navigate("preview-1", "/docs?x=1").unwrap();
-    rig.previews
-        .navigate("preview-1", &format!("{origin}/a#b"))
-        .unwrap();
-    rig.previews
-        .navigate("preview-1", "http://dev-box:3000/c")
-        .unwrap();
+    rig.previews.navigate(1, "/docs?x=1").unwrap();
+    rig.previews.navigate(1, &format!("{origin}/a#b")).unwrap();
+    rig.previews.navigate(1, "http://dev-box:3000/c").unwrap();
     let navigated: Vec<String> = rig
         .host
         .calls()
@@ -370,7 +372,7 @@ async fn navigation_stays_inside_the_preview_and_the_rest_is_reported() {
         "file:///etc/passwd",
         "javascript:alert(1)",
     ] {
-        let error = rig.previews.navigate("preview-1", url).unwrap_err();
+        let error = rig.previews.navigate(1, url).unwrap_err();
         assert!(
             matches!(error, PreviewError::Navigation(NavigationError::Outside)),
             "{url}: {error}"
@@ -398,8 +400,8 @@ async fn reload_and_place_reach_the_view() {
     let rig = rig();
     rig.start(&local("web")).await;
     rig.previews.open(rig.request("p1", "web")).await.unwrap();
-    rig.previews.reload("preview-1").unwrap();
-    rig.previews.place("preview-1", BOUNDS).unwrap();
+    rig.previews.reload(1).unwrap();
+    rig.previews.place(1, BOUNDS).unwrap();
     let calls = rig.host.calls();
     assert!(calls.contains(&"reload preview-1".to_owned()));
     assert!(calls.contains(&"place preview-1".to_owned()));
@@ -499,29 +501,31 @@ async fn a_late_open_that_was_closed_is_never_attributed_to_a_later_preview() {
         _ = &mut first => panic!("the open finished before its listener"),
         () = tokio::task::yield_now() => {}
     }
-    assert!(
-        rig.previews.close("preview-1").await,
-        "the opening is closed"
-    );
+    assert!(rig.previews.close(1).await, "the opening is closed");
     *rig.connection().preview_gate.lock().unwrap() = None;
     // The label is still held by the half-closed open, so the next open
     // gets another one.
     let second = rig.previews.open(rig.request("p2", "web")).await.unwrap();
-    assert_eq!(second.label, "preview-2");
+    assert_eq!(second.id, 2);
     gate.notify_one();
     let late = first.await.unwrap_err();
     assert!(matches!(late, PreviewError::NoSuchPreview(_)), "{late}");
     // The late completion touched only its own view.
     let list = rig.previews.list();
     assert_eq!(list.len(), 1);
-    assert_eq!(list[0].0, "preview-2");
-    assert!(rig.previews.status("preview-2").is_some());
+    assert_eq!(list[0].0, 2);
+    assert!(rig.previews.status(2).is_some());
     let calls = rig.host.calls();
     assert!(calls.contains(&"close preview-1".to_owned()));
     assert!(!calls.contains(&"close preview-2".to_owned()));
     // The label is free again afterwards.
     let third = rig.previews.open(rig.request("p3", "web")).await.unwrap();
-    assert_eq!(third.label, "preview-1");
+    assert_eq!(third.id, 3);
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-1 {}", third.port))
+    );
 }
 
 #[tokio::test]
@@ -549,5 +553,103 @@ async fn losing_the_connection_retires_the_view_and_its_listener() {
             .unwrap()
             .contains(&PreviewEvent::Failed(PreviewFailure::TunnelNotRunning)),
         "the tab was told first"
+    );
+}
+
+#[tokio::test]
+async fn an_old_id_is_refused_and_never_touches_the_view_that_replaced_it() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let old = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert!(rig.previews.close(old.id).await);
+    let new = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert_ne!(old.id, new.id, "an id is never reused");
+    // Both took the same webview label.
+    let creates: Vec<String> = rig
+        .host
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("create"))
+        .collect();
+    assert_eq!(creates.len(), 2);
+    assert!(creates.iter().all(|c| c.starts_with("create preview-1 ")));
+    let before = rig.host.calls().len();
+
+    assert!(matches!(
+        rig.previews.navigate(old.id, "/x"),
+        Err(PreviewError::NoSuchPreview(id)) if id == old.id
+    ));
+    assert!(matches!(
+        rig.previews.place(old.id, BOUNDS),
+        Err(PreviewError::NoSuchPreview(_))
+    ));
+    assert!(matches!(
+        rig.previews.reload(old.id),
+        Err(PreviewError::NoSuchPreview(_))
+    ));
+    assert!(
+        !rig.previews.close(old.id).await,
+        "a stale close is a no-op"
+    );
+    assert!(rig.previews.status(old.id).is_none());
+    assert_eq!(
+        rig.host.calls().len(),
+        before,
+        "the new view was not touched"
+    );
+    assert_eq!(rig.previews.list().len(), 1);
+    assert!(rig.previews.status(new.id).is_some());
+    // The new id still works.
+    rig.previews.navigate(new.id, "/y").unwrap();
+}
+
+#[tokio::test]
+async fn a_cancelled_start_keeps_its_slot_until_the_webview_and_listener_are_gone() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *rig.connection().preview_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    rig.connection().preview_hold.store(true, Ordering::Relaxed);
+    let first = rig.previews.open(rig.request("p1", "web"));
+    tokio::pin!(first);
+    tokio::select! {
+        biased;
+        _ = &mut first => panic!("the open finished before its listener"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert!(rig.previews.close(1).await, "the opening is cancelled");
+    *rig.connection().preview_gate.lock().unwrap() = None;
+    gate.notify_one();
+    // The listener is up but its port is held, so the teardown is under way.
+    let mut late = Box::pin(&mut first);
+    let waiting = tokio::time::timeout(Duration::from_millis(150), &mut late).await;
+    assert!(waiting.is_err(), "the teardown waits for the port");
+    assert!(
+        rig.host.calls().contains(&"close preview-1".to_owned()),
+        "the webview is closed first"
+    );
+    // Meanwhile the label is still taken and nothing lists it.
+    assert_eq!(rig.previews.list().len(), 0);
+    let other = rig.previews.open(rig.request("p2", "web")).await.unwrap();
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-2 {}", other.port)),
+        "the label of the half-closed open was not reused"
+    );
+    // Free the port: the teardown ends and only then the slot goes.
+    rig.connection().previews.lock().unwrap()[0]
+        .finished
+        .lock()
+        .unwrap()
+        .take();
+    let error = late.await.unwrap_err();
+    assert!(matches!(error, PreviewError::NoSuchPreview(1)), "{error}");
+    let third = rig.previews.open(rig.request("p3", "web")).await.unwrap();
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-1 {}", third.port)),
+        "now the label is free"
     );
 }

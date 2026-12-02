@@ -53,7 +53,8 @@ pub use local::LocalShells;
 pub use mosh::{MoshOpenError, MoshSessions};
 pub use preview::{
     Bounds, MAX_PREVIEWS, OpenPreview, PreviewError, PreviewEvent, PreviewEvents, PreviewHost,
-    PreviewHostError, PreviewListener, PreviewOpened, PreviewStarter, PreviewStatus, Previews,
+    PreviewHostError, PreviewId, PreviewListener, PreviewOpened, PreviewStarter, PreviewStatus,
+    Previews,
 };
 pub use projects::{AddedProject, GitInfo, ProjectEntry, Projects, ProjectsError};
 pub use serial::SerialSessions;

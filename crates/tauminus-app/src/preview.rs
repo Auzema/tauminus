@@ -214,8 +214,9 @@ pub enum PreviewError {
     Tunnel(TunnelError),
     #[error(transparent)]
     Host(#[from] PreviewHostError),
+    /// The id is not an open preview: it was closed, or never was.
     #[error("no preview {0}")]
-    NoSuchPreview(String),
+    NoSuchPreview(PreviewId),
     #[error(transparent)]
     Navigation(#[from] NavigationError),
 }
@@ -246,11 +247,16 @@ impl fmt::Debug for OpenPreview {
     }
 }
 
+/// Identifies one open of a preview, for as long as the app runs.
+pub type PreviewId = u64;
+
 /// An open preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewOpened {
-    /// `preview-<n>`, the webview's label.
-    pub label: String,
+    /// Names this open and no other, for every later call. It only grows,
+    /// so the id of a closed preview is never the id of its successor. The
+    /// webview's own label stays inside.
+    pub id: PreviewId,
     pub port: u16,
     /// `http://127.0.0.1:<port>`.
     pub origin: String,
@@ -380,8 +386,8 @@ impl Previews {
             self.host
                 .create(&label, port, request.bounds, Arc::clone(&request.events))
         {
-            remove_slot(&self.table, &label, id);
             listener.stop(RELEASE).await;
+            remove_slot(&self.table, &label, id);
             return Err(error.into());
         }
         let events = Arc::clone(&request.events);
@@ -402,16 +408,18 @@ impl Previews {
             }
         };
         if let Some(listener) = kept {
-            if remove_slot(&self.table, &label, id) {
+            // The slot stays until the webview and the listener are gone.
+            if owns_slot(&self.table, &label, id) {
                 self.host.close(&label);
             }
             listener.stop(RELEASE).await;
-            return Err(PreviewError::NoSuchPreview(label));
+            remove_slot(&self.table, &label, id);
+            return Err(PreviewError::NoSuchPreview(id));
         }
         self.watch_failures(&label, id, &request.host, &request.rule, watcher, events);
         Ok(PreviewOpened {
             origin: preview_origin(port),
-            label,
+            id,
             port,
         })
     }
@@ -456,7 +464,7 @@ impl Previews {
                 if gone {
                     // The listener is gone with its connection: the view
                     // would stay attached to an address nothing serves.
-                    retire(&table, &window, &label, Some(id)).await;
+                    retire(&table, &window, id).await;
                     return;
                 }
             }
@@ -471,12 +479,12 @@ impl Previews {
     /// # Errors
     ///
     /// [`PreviewError`].
-    pub fn navigate(&self, label: &str, text: &str) -> Result<(), PreviewError> {
-        let (port, destination, events) = self.view(label)?;
+    pub fn navigate(&self, id: PreviewId, text: &str) -> Result<(), PreviewError> {
+        let (label, port, destination, events) = self.view(id)?;
         match address_path(port, destination.host.as_str(), destination.port(), text) {
             Ok(path) => Ok(self
                 .host
-                .navigate(label, &format!("{}{path}", preview_origin(port)))?),
+                .navigate(&label, &format!("{}{path}", preview_origin(port)))?),
             Err(error) => {
                 events(PreviewEvent::Blocked {
                     url: report_url(text),
@@ -491,9 +499,9 @@ impl Previews {
     /// # Errors
     ///
     /// [`PreviewError`].
-    pub fn reload(&self, label: &str) -> Result<(), PreviewError> {
-        self.view(label)?;
-        Ok(self.host.reload(label)?)
+    pub fn reload(&self, id: PreviewId) -> Result<(), PreviewError> {
+        let (label, ..) = self.view(id)?;
+        Ok(self.host.reload(&label)?)
     }
 
     /// Moves the view with its tab.
@@ -501,71 +509,73 @@ impl Previews {
     /// # Errors
     ///
     /// [`PreviewError`].
-    pub fn place(&self, label: &str, bounds: Bounds) -> Result<(), PreviewError> {
-        self.view(label)?;
-        Ok(self.host.place(label, bounds)?)
+    pub fn place(&self, id: PreviewId, bounds: Bounds) -> Result<(), PreviewError> {
+        let (label, ..) = self.view(id)?;
+        Ok(self.host.place(&label, bounds)?)
     }
 
     /// Closes the view: the webview and its data go, and the preview
     /// listener closes. The tunnel rule is not touched, and no command runs
     /// on the host (spec 25 rule 6). False when no such preview was open.
-    pub async fn close(&self, label: &str) -> bool {
-        retire(&self.table, &self.host, label, None).await
+    pub async fn close(&self, id: PreviewId) -> bool {
+        retire(&self.table, &self.host, id).await
     }
 
     /// Closes every view, as at the end of the app or when the main page
     /// reloads and every tab with it.
     pub async fn close_all(&self) {
-        let labels: Vec<String> = lock(&self.table).slots.keys().cloned().collect();
-        for label in labels {
-            self.close(&label).await;
+        let ids: Vec<PreviewId> = lock(&self.table).slots.values().map(|s| s.id).collect();
+        for id in ids {
+            self.close(id).await;
         }
     }
 
     /// What the preview's listener counted, for the dialog.
-    pub fn status(&self, label: &str) -> Option<PreviewStatus> {
+    pub fn status(&self, id: PreviewId) -> Option<PreviewStatus> {
         lock(&self.table)
             .slots
-            .get(label)
-            .filter(|s| !s.closing)?
+            .values()
+            .find(|s| s.id == id && !s.closing)?
             .open
             .as_ref()
             .map(|open| open.listener.status())
     }
 
-    /// The labels open, with their project, host and rule. O(n).
-    pub fn list(&self) -> Vec<(String, ProjectId, HostId, ForwardId)> {
+    /// The ids open, with their project, host and rule. O(n).
+    pub fn list(&self) -> Vec<(PreviewId, ProjectId, HostId, ForwardId)> {
         let mut views: Vec<_> = lock(&self.table)
             .slots
             .iter()
             .filter(|(_, s)| !s.closing)
-            .map(|(label, s)| {
-                (
-                    label.clone(),
-                    s.project.clone(),
-                    s.host.clone(),
-                    s.rule.clone(),
-                )
-            })
+            .map(|(_, s)| (s.id, s.project.clone(), s.host.clone(), s.rule.clone()))
             .collect();
         views.sort_by(|a, b| a.0.cmp(&b.0));
         views
     }
 
-    fn view(&self, label: &str) -> Result<(u16, Destination, PreviewEvents), PreviewError> {
+    fn view(
+        &self,
+        id: PreviewId,
+    ) -> Result<(String, u16, Destination, PreviewEvents), PreviewError> {
         let table = lock(&self.table);
-        let open = table
+        let (label, open) = table
             .slots
-            .get(label)
-            .filter(|slot| !slot.closing)
-            .and_then(|slot| slot.open.as_ref())
-            .ok_or_else(|| PreviewError::NoSuchPreview(label.to_owned()))?;
+            .iter()
+            .find(|(_, slot)| slot.id == id && !slot.closing)
+            .and_then(|(label, slot)| Some((label, slot.open.as_ref()?)))
+            .ok_or(PreviewError::NoSuchPreview(id))?;
         Ok((
+            label.clone(),
             open.listener.port(),
             open.destination.clone(),
             Arc::clone(&open.events),
         ))
     }
+}
+
+/// Whether the slot `label` still belongs to open `id`.
+fn owns_slot(table: &Mutex<Table>, label: &str, id: u64) -> bool {
+    lock(table).slots.get(label).is_some_and(|s| s.id == id)
 }
 
 /// Removes the slot `label` if it still belongs to open `id`.
@@ -579,34 +589,31 @@ fn remove_slot(table: &Mutex<Table>, label: &str, id: u64) -> bool {
     }
 }
 
-/// Tears down the preview on `label`, or only open `id` of it when given.
-/// The label stays taken until the webview and the listener are gone, so
-/// a later open cannot meet a half-closed one. When the open is still
-/// starting, it finishes the teardown itself. False when there is nothing
-/// to close.
-async fn retire(
-    table: &Mutex<Table>,
-    host: &Arc<dyn PreviewHost>,
-    label: &str,
-    id: Option<u64>,
-) -> bool {
-    let open = {
+/// Tears down open `id`: the webview, then the listener, and only then the
+/// slot. The label stays taken until they are gone, so a later open cannot
+/// meet a half-closed one, and an id that is not the slot's current one is
+/// refused. When the open is still starting, it finishes the teardown
+/// itself. False when there is nothing to close.
+async fn retire(table: &Mutex<Table>, host: &Arc<dyn PreviewHost>, id: PreviewId) -> bool {
+    let (label, open) = {
         let mut table = lock(table);
-        let Some(slot) = table.slots.get_mut(label) else {
+        let Some((label, slot)) = table
+            .slots
+            .iter_mut()
+            .find(|(_, slot)| slot.id == id && !slot.closing)
+        else {
             return false;
         };
-        if slot.closing || id.is_some_and(|id| id != slot.id) {
-            return false;
-        }
         slot.closing = true;
+        let label = label.clone();
         match slot.open.take() {
-            Some(open) => open,
+            Some(open) => (label, open),
             None => return true,
         }
     };
-    host.close(label);
+    host.close(&label);
     open.listener.stop(RELEASE).await;
-    lock(table).slots.remove(label);
+    remove_slot(table, &label, id);
     true
 }
 

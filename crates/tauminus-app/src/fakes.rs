@@ -188,6 +188,9 @@ pub(crate) struct FakeConnection {
     /// While set, a preview listener does not finish starting until it is
     /// notified, so a test can close a preview that is still opening.
     pub(crate) preview_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    /// While set, a preview listener's port is not free until the test
+    /// drops its `finished` sender, so teardown can be seen in progress.
+    pub(crate) preview_hold: Arc<AtomicBool>,
 }
 
 /// A preview listener the fake connection opened.
@@ -198,6 +201,8 @@ pub(crate) struct FakePreview {
     pub(crate) stopped: watch::Receiver<()>,
     /// Lets a test report what the listener saw.
     pub(crate) status: Arc<watch::Sender<crate::preview::PreviewStatus>>,
+    /// Kept while the listener is held; dropping it frees the port.
+    pub(crate) finished: Mutex<Option<watch::Sender<()>>>,
 }
 
 /// SFTP whose transfers take `delay` each and remember what ran.
@@ -421,17 +426,19 @@ impl SshConnection for FakeConnection {
             }
             let previews = Arc::clone(&self.previews);
             let gate = Arc::clone(&self.preview_gate);
+            let hold = Arc::clone(&self.preview_hold);
             let starter = crate::preview::PreviewStarter::new(move |read_only| {
                 let mut previews = previews.lock().unwrap();
                 let port = 41_000 + u16::try_from(previews.len()).unwrap();
                 let (status_tx, status) = watch::channel(crate::preview::PreviewStatus::default());
                 let (stop, stopped) = watch::channel(());
-                let (_, finished) = watch::channel(());
+                let (finished_tx, finished) = watch::channel(());
                 previews.push(FakePreview {
                     port,
                     read_only,
                     stopped,
                     status: Arc::new(status_tx),
+                    finished: Mutex::new(hold.load(Ordering::Relaxed).then_some(finished_tx)),
                 });
                 let listener = crate::preview::PreviewListener::new(port, status, stop, finished);
                 let gate = gate.lock().unwrap().clone();
