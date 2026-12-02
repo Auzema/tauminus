@@ -368,6 +368,20 @@ pub enum TunnelError {
     Closed,
 }
 
+/// A session channel the server confirmed, with no command sent yet.
+pub trait ControlChannel: Send + 'static {
+    /// Queues `command` on the channel. This can wait (the connection's send
+    /// queue may be full), and dropping the future before it finishes sends
+    /// nothing; the channel stays the caller's to [`close`](Self::close).
+    fn exec(&self, command: String) -> BoxFuture<'_, Result<(), ConnectError>>;
+
+    /// After `exec` succeeded: the stream of the command's output.
+    fn stream(self: Box<Self>) -> TerminalStream;
+
+    /// Ends the channel.
+    fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
+}
+
 /// One login to a host, shared by the shell, SFTP, and forwards that use
 /// it. It closes when the last of them drops it.
 pub trait SshConnection: Send + Sync + 'static {
@@ -390,6 +404,15 @@ pub trait SshConnection: Send + Sync + 'static {
         &'a self,
         command: &'a str,
     ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>>;
+
+    /// Opens a session channel and runs nothing on it. The caller then
+    /// queues a command with [`ControlChannel::exec`] or ends the channel with [`ControlChannel::close`]: the
+    /// split lets a caller that gave up while the server was confirming the
+    /// channel end it without a command ever starting. A connection that
+    /// cannot split the two answers [`ConnectError::Cancelled`].
+    fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {
+        Box::pin(async { Err(ConnectError::Cancelled) })
+    }
 
     /// Starts the SFTP subsystem on a channel of its own.
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>>;
@@ -1027,4 +1050,120 @@ pub enum TransferEvent {
     },
     /// The offer was declined, or came too soon after one was.
     Declined,
+}
+
+/// Keeps the projects, replacing everything at once as [`HostStore`] does.
+/// A file with a newer version, or one that does not parse, is
+/// [`StoreError::Corrupt`] and is never overwritten.
+pub trait ProjectStore: Send + Sync + 'static {
+    /// An empty list when nothing was saved yet.
+    fn load(&self) -> BoxFuture<'_, Result<tauminus_domain::ProjectList, StoreError>>;
+    fn save<'a>(
+        &'a self,
+        projects: &'a tauminus_domain::ProjectList,
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
+    /// A fresh, unguessable id for a new project.
+    fn new_id(&self) -> String;
+}
+
+/// Output cap of a [`HostExec`] call unless the caller sets one.
+pub const EXEC_OUTPUT: usize = 1024 * 1024;
+/// Deadline of a [`HostExec`] call unless the caller sets one.
+pub const EXEC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A command to run on a host: an argv, never a shell line, so nothing in an
+/// argument is interpreted. The adapter quotes per the host's OS family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecRequest {
+    pub argv: Vec<String>,
+    /// Bytes of output kept; more is dropped and reported as truncated.
+    pub max_output: usize,
+    /// The call is stopped and reported [`ExecError::TimedOut`] after this.
+    pub timeout: std::time::Duration,
+    /// Variables set for the command.
+    pub env: Vec<(String, String)>,
+    /// Inherited variables the command must not see: a name, or a prefix
+    /// ending in `*`. A host adapter that cannot remove variables (an SSH
+    /// exec channel) must refuse a request that needs it or say so.
+    pub env_remove: Vec<String>,
+}
+
+impl ExecRequest {
+    /// With the default cap ([`EXEC_OUTPUT`]) and deadline ([`EXEC_TIMEOUT`]).
+    #[must_use]
+    pub fn new(argv: Vec<String>) -> Self {
+        Self {
+            argv,
+            max_output: EXEC_OUTPUT,
+            timeout: EXEC_TIMEOUT,
+            env: Vec::new(),
+            env_remove: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn limited(mut self, max_output: usize, timeout: std::time::Duration) -> Self {
+        self.max_output = max_output;
+        self.timeout = timeout;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// `None` when the command ended without a status, such as by a signal.
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    /// Output past the cap was dropped.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ExecError {
+    #[error("the host could not be reached: {0}")]
+    Unreachable(String),
+    /// The program is not installed, or could not start.
+    #[error("could not start the command: {0}")]
+    Spawn(String),
+    #[error("the command did not finish in time")]
+    TimedOut,
+}
+
+/// Runs an argv on a host with bounded output: a local process for This
+/// computer, an SSH exec channel for a saved host (ADR 0043). This is the
+/// narrow form the Projects use case needs; later users extend it.
+pub trait HostExec: Send + Sync + 'static {
+    fn run<'a>(
+        &'a self,
+        host: &'a tauminus_domain::HostRef,
+        request: ExecRequest,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>>;
+}
+
+/// Why a folder cannot be used as a project, with the cause the view shows.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum FolderProblem {
+    #[error("the folder does not exist")]
+    Missing,
+    #[error("the path is not a folder")]
+    NotADirectory,
+    #[error("the folder cannot be read: {0}")]
+    Unreadable(String),
+    #[error("the host could not be asked: {0}")]
+    Unreachable(String),
+}
+
+/// Looks at folders on a host. Read-only: nothing is created or changed.
+pub trait HostFolders: Send + Sync + 'static {
+    /// How the host writes paths.
+    fn family<'a>(
+        &'a self,
+        host: &'a tauminus_domain::HostRef,
+    ) -> BoxFuture<'a, Result<tauminus_domain::OsFamily, FolderProblem>>;
+    /// `Ok` when `path` is a folder the account can list.
+    fn probe<'a>(
+        &'a self,
+        host: &'a tauminus_domain::HostRef,
+        path: &'a tauminus_domain::HostPath,
+    ) -> BoxFuture<'a, Result<(), FolderProblem>>;
 }

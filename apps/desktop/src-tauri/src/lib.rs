@@ -18,6 +18,7 @@ mod ipc;
 mod links;
 mod mosh;
 mod notices;
+mod projects;
 mod recordings;
 mod secrets;
 mod serial;
@@ -38,12 +39,13 @@ use tauminus_app::vault::Vault;
 use tauminus_app::{
     HostBook, LocalShells, SessionConfig, SessionManager, SnippetBook, SshSessions, TriggerBook,
 };
-use tauminus_pty::NativePtyLauncher;
+use tauminus_domain::{HostPath, OsFamily};
+use tauminus_pty::{LocalHost, NativePtyLauncher};
 use tauminus_ssh::{AgentSource, HostKeyStore, OpenSshConfig, RusshConnector};
 use tauminus_store::vault::VaultFile;
 use tauminus_store::{
-    FileHistoryBackend, FileVaultBackend, JsonHostStore, JsonSnippetStore, JsonTriggerStore,
-    OsKeychain,
+    FileHistoryBackend, FileVaultBackend, JsonHostStore, JsonProjectStore, JsonSnippetStore,
+    JsonTriggerStore, OsKeychain,
 };
 use tauri::Manager;
 use tauri::webview::PageLoadEvent;
@@ -89,6 +91,13 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         triggers::trigger_sets_list,
         triggers::trigger_set_save,
         triggers::trigger_set_delete,
+        projects::projects_list,
+        projects::project_add,
+        projects::project_rename,
+        projects::project_set_path,
+        projects::project_remove,
+        projects::project_move,
+        projects::project_check,
         triggers::trigger_defaults_save,
         triggers::trigger_pattern_check,
         triggers::trigger_prepare,
@@ -257,6 +266,64 @@ fn manage_settings<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::pat
     });
 }
 
+/// The projects, in `projects.json`. They need the saved hosts to tell a
+/// project whose host is gone, so a damaged `hosts.json` leaves them
+/// unavailable too. A damaged `projects.json` is kept as it is.
+fn manage_projects<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    config_dir: &std::path::Path,
+    home: Option<&std::path::Path>,
+    connections: Arc<tauminus_app::Connections>,
+    vault: Arc<Vault>,
+) {
+    let hosts = match &*app.state::<hosts::Hosts>() {
+        hosts::Hosts::Ready(book) => Arc::clone(book),
+        hosts::Hosts::Unavailable(reason) => {
+            app.manage(projects::ProjectsState::Unavailable(format!(
+                "the saved hosts could not be read: {reason}"
+            )));
+            return;
+        }
+    };
+    let family = if cfg!(windows) {
+        OsFamily::Windows
+    } else {
+        OsFamily::Posix
+    };
+    let home = home
+        .and_then(std::path::Path::to_str)
+        .and_then(|text| HostPath::parse(family, text).ok());
+    // This computer through the local adapter, a saved host through the
+    // shared SSH connection (SFTP for the folder, an exec channel for git).
+    let store = Arc::new(JsonProjectStore::new(config_dir.join("projects.json")));
+    let logins = Arc::new(tauminus_app::BookLogins {
+        book: Arc::clone(&hosts),
+        vault,
+        local_user: ssh::local_user()
+            .ok()
+            .and_then(|name| tauminus_domain::UserName::parse(&name).ok()),
+    });
+    let access = Arc::new(tauminus_app::Routed {
+        local: Arc::new(LocalHost::new()),
+        saved: Arc::new(tauminus_app::SshHosts::new(logins, connections)),
+    });
+    let opened = tauri::async_runtime::block_on(tauminus_app::Projects::open(
+        store,
+        Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostFolders>,
+        access as Arc<dyn tauminus_app::ports::HostExec>,
+        hosts,
+        home,
+    ));
+    app.manage(match opened {
+        Ok(projects) => projects::ProjectsState::Ready(Arc::new(projects)),
+        Err(e) => {
+            // Keep the file as it is; saving now would destroy it.
+            tracing::error!(error = %e, "saved projects unavailable");
+            projects::ProjectsState::Unavailable(e.to_string())
+        }
+    });
+}
+
 /// Builds every adapter and use case and hands them to Tauri as state. The
 /// app and the IPC tests share it, so a command never asks for state the
 /// app does not manage.
@@ -300,7 +367,9 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home.clone()));
     app.manage(drops::Drops::default());
-    app.manage(Arc::new(tauminus_app::Forwards::new(connections)));
+    app.manage(Arc::new(tauminus_app::Forwards::new(Arc::clone(
+        &connections,
+    ))));
     manage_terminals(app, connector, &sessions);
     let recording_sessions = Arc::clone(&sessions);
     let fill_sessions = Arc::clone(&sessions);
@@ -319,6 +388,13 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     manage_libraries(app, &config_dir);
     manage_settings(app, &config_dir);
     let vault = open_vault(app, &config_dir);
+    manage_projects(
+        app,
+        &config_dir,
+        home.as_deref(),
+        connections,
+        Arc::clone(&vault),
+    );
     manage_history(app, &vault, &config_dir);
     app.manage(Arc::new(tauminus_app::recording::Recordings::new(
         Arc::new(tauminus_store::FileRecordingStore::new(

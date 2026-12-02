@@ -15,15 +15,15 @@ publish.workspace = true
 portable-pty.workspace = true
 tauminus-app.workspace = true
 tauminus-domain.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Already in the tree through portable-pty; used for its safe killpg wrapper.
-nix = { version = "0.28", default-features = false, features = ["signal"] }
+nix = { version = "0.28", default-features = false, features = ["fs", "signal"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 
 [lints]
 workspace = true

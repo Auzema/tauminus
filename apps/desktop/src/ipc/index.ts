@@ -7,6 +7,7 @@ import type { TextClipboard } from "./clipboard.ts";
 import type { FilesClient } from "./files.ts";
 import type { ForwardsClient } from "./forwards.ts";
 import type { SerialClient } from "./serial.ts";
+import type { ProjectsClient } from "./projects.ts";
 import type { SnippetsClient } from "./snippets.ts";
 import type { TriggersClient } from "./triggers.ts";
 import type { HistoryClient } from "./history.ts";
@@ -81,6 +82,23 @@ export {
   describePort,
   tauriSerial,
 } from "./serial.ts";
+export {
+  type AddOrigin,
+  type AddedProjectView,
+  type GitView,
+  type ProblemKind,
+  type ProblemView,
+  type ProjectAddInput,
+  type ProjectCheck,
+  type ProjectOriginView,
+  type ProjectView,
+  type ProjectsClient,
+  MAX_PATH_BYTES,
+  MAX_PROJECTS,
+  MAX_PROJECTS_PER_HOST,
+  errorField,
+  tauriProjects,
+} from "./projects.ts";
 export {
   type SkippedView,
   type SnippetInput,
@@ -271,6 +289,17 @@ export async function snippetsClient(
     return (await import("./fake-snippets.ts")).fakeSnippets(startupOf);
   }
   return (await import("./snippets.ts")).tauriSnippets;
+}
+
+/**
+ * Projects; the `e2e` build keeps them in memory with This computer's
+ * home folder and no other folder, so adding one fails with a path error.
+ */
+export async function projectsClient(): Promise<ProjectsClient> {
+  if (import.meta.env.MODE === "e2e") {
+    return (await import("./fake-projects.ts")).fakeProjects({ home: "/home/me" });
+  }
+  return (await import("./projects.ts")).tauriProjects;
 }
 
 /**

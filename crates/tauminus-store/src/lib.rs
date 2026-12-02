@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Saved hosts and snippets, each in one JSON file.
+//! Saved hosts, snippets and projects, each in one JSON file.
 //!
 //! A save writes a temporary file next to the real one, flushes it to disk,
 //! and renames it over the old file, so a crash or a full disk leaves either
@@ -16,6 +16,7 @@ pub mod history;
 mod history_backend;
 pub mod interchange;
 mod keychain;
+mod projects;
 mod recordings;
 mod sealed_stream;
 mod settings;
@@ -35,14 +36,16 @@ pub use vault_backend::{FileVaultBackend, KeyStore};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rand::TryRng;
 use tauminus_app::ports::{
-    BoxFuture, HostStore, SnippetStore, StoreError, StoreVersion, TriggerStore, TrustStore,
+    BoxFuture, HostStore, ProjectStore, SnippetStore, StoreError, StoreVersion, TriggerStore,
+    TrustStore,
 };
 use tauminus_app::trust::Approvals;
-use tauminus_domain::{Inventory, Library};
+use tauminus_domain::{Inventory, Library, ProjectList};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
@@ -186,6 +189,58 @@ impl SnippetStore for JsonSnippetStore {
     fn save<'a>(&'a self, library: &'a Library) -> BoxFuture<'a, Result<(), StoreError>> {
         let bytes = snippets::to_json(library);
         Box::pin(self.0.save(bytes))
+    }
+
+    fn new_id(&self) -> String {
+        new_id()
+    }
+}
+
+/// Projects kept in `path`, usually `projects.json` in the app's config
+/// directory. Written whole and atomically, with the same conflict check as
+/// `hosts.json`. A file that does not parse, or is a newer version, is
+/// reported and left as it is.
+#[derive(Debug, Clone)]
+pub struct JsonProjectStore {
+    file: JsonFile,
+    /// Whether the last load read the file (or found none). A save is
+    /// refused until it did, so a file this build could not read is never
+    /// replaced, even by a caller that ignores the load error.
+    readable: Arc<AtomicBool>,
+}
+
+impl JsonProjectStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            file: JsonFile::new(path, "project list"),
+            readable: Arc::default(),
+        }
+    }
+}
+
+impl ProjectStore for JsonProjectStore {
+    fn load(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
+        Box::pin(async move {
+            let loaded = self
+                .file
+                .load(ProjectList::default, projects::from_json)
+                .await;
+            self.readable.store(loaded.is_ok(), Ordering::SeqCst);
+            loaded
+        })
+    }
+
+    fn save<'a>(&'a self, list: &'a ProjectList) -> BoxFuture<'a, Result<(), StoreError>> {
+        if !self.readable.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(StoreError::Corrupt(
+                    "the project file was not read, so it is kept as it is".to_owned(),
+                ))
+            });
+        }
+        // Serialize here, write on the blocking pool. O(n).
+        let bytes = projects::to_json(list);
+        Box::pin(self.file.save(bytes))
     }
 
     fn new_id(&self) -> String {

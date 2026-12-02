@@ -16,6 +16,7 @@ mod keys;
 mod mosh;
 mod output;
 mod password_prompt;
+mod project;
 mod recording;
 mod secret_ref;
 mod serial;
@@ -52,6 +53,10 @@ pub use keys::{KeyKind, PublicKeyLine, PublicKeyLineError, install_script, names
 pub use mosh::{MOSH_SERVER_SCRIPT, MoshConnect, MoshError, MoshKey};
 pub use output::{OutputBatcher, ReadyBatches};
 pub use password_prompt::{PROMPT_TAIL, PasswordPrompt, last_line, password_prompt};
+pub use project::{
+    HOME_ID, HostPath, HostRef, MAX_PATH, MAX_PROJECTS, MAX_PROJECTS_PER_HOST, OsFamily, PathError,
+    Project, ProjectError, ProjectId, ProjectList, ProjectOrigin, default_name,
+};
 pub use recording::{
     Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_output,
     cast_resize,

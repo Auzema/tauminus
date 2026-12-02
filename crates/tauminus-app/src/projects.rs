@@ -1,0 +1,498 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use tauminus_domain::{
+    HostId, HostPath, HostRef, HostsError, Label, OsFamily, PathError, Project, ProjectError,
+    ProjectId, ProjectList, ProjectOrigin, default_name,
+};
+use thiserror::Error;
+use tokio::sync::{Mutex, watch};
+
+use crate::hosts::HostBook;
+use crate::ports::{ExecRequest, FolderProblem, HostExec, HostFolders, ProjectStore, StoreError};
+
+/// Output cap of the two `git` calls: a path and a branch name.
+const GIT_OUTPUT: usize = 16 * 1024;
+/// Deadline of a `git` call. A project add waits for it at most twice.
+const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest branch name shown.
+const MAX_BRANCH: usize = 256;
+
+#[derive(Debug, Error)]
+pub enum ProjectsError {
+    #[error(transparent)]
+    Project(#[from] ProjectError),
+    /// The folder cannot be used; the cause is in the problem.
+    #[error("path: {0}")]
+    Folder(FolderProblem),
+    #[error("no saved host {0}")]
+    NoSuchHost(HostId),
+    /// The project's saved host was deleted. The project is kept for when a
+    /// host of that id comes back.
+    #[error("the saved host {0} was deleted, so its folders cannot be reached")]
+    HostGone(HostId),
+    #[error(transparent)]
+    Id(#[from] HostsError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl ProjectsError {
+    /// The form field the error belongs to.
+    #[must_use]
+    pub fn field(&self) -> Option<&'static str> {
+        match self {
+            Self::Project(e) => e.field(),
+            // A host that does not answer is not a fault of the path.
+            Self::Folder(FolderProblem::Unreachable(_)) => None,
+            Self::Folder(_) => Some("path"),
+            _ => None,
+        }
+    }
+}
+
+/// A project as the list shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectEntry {
+    pub project: Project,
+    /// `false` when its saved host was deleted. The project is kept, and
+    /// comes back to life with a host of that id.
+    pub host_known: bool,
+}
+
+/// The Git root and branch of a project folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitInfo {
+    pub root: HostPath,
+    /// `None` on a detached HEAD, or when the name is over 256 characters.
+    pub branch: Option<String>,
+    /// The root holds the project folder, as written. `false` when git
+    /// reports a root elsewhere: a symlinked folder resolves so, and so does
+    /// a hostile `core.worktree`, so the view must not treat it as the
+    /// folder's own repository.
+    pub confirmed: bool,
+}
+
+/// A project just added, with what Git said about its folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedProject {
+    pub project: Project,
+    /// `None` when the folder is not in a repository, Git is not installed,
+    /// or Git did not answer within 10 s. The project is saved before Git is
+    /// asked and works either way, so the caller sees a finished add whose
+    /// repository details are missing, never a half-added project.
+    pub git: Option<GitInfo>,
+}
+
+/// The projects of every host, and This computer's Home project.
+///
+/// The writer's copy sits behind one async mutex, held for the copy, the save
+/// and the publish of a change, so changes are serialized and a failed save
+/// leaves the list as it was. Readers use the published snapshot (an
+/// `Arc`, swapped after the save) and never wait for the two fsyncs. Calls
+/// to the host (the folder check, `git`) run outside both. A change costs
+/// O(n) for n at most 2 000, plus O(path length) for each path of the same
+/// host it compares.
+pub struct Projects {
+    store: Arc<dyn ProjectStore>,
+    folders: Arc<dyn HostFolders>,
+    exec: Arc<dyn HostExec>,
+    hosts: Arc<HostBook>,
+    home: Option<Project>,
+    /// The writer's copy. Held across the copy, the save and the publish of
+    /// a change, so changes are serialized.
+    list: Mutex<ProjectList>,
+    /// What readers see: the list as last saved. A reader never waits for a
+    /// save in flight.
+    published: RwLock<Arc<ProjectList>>,
+    revision: watch::Sender<u64>,
+}
+
+impl std::fmt::Debug for Projects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Projects").finish_non_exhaustive()
+    }
+}
+
+impl Projects {
+    /// `home` is the home folder of This computer; without it the Home
+    /// project is not listed.
+    pub async fn open(
+        store: Arc<dyn ProjectStore>,
+        folders: Arc<dyn HostFolders>,
+        exec: Arc<dyn HostExec>,
+        hosts: Arc<HostBook>,
+        home: Option<HostPath>,
+    ) -> Result<Self, StoreError> {
+        let list = store.load().await?;
+        Ok(Self {
+            store,
+            folders,
+            exec,
+            hosts,
+            // "Home" is a valid label, so this never drops the project.
+            home: home.and_then(|path| {
+                Some(Project {
+                    id: ProjectId::home(),
+                    host: HostRef::Local,
+                    path,
+                    name: Label::parse("Home").ok()?,
+                    origin: ProjectOrigin::Manual,
+                    order: 0,
+                })
+            }),
+            published: RwLock::new(Arc::new(list.clone())),
+            list: Mutex::new(list),
+            revision: watch::Sender::new(0),
+        })
+    }
+
+    fn snapshot(&self) -> Arc<ProjectList> {
+        Arc::clone(
+            &self
+                .published
+                .read()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// Bumped on every change to the list.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.revision.subscribe()
+    }
+
+    /// Home first, then the stored projects by host and order.
+    pub async fn list(&self) -> Vec<ProjectEntry> {
+        let stored = self.snapshot();
+        let inventory = self.hosts.reading().await;
+        let known = |p: &Project| match &p.host {
+            HostRef::Local => true,
+            HostRef::Saved(id) => inventory.host(id).is_some(),
+        };
+        self.home
+            .iter()
+            .chain(stored.iter())
+            .map(|p| ProjectEntry {
+                host_known: known(p),
+                project: p.clone(),
+            })
+            .collect()
+    }
+
+    /// Adds a project after checking that the folder exists and can be
+    /// listed. Without a `name` the folder's last name is used.
+    ///
+    /// # Errors
+    /// A path that is not valid for the host, a folder that is missing or
+    /// unreadable (a field error on `path`), a folder the host already has
+    /// as a project, Home included (naming it), or a limit.
+    pub async fn add(
+        &self,
+        host: HostRef,
+        path: &str,
+        name: Option<&str>,
+        origin: ProjectOrigin,
+    ) -> Result<AddedProject, ProjectsError> {
+        if let HostRef::Saved(id) = &host
+            && self.hosts.reading().await.host(id).is_none()
+        {
+            return Err(ProjectsError::NoSuchHost(id.clone()));
+        }
+        let family = self
+            .folders
+            .family(&host)
+            .await
+            .map_err(ProjectsError::Folder)?;
+        let path = HostPath::parse(family, path).map_err(ProjectError::from)?;
+        let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(name) => Label::parse(name).map_err(ProjectError::from)?,
+            None => Label::parse(&default_name(&path)).map_err(ProjectError::from)?,
+        };
+        self.check_folder(&host, &path, None).await?;
+        let id = ProjectId::parse(&self.store.new_id())?;
+        let added = Project {
+            id: id.clone(),
+            host: host.clone(),
+            path: path.clone(),
+            name: name.clone(),
+            origin: origin.clone(),
+            order: 0,
+        };
+        let next = self
+            .edit(|list| list.add(id, host.clone(), path.clone(), name, origin))
+            .await?;
+        let project = next.get(&added.id).cloned().unwrap_or(added);
+        let git = self.git(&host, &path).await;
+        Ok(AddedProject { project, git })
+    }
+
+    /// The checks a folder passes before it is a project's: no network
+    /// share on This computer (a probe would reach out with the user's
+    /// credentials), no other project (or Home) with it, and a folder the
+    /// host lists. Refusals come before the round trip to the host.
+    async fn check_folder(
+        &self,
+        host: &HostRef,
+        path: &HostPath,
+        except: Option<&ProjectId>,
+    ) -> Result<(), ProjectsError> {
+        if *host == HostRef::Local && path.is_network() {
+            return Err(ProjectError::Path(PathError::Network).into());
+        }
+        if let Some(home) = &self.home
+            && home.host == *host
+            && home.path == *path
+            && except != Some(&home.id)
+        {
+            return Err(ProjectError::Duplicate {
+                name: home.name.as_str().to_owned(),
+            }
+            .into());
+        }
+        let list = self.snapshot();
+        let other = match except {
+            Some(id) => list.other_with_path(host, path, id),
+            None => list.with_path(host, path),
+        };
+        if let Some(other) = other {
+            return Err(ProjectError::Duplicate {
+                name: other.name.as_str().to_owned(),
+            }
+            .into());
+        }
+        self.folders
+            .probe(host, path)
+            .await
+            .map_err(ProjectsError::Folder)
+    }
+
+    /// The saved host a project names, when it was deleted.
+    async fn gone_host(&self, host: &HostRef) -> Option<HostId> {
+        match host {
+            HostRef::Saved(id) if self.hosts.reading().await.host(id).is_none() => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    pub async fn rename(&self, id: &ProjectId, name: &str) -> Result<(), ProjectsError> {
+        let name = Label::parse(name).map_err(ProjectError::from)?;
+        self.edit(|list| list.rename(id, name)).await?;
+        Ok(())
+    }
+
+    /// Points a project at another folder of its host, after the same
+    /// check as an add. Works for a project whose folder is gone, which is
+    /// how the user chooses the path again.
+    pub async fn set_path(&self, id: &ProjectId, path: &str) -> Result<Project, ProjectsError> {
+        let project = self.find(id)?;
+        if id.is_home() {
+            return Err(ProjectError::Home.into());
+        }
+        let path = HostPath::parse(project.path.family(), path).map_err(ProjectError::from)?;
+        // A twin that keeps its own folder asks nothing of the host.
+        if path != project.path {
+            if let Some(gone) = self.gone_host(&project.host).await {
+                return Err(ProjectsError::HostGone(gone));
+            }
+            self.check_folder(&project.host, &path, Some(id)).await?;
+        }
+        let next = self.edit(|list| list.set_path(id, path)).await?;
+        next.get(id)
+            .cloned()
+            .ok_or_else(|| ProjectError::NoSuch(id.clone()).into())
+    }
+
+    /// Takes a project out of the list. Nothing runs on the host and
+    /// nothing is deleted there.
+    pub async fn remove(&self, id: &ProjectId) -> Result<(), ProjectsError> {
+        self.edit(|list| list.remove(id).map(drop)).await?;
+        Ok(())
+    }
+
+    /// Moves a project to `position` among its host's projects.
+    pub async fn move_to(&self, id: &ProjectId, position: usize) -> Result<(), ProjectsError> {
+        self.edit(|list| list.move_to(id, position)).await?;
+        Ok(())
+    }
+
+    /// Why the folder cannot be used now (moved, deleted, lost its
+    /// permissions, host unreachable or deleted), or `None` when it can.
+    pub async fn problem(&self, id: &ProjectId) -> Result<Option<FolderProblem>, ProjectsError> {
+        let project = self.find(id)?;
+        if let Some(gone) = self.gone_host(&project.host).await {
+            return Ok(Some(FolderProblem::Unreachable(format!(
+                "the saved host {gone} was deleted"
+            ))));
+        }
+        Ok(self.folders.probe(&project.host, &project.path).await.err())
+    }
+
+    /// The Git root and branch of a project's folder. `None` for a folder
+    /// outside a repository, Git missing, or a host that does not answer.
+    pub async fn git_of(&self, id: &ProjectId) -> Result<Option<GitInfo>, ProjectsError> {
+        let project = self.find(id)?;
+        Ok(self.git(&project.host, &project.path).await)
+    }
+
+    fn find(&self, id: &ProjectId) -> Result<Project, ProjectsError> {
+        if let Some(home) = self.home.as_ref().filter(|_| id.is_home()) {
+            return Ok(home.clone());
+        }
+        self.snapshot()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| ProjectError::NoSuch(id.clone()).into())
+    }
+
+    /// Applies `change` to a copy, saves it, then publishes it.
+    async fn edit(
+        &self,
+        change: impl FnOnce(&mut ProjectList) -> Result<(), ProjectError>,
+    ) -> Result<ProjectList, ProjectsError> {
+        let mut current = self.list.lock().await;
+        let mut next = current.clone();
+        change(&mut next)?;
+        match self.store.save(&next).await {
+            Ok(()) => {}
+            Err(StoreError::Conflict) => {
+                // Take the other window's list, so the next try builds on it.
+                *current = self.store.load().await?;
+                self.publish(&current);
+                self.revision.send_modify(|r| *r += 1);
+                return Err(StoreError::Conflict.into());
+            }
+            Err(e) => return Err(e.into()),
+        }
+        *current = next.clone();
+        self.publish(&current);
+        self.revision.send_modify(|r| *r += 1);
+        Ok(next)
+    }
+
+    fn publish(&self, list: &ProjectList) {
+        *self
+            .published
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(list.clone());
+    }
+
+    /// Two `git -C <folder>` calls run together, so the wait is one
+    /// deadline: the top level and the branch. Any failure, a missing `git`
+    /// included, gives `None`; a branch that cannot be read gives the root
+    /// alone.
+    async fn git(&self, host: &HostRef, path: &HostPath) -> Option<GitInfo> {
+        // Whatever the adapter does, the wait ends at one deadline, and each
+        // call keeps what it got: a branch that does not come leaves the
+        // confirmed root, and a root that does not come leaves nothing to
+        // show (the branch of an unknown repository is no use).
+        let deadline = tokio::time::Instant::now() + GIT_TIMEOUT;
+        let (root, branch) = tokio::join!(
+            tokio::time::timeout_at(
+                deadline,
+                self.git_line(host, path, &["rev-parse", "--show-toplevel"])
+            ),
+            tokio::time::timeout_at(
+                deadline,
+                self.git_line(host, path, &["symbolic-ref", "--short", "-q", "HEAD"])
+            ),
+        );
+        let root = parse_root(path.family(), &root.ok()??)?;
+        let branch = branch
+            .ok()
+            .flatten()
+            .filter(|b| b.chars().count() <= MAX_BRANCH);
+        let confirmed = path.within(&root);
+        Some(GitInfo {
+            root,
+            branch,
+            confirmed,
+        })
+    }
+
+    /// The first line `git -C <path> <git_args>` prints, when it exits 0
+    /// with all its output and the line is text without control characters.
+    ///
+    /// Git runs without the repository's own settings that could run code
+    /// (no fsmonitor, no hooks), without optional locks, and without the
+    /// caller's `GIT_*` variables that move the repository or its config.
+    async fn git_line(&self, host: &HostRef, path: &HostPath, git_args: &[&str]) -> Option<String> {
+        let null = match path.family() {
+            OsFamily::Posix => "/dev/null",
+            OsFamily::Windows => "NUL",
+        };
+        // `path` is absolute, so it can never be read as an option.
+        let mut command: Vec<String> = [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            &format!("core.hooksPath={null}"),
+            "--no-optional-locks",
+            "-C",
+            path.as_str(),
+        ]
+        .iter()
+        .map(|a| (*a).to_owned())
+        .collect();
+        command.extend(git_args.iter().map(|a| (*a).to_owned()));
+        let mut request = ExecRequest::new(command).limited(GIT_OUTPUT, GIT_TIMEOUT);
+        request.env = vec![
+            ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
+            ("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned()),
+        ];
+        request.env_remove = GIT_SCRUB.iter().map(|n| (*n).to_owned()).collect();
+        let output = self.exec.run(host, request).await.ok()?;
+        if output.code != Some(0) || output.truncated {
+            return None;
+        }
+        let text = std::str::from_utf8(&output.stdout).ok()?;
+        let line = text.lines().next()?.trim_end_matches('\r');
+        (!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.to_owned())
+    }
+}
+
+/// Inherited variables that move git's repository, config or helpers.
+const GIT_SCRUB: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_CONFIG*",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_ASKPASS",
+    "GIT_EXEC_PATH",
+];
+
+/// A root as git prints it. On a Windows family, git built for MSYS or
+/// Cygwin prints `/c/Work/x` for `C:\Work\x`.
+fn parse_root(family: OsFamily, text: &str) -> Option<HostPath> {
+    if family == OsFamily::Windows {
+        let b = text.as_bytes();
+        if b.len() >= 2
+            && b[0] == b'/'
+            && b[1].is_ascii_alphabetic()
+            && (b.len() == 2 || b[2] == b'/')
+        {
+            let drive = char::from(b[1]).to_ascii_uppercase();
+            let rest = text.get(2..).unwrap_or_default();
+            return HostPath::parse(
+                family,
+                &format!("{drive}:{}", if rest.is_empty() { "/" } else { rest }),
+            )
+            .ok();
+        }
+    }
+    HostPath::parse(family, text).ok()
+}
+
+#[cfg(test)]
+mod tests;

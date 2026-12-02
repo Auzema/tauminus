@@ -12,7 +12,8 @@ use std::sync::{Arc, Weak};
 use russh::Disconnect;
 use russh::client::Handle;
 use tauminus_app::ports::{
-    BoxFuture, ConnectError, ForwardHandle, SftpPort, SshConnection, TerminalStream, TunnelError,
+    BoxFuture, ConnectError, ControlChannel, ForwardHandle, SftpPort, SshConnection,
+    TerminalStream, TunnelError,
 };
 use tauminus_domain::{Encoding, Forward, SessionOptions, TerminalSize};
 use tokio::sync::watch;
@@ -131,13 +132,52 @@ impl Connection {
     /// No PTY, no environment, no agent: the command alone, its output
     /// passed through as bytes.
     async fn control(&self, command: &str) -> Result<TerminalStream, ConnectError> {
+        let session = self.session().await?;
+        session.exec(command.to_owned()).await?;
+        Ok(Box::new(session).stream())
+    }
+
+    /// A confirmed session channel with nothing sent on it.
+    async fn session(&self) -> Result<Session, ConnectError> {
         let channel = self.last().channel_open_session().await.map_err(protocol)?;
-        channel.exec(true, command).await.map_err(protocol)?;
-        Ok(bridge::spawn(channel, self.lease(), Encoding::Utf8))
+        Ok(Session {
+            channel,
+            connection: self.lease(),
+        })
+    }
+}
+
+/// A session channel before its command: [`ControlChannel`].
+struct Session {
+    channel: russh::Channel<russh::client::Msg>,
+    connection: Arc<Connection>,
+}
+
+impl ControlChannel for Session {
+    fn exec(&self, command: String) -> BoxFuture<'_, Result<(), ConnectError>> {
+        Box::pin(async move { self.channel.exec(true, command).await.map_err(protocol) })
+    }
+
+    fn stream(self: Box<Self>) -> TerminalStream {
+        bridge::spawn(self.channel, self.connection, Encoding::Utf8)
+    }
+
+    fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            // Nothing was sent, or the send was given up: end the channel.
+            let _ = self.channel.close().await;
+        })
     }
 }
 
 impl SshConnection for Connection {
+    fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {
+        Box::pin(async move {
+            let session = self.session().await?;
+            Ok(Box::new(session) as Box<dyn ControlChannel>)
+        })
+    }
+
     fn open_shell<'a>(
         &'a self,
         size: TerminalSize,

@@ -116,6 +116,28 @@ export const commands = {
 	triggerSetSave: (set: TriggerSetInput) => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_set_save", { set })),
 	/**  Removes a set. Hosts and groups that name it skip it from then on. */
 	triggerSetDelete: (id: string) => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_set_delete", { id })),
+	projectsList: () => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("projects_list")),
+	/**
+	 *  Adds a project after checking that the folder exists and can be listed,
+	 *  and reads its Git root and branch. A folder that fails the check is an
+	 *  `invalid_argument` error whose message starts with `path:`.
+	 */
+	projectAdd: (input: ProjectAddInput) => typedError<AddedProjectView, CommandError>(__TAURI_INVOKE("project_add", { input })),
+	projectRename: (id: string, name: string) => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("project_rename", { id, name })),
+	/**
+	 *  Points a project at another folder after the same check as an add. Also
+	 *  how the user chooses the path again when the folder moved.
+	 */
+	projectSetPath: (id: string, path: string) => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("project_set_path", { id, path })),
+	/**
+	 *  Takes a project out of the list. Nothing runs on the host and nothing is
+	 *  deleted there.
+	 */
+	projectRemove: (id: string) => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("project_remove", { id })),
+	/**  Moves a project to `position` among the projects of its own host. */
+	projectMove: (id: string, position: number) => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("project_move", { id, position })),
+	/**  Whether the project's folder works now, and its Git root and branch. */
+	projectCheck: (id: string) => typedError<ProjectCheck, CommandError>(__TAURI_INVOKE("project_check", { id })),
 	/**  The sets every session gets, in precedence order. */
 	triggerDefaultsSave: (ids: string[]) => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_defaults_save", { ids })),
 	/**
@@ -427,6 +449,17 @@ export type ActiveRecording = {
 	recording: RecordingView,
 };
 
+/**  How a project the user adds came to be. */
+export type AddOrigin = "manual" | "assignSession";
+
+/**  A project just added. */
+export type AddedProjectView = {
+	projects: ProjectView[],
+	added: ProjectView,
+	/**  `null` for a folder outside a repository, or when Git is missing. */
+	git: GitView | null,
+};
+
 /**  The user's reply to a prompt. */
 export type AnswerSpec = { kind: "trustHostKey"; remember: boolean } | { kind: "secret"; value: string } | { kind: "responses"; values: string[] } | { kind: "cancel" };
 
@@ -681,6 +714,17 @@ export type ForwardState = {
 	resets: number,
 	/**  Why it stopped or could not start. */
 	ended: string | null,
+};
+
+export type GitView = {
+	root: string,
+	/**  `null` on a detached HEAD or a branch name over 256 characters. */
+	branch: string | null,
+	/**
+	 *  The root holds the project folder as written. `false` for a symlinked
+	 *  folder or a root git reports elsewhere: show it as unconfirmed.
+	 */
+	confirmed: boolean,
 };
 
 /**  Grid size from the webview, validated before it reaches the use case. */
@@ -951,6 +995,50 @@ export type PreparedView = {
 export type PresenceSpec = {
 	name: string,
 	unavailable: string | null,
+};
+
+export type ProblemKind = "missing" | "notADirectory" | "unreadable" | "unreachable";
+
+/**  Why a project's folder cannot be used now. */
+export type ProblemView = {
+	kind: ProblemKind,
+	message: string,
+};
+
+export type ProjectAddInput = {
+	/**  A saved host's id; absent for This computer. */
+	host?: string | null,
+	path: string,
+	/**  Absent: the folder's last name. */
+	name?: string | null,
+	/**  Absent: added manually. */
+	origin?: AddOrigin | null,
+};
+
+/**  The state of one project: whether its folder works, and its Git root. */
+export type ProjectCheck = {
+	problem: ProblemView | null,
+	git: GitView | null,
+};
+
+export type ProjectOriginView = { kind: "manual" } | { kind: "herdr"; space: string } | { kind: "assignSession" };
+
+export type ProjectView = {
+	id: string,
+	/**  The saved host's id; `null` for This computer. */
+	host: string | null,
+	/**  `false` when the saved host was deleted. The project is kept. */
+	hostKnown: boolean,
+	path: string,
+	name: string,
+	origin: ProjectOriginView,
+	/**
+	 *  Place among the stored projects of its host, from 0. Home is listed
+	 *  first and takes no place: its `order` is 0 and counts for nothing.
+	 */
+	order: number,
+	/**  The Home project of This computer: it never moves or goes away. */
+	home: boolean,
 };
 
 export type PromptKind = { kind: "unknownHostKey"; host: string; port: number; algorithm: string; fingerprint: string; certificateExpected: boolean } | { kind: "password"; endpoint: string } | { kind: "passphrase"; keyPath: string } | 

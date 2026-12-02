@@ -760,3 +760,332 @@ async fn the_review_list_is_parsed_again_only_when_its_bytes_change() {
     here.save(&Approvals::new(), now).await.unwrap();
     assert!(here.load().await.unwrap().0.is_empty());
 }
+
+mod project_file {
+    use tauminus_app::ports::{ProjectStore, StoreError};
+    use tauminus_domain::{
+        HostId, HostPath, HostRef, Label, OsFamily, Project, ProjectId, ProjectList, ProjectOrigin,
+    };
+
+    use super::Dir;
+    use crate::JsonProjectStore;
+
+    fn add(list: &mut ProjectList, id: &str, host: HostRef, path: &str, origin: ProjectOrigin) {
+        list.add(
+            ProjectId::parse(id).unwrap(),
+            host,
+            HostPath::parse_stored(path).unwrap(),
+            Label::parse(id).unwrap(),
+            origin,
+        )
+        .unwrap();
+    }
+
+    fn sample() -> ProjectList {
+        let mut list = ProjectList::default();
+        let web = HostRef::Saved(HostId::parse("web").unwrap());
+        add(
+            &mut list,
+            "a",
+            HostRef::Local,
+            "/home/me/work",
+            ProjectOrigin::Manual,
+        );
+        add(
+            &mut list,
+            "b",
+            web.clone(),
+            "/srv/App",
+            ProjectOrigin::herdr("team space").unwrap(),
+        );
+        add(
+            &mut list,
+            "c",
+            web,
+            "/srv/api",
+            ProjectOrigin::AssignSession,
+        );
+        // A host that is not in hosts.json: the file keeps its projects.
+        add(
+            &mut list,
+            "d",
+            HostRef::Saved(HostId::parse("ghost").unwrap()),
+            r"c:/Work/App",
+            ProjectOrigin::Manual,
+        );
+        list
+    }
+
+    fn json(path: &std::path::Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_list_loads_back_as_saved_at_version_1() {
+        let dir = Dir::new();
+        let path = dir.0.join("projects.json");
+        let store = JsonProjectStore::new(path.clone());
+        assert_eq!(store.load().await.unwrap(), ProjectList::default());
+        let list = sample();
+        store.save(&list).await.unwrap();
+        let json = json(&path);
+        assert_eq!(json["version"], 1);
+        assert_eq!(json["projects"][0]["host"], "ghost");
+        assert_eq!(json["projects"][0]["path"], r"C:\Work\App");
+        assert_eq!(json["projects"][1]["origin"]["kind"], "herdr");
+        let again = JsonProjectStore::new(path);
+        let loaded = again.load().await.unwrap();
+        assert_eq!(loaded, list);
+        let p = loaded.get(&ProjectId::parse("d").unwrap()).unwrap();
+        assert_eq!(p.path.family(), OsFamily::Windows);
+        assert_eq!(store.new_id().len(), 32);
+    }
+
+    #[tokio::test]
+    async fn the_projects_section_holds_no_record_of_this_computer() {
+        let dir = Dir::new();
+        let path = dir.0.join("projects.json");
+        let store = JsonProjectStore::new(path.clone());
+        store.load().await.unwrap();
+        let list = sample();
+        store.save(&list).await.unwrap();
+        let json = json(&path);
+        let synced = json["projects"].as_array().unwrap();
+        assert_eq!(synced.len(), 3);
+        assert!(synced.iter().all(|p| p["host"].is_string()));
+        assert!(!json["projects"].to_string().contains("/home/me"));
+        assert_eq!(json["local"].as_array().unwrap().len(), 1);
+        assert_eq!(json["local"][0]["path"], "/home/me/work");
+        // What sync reads, and a merge written back through it.
+        let loaded = store.load().await.unwrap();
+        let ids: Vec<_> = loaded.synced().map(|p| p.id.to_string()).collect();
+        assert_eq!(ids, ["d", "b", "c"]);
+        let mut merged = loaded.clone();
+        merged.replace_synced(Vec::<Project>::new()).unwrap();
+        store.save(&merged).await.unwrap();
+        let after = JsonProjectStore::new(dir.0.join("projects.json"));
+        let kept = after.load().await.unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept.local().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_project_whose_host_is_missing_is_written_back_unchanged() {
+        let dir = Dir::new();
+        let store = JsonProjectStore::new(dir.0.join("projects.json"));
+        store.load().await.unwrap();
+        store.save(&sample()).await.unwrap();
+        let first = std::fs::read(dir.0.join("projects.json")).unwrap();
+        let loaded = store.load().await.unwrap();
+        store.save(&loaded).await.unwrap();
+        assert_eq!(std::fs::read(dir.0.join("projects.json")).unwrap(), first);
+    }
+
+    #[tokio::test]
+    async fn a_save_leaves_only_the_file_and_it_is_private() {
+        let dir = Dir::new();
+        let store = JsonProjectStore::new(dir.0.join("projects.json"));
+        store.load().await.unwrap();
+        store.save(&sample()).await.unwrap();
+        store.save(&ProjectList::default()).await.unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["projects.json"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.0.join("projects.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+    }
+
+    fn record(id: &str, host: &str, path: &str, order: &str) -> String {
+        format!(
+            r#"{{"id": "{id}", "host": "{host}", "path": "{path}", "name": "{id}", "origin": {{"kind": "manual"}}, "order": {order}}}"#
+        )
+    }
+
+    fn file(records: &[String]) -> String {
+        format!(r#"{{"version": 1, "projects": [{}]}}"#, records.join(","))
+    }
+
+    #[tokio::test]
+    async fn a_newer_or_bad_file_is_reported_and_never_overwritten() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("projects.json");
+        let one = record("a", "web", "/a", "0");
+        let many: Vec<String> = (0..513)
+            .map(|i| record(&format!("p{i}"), "web", &format!("/p{i}"), &i.to_string()))
+            .collect();
+        // Exactly one over the limit in all: 5 hosts of at most 512.
+        let over: Vec<String> = (0..2001)
+            .map(|i| {
+                record(
+                    &format!("p{i}"),
+                    &format!("h{}", i / 400),
+                    &format!("/p{i}"),
+                    "0",
+                )
+            })
+            .collect();
+        let cases: Vec<(&str, String)> = vec![
+            ("newer", r#"{"version": 2, "projects": []}"#.into()),
+            ("version 0", r#"{"version": 0}"#.into()),
+            ("not json", "{ nope".into()),
+            ("empty file", String::new()),
+            ("top-level field", r#"{"version": 1, "extra": 1}"#.into()),
+            ("project field", file(&[one.replace("\"order\": 0", "\"order\": 0, \"git\": true")])),
+            ("origin kind", file(&[one.replace("manual", "magic")])),
+            ("old host object", file(&[one.replace("\"web\"", r#"{"kind": "local"}"#)])),
+            ("relative path", file(&[one.replace("\"/a\"", "\"a\"")])),
+            ("control in path", file(&[one.replace("\"/a\"", "\"/a\\u0000\"")])),
+            ("direction in path", file(&[one.replace("\"/a\"", "\"/a\\u202eb\"")])),
+            ("home id", file(&[one.replace("\"a\"", "\"home\"")])),
+            ("twice", file(&[one.clone(), one.clone()])),
+            ("local field", r#"{"version": 1, "local": [{"id": "a", "host": "web", "path": "/a", "name": "a", "origin": {"kind": "manual"}, "order": 0}]}"#.into()),
+            ("order not a number", file(&[one.replace("\"order\": 0", "\"order\": \"first\"")])),
+            ("513 per host", file(&many)),
+            ("2001 in all", file(&over)),
+        ];
+        for (label, contents) in cases {
+            std::fs::write(&path, &contents).unwrap();
+            let store = JsonProjectStore::new(path.clone());
+            assert!(
+                matches!(store.load().await, Err(StoreError::Corrupt(_))),
+                "{label}"
+            );
+            // A caller that goes on to save anyway cannot replace it.
+            assert!(
+                matches!(store.save(&sample()).await, Err(StoreError::Corrupt(_))),
+                "{label}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents, "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn exactly_2000_projects_load() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("projects.json");
+        let records: Vec<String> = (0..2000)
+            .map(|i| {
+                record(
+                    &format!("p{i}"),
+                    &format!("h{}", i / 400),
+                    &format!("/p{i}"),
+                    "0",
+                )
+            })
+            .collect();
+        std::fs::write(&path, file(&records)).unwrap();
+        let list = JsonProjectStore::new(path).load().await.unwrap();
+        assert_eq!(list.len(), 2000);
+    }
+
+    #[tokio::test]
+    async fn a_newer_file_that_adds_a_field_reports_its_version() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("projects.json");
+        std::fs::write(&path, r#"{"version": 2, "projects": [], "tabs": []}"#).unwrap();
+        let Err(StoreError::Corrupt(why)) = JsonProjectStore::new(path).load().await else {
+            panic!("expected a refusal");
+        };
+        assert!(why.contains("version 2"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_store_that_never_loaded_does_not_save() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("projects.json");
+        std::fs::write(&path, "{ nope").unwrap();
+        let store = JsonProjectStore::new(path.clone());
+        assert!(matches!(
+            store.save(&ProjectList::default()).await,
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ nope");
+    }
+
+    #[tokio::test]
+    async fn order_is_repaired_and_a_repeated_folder_loads() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("projects.json");
+        std::fs::write(
+            &path,
+            file(&[
+                record("z", "w", "/a", "7"),
+                record("y", "w", "/a/", "7"),
+                record("x", "w", "/b", "2"),
+            ]),
+        )
+        .unwrap();
+        let list = JsonProjectStore::new(path).load().await.unwrap();
+        let got: Vec<_> = list.iter().map(|p| (p.id.to_string(), p.order)).collect();
+        assert_eq!(got, [("x".into(), 0), ("y".into(), 1), ("z".into(), 2)]);
+    }
+
+    #[tokio::test]
+    async fn an_odd_order_value_repairs_instead_of_failing_the_file() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("projects.json");
+        std::fs::write(
+            &path,
+            file(&[
+                record("neg", "w", "/a", "-5"),
+                record("frac", "w", "/b", "1.5"),
+                record("huge", "w", "/c", "1e30"),
+                record("big", "w", "/d", "99999999999"),
+                record("zero", "w", "/e", "0"),
+            ]),
+        )
+        .unwrap();
+        let list = JsonProjectStore::new(path).load().await.unwrap();
+        let got: Vec<_> = list.iter().map(|p| p.id.to_string()).collect();
+        // Clamped to 0 or u32::MAX, ties by id, then renumbered 0 to 4.
+        assert_eq!(got, ["neg", "zero", "frac", "big", "huge"]);
+        let orders: Vec<_> = list.iter().map(|p| p.order).collect();
+        assert_eq!(orders, [0, 1, 2, 3, 4]);
+    }
+
+    #[tokio::test]
+    async fn a_change_from_another_window_is_not_overwritten() {
+        let dir = Dir::new();
+        let path = dir.0.join("projects.json");
+        let one = JsonProjectStore::new(path.clone());
+        let two = JsonProjectStore::new(path.clone());
+        one.load().await.unwrap();
+        two.load().await.unwrap();
+        one.save(&sample()).await.unwrap();
+        let theirs = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            two.save(&ProjectList::default()).await,
+            Err(StoreError::Conflict)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), theirs);
+        // After reloading, the second window may save.
+        let loaded = two.load().await.unwrap();
+        two.save(&loaded).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_file_over_the_size_limit_is_refused() {
+        let dir = Dir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("projects.json");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(crate::MAX_FILE + 1).unwrap();
+        let store = JsonProjectStore::new(path);
+        assert!(matches!(store.load().await, Err(StoreError::Corrupt(_))));
+    }
+}

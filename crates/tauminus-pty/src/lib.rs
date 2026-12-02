@@ -20,6 +20,7 @@
 //! groups directly, so a writer stuck on a full PTY input buffer cannot delay
 //! it. See [`process`] for why those signals can never hit a reused pid.
 
+mod local_host;
 mod process;
 
 use std::io::{Read, Write};
@@ -47,6 +48,8 @@ const INPUT_QUEUE: usize = 64;
 /// After the shell exits, how long the waiter lets the reader drain output
 /// still in the PTY before reporting the exit.
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
+
+pub use local_host::LocalHost;
 
 /// Launches local shells with the operating system's PTY.
 #[derive(Debug, Default, Clone, Copy)]
