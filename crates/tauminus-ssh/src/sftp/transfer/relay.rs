@@ -204,7 +204,7 @@ pub(in crate::sftp) async fn open_write(
     } else {
         // The record is about to be replaced: the partial copy it names
         // goes first, or it would be left on the server with no record.
-        discard_replaced(&sftp, job, &recorded, &record).await?;
+        discard_replaced(&sftp, job, recorded.as_ref(), &record).await?;
         let (part, handle, offset, owner) =
             fresh_part(&sftp, (&job.to, job.owner), &record, &part_record, &now).await?;
         let guard = OpenGuard::new(&sftp, Some(&part));
@@ -262,7 +262,7 @@ fn target_state(
 async fn discard_replaced(
     sftp: &Sftp,
     job: &HostCopy,
-    recorded: &Option<(Source, Recorded)>,
+    recorded: Option<&(Source, Recorded)>,
     record: &Path,
 ) -> Result<(), SftpError> {
     let Some((old, (part, _, _))) = recorded else {
