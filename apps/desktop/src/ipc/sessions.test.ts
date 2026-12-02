@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AnswerSpec, PromptRequest } from "./bindings.ts";
 
 const replies = vi.hoisted(() => [] as [number, AnswerSpec][]);
+const shells = vi.hoisted(() => [] as string[]);
 
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -19,10 +20,14 @@ vi.mock("./bindings.ts", () => ({
       replies.push([id, answer]);
       return Promise.resolve(true);
     },
+    sessionOpen: (project: string) => {
+      shells.push(project);
+      return Promise.resolve({ status: "ok", data: 1 });
+    },
   },
 }));
 
-const { promptChannel } = await import("./sessions.ts");
+const { promptChannel, tauriSessions } = await import("./sessions.ts");
 
 const TOUCH: PromptRequest = {
   id: 7,
@@ -67,5 +72,16 @@ describe("promptChannel", () => {
     channel.onmessage({ id: 1, prompt: { kind: "withdrawn" } });
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(replies).toHaveLength(2);
+  });
+});
+
+describe("tauriSessions", () => {
+  it("opens a shell of This computer in its project's folder", async () => {
+    shells.length = 0;
+    const events = { onOutput: () => {}, onExit: () => {} };
+    const size = { cols: 80, rows: 24 };
+    await tauriSessions.open({ kind: "local", project: "api" }, size, events);
+    await tauriSessions.open({ kind: "local", project: "home" }, size, events);
+    expect(shells).toEqual(["api", "home"]);
   });
 });

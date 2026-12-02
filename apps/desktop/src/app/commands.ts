@@ -161,10 +161,10 @@ export function registerCommands(shell: AppShell): void {
 
   add(
     "tab.new",
-    "New tab",
+    "New local terminal",
     "Tabs",
-    ["terminal", "shell", "local"],
-    refocus(() => void w.newTab()),
+    ["tab", "terminal", "shell", "local"],
+    refocus(() => void shell.newLocalTerminal()),
   );
   add(
     "tab.close",
@@ -221,7 +221,7 @@ export function registerCommands(shell: AppShell): void {
     "Split pane right",
     "Panes",
     ["vertical"],
-    refocus(() => void w.split("row")),
+    refocus(() => void shell.splitPane("row")),
     noSplit,
   );
   add(
@@ -229,7 +229,7 @@ export function registerCommands(shell: AppShell): void {
     "Split pane down",
     "Panes",
     ["horizontal"],
-    refocus(() => void w.split("column")),
+    refocus(() => void shell.splitPane("column")),
     noSplit,
   );
   add(

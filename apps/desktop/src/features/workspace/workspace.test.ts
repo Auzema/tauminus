@@ -4,7 +4,14 @@
 import { describe, expect, it } from "vitest";
 
 import { assertValid, paneIds } from "./layout.ts";
-import { MAX_PANES, MAX_PANES_PER_TAB, type PaneTerminal, Workspace } from "./workspace.ts";
+import {
+  HOME_TERMINAL,
+  MAX_PANES,
+  MAX_PANES_PER_TAB,
+  type PaneTerminal,
+  type Placement,
+  Workspace,
+} from "./workspace.ts";
 
 class FakeTerminal implements PaneTerminal {
   status: { kind: string; code?: number | null } = { kind: "running" };
@@ -50,8 +57,8 @@ const tabIds = (w: Workspace) => w.getSnapshot().tabs.map((t) => t.id);
 describe("Workspace tabs", () => {
   it("opens tabs and activates the newest", () => {
     const { workspace } = setup();
-    workspace.newTab();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
     const { tabs, activeTabId } = workspace.getSnapshot();
     expect(tabs).toHaveLength(2);
     expect(activeTabId).toBe(tabs[1]?.id);
@@ -59,9 +66,9 @@ describe("Workspace tabs", () => {
 
   it("closing the active tab activates the next one, or the previous at the end", () => {
     const { workspace } = setup();
-    workspace.newTab();
-    workspace.newTab();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
     const [a, b, c] = tabIds(workspace);
     workspace.activateTab(b!);
     workspace.closeTab(b!);
@@ -72,7 +79,7 @@ describe("Workspace tabs", () => {
 
   it("closing a tab disposes each of its terminals once", () => {
     const { workspace, terminals } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     workspace.split("row");
     const tab = workspace.activeTab!;
     workspace.closeTab(tab.id);
@@ -84,8 +91,8 @@ describe("Workspace tabs", () => {
 
   it("cycles through tabs in both directions with wrap-around", () => {
     const { workspace } = setup();
-    workspace.newTab();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
     const [a, b] = tabIds(workspace);
     workspace.cycleTab(1);
     expect(workspace.getSnapshot().activeTabId).toBe(a);
@@ -95,9 +102,9 @@ describe("Workspace tabs", () => {
 
   it("moves tabs and clamps the target position", () => {
     const { workspace } = setup();
-    workspace.newTab();
-    workspace.newTab();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
     const [a, b, c] = tabIds(workspace);
     workspace.moveTab(a!, 2);
     expect(tabIds(workspace)).toEqual([b, c, a]);
@@ -112,7 +119,7 @@ describe("Workspace tabs", () => {
 
   it("publishes a new snapshot only when something changes", () => {
     const { workspace } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     const before = workspace.getSnapshot();
     workspace.moveTab("missing", 0);
     workspace.activateTab("missing");
@@ -127,8 +134,8 @@ describe("Workspace specs", () => {
       opened.push([paneId, spec]);
       return new FakeTerminal();
     });
-    workspace.newTab();
-    workspace.newTab("ssh:db");
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL, "ssh:db");
     workspace.split("row");
     workspace.split("column", "ssh:web");
     expect(opened.map(([, spec]) => spec)).toEqual([undefined, "ssh:db", "ssh:db", "ssh:web"]);
@@ -136,46 +143,73 @@ describe("Workspace specs", () => {
   });
 });
 
+describe("Workspace placement", () => {
+  it("every tab has a host, a project and a kind, and is found by id", () => {
+    const { workspace } = setup();
+    const api: Placement = { host: "web", project: "api", kind: "agent" };
+    workspace.newTab(HOME_TERMINAL);
+    const home = workspace.activeTab!;
+    workspace.openTemplate({ kind: "pane", spec: undefined }, api);
+    const remote = workspace.activeTab!;
+    expect(home).toMatchObject({ host: null, project: "home", kind: "terminal" });
+    expect(remote).toMatchObject(api);
+    expect(workspace.tab(home.id)).toBe(home);
+    expect(workspace.tab(remote.id)).toBe(remote);
+    workspace.closeTab(home.id);
+    expect(workspace.tab(home.id)).toBeUndefined();
+    // A split keeps the tab where it was placed.
+    workspace.split("row");
+    expect(workspace.tab(remote.id)).toMatchObject(api);
+  });
+});
+
 describe("Workspace panes", () => {
   it("splits the focused pane and focuses the new one", () => {
     const { workspace } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     const first = workspace.activeTab!.focused;
-    expect(workspace.split("row")).toBe(true);
+    expect(workspace.split("row")).toEqual({ ok: true });
     const tab = workspace.activeTab!;
     expect(paneIds(tab.root)).toHaveLength(2);
     expect(tab.focused).not.toBe(first);
   });
 
-  it(`refuses a split beyond ${MAX_PANES_PER_TAB} panes in a tab`, () => {
+  it("the pane cap stays 16 per tab: the 17th split is refused with a reason", () => {
+    expect(MAX_PANES_PER_TAB).toBe(16);
     const { workspace } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     for (let i = 1; i < MAX_PANES_PER_TAB; i += 1) {
-      expect(workspace.split(i % 2 ? "row" : "column")).toBe(true);
+      expect(workspace.split(i % 2 ? "row" : "column")).toEqual({ ok: true });
     }
-    expect(workspace.split("row")).toBe(false);
+    expect(workspace.split("row")).toEqual({
+      ok: false,
+      reason: "A tab holds at most 16 panes",
+    });
     expect(paneIds(workspace.activeTab!.root)).toHaveLength(MAX_PANES_PER_TAB);
   });
 
-  it(`refuses new panes beyond ${MAX_PANES} in total`, () => {
-    const { workspace } = setup();
+  it("the cap stays 64 sessions: the 65th open returns a reason", () => {
+    expect(MAX_PANES).toBe(64);
+    const { workspace, terminals } = setup();
     for (let i = 0; i < MAX_PANES; i += 1) {
-      expect(workspace.newTab()).toBe(true);
+      expect(workspace.newTab(HOME_TERMINAL)).toEqual({ ok: true });
     }
-    expect(workspace.newTab()).toBe(false);
-    expect(workspace.split("row")).toBe(false);
+    const refused = { ok: false, reason: "At most 64 terminals can be open at once" };
+    expect(workspace.newTab(HOME_TERMINAL)).toEqual(refused);
+    expect(workspace.split("row")).toEqual(refused);
+    expect(terminals.size).toBe(64);
   });
 
   it("closing the last pane closes its tab", () => {
     const { workspace } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     workspace.closePane();
     expect(workspace.getSnapshot().tabs).toHaveLength(0);
   });
 
   it("closing the focused pane moves focus to its neighbour", () => {
     const { workspace, terminals } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     const left = workspace.activeTab!.focused;
     workspace.split("row");
     const right = workspace.activeTab!.focused;
@@ -188,7 +222,7 @@ describe("Workspace panes", () => {
   it("gives focus to the pane that grows when the focused pane closes", () => {
     // row[A, column[B, C]]: closing B grows C, so C gets focus, not A.
     const { workspace } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     workspace.split("row");
     const b = workspace.activeTab!.focused;
     workspace.split("column");
@@ -200,7 +234,7 @@ describe("Workspace panes", () => {
 
   it("moves focus spatially and focuses the terminal", () => {
     const { workspace, terminals } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     const left = workspace.activeTab!.focused;
     workspace.split("row");
     const right = workspace.activeTab!.focused;
@@ -215,17 +249,17 @@ describe("Workspace panes", () => {
 
   it("focusing a pane in another tab activates that tab", () => {
     const { workspace } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     const firstPane = workspace.activeTab!.focused;
     const firstTab = workspace.activeTab!.id;
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     workspace.focusPane(firstPane);
     expect(workspace.getSnapshot().activeTabId).toBe(firstTab);
   });
 
   it("closes a pane whose shell exits with code 0", async () => {
     const { workspace, terminals } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     workspace.split("row");
     const pane = workspace.activeTab!.focused;
     terminals.get(pane)?.exit(0);
@@ -238,7 +272,7 @@ describe("Workspace panes", () => {
     "keeps a pane whose shell exits with %s, so the message stays readable",
     async (code) => {
       const { workspace, terminals } = setup();
-      workspace.newTab();
+      workspace.newTab(HOME_TERMINAL);
       const pane = workspace.activeTab!.focused;
       terminals.get(pane)?.exit(code);
       await Promise.resolve();
@@ -248,14 +282,17 @@ describe("Workspace panes", () => {
 
   it("dispose releases every terminal once and ignores later calls", () => {
     const { workspace, terminals } = setup();
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     workspace.split("column");
-    workspace.newTab();
+    workspace.newTab(HOME_TERMINAL);
     workspace.dispose();
     for (const terminal of terminals.values()) {
       expect(terminal.disposed).toBe(1);
     }
-    expect(workspace.newTab()).toBe(false);
+    expect(workspace.newTab(HOME_TERMINAL)).toEqual({
+      ok: false,
+      reason: "The workspace is closed",
+    });
   });
 });
 
@@ -268,11 +305,11 @@ describe("Workspace templates", () => {
       opened.push(spec);
       return new FakeTerminal();
     });
-    workspace.newTab("a");
+    workspace.newTab(HOME_TERMINAL, "a");
     workspace.split("row", "b");
     workspace.split("column", "c");
     const [template] = workspace.templates();
-    expect(workspace.openTemplate(template!)).toBe(true);
+    expect(workspace.openTemplate(template!, HOME_TERMINAL)).toEqual({ ok: true });
     expect(opened).toEqual(["a", "b", "c", "a", "b", "c"]);
     const tab = workspace.activeTab!;
     assertValid(tab.root);
@@ -283,21 +320,24 @@ describe("Workspace templates", () => {
     const workspace = new Workspace<FakeTerminal, string>(() => new FakeTerminal());
     // One child, bad sizes, and a child split in its parent's direction.
     expect(
-      workspace.openTemplate({
-        kind: "split",
-        direction: "row",
-        sizes: [-1, Number.NaN],
-        children: [
-          {
-            kind: "split",
-            direction: "row",
-            sizes: [50, 50],
-            children: [leaf("a"), leaf("b")],
-          },
-          { kind: "split", direction: "column", sizes: [100], children: [leaf("c")] },
-        ],
-      }),
-    ).toBe(true);
+      workspace.openTemplate(
+        {
+          kind: "split",
+          direction: "row",
+          sizes: [-1, Number.NaN],
+          children: [
+            {
+              kind: "split",
+              direction: "row",
+              sizes: [50, 50],
+              children: [leaf("a"), leaf("b")],
+            },
+            { kind: "split", direction: "column", sizes: [100], children: [leaf("c")] },
+          ],
+        },
+        HOME_TERMINAL,
+      ),
+    ).toEqual({ ok: true });
     const root = workspace.activeTab!.root;
     assertValid(root);
     expect(paneIds(root)).toHaveLength(3);
@@ -307,8 +347,14 @@ describe("Workspace templates", () => {
       sizes: [],
       children: Array.from({ length: MAX_PANES_PER_TAB + 1 }, () => leaf("x")),
     };
-    expect(workspace.openTemplate(many)).toBe(false);
-    expect(workspace.openTemplate({ ...many, children: [] })).toBe(false);
+    expect(workspace.openTemplate(many, HOME_TERMINAL)).toEqual({
+      ok: false,
+      reason: "A tab holds at most 16 panes",
+    });
+    expect(workspace.openTemplate({ ...many, children: [] }, HOME_TERMINAL)).toEqual({
+      ok: false,
+      reason: "The layout holds no pane",
+    });
     // Shares far apart are shared equally; the layout stays valid.
     for (const sizes of [
       [1e308, 1e308],
@@ -316,13 +362,16 @@ describe("Workspace templates", () => {
       [1e-300, 1],
     ]) {
       expect(
-        workspace.openTemplate({
-          kind: "split",
-          direction: "column",
-          sizes,
-          children: [leaf("a"), leaf("b")],
-        }),
-      ).toBe(true);
+        workspace.openTemplate(
+          {
+            kind: "split",
+            direction: "column",
+            sizes,
+            children: [leaf("a"), leaf("b")],
+          },
+          HOME_TERMINAL,
+        ),
+      ).toEqual({ ok: true });
       assertValid(workspace.activeTab!.root);
       expect(workspace.activeTab!.root).toMatchObject({ sizes: [50, 50] });
     }

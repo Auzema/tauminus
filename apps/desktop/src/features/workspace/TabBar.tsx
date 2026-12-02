@@ -20,13 +20,23 @@ interface TabBarProps {
   tabs: readonly Tab[];
   activeTabId: string | undefined;
   newTabHint: string;
+  /** Opens a terminal tab of This computer. */
+  onNewTab: () => void;
   /** Leading and trailing controls, such as the hosts toggle and the palette. */
   start?: React.ReactNode;
   end?: React.ReactNode;
 }
 
 /** The tab strip. Tabs reorder by drag and drop, or by the move-tab shortcuts. */
-export function TabBar({ workspace, tabs, activeTabId, newTabHint, start, end }: TabBarProps) {
+export function TabBar({
+  workspace,
+  tabs,
+  activeTabId,
+  newTabHint,
+  onNewTab,
+  start,
+  end,
+}: TabBarProps) {
   const [dragged, setDragged] = useState<string | undefined>();
 
   return (
@@ -55,7 +65,7 @@ export function TabBar({ workspace, tabs, activeTabId, newTabHint, start, end }:
           aria-label="New tab"
           title={newTabHint}
           className="icon-btn mb-1 self-end"
-          onClick={() => workspace.newTab()}
+          onClick={onNewTab}
         >
           <Icon name="plus" />
         </button>

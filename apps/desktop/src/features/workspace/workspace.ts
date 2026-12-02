@@ -29,11 +29,30 @@ export interface PaneTerminal {
   dispose(): void;
 }
 
-export interface Tab {
+/** What a tab shows. */
+export type TabKind = "terminal" | "agent" | "preview" | "diff";
+
+/** The project every shell of This computer opens in unless one is chosen. */
+export const HOME_PROJECT = "home";
+
+/** Where a tab belongs: a host (`null` for This computer), a project and a kind. */
+export interface Placement {
+  readonly host: string | null;
+  readonly project: string;
+  readonly kind: TabKind;
+}
+
+/** A terminal tab in Home on This computer. */
+export const HOME_TERMINAL: Placement = { host: null, project: HOME_PROJECT, kind: "terminal" };
+
+export interface Tab extends Placement {
   readonly id: string;
   readonly root: LayoutNode;
   readonly focused: PaneId;
 }
+
+/** Whether a tab or pane opened, and why not when it did not. */
+export type Opened = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
 export interface WorkspaceSnapshot {
   readonly tabs: readonly Tab[];
@@ -44,6 +63,19 @@ export interface WorkspaceSnapshot {
 export const MAX_PANES_PER_TAB = 16;
 /** Matches the backend's session limit (`SessionConfig::max_sessions`). */
 export const MAX_PANES = 64;
+
+const OPENED: Opened = { ok: true };
+const CLOSED: Opened = { ok: false, reason: "The workspace is closed" };
+const EMPTY: Opened = { ok: false, reason: "The layout holds no pane" };
+const NO_TAB: Opened = { ok: false, reason: "No tab is open" };
+const TAB_FULL: Opened = {
+  ok: false,
+  reason: `A tab holds at most ${String(MAX_PANES_PER_TAB)} panes`,
+};
+const ALL_FULL: Opened = {
+  ok: false,
+  reason: `At most ${String(MAX_PANES)} terminals can be open at once`,
+};
 
 /**
  * Tabs, their pane layouts, and the terminal in each pane.
@@ -59,9 +91,12 @@ export const MAX_PANES = 64;
  * Each pane records what it was opened with (`S`, such as an SSH target), so
  * splitting a pane opens the same thing again.
  *
- * Cost: tab operations are O(t) for t tabs; pane operations are O(n) in the
- * tab's layout (n <= 31); finding a pane's tab is O(P) for P <= 64 panes in
- * total; terminal lookup is O(1).
+ * Every tab has a placement: its host, its project and its kind.
+ *
+ * Cost: finding a tab by id is O(1) through a map rebuilt on each change;
+ * changes that copy the tab list are O(t) for t tabs; pane operations are
+ * O(n) in the tab's layout (n <= 31); finding a pane's tab is O(P) for
+ * P <= 64 panes in total; terminal lookup is O(1).
  */
 export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   readonly #create: (paneId: PaneId, spec: S | undefined) => T;
@@ -71,6 +106,8 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   >();
   readonly #listeners = new Set<() => void>();
   #snapshot: WorkspaceSnapshot = { tabs: [], activeTabId: undefined };
+  #byId = new Map<string, Tab>();
+  #tabsIndexed: readonly Tab[] = [];
   #nextId = 1;
   #disposed = false;
 
@@ -85,9 +122,14 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   getSnapshot = (): WorkspaceSnapshot => this.#snapshot;
 
+  /** The tab with `id`. O(1). */
+  tab(id: string): Tab | undefined {
+    return this.#byId.get(id);
+  }
+
   get activeTab(): Tab | undefined {
-    const { tabs, activeTabId } = this.#snapshot;
-    return tabs.find((tab) => tab.id === activeTabId);
+    const { activeTabId } = this.#snapshot;
+    return activeTabId === undefined ? undefined : this.#byId.get(activeTabId);
   }
 
   terminal(paneId: PaneId): T | undefined {
@@ -98,48 +140,43 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return this.#terminals.size;
   }
 
-  /** What the focused pane of the active tab was opened with. O(t). */
+  /** What the focused pane of the active tab was opened with. O(1). */
   focusedSpec(): S | undefined {
-    const tab = this.#snapshot.tabs.find((t) => t.id === this.#snapshot.activeTabId);
+    const tab = this.activeTab;
     return tab ? this.#terminals.get(tab.focused)?.spec : undefined;
   }
 
-  /** Opens a tab with one pane and makes it active. Returns false at the pane limit. */
-  newTab(spec?: S): boolean {
-    if (this.#disposed || this.#terminals.size >= MAX_PANES) {
-      return false;
-    }
+  /**
+   * Opens a tab placed at `placement` with one pane and makes it active.
+   * At the pane limit it opens nothing and says why.
+   */
+  newTab(placement: Placement, spec?: S): Opened {
+    if (this.#disposed) return CLOSED;
+    if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);
-    const tab: Tab = { id: this.#id("tab"), root: pane(paneId), focused: paneId };
-    this.#update({ tabs: [...this.#snapshot.tabs, tab], activeTabId: tab.id });
-    return true;
+    this.#add(placement, pane(paneId), paneId);
+    return OPENED;
   }
 
   /**
-   * Opens `template` as a new active tab. Returns false, opening nothing,
-   * when it holds no pane or would pass a pane limit.
+   * Opens `template` as a new active tab placed at `placement`. When it
+   * holds no pane or would pass a pane limit, it opens nothing and says why.
    */
-  openTemplate(template: Template<S | undefined>): boolean {
+  openTemplate(template: Template<S | undefined>, placement: Placement): Opened {
     const count = templatePanes(template);
-    if (
-      this.#disposed ||
-      count === 0 ||
-      count > MAX_PANES_PER_TAB ||
-      this.#terminals.size + count > MAX_PANES
-    ) {
-      return false;
-    }
+    if (this.#disposed) return CLOSED;
+    if (count === 0) return EMPTY;
+    if (count > MAX_PANES_PER_TAB) return TAB_FULL;
+    if (this.#terminals.size + count > MAX_PANES) return ALL_FULL;
     const root = fromTemplate(
       template,
       (spec) => this.#newPane(spec),
       () => this.#id("split"),
     );
-    if (!root) return false;
-    const [first] = paneIds(root);
-    if (!first) return false;
-    const tab: Tab = { id: this.#id("tab"), root, focused: first };
-    this.#update({ tabs: [...this.#snapshot.tabs, tab], activeTabId: tab.id });
-    return true;
+    const [first] = root ? paneIds(root) : [];
+    if (!root || !first) return EMPTY;
+    this.#add(placement, root, first);
+    return OPENED;
   }
 
   /** Each tab's layout with what its panes were opened with, in tab order. O(P). */
@@ -167,7 +204,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   }
 
   activateTab(tabId: string): void {
-    if (this.#snapshot.tabs.some((tab) => tab.id === tabId)) {
+    if (this.#byId.has(tabId)) {
       this.#update({ ...this.#snapshot, activeTabId: tabId });
     }
   }
@@ -203,18 +240,18 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   /**
    * Splits the active tab's focused pane, opening `spec`, or what that pane
-   * was opened with. The new pane gets focus. Returns false at the per-tab
-   * or total pane limit.
+   * was opened with. The new pane gets focus. At the per-tab or total pane
+   * limit it opens nothing and says why.
    */
-  split(direction: Direction, spec?: S): boolean {
+  split(direction: Direction, spec?: S): Opened {
     const tab = this.activeTab;
-    if (!tab || countPanes(tab.root) >= MAX_PANES_PER_TAB || this.#terminals.size >= MAX_PANES) {
-      return false;
-    }
+    if (!tab) return NO_TAB;
+    if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
+    if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec ?? this.#terminals.get(tab.focused)?.spec);
     const root = splitPane(tab.root, tab.focused, direction, paneId, this.#id("split"));
     this.#replaceTab({ ...tab, root, focused: paneId });
-    return true;
+    return OPENED;
   }
 
   /** Closes a pane, the focused one by default. Closing the last pane closes its tab. */
@@ -264,7 +301,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   }
 
   resize(tabId: string, splitId: string, sizes: readonly number[]): void {
-    const tab = this.#snapshot.tabs.find((t) => t.id === tabId);
+    const tab = this.#byId.get(tabId);
     if (!tab) return;
     const root = resizeSplit(tab.root, splitId, sizes);
     if (root !== tab.root) this.#replaceTab({ ...tab, root });
@@ -298,6 +335,18 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return paneId;
   }
 
+  #add(placement: Placement, root: LayoutNode, focused: PaneId): void {
+    const tab: Tab = {
+      id: this.#id("tab"),
+      host: placement.host,
+      project: placement.project,
+      kind: placement.kind,
+      root,
+      focused,
+    };
+    this.#update({ tabs: [...this.#snapshot.tabs, tab], activeTabId: tab.id });
+  }
+
   #disposePane(paneId: PaneId): void {
     const entry = this.#terminals.get(paneId);
     if (!entry) return;
@@ -319,6 +368,10 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   #update(snapshot: WorkspaceSnapshot): void {
     this.#snapshot = snapshot;
+    if (snapshot.tabs !== this.#tabsIndexed) {
+      this.#byId = new Map(snapshot.tabs.map((tab) => [tab.id, tab]));
+      this.#tabsIndexed = snapshot.tabs;
+    }
     for (const listener of this.#listeners) listener();
   }
 

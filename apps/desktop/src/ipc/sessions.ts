@@ -34,13 +34,14 @@ export type {
 };
 
 /**
- * What a session runs: the local shell, a shell on an SSH host, or a saved
- * host. A saved host connects by id, so its settings, including a
+ * What a session runs: a shell of This computer in a project's folder, a
+ * shell on an SSH host, or a saved host. A saved host connects by id, so its settings, including a
  * ProxyCommand, come from the store and never from the view; `target` is
  * for showing where it goes.
  */
 export type SessionSpec =
-  | { kind: "local" }
+  /** `project` is a project of This computer; `home` is Home. */
+  | { kind: "local"; project: string }
   | { kind: "ssh"; target: SshTargetSpec }
   | { kind: "host"; hostId: string; label: string; target: SshTargetSpec }
   /** A saved Telnet host: clear text, no host key, no prompts. */
@@ -204,7 +205,7 @@ export const tauriSessions: SessionClient = {
     } else if (spec.kind === "tmux") {
       opening = openTmux(spec.hostId, size, output, exit, prompts(), events.tmux);
     } else if (spec.kind === "local") {
-      opening = commands.sessionOpen(size, output, exit);
+      opening = commands.sessionOpen(spec.project, size, output, exit);
     } else if (spec.kind === "telnet") {
       opening = commands.telnetConnect(spec.hostId, size, output, exit);
     } else if (spec.kind === "serial") {

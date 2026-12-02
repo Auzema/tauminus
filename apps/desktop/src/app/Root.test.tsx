@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { setTheme, resetTheme } from "@/design/test-support.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -58,7 +59,7 @@ describe("Root", () => {
       },
     };
     const app = shell(sessions);
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     const view = await render(
       <StrictMode>
         <Root shell={app} />
@@ -88,7 +89,7 @@ describe("Root", () => {
 
   it("shows the frame with one local shell and the status Local shell", async () => {
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     const view = await render(<Root shell={app} />);
     await expect.element(view.getByRole("banner")).toBeVisible();
     await expect.element(view.getByRole("button", { name: "Search commands" })).toBeVisible();
@@ -122,7 +123,7 @@ describe("Root", () => {
 
   it("lists Open start screen with its reason, Settings and Quit in the app menu", async () => {
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     const view = await render(<Root shell={app} />);
     await userEvent.click(view.getByRole("button", { name: "tauminus" }));
     const menu = view.getByRole("menu", { name: "App menu" });
@@ -138,7 +139,7 @@ describe("Root", () => {
 
   it("opens the palette from the header and lists the legacy dialogs under Host tools", async () => {
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     const view = await render(<Root shell={app} />);
     await userEvent.click(view.getByRole("button", { name: "Search commands" }));
     await expect.element(view.getByRole("dialog", { name: "Command palette" })).toBeVisible();
@@ -153,7 +154,7 @@ describe("Root", () => {
   it("opens the sidebar sheet of a narrow window from hosts.toggle, and saves no choice", async () => {
     localStorage.setItem("tauminus.sidebar", "1");
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     await render(
       <div style={{ width: 500, height: 600 }}>
         <Root shell={app} />
@@ -175,7 +176,7 @@ describe("Root", () => {
   it("docks the sidebar in a medium window, where toggling saves the choice the user sees", async () => {
     localStorage.setItem("tauminus.sidebar", "1");
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     await render(
       <div style={{ width: 900, height: 600 }}>
         <Root shell={app} />
@@ -196,7 +197,7 @@ describe("Root", () => {
 
   it("keeps an open New host editor and its text through every layout change", async () => {
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     const box = (width: number) => (
       <div style={{ width, height: 700 }}>
         <Root shell={app} />
@@ -230,7 +231,7 @@ describe("Root", () => {
 
   it("keeps the host search text through every layout change, in both directions", async () => {
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     const box = (width: number) => (
       <div style={{ width, height: 700 }}>
         <Root shell={app} />
@@ -259,7 +260,7 @@ describe("Root", () => {
     localStorage.setItem("tauminus.sidebar", "0");
     try {
       const app = shell();
-      app.workspace.newTab();
+      app.workspace.newTab(HOME_TERMINAL);
       const box = (width: number) => (
         <div style={{ width, height: 700 }}>
           <Root shell={app} />

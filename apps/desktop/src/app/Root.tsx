@@ -117,6 +117,7 @@ export function Root({ shell }: { shell: AppShell }) {
             tabs={tabs}
             activeTabId={activeTabId}
             newTabHint={`New tab (${chord("tab.new")})`}
+            onNewTab={() => void shell.newLocalTerminal()}
           />
           <div className="min-h-0 flex-1">
             {active ? (
@@ -239,7 +240,7 @@ function EmptyState({
 }) {
   const rows = [
     {
-      label: "New tab",
+      label: "New local terminal",
       icon: "terminal",
       hint: chord("tab.new"),
       run: "tab.new",

@@ -219,7 +219,11 @@ export {
  */
 export async function sessionClient(): Promise<SessionClient> {
   if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake.ts")).fakeSessions;
+    const [{ fakeSessionsOver }, { fakeSeededProjects }] = await Promise.all([
+      import("./fake.ts"),
+      import("./fake-seed.ts"),
+    ]);
+    return fakeSessionsOver(await fakeSeededProjects());
   }
   return (await import("./sessions.ts")).tauriSessions;
 }
