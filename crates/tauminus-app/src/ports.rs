@@ -21,6 +21,8 @@ use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
 
+use crate::preview::PreviewStarter;
+
 pub use crate::vault::Credentials;
 
 /// Messages from the use case to a terminal stream, applied in order.
@@ -335,6 +337,7 @@ pub struct ForwardHandle {
     stop: watch::Sender<()>,
     finished: watch::Receiver<()>,
     probe: Option<ServiceProbe>,
+    preview: Option<PreviewStarter>,
 }
 
 impl ForwardHandle {
@@ -354,6 +357,7 @@ impl ForwardHandle {
             stop,
             finished,
             probe: None,
+            preview: None,
         }
     }
 
@@ -368,6 +372,18 @@ impl ForwardHandle {
 
     pub fn probe(&self) -> Option<ServiceProbe> {
         self.probe.clone()
+    }
+
+    /// Adds the way to open a preview listener for the rule's destination
+    /// over its connection, for a local rule (ADR 0046).
+    #[must_use]
+    pub fn with_preview(mut self, preview: PreviewStarter) -> Self {
+        self.preview = Some(preview);
+        self
+    }
+
+    pub fn preview(&self) -> Option<PreviewStarter> {
+        self.preview.clone()
     }
 
     /// Stops the forward and waits, at most `limit`, until its port is

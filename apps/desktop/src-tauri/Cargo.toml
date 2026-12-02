@@ -41,7 +41,8 @@ tauminus-sync.workspace = true
 tauminus-serial.workspace = true
 tauminus-telnet.workspace = true
 tauminus-mosh.workspace = true
-tauri = { workspace = true, features = ["specta"] }
+# unstable: `Window::add_child`, the child webview the preview is (ADR 0046).
+tauri = { workspace = true, features = ["specta", "unstable"] }
 tauri-specta.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-notification.workspace = true
@@ -69,6 +70,10 @@ arboard = { workspace = true, features = ["wayland-data-control"] }
 arboard.workspace = true
 
 [dev-dependencies]
+# The glob the Tauri runtime matches capability labels with, for the
+# capability scan test (ADR 0046). MIT or Apache-2.0, maintained by the
+# Rust project, already in the tree through tauri.
+glob = "0.3.4"
 # The mock runtime, to call commands with the state the app really manages.
 tauri = { workspace = true, features = ["specta", "test"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }

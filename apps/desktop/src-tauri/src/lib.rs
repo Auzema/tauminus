@@ -18,6 +18,7 @@ mod ipc;
 mod links;
 mod mosh;
 mod notices;
+mod preview;
 mod projects;
 mod recordings;
 mod secrets;
@@ -131,6 +132,12 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         forwards::forward_check,
         forwards::forward_duplicate,
         forwards::forwards_status,
+        preview::preview_available,
+        preview::preview_open,
+        preview::preview_navigate,
+        preview::preview_reload,
+        preview::preview_place,
+        preview::preview_close,
         files::sftp_open,
         files::sftp_close,
         files::sftp_list,
@@ -193,6 +200,9 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
 /// Where the app keeps its files and finds the user's.
 pub(crate) struct Paths {
     pub(crate) config_dir: std::path::PathBuf,
+    /// Data that belongs to this machine and run, such as the preview
+    /// webviews' engine files.
+    pub(crate) local_data_dir: std::path::PathBuf,
     pub(crate) home: Option<std::path::PathBuf>,
     /// The user's downloads folder: files a host sends go to `Tauminus`
     /// in it.
@@ -339,6 +349,7 @@ fn manage_projects<R: tauri::Runtime>(
 pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     let Paths {
         config_dir,
+        local_data_dir,
         home,
         downloads,
     } = paths;
@@ -376,10 +387,12 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home.clone()));
     app.manage(drops::Drops::default());
-    app.manage(Arc::new(tauminus_app::Forwards::new(
+    let forwards = Arc::new(tauminus_app::Forwards::new(
         Arc::clone(&connections),
         Arc::new(tauminus_ssh::OsPorts),
-    )));
+    ));
+    manage_previews(app, &forwards, &local_data_dir);
+    app.manage(forwards);
     manage_terminals(app, connector, &sessions);
     let recording_sessions = Arc::clone(&sessions);
     let fill_sessions = Arc::clone(&sessions);
@@ -437,6 +450,21 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(hosts::SshConfig(
         home.map(|home| OpenSshConfig::user(home, local)),
     ));
+}
+
+/// The preview views of the main window. No preview survives a restart, so
+/// what a crash left of them is removed first.
+fn manage_previews<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    forwards: &Arc<tauminus_app::Forwards>,
+    local_data_dir: &std::path::Path,
+) {
+    let root = local_data_dir.join("preview");
+    preview::clear_previews(&root);
+    app.manage(Arc::new(tauminus_app::Previews::new(
+        Arc::clone(forwards),
+        Arc::new(preview::TauriPreviewHost::new(app.handle().clone(), root)),
+    )));
 }
 
 /// The command history, sealed to the vault.
@@ -591,6 +619,7 @@ pub fn run() -> anyhow::Result<()> {
         .setup(|app| {
             let paths = Paths {
                 config_dir: app.path().app_config_dir()?,
+                local_data_dir: app.path().app_local_data_dir()?,
                 home: app.path().home_dir().ok(),
                 downloads: app.path().download_dir().ok(),
             };
@@ -636,7 +665,12 @@ pub fn run() -> anyhow::Result<()> {
         // A reload or navigation destroys every view, and nothing can attach
         // to the old sessions again. End them instead of leaking shells.
         .on_page_load(|webview, payload| {
-            if payload.event() == PageLoadEvent::Started {
+            if ends_sessions(webview.label(), payload.event() == PageLoadEvent::Started) {
+                // The main page's tabs are gone with it, and their previews.
+                let previews = Arc::clone(&webview.state::<Arc<tauminus_app::Previews>>());
+                // First, so an open that is still resolving registers nothing.
+                previews.page_reloaded();
+                tauri::async_runtime::spawn(async move { previews.close_retired().await });
                 webview.state::<Arc<ssh::PromptBroker>>().cancel_all();
                 let closed = webview.state::<Arc<SessionManager>>().close_all();
                 if closed > 0 {
@@ -646,6 +680,13 @@ pub fn run() -> anyhow::Result<()> {
         })
         .run(tauri::generate_context!())?;
     Ok(())
+}
+
+/// Whether a page load ends every terminal session and prompt: only the
+/// main webview starting a page. A child webview, such as a preview, loads
+/// pages of its own all the time and must leave them alone.
+pub(crate) fn ends_sessions(webview_label: &str, started: bool) -> bool {
+    started && webview_label == "main"
 }
 
 #[cfg(test)]
@@ -659,6 +700,17 @@ mod tests {
     use specta_typescript::Typescript;
 
     include!("command_names.rs");
+
+    #[test]
+    fn only_the_main_webview_starting_a_page_ends_sessions() {
+        assert!(super::ends_sessions("main", true));
+        assert!(!super::ends_sessions("main", false));
+        for n in 1..=8 {
+            // A preview loading or reloading keeps terminals and prompts.
+            assert!(!super::ends_sessions(&format!("preview-{n}"), true));
+        }
+        assert!(!super::ends_sessions("other", true));
+    }
 
     fn manifest_dir() -> &'static Path {
         Path::new(env!("CARGO_MANIFEST_DIR"))

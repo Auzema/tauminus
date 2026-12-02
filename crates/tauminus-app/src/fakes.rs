@@ -185,6 +185,26 @@ pub(crate) struct FakeConnection {
     pub(crate) starts: Mutex<Vec<(u16, usize)>>,
     /// Each listener's port, with the receiver that closes when it stops.
     pub(crate) listening: Mutex<Vec<(bool, Bind, watch::Receiver<()>)>>,
+    /// Each preview listener started on this connection.
+    pub(crate) previews: Arc<Mutex<Vec<FakePreview>>>,
+    /// While set, a preview listener does not finish starting until it is
+    /// notified, so a test can close a preview that is still opening.
+    pub(crate) preview_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    /// While set, a preview listener's port is not free until the test
+    /// drops its `finished` sender, so teardown can be seen in progress.
+    pub(crate) preview_hold: Arc<AtomicBool>,
+}
+
+/// A preview listener the fake connection opened.
+pub(crate) struct FakePreview {
+    pub(crate) port: u16,
+    pub(crate) read_only: bool,
+    /// Closes once the listener is dropped.
+    pub(crate) stopped: watch::Receiver<()>,
+    /// Lets a test report what the listener saw.
+    pub(crate) status: Arc<watch::Sender<crate::preview::PreviewStatus>>,
+    /// Kept while the listener is held; dropping it frees the port.
+    pub(crate) finished: Mutex<Option<watch::Sender<()>>>,
 }
 
 /// Bytes in the fake's file when a test sets none.
@@ -437,6 +457,54 @@ impl crate::ports::SftpPort for FakeSftp {
 }
 
 impl FakeConnection {
+    /// The way to open a preview listener for a rule instance whose stop
+    /// signal is `rule_stop`: as the adapter does, it is refused once the
+    /// instance stopped, and the listener ends, with a terminal state, when
+    /// the instance stops.
+    fn preview_starter(&self, rule_stop: watch::Receiver<()>) -> crate::preview::PreviewStarter {
+        let previews = Arc::clone(&self.previews);
+        let gate = Arc::clone(&self.preview_gate);
+        let pinned = Arc::clone(&self.preview_hold);
+        crate::preview::PreviewStarter::new(move |read_only| {
+            // As the adapter: a preview belongs to its rule instance.
+            if rule_stop.has_changed().is_err() {
+                return Box::pin(async { Err(TunnelError::Closed) });
+            }
+            let mut previews = previews.lock().unwrap();
+            let port = 41_000 + u16::try_from(previews.len()).unwrap();
+            let (status_tx, status) = watch::channel(crate::preview::PreviewStatus::default());
+            let (stop, stopped) = watch::channel(());
+            let (finished_tx, finished) = watch::channel(());
+            let status_tx = Arc::new(status_tx);
+            let mut rule = rule_stop.clone();
+            let ended = Arc::clone(&status_tx);
+            tokio::spawn(async move {
+                while rule.changed().await.is_ok() {}
+                ended.send_modify(|s| {
+                    s.failure = Some(tauminus_domain::PreviewFailure::TunnelNotRunning);
+                    s.ended = true;
+                });
+            });
+            previews.push(FakePreview {
+                port,
+                read_only,
+                stopped,
+                status: Arc::clone(&status_tx),
+                finished: Mutex::new(pinned.load(Ordering::Relaxed).then_some(finished_tx)),
+            });
+            let listener = crate::preview::PreviewListener::new(port, status, stop, finished);
+            let gate = gate.lock().unwrap().clone();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
+                Ok(listener)
+            })
+        })
+    }
+}
+
+impl FakeConnection {
     /// Forwards whose handle is still held.
     pub(crate) fn live_forwards(&self) -> usize {
         self.stops
@@ -531,6 +599,7 @@ impl SshConnection for FakeConnection {
                 },
                 stopped.clone(),
             ));
+            let rule_stop = stopped.clone();
             self.stops.lock().unwrap().push(stopped);
             let (_, finished) = watch::channel(());
             let service = Arc::clone(&self.service);
@@ -543,7 +612,12 @@ impl SshConnection for FakeConnection {
                     answer
                 })
             });
-            Ok(ForwardHandle::new(port, status, stop, finished).with_probe(probe))
+            let handle = ForwardHandle::new(port, status, stop, finished).with_probe(probe);
+            if forward.kind() != tauminus_domain::ForwardKind::Local {
+                return Ok(handle);
+            }
+            let starter = self.preview_starter(rule_stop);
+            Ok(handle.with_preview(starter))
         })
     }
 

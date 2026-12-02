@@ -417,6 +417,24 @@ pub enum CheckError {
     NotRunning,
 }
 
+/// What a preview of a running local rule is built from.
+#[derive(Debug)]
+pub struct PreviewSource {
+    pub starter: crate::preview::PreviewStarter,
+    pub destination: tauminus_domain::Destination,
+}
+
+/// Why a rule has no preview source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum PreviewSourceError {
+    /// Stopped, starting, failed, or its connection ended.
+    #[error("the tunnel is not running")]
+    NotRunning,
+    /// A remote or dynamic rule.
+    #[error("only a local rule has a preview")]
+    NotLocal,
+}
+
 /// The rules of a host as saved now, read again before each start.
 pub trait RuleSource: Send + Sync {
     /// The host's rules, or `None` to stop starting any more of them: the
@@ -997,6 +1015,35 @@ impl Forwards {
                 running.label = rule.label.clone();
             }
         }
+    }
+
+    /// What a preview of this rule needs: the way to open a preview
+    /// listener over the rule's connection, and the destination. Only a
+    /// local rule that is Active has them. O(1).
+    ///
+    /// # Errors
+    ///
+    /// [`PreviewSourceError`].
+    pub fn preview_source(
+        &self,
+        host: &HostId,
+        rule: &ForwardId,
+    ) -> Result<PreviewSource, PreviewSourceError> {
+        let table = self.lock();
+        let Some(Entry::Running(run)) = table.entries.get(&(host.clone(), rule.clone())) else {
+            return Err(PreviewSourceError::NotRunning);
+        };
+        if run.handle.status().ended.is_some() {
+            return Err(PreviewSourceError::NotRunning);
+        }
+        let Forward::Local { to, .. } = &run.forward else {
+            return Err(PreviewSourceError::NotLocal);
+        };
+        let starter = run.handle.preview().ok_or(PreviewSourceError::NotLocal)?;
+        Ok(PreviewSource {
+            starter,
+            destination: to.clone(),
+        })
     }
 
     /// Stops a rule, or the start under way, and forgets it. False when it
