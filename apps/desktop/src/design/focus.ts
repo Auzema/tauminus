@@ -124,6 +124,15 @@ export function useModalFocus(
     if (!root.contains(document.activeElement)) {
       (initialFocusTarget(root, destructive) ?? root).focus();
     }
+    let offered: KeyboardEvent | undefined;
+    const onEscapeUnhandled = (e: KeyboardEvent) => {
+      if (offered !== e) return;
+      offered = undefined;
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      escape();
+    };
     const onKey = (e: KeyboardEvent) => {
       if (layers[layers.length - 1] !== root || composing(e)) return;
       const target = e.target;
@@ -138,6 +147,13 @@ export function useModalFocus(
         e.preventDefault();
         e.stopPropagation();
       } else if (e.key === "Escape") {
+        if (inside) {
+          // A control inside the layer may use Escape first, as a search
+          // field does to clear its query; the bubble listener below closes
+          // the layer only when nothing did.
+          offered = e;
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         escape();
@@ -152,9 +168,11 @@ export function useModalFocus(
       (initialFocusTarget(root, destructive) ?? root).focus();
     };
     document.addEventListener("keydown", onKey, true);
+    document.addEventListener("keydown", onEscapeUnhandled);
     document.addEventListener("focusin", guard);
     return () => {
       document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("keydown", onEscapeUnhandled);
       document.removeEventListener("focusin", guard);
       const at = layers.lastIndexOf(root);
       if (at >= 0) layers.splice(at, 1);

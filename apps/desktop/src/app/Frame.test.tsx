@@ -172,3 +172,27 @@ describe("Frame sheets", () => {
     expect(document.querySelector('[aria-label="Sidebar"]')).toBeNull();
   });
 });
+
+describe("Frame Inspector sheet", () => {
+  it("stays closed when the window grows to wide and shrinks again", async () => {
+    const inspector = <aside aria-label="Inspector files">files</aside>;
+    const box = (width: number) => (
+      <div style={{ width, height: 600 }}>
+        <Harness inspector={inspector} />
+      </div>
+    );
+    setTheme("light");
+    const view = await render(box(900));
+    await vi.waitFor(() => expect(currentMode()).toBe("medium"));
+    await userEvent.click(view.getByRole("button", { name: "Show Inspector" }));
+    await expect.element(view.getByRole("dialog", { name: "Inspector" })).toBeVisible();
+
+    await view.rerender(box(1200));
+    await vi.waitFor(() => expect(currentMode()).toBe("wide"));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await view.rerender(box(900));
+    await vi.waitFor(() => expect(currentMode()).toBe("medium"));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
