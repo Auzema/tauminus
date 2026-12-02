@@ -390,8 +390,13 @@ impl Record {
         if !valid_stamp(&stamp) {
             return None;
         }
-        let paths = value["paths"]
-            .as_array()?
+        let listed = value["paths"].as_array()?;
+        // A record this store wrote holds at most MAX_RECORD_PATHS. More is
+        // not one of ours, and is refused before any per-path work.
+        if listed.len() > MAX_RECORD_PATHS {
+            return None;
+        }
+        let paths = listed
             .iter()
             .map(|p| p.as_str().map(str::to_string))
             .collect::<Option<Vec<_>>>()?;
@@ -453,12 +458,18 @@ pub(super) fn read_record(dir: &Path) -> Result<Option<Record>, StateError> {
     })
 }
 
-/// Moves a record that cannot be used to `state.db.quarantine.broken-<time>`
-/// and returns its new path, so the notice can list it. Nothing is deleted.
+/// Keeps a copy of the record that start-empty is about to replace, as
+/// `state.db.quarantine.broken-<time>`, and returns its path so the notice
+/// can list it. The active record stays where it is: it is replaced
+/// atomically by the next record written, never removed first, so a failure
+/// at any point leaves a record for the next start. The copy is a hard link
+/// (no read of a record that may be oversize or unreadable); where hard links
+/// are not supported a record within the size cap is copied. Nothing is
+/// deleted.
 ///
 /// # Errors
-/// No free name, or the rename failed.
-pub(super) fn set_record_aside(dir: &Path, now_secs: u64) -> Result<String, StateError> {
+/// No free name, the link or copy failed, or the folder could not be flushed.
+pub(super) fn archive_record(dir: &Path, now_secs: u64) -> Result<String, StateError> {
     let from = dir.join(RECORD);
     let to = (0..1_000)
         .map(|i| {
@@ -467,14 +478,29 @@ pub(super) fn set_record_aside(dir: &Path, now_secs: u64) -> Result<String, Stat
                 format_stamp(now_secs.saturating_add(i))
             ))
         })
-        .find(|path| !path.exists())
+        .find(|path| !lexists(path))
         .ok_or_else(|| StateError::Quarantine("no free name for the quarantine record".into()))?;
-    move_no_replace(&from, &to).map_err(|e| {
-        tracing::warn!(from = %from.display(), to = %to.display(), error = %e, "cannot move the record aside");
+    let fail = |e: std::io::Error| {
+        tracing::warn!(from = %from.display(), to = %to.display(), error = %e, "cannot archive the record");
         StateError::Quarantine(format!(
-            "the quarantine record {RECORD} could not be moved aside"
+            "the quarantine record {RECORD} could not be archived"
         ))
-    })?;
+    };
+    if fs::hard_link(&from, &to).is_err() {
+        let size = fs::symlink_metadata(&from).map_err(fail)?.len();
+        if size > MAX_RECORD_BYTES {
+            return Err(StateError::TooLarge {
+                file: RECORD.into(),
+                bytes: size,
+                max: MAX_RECORD_BYTES,
+            });
+        }
+        let mut target = create_new_private(&to).map_err(fail)?;
+        target
+            .write_all(&fs::read(&from).map_err(fail)?)
+            .map_err(fail)?;
+        target.sync_all().map_err(fail)?;
+    }
     sync_dir(dir)?;
     Ok(to.display().to_string())
 }

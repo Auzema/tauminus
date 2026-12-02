@@ -166,7 +166,7 @@ impl SqliteStateStore {
         let mut record = match files::read_record(dir) {
             Ok(record) => record,
             Err(_) if reset => {
-                earlier.push(files::set_record_aside(dir, now_secs)?);
+                earlier.push(files::archive_record(dir, now_secs)?);
                 None
             }
             Err(error) => return Err(error),
@@ -183,17 +183,19 @@ impl SqliteStateStore {
                 // its own paths and every file already moved under its
                 // stamp, which the record may not yet list. Files still at
                 // their original names are moved by the quarantine below.
+                // A set keeps this linear in the paths.
+                let mut seen: std::collections::HashSet<String> = earlier.iter().cloned().collect();
                 for path in current
                     .paths
                     .iter()
                     .cloned()
                     .chain(files::archived_paths(dir, &current.stamp))
                 {
-                    if !earlier.contains(&path) {
+                    if seen.insert(path.clone()) {
                         earlier.push(path);
                     }
                 }
-                earlier.push(files::set_record_aside(dir, now_secs)?);
+                earlier.push(files::archive_record(dir, now_secs)?);
                 record = None;
             }
         }

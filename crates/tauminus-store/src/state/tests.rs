@@ -1777,6 +1777,21 @@ fn fail_every_flush() {
     });
 }
 
+/// Fails the flushes whose numbers (1-based, counted from now) are listed.
+fn fail_flush_numbers(numbers: &'static [usize]) {
+    let mut calls = 0;
+    files::FLUSH_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            calls += 1;
+            if numbers.contains(&calls) {
+                Err(std::io::Error::other("injected flush failure"))
+            } else {
+                Ok(())
+            }
+        }));
+    });
+}
+
 fn clear_flush_hook() {
     files::FLUSH_HOOK.with(|hook| *hook.borrow_mut() = None);
 }
@@ -2203,4 +2218,87 @@ fn start_empty_with_nothing_moved_yet_moves_the_files_and_lists_them() {
         "the files at their original names were moved, not left unreferenced"
     );
     assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+}
+
+#[test]
+fn a_flush_error_while_start_empty_archives_the_marker_never_leaves_a_silent_blank_database() {
+    // Phase 1 moved the database and the WAL; the record does not list them.
+    // start_empty then fails twice: once in its resume (which sends it to
+    // archive the marker) and once at flush number `second`, which can land
+    // on the marker's move. Whatever the pair, the next normal open must
+    // refuse or show the notice with the preserved files: never create a
+    // blank database without one.
+    let pairs: [&'static [usize]; 12] = [
+        &[1, 2],
+        &[1, 3],
+        &[1, 4],
+        &[1, 5],
+        &[2, 3],
+        &[2, 4],
+        &[2, 5],
+        &[3, 4],
+        &[3, 5],
+        &[3, 6],
+        &[4, 5],
+        &[4, 6],
+    ];
+    for pair in pairs {
+        let dir = Dir::new("marker-move");
+        fs::create_dir_all(&dir.0).unwrap();
+        fs::write(dir.db(), garbage()).unwrap();
+        fs::write(dir.0.join("state.db-wal"), b"wal bytes").unwrap();
+        fail_flush_number(3);
+        assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+        clear_flush_hook();
+
+        fail_flush_numbers(pair);
+        let reset = SqliteStateStore::start_empty(&dir.0, NOW);
+        clear_flush_hook();
+        drop(reset);
+
+        match SqliteStateStore::open_at(&dir.0, NOW) {
+            Err(_) => {}
+            Ok(opened) => {
+                let notice = opened
+                    .notice
+                    .unwrap_or_else(|| panic!("{pair:?}: a silent open"));
+                for name in [
+                    format!("state.db.broken-{STAMP}"),
+                    format!("state.db.broken-{STAMP}-wal"),
+                ] {
+                    assert!(notice.files.contains(&name), "{pair:?}: {notice:?}");
+                }
+            }
+        }
+        assert_eq!(
+            fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+            garbage(),
+            "{pair:?}"
+        );
+        assert_eq!(
+            fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
+            b"wal bytes",
+            "{pair:?}"
+        );
+    }
+}
+
+#[test]
+fn a_recovery_record_with_too_many_paths_is_unreadable_and_start_empty_handles_it() {
+    let dir = Dir::new("many-paths");
+    fs::create_dir_all(&dir.0).unwrap();
+    let paths: Vec<String> = (0..20_000)
+        .map(|i| format!("/x/state.db.broken-{i}"))
+        .collect();
+    let json = serde_json::json!({ "phase": 3, "time": STAMP, "paths": paths });
+    fs::write(dir.0.join("state.db.quarantine"), json.to_string()).unwrap();
+    assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    let notice = opened.notice.unwrap();
+    assert!(notice.files.len() <= 4, "{}", notice.files.len());
+    assert!(
+        notice
+            .files
+            .contains(&format!("state.db.quarantine.broken-{STAMP}"))
+    );
 }
