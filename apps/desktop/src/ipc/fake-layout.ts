@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The device layout in memory for tests and the `e2e` build. It keeps the
-// backend's bounds (at most 512 flipped nodes, none twice). The `e2e` build
+// backend's bounds (at most 512 flipped nodes, none twice, ids as the
+// backend parses them). The `e2e` build
 // keeps it in session storage, so a reload finds the open branches as a
 // restart does.
 
@@ -19,7 +20,18 @@ export interface FakeLayout extends LayoutClient {
   fail(failing: boolean): void;
 }
 
+/** Ids as `HostId::parse` and `ProjectId::parse` take them. */
+const ID = /^[A-Za-z0-9_-]{1,64}$/u;
+
 function check(branches: OpenBranchesSpec): void {
+  for (const node of branches.flipped) {
+    if (node.id !== null && !ID.test(node.id)) {
+      throw new SessionCommandError({
+        code: "invalid_argument",
+        message: `id ${JSON.stringify(node.id)} must be 1 to 64 letters, digits, '-' or '_'`,
+      });
+    }
+  }
   if (branches.flipped.length > MAX_FLIPPED) {
     throw new SessionCommandError({
       code: "invalid_argument",

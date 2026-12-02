@@ -21,11 +21,11 @@ import type {
   SnippetView,
   TriggerSetView,
 } from "@/ipc/index.ts";
-import type { AppShell } from "@/app/shell.ts";
+import { type AppShell, sessionHost } from "@/app/shell.ts";
 
 import { CloudImportDialog } from "./CloudImportDialog.tsx";
 import { type Editing, EditorDialog } from "./HostEditor.tsx";
-import type { HostNode, TabRef } from "./host-tree.ts";
+import { type HostNode, type TabRef, indexTree, revealOf, unlistedHosts } from "./host-tree.ts";
 import { HostTree } from "./HostTree.tsx";
 import { messageOf } from "./hosts-store.ts";
 import { ImportMenu } from "./ImportMenu.tsx";
@@ -34,6 +34,8 @@ import { searchHosts } from "./search.ts";
 export const THIS_COMPUTER = "This computer";
 /** Why Reveal active tab is unavailable. */
 export const NO_OPEN_TAB = "No tab is open";
+/** What Reveal active tab says when the tab has no row. */
+export const NO_TAB_ROW = "The active tab has no row in the host tree";
 
 const LOCAL: HostNode = { id: null, label: THIS_COMPUTER, guarded: false, saved: undefined };
 const NO_IDENTITIES: readonly IdentityView[] = [];
@@ -80,7 +82,9 @@ export function HostsPanel({
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Editing | undefined>();
   const [cloud, setCloud] = useState(false);
-  const deferredQuery = useDeferredValue(query);
+  const deferred = useDeferredValue(query);
+  // Clearing the search shows every host at once, so a reveal finds its row.
+  const deferredQuery = query.trim() ? deferred : "";
   const { hosts: saved } = state.view;
 
   // Search narrows the hosts, best match first; without one they go by name.
@@ -92,9 +96,48 @@ export function HostsPanel({
         : saved.toSorted((a, b) => a.label.localeCompare(b.label)),
     [saved, deferredQuery, store],
   );
+  // Each tab goes under the host its sessions run on (rule H1): a tab kept
+  // in Home whose panes all reach one saved host shows under that host,
+  // with no project there. The tab model needs a project, and Home is on
+  // This computer only, so a connection keeps Home as its placement until
+  // the host has projects (M2-08). O(panes).
+  const { tabRefs, hostLabels } = useMemo(() => {
+    const labels = new Map<string, string>();
+    const refs = tabs.map((tab): TabRef => {
+      if (tab.host !== null) return { id: tab.id, host: tab.host, project: tab.project };
+      const reached = paneIds(tab.root).map((id) =>
+        sessionHost(shell.workspace.terminal(id)?.spec),
+      );
+      const first = reached[0];
+      if (!first || reached.some((host) => host?.id !== first.id)) {
+        return { id: tab.id, host: null, project: tab.project };
+      }
+      if (!labels.has(first.id)) labels.set(first.id, first.label);
+      return { id: tab.id, host: first.id, project: null };
+    });
+    return { tabRefs: refs, hostLabels: labels };
+  }, [tabs, shell]);
+
   const hosts = useMemo<HostNode[]>(() => {
     const needle = deferredQuery.trim().toLowerCase();
     const local = !needle || THIS_COMPUTER.toLowerCase().includes(needle) ? [LOCAL] : [];
+    // A host that holds tabs but is not saved, or not read yet, keeps its
+    // tabs in reach under a row that says why.
+    const why =
+      state.status === "ready"
+        ? "This saved host was deleted"
+        : state.status === "failed"
+          ? `Saved hosts are unavailable: ${state.error ?? "unknown error"}`
+          : "The saved hosts are loading";
+    const unlisted = needle
+      ? []
+      : unlistedHosts(new Set(saved.map((host) => host.id)), tabRefs).map((id): HostNode => ({
+          id,
+          label: hostLabels.get(id) ?? "Saved host",
+          guarded: false,
+          saved: undefined,
+          gone: why,
+        }));
     return [
       ...local,
       ...matches.map((host) => ({
@@ -103,13 +146,9 @@ export function HostsPanel({
         guarded: host.guarded,
         saved: host,
       })),
+      ...unlisted,
     ];
-  }, [matches, deferredQuery]);
-
-  const tabRefs = useMemo<TabRef[]>(
-    () => tabs.map((tab) => ({ id: tab.id, host: tab.host, project: tab.project })),
-    [tabs],
-  );
+  }, [matches, deferredQuery, saved, tabRefs, hostLabels, state.status, state.error]);
   // A pane's session kind never changes, so the set follows the tabs. O(panes).
   const tmuxTabs = useMemo(
     () =>
@@ -148,7 +187,7 @@ export function HostsPanel({
   };
 
   const headerMenu = useMenu();
-  const active = tabs.find((tab) => tab.id === activeTabId);
+  const active = tabRefs.find((tab) => tab.id === activeTabId);
   const headerEntries: MenuEntry[] = [
     { label: "Expand all", icon: <ExpandAll />, run: () => shell.tree.expandAll() },
     {
@@ -156,8 +195,11 @@ export function HostsPanel({
       icon: <Reveal />,
       ...(active
         ? {
+            // A search would hide the tab's host, so a reveal clears it first.
             run: () => {
-              shell.revealActiveTab();
+              setQuery("");
+              const { host, project } = revealOf(indexTree(projects.projects, tabRefs), active);
+              shell.tree.reveal(host, project, active.id);
             },
           }
         : { reason: NO_OPEN_TAB }),
@@ -247,6 +289,14 @@ export function HostsPanel({
           Saved hosts are unavailable: {state.error}. The file is left as it is.
         </p>
       )}
+      {projects.status === "failed" && (
+        <div className="mx-2.5 mb-2 flex items-start gap-2 text-xs">
+          <p role="alert" className="flex-1 pt-1 text-error">
+            Projects are unavailable: {projects.error}
+          </p>
+          <Button onClick={() => void shell.projects.load()}>Retry</Button>
+        </div>
+      )}
       {query.trim() && matches.length === 0 && (
         <p className="px-4 py-2 text-faint">No host matches.</p>
       )}
@@ -256,8 +306,16 @@ export function HostsPanel({
         tabs={tabRefs}
         tree={shell.tree}
         tmuxTabs={tmuxTabs}
+        addProject={projects.status === "ready"}
+        missingReason={
+          projects.status === "ready"
+            ? "The project of these tabs was removed"
+            : projects.status === "failed"
+              ? `Projects are unavailable: ${projects.error ?? "unknown error"}`
+              : "The projects are loading"
+        }
         activeTab={activeTabId}
-        selectedProject={pickedProject ?? tabs.find((t) => t.id === activeTabId)?.project}
+        selectedProject={pickedProject ?? active?.project ?? undefined}
         localOs={shell.localOs}
         titleOf={(tabId) => {
           const tab = tabs.find((t) => t.id === tabId);
@@ -273,6 +331,7 @@ export function HostsPanel({
           onDone();
         }}
         onNewTerminal={newTerminal}
+        onRevealMissed={() => store.notify(NO_TAB_ROW)}
         hostMenu={hostMenu}
       />
       {empty && !query.trim() && (

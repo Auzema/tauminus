@@ -1335,17 +1335,6 @@ export class AppShell {
     return this.#opened(this.workspace.newTab(placement, spec));
   }
 
-  /**
-   * Opens exactly the host and the project of the active tab in the host
-   * tree, and returns the tab's id, or nothing with no tab open.
-   */
-  revealActiveTab(): string | undefined {
-    const active = this.workspace.activeTab;
-    if (!active) return undefined;
-    this.tree.reveal(active.host, active.project, active.id);
-    return active.id;
-  }
-
   /** Connects to a saved host in a new tab, or says why it cannot. */
   connectHost(host: HostView): void {
     const spec = specFor(host);
@@ -1576,6 +1565,22 @@ function savedHostId(spec: SessionSpec | undefined): string | undefined {
     spec?.kind === "tmux"
     ? spec.hostId
     : undefined;
+}
+
+/**
+ * The saved host a pane's session runs on, with the name the pane knows it
+ * by, also for a restored pane that could not open. This computer, a
+ * serial port and a connection typed in by hand give nothing.
+ */
+export function sessionHost(
+  spec: SessionSpec | undefined,
+): { readonly id: string; readonly label: string } | undefined {
+  const id = savedHostId(spec);
+  if (id !== undefined && spec && "label" in spec) return { id, label: spec.label };
+  if (spec?.kind === "unavailable" && spec.saved.kind === "host") {
+    return { id: spec.saved.hostId, label: spec.label };
+  }
+  return undefined;
 }
 
 /** A restored pane that opens nothing and says why. */

@@ -3,32 +3,52 @@
 
 // The sidebar's host tree as a flat list of visible rows (spec 7.4, 7.5):
 // This computer first, then saved hosts; a host's projects under it; a
-// project's tabs under the project. Each row knows its level, its place
+// project's tabs under the project, and the tabs outside a listed project
+// in a place row under their host. Each row knows its level, its place
 // among its siblings and its parent row, which is what an ARIA tree with
 // flat rows and a virtual list both need.
 //
 // Cost: `indexTree` is O(P + T) for P projects and T tabs. `treeRows` is
 // O(H + V) for H hosts and V visible rows: a closed branch costs nothing
-// below it. `keyAction` is O(1) and `firstVisible` O(log n).
+// below it. `keyAction` and `revealOf` are O(1), `firstVisible` O(log n)
+// and `unlistedHosts` O(T).
 
 import type { HostView, ProjectView } from "@/ipc/index.ts";
 
 import { type NodeKey, hostKey, projectKey } from "./tree-state.ts";
 
-/** A host row: This computer has no id and no saved host behind it. */
+/**
+ * A host row: This computer has no id and no saved host behind it. `gone`
+ * says why a host that holds tabs is not in the saved hosts, such as a
+ * deleted host; such a row has no actions.
+ */
 export interface HostNode {
   readonly id: string | null;
   readonly label: string;
   readonly guarded: boolean;
   readonly saved: HostView | undefined;
+  readonly gone?: string | undefined;
 }
 
-/** What the tree needs of a tab. */
+/**
+ * What the tree needs of a tab: the host its sessions run on and its
+ * project there. `project` is null for a tab that runs on a saved host and
+ * belongs to no project of it, such as a connection opened from the host's
+ * menu before the host has projects.
+ */
 export interface TabRef {
   readonly id: string;
   readonly host: string | null;
-  readonly project: string;
+  readonly project: string | null;
 }
+
+/**
+ * A row under a host that holds tabs outside its listed projects: `none`
+ * for tabs with no project on the host, `missing` for tabs whose project is
+ * not in the list (removed, or the list could not be read). It is always
+ * open, so such a tab is never out of reach.
+ */
+export type PlaceKind = "none" | "missing";
 
 interface RowBase {
   readonly key: string;
@@ -49,7 +69,18 @@ export type Row =
       readonly open: boolean;
       readonly tmux: boolean;
     })
-  | (RowBase & { readonly kind: "tab"; readonly project: ProjectView; readonly tab: TabRef })
+  | (RowBase & {
+      readonly kind: "place";
+      readonly host: HostNode;
+      readonly place: PlaceKind;
+      readonly open: true;
+    })
+  | (RowBase & {
+      readonly kind: "tab";
+      readonly host: HostNode;
+      readonly project: ProjectView | undefined;
+      readonly tab: TabRef;
+    })
   | (RowBase & { readonly kind: "addProject"; readonly host: HostNode })
   | (RowBase & {
       readonly kind: "newTerminal";
@@ -60,42 +91,58 @@ export type Row =
 /** A row's height on a coarse pointer, where its buttons are 40 px targets. */
 export const COARSE_ROW = 44;
 
+/** Row heights in pixels by level: host 32, project 30, tab 28. */
+export const ROW_HEIGHT = { 1: 32, 2: 30, 3: 28 } as const;
+
 /**
- * Row heights in pixels, for the virtual list: host 32, project 30, the
- * rest 28; every row 44 on a coarse pointer.
+ * A row's height in pixels, for the virtual list: by its level, and 44 for
+ * every row on a coarse pointer. The rows draw the same heights in px.
  */
 export function rowHeight(row: Row, coarse = false): number {
-  if (coarse) return COARSE_ROW;
-  if (row.kind === "host") return 32;
-  if (row.kind === "project") return 30;
-  return 28;
+  return coarse ? COARSE_ROW : ROW_HEIGHT[row.level];
 }
 
-/** Projects by host and tabs by project, built once per change. */
+/**
+ * Projects by host, and tabs by where they go: a listed project, no
+ * project on their host, or a project that is not listed. Built once per
+ * change.
+ */
 export interface TreeIndex {
   readonly projects: ReadonlyMap<string, readonly ProjectView[]>;
   readonly tabs: ReadonlyMap<string, readonly TabRef[]>;
+  /** `host/project` of every listed project. */
+  readonly listed: ReadonlySet<string>;
+  /** Tabs by host, for each place. */
+  readonly places: Readonly<Record<PlaceKind, ReadonlyMap<string, readonly TabRef[]>>>;
 }
 
 const where = (host: string | null, project: string) => `${host ?? ""}/${project}`;
 
-/** Groups projects by host, keeping their order, and tabs by project. O(P + T). */
+function push<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+}
+
+/** Groups projects by host, keeping their order, and tabs by where they go. O(P + T). */
 export function indexTree(projects: readonly ProjectView[], tabs: readonly TabRef[]): TreeIndex {
   const byHost = new Map<string, ProjectView[]>();
+  const listed = new Set<string>();
   for (const project of projects) {
-    const key = project.host ?? "";
-    const list = byHost.get(key);
-    if (list) list.push(project);
-    else byHost.set(key, [project]);
+    push(byHost, project.host ?? "", project);
+    listed.add(where(project.host, project.id));
   }
   const byProject = new Map<string, TabRef[]>();
+  const none = new Map<string, TabRef[]>();
+  const missing = new Map<string, TabRef[]>();
   for (const tab of tabs) {
-    const key = where(tab.host, tab.project);
-    const list = byProject.get(key);
-    if (list) list.push(tab);
-    else byProject.set(key, [tab]);
+    const host = tab.host ?? "";
+    if (tab.project === null) push(none, host, tab);
+    else if (listed.has(where(tab.host, tab.project))) {
+      push(byProject, where(tab.host, tab.project), tab);
+    } else push(missing, host, tab);
   }
-  return { projects: byHost, tabs: byProject };
+  return { projects: byHost, tabs: byProject, listed, places: { none, missing } };
 }
 
 export function projectsOf(index: TreeIndex, host: string | null): readonly ProjectView[] {
@@ -107,15 +154,52 @@ export function tabsOf(index: TreeIndex, project: ProjectView): readonly TabRef[
 }
 
 /**
+ * What a reveal of `tab` opens: its host, and its project when the tab
+ * sits in a listed project. A tab in a place needs only its host. O(1).
+ */
+export function revealOf(
+  index: TreeIndex,
+  tab: TabRef,
+): { readonly host: string | null; readonly project: string | undefined } {
+  const listed = tab.project !== null && index.listed.has(where(tab.host, tab.project));
+  return { host: tab.host, project: listed ? (tab.project ?? undefined) : undefined };
+}
+
+/**
+ * The saved hosts that tabs run on but that are not in `saved`, each once,
+ * in tab order. O(T).
+ */
+export function unlistedHosts(saved: ReadonlySet<string>, tabs: readonly TabRef[]): string[] {
+  const seen = new Set<string>();
+  for (const tab of tabs) {
+    if (tab.host !== null && !saved.has(tab.host)) seen.add(tab.host);
+  }
+  return [...seen];
+}
+
+export interface TreeOptions {
+  /** Tabs that hold a tmux pane. */
+  readonly tmuxTabs?: ReadonlySet<string>;
+  /**
+   * Whether a host with no project shows Add project. Off while the
+   * projects are not in, since a host's projects are then unknown.
+   */
+  readonly addProject?: boolean;
+}
+
+const NONE: ReadonlySet<string> = new Set();
+const PLACES: readonly PlaceKind[] = ["none", "missing"];
+
+/**
  * The visible rows. A host with no project shows Add project; an open
- * project with no tab shows New terminal. `tmuxTabs` names the tabs that
- * hold a tmux pane.
+ * project with no tab shows New terminal. Tabs outside a listed project
+ * show under their host in a place row, so no tab drops out of the tree.
  */
 export function treeRows(
   hosts: readonly HostNode[],
   index: TreeIndex,
   isOpen: (key: NodeKey) => boolean,
-  tmuxTabs: ReadonlySet<string> = new Set(),
+  { tmuxTabs = NONE, addProject = true }: TreeOptions = {},
 ): Row[] {
   const rows: Row[] = [];
   hosts.forEach((host, h) => {
@@ -133,19 +217,40 @@ export function treeRows(
     });
     if (!open) return;
     const projects = projectsOf(index, host.id);
-    if (projects.length === 0) {
+    const places = PLACES.flatMap((place) => {
+      const tabs = index.places[place].get(host.id ?? "");
+      return tabs ? [{ place, tabs }] : [];
+    });
+    const adds = projects.length === 0 && addProject && host.gone === undefined ? 1 : 0;
+    const size = projects.length + adds + places.length;
+    let pos = 0;
+    const pushTabs = (tabs: readonly TabRef[], parent: number, project?: ProjectView) => {
+      tabs.forEach((tab, t) => {
+        rows.push({
+          kind: "tab",
+          key: `t:${tab.id}`,
+          level: 3,
+          pos: t + 1,
+          size: tabs.length,
+          parent,
+          host,
+          project,
+          tab,
+        });
+      });
+    };
+    if (adds === 1) {
       rows.push({
         kind: "addProject",
         key: `a:${host.id ?? ""}`,
         level: 2,
-        pos: 1,
-        size: 1,
+        pos: ++pos,
+        size,
         parent: hostAt,
         host,
       });
-      return;
     }
-    projects.forEach((project, p) => {
+    for (const project of projects) {
       const projectAt = rows.length;
       const tabs = tabsOf(index, project);
       const projectOpen = isOpen(projectKey(project.id));
@@ -153,15 +258,15 @@ export function treeRows(
         kind: "project",
         key: projectKey(project.id),
         level: 2,
-        pos: p + 1,
-        size: projects.length,
+        pos: ++pos,
+        size,
         parent: hostAt,
         host,
         project,
         open: projectOpen,
         tmux: tabs.some((tab) => tmuxTabs.has(tab.id)),
       });
-      if (!projectOpen) return;
+      if (!projectOpen) continue;
       if (tabs.length === 0) {
         rows.push({
           kind: "newTerminal",
@@ -173,21 +278,23 @@ export function treeRows(
           host,
           project,
         });
-        return;
-      }
-      tabs.forEach((tab, t) => {
-        rows.push({
-          kind: "tab",
-          key: `t:${tab.id}`,
-          level: 3,
-          pos: t + 1,
-          size: tabs.length,
-          parent: projectAt,
-          project,
-          tab,
-        });
+      } else pushTabs(tabs, projectAt, project);
+    }
+    for (const { place, tabs } of places) {
+      const placeAt = rows.length;
+      rows.push({
+        kind: "place",
+        key: `${place === "none" ? "x" : "m"}:${host.id ?? ""}`,
+        level: 2,
+        pos: ++pos,
+        size,
+        parent: hostAt,
+        host,
+        place,
+        open: true,
       });
-    });
+      pushTabs(tabs, placeAt);
+    }
   });
   return rows;
 }
@@ -209,7 +316,9 @@ export function keyAction(rows: readonly Row[], index: number, key: string): Key
   const row = rows[index];
   if (!row) return undefined;
   const last = rows.length - 1;
-  const branch = row.kind === "host" || row.kind === "project";
+  // A place is always open: it has children but does not close.
+  const toggles = row.kind === "host" || row.kind === "project";
+  const branch = toggles || row.kind === "place";
   switch (key) {
     case "ArrowDown":
       return { kind: "focus", index: Math.min(index + 1, last) };
@@ -221,10 +330,10 @@ export function keyAction(rows: readonly Row[], index: number, key: string): Key
       return { kind: "focus", index: last };
     case "ArrowRight":
       if (!branch) return undefined;
-      if (!row.open) return { kind: "toggle", index };
+      if (toggles && !row.open) return { kind: "toggle", index };
       return rows[index + 1]?.parent === index ? { kind: "focus", index: index + 1 } : undefined;
     case "ArrowLeft":
-      if (branch && row.open) return { kind: "toggle", index };
+      if (toggles && row.open) return { kind: "toggle", index };
       return row.parent >= 0 ? { kind: "focus", index: row.parent } : undefined;
     case "Enter":
     case " ":

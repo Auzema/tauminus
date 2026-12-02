@@ -7,7 +7,7 @@
 // hosts in `src/ipc/fake.ts`.
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
-import { HOSTS, TEN_HOSTS } from "./fixtures/index.ts";
+import { GROUPS, HOSTS, TEN_HOSTS } from "./fixtures/index.ts";
 import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
 const sidebar = (page: Page) => frame(page).sidebar;
@@ -196,6 +196,23 @@ test.describe("saved hosts", () => {
     await expect(frame(page).focusedPane).toHaveAttribute("data-guarded", "true");
     await expect(frame(page).tab({ name: /^PROD db/ })).toBeVisible();
     await expect(page.getByTestId("prod-status")).toContainText("PROD · db");
+    // The connection sits under its saved host, prod tag in sight, and not under Home.
+    const tree = frame(page).hostTree;
+    const rows = await levels(page);
+    const at = rows.indexOf("1:db");
+    expect(rows.slice(at, at + 4)).toEqual([
+      "1:db",
+      "2:Add project",
+      "2:No project",
+      expect.stringMatching(/^3:/u),
+    ]);
+    // Connect from the host's menu leaves the host open.
+    await expect(frame(page).host("db")).toHaveAttribute("aria-expanded", "true");
+    const tab = tree
+      .getByRole("treeitem", { name: "db", exact: true })
+      .and(page.locator('[aria-level="3"]'));
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(frame(page).host("db").getByText("prod", { exact: true })).toBeVisible();
 
     await page.keyboard.type("rm -rf /srv");
     await expect(focusedScreen(page)).toContainText("$ rm -rf /srv");
@@ -336,6 +353,10 @@ test.describe("host tree", () => {
     expect(await expanded(page)).toEqual(["This computer", ...saved]);
     await expect(frame(page).host("prod-web").getByText("prod", { exact: true })).toBeVisible();
     await expect(frame(page).host("staging").getByText("prod", { exact: true })).toHaveCount(0);
+    // Groups organise the editor; the tree shows no group heading.
+    await Promise.all(
+      GROUPS.map((group) => expect(frame(page).hostTree).not.toContainText(group.name)),
+    );
   });
 
   test("selects a project on a click and opens its tabs only from its chevron", async ({

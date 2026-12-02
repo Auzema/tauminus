@@ -12,8 +12,11 @@ import {
   firstVisible,
   indexTree,
   keyAction,
+  revealOf,
+  rowHeight,
   rowOffsets,
   treeRows,
+  unlistedHosts,
 } from "./host-tree.ts";
 import { hostKey, projectKey } from "./tree-state.ts";
 
@@ -93,7 +96,9 @@ describe("treeRows", () => {
   });
 
   it("marks a project with a tmux tab", () => {
-    const rows = treeRows([WEB], indexTree(PROJECTS, TABS), opened(), new Set(["t3"]));
+    const rows = treeRows([WEB], indexTree(PROJECTS, TABS), opened(), {
+      tmuxTabs: new Set(["t3"]),
+    });
     expect(rows.filter((r) => r.kind === "project").map((r) => [r.key, r.tmux])).toEqual([
       ["p:api", true],
       ["p:ui", false],
@@ -106,6 +111,95 @@ describe("treeRows", () => {
     const tabs: TabRef[] = [{ id: "only", host: "db", project: "x" }];
     const rows = treeRows([WEB, DB], indexTree(projects, tabs), () => true);
     expect(summary(rows)).toEqual(["1:h:web", "2:p:x", "3:n:x", "1:h:db", "2:p:x", "3:t:only"]);
+  });
+});
+
+describe("tabs outside a listed project", () => {
+  const tabs: TabRef[] = [
+    ...TABS,
+    // Connected to web from its menu: no project on web.
+    { id: "ssh", host: "web", project: null },
+    // Its project was removed.
+    { id: "gone", host: "web", project: "old" },
+    { id: "local", host: null, project: "removed" },
+  ];
+  const index = indexTree(PROJECTS, tabs);
+
+  it("shows them under their host in No project and Missing project, always open", () => {
+    const rows = treeRows([LOCAL, WEB, DB], index, opened());
+    expect(summary(rows)).toEqual([
+      "1:h:",
+      "2:p:home",
+      "2:m:",
+      "3:t:local",
+      "1:h:web",
+      "2:p:api",
+      "2:p:ui",
+      "2:x:web",
+      "3:t:ssh",
+      "2:m:web",
+      "3:t:gone",
+      "1:h:db",
+      "2:a:db",
+    ]);
+    const web = rows.findIndex((r) => r.key === "h:web");
+    expect(rows.filter((r) => r.parent === web).map((r) => [r.pos, r.size])).toEqual([
+      [1, 4],
+      [2, 4],
+      [3, 4],
+      [4, 4],
+    ]);
+    const place = rows.findIndex((r) => r.key === "x:web");
+    expect(rows[place]).toMatchObject({ kind: "place", place: "none", open: true });
+    expect(rows[place + 1]).toMatchObject({ parent: place, pos: 1, size: 1 });
+  });
+
+  it("keeps them under a closed project's host, and hides them only with the host", () => {
+    const rows = treeRows([WEB], index, (key) => key !== hostKey("web"));
+    expect(summary(rows)).toEqual(["1:h:web"]);
+  });
+
+  it("puts them under a host with no project next to Add project", () => {
+    const rows = treeRows([DB], indexTree([], [{ id: "s", host: "db", project: null }]), opened());
+    expect(summary(rows)).toEqual(["1:h:db", "2:a:db", "2:x:db", "3:t:s"]);
+    expect(rows[1]).toMatchObject({ pos: 1, size: 2 });
+  });
+
+  it("leaves out Add project while the projects are not in", () => {
+    const rows = treeRows([DB], indexTree([], []), opened(), { addProject: false });
+    expect(summary(rows)).toEqual(["1:h:db"]);
+  });
+
+  it("moves into and out of a place with Right and Left, which never close it", () => {
+    const rows = treeRows([WEB], index, opened());
+    const place = rows.findIndex((r) => r.key === "x:web");
+    expect(keyAction(rows, place, "ArrowRight")).toEqual({ kind: "focus", index: place + 1 });
+    expect(keyAction(rows, place, "ArrowLeft")).toEqual({ kind: "focus", index: 0 });
+  });
+
+  it("reveals the project of a listed tab and only the host of the others", () => {
+    expect(revealOf(index, { id: "t2", host: "web", project: "api" })).toEqual({
+      host: "web",
+      project: "api",
+    });
+    expect(revealOf(index, { id: "ssh", host: "web", project: null })).toEqual({
+      host: "web",
+      project: undefined,
+    });
+    expect(revealOf(index, { id: "gone", host: "web", project: "old" })).toEqual({
+      host: "web",
+      project: undefined,
+    });
+  });
+
+  it("names the hosts that hold tabs but are not saved, once each", () => {
+    const held: TabRef[] = [
+      { id: "a", host: "lost", project: null },
+      { id: "b", host: "web", project: null },
+      { id: "c", host: "lost", project: "x" },
+      { id: "d", host: null, project: "home" },
+    ];
+    expect(unlistedHosts(new Set(["web"]), held)).toEqual(["lost"]);
   });
 });
 
@@ -168,6 +262,18 @@ describe("virtual rows", () => {
     expect(firstVisible(offsets, 32)).toBe(1);
     expect(firstVisible(offsets, 93)).toBe(2);
     expect(firstVisible(offsets, 1e9)).toBe(rows.length - 1);
+  });
+
+  it("gives every row the height of its level, as the rows draw it", () => {
+    const rows = treeRows([LOCAL, DB], indexTree(PROJECTS, TABS), opened("p:home"));
+    expect(rows.map((r) => `${r.kind}:${rowHeight(r)}`)).toEqual([
+      "host:32",
+      "project:30",
+      "tab:28",
+      "host:32",
+      "addProject:30",
+    ]);
+    expect(rows.every((r) => rowHeight(r, true) === 44)).toBe(true);
   });
 
   it("agrees with a linear scan on every offset", () => {

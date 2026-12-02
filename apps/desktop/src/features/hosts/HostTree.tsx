@@ -11,7 +11,12 @@
 // size, so the tree reads as a tree and a virtual list can drop the rows
 // out of view: above 500 visible rows only the rows in view, plus a few,
 // are in the DOM. One row takes focus (roving tabindex); Up, Down, Left,
-// Right, Home and End move it, Enter and Space act on it.
+// Right, Home and End move it, Enter and Space act on it. That row stays
+// in the DOM when it scrolls out of the virtual slice, and when it
+// vanishes, as a collapse hides it, its nearest shown ancestor takes over.
+//
+// A tab outside a listed project shows under its host in a place row (No
+// project or Missing project), so no tab drops out of the tree (rule S6).
 
 import {
   type KeyboardEvent,
@@ -42,6 +47,7 @@ import {
   Plus,
   Server,
   TerminalMark,
+  Warning,
   WindowsMark,
 } from "@/design/icons.tsx";
 import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
@@ -51,6 +57,7 @@ import type { LocalOs } from "@/app/shell.ts";
 
 import {
   type HostNode,
+  type PlaceKind,
   type Row,
   type TabRef,
   firstVisible,
@@ -69,7 +76,24 @@ const OVERSCAN = 10;
 const FALLBACK_HEIGHT = 800;
 
 /** Why Add project is unavailable until the project dialog exists. */
-export const NO_ADD_PROJECT = "The project dialog arrives with M2-08";
+export const NO_ADD_PROJECT = "Adding a project is not available yet";
+
+/** The names of the place rows under a host. */
+export const PLACE_LABEL: Readonly<Record<PlaceKind, string>> = {
+  none: "No project",
+  missing: "Missing project",
+};
+
+const COARSE_QUERY = "(pointer: coarse)";
+
+/** Follows the pointer kind, which changes when a touch screen is attached or detached. */
+function subscribeCoarse(listener: () => void): () => void {
+  const query = window.matchMedia?.(COARSE_QUERY);
+  query?.addEventListener("change", listener);
+  return () => query?.removeEventListener("change", listener);
+}
+
+const coarseNow = () => window.matchMedia?.(COARSE_QUERY).matches ?? false;
 
 /** A tab's title as its terminal keeps it. */
 export interface TitleSource {
@@ -85,6 +109,10 @@ export interface HostTreeProps {
   tree: TreeState;
   /** Tabs that hold a tmux pane. */
   tmuxTabs?: ReadonlySet<string>;
+  /** Whether a host with no project shows Add project; off while the projects are not in. */
+  addProject?: boolean;
+  /** Why tabs sit in Missing project: the project was removed, or the list is not in. */
+  missingReason?: string;
   activeTab: string | undefined;
   selectedProject: string | undefined;
   localOs: LocalOs;
@@ -92,10 +120,29 @@ export interface HostTreeProps {
   onSelectProject: (project: ProjectView) => void;
   onActivateTab: (tabId: string) => void;
   onNewTerminal: (project: ProjectView) => void;
+  /** A reveal asked for a tab that has no row, such as one on a host search hides. */
+  onRevealMissed?: (tabId: string) => void;
   hostMenu: (host: HostNode) => readonly MenuEntry[];
 }
 
 const NO_TMUX: ReadonlySet<string> = new Set();
+const noop = () => {};
+
+/** The event started in the row's own DOM, not in a portal it renders. */
+function inRow(event: { currentTarget: Element; target: EventTarget }): boolean {
+  return event.target instanceof Node && event.currentTarget.contains(event.target);
+}
+
+/** The keys of the row at `at` and of its ancestors, nearest first. O(depth). */
+function pathOf(rows: readonly Row[], at: number): string[] {
+  const path: string[] = [];
+  for (let i = at; i >= 0; i = rows[i]?.parent ?? -1) {
+    const row = rows[i];
+    if (!row) break;
+    path.push(row.key);
+  }
+  return path;
+}
 
 export function HostTree({
   hosts,
@@ -103,6 +150,8 @@ export function HostTree({
   tabs,
   tree,
   tmuxTabs = NO_TMUX,
+  addProject = true,
+  missingReason = "The project of these tabs is not in the list",
   activeTab,
   selectedProject,
   localOs,
@@ -110,20 +159,29 @@ export function HostTree({
   onSelectProject,
   onActivateTab,
   onNewTerminal,
+  onRevealMissed = noop,
   hostMenu,
 }: HostTreeProps) {
   const open = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const index = useMemo(() => indexTree(projects, tabs), [projects, tabs]);
   const rows = useMemo(
-    () => treeRows(hosts, index, (key) => open.isOpen(key), tmuxTabs),
-    [hosts, index, open, tmuxTabs],
+    () => treeRows(hosts, index, (key) => open.isOpen(key), { tmuxTabs, addProject }),
+    [hosts, index, open, tmuxTabs, addProject],
   );
+  // Row index by key, for the tab stop and for keys. O(V) per change.
+  const at = useMemo(() => new Map(rows.map((row, i) => [row.key, i])), [rows]);
   const box = useRef<HTMLDivElement>(null);
+  const notesId = useId();
   const [view, setView] = useState({ top: 0, height: 0 });
-  const [focusKey, setFocusKey] = useState<string | undefined>();
+  // The focused row's key, and its ancestors' keys nearest first, as of
+  // when it took the focus.
+  const [focus, setFocus] = useState<{ key: string; path: readonly string[] } | undefined>();
+  const focusKey = focus?.key;
+  // A row had focus last; a row that vanishes then hands focus on.
+  const hadFocus = useRef(false);
 
   // A coarse pointer makes every row taller; the virtual list must know.
-  const [coarse] = useState(() => window.matchMedia?.("(pointer: coarse)").matches ?? false);
+  const coarse = useSyncExternalStore(subscribeCoarse, coarseNow);
   const virtual = rows.length > VIRTUAL_AT;
   const offsets = useMemo(() => (virtual ? rowOffsets(rows, coarse) : []), [rows, virtual, coarse]);
   let start = 0;
@@ -134,11 +192,24 @@ export function HostTree({
     end = Math.min(rows.length, firstVisible(offsets, view.top + height) + 1 + OVERSCAN);
   }
 
-  // The row that holds the tab stop: the focused one, else the first.
-  const focusAt = Math.max(
-    0,
-    rows.findIndex((row) => row.key === focusKey),
-  );
+  // The row that holds the tab stop: the focused one; when it is gone, as
+  // a collapse hides it, its nearest ancestor still shown; else the first.
+  const focusShown = focusKey !== undefined && at.has(focusKey);
+  let focusAt = focusKey === undefined ? undefined : at.get(focusKey);
+  for (const key of focus?.path ?? []) {
+    if (focusAt !== undefined) break;
+    focusAt = at.get(key);
+  }
+  focusAt ??= 0;
+
+  // The focused row is gone: when the focus went with it, its stand-in
+  // takes the focus, and its onFocus then makes it the focused row.
+  useLayoutEffect(() => {
+    if (focusShown || !hadFocus.current) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    box.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.focus();
+  });
 
   useEffect(() => {
     const el = box.current;
@@ -151,40 +222,48 @@ export function HostTree({
   }, []);
 
   // What the last render drew, for the handlers that run after a change.
-  const drawn = useRef({ rows, offsets });
+  const drawn = useRef({ at, offsets });
   useLayoutEffect(() => {
-    drawn.current = { rows, offsets };
+    drawn.current = { at, offsets };
   });
 
   /**
    * Makes `key` the tab stop, brings its row into view and, when asked,
    * focuses it. A virtual list renders the row first: it scrolls to the
-   * row's offset and renders before it looks for the row.
+   * row's offset and renders before it looks for the row. Returns whether
+   * the row exists.
    */
-  const bringIntoView = (key: string, focus: boolean) => {
+  const bringIntoView = (key: string, andFocus: boolean): boolean => {
     // Renders any change of the tree first, such as the branches a reveal opened.
-    flushSync(() => setFocusKey(key));
+    flushSync(() => setFocus((old) => ({ key, path: old?.key === key ? old.path : [] })));
     const el = box.current;
-    if (!el) return;
+    const row = drawn.current.at.get(key);
+    if (!el || row === undefined) return false;
     const find = () => el.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
     let node = find();
-    if (!node) {
-      const at = drawn.current.rows.findIndex((row) => row.key === key);
-      const top = drawn.current.offsets[at];
-      if (at < 0 || top === undefined) return;
+    const top = drawn.current.offsets[row];
+    if (!node && top !== undefined) {
       el.scrollTop = Math.max(0, top - el.clientHeight / 2);
       flushSync(() => setView({ top: el.scrollTop, height: el.clientHeight }));
       node = find();
     }
     node?.scrollIntoView?.({ block: "nearest" });
-    if (focus) node?.focus();
+    if (andFocus) node?.focus();
+    return true;
   };
 
   // A reveal asks for a tab's row; the branches it opened render first.
-  useEffect(() => tree.onReveal((tabId) => bringIntoView(`t:${tabId}`, false)));
+  // One subscription per tree; the ref reads this render's handlers.
+  const onReveal = useRef((_tabId: string) => {});
+  useLayoutEffect(() => {
+    onReveal.current = (tabId) => {
+      if (!bringIntoView(`t:${tabId}`, false)) onRevealMissed(tabId);
+    };
+  });
+  useEffect(() => tree.onReveal((tabId) => onReveal.current(tabId)), [tree]);
 
-  const moveTo = (at: number) => {
-    const row = rows[at];
+  const moveTo = (to: number) => {
+    const row = rows[to];
     if (row) bringIntoView(row.key, true);
   };
 
@@ -203,6 +282,7 @@ export function HostTree({
         onNewTerminal(row.project);
         return;
       case "addProject":
+      case "place":
         return;
     }
   };
@@ -211,8 +291,8 @@ export function HostTree({
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
     // Keys on a row's buttons stay with the buttons.
     if (event.target !== event.currentTarget) return;
-    const at = rows.findIndex((row) => row.key === event.currentTarget.dataset["key"]);
-    const action = keyAction(rows, at, event.key);
+    const from = at.get(event.currentTarget.dataset["key"] ?? "") ?? -1;
+    const action = keyAction(rows, from, event.key);
     if (!action) return;
     event.preventDefault();
     const row = rows[action.index];
@@ -222,14 +302,34 @@ export function HostTree({
     else activate(row);
   };
 
+  // Descriptions live outside the rows, so a row's text is its name only.
+  const notes: ReactNode[] = [];
+  const note = (id: string, text: string) => {
+    notes.push(
+      <span key={id} id={id}>
+        {text}
+      </span>,
+    );
+    return id;
+  };
+
+  // The row with the tab stop stays in the DOM out of view, at its own
+  // offset, so a scroll keeps both the focus and the way back into the tree.
+  const outside = virtual && (focusAt < start || focusAt >= end);
+  const order: { i: number; floating?: number }[] = [];
+  if (outside && focusAt < start) order.push({ i: focusAt, floating: offsets[focusAt] ?? 0 });
+  for (let i = start; i < end; i++) order.push({ i });
+  if (outside && focusAt >= end) order.push({ i: focusAt, floating: offsets[focusAt] ?? 0 });
   const items: ReactNode[] = [];
-  for (let i = start; i < end; i++) {
+  for (const { i, floating } of order) {
     const row = rows[i];
     if (!row) continue;
+    const noteId = `${notesId}-${row.key}`;
     const common = {
       row,
       focusable: i === focusAt,
-      onFocus: () => setFocusKey(row.key),
+      floating,
+      onFocus: () => setFocus({ key: row.key, path: pathOf(rows, i) }),
       onKeyDown,
     };
     switch (row.kind) {
@@ -239,24 +339,62 @@ export function HostTree({
             key={row.key}
             {...common}
             row={row}
+            description={row.host.gone && note(`${noteId}-gone`, row.host.gone)}
             localOs={localOs}
             menu={hostMenu}
             onToggle={() => tree.toggle(row.key)}
           />,
         );
         break;
-      case "project":
+      case "project": {
+        // Marks say what a closed tab list holds; an open one shows it.
+        const herdr = !row.open && row.project.origin.kind === "herdr";
+        const tmux = !row.open && row.tmux;
         items.push(
           <ProjectRow
             key={row.key}
             {...common}
             row={row}
+            herdr={herdr ? `From Herdr on ${row.host.label}` : undefined}
+            tmux={tmux ? "Has tmux tabs" : undefined}
+            description={describedBy(
+              herdr && note(`${noteId}-herdr`, `From Herdr on ${row.host.label}`),
+              tmux && note(`${noteId}-tmux`, "Has tmux tabs"),
+            )}
             selected={row.project.id === selectedProject}
             onSelect={() => onSelectProject(row.project)}
             onToggle={() => tree.toggle(row.key)}
           />,
         );
         break;
+      }
+      case "place": {
+        const why =
+          row.place === "none"
+            ? `These tabs run on ${row.host.label} and belong to no project there`
+            : missingReason;
+        items.push(
+          <Item
+            key={row.key}
+            {...common}
+            label={PLACE_LABEL[row.place]}
+            expanded
+            description={note(`${noteId}-why`, why)}
+            className={row.place === "missing" ? "text-error" : "text-muted"}
+          >
+            <span className="w-3.5 shrink-0" />
+            {row.place === "missing" ? (
+              <Warning className="shrink-0" />
+            ) : (
+              <Folder className="shrink-0 text-faint" />
+            )}
+            <span className="min-w-0 truncate" data-tip={why}>
+              {PLACE_LABEL[row.place]}
+            </span>
+          </Item>,
+        );
+        break;
+      }
       case "tab":
         items.push(
           <TabRow
@@ -304,7 +442,14 @@ export function HostTree({
         aria-label="Hosts and projects"
         tabIndex={-1}
         data-virtual={virtual || undefined}
-        className="flex flex-col outline-none"
+        className="relative flex flex-col outline-none"
+        onFocus={() => {
+          hadFocus.current = true;
+        }}
+        onBlur={(event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && !event.currentTarget.contains(next)) hadFocus.current = false;
+        }}
         style={
           total === undefined
             ? undefined
@@ -313,6 +458,7 @@ export function HostTree({
       >
         {items}
       </div>
+      <div hidden>{notes}</div>
     </div>
   );
 }
@@ -326,6 +472,8 @@ interface MenuTrigger {
 
 interface RowProps {
   focusable: boolean;
+  /** The row's offset when it is drawn out of the virtual slice. */
+  floating?: number | undefined;
   onFocus: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
 }
@@ -333,7 +481,8 @@ interface RowProps {
 interface ItemProps extends RowProps {
   row: Row;
   label: string;
-  description?: string | undefined;
+  /** Ids of the elements that describe the row. */
+  description?: string | false | undefined;
   onActivate?: () => void;
   disabledReason?: string;
   expanded?: boolean;
@@ -343,10 +492,17 @@ interface ItemProps extends RowProps {
   children: ReactNode;
 }
 
+/**
+ * Row heights in px, so the rows keep the heights the virtual list sums
+ * (`rowHeight` in host-tree.ts) at any root font size.
+ */
+const HEIGHT = { 1: "h-[32px]", 2: "h-[30px]", 3: "h-[28px]" } as const;
+
 /** One treeitem: its indent, the guides of its parents, and its content. */
 function Item({
   row,
   focusable,
+  floating,
   onFocus,
   onKeyDown,
   label,
@@ -360,8 +516,6 @@ function Item({
   children,
 }: ItemProps) {
   const reasonId = useId();
-  // Kept equal to rowHeight in host-tree.ts, which the virtual list sums.
-  const height = row.level === 1 ? "h-8" : row.level === 2 ? "h-[30px]" : "h-7";
   return (
     <div
       role="treeitem"
@@ -370,7 +524,7 @@ function Item({
       aria-posinset={row.pos}
       aria-setsize={row.size}
       aria-label={label}
-      aria-describedby={describedBy(description, disabledReason && reasonId)}
+      aria-describedby={describedBy(description || undefined, disabledReason && reasonId)}
       aria-expanded={expanded}
       aria-selected={selected}
       aria-disabled={disabledReason ? true : undefined}
@@ -379,23 +533,35 @@ function Item({
       onFocus={(event) => {
         if (event.target === event.currentTarget) onFocus();
       }}
-      onClick={onActivate}
+      // The row's menu renders in a portal, and React bubbles its events
+      // here: only events from the row's own DOM act on the row.
+      onClick={(event) => {
+        if (inRow(event)) onActivate?.();
+      }}
       aria-haspopup={menu?.["aria-haspopup"]}
-      onContextMenu={menu?.onContextMenu}
+      onContextMenu={(event) => {
+        if (inRow(event)) menu?.onContextMenu(event);
+      }}
       onKeyDown={(event) => {
+        if (!inRow(event)) return;
         menu?.onKeyDown(event);
         onKeyDown(event);
       }}
       className={cx(
-        "group relative flex shrink-0 cursor-default items-center gap-1.5 rounded-md pr-1 text-[13px] outline-none select-none",
+        "group relative flex shrink-0 cursor-default items-center gap-2 rounded-md pr-1 outline-none select-none",
         "hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-border",
         selected && "bg-select",
         disabledReason && "text-faint",
-        height,
-        "pointer-coarse:h-11",
+        HEIGHT[row.level],
+        "pointer-coarse:h-[44px]",
         className,
       )}
-      style={{ paddingLeft: 6 + (row.level - 1) * 16 }}
+      style={{
+        paddingLeft: 6 + (row.level - 1) * 16,
+        ...(floating === undefined
+          ? {}
+          : { position: "absolute", top: floating, left: 0, right: 0 }),
+      }}
     >
       {row.level > 1 && <Guide left={13} />}
       {row.level > 2 && <Guide left={29} />}
@@ -433,11 +599,21 @@ function RowActions({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * A branch's arrow: hidden at rest, faint while the pointer is over the
+ * tree, full on its row's hover or focus and always on a coarse pointer.
+ */
 function Chevron({ open }: { open: boolean }) {
   return (
     <ChevronRight
       size={12}
-      className={cx("shrink-0 text-faint transition-transform", open && "rotate-90")}
+      data-chevron
+      className={cx(
+        "shrink-0 text-faint opacity-0 transition-[opacity,transform]",
+        // The tree's hover has no weight, so a row's hover or focus wins over it.
+        "[:where([role=tree]:hover)_&]:opacity-55 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100",
+        open && "rotate-90",
+      )}
     />
   );
 }
@@ -450,14 +626,25 @@ function OsMark({ host, localOs }: { host: HostNode; localOs: LocalOs }) {
   return <LinuxMark {...props} />;
 }
 
+/** A host's tooltip: a saved host names where it connects. */
+function hostTip(host: HostNode): string {
+  const saved = host.saved;
+  if (!saved) return host.label;
+  // The user a connect would sign in as, with the group's applied.
+  const user = saved.target?.destination.user || saved.settings.user;
+  return `${host.label} at ${user ? `${user}@` : ""}${saved.address}`;
+}
+
 function HostRow({
   row,
+  description,
   localOs,
   menu,
   onToggle,
   ...rest
 }: RowProps & {
   row: Extract<Row, { kind: "host" }>;
+  description: string | false | undefined;
   localOs: LocalOs;
   menu: (host: HostNode) => readonly MenuEntry[];
   onToggle: () => void;
@@ -467,21 +654,25 @@ function HostRow({
   const label = host.label;
   // Inner buttons sit in the tab order only on the row that holds it.
   const inner = rest.focusable ? 0 : -1;
+  const gone = host.gone !== undefined;
   return (
     <Item
       {...rest}
       row={row}
       label={label}
+      description={description}
       expanded={row.open}
       onActivate={onToggle}
-      menu={actions.triggerProps}
+      className="text-[14px]"
+      {...(gone ? {} : { menu: actions.triggerProps })}
     >
       <Chevron open={row.open} />
-      <OsMark host={host} localOs={localOs} />
-      <span
-        className="min-w-0 truncate font-medium text-text-2"
-        data-tip={`${row.open ? "Hide" : "Show"} projects on ${label}`}
-      >
+      {gone ? (
+        <Warning className="shrink-0 text-error" />
+      ) : (
+        <OsMark host={host} localOs={localOs} />
+      )}
+      <span className="min-w-0 truncate font-semibold text-text-2" data-tip={hostTip(host)}>
         {label}
       </span>
       {host.guarded && (
@@ -489,33 +680,37 @@ function HostRow({
           prod
         </Pill>
       )}
-      <span
-        aria-hidden="true"
-        data-status="unknown"
-        className="size-1.5 shrink-0 rounded-full bg-faint"
-      />
-      <RowActions>
-        <IconButton
-          size="sm"
-          tabIndex={inner}
-          label={`Add project on ${label}`}
-          icon={<Plus />}
-          disabled
-          reason={NO_ADD_PROJECT}
-          onClick={(event) => event.stopPropagation()}
+      {host.saved && (
+        <span
+          aria-hidden="true"
+          data-status="unknown"
+          className="size-1.5 shrink-0 rounded-full bg-faint"
         />
-        <IconButton
-          size="sm"
-          tabIndex={inner}
-          label={`More actions for ${label}`}
-          icon={<More />}
-          {...actions.buttonProps}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions.buttonProps.onClick(event);
-          }}
-        />
-      </RowActions>
+      )}
+      {!gone && (
+        <RowActions>
+          <IconButton
+            size="sm"
+            tabIndex={inner}
+            label={`Add project on ${label}`}
+            icon={<Plus />}
+            disabled
+            reason={NO_ADD_PROJECT}
+            onClick={(event) => event.stopPropagation()}
+          />
+          <IconButton
+            size="sm"
+            tabIndex={inner}
+            label={`More actions for ${label}`}
+            icon={<More />}
+            {...actions.buttonProps}
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.buttonProps.onClick(event);
+            }}
+          />
+        </RowActions>
+      )}
       {actions.at && (
         <Menu
           x={actions.at.x}
@@ -532,31 +727,35 @@ function HostRow({
 
 function ProjectRow({
   row,
+  herdr,
+  tmux,
+  description,
   selected,
   onSelect,
   onToggle,
   ...rest
 }: RowProps & {
   row: Extract<Row, { kind: "project" }>;
+  /** The marks' words, for their tooltips; unset hides a mark. */
+  herdr: string | undefined;
+  tmux: string | undefined;
+  description: string | undefined;
   selected: boolean;
   onSelect: () => void;
   onToggle: () => void;
 }) {
   const { project } = row;
-  const id = useId();
-  // Markers say what a closed tab list holds; an open one shows it.
-  const herdr = !row.open && project.origin.kind === "herdr";
-  const tmux = !row.open && row.tmux;
   const inner = rest.focusable ? 0 : -1;
   return (
     <Item
       {...rest}
       row={row}
       label={project.name}
-      description={describedBy(herdr && `${id}-herdr`, tmux && `${id}-tmux`)}
+      description={description}
       expanded={row.open}
       selected={selected}
       onActivate={onSelect}
+      className="text-[13.5px]"
     >
       <button
         type="button"
@@ -567,19 +766,19 @@ function ProjectRow({
           event.stopPropagation();
           onToggle();
         }}
-        className="-ml-1 flex size-5 shrink-0 items-center justify-center rounded hover:bg-hover pointer-coarse:size-10"
+        className="-mr-1 -ml-1 flex size-5 shrink-0 items-center justify-center rounded hover:bg-hover pointer-coarse:size-10"
       >
         <Chevron open={row.open} />
       </button>
       <Folder className="shrink-0 text-muted" />
       <span className="min-w-0 truncate text-foreground">{project.name}</span>
       {herdr && (
-        <Marker id={`${id}-herdr`} kind="herdr" text={`From Herdr on ${row.host.label}`}>
+        <Marker kind="herdr" text={herdr}>
           <HerdrMark size={12} />
         </Marker>
       )}
       {tmux && (
-        <Marker id={`${id}-tmux`} kind="tmux" text="Has tmux tabs">
+        <Marker kind="tmux" text={tmux}>
           <Layers size={12} />
         </Marker>
       )}
@@ -587,24 +786,11 @@ function ProjectRow({
   );
 }
 
-/** A mark on a project row, with its words for the tooltip and for screen readers. */
-function Marker({
-  id,
-  kind,
-  text,
-  children,
-}: {
-  id: string;
-  kind: string;
-  text: string;
-  children: ReactNode;
-}) {
+/** A mark on a project row, with its words in a tooltip; the row's description says them too. */
+function Marker({ kind, text, children }: { kind: string; text: string; children: ReactNode }) {
   return (
     <span data-marker={kind} data-tip={text} className="flex shrink-0 text-faint">
       {children}
-      <span id={id} className="tm-sr">
-        {text}
-      </span>
     </span>
   );
 }
@@ -633,9 +819,9 @@ function TabRow({
       label={label}
       selected={active}
       onActivate={onActivate}
-      className="text-muted"
+      className="text-[13px] text-muted"
     >
-      <TerminalMark size={14} className="shrink-0" />
+      <TerminalMark size={15} className="shrink-0" />
       <span
         data-tab-id={row.tab.id}
         className={cx("min-w-0 truncate", active && "text-foreground")}

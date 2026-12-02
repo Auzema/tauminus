@@ -8,12 +8,15 @@
 // number of hosts and projects. At most 512 nodes stay flipped: the
 // oldest goes back to its default first. The backend keeps the state in
 // state.db (ADR 0042); a change saves it, in order, one save at a time.
+// A run of failing saves reports once, until a save succeeds again. A
+// change made while the saved state loads is applied on top of it.
 //
 // Opening or closing a branch only changes what the tree shows. It closes
 // no tab and no session.
 //
 // Cost: `isOpen` is O(1); a change is O(1) plus a save of O(F) for
-// F <= 512 flipped nodes.
+// F <= 512 flipped nodes. A load replays the C changes made during it,
+// O(C).
 
 import { MAX_FLIPPED, type LayoutClient, type OpenBranchesSpec } from "@/ipc/index.ts";
 
@@ -37,6 +40,11 @@ export interface OpenView {
   isOpen(key: NodeKey): boolean;
 }
 
+/** A change, as a load replays it. */
+type Change =
+  | { readonly kind: "set"; readonly key: NodeKey; readonly open: boolean }
+  | { readonly kind: "reset"; readonly hostsOpen: boolean; readonly projectsOpen: boolean };
+
 export class TreeState {
   readonly #client: LayoutClient | undefined;
   readonly #onError: (message: string) => void;
@@ -47,8 +55,11 @@ export class TreeState {
   /** Insertion order is age: the first entry is the oldest. */
   #flipped = new Set<NodeKey>();
   #view: OpenView = this.#newView();
-  #version = 0;
   #saving: Promise<void> = Promise.resolve();
+  /** The last save failed, so the next failure says nothing new. */
+  #saveFailed = false;
+  /** The changes made while a load runs, to apply on top of what it read. */
+  #journal: Change[] | undefined;
 
   constructor(client?: LayoutClient, onError: (message: string) => void = () => {}) {
     this.#client = client;
@@ -69,22 +80,39 @@ export class TreeState {
     return () => this.#revealListeners.delete(listener);
   };
 
-  /** Reads the saved branches. A change made while it reads wins. */
+  /**
+   * Reads the saved branches. The changes the user made while it reads are
+   * applied on top of them, in order, and the result is saved. Of two
+   * overlapping loads only the later one lands.
+   */
   async load(): Promise<void> {
     if (!this.#client) return;
-    const before = this.#version;
+    const journal: Change[] = [];
+    this.#journal = journal;
     let saved: OpenBranchesSpec;
     try {
       saved = await this.#client.openBranches();
     } catch (error) {
+      if (this.#journal === journal) this.#journal = undefined;
       this.#onError(`The open hosts and projects could not be read: ${messageOf(error)}`);
       return;
     }
-    if (this.#version !== before) return;
+    if (this.#journal !== journal) return;
+    this.#journal = undefined;
     this.#hostsOpen = saved.hostsOpen;
     this.#projectsOpen = saved.projectsOpen;
     this.#flipped = new Set(saved.flipped.map(fromSpec));
-    this.#changed();
+    for (const change of journal) {
+      if (change.kind === "reset") {
+        this.#hostsOpen = change.hostsOpen;
+        this.#projectsOpen = change.projectsOpen;
+        this.#flipped = new Set();
+      } else if (this.isOpen(change.key) !== change.open) {
+        this.#flip(change.key, change.open);
+      }
+    }
+    if (journal.length > 0) this.#commit();
+    else this.#changed();
   }
 
   isOpen(key: NodeKey): boolean {
@@ -114,16 +142,22 @@ export class TreeState {
 
   /**
    * Opens exactly the host and the project of a tab; nothing else changes.
-   * With a tab, the view then brings that tab's row into sight.
+   * A tab outside a listed project has no project to open. With a tab, the
+   * view then brings that tab's row into sight.
    */
-  reveal(host: string | null, project: string, tabId?: string): void {
-    const keys = [hostKey(host), projectKey(project)].filter((key) => !this.isOpen(key));
+  reveal(host: string | null, project: string | undefined, tabId?: string): void {
+    const wanted = project === undefined ? [hostKey(host)] : [hostKey(host), projectKey(project)];
+    const keys = wanted.filter((key) => !this.isOpen(key));
     for (const key of keys) this.#flip(key, true);
     if (keys.length > 0) this.#commit();
-    if (tabId !== undefined) for (const listener of this.#revealListeners) listener(tabId);
+    // A copy: a listener's render may unsubscribe and subscribe again, and a
+    // Set walk would reach the new entry and call it once more, forever.
+    if (tabId !== undefined)
+      for (const listener of Array.from(this.#revealListeners)) listener(tabId);
   }
 
   #flip(key: NodeKey, open: boolean): void {
+    this.#journal?.push({ kind: "set", key, open });
     const fallback = key.startsWith("h:") ? this.#hostsOpen : this.#projectsOpen;
     this.#flipped.delete(key);
     if (open !== fallback) this.#flipped.add(key);
@@ -142,6 +176,7 @@ export class TreeState {
     ) {
       return;
     }
+    this.#journal?.push({ kind: "reset", hostsOpen, projectsOpen });
     this.#hostsOpen = hostsOpen;
     this.#projectsOpen = projectsOpen;
     this.#flipped = new Set();
@@ -159,9 +194,17 @@ export class TreeState {
     };
     this.#saving = this.#saving
       .then(() => client.saveOpenBranches(spec))
-      .catch((error: unknown) => {
-        this.#onError(`The open hosts and projects could not be saved: ${messageOf(error)}`);
-      });
+      .then(
+        () => {
+          this.#saveFailed = false;
+        },
+        (error: unknown) => {
+          if (!this.#saveFailed) {
+            this.#onError(`The open hosts and projects could not be saved: ${messageOf(error)}`);
+          }
+          this.#saveFailed = true;
+        },
+      );
   }
 
   /** Settles once every save asked for so far has finished, for tests. */
@@ -174,7 +217,6 @@ export class TreeState {
   }
 
   #changed(): void {
-    this.#version += 1;
     this.#view = this.#newView();
     for (const listener of this.#listeners) listener();
   }

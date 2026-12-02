@@ -8,6 +8,8 @@ import { MAX_FLIPPED } from "@/ipc/index.ts";
 
 import { TreeState, hostKey, projectKey } from "./tree-state.ts";
 
+const noop = () => {};
+
 describe("TreeState", () => {
   it("starts with hosts open and tab lists closed", () => {
     const tree = new TreeState();
@@ -100,7 +102,33 @@ describe("TreeState", () => {
     expect(tree.isOpen(projectKey(`p${MAX_FLIPPED}`))).toBe(true);
   });
 
-  it("keeps a change made while the saved state loads", async () => {
+  it("applies the changes made while the saved state loads on top of it, and saves both", async () => {
+    const layout = fakeLayout();
+    await layout.saveOpenBranches({
+      hostsOpen: true,
+      projectsOpen: false,
+      flipped: [
+        { kind: "project", id: "api" },
+        { kind: "host", id: "db" },
+      ],
+    });
+    const tree = new TreeState(layout);
+    const loading = tree.load();
+    tree.toggle(hostKey("web"));
+    // The saved state closed db; closing it again while loading changes nothing.
+    tree.setOpen(hostKey("db"), false);
+    await loading;
+    expect(tree.isOpen(hostKey("web"))).toBe(false);
+    expect(tree.isOpen(projectKey("api"))).toBe(true);
+    expect(tree.isOpen(hostKey("db"))).toBe(false);
+    await tree.settled();
+    const again = new TreeState(layout);
+    await again.load();
+    expect(again.isOpen(hostKey("web"))).toBe(false);
+    expect(again.isOpen(projectKey("api"))).toBe(true);
+  });
+
+  it("applies a Collapse all made while loading over the saved flips", async () => {
     const layout = fakeLayout();
     await layout.saveOpenBranches({
       hostsOpen: true,
@@ -109,10 +137,61 @@ describe("TreeState", () => {
     });
     const tree = new TreeState(layout);
     const loading = tree.load();
-    tree.toggle(hostKey("web"));
+    tree.collapseAll();
+    tree.toggle(projectKey("ui"));
     await loading;
     expect(tree.isOpen(hostKey("web"))).toBe(false);
     expect(tree.isOpen(projectKey("api"))).toBe(false);
+    expect(tree.isOpen(projectKey("ui"))).toBe(true);
+  });
+
+  it("moves a node flipped again to the newest end of the cap", async () => {
+    const layout = fakeLayout();
+    const tree = new TreeState(layout);
+    for (let i = 0; i < MAX_FLIPPED; i++) tree.toggle(projectKey(`p${i}`));
+    // p0 is the oldest; closing and opening it again makes it the newest.
+    tree.toggle(projectKey("p0"));
+    tree.toggle(projectKey("p0"));
+    tree.toggle(projectKey("extra"));
+    expect(tree.isOpen(projectKey("p0"))).toBe(true);
+    expect(tree.isOpen(projectKey("p1"))).toBe(false);
+    expect(tree.isOpen(projectKey("extra"))).toBe(true);
+    await tree.settled();
+    // The dropped node reads back as its default.
+    const again = new TreeState(layout);
+    await again.load();
+    expect(again.isOpen(projectKey("p1"))).toBe(false);
+    expect(again.isOpen(projectKey("p0"))).toBe(true);
+    expect(again.isOpen(projectKey("p2"))).toBe(true);
+  });
+
+  it("reveals only the host of a tab outside a listed project", async () => {
+    const layout = fakeLayout();
+    const tree = new TreeState(layout);
+    tree.collapseAll();
+    tree.reveal("web", undefined, "t2");
+    expect(tree.isOpen(hostKey("web"))).toBe(true);
+    await tree.settled();
+    expect((await layout.openBranches()).flipped).toEqual([{ kind: "host", id: "web" }]);
+  });
+
+  it("reports a run of failing saves once, and again after a save succeeded", async () => {
+    const layout = fakeLayout();
+    const errors: string[] = [];
+    const tree = new TreeState(layout, (message) => errors.push(message));
+    layout.fail(true);
+    tree.toggle(hostKey("web"));
+    tree.toggle(hostKey("db"));
+    tree.toggle(hostKey("web"));
+    await tree.settled();
+    expect(errors).toHaveLength(1);
+    layout.fail(false);
+    tree.toggle(hostKey("db"));
+    await tree.settled();
+    layout.fail(true);
+    tree.toggle(hostKey("db"));
+    await tree.settled();
+    expect(errors).toHaveLength(2);
   });
 
   it("says when the state cannot be read or saved and keeps working", async () => {
@@ -128,5 +207,19 @@ describe("TreeState", () => {
       "The open hosts and projects could not be read: state.db could not be opened",
       "The open hosts and projects could not be saved: state.db could not be opened",
     ]);
+  });
+  it("calls a reveal listener once when it subscribes again while it runs", () => {
+    const tree = new TreeState();
+    const heard: string[] = [];
+    let stop: () => void = noop;
+    const listen = (tabId: string) => {
+      heard.push(tabId);
+      // As a render does: drop the subscription and take a new one.
+      stop();
+      stop = tree.onReveal(listen);
+    };
+    stop = tree.onReveal(listen);
+    tree.reveal("web", "api", "t1");
+    expect(heard).toEqual(["t1"]);
   });
 });

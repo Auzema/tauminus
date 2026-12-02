@@ -3,19 +3,35 @@
 
 import "@/app/styles.css";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type { ProjectView } from "@/ipc/index.ts";
+import type { HostView, ProjectView } from "@/ipc/index.ts";
 
 import type { HostNode, TabRef } from "./host-tree.ts";
-import { HostTree, type HostTreeProps, NO_ADD_PROJECT, VIRTUAL_AT } from "./HostTree.tsx";
+import {
+  HostTree,
+  type HostTreeProps,
+  NO_ADD_PROJECT,
+  PLACE_LABEL,
+  VIRTUAL_AT,
+} from "./HostTree.tsx";
 import { TreeState, hostKey, projectKey } from "./tree-state.ts";
 
 const LOCAL: HostNode = { id: null, label: "This computer", guarded: false, saved: undefined };
-const WEB: HostNode = { id: "web", label: "web", guarded: true, saved: undefined };
-const DB: HostNode = { id: "db", label: "db", guarded: false, saved: undefined };
+const WEB: HostNode = {
+  id: "web",
+  label: "web",
+  guarded: true,
+  saved: savedView("web", "web.test", "ops"),
+};
+const DB: HostNode = {
+  id: "db",
+  label: "db",
+  guarded: false,
+  saved: savedView("db", "db.test", "ops"),
+};
 
 function project(id: string, host: string | null, extra: Partial<ProjectView> = {}): ProjectView {
   return {
@@ -83,12 +99,85 @@ function probe(token: string): string {
   return color;
 }
 
+afterEach(() => {
+  document.documentElement.style.fontSize = "";
+  vi.restoreAllMocks();
+});
+
+/** A saved host as the hosts store lists it. */
+function savedView(label: string, address: string, user: string): HostView {
+  return {
+    id: label,
+    label,
+    address,
+    group: null,
+    tags: [],
+    settings: {},
+    target: {
+      destination: { user, host: address, port: 22 },
+      jumps: [],
+      route: { kind: "direct" },
+      methods: null,
+      identityFiles: [],
+      identitiesOnly: false,
+    },
+    problem: null,
+    guarded: false,
+    forwardsAgent: false,
+    forwards: [],
+    startup: [],
+    protocol: "ssh",
+    joinsTmux: false,
+    tmuxTabs: false,
+  };
+}
+
+/** Rows of 2000 hosts, far above the virtual list's threshold. */
+const MANY = Array.from({ length: 2000 }, (_, i) => ({
+  ...DB,
+  id: `h${i}`,
+  label: `host ${String(i).padStart(4, "0")}`,
+}));
+
+const tabStops = () =>
+  page
+    .getByRole("treeitem")
+    .elements()
+    .filter((el) => el.tabIndex === 0);
+
 const item = (name: string | RegExp) => page.getByRole("treeitem", { name, exact: true });
 const names = () =>
   page
     .getByRole("treeitem")
     .elements()
     .map((el) => el.getAttribute("aria-label"));
+
+/** A project row's text is its name: no digit and no status inside. */
+function expectNameOnly() {
+  const row = item("api").element();
+  expect(row.textContent).toBe("api");
+  expect(row.textContent).not.toMatch(/\d/u);
+  expect(row.querySelector("[data-status]")).toBeNull();
+}
+
+const height = (name: string) => item(name).element().getBoundingClientRect().height;
+
+/** A media query whose answer the test sets, and which fires change on demand. */
+class FakeQuery extends EventTarget implements MediaQueryList {
+  onchange = null;
+  readonly media: string;
+  readonly #answer: () => boolean;
+  constructor(media: string, answer: () => boolean) {
+    super();
+    this.media = media;
+    this.#answer = answer;
+  }
+  get matches(): boolean {
+    return this.#answer();
+  }
+  addListener(): void {}
+  removeListener(): void {}
+}
 
 describe("HostTree", () => {
   it("lists This computer first, projects under hosts, and starts with tab lists closed", async () => {
@@ -271,5 +360,181 @@ describe("HostTree", () => {
     tree.reveal("web", "ui", "t9");
     await expect.element(item("title t9")).toBeInViewport();
     expect(tree.isOpen(projectKey("api"))).toBe(false);
+  });
+  it("shows a project row as its name only: no agent status and no tab count", async () => {
+    const tabs: TabRef[] = [
+      ...TABS,
+      { id: "t3", host: "web", project: "api" },
+      { id: "t4", host: "web", project: "api" },
+    ];
+    // api holds three tabs, one of them a tmux tab, and a Herdr mark.
+    await show({ tabs, tmuxTabs: new Set(["t4"]) });
+    expectNameOnly();
+    await page.getByRole("button", { name: "Show tabs in api" }).click();
+    expect(names()).toContain("title t4");
+    expectNameOnly();
+  });
+
+  it("keeps a tab whose project is not listed, with why, under its host", async () => {
+    const tabs: TabRef[] = [
+      ...TABS,
+      { id: "ssh", host: "web", project: null },
+      { id: "lost", host: "web", project: "removed" },
+      { id: "here", host: null, project: "gone" },
+    ];
+    await show({ tabs, missingReason: "The project of these tabs was removed" });
+    expect(names()).toEqual([
+      "This computer",
+      "Home",
+      PLACE_LABEL.missing,
+      "title here",
+      "web",
+      "api",
+      "ui",
+      PLACE_LABEL.none,
+      "title ssh",
+      PLACE_LABEL.missing,
+      "title lost",
+      "db",
+      "Add project",
+    ]);
+    const missing = item(PLACE_LABEL.missing).first();
+    await expect.element(missing).toHaveAttribute("aria-expanded", "true");
+    await expect.element(missing).toHaveAttribute("aria-level", "2");
+    await expect
+      .element(missing)
+      .toHaveAccessibleDescription("The project of these tabs was removed");
+    await expect
+      .element(item(PLACE_LABEL.none))
+      .toHaveAccessibleDescription("These tabs run on web and belong to no project there");
+    await expect.element(item("title ssh")).toHaveAttribute("aria-level", "3");
+  });
+
+  it("says when a revealed tab has no row", async () => {
+    const missed: string[] = [];
+    const { tree } = await show({ onRevealMissed: (id) => missed.push(id) });
+    tree.reveal("nowhere", undefined, "t404");
+    expect(missed).toEqual(["t404"]);
+    tree.reveal(null, "home", "t1");
+    expect(missed).toEqual(["t404"]);
+  });
+
+  it("leaves out Add project while the projects are not in", async () => {
+    await show({ addProject: false });
+    expect(names()).not.toContain("Add project");
+  });
+
+  it("shows a saved host's address in its tooltip, and no status on This computer", async () => {
+    const saved = savedView("web", "web.test", "ops");
+    await show({ hosts: [LOCAL, { ...WEB, saved }] });
+    const name = item("web").getByText("web", { exact: true }).element();
+    expect(name.getAttribute("data-tip")).toBe("web at ops@web.test");
+    expect(item("This computer").element().querySelector("[data-status]")).toBeNull();
+    expect(item("web").element().querySelector("[data-status]")).not.toBeNull();
+  });
+
+  it("marks a host that holds tabs but is not saved, with why and no actions", async () => {
+    const gone: HostNode = {
+      id: "lost",
+      label: "old-box",
+      guarded: false,
+      saved: undefined,
+      gone: "This saved host was deleted",
+    };
+    await show({ hosts: [LOCAL, gone], tabs: [{ id: "t5", host: "lost", project: null }] });
+    await expect
+      .element(item("old-box"))
+      .toHaveAccessibleDescription("This saved host was deleted");
+    expect(item("old-box").element().querySelector("[data-row-actions]")).toBeNull();
+    expect(item("old-box").element().querySelector("[data-status]")).toBeNull();
+    expect(names()).toContain("title t5");
+  });
+
+  it("sizes hosts, projects and tabs in px, whatever the root font size", async () => {
+    document.documentElement.style.fontSize = "17px";
+    const tree = new TreeState();
+    tree.setOpen(projectKey("home"), true);
+    await show({ tree });
+    expect(height("This computer")).toBe(32);
+    expect(height("Home")).toBe(30);
+    expect(height("title t1")).toBe(28);
+    expect(height("Add project")).toBe(30);
+  });
+
+  it("follows a change of the pointer kind in the virtual list", async () => {
+    let coarse = false;
+    const queries: FakeQuery[] = [];
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+      const fake = new FakeQuery(query, () => query === "(pointer: coarse)" && coarse);
+      queries.push(fake);
+      return fake;
+    });
+    await show({ hosts: MANY, projects: [], tabs: [], addProject: false });
+    const tree = page.getByRole("tree");
+    expect(tree.element().getBoundingClientRect().height).toBe(2000 * 32);
+    coarse = true;
+    for (const query of queries) query.dispatchEvent(new Event("change"));
+    await expect.poll(() => tree.element().getBoundingClientRect().height).toBe(2000 * 44);
+  });
+
+  it("hides the arrows at rest, dims them over the tree and shows them on a row", async () => {
+    await show();
+    const arrow = (name: string) => {
+      const el = item(name).element().querySelector("[data-chevron]");
+      return el ? getComputedStyle(el).opacity : "missing";
+    };
+    await userEvent.unhover(page.getByRole("tree"));
+    await expect.poll(() => arrow("web")).toBe("0");
+    expect(arrow("api")).toBe("0");
+    await page.getByText("db", { exact: true }).hover();
+    await expect.poll(() => arrow("web")).toBe("0.55");
+    expect(arrow("api")).toBe("0.55");
+    expect(arrow("db")).toBe("1");
+    await page.getByText("api", { exact: true }).hover();
+    await expect.poll(() => arrow("api")).toBe("1");
+    await userEvent.unhover(page.getByRole("tree"));
+    item("web").element().focus();
+    await expect.poll(() => arrow("web")).toBe("1");
+  });
+
+  it("keeps the focused row and the tab stop when it scrolls out of a virtual list", async () => {
+    await show({ hosts: MANY, projects: [], tabs: [] });
+    await item("host 0000").click();
+    // The click closed it; the row keeps the focus.
+    await expect.element(item("host 0000")).toHaveFocus();
+    const scroller = page.getByRole("tree").element().parentElement;
+    if (!scroller) throw new Error("no scroller");
+    scroller.scrollTop = scroller.scrollHeight;
+    scroller.dispatchEvent(new Event("scroll"));
+    await expect.element(item("host 1999")).toBeInTheDocument();
+    await expect.element(item("host 0000")).toHaveFocus();
+    expect(tabStops()).toHaveLength(1);
+    expect(tabStops()[0]?.getAttribute("aria-label")).toBe("host 0000");
+    expect(page.getByRole("treeitem").elements().length).toBeLessThan(100);
+  });
+
+  it("hands the focus to the nearest shown ancestor when Collapse all hides its row", async () => {
+    const { tree } = await show({ hosts: MANY, projects: [], tabs: [] });
+    await item("host 0000").click();
+    await userEvent.keyboard("{End}");
+    const last = item("Add project").last();
+    await expect.element(last).toHaveFocus();
+    tree.collapseAll();
+    await expect.element(item("host 1999")).toHaveFocus();
+    expect(tabStops().map((el) => el.getAttribute("aria-label"))).toEqual(["host 1999"]);
+  });
+  it("leaves the row as it was when its menu is used", async () => {
+    let connected = 0;
+    await show({
+      hostMenu: (host) => [{ label: `Connect ${host.label}`, run: () => connected++ }],
+    });
+    const web = item("web");
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    await userEvent.keyboard("{ArrowDown}");
+    await page.getByRole("menuitem", { name: "Connect web" }).click();
+    expect(connected).toBe(1);
+    // The menu's click and keys reach the row through React, not the DOM.
+    await expect.element(web).toHaveAttribute("aria-expanded", "true");
+    expect(names()).toEqual(["This computer", "Home", "web", "api", "ui", "db", "Add project"]);
   });
 });

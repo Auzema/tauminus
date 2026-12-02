@@ -63,4 +63,21 @@ describe("fakeLayout", () => {
     ).rejects.toMatchObject({ code: "invalid_argument" });
     expect(layout.saves).toBe(0);
   });
+
+  it("refuses an id the backend would not parse", async () => {
+    const layout = fakeLayout();
+    const save = (node: { kind: "host" | "project"; id: string }) =>
+      layout.saveOpenBranches({ hostsOpen: true, projectsOpen: false, flipped: [node] });
+    const bad = ["", "a b", "a/b", "é", "x".repeat(65)];
+    await Promise.all(
+      bad.flatMap((id) =>
+        (["host", "project"] as const).map((kind) =>
+          expect(save({ kind, id })).rejects.toMatchObject({ code: "invalid_argument" }),
+        ),
+      ),
+    );
+    await save({ kind: "host", id: "web-1_A" });
+    await save({ kind: "project", id: "x".repeat(64) });
+    expect(layout.saves).toBe(2);
+  });
 });

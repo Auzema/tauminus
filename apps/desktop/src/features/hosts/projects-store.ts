@@ -48,10 +48,14 @@ export class ProjectsStore {
 
   getSnapshot = (): ProjectsSnapshot => this.#snapshot;
 
-  /** Reads the list again. Only the last of overlapping loads lands. */
+  /**
+   * Reads the list again. Only the last of overlapping loads lands. A list
+   * that failed shows as loading again while it is read.
+   */
   async load(): Promise<void> {
     if (!this.#client) return;
     const load = ++this.#loads;
+    if (this.#snapshot.status === "failed") this.#set({ status: "loading", projects: HOME_ONLY });
     try {
       const projects = await this.#client.list();
       if (load !== this.#loads) return;
