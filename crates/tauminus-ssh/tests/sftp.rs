@@ -1619,6 +1619,126 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn replacing_a_0600_file_keeps_it_0600_and_an_absent_target_gets_the_source_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), MIB).await;
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let mode = |name: &str| {
+            std::fs::metadata(b.scratch.path(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+        std::fs::write(b.scratch.path("secret"), b"old").unwrap();
+        std::fs::set_permissions(
+            b.scratch.path("secret"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "secret"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mode("secret"), 0o600, "a 0600 file stays 0600");
+        // Confirmed absent: the source's mode, narrowed to what it has.
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "fresh"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mode("fresh"), 0o644);
+    }
+
+    /// Writes the part of an upload for `target` on `b` that stops early,
+    /// recorded in `a`'s state folder under host "b".
+    async fn interrupted_upload(a: &Setup, b: &Setup, target: &str) {
+        let up = Upload {
+            local: a.scratch.path("source"),
+            remote: b.remote(target),
+            host: "b".into(),
+            overwrite: true,
+            state: a.scratch.path("state"),
+            resume: true,
+            owner: 0,
+        };
+        interrupted(8 * MIB as u64, |tx, cancel| b.sftp.upload(&up, tx, cancel)).await;
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_cannot_resume_removes_the_old_part_file_first() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        let copy_job = job(&a, &b, "source", "target");
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &copy_job, tx, cancel)
+        })
+        .await;
+        assert_eq!(part_files(&b.scratch.0), 1);
+        // The source is saved again: its time differs, so the part cannot
+        // be continued.
+        std::fs::File::options()
+            .write(true)
+            .open(a.scratch.path("source"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &copy_job, tx, cancel)
+        })
+        .await;
+        assert_eq!(part_files(&b.scratch.0), 1, "the old one went, one is left");
+        copy(&*a.sftp, &*b.sftp, &copy_job, progress().0, never())
+            .await
+            .unwrap();
+        assert_eq!(part_files(&b.scratch.0), 0);
+        assert_eq!(state_entries(&a), 0);
+        assert_eq!(
+            sha256(&b.scratch.path("target")).await,
+            sha256(&a.scratch.path("source")).await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_record_of_another_transfer_is_left_alone() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        // An upload to the same target left a part file and a record.
+        interrupted_upload(&a, &b, "target").await;
+        assert_eq!(part_files(&b.scratch.0), 1);
+        let copy_job = job(&a, &b, "source", "target");
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &copy_job, tx, cancel)
+        })
+        .await;
+        assert_eq!(
+            part_files(&b.scratch.0),
+            2,
+            "the other transfer's file stays"
+        );
+    }
+
+    #[tokio::test]
     async fn a_discard_removes_the_part_file_on_the_destination() {
         let (Some(a), Some(b)) = (setup().await, setup().await) else {
             return;

@@ -9,7 +9,7 @@
 //! state folder), so a stopped copy resumes. Nothing of the file's data is
 //! written on this machine.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -20,8 +20,9 @@ use tauminus_app::ports::{
 use tauminus_domain::{Source, Start, copy_mode, plan};
 
 use super::{
-    OpenGuard, PartRecord, fresh_part, is_part_name, open_resumable, owner_path, read_part_record,
-    read_record, read_remote, record_name, remove_if_file, resumable, with_suffix, write_owner,
+    OpenGuard, PartRecord, Recorded, copy_is_for, fresh_part, is_part_name, may_discard,
+    open_resumable, owner_path, read_owner, read_part_record, read_record, read_remote,
+    record_name, remove_if_file, remove_part, resumable, with_suffix, write_owner,
 };
 use crate::sftp::{Sftp, base_name, is_eof, server_error};
 
@@ -159,8 +160,11 @@ pub(in crate::sftp) async fn open_write(
     source: &RemoteEntry,
 ) -> Result<Arc<dyn RemoteWrite>, SftpError> {
     // `lstat`: a link at the target is replaced by the file, never written
-    // through.
-    let existing = sftp.raw.lstat(job.to.as_str()).await.ok().map(|a| a.attrs);
+    // through. Only a confirmed absence is an absent target.
+    let existing = target_state(
+        sftp.raw.lstat(job.to.as_str()).await.map(|a| a.attrs),
+        job.overwrite,
+    )?;
     if !job.overwrite && existing.is_some() {
         return Err(SftpError::Exists(job.to.clone()));
     }
@@ -173,16 +177,13 @@ pub(in crate::sftp) async fn open_write(
     tokio::fs::create_dir_all(&job.state).await?;
     let record = job.state.join(record_name(&job.to_host, &job.to));
     let part_record = with_suffix(&record, ".part");
+    let recorded = read_record(&record)
+        .await
+        .zip(read_part_record(&part_record).await);
     // Without a time from the source, a changed file cannot be told apart.
-    let recorded = if job.resume && source.modified.is_some() {
-        read_record(&record)
-            .await
-            .zip(read_part_record(&part_record).await)
-    } else {
-        None
-    };
+    let resumable = job.resume && source.modified.is_some();
     let kept = match &recorded {
-        Some((recorded, (part, acked, owner))) if is_part_name(part, &job.to) => {
+        Some((recorded, (part, acked, owner))) if resumable && is_part_name(part, &job.to) => {
             continue_part(&sftp, recorded, &now, part, *acked, *owner).await
         }
         _ => None,
@@ -201,11 +202,9 @@ pub(in crate::sftp) async fn open_write(
         }
         (kept.0, kept.1, kept.2, kept.3, guard)
     } else {
-        if let Some((_, (old, _, _))) = &recorded
-            && is_part_name(old, &job.to)
-        {
-            let _ = sftp.raw.remove(old.as_str()).await;
-        }
+        // The record is about to be replaced: the partial copy it names
+        // goes first, or it would be left on the server with no record.
+        discard_replaced(&sftp, job, &recorded, &record).await?;
         let (part, handle, offset, owner) =
             fresh_part(&sftp, (&job.to, job.owner), &record, &part_record, &now).await?;
         let guard = OpenGuard::new(&sftp, Some(&part));
@@ -232,6 +231,55 @@ pub(in crate::sftp) async fn open_write(
         acked: AtomicU64::new(offset),
         ended: AtomicBool::new(false),
     }))
+}
+
+/// What `lstat` of the target says: the attributes of what is there, or
+/// nothing when the server says there is no such file. Every other failure
+/// is the lookup's own, and something that is there with no permissions
+/// reported (so not known to be anything but a regular file) cannot be
+/// replaced safely: the copy could widen it.
+fn target_state(
+    lookup: Result<FileAttributes, russh_sftp::client::error::Error>,
+    replacing: bool,
+) -> Result<Option<FileAttributes>, SftpError> {
+    use russh_sftp::client::error::Error as RawError;
+    use russh_sftp::protocol::StatusCode;
+    match lookup {
+        Ok(attrs) if replacing && attrs.permissions.is_none() => Err(SftpError::Server(
+            "the destination host does not report the mode of the file to replace".into(),
+        )),
+        Ok(attrs) => Ok(Some(attrs)),
+        Err(RawError::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
+        Err(error) => Err(server_error(error)),
+    }
+}
+
+/// Removes the partial copy an old record names before a new record
+/// replaces it, when the record is of this copy and not of a newer owner.
+/// A record that is not ours, or a part file not named as ours, is left
+/// alone. A part file that cannot be removed fails the open and keeps the
+/// old record.
+async fn discard_replaced(
+    sftp: &Sftp,
+    job: &HostCopy,
+    recorded: &Option<(Source, Recorded)>,
+    record: &Path,
+) -> Result<(), SftpError> {
+    let Some((old, (part, _, _))) = recorded else {
+        return Ok(());
+    };
+    if !copy_is_for(old, job)
+        || !may_discard(job.owner, read_owner(record).await)
+        || !is_part_name(part, &job.to)
+    {
+        return Ok(());
+    }
+    remove_part(sftp, part).await.map_err(|error| match error {
+        SftpError::Closed => error,
+        other => SftpError::Server(format!(
+            "could not remove the earlier partial copy ({other}); it was kept"
+        )),
+    })
 }
 
 /// The part file of an earlier try, open to continue, when its record
@@ -472,6 +520,47 @@ fn check_mode(actual: Option<u32>, requested: u32) -> Result<(), SftpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status(code: russh_sftp::protocol::StatusCode) -> russh_sftp::client::error::Error {
+        russh_sftp::client::error::Error::Status(russh_sftp::protocol::Status {
+            id: 1,
+            status_code: code,
+            error_message: String::new(),
+            language_tag: String::new(),
+        })
+    }
+
+    #[test]
+    fn only_a_confirmed_absence_is_an_absent_target() {
+        use russh_sftp::protocol::StatusCode;
+        assert!(matches!(
+            target_state(Err(status(StatusCode::NoSuchFile)), true),
+            Ok(None)
+        ));
+        // Any other failed lookup is the lookup's own: nothing is replaced.
+        for code in [
+            StatusCode::PermissionDenied,
+            StatusCode::Failure,
+            StatusCode::ConnectionLost,
+        ] {
+            assert!(target_state(Err(status(code)), true).is_err(), "{code:?}");
+            assert!(target_state(Err(status(code)), false).is_err(), "{code:?}");
+        }
+        let timeout = target_state(Err(russh_sftp::client::error::Error::Timeout), true);
+        assert!(matches!(timeout, Err(SftpError::Closed)), "{timeout:?}");
+        // What is there must say its permissions before it is replaced.
+        let silent = FileAttributes::default();
+        let Err(SftpError::Server(why)) = target_state(Ok(silent.clone()), true) else {
+            panic!("a target without permissions must be refused");
+        };
+        assert!(why.contains("mode"), "{why}");
+        assert!(matches!(target_state(Ok(silent), false), Ok(Some(_))));
+        let known = FileAttributes {
+            permissions: Some(0o100_600),
+            ..FileAttributes::default()
+        };
+        assert!(matches!(target_state(Ok(known), true), Ok(Some(_))));
+    }
 
     #[test]
     fn the_mode_must_be_confirmed_and_no_wider_than_asked() {
