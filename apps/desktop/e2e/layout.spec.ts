@@ -1,23 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Layout across window sizes: the phone drawer, dialogs that fit the window,
-// touch target sizes, and the theme switch.
+// Layout across window sizes: the frame modes (wide, medium, narrow), the
+// phone drawer, dialogs that fit the window, touch target sizes, and the
+// theme switch.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const hostsButton = (page: Page) => page.getByRole("button", { name: /^(Show|Hide) sidebar$/u });
-const focusedScreen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const hostsButton = (page: Page) => frame(page).sidebarToggle;
+const focusedScreen = (page: Page) => frame(page).focusedScreen;
 
 const PHONE = { width: 390, height: 844 };
 
 async function noSideScroll(page: Page) {
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - window.innerWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(0);
+  expect(await frame(page).sideOverflow()).toBeLessThanOrEqual(0);
 }
 
 async function importConfig(page: Page) {
@@ -39,13 +37,13 @@ test.describe("on a phone", () => {
     await sidebar(page)
       .getByRole("button", { name: /^prompt alice@prompt\.test/ })
       .click();
-    await page.getByRole("button", { name: "Trust once" }).click();
-    const password = page.getByRole("dialog", { name: "Password for alice@prompt.test" });
+    await dialogs(page).trustOnce.click();
+    const password = dialogs(page).named("Password for alice@prompt.test");
     await password.getByLabel("Password", { exact: true }).fill("secret");
     await password.getByLabel("Password", { exact: true }).press("Enter");
     await expect(focusedScreen(page)).toContainText("Welcome to prompt.test");
     await page.keyboard.press("Control+Shift+D");
-    const fingerprint = page.getByTestId("host-key-fingerprint");
+    const fingerprint = dialogs(page).fingerprint;
     await expect(fingerprint).toBeVisible();
     const label = page.getByText("Fingerprint", { exact: true });
     const [code, term] = await Promise.all([fingerprint.boundingBox(), label.boundingBox()]);
@@ -75,10 +73,7 @@ test.describe("on a phone", () => {
     expect(box?.width).toBeLessThanOrEqual(PHONE.width - 48);
     await noSideScroll(page);
 
-    await page
-      .getByRole("dialog", { name: "Sidebar" })
-      .getByRole("button", { name: "Close", exact: true })
-      .click();
+    await frame(page).closeSheet(frame(page).sidebarSheet).click();
     await expect(sidebar(page)).toHaveCount(0);
   });
 
@@ -97,7 +92,7 @@ test.describe("on a phone", () => {
     await page.keyboard.press("Escape");
     await expect(sidebar(page)).toHaveCount(0);
     // Focus returns to the terminal a frame after the drawer goes.
-    await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+    await expect(frame(page).terminalInput).toBeFocused();
     await page.keyboard.type("echo back");
     await expect(focusedScreen(page)).toContainText("echo back");
   });
@@ -109,7 +104,7 @@ test.describe("on a phone", () => {
     await importConfig(page);
 
     await sidebar(page).getByRole("button", { name: "New host" }).click();
-    const editor = page.getByRole("dialog", { name: "New host" });
+    const editor = dialogs(page).named("New host");
     await expect(editor).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(editor).toHaveCount(0);
@@ -128,13 +123,13 @@ test.describe("on a phone", () => {
       .getByRole("button", { name: /^prompt alice@prompt\.test/ })
       .click();
     await expect(sidebar(page)).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Trust once" })).toBeVisible();
+    await expect(dialogs(page).trustOnce).toBeVisible();
   });
 
   test("shows dialogs as sheets along the bottom edge", async ({ page }) => {
     await hostsButton(page).click();
     await sidebar(page).getByRole("button", { name: "New host" }).click();
-    const editor = page.getByRole("dialog", { name: "New host" });
+    const editor = dialogs(page).named("New host");
     // Measure the resting sheet, not its opening animation.
     await page.waitForFunction(() => document.getAnimations().length === 0);
     const box = await editor.boundingBox();
@@ -194,7 +189,7 @@ test("marks the focused pane only once a tab is split", async ({ page }) => {
       .evaluate((element) => getComputedStyle(element).boxShadow);
   expect(await ring()).toBe("none");
   await page.locator("body").press("Control+Shift+D");
-  await expect(page.locator("section[data-pane-id]")).toHaveCount(2);
+  await expect(frame(page).panes).toHaveCount(2);
   await expect.poll(ring).not.toBe("none");
 });
 
@@ -239,12 +234,7 @@ test("switches the theme from the palette, terminal included", async ({ page }) 
     });
   await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
 
-  const cycle = async () => {
-    await page.getByRole("button", { name: "Search commands" }).click();
-    const input = page.getByPlaceholder("Type a command");
-    await input.fill("Switch theme");
-    await input.press("Enter");
-  };
+  const cycle = () => palettePage(page).runFromHeader("Switch theme");
   await cycle();
   await expect(page.locator("html")).toHaveClass(/\blight\b/u);
   await expect.poll(terminalBackground).toBe("rgb(255, 255, 255)");
@@ -260,12 +250,12 @@ test("shows code as typed, without ligatures", async ({ page }) => {
   await sidebar(page)
     .getByRole("button", { name: /^prompt alice@prompt\.test/ })
     .click();
-  const fingerprint = page.getByTestId("host-key-fingerprint");
+  const fingerprint = dialogs(page).fingerprint;
   await expect(fingerprint).toBeVisible();
   const ligatures = (locator: typeof fingerprint) =>
     locator.evaluate((element) => getComputedStyle(element).fontVariantLigatures);
   expect(await ligatures(fingerprint)).toBe("none");
-  expect(await ligatures(page.locator(".xterm").first())).toBe("none");
+  expect(await ligatures(frame(page).xterm.first())).toBe("none");
 });
 
 test("follows the system theme when the OS switches", async ({ page }) => {
@@ -292,9 +282,9 @@ for (const [command, name] of [
 ] as const) {
   test(`a dialog opened from the palette keeps focus: ${name}`, async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+    await expect(frame(page).terminalInput).toBeFocused();
     await page.keyboard.press("Control+Shift+P");
-    await page.getByPlaceholder("Type a command").fill(command);
+    await palettePage(page).input.fill(command);
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name });
     await expect(dialog).toBeVisible();
@@ -305,3 +295,112 @@ for (const [command, name] of [
     await expect(dialog).toHaveCount(0);
   });
 }
+
+// The frame's breakpoints (app/frame.ts): wide from sidebar + Inspector + 520
+// = 1096 px, medium from sidebar + 520 = 776 px, narrow below.
+const MODES = [
+  { width: 1440, mode: "wide" },
+  { width: 1096, mode: "wide" },
+  { width: 1095, mode: "medium" },
+  { width: 776, mode: "medium" },
+  { width: 775, mode: "narrow" },
+  { width: 390, mode: "narrow" },
+] as const;
+
+test.describe("frame modes", () => {
+  for (const { width, mode } of MODES) {
+    test(`is ${mode} at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 760 });
+      await page.goto("/");
+      await frame(page).ready();
+      await expect(frame(page).root).toHaveAttribute("data-frame-mode", mode);
+      // Wide and medium dock the sidebar; narrow leaves the work area alone.
+      if (mode === "narrow") await expect(sidebar(page)).toHaveCount(0);
+      else await expect(sidebar(page)).toBeVisible();
+      await expect(frame(page).sidebarSheet).toHaveCount(0);
+      await expect(frame(page).statusBar).toContainText("Local shell");
+      await noSideScroll(page);
+    });
+  }
+
+  test("keeps the Inspector toggle off, in every mode, until an Inspector exists", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await frame(page).ready();
+    for (const { width, mode } of [MODES[0], MODES[2], MODES[4]]) {
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await page.setViewportSize({ width, height: 760 });
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await expect(frame(page).root).toHaveAttribute("data-frame-mode", mode);
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await expect(frame(page).inspectorToggle).toBeDisabled();
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await expect(frame(page).inspectorSheet).toHaveCount(0);
+    }
+  });
+
+  test("docks and hides the sidebar with its button in a medium window", async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 760 });
+    await page.goto("/");
+    await frame(page).ready();
+    await expect(sidebar(page)).toBeVisible();
+    await hostsButton(page).click();
+    await expect(sidebar(page)).toHaveCount(0);
+    await expect(frame(page).sidebarSheet).toHaveCount(0);
+    await hostsButton(page).click();
+    await expect(sidebar(page)).toBeVisible();
+    await expect(frame(page).sidebarSheet).toHaveCount(0);
+  });
+
+  test("shows the sidebar as a sheet in a narrow window and closes it on Escape", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 700, height: 760 });
+    await page.goto("/");
+    await frame(page).ready();
+    await expect(sidebar(page)).toHaveCount(0);
+    await hostsButton(page).click();
+    await expect(frame(page).sidebarSheet).toBeVisible();
+    await expect(sidebar(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(frame(page).sidebarSheet).toHaveCount(0);
+    await expect(frame(page).terminalInput).toBeFocused();
+  });
+
+  test("keeps a host draft while the window changes mode", async ({ page }) => {
+    await page.setViewportSize({ width: 1300, height: 760 });
+    await page.goto("/");
+    await frame(page).ready();
+    await sidebar(page).getByRole("button", { name: "New host" }).click();
+    const editor = dialogs(page).hostEditor;
+    await editor.getByLabel("Name").fill("draft-host");
+    await editor.getByLabel("Address").fill("draft.test");
+    for (const width of [900, 500, 900, 1300]) {
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await page.setViewportSize({ width, height: 760 });
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await expect(editor).toBeVisible();
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await expect(editor.getByLabel("Name")).toHaveValue("draft-host");
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await expect(editor.getByLabel("Address")).toHaveValue("draft.test");
+    }
+    await editor.getByRole("button", { name: "Save" }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(sidebar(page).getByRole("button", { name: /^draft-host / })).toBeVisible();
+  });
+
+  test("keeps the sheet when Escape closes the editor inside it", async ({ page }) => {
+    await page.setViewportSize(PHONE);
+    await page.goto("/");
+    await frame(page).ready();
+    await hostsButton(page).click();
+    await sidebar(page).getByRole("button", { name: "New host" }).click();
+    await expect(dialogs(page).hostEditor).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialogs(page).hostEditor).toHaveCount(0);
+    // The sheet stays: Escape closed the editor only.
+    await expect(frame(page).sidebarSheet).toBeVisible();
+  });
+});
