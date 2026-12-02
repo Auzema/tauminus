@@ -185,6 +185,9 @@ pub(crate) struct FakeConnection {
     pub(crate) listening: Mutex<Vec<(bool, Bind, watch::Receiver<()>)>>,
     /// Each preview listener started on this connection.
     pub(crate) previews: Arc<Mutex<Vec<FakePreview>>>,
+    /// While set, a preview listener does not finish starting until it is
+    /// notified, so a test can close a preview that is still opening.
+    pub(crate) preview_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 /// A preview listener the fake connection opened.
@@ -417,6 +420,7 @@ impl SshConnection for FakeConnection {
                 return Ok(handle);
             }
             let previews = Arc::clone(&self.previews);
+            let gate = Arc::clone(&self.preview_gate);
             let starter = crate::preview::PreviewStarter::new(move |read_only| {
                 let mut previews = previews.lock().unwrap();
                 let port = 41_000 + u16::try_from(previews.len()).unwrap();
@@ -430,7 +434,13 @@ impl SshConnection for FakeConnection {
                     status: Arc::new(status_tx),
                 });
                 let listener = crate::preview::PreviewListener::new(port, status, stop, finished);
-                Box::pin(async move { Ok(listener) })
+                let gate = gate.lock().unwrap().clone();
+                Box::pin(async move {
+                    if let Some(gate) = gate {
+                        gate.notified().await;
+                    }
+                    Ok(listener)
+                })
             });
             Ok(handle.with_preview(starter))
         })

@@ -257,6 +257,11 @@ pub struct PreviewOpened {
 }
 
 struct Slot {
+    /// Tells this open from every later one that reuses the label.
+    id: u64,
+    /// Being torn down: the label stays taken until the webview and the
+    /// listener are gone, and no command finds it.
+    closing: bool,
     project: ProjectId,
     host: HostId,
     rule: ForwardId,
@@ -273,6 +278,8 @@ struct Open {
 #[derive(Default)]
 struct Table {
     slots: HashMap<String, Slot>,
+    /// The id of the last open, which only grows.
+    last_id: u64,
 }
 
 impl Table {
@@ -334,28 +341,36 @@ impl Previews {
         if request.prod && !request.confirmed {
             return Err(PreviewError::NeedsConfirmation);
         }
-        let label = {
+        let (label, id) = {
             let mut table = lock(&self.table);
-            if table.slots.values().any(|s| s.project == request.project) {
+            if table
+                .slots
+                .values()
+                .any(|s| !s.closing && s.project == request.project)
+            {
                 return Err(PreviewError::ProjectHasOne);
             }
             let label = table.free_label().ok_or(PreviewError::TooMany)?;
+            table.last_id += 1;
+            let id = table.last_id;
             table.slots.insert(
                 label.clone(),
                 Slot {
+                    id,
+                    closing: false,
                     project: request.project.clone(),
                     host: request.host.clone(),
                     rule: request.rule.clone(),
                     open: None,
                 },
             );
-            label
+            (label, id)
         };
         let read_only = request.prod && !request.allow_writes;
         let listener = match source.starter.start(read_only).await {
             Ok(listener) => listener,
             Err(error) => {
-                lock(&self.table).slots.remove(&label);
+                remove_slot(&self.table, &label, id);
                 return Err(PreviewError::Tunnel(error));
             }
         };
@@ -365,16 +380,17 @@ impl Previews {
             self.host
                 .create(&label, port, request.bounds, Arc::clone(&request.events))
         {
-            lock(&self.table).slots.remove(&label);
+            remove_slot(&self.table, &label, id);
             listener.stop(RELEASE).await;
             return Err(error.into());
         }
         let events = Arc::clone(&request.events);
-        // A close that came while the listener started leaves no slot.
+        // A close that came while the listener started is finished here,
+        // for this open only: a later open of the label is not touched.
         let kept = {
             let mut table = lock(&self.table);
             match table.slots.get_mut(&label) {
-                Some(slot) => {
+                Some(slot) if slot.id == id && !slot.closing => {
                     slot.open = Some(Open {
                         listener,
                         destination: source.destination,
@@ -382,15 +398,17 @@ impl Previews {
                     });
                     None
                 }
-                None => Some(listener),
+                _ => Some(listener),
             }
         };
         if let Some(listener) = kept {
-            self.host.close(&label);
+            if remove_slot(&self.table, &label, id) {
+                self.host.close(&label);
+            }
             listener.stop(RELEASE).await;
             return Err(PreviewError::NoSuchPreview(label));
         }
-        self.watch_failures(&label, &request.host, &request.rule, watcher, events);
+        self.watch_failures(&label, id, &request.host, &request.rule, watcher, events);
         Ok(PreviewOpened {
             origin: preview_origin(port),
             label,
@@ -403,6 +421,7 @@ impl Previews {
     fn watch_failures(
         &self,
         label: &str,
+        id: u64,
         host: &HostId,
         rule: &ForwardId,
         mut status: watch::Receiver<PreviewStatus>,
@@ -410,6 +429,7 @@ impl Previews {
     ) {
         let forwards = Arc::clone(&self.forwards);
         let table = Arc::clone(&self.table);
+        let window = Arc::clone(&self.host);
         let (label, host, rule) = (label.to_owned(), host.clone(), rule.clone());
         tokio::spawn(async move {
             let mut last: Option<PreviewFailure> = None;
@@ -420,13 +440,25 @@ impl Previews {
                 }
                 last.clone_from(&failure);
                 let Some(failure) = failure else { continue };
-                if !lock(&table).slots.contains_key(&label) {
+                // Only while this open is still the one on the label.
+                if !lock(&table)
+                    .slots
+                    .get(&label)
+                    .is_some_and(|s| s.id == id && !s.closing)
+                {
                     return;
                 }
                 if matches!(failure, PreviewFailure::ServiceNotResponding(_)) {
                     let _ = forwards.preview_failed(&host, &rule).await;
                 }
+                let gone = failure == PreviewFailure::TunnelNotRunning;
                 events(PreviewEvent::Failed(failure));
+                if gone {
+                    // The listener is gone with its connection: the view
+                    // would stay attached to an address nothing serves.
+                    retire(&table, &window, &label, Some(id)).await;
+                    return;
+                }
             }
         });
     }
@@ -478,16 +510,11 @@ impl Previews {
     /// listener closes. The tunnel rule is not touched, and no command runs
     /// on the host (spec 25 rule 6). False when no such preview was open.
     pub async fn close(&self, label: &str) -> bool {
-        let removed = lock(&self.table).slots.remove(label);
-        let Some(slot) = removed else { return false };
-        self.host.close(label);
-        if let Some(open) = slot.open {
-            open.listener.stop(RELEASE).await;
-        }
-        true
+        retire(&self.table, &self.host, label, None).await
     }
 
-    /// Closes every view, as at the end of the app.
+    /// Closes every view, as at the end of the app or when the main page
+    /// reloads and every tab with it.
     pub async fn close_all(&self) {
         let labels: Vec<String> = lock(&self.table).slots.keys().cloned().collect();
         for label in labels {
@@ -499,7 +526,8 @@ impl Previews {
     pub fn status(&self, label: &str) -> Option<PreviewStatus> {
         lock(&self.table)
             .slots
-            .get(label)?
+            .get(label)
+            .filter(|s| !s.closing)?
             .open
             .as_ref()
             .map(|open| open.listener.status())
@@ -510,6 +538,7 @@ impl Previews {
         let mut views: Vec<_> = lock(&self.table)
             .slots
             .iter()
+            .filter(|(_, s)| !s.closing)
             .map(|(label, s)| {
                 (
                     label.clone(),
@@ -528,6 +557,7 @@ impl Previews {
         let open = table
             .slots
             .get(label)
+            .filter(|slot| !slot.closing)
             .and_then(|slot| slot.open.as_ref())
             .ok_or_else(|| PreviewError::NoSuchPreview(label.to_owned()))?;
         Ok((
@@ -536,6 +566,48 @@ impl Previews {
             Arc::clone(&open.events),
         ))
     }
+}
+
+/// Removes the slot `label` if it still belongs to open `id`.
+fn remove_slot(table: &Mutex<Table>, label: &str, id: u64) -> bool {
+    let mut table = lock(table);
+    if table.slots.get(label).is_some_and(|s| s.id == id) {
+        table.slots.remove(label);
+        true
+    } else {
+        false
+    }
+}
+
+/// Tears down the preview on `label`, or only open `id` of it when given.
+/// The label stays taken until the webview and the listener are gone, so
+/// a later open cannot meet a half-closed one. When the open is still
+/// starting, it finishes the teardown itself. False when there is nothing
+/// to close.
+async fn retire(
+    table: &Mutex<Table>,
+    host: &Arc<dyn PreviewHost>,
+    label: &str,
+    id: Option<u64>,
+) -> bool {
+    let open = {
+        let mut table = lock(table);
+        let Some(slot) = table.slots.get_mut(label) else {
+            return false;
+        };
+        if slot.closing || id.is_some_and(|id| id != slot.id) {
+            return false;
+        }
+        slot.closing = true;
+        match slot.open.take() {
+            Some(open) => open,
+            None => return true,
+        }
+    };
+    host.close(label);
+    open.listener.stop(RELEASE).await;
+    lock(table).slots.remove(label);
+    true
 }
 
 /// In a debug build the app's own page loads from `localhost:1420`, which

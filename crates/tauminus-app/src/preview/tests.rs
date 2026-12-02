@@ -412,10 +412,11 @@ async fn each_failure_class_reaches_the_tab() {
     rig.previews.open(rig.request("p1", "web")).await.unwrap();
     let status = Arc::clone(&rig.connection().previews.lock().unwrap()[0].status);
     let classes = [
-        PreviewFailure::TunnelNotRunning,
         PreviewFailure::DnsError,
         PreviewFailure::TlsError,
         PreviewFailure::ServiceNotResponding("Connection refused".into()),
+        // Last: it retires the view.
+        PreviewFailure::TunnelNotRunning,
     ];
     for class in &classes {
         status.send_modify(|s| s.failure = Some(class.clone()));
@@ -482,4 +483,71 @@ async fn closing_every_view_closes_every_listener() {
     for preview in rig.connection().previews.lock().unwrap().iter() {
         assert!(preview.stopped.has_changed().is_err());
     }
+}
+
+#[tokio::test]
+async fn a_late_open_that_was_closed_is_never_attributed_to_a_later_preview() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *rig.connection().preview_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let first = rig.previews.open(rig.request("p1", "web"));
+    tokio::pin!(first);
+    // Drive it to the point where it waits for its listener.
+    tokio::select! {
+        biased;
+        _ = &mut first => panic!("the open finished before its listener"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert!(
+        rig.previews.close("preview-1").await,
+        "the opening is closed"
+    );
+    *rig.connection().preview_gate.lock().unwrap() = None;
+    // The label is still held by the half-closed open, so the next open
+    // gets another one.
+    let second = rig.previews.open(rig.request("p2", "web")).await.unwrap();
+    assert_eq!(second.label, "preview-2");
+    gate.notify_one();
+    let late = first.await.unwrap_err();
+    assert!(matches!(late, PreviewError::NoSuchPreview(_)), "{late}");
+    // The late completion touched only its own view.
+    let list = rig.previews.list();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].0, "preview-2");
+    assert!(rig.previews.status("preview-2").is_some());
+    let calls = rig.host.calls();
+    assert!(calls.contains(&"close preview-1".to_owned()));
+    assert!(!calls.contains(&"close preview-2".to_owned()));
+    // The label is free again afterwards.
+    let third = rig.previews.open(rig.request("p3", "web")).await.unwrap();
+    assert_eq!(third.label, "preview-1");
+}
+
+#[tokio::test]
+async fn losing_the_connection_retires_the_view_and_its_listener() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let (status, stopped) = {
+        let connection = rig.connection();
+        let previews = connection.previews.lock().unwrap();
+        (Arc::clone(&previews[0].status), previews[0].stopped.clone())
+    };
+    status.send_modify(|s| s.failure = Some(PreviewFailure::TunnelNotRunning));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !rig.previews.list().is_empty() || stopped.has_changed().is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the view was retired");
+    assert!(rig.host.calls().contains(&"close preview-1".to_owned()));
+    assert!(
+        rig.events
+            .lock()
+            .unwrap()
+            .contains(&PreviewEvent::Failed(PreviewFailure::TunnelNotRunning)),
+        "the tab was told first"
+    );
 }
