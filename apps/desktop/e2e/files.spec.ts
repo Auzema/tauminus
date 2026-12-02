@@ -37,6 +37,18 @@ test("downloads a file and lists it here", async ({ page }) => {
   await expect(local(page)).toContainText("app.log");
 });
 
+test("clearing the history removes the rows and keeps the file", async ({ page }) => {
+  await remote(page)
+    .getByRole("button", { name: /app\.log/ })
+    .click();
+  await view(page).getByRole("button", { name: "← Download" }).click();
+  const transfers = view(page).getByRole("list", { name: "Transfers" });
+  await expect(transfers).toContainText("Completed");
+  await view(page).getByRole("button", { name: "Clear history" }).click();
+  await expect(transfers).toHaveCount(0);
+  await expect(local(page)).toContainText("app.log");
+});
+
 test("goes into folders and back up", async ({ page }) => {
   await remote(page)
     .getByRole("button", { name: /deploy/ })
