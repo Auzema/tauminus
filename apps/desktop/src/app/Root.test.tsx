@@ -206,6 +206,8 @@ describe("Root", () => {
     await userEvent.click(view.getByRole("button", { name: "New host" }));
     await vi.waitFor(() => expect(name()).not.toBeNull());
     await userEvent.type(view.getByRole("textbox", { name: "Name" }), "db-prod");
+    await userEvent.type(view.getByRole("textbox", { name: "Address" }), "10.0.0.5");
+    const addr = view.getByRole("textbox", { name: "Address" }).element();
 
     await view.rerender(box(770));
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
@@ -218,6 +220,11 @@ describe("Root", () => {
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
     expect(name()?.value).toBe("db-prod");
     expect(document.querySelector("dialog:modal")).not.toBeNull();
+    // The caret is still in Address: more keys land there, and Name is untouched.
+    expect(document.activeElement).toBe(addr);
+    await userEvent.keyboard("0");
+    expect(addr instanceof HTMLInputElement && addr.value).toBe("10.0.0.50");
+    expect(name()?.value).toBe("db-prod");
   });
 
   it("keeps the host search text through every layout change, in both directions", async () => {

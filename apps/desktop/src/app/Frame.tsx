@@ -118,7 +118,9 @@ export function Frame({
   }, [mode, navHost, onNavSheetChange]);
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  useEffect(() => onModeChange?.(mode), [mode, onModeChange]);
+  useEffect(() => {
+    onModeChange?.(mode);
+  }, [mode, onModeChange]);
   const [inspectorSheet, setInspectorSheet] = useState(false);
   // A sheet that no longer applies is closed, so growing the window never
   // leaves a scrim behind or brings the sheet back later.
@@ -262,7 +264,56 @@ function AppMenu({ entries }: { entries: readonly MenuEntry[] }) {
 function slotHost(): HTMLElement {
   const host = document.createElement("div");
   host.className = "flex min-h-0 w-full min-w-0 flex-1 flex-col";
+  // Moving the host blurs what has focus, so the focused control and its
+  // caret are kept to put back. Focus moving on to another control forgets them.
+  const remember = (event: Event) => {
+    const el = event.target;
+    if (!(el instanceof HTMLElement)) return;
+    const text = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el : null;
+    focus.set(host, {
+      el,
+      start: text?.selectionStart ?? null,
+      end: text?.selectionEnd ?? null,
+      direction: text?.selectionDirection ?? null,
+    });
+  };
+  for (const type of ["focusin", "input", "keyup", "mouseup", "select"]) {
+    host.addEventListener(type, remember);
+  }
+  host.addEventListener("focusout", (event) => {
+    // Removing a focused element fires focusout with nowhere for focus to go;
+    // focus moving to another control is a choice, and ends the memory.
+    if (event.relatedTarget !== null) focus.delete(host);
+  });
   return host;
+}
+
+interface Focused {
+  el: HTMLElement;
+  start: number | null;
+  end: number | null;
+  direction: "forward" | "backward" | "none" | null;
+}
+
+/** The control that had focus in a slot host, and its selection, when the host was last used. */
+const focus = new WeakMap<HTMLElement, Focused>();
+
+/** Puts focus and the caret back on the control a move of `host` took them from. */
+function restoreFocus(was: Focused | undefined): void {
+  if (!was?.el.isConnected || document.activeElement === was.el) return;
+  was.el.focus({ preventScroll: true });
+  const el = was.el;
+  if (
+    was.start !== null &&
+    was.end !== null &&
+    (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
+  ) {
+    try {
+      el.setSelectionRange(was.start, was.end, was.direction ?? "none");
+    } catch {
+      // An input type with no selection (number, email) keeps its caret at the end.
+    }
+  }
 }
 
 /**
@@ -281,6 +332,8 @@ function Mount({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    // Taken first: the dialog focusing its first field below would overwrite it.
+    const was = focus.get(host);
     ref.current?.appendChild(host);
     for (const dialog of host.querySelectorAll("dialog[open]")) {
       if (dialog instanceof HTMLDialogElement && !dialog.matches(":modal")) {
@@ -288,6 +341,7 @@ function Mount({
         dialog.showModal();
       }
     }
+    restoreFocus(was);
   }, [host]);
   return <div ref={ref} className={className} {...(style ? { style } : {})} />;
 }
