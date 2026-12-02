@@ -1071,6 +1071,19 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
         // The original is aside and the target is empty: put it back, in
         // whatever state the swap was cut.
         (false, true) => {
+            // The target was empty at the look, and only a rename that
+            // fails on an existing file keeps it from replacing one that
+            // appeared since. The swap was made on a server whose rename
+            // does; one that changed since is not trusted to.
+            if !rename_refuses_existing(sftp, &swap.target).await? {
+                return Err(SftpError::Server(format!(
+                    "the file a copy was to replace is kept as {aside}, and was not put back \
+                     at {target} because this server's rename replaces files; move it back \
+                     if {target} is still empty",
+                    aside = swap.aside,
+                    target = swap.target
+                )));
+            }
             match sftp
                 .raw
                 .rename(swap.aside.as_str(), swap.target.as_str())
@@ -1133,9 +1146,19 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
 
 /// Whether the file at `path` is the one `proof` describes: a regular
 /// file, not a link, with its mode, owner, group, time and size (the
-/// cheap filter, nothing is read otherwise) and its SHA-256. A lost link is
-/// [`SftpError::Closed`], so the queue tries again; any other failure to
-/// read it is a no, and the original stays.
+/// cheap filter, nothing is read otherwise) and its SHA-256. After the
+/// read, the open file's attributes and then the path's are checked again
+/// against the proof. A lost link is [`SftpError::Closed`], so the queue
+/// tries again; any other failure is a no, and the original stays.
+///
+/// A window remains after the last check. SFTP has no compare-and-delete
+/// and reports no file identity (inode), so a file put at the path after
+/// the read with every attribute of the copy, or a change between the last
+/// check and the delete of the original, is not seen. It is accepted:
+/// either needs another process to forge the copy's owner, mode and time
+/// on purpose within those few requests, and at the last check the path
+/// held a file attribute for attribute like the one published, read back
+/// byte for byte through the handle just closed.
 ///
 /// Cost: O(size) bytes read and hashed, in chunks of the server's read
 /// length, so memory is O(chunk) whatever the size. It runs only on this
@@ -1159,14 +1182,24 @@ async fn holds(
         Err(error) => return lost_or_no(error),
     };
     let read = digest_of(sftp, &handle, proof.size).await;
-    // The file must still be that size: bytes appended after the hashed
-    // ones would not be the copy.
-    let size = sftp.raw.fstat(handle.as_str()).await.map(|a| a.attrs.size);
+    crate::testing::verify_read(path);
+    // The file read must still be the published one after the read: a
+    // mode, owner, time or size changed meanwhile is not the copy.
+    let open = sftp.raw.fstat(handle.as_str()).await.map(|a| a.attrs);
     let _ = sftp.raw.close(handle.as_str()).await;
-    match (read, size) {
-        (Ok(Some(digest)), Ok(Some(size))) => Ok(digest == proof.digest && size == proof.size),
-        (Err(error), _) | (_, Err(error)) => lost_or_no(error),
-        _ => Ok(false),
+    let read_ours = match (read, open) {
+        (Ok(Some(digest)), Ok(open)) => digest == proof.digest && proof.matches(&open),
+        (Err(error), _) | (_, Err(error)) => return lost_or_no(error),
+        (Ok(None), Ok(_)) => false,
+    };
+    if !read_ours {
+        return Ok(false);
+    }
+    // And the path must still name a file like it: the handle keeps a file
+    // that was renamed away, and the path may name another one now.
+    match sftp.raw.lstat(path).await {
+        Ok(now) => Ok(!now.attrs.is_symlink() && proof.matches(&now.attrs)),
+        Err(error) => lost_or_no(error),
     }
 }
 
