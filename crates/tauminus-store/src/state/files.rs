@@ -134,6 +134,7 @@ impl Scratch {
                 "tauminus-state-check-{}-{nanos}-{attempt}",
                 std::process::id()
             ));
+            #[cfg_attr(not(unix), allow(unused_mut, reason = "only Unix sets a mode"))]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -803,6 +804,10 @@ pub(super) fn sync_dir(dir: &Path) -> Result<(), StateError> {
     }
 }
 
+#[cfg_attr(
+    not(unix),
+    allow(clippy::unnecessary_wraps, reason = "only Unix flushes a folder")
+)]
 fn flush_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if let Some(result) = FLUSH_HOOK.with(|hook| hook.borrow_mut().as_mut().map(|f| f(dir))) {
