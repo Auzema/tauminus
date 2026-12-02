@@ -1,12 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::HashSet;
+
 use super::*;
 
 fn machine(n: usize) -> (Machine, Vec<u64>) {
     let mut m = Machine::new();
     let ids = (0..n).map(|_| m.add().unwrap()).collect();
     (m, ids)
+}
+
+fn none() -> HashSet<u64> {
+    HashSet::new()
 }
 
 fn status(m: &Machine, id: u64) -> TransferStatus {
@@ -249,10 +255,91 @@ fn history_keeps_the_newest_finished_items() {
         assert_eq!(m.start_next(1), Some(*id));
         m.finish(*id, Outcome::Done).unwrap();
     }
-    assert_eq!(m.prune_history(2), ids[..3]);
+    m.deliver();
+    assert_eq!(m.prune_history(2, &none()), ids[..3]);
     assert_eq!(m.list().len(), 2);
-    assert_eq!(m.prune_history(2), Vec::<u64>::new());
-    assert_eq!(m.prune_history(0).len(), 2);
+    assert_eq!(m.prune_history(2, &none()), Vec::<u64>::new());
+    assert_eq!(m.prune_history(0, &none()).len(), 2);
+}
+
+#[test]
+fn a_finished_item_is_kept_until_a_reader_has_been_given_it() {
+    let (mut m, ids) = machine(3);
+    for id in &ids {
+        assert_eq!(m.start_next(1), Some(*id));
+        m.finish(*id, Outcome::Done).unwrap();
+    }
+    // With nothing kept, unread outcomes still stay.
+    assert_eq!(m.prune_history(0, &none()), Vec::<u64>::new());
+    assert_eq!(m.list().len(), 3);
+    m.deliver();
+    assert_eq!(m.prune_history(0, &none()), ids);
+    assert_eq!(m.list(), Vec::new());
+}
+
+#[test]
+fn a_failed_item_stays_whatever_the_history_keeps_until_retried_cancelled_or_cleared() {
+    let (mut m, ids) = machine(4);
+    for id in &ids[..3] {
+        assert_eq!(m.start_next(1), Some(*id));
+        m.finish(*id, Outcome::Failed("boom".into())).unwrap();
+    }
+    assert_eq!(m.start_next(1), Some(ids[3]));
+    m.finish(ids[3], Outcome::Done).unwrap();
+    m.deliver();
+    assert_eq!(
+        m.prune_history(0, &none()),
+        vec![ids[3]],
+        "only the completed one goes"
+    );
+    assert_eq!(m.list().len(), 3);
+    // A retry puts one back in play, a cancel makes one an ordinary row.
+    m.retry(ids[0]).unwrap();
+    m.cancel(ids[1]).unwrap();
+    assert!(
+        m.prune_history(0, &none()).is_empty(),
+        "the cancel is unread"
+    );
+    m.deliver();
+    assert_eq!(m.prune_history(0, &none()), vec![ids[1]]);
+    assert_eq!(
+        m.clear_history(),
+        vec![ids[2]],
+        "clearing drops a failed row"
+    );
+}
+
+#[test]
+fn what_must_stay_is_bounded_and_the_oldest_goes_first() {
+    let mut m = Machine::new();
+    let mut ids = Vec::new();
+    for _ in 0..MAX_LIVE + 5 {
+        let id = m.add().unwrap();
+        assert_eq!(m.start_next(1), Some(id));
+        m.finish(id, Outcome::Failed("x".into())).unwrap();
+        // Items fail one by one, as the queue would, so live stays small.
+        m.prune_history(0, &none());
+        ids.push(id);
+    }
+    assert_eq!(m.list().len(), MAX_LIVE);
+    assert_eq!(m.list()[0].id, ids[5], "the five oldest went");
+}
+
+#[test]
+fn a_held_item_stays_even_when_read() {
+    let (mut m, ids) = machine(2);
+    for id in &ids {
+        assert_eq!(m.start_next(1), Some(*id));
+        m.finish(*id, Outcome::Done).unwrap();
+    }
+    m.deliver();
+    let held: HashSet<u64> = [ids[0]].into_iter().collect();
+    assert_eq!(m.prune_history(0, &held), vec![ids[1]]);
+    // Something changed about it since: it counts as unread again.
+    m.undeliver(ids[0]);
+    assert_eq!(m.prune_history(0, &none()), Vec::<u64>::new());
+    m.deliver();
+    assert_eq!(m.prune_history(0, &none()), vec![ids[0]]);
 }
 
 #[test]
@@ -265,9 +352,10 @@ fn history_survives_a_retry_that_finishes_again() {
     m.finish(ids[0], Outcome::Done).unwrap();
     assert_eq!(m.start_next(1), Some(ids[1]));
     m.finish(ids[1], Outcome::Done).unwrap();
+    m.deliver();
     // The stale record of the first failure does not count twice.
-    assert_eq!(m.prune_history(2), Vec::<u64>::new());
-    assert_eq!(m.prune_history(1), vec![ids[0]]);
+    assert_eq!(m.prune_history(2, &none()), Vec::<u64>::new());
+    assert_eq!(m.prune_history(1, &none()), vec![ids[0]]);
 }
 
 #[test]
@@ -296,7 +384,8 @@ fn cancelling_items_behind_a_long_transfer_does_not_grow_the_fifo_or_history() {
     for _ in 0..6_000 {
         let id = m.add().unwrap();
         m.cancel(id).unwrap();
-        m.prune_history(10);
+        m.deliver();
+        m.prune_history(10, &none());
     }
     assert!(m.order.len() <= 2 * MAX_LIVE + 1, "{}", m.order.len());
     assert!(m.history.len() <= 4 * MAX_LIVE + 1, "{}", m.history.len());

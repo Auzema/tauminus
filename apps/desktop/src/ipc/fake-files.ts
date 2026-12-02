@@ -80,6 +80,12 @@ export interface FakeFilesOptions {
   readonly failOnce?: readonly string[];
   /** The warning a cancelled transfer that had moved bytes gets once its cleanup ends, as when its part file could not be removed. */
   readonly leftoverOnCancel?: string;
+  /**
+   * Finished rows kept after a reader has been given them, as `files.historyKeep`
+   * sets it; 200 by default. A row is always given once first, and a Failed
+   * row stays until retried, cancelled or cleared, as the backend does.
+   */
+  readonly historyKeep?: number;
 }
 
 /** A transfer the fake runs: its view and what it needs to land the file. */
@@ -131,6 +137,9 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
   ]);
   /** In queue order: ids only grow. */
   const jobs = new Map<number, Job>();
+  /** Finished rows a read has returned. */
+  const delivered = new Set<number>();
+  const historyKeep = options.historyKeep ?? 200;
   let next = 1;
   const sessions = new Set<number>();
   let drop: ((files: DroppedFiles) => void) | undefined;
@@ -361,7 +370,24 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       if (!sessions.has(from)) return Promise.reject(new Error("no such file session"));
       return settled(() => start(to, "copy", remote, path, remote, into, overwrite));
     },
-    transfers: () => Promise.resolve([...jobs.values()].map((j) => j.view)),
+    transfers: () => {
+      const rows = [...jobs.values()].map((j) => j.view);
+      const before = new Set(delivered);
+      for (const job of jobs.values()) {
+        if (["completed", "cancelled"].includes(kind(job)) && !job.view.cleaning) {
+          delivered.add(job.view.id);
+        }
+      }
+      // What an earlier read returned may go, beyond what the setting keeps.
+      const goneOrder = [...jobs.values()].filter(
+        (j) =>
+          before.has(j.view.id) && ["completed", "cancelled"].includes(kind(j)) && !j.view.cleaning,
+      );
+      for (const job of goneOrder.slice(0, Math.max(0, goneOrder.length - historyKeep))) {
+        jobs.delete(job.view.id);
+      }
+      return Promise.resolve(rows);
+    },
     cancel: (transfer) => Promise.resolve(cancel(transfer)),
     cancelGroup: (group) => Promise.resolve(group.filter((id) => cancel(id)).length),
     pause: (transfer) =>
@@ -373,6 +399,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       for (const [id, job] of jobs) {
         if (["completed", "failed", "cancelled"].includes(kind(job))) {
           jobs.delete(id);
+          delivered.delete(id);
           removed += 1;
         }
       }

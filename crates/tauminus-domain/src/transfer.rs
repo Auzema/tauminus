@@ -40,7 +40,7 @@
 //! [`Meter`] keeps the samples of the last 5 s, at most 51 of them, and
 //! answers in O(1): its speed is a moving average over that window.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use thiserror::Error;
 
@@ -224,6 +224,8 @@ struct Entry {
     stop: Option<StopKind>,
     /// Which finish this is, so a stale record of an earlier one is skipped.
     finished_at: u64,
+    /// A reader has been given this finished item since it finished.
+    seen: bool,
     meter: Meter,
 }
 
@@ -288,6 +290,7 @@ impl Machine {
                 slot: false,
                 stop: None,
                 finished_at: 0,
+                seen: true,
                 meter: Meter::default(),
             },
         );
@@ -395,6 +398,7 @@ impl Machine {
                 let was_failed = entry.status == TransferStatus::Failed;
                 entry.status = TransferStatus::Cancelled;
                 entry.cause = None;
+                entry.seen = false;
                 if !was_failed {
                     self.mark_finished(id);
                 }
@@ -519,6 +523,7 @@ impl Machine {
         self.clock += 1;
         if let Some(entry) = self.items.get_mut(&id) {
             entry.finished_at = self.clock;
+            entry.seen = false;
             self.history.push_back((id, self.clock));
             self.finished += 1;
         }
@@ -589,30 +594,75 @@ impl Machine {
     /// Drops every finished item and returns their ids: the history. No
     /// file is named here, so none can be deleted by it. O(n).
     pub fn clear_history(&mut self) -> Vec<u64> {
-        self.drop_finished_beyond(0)
+        self.drop_finished_beyond(0, true, &HashSet::new())
     }
 
     /// Drops the oldest finished items past `keep` and returns their ids.
-    /// O(d) for d dropped, amortized O(1) per finish.
-    pub fn prune_history(&mut self, keep: usize) -> Vec<u64> {
-        self.drop_finished_beyond(keep)
+    /// Three kinds stay however many there are, because the view must see
+    /// their outcome: an item no reader has been given since it finished
+    /// (see [`Machine::deliver`]), a Failed item, whose cause and Retry the
+    /// user still needs until it is retried, cancelled or cleared, and an
+    /// item named in `held`. Together they are capped at [`MAX_LIVE`], the
+    /// oldest going first. O(h) for h records in the history, at most
+    /// `4 * MAX_LIVE`.
+    pub fn prune_history(&mut self, keep: usize, held: &HashSet<u64>) -> Vec<u64> {
+        self.drop_finished_beyond(keep, false, held)
     }
 
-    fn drop_finished_beyond(&mut self, keep: usize) -> Vec<u64> {
+    /// Records that a reader was given every finished item as it is now, so
+    /// each may be pruned by the next [`Machine::prune_history`]. O(f) for f
+    /// finished items.
+    pub fn deliver(&mut self) {
+        for entry in self.items.values_mut() {
+            if entry.status.is_finished() {
+                entry.seen = true;
+            }
+        }
+    }
+
+    /// Makes a finished item count as unseen again, as when something about
+    /// it changed after the last read. O(1).
+    pub fn undeliver(&mut self, id: u64) {
+        if let Some(entry) = self.items.get_mut(&id)
+            && entry.status.is_finished()
+        {
+            entry.seen = false;
+        }
+    }
+
+    fn drop_finished_beyond(&mut self, keep: usize, all: bool, held: &HashSet<u64>) -> Vec<u64> {
         let mut dropped = Vec::new();
-        while self.finished > keep {
+        let mut kept: Vec<(u64, u64)> = Vec::new();
+        while self.finished - kept.len() > keep {
             let Some((id, at)) = self.history.pop_front() else {
                 break;
             };
-            let current = self
+            let Some(entry) = self
                 .items
                 .get(&id)
-                .is_some_and(|e| e.status.is_finished() && e.finished_at == at);
-            if current {
-                self.items.remove(&id);
-                self.finished -= 1;
-                dropped.push(id);
+                .filter(|e| e.status.is_finished() && e.finished_at == at)
+            else {
+                continue;
+            };
+            let stays = !all
+                && (!entry.seen || entry.status == TransferStatus::Failed || held.contains(&id));
+            if stays {
+                kept.push((id, at));
+                continue;
             }
+            self.items.remove(&id);
+            self.finished -= 1;
+            dropped.push(id);
+        }
+        // What must stay is bounded too: the oldest go first.
+        while kept.len() > MAX_LIVE {
+            let (id, _) = kept.remove(0);
+            self.items.remove(&id);
+            self.finished -= 1;
+            dropped.push(id);
+        }
+        for record in kept.into_iter().rev() {
+            self.history.push_front(record);
         }
         dropped
     }

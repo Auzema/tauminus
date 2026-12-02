@@ -670,10 +670,12 @@ impl Files {
     }
 
     /// Every transfer waiting, running, paused, or finished lately, oldest
-    /// first. O(n log n).
+    /// first. O(n log n). A finished row is returned at least once before
+    /// the history setting may drop it; a Failed row stays until it is
+    /// retried, cancelled or cleared.
     pub fn transfers(&self) -> Vec<TransferState> {
-        let state = self.inner.lock();
-        state
+        let mut state = self.inner.lock();
+        let rows: Vec<TransferState> = state
             .machine
             .list()
             .into_iter()
@@ -709,7 +711,13 @@ impl Files {
                     cleaning: state.cleaning.contains(&shown.id),
                 })
             })
-            .collect()
+            .collect();
+        // Every finished row is in `rows`, so the view has its outcome (a
+        // Completed row to refresh a listing, a Failed one with its cause).
+        // It may be pruned from the next prune on, whatever `historyKeep` is.
+        state.machine.deliver();
+        prune(&mut state);
+        rows
     }
 
     fn session_parts(&self, id: u64) -> Result<(HostId, Login, Arc<dyn Prompter>), FilesError> {
@@ -901,8 +909,14 @@ fn release_key(state: &mut State, key: &str, id: u64) {
 /// Drops the oldest finished rows past the history setting.
 fn prune(state: &mut State) {
     let keep = state.limits.history_keep;
-    for id in state.machine.prune_history(keep) {
-        state.items.remove(&id);
+    let State {
+        machine,
+        cleaning,
+        items,
+        ..
+    } = state;
+    for id in machine.prune_history(keep, cleaning) {
+        items.remove(&id);
     }
 }
 
@@ -1110,6 +1124,8 @@ async fn discard_and_report(
     // a reader that sees the cleaning over sees the final note.
     set_leftover(&mut state, id, leftover);
     state.cleaning.remove(&id);
+    // The final note is news to the reader, whatever it saw while cleaning.
+    state.machine.undeliver(id);
 }
 
 /// Tries again the discards that waited for a session to `host`, on
@@ -1170,6 +1186,7 @@ async fn retry_one(inner: Arc<Inner>, session: Arc<dyn SftpPort>, id: u64) {
         Err(error) => set_leftover(&mut state, id, Some(cause_note(error))),
     }
     state.cleaning.remove(&id);
+    state.machine.undeliver(id);
 }
 
 /// The error a refused login gave, if the target is that login. A verdict
