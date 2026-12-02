@@ -527,3 +527,55 @@ describe("drafts and Reset group", () => {
     await expect.element(screen.getByText("Not applied yet")).toBeVisible();
   });
 });
+
+describe("a scope read that started before a write committed", () => {
+  it("does not put the old value back, and the next edit builds on the new one", async () => {
+    const real = fakeSettings();
+    const writeGate = gate();
+    const listGate = gate();
+    let holdNext = false;
+    const client: SettingsClient = {
+      ...real,
+      set: async (id, v) => {
+        if (id === "appearance.theme") await writeGate.promise;
+        return real.set(id, v);
+      },
+      list: async (host) => {
+        const old = await real.list(host);
+        if (holdNext && host === undefined) {
+          holdNext = false;
+          await listGate.promise;
+        }
+        return old;
+      },
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await expect.element(screen.getByText("Interface font")).toBeVisible();
+    await screen.getByRole("button", { name: "Theme" }).click();
+    await screen.getByRole("option", { name: "Dark" }).click();
+    await screen.getByRole("button", { name: "Settings scope" }).click();
+    await screen.getByRole("option", { name: "Host: dev-box" }).click();
+    holdNext = true;
+    await screen.getByRole("button", { name: "Settings scope" }).click();
+    await screen.getByRole("option", { name: /^App:/ }).click();
+    // The App read has captured System. The write commits first, then the old answer arrives.
+    writeGate.resolve();
+    await expect.poll(() => value(real, "appearance.theme")).toBe("dark");
+    await new Promise((r) => setTimeout(r, 50));
+    listGate.resolve();
+    await new Promise((r) => setTimeout(r, 100));
+    await expect
+      .poll(() => screen.getByRole("button", { name: "Theme" }).element().textContent)
+      .toContain("Dark");
+    expect(root.classList.contains("dark")).toBe(true);
+    // A following edit starts from Dark.
+    await screen.getByRole("button", { name: "Theme" }).click();
+    await expect
+      .element(screen.getByRole("option", { name: "Dark" }))
+      .toHaveAttribute("aria-selected", "true");
+    await screen.getByRole("option", { name: "Light" }).click();
+    await expect.poll(() => value(real, "appearance.theme")).toBe("light");
+  });
+});

@@ -61,6 +61,13 @@ function stored(list: readonly SettingView[], id: string): SettingValue | undefi
   return view ? settingFromSpec(view.value) : undefined;
 }
 
+/** Runs `job` after every job queued before it on `chain`, whether those worked or not. */
+function queued<T>(chain: { current: Promise<unknown> }, job: () => Promise<T>): Promise<T> {
+  const next = chain.current.then(job, job);
+  chain.current = next.catch(() => undefined);
+  return next;
+}
+
 /** The list with the unconfirmed instant edits laid over it, so a late answer never undoes one. */
 function lay(
   edits: ReadonlyMap<string, { value: SettingValue }>,
@@ -151,6 +158,8 @@ export function SettingsDialog({
   const inflight = useRef(new Map<string, { value: SettingValue; host: string | undefined }>());
   const chain = useRef<Promise<unknown>>(Promise.resolve());
   const newest = useRef<object | undefined>(undefined);
+  /** Per scope, how many answers from the store were taken in. A read that started before one is stale. */
+  const revisions = useRef(new Map<string, number>());
   /** The drafts an Apply is writing right now, by key: the value each will leave in the store. */
   const saving = useRef(new Map<string, SettingValue>());
   const [attempt, setAttempt] = useState(0);
@@ -175,6 +184,8 @@ export function SettingsDialog({
 
   /** Takes a list the store answered with. A scope that is not on screen only reports it. */
   const accept = (list: SettingView[], forHost: string | undefined) => {
+    const scopeKey = forHost ?? "";
+    revisions.current.set(scopeKey, (revisions.current.get(scopeKey) ?? 0) + 1);
     if (live.current?.host === forHost) {
       const next = withInflight(list, forHost);
       setList({ host: forHost, list: next });
@@ -184,11 +195,7 @@ export function SettingsDialog({
   };
 
   /** Runs `job` after every job queued before it, whether those worked or not. */
-  const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
-    const next = chain.current.then(job, job);
-    chain.current = next.catch(() => undefined);
-    return next;
-  };
+  const enqueue = <T,>(job: () => Promise<T>): Promise<T> => queued(chain, job);
 
   /** One write or reset through the queue, settled when the store answers Busy, then taken in. */
   const send = (forHost: string | undefined, op: () => Promise<SettingView[]>) =>
@@ -204,13 +211,30 @@ export function SettingsDialog({
   useEffect(() => {
     const mine = { host: hostId, attempt };
     newest.current = mine;
+    const show = (list: SettingView[]) => {
+      setFailed(undefined);
+      const next = lay(inflight.current, list, hostId);
+      live.current = { host: hostId, list: next };
+      setLoaded({ host: hostId, list: next });
+    };
+    const startedAt = revisions.current.get(hostId ?? "") ?? 0;
     client.list(hostId).then(
       (list) => {
         if (newest.current !== mine) return;
-        setFailed(undefined);
-        const next = lay(inflight.current, list, hostId);
-        live.current = { host: hostId, list: next };
-        setLoaded({ host: hostId, list: next });
+        if ((revisions.current.get(hostId ?? "") ?? 0) === startedAt) {
+          show(list);
+          return;
+        }
+        // A write was taken in since this read began, so the list may be older than the store.
+        // Read again behind the writes still queued, which cannot overlap it.
+        queued(chain, () => client.list(hostId)).then(
+          (fresh) => {
+            if (newest.current === mine) show(fresh);
+          },
+          (error: unknown) => {
+            if (newest.current === mine) setFailed({ host: hostId, why: message(error) });
+          },
+        );
       },
       (error: unknown) => {
         if (newest.current === mine) setFailed({ host: hostId, why: message(error) });
@@ -219,7 +243,7 @@ export function SettingsDialog({
     return () => {
       newest.current = undefined;
     };
-  }, [client, hostId, attempt, inflight, live, newest]);
+  }, [client, hostId, attempt, inflight, live, newest, revisions, chain]);
 
   const host = hostId === undefined ? undefined : hosts.find((h) => h.id === hostId);
   const hostScope = host && hostId !== undefined ? { id: hostId, name: host.name } : undefined;
