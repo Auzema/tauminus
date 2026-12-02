@@ -2434,3 +2434,33 @@ fn a_version_2_file_without_tabs_moves_to_version_3() {
         .unwrap();
     assert_eq!(version, 3);
 }
+
+#[test]
+fn the_open_tree_branches_survive_a_restart() {
+    use tauminus_app::layout::DeviceLayouts;
+    use tauminus_app::state::DeviceClass;
+    use tauminus_domain::tree::{OpenBranches, TreeNode};
+    use tauminus_domain::{HostRef, ProjectId};
+
+    let dir = Dir::new("tree-restart");
+    let saved = OpenBranches::new(
+        false,
+        false,
+        vec![
+            TreeNode::Host(HostRef::Local),
+            TreeNode::Project(ProjectId::parse("api").unwrap()),
+        ],
+    )
+    .unwrap();
+    {
+        let opened = open(&dir);
+        let layouts = DeviceLayouts::new(Arc::new(opened.store), Arc::new(crate::JsonLayouts));
+        futures_block(layouts.save_open_branches(DeviceClass::Desktop, &saved)).unwrap();
+    }
+    let opened = open(&dir);
+    let layouts = DeviceLayouts::new(Arc::new(opened.store), Arc::new(crate::JsonLayouts));
+    assert_eq!(
+        futures_block(layouts.open_branches(DeviceClass::Desktop)).unwrap(),
+        saved
+    );
+}

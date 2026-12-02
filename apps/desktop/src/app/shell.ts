@@ -22,9 +22,12 @@ import {
   HOME_TERMINAL,
   type Opened,
   type Placement,
+  type Tab,
   Workspace,
 } from "@/features/workspace/workspace.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
+import { ProjectsStore } from "@/features/hosts/projects-store.ts";
+import { TreeState } from "@/features/hosts/tree-state.ts";
 import { VaultStore } from "@/features/vault/vault-store.ts";
 import { SyncStore } from "@/features/sync/sync-store.ts";
 import { UpdatesStore } from "@/features/updates/updates-store.ts";
@@ -42,9 +45,11 @@ import type {
   HistoryClient,
   HostView,
   HostsClient,
+  LayoutClient,
   LinkOpener,
   LoadedWorkspaceView,
   PaneLaunchSpec,
+  ProjectView,
   ProjectsClient,
   SessionClient,
   SessionSpec,
@@ -89,7 +94,26 @@ interface ShellState {
   frameMode: FrameMode;
   /** Whether the narrow window's sidebar sheet is open. Never saved. */
   navSheet: boolean;
+  /**
+   * The project picked in the host tree that has no tab to show; unset,
+   * the active tab's project is the selected one. Never saved.
+   */
+  pickedProject: string | undefined;
 }
+
+/**
+ * Where the host tree lists a tab: a host and a project there, or no
+ * project. `hostLabel` is the host's name as the tab's panes know it, for
+ * a host the hosts store does not list.
+ */
+export interface TabPlace {
+  readonly host: string | null;
+  readonly project: string | null;
+  readonly hostLabel?: string;
+}
+
+/** The system This computer runs, for its mark in the host tree. */
+export type LocalOs = "macOS" | "Windows" | "Linux";
 
 /**
  * The app outside React: the workspace and its terminals, the stores, the
@@ -103,6 +127,13 @@ export class AppShell {
   readonly legacy: LegacyBridge;
   readonly workspace: Workspace<TerminalController, SessionSpec>;
   readonly hosts: HostsStore;
+  /** The projects the host tree shows. */
+  readonly projects: ProjectsStore;
+  /** Which branches of the host tree are open on this device. */
+  readonly tree: TreeState;
+  readonly localOs: LocalOs;
+  /** The tab each project showed last, keyed by host and project. */
+  readonly #lastTab = new Map<string, string>();
   readonly vault: VaultStore;
   /** Sync with other devices, when this window has a backend for it. */
   readonly sync: SyncStore | undefined;
@@ -197,6 +228,8 @@ export class AppShell {
     history?: HistoryClient;
     /** The projects; without them a new local terminal takes its tab's project as it is. */
     projects?: ProjectsClient;
+    /** The device layout; without it the host tree's open branches are not kept. */
+    layout?: LayoutClient;
     forwards?: ForwardsClient;
     files?: FilesClient;
     snippets?: SnippetsClient;
@@ -228,6 +261,9 @@ export class AppShell {
     }
     this.keymap = keymap;
     this.hosts = new HostsStore(options.hosts);
+    this.projects = new ProjectsStore(options.projects);
+    this.tree = new TreeState(options.layout, (message) => this.hosts.notify(message));
+    this.localOs = localOsOf(options.userAgent);
     this.vault = new VaultStore(options.vault, undefined, options.storage);
     this.files = options.files;
     this.forwards = options.forwards
@@ -262,6 +298,7 @@ export class AppShell {
       sidebarOpen: readFlag(options.storage, SIDEBAR_STORAGE_KEY, true),
       frameMode: "wide",
       navSheet: false,
+      pickedProject: undefined,
     };
     this.settings = new SettingsHub(options.settings, options.root, () =>
       this.workspace.forEachTerminal((terminal) => terminal.refreshTheme()),
@@ -365,6 +402,22 @@ export class AppShell {
         if (!open.has(pane)) this.broadcast.remove(pane);
       }
       for (const pane of this.#secret.keys()) if (!open.has(pane)) this.#secret.delete(pane);
+    });
+    // The tab each project showed last, and a picked project gives way to
+    // the active tab once another tab becomes active. O(1) per change.
+    let activeSeen: string | undefined;
+    this.workspace.subscribe(() => {
+      const active = this.workspace.activeTab;
+      if (active?.id === activeSeen) return;
+      activeSeen = active?.id;
+      // Keyed by where the tree lists the tab, as selectProject looks it up.
+      const place = active ? this.tabPlace(active) : undefined;
+      if (active && place && place.project !== null) {
+        this.#lastTab.set(placeKey(place.host, place.project), active.id);
+      }
+      if (this.#state.pickedProject !== undefined) {
+        this.#set({ ...this.#state, pickedProject: undefined });
+      }
     });
     registerCommands(this);
   }
@@ -1263,6 +1316,75 @@ export class AppShell {
     retry();
   }
 
+  /**
+   * Where the host tree lists a tab: under the host its sessions run on
+   * (rule H1). A tab kept in Home whose panes all reach one saved host
+   * lists under that host, with no project there. The tab model needs a
+   * project, and Home is on This computer only, so a connection keeps Home
+   * as its placement until the host has projects (M2-08). O(panes).
+   */
+  tabPlace(tab: Tab): TabPlace {
+    if (tab.host !== null) return { host: tab.host, project: tab.project };
+    const reached = paneIds(tab.root).map((id) => sessionHost(this.workspace.terminal(id)?.spec));
+    const first = reached[0];
+    if (!first || reached.some((host) => host?.id !== first.id)) {
+      return { host: null, project: tab.project };
+    }
+    return { host: first.id, project: null, hostLabel: first.label };
+  }
+
+  /**
+   * Selects a project from the host tree: shows the tab it showed last, else
+   * its first tab, else marks it picked. A project's tabs are the ones the
+   * tree lists under it. O(P) for P panes.
+   */
+  selectProject(project: ProjectView): void {
+    const { tabs } = this.workspace.getSnapshot();
+    const mine = tabs.filter((t) => {
+      const place = this.tabPlace(t);
+      return place.host === project.host && place.project === project.id;
+    });
+    const last = this.#lastTab.get(placeKey(project.host, project.id));
+    const tab = mine.find((t) => t.id === last) ?? mine[0];
+    if (tab) {
+      this.showTab(tab.id);
+      return;
+    }
+    this.#set({ ...this.#state, pickedProject: project.id });
+  }
+
+  /**
+   * Shows a tab the user chose and focuses its pane. A picked project gives
+   * way, also when the tab was active already and the workspace sees no
+   * change.
+   */
+  showTab(tabId: string): void {
+    this.workspace.activateTab(tabId);
+    if (this.workspace.activeTab?.id !== tabId) return;
+    if (this.#state.pickedProject !== undefined) {
+      this.#set({ ...this.#state, pickedProject: undefined });
+    }
+    this.focusActivePane();
+  }
+
+  /**
+   * Opens a terminal tab in a project: a shell of This computer in its
+   * folder, or a connection to its saved host. Says why when it cannot.
+   */
+  newTerminalIn(project: ProjectView): Opened {
+    const placement: Placement = { host: project.host, project: project.id, kind: "terminal" };
+    if (project.host === null) {
+      return this.#opened(this.workspace.newTab(placement, { kind: "local", project: project.id }));
+    }
+    const host = this.hosts.getSnapshot().view.hosts.find((h) => h.id === project.host);
+    const spec = host ? specFor(host) : "the host was deleted";
+    if (typeof spec === "string") {
+      const opened: Opened = { ok: false, reason: `${host?.label ?? project.name}: ${spec}` };
+      return this.#say(opened);
+    }
+    return this.#opened(this.workspace.newTab(placement, spec));
+  }
+
   /** Connects to a saved host in a new tab, or says why it cannot. */
   connectHost(host: HostView): void {
     const spec = specFor(host);
@@ -1446,6 +1568,18 @@ export class AppShell {
   }
 }
 
+/** A tab's host and project as one key. */
+function placeKey(host: string | null, project: string): string {
+  return `${host ?? ""}/${project}`;
+}
+
+/** The system This computer runs, read from the webview's user agent. */
+function localOsOf(userAgent: string): LocalOs {
+  if (/\bMac OS X\b|\bMacintosh\b/u.test(userAgent)) return "macOS";
+  if (/\bWindows\b/u.test(userAgent)) return "Windows";
+  return "Linux";
+}
+
 /** What opens a saved host, by its protocol, or why it cannot open. */
 /** "1 tab", "2 tabs". */
 function tabCount(count: number): string {
@@ -1481,6 +1615,22 @@ function savedHostId(spec: SessionSpec | undefined): string | undefined {
     spec?.kind === "tmux"
     ? spec.hostId
     : undefined;
+}
+
+/**
+ * The saved host a pane's session runs on, with the name the pane knows it
+ * by, also for a restored pane that could not open. This computer, a
+ * serial port and a connection typed in by hand give nothing.
+ */
+export function sessionHost(
+  spec: SessionSpec | undefined,
+): { readonly id: string; readonly label: string } | undefined {
+  const id = savedHostId(spec);
+  if (id !== undefined && spec && "label" in spec) return { id, label: spec.label };
+  if (spec?.kind === "unavailable" && spec.saved.kind === "host") {
+    return { id: spec.saved.hostId, label: spec.label };
+  }
+  return undefined;
 }
 
 /** A restored pane that opens nothing and says why. */

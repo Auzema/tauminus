@@ -19,6 +19,7 @@ mod forwards;
 pub mod history;
 mod host_access;
 mod hosts;
+pub mod layout;
 mod local;
 mod mosh;
 pub mod ports;
