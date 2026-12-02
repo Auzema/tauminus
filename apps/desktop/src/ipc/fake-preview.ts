@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The preview in memory for end-to-end tests. Only the `e2e` build loads it.
+// It keeps the rules of the backend that a tab can see: a rule that is not
+// Active has no preview, a local rule only, up to 8 views and one per
+// project, a prod host asks first, and an address outside the preview is
+// blocked and reported.
+
+import type {
+  PreviewBounds,
+  PreviewClient,
+  PreviewEventSpec,
+  PreviewFailureClass,
+  PreviewOpenInput,
+  PreviewOpenedSpec,
+} from "./preview.ts";
+import { SessionCommandError } from "./sessions.ts";
+
+/** Previews open at once. */
+export const MAX_PREVIEWS = 8;
+/** Longest path the view is asked to load, in bytes. */
+export const MAX_PATH = 2048;
+
+/** What the fake knows of a saved rule, as the backend reads it. */
+export interface FakeRule {
+  /** The project the rule belongs to. */
+  project: string | null;
+  /** The tunnel is Active. */
+  running: boolean;
+  /** A local rule, the only kind with a preview. */
+  local: boolean;
+  /** The host carries the `prod` tag. */
+  prod: boolean;
+  /** The destination, as `host:port`. */
+  destination: string;
+}
+
+export interface FakePreviewView {
+  id: string;
+  rule: string;
+  project: string;
+  origin: string;
+  /** The path the view shows. */
+  path: string;
+  reloads: number;
+  bounds: PreviewBounds;
+  /** Reads only: a prod host without Allow writes. */
+  readOnly: boolean;
+}
+
+/** The fake, with what a test needs to see and to cause. */
+export interface FakePreview extends PreviewClient {
+  views(): readonly FakePreviewView[];
+  /** Makes the view report a failed load of `failure`'s class. */
+  fail(id: string, failure: PreviewFailureClass, message?: string): void;
+}
+
+const message: Record<PreviewFailureClass, string> = {
+  tunnelNotRunning: "Tunnel not running",
+  dnsError: "The name of the service did not resolve",
+  tlsError: "The service answers TLS to a plain request",
+  serviceNotResponding: "connection refused",
+};
+
+const fail = (code: SessionCommandError["code"], text: string) =>
+  Promise.reject(new SessionCommandError({ code, message: text }));
+
+/** `text` cut to `limit` bytes of UTF-8, without control or invisible characters. */
+export function reportUrl(text: string, limit = 200): string {
+  // eslint-disable-next-line no-control-regex
+  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "");
+  const encoder = new TextEncoder();
+  let out = "";
+  for (const ch of clean) {
+    if (encoder.encode(out + ch).length > limit) break;
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * The path of an address typed in the tab: a path passes, an `http` address
+ * passes when its origin is the preview's or the destination's. `null` for
+ * anything else.
+ */
+export function addressPath(origin: string, destination: string, text: string): string | null {
+  const typed = text.trim();
+  let path: string | null = null;
+  if (typed.startsWith("/") && !typed.startsWith("//")) {
+    path = typed;
+  } else {
+    const origins = [origin, `http://${destination}`];
+    if (destination.endsWith(":80")) origins.push(`http://${destination.slice(0, -3)}`);
+    for (const o of origins) {
+      if (typed.slice(0, o.length).toLowerCase() !== o.toLowerCase()) continue;
+      const rest = typed.slice(o.length);
+      if (rest === "") path = "/";
+      else if (rest.startsWith("/")) path = rest;
+      else if (rest.startsWith("?") || rest.startsWith("#")) path = `/${rest}`;
+      else continue;
+      break;
+    }
+  }
+  if (path === null) return null;
+  // eslint-disable-next-line no-control-regex
+  const bad = /[\u0000- \u007f- \\]/.test(path);
+  return bad || path.length > MAX_PATH ? null : path;
+}
+
+export function fakePreview(rules: (rule: string) => FakeRule | undefined): FakePreview {
+  const open = new Map<string, FakePreviewView & { destination: string }>();
+  const sinks = new Map<string, (event: PreviewEventSpec) => void>();
+  let confirmed = new Set<string>();
+
+  const view = (id: string) => {
+    const found = open.get(id);
+    if (found === undefined)
+      throw new SessionCommandError({ code: "not_found", message: `no preview ${id}` });
+    return found;
+  };
+  const freeId = () => {
+    for (let n = 1; n <= MAX_PREVIEWS; n += 1) if (!open.has(`preview-${n}`)) return `preview-${n}`;
+    return undefined;
+  };
+
+  return {
+    views: () => [...open.values()],
+    async open(input: PreviewOpenInput, onEvent): Promise<PreviewOpenedSpec> {
+      const rule = rules(input.rule);
+      if (rule === undefined || !rule.running) return fail("not_allowed", "Tunnel not running");
+      if (rule.project !== input.project) {
+        return fail("not_allowed", "this rule belongs to another project");
+      }
+      if (!rule.local) return fail("unsupported", "only a local rule has a preview");
+      if (rule.prod && !input.confirmProd && !confirmed.has(rule.destination)) {
+        return fail(
+          "needs_confirmation",
+          "a prod host asks first: this page can send requests to its service",
+        );
+      }
+      if ([...open.values()].some((v) => v.project === input.project)) {
+        return fail("limit_reached", "this project already has a preview open");
+      }
+      const id = freeId();
+      if (id === undefined)
+        return fail("limit_reached", `at most ${MAX_PREVIEWS} previews can be open`);
+      if (rule.prod) confirmed = confirmed.add(rule.destination);
+      const port = 41_000 + Number(id.slice("preview-".length));
+      const origin = `http://127.0.0.1:${port}`;
+      open.set(id, {
+        id,
+        rule: input.rule,
+        project: input.project,
+        origin,
+        path: "/",
+        reloads: 0,
+        bounds: input.bounds,
+        readOnly: rule.prod && !input.allowWrites,
+        destination: rule.destination,
+      });
+      sinks.set(id, onEvent);
+      return { id, origin };
+    },
+    async navigate(id, address) {
+      const found = view(id);
+      const path = addressPath(found.origin, found.destination, address);
+      if (path === null) {
+        sinks.get(id)?.({ kind: "blocked", url: reportUrl(address) });
+        return fail("invalid_argument", "outside this preview");
+      }
+      found.path = path;
+      return undefined;
+    },
+    async reload(id) {
+      view(id).reloads += 1;
+    },
+    async place(id, bounds) {
+      view(id).bounds = bounds;
+    },
+    async close(id) {
+      sinks.delete(id);
+      return open.delete(id);
+    },
+    fail(id, failure, text) {
+      view(id);
+      sinks.get(id)?.({ kind: "failed", class: failure, message: text ?? message[failure] });
+    },
+  };
+}
