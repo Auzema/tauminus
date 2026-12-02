@@ -197,6 +197,7 @@ fn allow_patterns_skip_built_in_rules_and_deny_patterns_add() {
         active: true,
         allow: vec![Pattern::parse("rm -rf /tmp/build*").unwrap()],
         deny: vec![Pattern::parse("systemctl stop *").unwrap()],
+        ..Policy::default()
     };
     assert_eq!(policy.check("sudo rm -rf /tmp/build/out").findings, []);
     assert_eq!(
@@ -226,6 +227,7 @@ fn allow_patterns_match_word_by_word_after_paths_are_resolved() {
         active: true,
         allow: vec![Pattern::parse("rm -rf /tmp/build/*").unwrap()],
         deny: vec![],
+        ..Policy::default()
     };
     assert_eq!(policy.check("rm -rf /tmp/build/out").findings, []);
     for line in [
@@ -354,6 +356,8 @@ fn survives_arbitrary_input() {
     }
 }
 
+/// Lines and policies that cost the guard the most: brace bombs, nesting
+/// chains, and patterns that backtrack as much as patterns may.
 fn adversarial() -> (Vec<String>, [Policy; 3]) {
     let mut lines = vec![
         "{".repeat(MAX_LINE),
@@ -399,6 +403,7 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         active: true,
         allow: adversarial.clone(),
         deny: adversarial,
+        ..Policy::default()
     };
     // Allow patterns with long wildcard words, and deny patterns many short
     // texts each pay a search for.
@@ -410,6 +415,7 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         deny: (0..MAX_PATTERNS)
             .map(|n| Pattern::parse(&format!("*systemctl stop service{n}*")).unwrap())
             .collect(),
+        ..Policy::default()
     };
     (lines, [on(), patterned, wordy])
 }
@@ -485,6 +491,7 @@ fn a_policy_with_too_many_patterns_always_asks() {
         active: true,
         allow: vec![],
         deny: many,
+        ..Policy::default()
     };
     assert_eq!(rules_with(&policy, "ls"), ["unreadable"]);
 }
@@ -514,6 +521,328 @@ fn literal_matching_agrees_with_backtracking() {
         );
         assert_eq!(parsed.matches(&text), slow, "{pattern:?} vs {text:?}");
     }
+}
+
+fn pattern(text: &str) -> Pattern {
+    Pattern::parse(text).unwrap()
+}
+
+fn class(policy: &Policy, line: &str) -> VerdictClass {
+    policy.check(line).class
+}
+
+#[test]
+fn verdicts_carry_a_class() {
+    let prod = Policy { prod: true, ..on() };
+    assert_eq!(class(&on(), "ls -la"), VerdictClass::Clean);
+    assert_eq!(class(&on(), "rm -rf /srv"), VerdictClass::Ask);
+    assert_eq!(class(&on(), "$CMD -rf /"), VerdictClass::Ask);
+    let long = "a".repeat(MAX_LINE + 1);
+    assert_eq!(class(&on(), &long), VerdictClass::Unread);
+    // An unread part beside an ordinary finding is still unread.
+    let mut nested = "ls".to_owned();
+    for _ in 0..=MAX_DEPTH {
+        nested = format!("bash -c {}", shell_quote(&nested));
+    }
+    let deep = format!("rm -rf /srv; {nested}");
+    assert_eq!(class(&on(), &deep), VerdictClass::Unread);
+    // On a `prod` host every finding, unread and opaque ones included, is
+    // high impact; a clean line stays clean.
+    for line in ["rm -rf /srv", "$CMD -rf /", long.as_str(), deep.as_str()] {
+        assert_eq!(class(&prod, line), VerdictClass::HighImpact, "{line:.20}");
+    }
+    assert_eq!(class(&prod, "ls -la"), VerdictClass::Clean);
+    // The guard set Off on a `prod` host checks nothing.
+    let off = Policy {
+        active: false,
+        ..prod
+    };
+    assert_eq!(class(&off, "rm -rf /"), VerdictClass::Clean);
+    assert!(VerdictClass::Clean < VerdictClass::Ask);
+    assert!(VerdictClass::Ask < VerdictClass::Unread);
+    assert!(VerdictClass::Unread < VerdictClass::HighImpact);
+}
+
+#[test]
+fn verdicts_carry_the_policy_revision() {
+    let revision = PolicyRevision::new(7).unwrap();
+    let policy = Policy { revision, ..on() };
+    assert_eq!(policy.check("ls").revision, revision);
+    assert_eq!(policy.check("rm -rf /").revision, revision);
+    let off = Policy {
+        active: false,
+        ..policy
+    };
+    assert_eq!(off.check("rm -rf /").revision, revision);
+    assert_eq!(off.check_all(&[]).revision, revision);
+}
+
+#[test]
+fn lines_without_commands_are_clean() {
+    for line in [
+        "",
+        " ",
+        "\t",
+        ";",
+        ";;",
+        " ; ; ",
+        "&",
+        "\n\n",
+        "()",
+        "{ }",
+        "#",
+        "# rm -rf /",
+    ] {
+        let verdict = on().check(line);
+        assert_eq!(verdict.class, VerdictClass::Clean, "{line:?}");
+        assert!(!verdict.incomplete, "{line:?}");
+    }
+    // The shell waits for the command after these.
+    for line in ["&&", "||", "|", "ls &&", "ls |"] {
+        let verdict = on().check(line);
+        assert_eq!(verdict.class, VerdictClass::Clean, "{line:?}");
+        assert!(verdict.incomplete, "{line:?}");
+    }
+}
+
+/// `ls && rm -rf /srv`: each simple command is checked on its own, so the
+/// finding names `rm -rf /srv` and an allow pattern for `ls` changes
+/// nothing, while one for `rm -rf /srv` clears the line.
+#[test]
+fn each_simple_command_is_checked_on_its_own() {
+    let rm = Finding {
+        rule: Rule::RecursiveDelete,
+        command: "rm -rf /srv".into(),
+    };
+    let allow_ls = Policy {
+        allow: vec![pattern("ls"), pattern("ls *")],
+        ..on()
+    };
+    let allow_rm = Policy {
+        allow: vec![pattern("rm -rf /srv")],
+        ..on()
+    };
+    for line in [
+        "ls && rm -rf /srv",
+        "ls || rm -rf /srv",
+        "ls; rm -rf /srv",
+        "ls & rm -rf /srv",
+        "ls | rm -rf /srv",
+        "ls\nrm -rf /srv",
+        "ls \\\n&& rm -rf /srv",
+        "(ls; rm -rf /srv)",
+        "{ ls; rm -rf /srv; }",
+        "ls \"$(rm -rf /srv)\"",
+        "ls `rm -rf /srv`",
+        "ls && 'rm' -rf /srv",
+        "ls && \"rm\" \"-rf\" '/srv'",
+        "bash <<EOF\nls\nrm -rf /srv\nEOF",
+        "rm -rf /srv && ls",
+    ] {
+        for policy in [on(), allow_ls.clone()] {
+            let verdict = policy.check(line);
+            assert_eq!(verdict.findings, std::slice::from_ref(&rm), "{line:?}");
+            assert_eq!(verdict.class, VerdictClass::Ask, "{line:?}");
+        }
+        assert_eq!(class(&allow_rm, line), VerdictClass::Clean, "{line:?}");
+    }
+    // Text that only looks like the second command never runs.
+    for line in ["echo 'ls && rm -rf /srv'", "cat <<EOF\nrm -rf /srv\nEOF"] {
+        assert_eq!(class(&on(), line), VerdictClass::Clean, "{line:?}");
+    }
+    // An allow pattern for one rm leaves the other on the line asking.
+    assert_eq!(
+        allow_rm.check("rm -rf /srv; rm -rf /").findings,
+        [Finding {
+            rule: Rule::RecursiveDelete,
+            command: "rm -rf /".into()
+        }]
+    );
+}
+
+/// Deny patterns, then built-in rules, then allow patterns: a deny match
+/// stays whatever the other two say, and an allow match silences only the
+/// built-in rules of its own command.
+#[test]
+fn deny_beats_allow_for_the_same_command() {
+    let both = Policy {
+        allow: vec![pattern("rm -rf /srv"), pattern("systemctl stop *")],
+        deny: vec![pattern("rm -rf /srv"), pattern("systemctl stop *")],
+        ..on()
+    };
+    for (line, command) in [
+        ("rm -rf /srv", "rm -rf /srv"),
+        ("sudo rm -rf /srv", "rm -rf /srv"),
+        ("systemctl stop nginx", "systemctl stop nginx"),
+        ("ls && systemctl stop nginx", "systemctl stop nginx"),
+    ] {
+        let verdict = both.check(line);
+        assert_eq!(
+            verdict.findings,
+            [Finding {
+                rule: Rule::Denied,
+                command: command.into()
+            }],
+            "{line:?}"
+        );
+        assert_eq!(verdict.class, VerdictClass::Ask, "{line:?}");
+    }
+    // Deny alone keeps the built-in finding too: both reasons show.
+    let deny = Policy {
+        deny: vec![pattern("rm -rf /srv")],
+        ..on()
+    };
+    let ids: Vec<_> = deny
+        .check("rm -rf /srv")
+        .findings
+        .iter()
+        .map(|f| f.rule.id())
+        .collect();
+    assert_eq!(ids, ["recursive-delete", "denied"]);
+    // On a `prod` host a deny match is high impact.
+    let prod = Policy { prod: true, ..both };
+    assert_eq!(class(&prod, "rm -rf /srv"), VerdictClass::HighImpact);
+}
+
+#[test]
+fn policy_revisions_start_at_one_and_never_repeat() {
+    assert_eq!(PolicyRevision::default(), PolicyRevision::FIRST);
+    assert_eq!(PolicyRevision::FIRST.get(), 1);
+    assert_eq!(PolicyRevision::new(0), None);
+    assert_eq!(PolicyRevision::new(1), Some(PolicyRevision::FIRST));
+    assert_eq!(PolicyRevision::MAX.get(), (1 << 53) - 1);
+    assert_eq!(
+        PolicyRevision::new((1 << 53) - 1),
+        Some(PolicyRevision::MAX)
+    );
+    assert_eq!(PolicyRevision::new(1 << 53), None);
+    assert_eq!(PolicyRevision::new(u64::MAX), None);
+    assert_eq!(
+        PolicyRevision::FIRST.next().map(PolicyRevision::get),
+        Some(2)
+    );
+    // At the top it stops rather than wrap to 1 or stay at the maximum.
+    assert_eq!(PolicyRevision::MAX.next(), None);
+    let below = PolicyRevision::new(PolicyRevision::MAX.get() - 1).unwrap();
+    assert_eq!(below.next(), Some(PolicyRevision::MAX));
+    assert_eq!(PolicyRevision::MAX.to_string(), "9007199254740991");
+}
+
+const FAILURES: [(CheckFailure, DenyReason, &str); 3] = [
+    (
+        CheckFailure::Failed,
+        DenyReason::CheckFailed,
+        "check-failed",
+    ),
+    (
+        CheckFailure::TimedOut,
+        DenyReason::CheckTimeout,
+        "check-timeout",
+    ),
+    (
+        CheckFailure::PolicyUnavailable,
+        DenyReason::PolicyUnavailable,
+        "policy-unavailable",
+    ),
+];
+
+/// Plan decision D34: the same failure asks in a pane and denies an agent.
+#[test]
+fn a_failed_check_asks_in_a_pane_and_denies_an_agent() {
+    for (failure, reason, id) in FAILURES {
+        assert_eq!(
+            agent_decision(Err(failure), PolicyRevision::FIRST),
+            Decision::Deny(reason),
+            "{failure:?}"
+        );
+        assert_eq!(reason.id(), id);
+        assert_eq!(reason.to_string(), id);
+        assert_eq!(
+            pane_decision(Err(failure), false),
+            Decision::Ask(VerdictClass::Unread),
+            "{failure:?}"
+        );
+        // A pane on a `prod` host asks for the typed host name.
+        assert_eq!(
+            pane_decision(Err(failure), true),
+            Decision::Ask(VerdictClass::HighImpact),
+            "{failure:?}"
+        );
+    }
+}
+
+#[test]
+fn verdicts_decide_alike_on_both_paths_when_the_check_ran() {
+    let current = PolicyRevision::new(3).unwrap();
+    let policy = Policy {
+        revision: current,
+        ..on()
+    };
+    let clean = policy.check("ls");
+    let flagged = policy.check("rm -rf /srv");
+    assert_eq!(pane_decision(Ok(&clean), false), Decision::Allow);
+    assert_eq!(agent_decision(Ok(&clean), current), Decision::Allow);
+    assert_eq!(
+        pane_decision(Ok(&flagged), false),
+        Decision::Ask(VerdictClass::Ask)
+    );
+    // An agent's flagged call is held for the user, not denied.
+    assert_eq!(
+        agent_decision(Ok(&flagged), current),
+        Decision::Ask(VerdictClass::Ask)
+    );
+    let prod = Policy {
+        prod: true,
+        ..policy.clone()
+    };
+    let high = prod.check("rm -rf /srv");
+    assert_eq!(
+        agent_decision(Ok(&high), current),
+        Decision::Ask(VerdictClass::HighImpact)
+    );
+    assert_eq!(
+        pane_decision(Ok(&high), true),
+        Decision::Ask(VerdictClass::HighImpact)
+    );
+}
+
+#[test]
+fn an_agent_needs_a_complete_command_checked_at_the_current_revision() {
+    let current = PolicyRevision::new(3).unwrap();
+    let policy = Policy {
+        revision: current,
+        ..on()
+    };
+    // A verdict of an older or a newer revision needs a new check (27-R5).
+    let next = current.next().unwrap();
+    for stale in [PolicyRevision::FIRST, next] {
+        let old = Policy {
+            revision: stale,
+            ..policy.clone()
+        };
+        for line in ["ls", "rm -rf /srv"] {
+            assert_eq!(
+                agent_decision(Ok(&old.check(line)), current),
+                Decision::Deny(DenyReason::PolicyChanged),
+                "{line}"
+            );
+        }
+    }
+    // The shell would read the rest as something else: denied, findings or not.
+    for line in ["echo 'open", "rm -rf /srv '", "cat <<EOF\nls", "ls \\"] {
+        let verdict = policy.check(line);
+        assert!(verdict.incomplete, "{line:?}");
+        assert_eq!(
+            agent_decision(Ok(&verdict), current),
+            Decision::Deny(DenyReason::Incomplete),
+            "{line:?}"
+        );
+        assert_eq!(DenyReason::Incomplete.id(), "incomplete");
+    }
+    // The pane keeps an incomplete line and checks it with the next one.
+    let open = policy.check("echo 'open");
+    assert_eq!(pane_decision(Ok(&open), false), Decision::Allow);
+    assert_eq!(DenyReason::PolicyChanged.id(), "policy-changed");
 }
 
 #[test]

@@ -15,6 +15,7 @@
 //! run by file name, and programs that delete data without a recognizable
 //! command line.
 
+mod decision;
 mod lex;
 mod sql;
 
@@ -23,6 +24,10 @@ use std::fmt;
 use thiserror::Error;
 
 use lex::{Command, RedirectKind, Word};
+
+pub use decision::{
+    CheckFailure, Decision, DenyReason, PolicyRevision, VerdictClass, agent_decision, pane_decision,
+};
 
 /// Longest line the guard reads. Longer lines are flagged unread.
 pub const MAX_LINE: usize = 64 * 1024;
@@ -393,12 +398,17 @@ impl GuardSettings {
 }
 
 /// The guard as it applies to one host: whether it is on, and the patterns
-/// of the host and all its groups.
+/// of the host and all its groups. A snapshot of one revision: the backend
+/// hands it out with the revision it was read at, and every verdict it
+/// gives carries that revision.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
     pub active: bool,
     pub allow: Vec<Pattern>,
     pub deny: Vec<Pattern>,
+    /// The host carries the `prod` tag: a finding there is high impact.
+    pub prod: bool,
+    pub revision: PolicyRevision,
 }
 
 /// One reason a line needs confirmation.
@@ -417,6 +427,10 @@ pub struct Verdict {
     /// The shell will ask for more before it runs anything: the next line
     /// continues this one.
     pub incomplete: bool,
+    /// What the findings ask of the user, given the host's `prod` tag.
+    pub class: VerdictClass,
+    /// The revision of the policy that made this verdict.
+    pub revision: PolicyRevision,
 }
 
 impl Policy {
@@ -430,21 +444,45 @@ impl Policy {
     /// the whole screen line, under one shared budget: findings from all of
     /// them count, and `incomplete` comes from the first. The cost of the
     /// whole call is bounded as one line's is.
+    ///
+    /// Each simple command of a line is checked on its own, in this order:
+    ///
+    /// 1. Deny patterns. A match is a `denied` finding that nothing
+    ///    silences, so a command that matches deny and allow asks.
+    /// 2. Built-in rules.
+    /// 3. Allow patterns. A match silences the built-in findings of that
+    ///    one command, never those of the other commands on the line: in
+    ///    `ls && rm -rf /srv`, `rm -rf /srv` decides.
+    ///
+    /// Deny patterns also match the whole line, so they match more. The
+    /// cost is O(n) over the lexed text: every nested script, brace
+    /// expansion included, counts against a budget of 8 x 64 KiB lexed
+    /// characters and 64 Mi compared ones, past which the line is unread.
     pub fn check_all(&self, lines: &[&str]) -> Verdict {
+        let (findings, incomplete) = self.findings(lines);
+        Verdict {
+            class: VerdictClass::of(&findings, self.prod),
+            findings,
+            incomplete,
+            revision: self.revision,
+        }
+    }
+
+    fn findings(&self, lines: &[&str]) -> (Vec<Finding>, bool) {
         if !self.active || lines.is_empty() {
-            return Verdict::default();
+            return (Vec::new(), false);
         }
         let patterns = self.allow.len() + self.deny.len();
         if patterns > MAX_POLICY_PATTERNS {
-            return Verdict {
-                findings: vec![Finding {
+            return (
+                vec![Finding {
                     rule: Rule::Unreadable,
                     command: format!(
                         "this host's guard has {patterns} patterns; at most {MAX_POLICY_PATTERNS} can be checked"
                     ),
                 }],
-                incomplete: false,
-            };
+                false,
+            );
         }
         let mut analysis = Analysis {
             policy: self,
@@ -476,10 +514,7 @@ impl Policy {
         let mut findings = analysis.findings;
         findings.sort_by(|a, b| (a.rule, &a.command).cmp(&(b.rule, &b.command)));
         findings.dedup();
-        Verdict {
-            findings,
-            incomplete,
-        }
+        (findings, incomplete)
     }
 }
 

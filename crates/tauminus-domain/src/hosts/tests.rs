@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use crate::guard::{Pattern, PatternError};
+use crate::guard::{Pattern, PatternError, VerdictClass};
 use crate::ssh::{EnvError, EnvVar, MAX_ENV, env_list};
 
 fn gid(id: &str) -> GroupId {
@@ -560,10 +560,15 @@ fn the_guard_is_on_for_prod_hosts_unless_a_level_turns_it_off() {
     )
     .unwrap();
     assert!(!inventory.guard_policy(&hid("db")).unwrap().active);
+    assert!(!inventory.guard_policy(&hid("db")).unwrap().prod);
     let mut db = inventory.host(&hid("db")).unwrap().clone();
     db.set_tags(vec![Tag::parse("prod").unwrap()]).unwrap();
     inventory.put_host(db.clone()).unwrap();
     assert!(inventory.guard_policy(&hid("db")).unwrap().active);
+    // The policy carries the tag, so its verdicts are high impact.
+    let policy = inventory.guard_policy(&hid("db")).unwrap();
+    assert!(policy.prod);
+    assert_eq!(policy.check("rm -rf /srv").class, VerdictClass::HighImpact);
     // A group can turn it off, and the host can turn it back on.
     let mut team = inventory.group(&gid("team")).unwrap().clone();
     team.settings.guard = guard(Some(false), &[], &[]);

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::forward::{ForwardError, ForwardRule, check_rules};
-use crate::guard::{GuardSettings, PatternError, Policy};
+use crate::guard::{GuardSettings, PatternError, Policy, PolicyRevision};
 use crate::ssh::{
     AuthMethod, AuthOptions, Encoding, Endpoint, HostName, IdentityAgent, NameError, Route,
     SshTarget, Tmux, TmuxSession, UserName,
@@ -928,6 +928,8 @@ impl Inventory {
             active: self.guarded(id)?,
             allow,
             deny,
+            prod: host.tags.iter().any(|t| t.as_str() == PROD_TAG),
+            revision: PolicyRevision::FIRST,
         })
     }
 
