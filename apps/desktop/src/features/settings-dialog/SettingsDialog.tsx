@@ -396,8 +396,8 @@ export function SettingsDialog({
     setPending((now) => {
       const next = { ...now };
       for (const { key, p } of saved) {
-        // Only the draft the batch consumed: a newer value for the same setting stays.
-        if (next[key]?.value === p.value) delete next[key];
+        // Only the draft object the batch consumed: a newer one, even with the same value, stays.
+        if (next[key] === p) delete next[key];
       }
       return next;
     });
@@ -427,8 +427,8 @@ export function SettingsDialog({
         }
         setPending((now) => {
           const next = { ...now };
-          // A draft staged or changed while the reset was saving stays.
-          for (const [key, v] of meant) if (next[key]?.value === v.value) delete next[key];
+          // Only the draft that existed at the click; one made or re-made since stays.
+          for (const [key, v] of meant) if (next[key] === v) delete next[key];
           return next;
         });
         setStatus(

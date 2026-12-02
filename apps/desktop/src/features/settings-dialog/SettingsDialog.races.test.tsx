@@ -507,4 +507,23 @@ describe("drafts and Reset group", () => {
       .toBeVisible();
     await expect.element(screen.getByText("Not applied yet")).not.toBeInTheDocument();
   });
+
+  it("keeps a draft made again with the same value while the reset is saving", async () => {
+    const held = gate();
+    const screen = await openWithReset(held);
+    await screen.getByRole("button", { name: "On launch" }).click();
+    await screen.getByRole("option", { name: "New local terminal" }).click();
+    await screen.getByRole("button", { name: "Reset group" }).click();
+    await screen.getByRole("button", { name: "Reset", exact: true }).click();
+    await screen.getByRole("button", { name: "On launch" }).click();
+    await screen.getByRole("option", { name: "Restore last workspace" }).click();
+    await screen.getByRole("button", { name: "On launch" }).click();
+    await screen.getByRole("option", { name: "New local terminal" }).click();
+    await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+    held.resolve();
+    await expect
+      .element(screen.getByText("Workspace & navigation reset to defaults. Host overrides kept."))
+      .toBeVisible();
+    await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+  });
 });
