@@ -787,6 +787,11 @@ export type ExposedView = {
 export type FailedTabView = {
 	id: string,
 	why: string,
+	/**
+	 *  `true` when saves write the tab back as stored; `false` when the
+	 *  store would refuse it, so the next save drops it.
+	 */
+	kept: boolean,
 };
 
 /**  What a pane may offer at a password prompt. */
@@ -1192,7 +1197,8 @@ export type LoadedWorkspaceView = {
 	/**
 	 *  Saved tabs that did not load, left out of `workspace`, each with the
 	 *  reason: a tab without a project or a kind, or with one that is not
-	 *  valid. Every save after the load writes them back as they are.
+	 *  valid. Every save after the load writes the kept ones back as they
+	 *  are and drops the others.
 	 */
 	failedTabs: FailedTabView[],
 };

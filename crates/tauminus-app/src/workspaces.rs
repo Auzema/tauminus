@@ -94,6 +94,10 @@ pub struct LoadedWorkspace {
 pub struct FailedTab {
     pub id: String,
     pub why: String,
+    /// Whether every save after the load writes the tab back as stored.
+    /// `false` when the store would refuse its row or its tree: the next
+    /// save drops it.
+    pub kept: bool,
 }
 
 /// A pane as the webview's old saved workspaces held it.
@@ -300,11 +304,13 @@ impl Workspaces {
                 Ok(placement) => placement,
                 Err(why) => {
                     tracing::warn!(tab = %tab.id, %why, "a saved tab did not load");
+                    let id = tab.id.clone();
+                    let kept_back = keep(&mut kept, tab, text);
                     failed_tabs.push(FailedTab {
-                        id: tab.id.clone(),
+                        id,
                         why,
+                        kept: kept_back,
                     });
-                    keep(&mut kept, tab, text);
                     continue;
                 }
             };
@@ -314,9 +320,9 @@ impl Workspaces {
                 .ok_or_else(|| "it has no pane tree".to_owned())
                 .and_then(|t| self.inner.codec.decode(&t))
                 .and_then(|t| t.check().map_err(|e| e.to_string()));
+            let readable = tree.is_ok();
             let tree = tree.unwrap_or_else(|why| {
                 tracing::warn!(tab = %tab.id, %why, "a saved tab could not be read");
-                unreadable_tabs.push(tab.id.clone());
                 PaneTree::Pane(PaneLaunch::Unavailable {
                     label: UNREADABLE_TAB.to_owned(),
                     reason: UnavailableReason::NotRestorable,
@@ -332,13 +338,21 @@ impl Workspaces {
                 tree,
             };
             match tab.check_fields() {
-                Ok(()) => saved.push(tab),
+                Ok(()) => {
+                    // Only a placeholder that enters the workspace counts:
+                    // a tab that failed is kept as stored, tree and all.
+                    if !readable {
+                        unreadable_tabs.push(tab.id.clone());
+                    }
+                    saved.push(tab);
+                }
                 Err(why) => {
+                    let kept_back = keep(&mut kept, record, text);
                     failed_tabs.push(FailedTab {
                         id: tab.id,
                         why: why.to_string(),
+                        kept: kept_back,
                     });
-                    keep(&mut kept, record, text);
                 }
             }
         }
@@ -620,18 +634,24 @@ impl Workspaces {
 
 /// Keeps a stored tab that did not load so a save writes it back, unless the
 /// store would refuse its row or its tree: written back, it would make every
-/// save fail. Such a tab is reported as failed and left out.
-fn keep(kept: &mut Vec<KeptTab>, record: TabRecord, tree: Option<String>) {
+/// save fail. Such a tab is reported as failed and left out. Returns whether
+/// the tab is kept.
+fn keep(kept: &mut Vec<KeptTab>, record: TabRecord, tree: Option<String>) -> bool {
     let tree_fits = tree
         .as_deref()
         .is_none_or(|t| crate::state::check_pane_tree(t).is_ok());
     match record.check() {
-        Ok(()) if tree_fits => kept.push(KeptTab { record, tree }),
+        Ok(()) if tree_fits => {
+            kept.push(KeptTab { record, tree });
+            true
+        }
         Ok(()) => {
             tracing::warn!(tab = %record.id, "a saved tab's pane tree is not valid; it is left out");
+            false
         }
         Err(error) => {
             tracing::warn!(tab = %record.id, %error, "a saved tab is not valid; it is left out");
+            false
         }
     }
 }

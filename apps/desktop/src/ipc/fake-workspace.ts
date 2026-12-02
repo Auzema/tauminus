@@ -4,12 +4,15 @@
 // The current workspace in memory for tests and the `e2e` build. It keeps
 // the backend's bounds (64 panes, 16 per tab, unique tab ids, a selection
 // names a tab of its own project, a Home tab is on This computer) and holds
-// what was saved last. A kept tab without a project or a kind fails to load
-// with the reason, as in the backend, and every save after that load writes
-// it back after the view's tabs, under a free `kept-N` id when the view now
-// uses its id. The `e2e`
-// build keeps it in session storage, so a reload restores the tabs as the
-// app does. The legacy import only counts what it is given: the real parser
+// what was saved last. A kept tab without a project or a kind, or a Home tab
+// on a saved host, fails to load with the reason, as in the backend, and
+// every save after that load writes it back after the view's tabs, under a
+// free `kept-N` id when the view now uses its id. A failed tab whose row the
+// store would refuse (a blank id, project, kind or host) is reported with
+// `kept: false` and dropped by the next save. A tab that loads but whose tree
+// does not read holds one placeholder and is listed in `unreadableTabs`; a
+// failed tab never is. The `e2e` build keeps it in session storage, so a
+// reload restores the tabs as the app does. The legacy import only counts what it is given: the real parser
 // and its tests live in the backend.
 
 import { SessionCommandError } from "./sessions.ts";
@@ -99,8 +102,45 @@ function failure(tab: Partial<SavedTabSpec>): string | undefined {
   if (typeof tab.projectId !== "string") return "it has no project";
   if (tab.kind === undefined || tab.kind === null) return "it has no kind";
   if (!KINDS.has(tab.kind)) return `its kind ${JSON.stringify(tab.kind)} is not known`;
+  if (tab.projectId === "home" && tab.hostId !== null && tab.hostId !== undefined) {
+    return "tab is not valid: the Home project is on This computer only";
+  }
   return undefined;
 }
+
+/** Whether a stored id field is absent, or one the store takes. */
+function idFits(value: unknown): boolean {
+  return typeof value !== "string" || (value.trim() !== "" && !value.includes("\0"));
+}
+
+/** Whether the store takes a failed tab's row back, as the backend checks it. */
+function rowFits(tab: Partial<SavedTabSpec>): boolean {
+  return (
+    typeof tab.id === "string" &&
+    idFits(tab.id) &&
+    [tab.hostId, tab.projectId, tab.kind].every(idFits)
+  );
+}
+
+/** Whether a stored tree reads as a pane tree. */
+function readable(tree: unknown): boolean {
+  if (typeof tree !== "object" || tree === null || !("kind" in tree)) return false;
+  if (tree.kind === "pane") {
+    return "launch" in tree && typeof tree.launch === "object" && tree.launch !== null;
+  }
+  return (
+    tree.kind === "split" &&
+    "children" in tree &&
+    Array.isArray(tree.children) &&
+    tree.children.length > 0 &&
+    tree.children.every(readable)
+  );
+}
+
+const UNREADABLE: PaneTreeSpec = {
+  kind: "pane",
+  launch: { kind: "unavailable", label: "This tab could not be read", reason: "notRestorable" },
+};
 
 export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace {
   let saved: WorkspaceSpec | undefined;
@@ -143,14 +183,22 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
     async load(): Promise<LoadedWorkspaceView> {
       const workspace = structuredClone(saved ?? { tabs: [], activeTab: null, selections: [] });
       const failedTabs: FailedTabView[] = [];
+      const unreadableTabs: string[] = [];
       kept = [];
       workspace.tabs = workspace.tabs.filter((tab) => {
         const why = failure(tab);
         if (why !== undefined) {
-          failedTabs.push({ id: tab.id, why });
-          kept.push(tab);
+          const fits = rowFits(tab);
+          failedTabs.push({ id: tab.id, why, kept: fits });
+          if (fits) kept.push(tab);
+          return false;
         }
-        return why === undefined;
+        // Only a placeholder that enters the workspace counts as unreadable.
+        if (!readable(tab.tree)) {
+          unreadableTabs.push(tab.id);
+          tab.tree = structuredClone(UNREADABLE);
+        }
+        return true;
       });
       const failed = new Set(failedTabs.map((f) => f.id));
       workspace.selections = (workspace.selections ?? []).filter((s) => !failed.has(s.tabId));
@@ -160,7 +208,7 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
       return {
         workspace,
         missingHosts: [...named].filter((h) => gone.has(h)),
-        unreadableTabs: [],
+        unreadableTabs,
         failedTabs,
       };
     },

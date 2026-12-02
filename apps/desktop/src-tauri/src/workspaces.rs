@@ -196,7 +196,8 @@ pub(crate) struct LoadedWorkspaceView {
     pub(crate) unreadable_tabs: Vec<String>,
     /// Saved tabs that did not load, left out of `workspace`, each with the
     /// reason: a tab without a project or a kind, or with one that is not
-    /// valid. Every save after the load writes them back as they are.
+    /// valid. Every save after the load writes the kept ones back as they
+    /// are and drops the others.
     pub(crate) failed_tabs: Vec<FailedTabView>,
 }
 
@@ -205,6 +206,9 @@ pub(crate) struct LoadedWorkspaceView {
 pub(crate) struct FailedTabView {
     pub(crate) id: String,
     pub(crate) why: String,
+    /// `true` when saves write the tab back as stored; `false` when the
+    /// store would refuse it, so the next save drops it.
+    pub(crate) kept: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -443,6 +447,7 @@ fn loaded_view(loaded: LoadedWorkspace) -> LoadedWorkspaceView {
             .map(|f| FailedTabView {
                 id: f.id,
                 why: f.why,
+                kept: f.kept,
             })
             .collect(),
     }
@@ -623,5 +628,29 @@ mod tests {
         let json = r#"{"kind": "pane", "launch":
           {"kind": "ssh", "destination": {"user": "me", "host": "db", "port": 22}}}"#;
         assert!(serde_json::from_str::<PaneTreeSpec>(json).is_err());
+    }
+
+    #[test]
+    fn a_failed_tab_says_whether_it_is_kept() {
+        use tauminus_app::workspaces::FailedTab;
+        let view = loaded_view(LoadedWorkspace {
+            failed_tabs: vec![
+                FailedTab {
+                    id: "a".into(),
+                    why: "it has no kind".into(),
+                    kept: true,
+                },
+                FailedTab {
+                    id: "b".into(),
+                    why: "tab kind: it is empty or only whitespace".into(),
+                    kept: false,
+                },
+            ],
+            ..LoadedWorkspace::default()
+        });
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(json["failedTabs"][0]["kept"], true);
+        assert_eq!(json["failedTabs"][1]["kept"], false);
+        assert_eq!(json["failedTabs"][1]["id"], "b");
     }
 }

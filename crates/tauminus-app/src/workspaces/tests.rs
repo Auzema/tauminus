@@ -280,6 +280,10 @@ async fn a_stored_tab_without_a_host_project_or_kind_fails_to_load_with_an_error
     assert_eq!(failed[4].0, "bad-host");
     assert_eq!(failed[5].0, "home-remote");
     assert!(failed.iter().all(|(_, why)| !why.is_empty()));
+    assert!(
+        loaded.failed_tabs.iter().all(|f| f.kept),
+        "the store takes every row back"
+    );
 }
 
 #[tokio::test]
@@ -464,8 +468,20 @@ async fn a_failed_tab_whose_row_the_store_would_refuse_is_reported_and_left_out(
     };
     assert!(empty_kind.check().is_err() && blank_project.check().is_err());
     let loaded = load_with(&rig, vec![empty_kind, blank_project, no_kind("broken")]).await;
-    let failed: Vec<&str> = loaded.failed_tabs.iter().map(|f| f.id.as_str()).collect();
-    assert_eq!(failed, ["empty-kind", "blank-project", "broken"]);
+    let failed: Vec<(&str, bool)> = loaded
+        .failed_tabs
+        .iter()
+        .map(|f| (f.id.as_str(), f.kept))
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            ("empty-kind", false),
+            ("blank-project", false),
+            ("broken", true)
+        ],
+        "each entry says whether a save keeps the tab"
+    );
 
     rig.workspaces.save(loaded.doc.clone()).unwrap();
     rig.workspaces.flush().await.unwrap();
@@ -481,6 +497,64 @@ async fn a_failed_tab_whose_row_the_store_would_refuse_is_reported_and_left_out(
     let again = rig.workspaces.load().await.unwrap();
     assert_eq!(again.failed_tabs.len(), 1);
     assert_eq!(again.failed_tabs[0].id, "broken");
+    assert!(again.failed_tabs[0].kept);
+}
+
+#[tokio::test]
+async fn a_failed_tab_with_an_unreadable_tree_is_not_counted_as_unreadable() {
+    let rig = rig().await;
+    rig.workspaces
+        .save(WorkspaceDoc {
+            tabs: vec![tab("good", "alpha", local())],
+            ..WorkspaceDoc::default()
+        })
+        .unwrap();
+    rig.workspaces.flush().await.unwrap();
+    // A Home tab on a saved host, whose tree does not read either.
+    let home_on_web = TabRecord {
+        position: 1,
+        host_id: Some("web".into()),
+        project_id: Some("home".into()),
+        kind: Some("terminal".into()),
+        ..no_kind("home-on-web")
+    };
+    rig.state.put_tab_unchecked(home_on_web.clone());
+    rig.state
+        .put_pane_tree("home-on-web".into(), "not a tree".into())
+        .await
+        .unwrap();
+
+    let loaded = rig.workspaces.load().await.unwrap();
+    assert_eq!(
+        loaded.unreadable_tabs,
+        Vec::<String>::new(),
+        "no placeholder entered the workspace"
+    );
+    let failed: Vec<(&str, bool)> = loaded
+        .failed_tabs
+        .iter()
+        .map(|f| (f.id.as_str(), f.kept))
+        .collect();
+    assert_eq!(failed, [("home-on-web", true)]);
+
+    // The view saves a change to the healthy tab; it lands, and the failed
+    // tab keeps its row and its raw tree.
+    let mut doc = loaded.doc.clone();
+    doc.tabs[0].title = "Renamed".into();
+    rig.workspaces.save(doc.clone()).unwrap();
+    rig.workspaces.flush().await.unwrap();
+    let rows = rig.state.tabs(CURRENT_WORKSPACE.into()).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Renamed");
+    assert_eq!(rows[1], home_on_web);
+    assert_eq!(
+        rig.state.pane_tree("home-on-web".into()).await.unwrap(),
+        Some("not a tree".to_owned())
+    );
+    let again = rig.workspaces.load().await.unwrap();
+    assert_eq!(again.doc.tabs, doc.tabs);
+    assert_eq!(again.unreadable_tabs, Vec::<String>::new());
+    assert_eq!(again.failed_tabs.len(), 1);
 }
 
 #[tokio::test]

@@ -263,6 +263,124 @@ describe("This computer and the Home project", () => {
     ]);
   });
 
+  it("says which tabs that did not load are kept and which the next save drops", async () => {
+    const pane = { kind: "pane", launch: { kind: "local" } };
+    localStorage.setItem(
+      KEPT,
+      JSON.stringify({
+        tabs: [
+          {
+            id: "good",
+            title: "api",
+            hostId: null,
+            projectId: "api",
+            kind: "terminal",
+            tree: pane,
+          },
+          { id: "kindless", title: "old", hostId: null, projectId: "home", tree: pane },
+          { id: "blank", title: "old", hostId: null, projectId: "api", kind: " ", tree: pane },
+          { id: "empty", title: "old", hostId: null, projectId: "api", kind: "", tree: pane },
+        ],
+        activeTab: "good",
+        selections: [],
+      }),
+    );
+    const store = fakeWorkspace({ storage: localStorage });
+    const loaded = await store.load();
+    expect(loaded.failedTabs.map(({ id, kept }) => [id, kept])).toEqual([
+      ["kindless", true],
+      ["blank", false],
+      ["empty", false],
+    ]);
+    const app = shell();
+    await app.restoreWorkspace(store);
+    expect(app.hosts.getSnapshot().notice).toBe(
+      "Restored tabs: 1 tab did not load and is kept as saved; " +
+        "2 tabs could not be kept and will be dropped on the next save",
+    );
+    newLocalTerminalKey(app);
+    await settle();
+    expect(store.saved?.tabs.map((t) => t.id)).toEqual([
+      app.workspace.getSnapshot().tabs[0]?.id,
+      app.workspace.activeTab?.id,
+      "kindless",
+    ]);
+  });
+
+  it("a Home tab on a saved host with an unreadable tree fails once and saving goes on", async () => {
+    const pane = { kind: "pane", launch: { kind: "local" } };
+    localStorage.setItem(
+      KEPT,
+      JSON.stringify({
+        tabs: [
+          {
+            id: "good",
+            title: "api",
+            hostId: null,
+            projectId: "api",
+            kind: "terminal",
+            tree: pane,
+          },
+          {
+            id: "home-on-web",
+            title: "old",
+            hostId: "web",
+            projectId: "home",
+            kind: "terminal",
+            tree: "not a tree",
+          },
+        ],
+        activeTab: "good",
+        selections: [],
+      }),
+    );
+    const store = fakeWorkspace({ storage: localStorage });
+    const loaded = await store.load();
+    expect(loaded.unreadableTabs).toEqual([]);
+    expect(loaded.failedTabs.map(({ id, kept }) => [id, kept])).toEqual([["home-on-web", true]]);
+    const app = shell();
+    await app.restoreWorkspace(store);
+    expect(app.hosts.getSnapshot().notice).toBe(
+      "Restored tabs: 1 tab did not load and is kept as saved",
+    );
+
+    // Saving stays on: a change to the healthy tab lands, and the failed tab
+    // keeps its row and its raw tree.
+    newLocalTerminalKey(app);
+    await settle();
+    const saved = store.saved?.tabs ?? [];
+    expect(saved.map((t) => t.id)).toEqual([
+      app.workspace.getSnapshot().tabs[0]?.id,
+      app.workspace.activeTab?.id,
+      "home-on-web",
+    ]);
+    expect(saved[2]?.tree).toBe("not a tree");
+  });
+
+  it("a loaded tab whose tree does not read holds a placeholder and turns saving off", async () => {
+    localStorage.setItem(
+      KEPT,
+      JSON.stringify({
+        tabs: [
+          { id: "odd", title: "api", hostId: null, projectId: "api", kind: "terminal", tree: 7 },
+        ],
+        activeTab: "odd",
+        selections: [],
+      }),
+    );
+    const store = fakeWorkspace({ storage: localStorage });
+    const app = shell();
+    await app.restoreWorkspace(store);
+    expect(focusedSpec(app)).toMatchObject({ kind: "unavailable" });
+    expect(app.hosts.getSnapshot().notice).toMatch(
+      /^Restored tabs: 1 tab could not be read\. .*not saved/u,
+    );
+    const saves = store.saves;
+    newLocalTerminalKey(app);
+    await settle();
+    expect(store.saves).toBe(saves);
+  });
+
   it("This computer has no reconnect, disable or delete command", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "router", address: "10.0.0.1", protocol: "telnet" });

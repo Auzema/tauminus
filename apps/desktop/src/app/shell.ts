@@ -1183,27 +1183,29 @@ export class AppShell {
       this.workspace.newTab(HOME_TERMINAL, { kind: "local", project: HOME_PROJECT });
     }
     const failedTabs = loaded?.failedTabs ?? [];
+    const keptTabs = failedTabs.filter((f) => f.kept).length;
+    const droppedTabs = failedTabs.length - keptTabs;
+    const unreadable = loaded?.unreadableTabs.length ?? 0;
     const notes = [
       ...(gone.size > 0
         ? [`${gone.size} saved host${gone.size === 1 ? " is" : "s are"} gone`]
         : []),
-      ...((loaded?.unreadableTabs.length ?? 0) > 0
-        ? [`${loaded?.unreadableTabs.length} tabs could not be read`]
+      ...(unreadable > 0 ? [`${tabCount(unreadable)} could not be read`] : []),
+      ...(keptTabs > 0
+        ? [`${tabCount(keptTabs)} did not load and ${keptTabs === 1 ? "is" : "are"} kept as saved`]
         : []),
-      ...(failedTabs.length > 0
-        ? [
-            `${failedTabs.length} tab${failedTabs.length === 1 ? "" : "s"} did not load and ${
-              failedTabs.length === 1 ? "is" : "are"
-            } kept as saved`,
-          ]
+      ...(droppedTabs > 0
+        ? [`${tabCount(droppedTabs)} could not be kept and will be dropped on the next save`]
         : []),
-      ...(skipped > 0 ? [`${skipped} tabs did not fit under the pane limit`] : []),
+      ...(skipped > 0 ? [`${tabCount(skipped)} did not fit under the pane limit`] : []),
     ];
     this.#stopSaving?.();
     this.#stopSaving = undefined;
     // What did not come back is still in the store. Saving now would replace
-    // it, so this window keeps its changes to itself.
-    if (failed !== undefined || (loaded?.unreadableTabs.length ?? 0) > 0 || skipped > 0) {
+    // it, so this window keeps its changes to itself. Unreadable tabs are
+    // only those whose placeholder entered the workspace; a failed tab is
+    // written back by the backend and does not turn saving off.
+    if (failed !== undefined || unreadable > 0 || skipped > 0) {
       const why =
         failed === undefined
           ? `Restored tabs: ${notes.join("; ")}`
@@ -1445,6 +1447,11 @@ export class AppShell {
 }
 
 /** What opens a saved host, by its protocol, or why it cannot open. */
+/** "1 tab", "2 tabs". */
+function tabCount(count: number): string {
+  return `${count} tab${count === 1 ? "" : "s"}`;
+}
+
 function specFor(host: HostView): SessionSpec | string {
   if (host.protocol === "telnet") {
     if (host.problem) return host.problem;
