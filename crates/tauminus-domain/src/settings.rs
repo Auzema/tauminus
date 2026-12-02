@@ -655,8 +655,18 @@ mod tests {
             assert_eq!(def.group, "files");
             assert!(READERS.contains(&def.id), "{}", def.id);
         }
-        assert!(concurrent.kind.check(concurrent.id, &Value::Int(0)).is_err());
-        assert!(concurrent.kind.check(concurrent.id, &Value::Int(9)).is_err());
+        assert!(
+            concurrent
+                .kind
+                .check(concurrent.id, &Value::Int(0))
+                .is_err()
+        );
+        assert!(
+            concurrent
+                .kind
+                .check(concurrent.id, &Value::Int(9))
+                .is_err()
+        );
     }
 
     #[test]

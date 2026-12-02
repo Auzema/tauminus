@@ -30,6 +30,7 @@ mod ssh;
 mod telnet;
 mod terminal;
 mod tmux_control;
+mod transfer;
 mod trigger;
 pub mod trzsz;
 mod zmodem;
@@ -92,6 +93,12 @@ pub use terminal::{TerminalSize, TerminalSizeError};
 pub use tmux_control::{
     Command as TmuxCommand, ControlError, ControlEvent, ControlParser, MAX_CONTROL_LINE,
     MAX_REPLY_LINES, PaneCursor, PaneId, TmuxVersion, WindowId, WindowInfo, layout_panes,
+};
+pub use transfer::{
+    DEFAULT_CONCURRENT, DEFAULT_HISTORY, Effect as TransferEffect, Limits as TransferLimits,
+    MAX_LIVE as MAX_LIVE_TRANSFERS, Machine as TransferMachine, Meter as TransferMeter,
+    Outcome as TransferOutcome, SAMPLE_GAP_MS, SPEED_AFTER_MS, SPEED_WINDOW_MS,
+    Snapshot as TransferSnapshot, TransferStatus, TransitionError as TransferTransitionError,
 };
 pub use trigger::{
     Action, Colour, Fired, Highlight, Hit, MAX_APPLIED_RULES, MAX_APPLIED_SETS, MAX_FIRED,
