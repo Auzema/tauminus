@@ -18,7 +18,7 @@
 import { expect, test } from "@playwright/test";
 
 import { bootScenario } from "./fixtures/index.ts";
-import { dialogs, frame, palette } from "./pages/index.ts";
+import { dialogs, frame, palette, settings } from "./pages/index.ts";
 
 test.describe("M1 demo", () => {
   test("launch opens one terminal pane and no start screen", async ({ page }) => {
@@ -42,14 +42,12 @@ test.describe("M1 demo", () => {
   test("Light theme from Settings applies and survives a restart", async ({ page }) => {
     await bootScenario(page, "first-launch");
     await frame(page).ready();
-    await page.keyboard.press("Control+,");
-    const settings = dialogs(page).named("Settings");
-    await expect(settings).toBeVisible();
-    await settings.getByRole("button", { name: "Theme" }).click();
-    await page.getByRole("option", { name: "Light" }).click();
+    await settings(page).openWithShortcut();
+    await expect(settings(page).dialog).toBeVisible();
+    await settings(page).choose("Theme", "Light");
     await expect(page.locator("html")).toHaveClass(/light/);
     await page.keyboard.press("Escape");
-    await expect(settings).toHaveCount(0);
+    await expect(settings(page).dialog).toHaveCount(0);
 
     // Restart: the page loads again over the same fake storage.
     await page.reload();
