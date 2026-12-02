@@ -441,7 +441,7 @@ async fn a_source_that_grew_during_the_copy_is_not_a_complete_copy() {
 async fn an_open_file_that_changed_is_found_by_its_handle_when_its_path_looks_the_same() {
     let w = world(pattern(MIB), Some(42), Some(0o644));
     // The path still says 42; the open file says it was written since.
-    *w.src.store.fstat_modified.lock().unwrap() = Some(Some(43));
+    *w.src.store.fstat_modified.lock().unwrap() = Some(43);
     let result = run(&w, &job("/srv/a.bin", "/out/a.bin")).await;
     assert!(matches!(result, Err(SftpError::Changed)), "{result:?}");
     assert!(!w.dst.store.files.lock().unwrap().contains_key("/out/a.bin"));

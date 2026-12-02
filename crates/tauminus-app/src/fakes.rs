@@ -288,7 +288,7 @@ pub(crate) struct Store {
     /// `canonicalize` fails.
     pub(crate) canon_fails: AtomicBool,
     /// What `fstat` says the time of the open file is, over the file's.
-    pub(crate) fstat_modified: Mutex<Option<Option<u64>>>,
+    pub(crate) fstat_modified: Mutex<Option<u64>>,
     /// Targets whose record of a partial copy is on disk.
     pub(crate) records: Mutex<std::collections::BTreeSet<String>>,
     /// How long `finish` takes.
@@ -358,7 +358,7 @@ impl crate::ports::RemoteRead for FakeReader {
             entry.modified = file.modified;
         }
         if let Some(modified) = *self.store.fstat_modified.lock().unwrap() {
-            entry.modified = modified;
+            entry.modified = Some(modified);
         }
         Box::pin(async move { Ok(entry) })
     }

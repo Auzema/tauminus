@@ -104,7 +104,6 @@ async fn copy_within(
     if job.from_host == job.to_host {
         match same_file(from, to, job).await {
             Some(true) => return Err(SftpError::Exists(job.to.clone())),
-            Some(false) => {}
             // Replacing is what a copy onto itself would ruin, and nothing
             // else protects it: fail closed. Without replacing, an
             // existing target is refused when the copy opens it.
@@ -113,7 +112,7 @@ async fn copy_within(
                     "could not check that the destination is a different file".into(),
                 ));
             }
-            None => {}
+            Some(false) | None => {}
         }
     }
     let reader = from.open_read(&job.from).await?;
