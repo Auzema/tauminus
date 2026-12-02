@@ -78,7 +78,7 @@ export interface FakeFilesOptions {
   readonly steps?: number;
   /** Names of files whose first transfer fails half way; a retry goes through. */
   readonly failOnce?: readonly string[];
-  /** A note a cancelled transfer that had moved bytes carries, as when its part file could not be removed. */
+  /** The warning a cancelled transfer that had moved bytes gets once its cleanup ends, as when its part file could not be removed. */
   readonly leftoverOnCancel?: string;
 }
 
@@ -242,6 +242,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       speed: null,
       secondsLeft: null,
       leftover: null,
+      cleaning: false,
     };
     jobs.set(transfer, { view, source, to, target, step: 0, since: 0, doneAtStart: 0 });
     run();
@@ -267,8 +268,10 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
   const cancel = (transfer: number): boolean => {
     const job = jobs.get(transfer);
     if (!job || !["queued", "transferring", "paused", "failed"].includes(kind(job))) return false;
-    // The part file goes with it, unless the options say it stayed.
-    const kept = options.leftoverOnCancel !== undefined && (job.view.done ?? 0) > 0;
+    // The part file goes with it, but not before the call answers: the row
+    // says it is being cleaned, and a later tick ends that and, when the
+    // options say the file stayed, sets the warning.
+    const cleaned = (job.view.done ?? 0) > 0;
     job.step = 0;
     set(job, {
       status: { kind: "cancelled" },
@@ -277,8 +280,13 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       note: null,
       speed: null,
       secondsLeft: null,
-      leftover: kept ? (options.leftoverOnCancel ?? null) : null,
+      cleaning: cleaned,
     });
+    if (cleaned) {
+      setTimeout(() => {
+        set(job, { cleaning: false, leftover: options.leftoverOnCancel ?? null });
+      }, tickMs * 3);
+    }
     schedule();
     return true;
   };

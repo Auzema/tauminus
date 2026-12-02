@@ -1539,6 +1539,8 @@ export type TransferView = {
 	secondsLeft: number | null,
 	/**  On a Cancelled row: why its part file was not removed. */
 	leftover: string | null,
+	/**  Its part files are being removed: `leftover` is final once false. */
+	cleaning: boolean,
 };
 
 export type TriggerSetInput = {

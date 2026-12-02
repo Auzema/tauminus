@@ -211,21 +211,72 @@ describe("the queue from the store", () => {
     }
   });
 
-  it("a part file left behind is shown on the cancelled row and stays after later reads", async () => {
+  it("keeps reading while a cancelled row is cleaned, shows the warning, then stops", async () => {
     vi.useFakeTimers();
     try {
       const left =
         "The part file was left on this computer; it is removed or resumed the next time this file is transferred";
-      const store = await queued({ steps: 4, leftoverOnCancel: left });
+      const inner = fakeFiles({ steps: 4, leftoverOnCancel: left });
+      let reads = 0;
+      const client = {
+        ...inner,
+        transfers: () => {
+          reads += 1;
+          return inner.transfers();
+        },
+      };
+      const store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
       await vi.advanceTimersByTimeAsync(200);
       const id = store.getSnapshot().transfers[0]?.id ?? 0;
       await store.pause(id);
       await store.cancel(id);
+      // The first read after the cancel: Cancelled, cleaning, no warning yet.
+      const first = store.getSnapshot().transfers[0];
+      expect(first?.status.kind).toBe("cancelled");
+      expect([first?.cleaning, first?.leftover]).toEqual([true, null]);
+      // No other transfer is active, and the cleanup ends later.
+      await vi.advanceTimersByTimeAsync(1500);
+      const done = store.getSnapshot().transfers[0];
+      expect([done?.cleaning, done?.leftover]).toEqual([false, left]);
+      // Reading stopped once none was active and none cleaning.
+      const after = reads;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads).toBe(after);
       expect(store.getSnapshot().transfers[0]?.leftover).toBe(left);
-      await store.refresh();
-      await vi.advanceTimersByTimeAsync(3000);
-      expect(kinds(store)).toEqual(["cancelled"]);
-      expect(store.getSnapshot().transfers[0]?.leftover).toBe(left);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops reading for a cleanup that never ends after a bound", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakeFiles({ steps: 4 });
+      let reads = 0;
+      const client = {
+        ...inner,
+        transfers: async () => {
+          reads += 1;
+          const rows = await inner.transfers();
+          for (const row of rows) row.cleaning = row.status.kind === "cancelled";
+          return rows;
+        },
+      };
+      const store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.cancel(id);
+      await vi.advanceTimersByTimeAsync(130_000);
+      const stopped = reads;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads).toBe(stopped);
+      expect(stopped).toBeLessThan(140);
     } finally {
       vi.useRealTimers();
     }
