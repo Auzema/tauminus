@@ -6,27 +6,45 @@ import { useMemo, useSyncExternalStore } from "react";
 
 import type { ForwardsStore } from "@/features/forwards/forwards-store.ts";
 import { matchRules, ruleChoices } from "@/features/forwards/rules.ts";
-import { ACTIONS, type Action, displayChord } from "@/features/keymap/keymap.ts";
+import { ACTIONS, displayChord } from "@/features/keymap/keymap.ts";
 import { type SnippetsStore, snippetTitle } from "@/features/snippets/snippets-store.ts";
 import type { HostView } from "@/ipc/index.ts";
 
 import { Icon } from "./icons.tsx";
-import { ACTION_LABELS, type AppShell } from "./shell.ts";
+import { matchCommand } from "./command-match.ts";
+import type { Command as AppCommand, CommandGroup } from "./commands.ts";
+import type { AppShell } from "./shell.ts";
 
 const ITEM =
   "flex h-9 cursor-default items-center gap-3 rounded-lg px-3 text-[13px] text-muted data-[selected=true]:bg-accent-soft data-[selected=true]:text-foreground";
 
-/** Every action, searchable by name, with its shortcut, then matching forwarding rules. */
+/** Where each group sits in the list. Host tools hold the legacy dialogs. */
+const GROUP_ORDER: readonly CommandGroup[] = [
+  "App",
+  "Tabs",
+  "Panes",
+  "Terminal",
+  "Hosts",
+  "Host tools",
+];
+
+/** Every registered command, searchable by name and keyword, with its shortcut and, when it cannot run, its reason; then matching rules, snippets and workspaces. */
 export function CommandPalette({ shell }: { shell: AppShell }) {
   const { paletteOpen } = useSyncExternalStore(shell.subscribe, shell.getState);
-  const choices = ACTIONS.filter((action) => action !== "palette.open");
+  // Read on every open: availability depends on the focused pane and the stores.
+  const groups = paletteOpen ? groupCommands(shell.commands.list()) : [];
 
-  const run = (action: Action) => {
+  const run = (id: string) => {
     shell.setPaletteOpen(false);
     // Closing, the palette's focus scope queues a task that focuses what had
     // focus before it, the terminal. A dialog the action opens focuses itself
     // on mount, so the action waits one task past that one.
-    setTimeout(() => setTimeout(() => shell.run(action)));
+    setTimeout(() =>
+      setTimeout(() => {
+        const result = shell.commands.run(id);
+        if (result.status === "unavailable") shell.hosts.notify(result.reason);
+      }),
+    );
   };
 
   return (
@@ -34,6 +52,7 @@ export function CommandPalette({ shell }: { shell: AppShell }) {
       open={paletteOpen}
       onOpenChange={(open) => shell.setPaletteOpen(open)}
       label="Command palette"
+      filter={matchCommand}
       overlayClassName="fixed inset-0 z-40 bg-[var(--scrim)]"
       contentClassName="panel palette fixed top-[12vh] left-1/2 z-50 flex max-h-[min(520px,76dvh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden"
     >
@@ -48,20 +67,31 @@ export function CommandPalette({ shell }: { shell: AppShell }) {
         <Command.Empty className="px-3 py-8 text-center text-[13px] text-faint">
           No matching command
         </Command.Empty>
-        {choices.map((action) => {
-          const chord = shell.keymap.chords(action)[0];
-          return (
-            <Command.Item
-              key={action}
-              value={ACTION_LABELS[action]}
-              onSelect={() => run(action)}
-              className={ITEM}
-            >
-              <span className="flex-1 truncate">{ACTION_LABELS[action]}</span>
-              {chord && <kbd className="kbd">{displayChord(chord, shell.platform)}</kbd>}
-            </Command.Item>
-          );
-        })}
+        {groups.map(([group, commands]) => (
+          <Command.Group key={group} heading={group} className="palette-group">
+            {commands.map((command) => {
+              const action = ACTIONS.find((a) => a === command.id);
+              const chord = action ? shell.keymap.chords(action)[0] : undefined;
+              const reason = command.available?.();
+              return (
+                <Command.Item
+                  key={command.id}
+                  value={command.label}
+                  keywords={[...command.keywords]}
+                  disabled={reason !== undefined}
+                  onSelect={() => run(command.id)}
+                  className={ITEM}
+                >
+                  <span className="flex-1 truncate">{command.label}</span>
+                  {reason !== undefined && (
+                    <span className="truncate text-[11px] text-faint">{reason}</span>
+                  )}
+                  {chord && <kbd className="kbd">{displayChord(chord, shell.platform)}</kbd>}
+                </Command.Item>
+              );
+            })}
+          </Command.Group>
+        ))}
         {paletteOpen && <WorkspaceItems shell={shell} />}
         {paletteOpen && shell.snippets && <SnippetItems shell={shell} snippets={shell.snippets} />}
         {paletteOpen && shell.forwards && <RuleItems shell={shell} forwards={shell.forwards} />}
@@ -83,6 +113,19 @@ export function CommandPalette({ shell }: { shell: AppShell }) {
       </div>
     </Command.Dialog>
   );
+}
+
+/** The palette's commands by group, in `GROUP_ORDER`, without the one that opens the palette. */
+function groupCommands(commands: readonly AppCommand[]): [CommandGroup, AppCommand[]][] {
+  const by = new Map<CommandGroup, AppCommand[]>();
+  for (const command of commands) {
+    if (command.id === "palette.open") continue;
+    by.set(command.group, [...(by.get(command.group) ?? []), command]);
+  }
+  return GROUP_ORDER.flatMap((group) => {
+    const found = by.get(group);
+    return found ? [[group, found] as [CommandGroup, AppCommand[]]] : [];
+  });
 }
 
 /**
@@ -130,7 +173,11 @@ function SnippetItems({ shell, snippets }: { shell: AppShell; snippets: Snippets
   const search = useCommandState((state) => state.search);
   const titled = useMemo(
     () =>
-      all.map((s) => ({ id: s.id, title: snippetTitle(s), key: snippetTitle(s).toLowerCase() })),
+      all.map((s) => ({
+        id: s.id,
+        title: snippetTitle(s),
+        key: snippetTitle(s).toLowerCase(),
+      })),
     [all],
   );
   const words = search.toLowerCase().split(/\s+/u).filter(Boolean);

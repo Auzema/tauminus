@@ -7,7 +7,7 @@
 import { type Page, expect, test } from "@playwright/test";
 
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const hostsButton = (page: Page) => page.getByRole("button", { name: "Hosts", exact: true });
+const hostsButton = (page: Page) => page.getByRole("button", { name: /^(Show|Hide) sidebar$/u });
 const focusedScreen = (page: Page) =>
   page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
 
@@ -75,7 +75,10 @@ test.describe("on a phone", () => {
     expect(box?.width).toBeLessThanOrEqual(PHONE.width - 48);
     await noSideScroll(page);
 
-    await page.getByRole("button", { name: "Close hosts" }).click();
+    await page
+      .getByRole("dialog", { name: "Sidebar" })
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
     await expect(sidebar(page)).toHaveCount(0);
   });
 
@@ -87,9 +90,14 @@ test.describe("on a phone", () => {
     await expect(search).toHaveValue("zz");
     await expect(focusedScreen(page)).not.toContainText("zz");
 
-    await page.keyboard.press("Escape"); // clears the search
-    await page.keyboard.press("Escape"); // closes the drawer
+    await page.keyboard.press("Escape");
+    // The first Escape only clears the query; the drawer stays.
+    await expect(search).toHaveValue("");
+    await expect(sidebar(page)).toBeVisible();
+    await page.keyboard.press("Escape");
     await expect(sidebar(page)).toHaveCount(0);
+    // Focus returns to the terminal a frame after the drawer goes.
+    await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
     await page.keyboard.type("echo back");
     await expect(focusedScreen(page)).toContainText("echo back");
   });
@@ -107,6 +115,11 @@ test.describe("on a phone", () => {
     await expect(editor).toHaveCount(0);
     await expect(sidebar(page)).toBeVisible();
 
+    // Focus returns to the button that opened the editor, and a focused
+    // button shows its tooltip at once. The first Escape hides the tooltip
+    // and goes no further (docs/design.md), so the drawer needs a second.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(sidebar(page)).toHaveCount(0);
 
@@ -193,9 +206,9 @@ test.describe("on a touch screen", () => {
     await expect(focusedScreen(page)).toContainText("$");
     await importConfig(page);
     const names = [
-      "Hosts",
+      "Hide sidebar",
       "New tab",
-      "All commands",
+      "Search commands",
       "Edit prompt",
       "Files on prompt",
       "Edit group SSH config",
@@ -211,7 +224,7 @@ test.describe("on a touch screen", () => {
   });
 });
 
-test("switches the theme from the tab bar, terminal included", async ({ page }) => {
+test("switches the theme from the palette, terminal included", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("tauminus.theme", "system"));
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");
@@ -226,12 +239,17 @@ test("switches the theme from the tab bar, terminal included", async ({ page }) 
     });
   await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
 
-  await page.getByRole("button", { name: "Theme: system" }).click();
+  const cycle = async () => {
+    await page.getByRole("button", { name: "Search commands" }).click();
+    const input = page.getByPlaceholder("Type a command");
+    await input.fill("Switch theme");
+    await input.press("Enter");
+  };
+  await cycle();
   await expect(page.locator("html")).toHaveClass(/\blight\b/u);
-  await expect(page.getByRole("button", { name: "Theme: light" })).toBeVisible();
   await expect.poll(terminalBackground).toBe("rgb(255, 255, 255)");
 
-  await page.getByRole("button", { name: "Theme: light" }).click();
+  await cycle();
   await expect(page.locator("html")).toHaveClass(/\bdark\b/u);
   await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
 });

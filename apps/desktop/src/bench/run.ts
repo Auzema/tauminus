@@ -174,11 +174,11 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
   await sleep(30_000);
   const idleUntil = epoch();
 
-  shell.run("pane.splitRight");
-  shell.run("pane.splitDown");
+  shell.commands.run("pane.splitRight");
+  shell.commands.run("pane.splitDown");
   const tab = workspace.activeTab!;
   workspace.focusPane(paneIds(tab.root)[0]!);
-  shell.run("pane.splitDown");
+  shell.commands.run("pane.splitDown");
   const ids = paneIds(workspace.activeTab!.root);
   const panes = ids.map((id) => workspace.terminal(id)!);
   const quiet = panes.at(-1)!;

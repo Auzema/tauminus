@@ -546,8 +546,13 @@ fails closed. A guard check that fails or times out denies.
 ### The view side
 
 The frontend is React 19 with no router and no state library. One `AppShell`
-class (`app/shell.ts`) holds actions, dialogs and palette state, and stores are
-classes read through `useSyncExternalStore`. `App.tsx` is the window frame.
+class (`app/shell.ts`) holds the workspace, the stores and the palette state,
+and stores are classes read through `useSyncExternalStore`. Every action runs
+through the command registry in `app/commands.ts`: a command has an id, a
+label, keywords, an availability check that returns a reason, and a handler,
+and a command with a reason never runs. `Frame.tsx` is the window frame
+(header, sidebar, work area, Inspector slot, status bar); `Root.tsx` fills it.
+The old dialogs open through `app/legacy-bridge.ts` until M9-12 deletes it.
 `design/tokens.css` is the one stylesheet that writes a colour.
 `app/styles.css` still holds the old classes until M1 and M2 replace them.
 

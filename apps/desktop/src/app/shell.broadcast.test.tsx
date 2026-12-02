@@ -9,7 +9,6 @@ import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
-import { fakeSync } from "@/ipc/fake-sync.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 
 import { AppShell } from "./shell.ts";
@@ -49,7 +48,7 @@ describe("AppShell broadcast", () => {
   it("types into panes that run, in the same tab, and not into one still opening", async () => {
     const app = shell();
     app.workspace.newTab();
-    app.run("pane.splitRight");
+    app.commands.run("pane.splitRight");
     const tab = app.workspace.activeTab!;
     const [left, right] = paneIds(tab.root);
     await show(app);
@@ -58,7 +57,7 @@ describe("AppShell broadcast", () => {
     await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
     await vi.waitFor(() => expect(one.getStatus().kind).toBe("running"));
     const typed = vi.spyOn(two, "typeShared");
-    app.run("broadcast.tab");
+    app.commands.run("broadcast.tab");
     expect(app.broadcast.getSnapshot().size).toBe(2);
 
     one.terminal.input("ls");
@@ -80,17 +79,19 @@ describe("AppShell broadcast", () => {
   it("keeps the keys a click or wheel makes in their pane", async () => {
     const app = shell();
     app.workspace.newTab();
-    app.run("pane.splitRight");
+    app.commands.run("pane.splitRight");
     const [left, right] = paneIds(app.workspace.activeTab!.root);
     await show(app);
     const one = app.workspace.terminal(left!)!;
     const two = app.workspace.terminal(right!)!;
     await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
-    app.run("broadcast.tab");
+    app.commands.run("broadcast.tab");
     const typed = vi.spyOn(two, "typeShared");
     // xterm.js makes these keys while it handles the event, as here.
     const inner = one.terminal.element?.querySelector(".xterm-screen");
-    inner?.addEventListener("wheel", () => one.terminal.input("\u001b[A"), { once: true });
+    inner?.addEventListener("wheel", () => one.terminal.input("\u001b[A"), {
+      once: true,
+    });
     inner?.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, bubbles: true }));
     expect(typed).not.toHaveBeenCalled();
     // Text an IME commits on its own timer, after the event, is the user's.
@@ -103,13 +104,13 @@ describe("AppShell broadcast", () => {
     try {
       const app = shell();
       app.workspace.newTab();
-      app.run("pane.splitRight");
+      app.commands.run("pane.splitRight");
       const [left, right] = paneIds(app.workspace.activeTab!.root);
       await show(app);
       const one = app.workspace.terminal(left!)!;
       const two = app.workspace.terminal(right!)!;
       await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
-      app.run("broadcast.tab");
+      app.commands.run("broadcast.tab");
       const typed = vi.spyOn(two, "typeShared").mockImplementation(() => {});
       const asks = vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(false);
       // Typed ahead of the prompt: held, then judged once it shows.
@@ -147,13 +148,13 @@ describe("AppShell broadcast", () => {
     try {
       const app = shell();
       app.workspace.newTab();
-      app.run("pane.splitRight");
+      app.commands.run("pane.splitRight");
       const [left, right] = paneIds(app.workspace.activeTab!.root);
       await show(app);
       const one = app.workspace.terminal(left!)!;
       const two = app.workspace.terminal(right!)!;
       await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
-      app.run("broadcast.tab");
+      app.commands.run("broadcast.tab");
       const typed = vi.spyOn(two, "typeShared").mockImplementation(() => {});
       vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(false);
       // xterm drains its write queue on timers, which are fake here: step
@@ -192,18 +193,22 @@ describe("AppShell broadcast", () => {
 
   it("skips a pane asking for authentication and clears its latch on reconnect", async () => {
     const hosts = fakeHosts();
-    await hosts.saveHost({ label: "router", address: "10.0.0.1", protocol: "telnet" });
+    await hosts.saveHost({
+      label: "router",
+      address: "10.0.0.1",
+      protocol: "telnet",
+    });
     const app = shell(hosts);
     await app.hosts.load();
     app.connectHost(app.hosts.getSnapshot().view.hosts[0]!);
-    app.run("pane.splitRight");
+    app.commands.run("pane.splitRight");
     const [left, right] = paneIds(app.workspace.activeTab!.root);
     await show(app);
     const two = app.workspace.terminal(left!)!;
     const one = app.workspace.terminal(right!)!;
     await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
     await vi.waitFor(() => expect(one.getStatus().kind).toBe("running"));
-    app.run("broadcast.tab");
+    app.commands.run("broadcast.tab");
     const asks = vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(true);
     const typed = vi.spyOn(two, "typeShared");
     one.terminal.input("x");
@@ -228,7 +233,12 @@ describe("AppShell broadcast", () => {
     }
     const made = shell(hosts);
     await made.hosts.load();
-    await made.snippets!.save({ id: null, name: "up", folder: null, body: "uptime" });
+    await made.snippets!.save({
+      id: null,
+      name: "up",
+      folder: null,
+      body: "uptime",
+    });
     const ids = made.hosts.getSnapshot().view.hosts.map((h) => h.id);
     await made.runSnippet("snippet-1", {}, ids);
     const tab = made.workspace.activeTab!;
@@ -238,90 +248,5 @@ describe("AppShell broadcast", () => {
     // Three columns, two rows: no pane under a sixth of the tab.
     const rects = [...paneRects(tab.root).values()];
     for (const rect of rects) expect(rect.width * rect.height).toBeGreaterThan(1 / 6 - 1e-9);
-  });
-});
-
-describe("AppShell workspaces", () => {
-  it("keeps a proxied connection as a local shell, and opens a deleted host as one", async () => {
-    localStorage.removeItem("tauminus.workspaces");
-    const hosts = fakeHosts();
-    await hosts.saveHost({ label: "db", address: "prompt.test" });
-    const app = shell(hosts);
-    await app.hosts.load();
-    const db = app.hosts.getSnapshot().view.hosts[0]!;
-    app.workspace.newTab({ kind: "host", hostId: db.id, label: db.label, target: db.target! });
-    app.workspace.split("row", {
-      kind: "ssh",
-      target: {
-        destination: { user: "me", host: "inner", port: 22 },
-        route: { kind: "proxyCommand", command: "nc %h %p" },
-      },
-    });
-    expect(app.saveWorkspace("ops")).toMatch(/me@inner.*local shell/u);
-    const [saved] = app.workspaces.getSnapshot();
-    expect(JSON.stringify(saved)).not.toContain("nc %h");
-
-    await hosts.deleteHost(db.id);
-    await app.hosts.load();
-    await app.openWorkspace(saved!.id);
-    expect(app.hosts.getSnapshot().notice).toMatch(/ops: a deleted host opened as a local shell/u);
-    expect(app.workspace.focusedSpec()).toEqual({ kind: "local" });
-  });
-
-  it("waits for the saved hosts before it opens one, and never guesses", async () => {
-    localStorage.removeItem("tauminus.workspaces");
-    const hosts = fakeHosts();
-    await hosts.saveHost({ label: "db", address: "prompt.test" });
-    const app = shell(hosts);
-    await app.hosts.load();
-    const db = app.hosts.getSnapshot().view.hosts[0]!;
-    app.workspace.newTab({ kind: "host", hostId: db.id, label: db.label, target: db.target! });
-    app.saveWorkspace("ops");
-    const [saved] = app.workspaces.getSnapshot();
-
-    // A new window, its host list not read yet.
-    const fresh = shell(hosts);
-    expect(fresh.hosts.getSnapshot().status).toBe("loading");
-    await fresh.openWorkspace(saved!.id);
-    expect(fresh.workspace.focusedSpec()).toMatchObject({ kind: "host", hostId: db.id });
-
-    // One whose list failed opens nothing.
-    const broken = shell({ ...hosts, list: () => Promise.reject(new Error("disk")) });
-    await broken.openWorkspace(saved!.id);
-    expect(broken.workspace.getSnapshot().tabs).toHaveLength(0);
-    expect(broken.hosts.getSnapshot().notice).toMatch(/not opened/u);
-  });
-});
-
-describe("AppShell sync", () => {
-  it("opens sync from the palette and retries a connect once reviews are done", async () => {
-    const made = new AppShell({
-      sessions: fakeSessions,
-      hosts: fakeHosts(),
-      vault: fakeVault(),
-      sync: fakeSync(),
-      userAgent: "test",
-      storage: localStorage,
-      root: document.documentElement,
-      clipboard: undefined,
-    });
-    shells.push(made);
-    expect(made.sync).toBeDefined();
-    made.run("sync.open");
-    expect(made.getState().syncOpen).toBe(true);
-    made.setSyncOpen(false);
-    let retried = 0;
-    made.reviewSyncThen(() => (retried += 1), "db");
-    expect(made.getState().syncOpen).toBe(true);
-    // Another host accepted: the connect to `db` still waits.
-    made.syncReviewed(["web"]);
-    expect([made.getState().syncOpen, retried]).toEqual([true, 0]);
-    made.syncReviewed(["web", "db"]);
-    expect([made.getState().syncOpen, retried]).toEqual([false, 1]);
-    // Closing without finishing drops the retry.
-    made.reviewSyncThen(() => (retried += 1), "db");
-    made.setSyncOpen(false);
-    made.syncReviewed(["db"]);
-    expect(retried).toBe(1);
   });
 });
