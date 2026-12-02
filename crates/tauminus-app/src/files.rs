@@ -113,6 +113,9 @@ pub struct TransferState {
     pub speed: Option<u64>,
     /// Seconds left at that speed.
     pub seconds_left: Option<u64>,
+    /// Set on a Cancelled row whose part file could not be removed, and
+    /// why. Cleared when a later session removes it.
+    pub leftover: Option<String>,
 }
 
 struct Session {
@@ -131,6 +134,17 @@ struct Target {
     job: TransferJob,
 }
 
+/// A discard to try again.
+struct Pending {
+    id: u64,
+    key: String,
+    target: Target,
+    tries: u8,
+}
+
+/// Times a discard is tried again, one per session that opens.
+const DISCARD_TRIES: u8 = 5;
+
 struct Item {
     session: u64,
     direction: Direction,
@@ -144,10 +158,10 @@ struct Item {
     stop: Option<watch::Sender<()>>,
     resume: Option<Start>,
     note: Option<String>,
+    /// Why its part file could not be removed (see [`TransferState`]).
+    leftover: Option<String>,
     /// The file it writes, as `writing` keys it.
     key: String,
-    /// `key` is in `writing`.
-    holding: bool,
     /// A worker has started it at least once, so part files may exist.
     ran: bool,
     /// The last session its worker had, kept to discard part files. It may
@@ -164,7 +178,12 @@ struct State {
     limits: TransferLimits,
     /// Files a transfer is writing: local paths, and `host/remote path` on
     /// a server, so two never share a partial copy or race to rename.
-    writing: HashSet<String>,
+    /// Each key maps to the item that holds it, so an item that is gone
+    /// from the list can still free the key it took.
+    writing: HashMap<String, u64>,
+    /// Part files that could not be removed for want of a session, tried
+    /// again when a session to the host opens.
+    pending: Vec<Pending>,
     /// Hosts whose login was refused or cancelled, with the error.
     refused: HashMap<HostId, String>,
     /// Sessions a worker left for the next transfer of the host, for
@@ -256,6 +275,7 @@ impl Files {
         }
         // The user is logging in to this host again on purpose.
         state.refused.remove(&login.host);
+        let session = Arc::clone(&sftp);
         state.next_session += 1;
         let id = state.next_session;
         state.sessions.insert(
@@ -267,6 +287,8 @@ impl Files {
                 prompter,
             },
         );
+        drop(state);
+        retry_discards(&self.inner, &login.host, session);
         Ok(id)
     }
 
@@ -505,6 +527,7 @@ impl Files {
                     }),
                     speed,
                     seconds_left,
+                    leftover: item.leftover.clone(),
                 })
             })
             .collect()
@@ -537,16 +560,25 @@ impl Files {
         let (progress_tx, progress) = watch::channel(TransferProgress::default());
         let id = {
             let mut state = self.inner.lock();
-            if !state.writing.insert(key.clone()) {
+            if state.writing.contains_key(&key) {
                 return Err(FilesError::Busy(key));
             }
-            let id = match state.machine.add() {
-                Ok(id) => id,
-                Err(error) => {
-                    state.writing.remove(&key);
-                    return Err(error.into());
+            let id = state.machine.add()?;
+            state.writing.insert(key.clone(), id);
+            // A new transfer of the file resumes or replaces what a
+            // cancelled one could not remove.
+            let superseded: Vec<u64> = state
+                .pending
+                .iter()
+                .filter(|p| p.key == key)
+                .map(|p| p.id)
+                .collect();
+            state.pending.retain(|p| p.key != key);
+            for old in superseded {
+                if let Some(item) = state.items.get_mut(&old) {
+                    item.leftover = None;
                 }
-            };
+            }
             state.items.insert(
                 id,
                 Item {
@@ -561,8 +593,8 @@ impl Files {
                     stop: None,
                     resume: None,
                     note: None,
+                    leftover: None,
                     key,
-                    holding: true,
                     ran: false,
                     last: None,
                 },
@@ -590,27 +622,30 @@ fn claim(state: &mut State, id: u64) -> Result<bool, FilesError> {
     let Some(item) = state.items.get(&id) else {
         return Err(FilesError::NoTransfer);
     };
-    if item.holding {
-        return Ok(false);
-    }
     let key = item.key.clone();
-    if !state.writing.insert(key.clone()) {
-        return Err(FilesError::Busy(key));
+    match state.writing.get(&key) {
+        Some(owner) if *owner == id => Ok(false),
+        Some(_) => Err(FilesError::Busy(key)),
+        None => {
+            state.writing.insert(key, id);
+            Ok(true)
+        }
     }
-    if let Some(item) = state.items.get_mut(&id) {
-        item.holding = true;
-    }
-    Ok(true)
 }
 
 /// Frees the item's target.
 fn release(state: &mut State, id: u64) {
-    if let Some(item) = state.items.get_mut(&id)
-        && item.holding
-    {
-        item.holding = false;
+    if let Some(item) = state.items.get(&id) {
         let key = item.key.clone();
-        state.writing.remove(&key);
+        release_key(state, &key, id);
+    }
+}
+
+/// Frees `key` if `id` holds it. It works for an item that has left the
+/// list, which the key is captured for.
+fn release_key(state: &mut State, key: &str, id: u64) {
+    if state.writing.get(key) == Some(&id) {
+        state.writing.remove(key);
     }
 }
 
@@ -653,8 +688,7 @@ fn cancel_one(inner: &Arc<Inner>, id: u64) -> bool {
     if let Some((target, key, hint)) = discard {
         let inner = Arc::clone(inner);
         tokio::spawn(async move {
-            discard_target(&inner, &target, hint.as_ref()).await;
-            inner.lock().writing.remove(&key);
+            discard_and_report(&inner, id, &target, &key, hint.as_ref()).await;
         });
     }
     true
@@ -670,20 +704,127 @@ type Discard = (Target, String, Option<Arc<dyn SftpPort>>);
 fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
     let item = state.items.get_mut(&id)?;
     item.note = None;
-    let (ran, held) = (item.ran, item.holding);
-    let key = item.key.clone();
+    item.leftover = None;
+    let (ran, key) = (item.ran, item.key.clone());
     let taken = (item.target.clone(), item.last.clone());
-    if held {
-        // The discard task frees the key when it is done.
-        item.holding = false;
-        if !ran {
+    let held = state.writing.get(&key) == Some(&id);
+    if !ran {
+        if held {
             state.writing.remove(&key);
-            return None;
         }
-    } else if !ran || !state.writing.insert(key.clone()) {
         return None;
     }
+    if !held && state.writing.contains_key(&key) {
+        return None;
+    }
+    // The discard task frees the key when it is done.
+    state.writing.insert(key.clone(), id);
     Some((taken.0, key, taken.1))
+}
+
+/// Removes the part files of cancelled item `id` while it holds `key`,
+/// says on its row what could not be removed and why, and frees the key by
+/// the name captured here, so a row dropped meanwhile cannot leak it.
+async fn discard_and_report(
+    inner: &Arc<Inner>,
+    id: u64,
+    target: &Target,
+    key: &str,
+    hint: Option<&Arc<dyn SftpPort>>,
+) {
+    let result = discard_target(inner, target, hint).await;
+    let mut state = inner.lock();
+    let upload = matches!(target.job, TransferJob::Upload(_));
+    let leftover = match result {
+        Discarded::Done => None,
+        Discarded::Unreachable => {
+            if state.pending.len() >= MAX_QUEUED {
+                state.pending.remove(0);
+            }
+            state.pending.push(Pending {
+                id,
+                key: key.to_owned(),
+                target: target.clone(),
+                tries: 0,
+            });
+            Some(format!(
+                "The part file was left {}; it is removed or resumed the next time this file is transferred",
+                if upload {
+                    "on the host"
+                } else {
+                    "on this computer"
+                }
+            ))
+        }
+        Discarded::Failed(cause) => Some(format!("The part file could not be removed: {cause}")),
+    };
+    if let Some(item) = state.items.get_mut(&id) {
+        item.leftover = leftover;
+    }
+    release_key(&mut state, key, id);
+}
+
+/// Tries again the discards that waited for a session to `host`, on
+/// `session`: once per session that opens, and at most [`DISCARD_TRIES`]
+/// times. A file transferred again meanwhile is left alone.
+fn retry_discards(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
+    let due: Vec<Pending> = {
+        let mut state = inner.lock();
+        if state.pending.is_empty() {
+            return;
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut state.pending)
+            .into_iter()
+            .partition(|p| p.target.host == *host);
+        state.pending = rest;
+        mine
+    };
+    if due.is_empty() {
+        return;
+    }
+    let inner = Arc::clone(inner);
+    tokio::spawn(async move {
+        for pending in due {
+            let claimed = {
+                let mut state = inner.lock();
+                if state.writing.contains_key(&pending.key) {
+                    false
+                } else {
+                    state.writing.insert(pending.key.clone(), pending.id);
+                    true
+                }
+            };
+            if !claimed {
+                if let Some(item) = inner.lock().items.get_mut(&pending.id) {
+                    item.leftover = None;
+                }
+                continue;
+            }
+            let result = session.discard(&pending.target.job).await;
+            let mut state = inner.lock();
+            release_key(&mut state, &pending.key, pending.id);
+            match result {
+                Ok(()) => {
+                    if let Some(item) = state.items.get_mut(&pending.id) {
+                        item.leftover = None;
+                    }
+                }
+                Err(SftpError::Closed) if pending.tries + 1 < DISCARD_TRIES => {
+                    state.pending.push(Pending {
+                        tries: pending.tries + 1,
+                        ..pending
+                    });
+                }
+                Err(SftpError::Closed) => {}
+                Err(error) => {
+                    if let Some(item) = state.items.get_mut(&pending.id) {
+                        item.leftover =
+                            Some(format!("The part file could not be removed: {error}"));
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Starts queued items while fewer than the limit run.
@@ -716,6 +857,7 @@ fn pump(inner: &Arc<Inner>) {
             item.ran = true;
             runs.push(Run {
                 id,
+                key: item.key.clone(),
                 target,
                 progress: item.progress_tx.clone(),
                 cancel,
@@ -724,12 +866,12 @@ fn pump(inner: &Arc<Inner>) {
     }
     for run in runs {
         let inner = Arc::clone(inner);
-        let id = run.id;
+        let (id, key) = (run.id, run.key.clone());
         let worker = tokio::spawn(work(Arc::clone(&inner), run));
-        // A worker that panics would keep its slot for good.
+        // A worker that panics would keep its slot, and its target, for good.
         tokio::spawn(async move {
             if worker.await.is_err() {
-                rescue(&inner, id);
+                rescue(&inner, id, &key);
             }
         });
     }
@@ -737,6 +879,8 @@ fn pump(inner: &Arc<Inner>) {
 
 struct Run {
     id: u64,
+    /// The target key, captured so it can be freed after the row is gone.
+    key: String,
     target: Target,
     progress: watch::Sender<TransferProgress>,
     cancel: watch::Receiver<()>,
@@ -793,6 +937,7 @@ async fn work(inner: Arc<Inner>, run: Run) {
     // The stop is read where the move is made, so a cancel that arrives
     // while this runs is seen. A stop was asked and something else went
     // wrong meanwhile: the user wanted it stopped.
+    let clean = matches!(outcome, TransferOutcome::Done);
     let status = {
         let mut state = inner.lock();
         if matches!(outcome, TransferOutcome::Failed(_)) && state.machine.stop_of(run.id).is_some()
@@ -804,40 +949,49 @@ async fn work(inner: Arc<Inner>, run: Run) {
             item.stop = None;
             item.note = None;
             item.resume = plan;
-            item.last.clone_from(&last);
+            // A download's part files are local, so its dead session still
+            // serves a discard. An upload's session is let go.
+            item.last = last
+                .clone()
+                .filter(|_| item.direction == Direction::Download);
         }
         status.ok()
     };
-    // A session that ended cleanly serves the next transfer of the host.
-    if let Some(session) = sftp {
+    // Only a session that carried a transfer to its end serves the next
+    // one. One cut by a pause or a cancel, or that ended with an error,
+    // is not handed on.
+    if let Some(session) = sftp
+        && clean
+    {
         keep_idle(&inner, &run.target.host, session);
     }
     // The slot is free. A cancelled item still holds its target while its
     // part files go.
     if status == Some(TransferStatus::Cancelled) {
-        discard_target(&inner, &run.target, last.as_ref()).await;
+        discard_and_report(&inner, run.id, &run.target, &run.key, last.as_ref()).await;
     }
     {
         let mut state = inner.lock();
         if status.is_some_and(|s| s != TransferStatus::Paused) {
-            release(&mut state, run.id);
+            release_key(&mut state, &run.key, run.id);
         }
         prune(&mut state);
     }
     pump(&inner);
 }
 
-/// Frees the slot and fails the item of a worker that panicked.
-fn rescue(inner: &Arc<Inner>, id: u64) {
+/// Frees the slot and fails the item of a worker that panicked, and frees
+/// its target by the key captured when it started.
+fn rescue(inner: &Arc<Inner>, id: u64, key: &str) {
     {
         let mut state = inner.lock();
         let outcome = TransferOutcome::Failed("the transfer stopped unexpectedly".to_owned());
-        if state.machine.finish(id, outcome).is_ok() {
-            if let Some(item) = state.items.get_mut(&id) {
-                item.stop = None;
-            }
-            release(&mut state, id);
+        if state.machine.finish(id, outcome).is_ok()
+            && let Some(item) = state.items.get_mut(&id)
+        {
+            item.stop = None;
         }
+        release_key(&mut state, key, id);
         prune(&mut state);
     }
     pump(inner);
@@ -1029,10 +1183,12 @@ async fn open_session(inner: &Arc<Inner>, target: &Target) -> Result<Arc<dyn Sft
             Err(error) => return Err(Opened::Later(error.to_string())),
         }
     };
-    connection
+    let session = connection
         .open_sftp()
         .await
-        .map_err(|error| Opened::Later(error.to_string()))
+        .map_err(|error| Opened::Later(error.to_string()))?;
+    retry_discards(inner, &target.host, Arc::clone(&session));
+    Ok(session)
 }
 
 /// Records the refusal and fails every waiting item of the host, once.
@@ -1052,16 +1208,31 @@ fn refuse(inner: &Arc<Inner>, host: &HostId, cause: &str) {
     }
 }
 
+/// How far removing a transfer's part files got.
+enum Discarded {
+    Done,
+    /// No session could be reached: the files wait for one.
+    Unreachable,
+    /// The session answered with an error other than a lost connection.
+    Failed(String),
+}
+
 /// Removes the part files of a transfer that will not run again, through
 /// `hint`, a browse session of the host, or a connection that is live now.
 /// It never logs in or asks: a cancel must not start a prompt, and what
 /// cannot be reached stays for the next transfer of the same file to
 /// resume or replace.
-async fn discard_target(inner: &Arc<Inner>, target: &Target, hint: Option<&Arc<dyn SftpPort>>) {
-    if let Some(session) = hint
-        && !matches!(session.discard(&target.job).await, Err(SftpError::Closed))
-    {
-        return;
+async fn discard_target(
+    inner: &Arc<Inner>,
+    target: &Target,
+    hint: Option<&Arc<dyn SftpPort>>,
+) -> Discarded {
+    if let Some(session) = hint {
+        match session.discard(&target.job).await {
+            Ok(()) => return Discarded::Done,
+            Err(SftpError::Closed) => {}
+            Err(error) => return Discarded::Failed(error.to_string()),
+        }
     }
     let browse = inner
         .lock()
@@ -1069,16 +1240,23 @@ async fn discard_target(inner: &Arc<Inner>, target: &Target, hint: Option<&Arc<d
         .values()
         .find(|s| s.host == target.host)
         .map(|s| Arc::clone(&s.sftp));
-    if let Some(session) = browse
-        && !matches!(session.discard(&target.job).await, Err(SftpError::Closed))
-    {
-        return;
+    if let Some(session) = browse {
+        match session.discard(&target.job).await {
+            Ok(()) => return Discarded::Done,
+            Err(SftpError::Closed) => {}
+            Err(error) => return Discarded::Failed(error.to_string()),
+        }
     }
     if let Some(connection) = inner.connections.live(&target.login)
         && let Ok(session) = connection.open_sftp().await
     {
-        let _ = session.discard(&target.job).await;
+        match session.discard(&target.job).await {
+            Ok(()) => return Discarded::Done,
+            Err(SftpError::Closed) => {}
+            Err(error) => return Discarded::Failed(error.to_string()),
+        }
     }
+    Discarded::Unreachable
 }
 
 #[cfg(test)]

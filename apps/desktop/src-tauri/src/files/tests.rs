@@ -92,6 +92,7 @@ fn state(status: TransferStatus) -> TransferState {
         resume: None,
         speed: None,
         seconds_left: None,
+        leftover: None,
     }
 }
 
@@ -151,4 +152,14 @@ fn queue_errors_map_to_stable_codes() {
         action: "pause",
     });
     assert!(matches!(code(illegal), ErrorCode::NotAllowed));
+}
+
+#[test]
+fn a_part_file_left_behind_reaches_the_view() {
+    let mut row = state(TransferStatus::Cancelled);
+    row.leftover = Some("The part file was left on the host".into());
+    let view = serde_json::to_value(TransferView::from(row)).unwrap();
+    assert_eq!(view["leftover"], "The part file was left on the host");
+    let clean = serde_json::to_value(TransferView::from(state(TransferStatus::Cancelled))).unwrap();
+    assert!(clean["leftover"].is_null());
 }

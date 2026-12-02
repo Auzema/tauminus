@@ -69,6 +69,11 @@ function resumeText(view: Pick<TransferView, "resume">): string {
 
 /** The result column of a row: state, cause, progress, speed and time left. */
 export function statusText(view: TransferView): string {
+  const text = stateText(view);
+  return view.leftover === null ? text : `${text}. ${view.leftover}`;
+}
+
+function stateText(view: TransferView): string {
   const done = view.done ?? 0;
   const total = view.total ?? 0;
   const share = total > 0 ? Math.round((done / total) * 100) : 100;
