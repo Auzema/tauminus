@@ -5,16 +5,16 @@
 // the in-memory backend; files still go over SSH.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const screen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const screen = (page: Page) => frame(page).focusedScreen;
 
 test("a Mosh host opens over Mosh and keeps its files", async ({ page }) => {
   await page.goto("/");
   await expect(screen(page)).toContainText("$");
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const editor = page.getByRole("dialog", { name: "New host" });
+  const editor = dialogs(page).named("New host");
   await editor.getByLabel("Name").fill("laptop-db");
   await editor.getByLabel("Address").fill("db.internal");
   await editor.getByLabel("Protocol").selectOption("mosh");
@@ -32,7 +32,5 @@ test("a Mosh host opens over Mosh and keeps its files", async ({ page }) => {
   await expect(screen(page)).toContainText("over mosh$");
 
   await sidebar(page).getByRole("button", { name: "Edit laptop-db" }).click();
-  await expect(
-    page.getByRole("dialog", { name: "Edit laptop-db" }).getByLabel("Protocol"),
-  ).toHaveValue("mosh");
+  await expect(dialogs(page).named("Edit laptop-db").getByLabel("Protocol")).toHaveValue("mosh");
 });

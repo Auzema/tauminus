@@ -5,22 +5,18 @@
 // on the fake shell in `src/ipc/fake.ts`.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const screen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
-const sets = (page: Page) => page.getByRole("dialog", { name: "Highlight sets" });
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
+const screen = (page: Page) => frame(page).focusedScreen;
+const sets = (page: Page) => dialogs(page).named("Highlight sets");
+const sidebar = (page: Page) => frame(page).sidebar;
 
 async function palette(page: Page, command: string) {
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
-  await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
-  await input.fill(command);
-  await input.press("Enter");
+  await palettePage(page).run(command, { focused: true });
 }
 
 async function run(page: Page, command: string) {
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  await expect(frame(page).terminalInput).toBeFocused();
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
 }
@@ -63,8 +59,8 @@ test("a capture rule keeps the line, with the secret hidden", async ({ page }) =
   await run(page, "echo login ok token=abc123");
   await expect(screen(page)).toContainText("login ok token=abc123");
   await palette(page, "Captured lines: what trigger rules kept");
-  const captured = page
-    .getByRole("dialog", { name: "Captured lines" })
+  const captured = dialogs(page)
+    .named("Captured lines")
     .getByRole("list", { name: "Captured lines" });
   await expect(captured).toContainText("login ok token=");
   await expect(captured).not.toContainText("abc123");

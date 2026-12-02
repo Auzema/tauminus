@@ -5,14 +5,15 @@
 // other device behind every target.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const vault = (page: Page) => page.getByRole("dialog", { name: "Vault" });
-const sync = (page: Page) => page.getByRole("dialog", { name: "Sync" });
+const sidebar = (page: Page) => frame(page).sidebar;
+const vault = (page: Page) => dialogs(page).named("Vault");
+const sync = (page: Page) => dialogs(page).named("Sync");
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".xterm-rows").first()).toContainText("$");
+  await expect(frame(page).screens.first()).toContainText("$");
 });
 
 test("asks for the vault, joins another device, and reviews its host", async ({ page }) => {

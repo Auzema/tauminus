@@ -5,23 +5,20 @@
 // palette, against the in-memory backend in `src/ipc/fake-forwards.ts`.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const focusedScreen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const focusedScreen = (page: Page) => frame(page).focusedScreen;
 
 async function palette(page: Page, command: string) {
-  await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
-  await input.fill(command);
-  await input.press("Enter");
+  await palettePage(page).run(command);
 }
 
 test.beforeEach(async ({ page }) => {
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const dialog = page.getByRole("dialog", { name: "New host" });
+  const dialog = dialogs(page).named("New host");
   await dialog.getByLabel("Name").fill("db");
   await dialog.getByLabel("Address").fill("db.internal");
   await dialog.getByText("Port forwarding").click();
@@ -39,7 +36,7 @@ test.beforeEach(async ({ page }) => {
 
 test("a saved rule starts and stops from the palette", async ({ page }) => {
   await palette(page, "Start forward: postgres");
-  const list = page.getByRole("dialog", { name: "Port forwarding" });
+  const list = dialogs(page).named("Port forwarding");
   const postgres = list.getByRole("listitem").filter({ hasText: "postgres" });
   await expect(postgres).toContainText("localhost:41000 → localhost:5432 (from the server)");
   await expect(postgres).toContainText("Listening on 41000");
@@ -49,9 +46,9 @@ test("a saved rule starts and stops from the palette", async ({ page }) => {
   await expect(list).toHaveCount(0);
 
   await palette(page, "Start forward: postgres");
-  await expect(
-    page.getByRole("dialog", { name: "Port forwarding" }).getByRole("listitem").first(),
-  ).toContainText("Listening on");
+  await expect(dialogs(page).named("Port forwarding").getByRole("listitem").first()).toContainText(
+    "Listening on",
+  );
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+Shift+P");
   await expect(page.getByRole("option", { name: "Stop forward: postgres (db)" })).toBeVisible();
@@ -59,8 +56,8 @@ test("a saved rule starts and stops from the palette", async ({ page }) => {
 
 test("a rule that cannot start says why", async ({ page }) => {
   await palette(page, "Port forwarding");
-  const busy = page
-    .getByRole("dialog", { name: "Port forwarding" })
+  const busy = dialogs(page)
+    .named("Port forwarding")
     .getByRole("listitem")
     .filter({ hasText: "busy" });
   await expect(busy).toContainText("SOCKS proxy on localhost:1080");
@@ -71,7 +68,7 @@ test("a rule that cannot start says why", async ({ page }) => {
 
 test("the editor keeps rules and warns about a listener open to the network", async ({ page }) => {
   await sidebar(page).getByRole("button", { name: "Edit db" }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit db" });
+  const dialog = dialogs(page).named("Edit db");
   const postgres = dialog.getByRole("group", { name: "postgres" });
   await expect(postgres.getByLabel("Listen port")).toHaveValue("15432");
   await postgres.getByLabel("Listen on this machine").selectOption("any");

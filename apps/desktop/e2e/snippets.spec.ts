@@ -6,21 +6,18 @@
 // starts with them, against `src/ipc/fake-snippets.ts`.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const focusedScreen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const focusedScreen = (page: Page) => frame(page).focusedScreen;
 
 async function palette(page: Page, command: string) {
-  await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
-  await input.fill(command);
-  await input.press("Enter");
+  await palettePage(page).run(command);
 }
 
 async function newSnippet(page: Page, name: string, body: string, folder = "") {
   await palette(page, "Snippets");
-  const dialog = page.getByRole("dialog", { name: "Snippets" });
+  const dialog = dialogs(page).named("Snippets");
   await dialog.getByRole("button", { name: "New snippet" }).click();
   const form = dialog.getByRole("form", { name: "New snippet" });
   await form.getByLabel("Name").fill(name);
@@ -41,7 +38,7 @@ test.beforeEach(async ({ page }) => {
 test("a snippet runs from the palette after its placeholders are filled in", async ({ page }) => {
   await newSnippet(page, "greet", "echo hello {{who:world}}", "Demo");
   await palette(page, "Run snippet: Demo / greet");
-  const form = page.getByRole("dialog", { name: "Run Demo / greet" });
+  const form = dialogs(page).named("Run Demo / greet");
   await expect(form.getByLabel("who")).toHaveValue("world");
   await form.getByLabel("who").fill("tauminus");
   await form.getByRole("button", { name: "Run" }).click();
@@ -54,7 +51,7 @@ test("one without placeholders runs at once, and edits and deletes stick", async
   await expect(focusedScreen(page)).toContainText("stamped");
 
   await palette(page, "Snippets");
-  const dialog = page.getByRole("dialog", { name: "Snippets" });
+  const dialog = dialogs(page).named("Snippets");
   await dialog.getByRole("button", { name: "Edit stamp" }).click();
   await dialog.getByLabel("Command").fill("echo restamped");
   await dialog.getByRole("button", { name: "Save" }).click();
@@ -69,7 +66,7 @@ test("one without placeholders runs at once, and edits and deletes stick", async
 test("a host types its startup snippets into each new shell", async ({ page }) => {
   await newSnippet(page, "hello", "echo started on {{where:prompt}}");
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const editor = page.getByRole("dialog", { name: "New host" });
+  const editor = dialogs(page).named("New host");
   await editor.getByLabel("Name").fill("db");
   await editor.getByLabel("Address").fill("prompt.test");
   await editor.getByLabel("User (blank inherits)").fill("ops");
@@ -81,8 +78,8 @@ test("a host types its startup snippets into each new shell", async ({ page }) =
   await sidebar(page)
     .getByRole("button", { name: /^db ops@prompt\.test/ })
     .click();
-  await page.getByRole("button", { name: "Trust once" }).click();
-  const password = page.getByRole("dialog", { name: "Password for ops@prompt.test" });
+  await dialogs(page).trustOnce.click();
+  const password = dialogs(page).named("Password for ops@prompt.test");
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
   await expect(focusedScreen(page)).toContainText("Welcome to prompt.test");
@@ -94,7 +91,7 @@ test("a host that joins tmux types no startup snippets, and keeps its session na
 }) => {
   await newSnippet(page, "hello", "echo started on {{where:prompt}}");
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const editor = page.getByRole("dialog", { name: "New host" });
+  const editor = dialogs(page).named("New host");
   await editor.getByLabel("Name").fill("db");
   await editor.getByLabel("Address").fill("prompt.test");
   await editor.getByLabel("User (blank inherits)").fill("ops");
@@ -107,8 +104,8 @@ test("a host that joins tmux types no startup snippets, and keeps its session na
   await sidebar(page)
     .getByRole("button", { name: /^db ops@prompt\.test/ })
     .click();
-  await page.getByRole("button", { name: "Trust once" }).click();
-  const password = page.getByRole("dialog", { name: "Password for ops@prompt.test" });
+  await dialogs(page).trustOnce.click();
+  const password = dialogs(page).named("Password for ops@prompt.test");
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
   await expect(focusedScreen(page)).toContainText("Welcome to prompt.test");
@@ -117,7 +114,7 @@ test("a host that joins tmux types no startup snippets, and keeps its session na
   await expect(focusedScreen(page)).not.toContainText("started on");
 
   await sidebar(page).getByRole("button", { name: "Edit db" }).click();
-  const again = page.getByRole("dialog", { name: "Edit db" });
+  const again = dialogs(page).named("Edit db");
   await again.getByText("Session").click();
   await expect(again.getByLabel(/tmux to join/)).toHaveValue("work");
 });

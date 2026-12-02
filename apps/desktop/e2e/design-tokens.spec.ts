@@ -5,12 +5,13 @@
 // a real engine, so a selector that matches nothing cannot pass.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
+const sidebar = (page: Page) => frame(page).sidebar;
 
 async function openDialog(page: Page) {
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const dialog = page.getByRole("dialog", { name: "New host" });
+  const dialog = dialogs(page).named("New host");
   await expect(dialog).toBeVisible();
   return dialog;
 }

@@ -5,21 +5,19 @@
 // Ctrl+C at once; and a snippet run on several saved hosts, one pane each.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const panes = (page: Page) => page.locator("section[data-pane-id]");
+const panes = (page: Page) => frame(page).panes;
 const screenOf = (page: Page, index: number) => panes(page).nth(index).locator(".xterm-rows");
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
+const sidebar = (page: Page) => frame(page).sidebar;
 
 async function palette(page: Page, command: string) {
-  await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
-  await input.fill(command);
-  await input.press("Enter");
+  await palettePage(page).run(command);
 }
 
 async function newHost(page: Page, name: string) {
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const editor = page.getByRole("dialog", { name: "New host" });
+  const editor = dialogs(page).named("New host");
   await editor.getByLabel("Name").fill(name);
   await editor.getByLabel("Address").fill("prompt.test");
   await editor.getByLabel("User (blank inherits)").fill(name);
@@ -28,8 +26,8 @@ async function newHost(page: Page, name: string) {
 }
 
 async function logIn(page: Page, user: string) {
-  await page.getByRole("button", { name: "Trust once" }).first().click();
-  const password = page.getByRole("dialog", { name: `Password for ${user}@prompt.test` });
+  await dialogs(page).trustOnce.first().click();
+  const password = dialogs(page).named(`Password for ${user}@prompt.test`);
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
 }
@@ -103,18 +101,18 @@ test("a snippet runs on several saved hosts, one pane each", async ({ page }) =>
   await newHost(page, "web1");
   await newHost(page, "web2");
   await palette(page, "Snippets");
-  const dialog = page.getByRole("dialog", { name: "Snippets" });
+  const dialog = dialogs(page).named("Snippets");
   await dialog.getByRole("button", { name: "New snippet" }).click();
   await dialog.getByLabel("Name").fill("hello");
   await dialog.getByLabel("Command").fill("echo hello from {{who:all}}");
   await dialog.getByRole("button", { name: "Save" }).click();
   await dialog.getByRole("button", { name: "Run hello on hosts" }).click();
 
-  const picker = page.getByRole("dialog", { name: "Run hello on hosts" });
+  const picker = dialogs(page).named("Run hello on hosts");
   await picker.getByRole("checkbox", { name: /web1/ }).check();
   await picker.getByRole("checkbox", { name: /web2/ }).check();
   await picker.getByRole("button", { name: "Run on 2 hosts" }).click();
-  const form = page.getByRole("dialog", { name: "Run hello" });
+  const form = dialogs(page).named("Run hello");
   await form.getByLabel("who").fill("both");
   await form.getByRole("button", { name: "Run" }).click();
 

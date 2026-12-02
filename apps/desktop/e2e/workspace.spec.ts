@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const panes = (page: Page) => page.locator("section[data-pane-id]");
-const focusedPane = (page: Page) => page.locator('section[data-pane-id][data-focused="true"]');
-const tabs = (page: Page) => page.getByRole("tab");
+const panes = (page: Page) => frame(page).panes;
+const focusedPane = (page: Page) => frame(page).focusedPane;
+const tabs = (page: Page) => frame(page).tabs;
 const screenOf = (pane: Locator) => pane.locator(".xterm-rows");
 
 async function typeIn(page: Page, text: string) {
@@ -47,19 +48,18 @@ test("keeps each tab's screen when switching tabs", async ({ page }) => {
 test("splits panes and moves focus between them", async ({ page }) => {
   await page.keyboard.press("Control+Shift+D");
   await expect(panes(page)).toHaveCount(2);
-  const right = await focusedPane(page).getAttribute("data-pane-id");
+  const right = await frame(page).focusedPaneId();
   await typeIn(page, "echo right-pane");
 
   await page.keyboard.press("Alt+ArrowLeft");
-  await expect(focusedPane(page)).not.toHaveAttribute("data-pane-id", right ?? "");
+  await expect(frame(page).focusedPane).not.toHaveAttribute(
+    frame(page).paneIdAttribute,
+    right ?? "",
+  );
   await typeIn(page, "echo left-pane");
 
-  await expect(page.locator(`section[data-pane-id="${right}"] .xterm-rows`)).toContainText(
-    "right-pane",
-  );
-  await expect(page.locator(`section[data-pane-id="${right}"] .xterm-rows`)).not.toContainText(
-    "left-pane",
-  );
+  await expect(frame(page).screenOf(frame(page).pane(right))).toContainText("right-pane");
+  await expect(frame(page).screenOf(frame(page).pane(right))).not.toContainText("left-pane");
 
   await page.keyboard.press("Control+Shift+E");
   await expect(panes(page)).toHaveCount(3);
@@ -79,13 +79,13 @@ test("closes a pane whose shell exits cleanly, and keeps one that fails", async 
 test("an ended pane stays ended when a neighbour closes", async ({ page }) => {
   await typeIn(page, "exit 3");
   await expect(page.getByRole("status")).toContainText("Process exited with code 3");
-  const ended = await focusedPane(page).getAttribute("data-pane-id");
+  const ended = await frame(page).focusedPaneId();
   await page.keyboard.press("Control+Shift+D");
   await expect(panes(page)).toHaveCount(2);
   await page.keyboard.press("Control+Shift+X");
   await expect(panes(page)).toHaveCount(1);
   // The remount must not start a new shell under the old screen.
-  const screen = page.locator(`section[data-pane-id="${ended}"] .xterm-rows`);
+  const screen = frame(page).screenOf(frame(page).pane(ended));
   await expect(page.getByRole("status")).toContainText("Process exited with code 3");
   await expect(screen).toHaveText(/^\$ exit 3\s*$/);
 });
@@ -97,7 +97,7 @@ test("shows the title a program sets", async ({ page }) => {
 
 test("runs commands from the palette", async ({ page }) => {
   await page.keyboard.press("Control+Shift+P");
-  const palette = page.getByRole("dialog");
+  const palette = dialogs(page).named();
   await expect(palette).toBeVisible();
   await page.keyboard.type("split pane right");
   await page.keyboard.press("Enter");
@@ -128,7 +128,7 @@ test("reorders tabs by dragging", async ({ page }) => {
 
 test("leaves plain Ctrl+K to the shell", async ({ page }) => {
   await page.keyboard.press("Control+K");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(dialogs(page).named()).toHaveCount(0);
 });
 
 test("opens a link only on Ctrl+click, and only http and https", async ({ page }) => {
