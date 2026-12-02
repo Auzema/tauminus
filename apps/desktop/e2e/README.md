@@ -23,11 +23,12 @@ Use `--workers=3`; the default of one worker per core overloads the dev server.
 `e2e/pages` holds every selector for the window, so a change to the frame
 edits one file.
 
-| Function        | Class         | Covers                                                                                                                    |
-| --------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `frame(page)`   | `FramePage`   | header buttons, sidebar dock and sheet, Inspector toggle and sheet, status bar, tabs, panes, terminal screens, frame mode |
-| `palette(page)` | `PalettePage` | open, run a command by title, run from the header button                                                                  |
-| `dialogs(page)` | `DialogsPage` | dialogs by name, the host key prompt, the host editor                                                                     |
+| Function         | Class          | Covers                                                                                                                    |
+| ---------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `frame(page)`    | `FramePage`    | header buttons, sidebar dock and sheet, Inspector toggle and sheet, status bar, tabs, panes, terminal screens, frame mode |
+| `palette(page)`  | `PalettePage`  | open, run a command by title, run from the header button                                                                  |
+| `dialogs(page)`  | `DialogsPage`  | dialogs by name, the host key prompt, the host editor                                                                     |
+| `settings(page)` | `SettingsPage` | the Settings dialog, its four ways to open, picking an option in a select                                                 |
 
 A spec imports them and keeps its own helpers thin:
 

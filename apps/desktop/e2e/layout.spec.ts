@@ -184,9 +184,7 @@ test("marks the focused pane only once a tab is split", async ({ page }) => {
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
   const ring = () =>
-    page
-      .locator('section[data-pane-id][data-focused="true"]')
-      .evaluate((element) => getComputedStyle(element).boxShadow);
+    frame(page).focusedPane.evaluate((element) => getComputedStyle(element).boxShadow);
   expect(await ring()).toBe("none");
   await page.locator("body").press("Control+Shift+D");
   await expect(frame(page).panes).toHaveCount(2);
@@ -239,7 +237,7 @@ test("switches the theme in Settings, terminal included", async ({ page }) => {
     await page.getByRole("button", { name: "Theme" }).click();
     await page.getByRole("option", { name: theme }).click();
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(dialogs(page).named()).toHaveCount(0);
   };
   await choose("Light");
   await expect(page.locator("html")).toHaveClass(/\blight\b/u);
@@ -292,7 +290,7 @@ for (const [command, name] of [
     await page.keyboard.press("Control+Shift+P");
     await palettePage(page).input.fill(command);
     await page.keyboard.press("Enter");
-    const dialog = page.getByRole("dialog", { name });
+    const dialog = dialogs(page).named(name);
     await expect(dialog).toBeVisible();
     // The palette hands focus back to the terminal as it closes; the dialog must win.
     await page.waitForTimeout(100);

@@ -19,7 +19,7 @@ async function openDialog(page: Page) {
 test("reduced motion shortens the dialog animation and the field transition", async ({ page }) => {
   await page.goto("/");
   // The settings apply the appearance as the app starts; set the attributes after that.
-  await expect(page.getByRole("tab").first()).toBeVisible();
+  await expect(frame(page).tabs.first()).toBeVisible();
   await page.evaluate(() => document.documentElement.setAttribute("data-motion", "reduced"));
   const dialog = await openDialog(page);
   const durations = await dialog.evaluate((panel) => {
@@ -37,7 +37,7 @@ test("reduced motion shortens the dialog animation and the field transition", as
 test("motion keeps its default duration without the attribute", async ({ page }) => {
   await page.goto("/");
   // The settings apply the appearance as the app starts; set the attributes after that.
-  await expect(page.getByRole("tab").first()).toBeVisible();
+  await expect(frame(page).tabs.first()).toBeVisible();
   const dialog = await openDialog(page);
   const panel = await dialog.evaluate((el) => getComputedStyle(el).animationDuration);
   expect(panel).toBe("0.18s");
@@ -46,7 +46,7 @@ test("motion keeps its default duration without the attribute", async ({ page })
 test("density and size change the rendered control", async ({ page }) => {
   await page.goto("/");
   // The settings apply the appearance as the app starts; set the attributes after that.
-  await expect(page.getByRole("tab").first()).toBeVisible();
+  await expect(frame(page).tabs.first()).toBeVisible();
   const dialog = await openDialog(page);
   const save = dialog.getByRole("button", { name: "Save" });
   const height = () => save.evaluate((el) => el.getBoundingClientRect().height);
@@ -64,7 +64,7 @@ test("density and size change the rendered control", async ({ page }) => {
 test("Tailwind transition utilities follow the motion setting", async ({ page }) => {
   await page.goto("/");
   // The settings apply the appearance as the app starts; set the attributes after that.
-  await expect(page.getByRole("tab").first()).toBeVisible();
+  await expect(frame(page).tabs.first()).toBeVisible();
   const duration = () =>
     page.evaluate(() => {
       const probe = document.createElement("div");
@@ -89,7 +89,7 @@ test("a coarse pointer keeps 16 px field text and 40 px targets at the small UI 
   const page = await context.newPage();
   await page.goto("/");
   // The settings apply the appearance as the app starts; set the attributes after that.
-  await expect(page.getByRole("tab").first()).toBeVisible();
+  await expect(frame(page).tabs.first()).toBeVisible();
   expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
   await page.evaluate(() => document.documentElement.setAttribute("data-ui-size", "small"));
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(
