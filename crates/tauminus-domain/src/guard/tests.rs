@@ -354,9 +354,8 @@ fn survives_arbitrary_input() {
     }
 }
 
-#[test]
-fn worst_case_lines_stay_fast() {
-    let lines = [
+fn adversarial() -> (Vec<String>, [Policy; 3]) {
+    let mut lines = vec![
         "{".repeat(MAX_LINE),
         "{a,".repeat(MAX_LINE / 3),
         "$(".repeat(MAX_LINE / 2),
@@ -377,7 +376,18 @@ fn worst_case_lines_stay_fast() {
         format!("{}{}", "'".repeat(3), "\"$(".repeat(MAX_LINE / 4)),
         format!("rm {}", "a".repeat(MAX_LINE - 3)),
         format!("x {}", "rm -r ".repeat(MAX_LINE / 6)),
+        format!("rm -r {}", "a".repeat(MAX_LINE - 6)),
+        "`a`".repeat(MAX_LINE / 3),
+        "<(a)".repeat(MAX_LINE / 4),
+        "aaaa;".repeat(MAX_LINE / 5),
+        // Separators only, and one simple command after another.
+        ";".repeat(MAX_LINE),
+        "&&".repeat(MAX_LINE / 2),
+        "ls && ".repeat(MAX_LINE / 6),
+        "(ls; ".repeat(MAX_LINE / 5),
+        "~/.local/share/tauminus ".repeat(MAX_LINE / 24),
     ];
+    lines.retain(|line| line.len() <= MAX_LINE);
     // Patterns that backtrack as much as patterns may, with and without `?`.
     let adversarial: Vec<Pattern> = (0..MAX_PATTERNS)
         .map(|n| {
@@ -401,16 +411,17 @@ fn worst_case_lines_stay_fast() {
             .map(|n| Pattern::parse(&format!("*systemctl stop service{n}*")).unwrap())
             .collect(),
     };
-    let mut lines = lines.to_vec();
-    lines.push(format!("rm -r {}", "a".repeat(MAX_LINE - 6)));
-    lines.push("`a`".repeat(MAX_LINE / 3));
-    lines.push("<(a)".repeat(MAX_LINE / 4));
-    lines.push("aaaa;".repeat(MAX_LINE / 5));
+    (lines, [on(), patterned, wordy])
+}
+
+#[test]
+fn worst_case_lines_stay_fast() {
+    let (lines, [on, patterned, wordy]) = adversarial();
     let timings: Vec<(String, std::time::Duration)> = lines
         .iter()
         .map(|line| {
             let started = std::time::Instant::now();
-            on().check(line);
+            on.check(line);
             patterned.check(line);
             wordy.check_all(&[line, line, line, line, line, line, line, line]);
             (line.chars().take(12).collect(), started.elapsed())
@@ -421,9 +432,48 @@ fn worst_case_lines_stay_fast() {
         .map(|(_, took)| *took)
         .max()
         .unwrap_or_default();
-    // Under 0.25 s per line in a release build; debug builds run ~10 times slower.
+    // Three checks per line; debug builds run about 10 times slower.
     let bound = std::time::Duration::from_millis(if cfg!(debug_assertions) { 5000 } else { 500 });
     assert!(slowest < bound, "{timings:?}");
+}
+
+/// ADR 0006 and ADR 0045 promise that the slowest adversarial 64 KiB line
+/// is checked in under 0.1 s in a release build. A debug build runs about
+/// 10 times slower, so this test runs only in release:
+///
+/// ```sh
+/// cargo test --release -p tauminus-domain --lib slowest_adversarial_line
+/// ```
+///
+/// Each line is checked once per policy, as one reading. Several readings
+/// of a screen cost up to 8 times as much under the same work budget;
+/// `worst_case_lines_stay_fast` bounds that case. Each check is timed three
+/// times and the fastest run counts, so a busy machine's scheduling does
+/// not decide the result.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "times a release build")]
+fn slowest_adversarial_line_checks_within_a_tenth_of_a_second() {
+    const BOUND: std::time::Duration = std::time::Duration::from_millis(100);
+    let (lines, policies) = adversarial();
+    assert!(lines.iter().filter(|l| l.len() > 60 * 1024).count() >= 10);
+    let mut slowest = (std::time::Duration::ZERO, String::new());
+    for line in &lines {
+        for (index, policy) in policies.iter().enumerate() {
+            let took = (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(policy.check(std::hint::black_box(line)));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap_or_default();
+            if took > slowest.0 {
+                let head: String = line.chars().take(16).collect();
+                slowest = (took, format!("{head:?} with policy {index}"));
+            }
+        }
+    }
+    assert!(slowest.0 < BOUND, "{:?} for {}", slowest.0, slowest.1);
 }
 
 #[test]
@@ -464,4 +514,17 @@ fn literal_matching_agrees_with_backtracking() {
         );
         assert_eq!(parsed.matches(&text), slow, "{pattern:?} vs {text:?}");
     }
+}
+
+#[test]
+fn findings_show_a_short_collapsed_command() {
+    assert_eq!(shown("  rm \t -rf\n/x  "), "rm -rf /x");
+    assert_eq!(shown("rm\u{7}x"), "rm\u{fffd}x");
+    let exact = "a".repeat(MAX_SHOWN);
+    assert_eq!(shown(&exact), exact);
+    let long = format!("rm -rf {}", "a".repeat(MAX_SHOWN));
+    let cut = shown(&long);
+    assert_eq!(cut.chars().count(), MAX_SHOWN + 1);
+    assert!(cut.starts_with("rm -rf a") && cut.ends_with('…'));
+    assert_eq!(shown(""), "");
 }

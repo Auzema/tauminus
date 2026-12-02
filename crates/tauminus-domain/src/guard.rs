@@ -523,6 +523,12 @@ impl Analysis<'_> {
         if rule == Rule::Unreadable {
             self.done = true;
         }
+        // Only a pattern with as many words as the command can match it.
+        // Checking that first, in O(P) for P ≤ 400 patterns, spares a
+        // command no pattern fits the copy of its words below: each scanned
+        // word position may record a finding.
+        let fits =
+            words.is_some_and(|w| self.policy.allow.iter().any(|p| p.words.len() == w.len()));
         // Backtracking compares each word with each pattern word.
         let allow_cost = words.map_or(0, |w| {
             let len: usize = w.iter().map(|w| w.text.len()).sum::<usize>() + PAIR_COST;
@@ -534,7 +540,7 @@ impl Analysis<'_> {
                 .fold(0, usize::saturating_add)
         });
         let allowed = !matches!(rule, Rule::Denied | Rule::Unreadable)
-            && !self.policy.allow.is_empty()
+            && fits
             && self.charge(allow_cost)
             && words.is_some_and(|words| {
                 let literal = words.iter().all(|w| {
@@ -738,7 +744,13 @@ impl Analysis<'_> {
                 self.flag(Rule::Opaque, &join(&words[effective..]));
             }
             let from = join(&words[effective..]);
-            if self.denied(&[&from, &joined]) {
+            // Without a wrapper the two are the same text: match it once.
+            let texts: &[&str] = if effective == start {
+                &[&joined]
+            } else {
+                &[&from, &joined]
+            };
+            if self.denied(texts) {
                 self.flag(Rule::Denied, &from);
             }
         }
@@ -831,7 +843,6 @@ impl Analysis<'_> {
         let bare = bare || self.quoted;
         let name = basename(&words[0].text);
         let args = &words[1..];
-        let shown = join(words);
         let flag = |this: &mut Self, rule| this.flag_command(rule, words);
         match name {
             "rm" if rm_recursive(args) => flag(self, Rule::RecursiveDelete),
@@ -938,7 +949,7 @@ impl Analysis<'_> {
                     flag(self, Rule::DiskWrite);
                 }
             }
-            _ if SHELLS.contains(&name) => self.shell(command, args, &shown, depth),
+            _ if SHELLS.contains(&name) => self.shell(command, args, &join(words), depth),
             "eval" if !bare => {
                 if args.iter().any(Word::opaque) {
                     flag(self, Rule::Opaque);
@@ -1560,14 +1571,22 @@ fn unquoted(text: &str) -> String {
         .collect()
 }
 
+/// `command` as a finding shows it: whitespace runs collapsed, control
+/// characters replaced, cut at `MAX_SHOWN` characters. One pass that stops
+/// after `MAX_SHOWN + 1` characters, so O(s) for s = `MAX_SHOWN` plus the
+/// whitespace it skips: every scanned word position may record a finding.
 fn shown(command: &str) -> String {
-    let mut out: String = collapse(command)
-        .chars()
-        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
-        .take(MAX_SHOWN)
-        .collect();
-    if collapse(command).chars().count() > MAX_SHOWN {
-        out.push('…');
+    let mut out = String::new();
+    let chars = command
+        .split_whitespace()
+        .enumerate()
+        .flat_map(|(index, part)| (index > 0).then_some(' ').into_iter().chain(part.chars()));
+    for (count, c) in chars.enumerate() {
+        if count == MAX_SHOWN {
+            out.push('…');
+            break;
+        }
+        out.push(if c.is_control() { '\u{fffd}' } else { c });
     }
     out
 }
