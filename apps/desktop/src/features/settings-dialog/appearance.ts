@@ -1,0 +1,110 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { applyTheme, type ThemePreference } from "@/app/theme.ts";
+import { type SettingValue, type SettingView, settingFromSpec } from "@/ipc/index.ts";
+
+/** The value of setting `id` in `views`, or `undefined` when the store has none. */
+export function valueOf(views: readonly SettingView[], id: string): SettingValue | undefined {
+  const view = views.find((v) => v.id === id);
+  return view ? settingFromSpec(view.value) : undefined;
+}
+
+export interface Appearance {
+  theme: ThemePreference;
+  uiFont: string;
+  uiSize: "small" | "default" | "large";
+  density: "compact" | "default" | "comfortable";
+  motion: "system" | "reduce" | "full";
+}
+
+function pick<T extends string>(
+  value: SettingValue | undefined,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  return allowed.find((a) => a === value) ?? fallback;
+}
+
+/** Reads the appearance settings, with the default for a value the store does not hold. */
+export function readAppearance(views: readonly SettingView[]): Appearance {
+  const font = valueOf(views, "appearance.uiFont");
+  return {
+    theme: pick(valueOf(views, "appearance.theme"), ["system", "light", "dark"], "system"),
+    uiFont: typeof font === "string" && font !== "" ? font : "Geist",
+    uiSize: pick(valueOf(views, "appearance.uiSize"), ["small", "default", "large"], "default"),
+    density: pick(
+      valueOf(views, "appearance.density"),
+      ["compact", "default", "comfortable"],
+      "default",
+    ),
+    motion: pick(valueOf(views, "appearance.motion"), ["system", "reduce", "full"], "system"),
+  };
+}
+
+/** Fonts the app ships or the platform always has. */
+const ALWAYS_AVAILABLE: ReadonlySet<string> = new Set(["Geist", "system-ui"]);
+
+/** What renders when the chosen interface font is missing from the device. */
+export const FONT_FALLBACK = "Geist";
+
+/** The `--tm-font-ui` value: the chosen family, then the bundled Geist, then the platform. */
+export function fontStack(family: string): string {
+  if (family === "system-ui") return 'system-ui, "Geist Variable", sans-serif';
+  const first = family === "Geist" ? "" : `"${family}", `;
+  return `${first}"Geist Variable", system-ui, sans-serif`;
+}
+
+/**
+ * True when `family` renders on this device. A family is installed when text
+ * set in it measures differently from the same text in each of three generic
+ * families, which only happens when the browser found the font. O(1).
+ */
+export function fontInstalled(family: string): boolean {
+  if (ALWAYS_AVAILABLE.has(family)) return true;
+  try {
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return true;
+    const sample = "mmmmmmmmmmlliWW 0123";
+    return ["monospace", "serif", "sans-serif"].some((base) => {
+      ctx.font = `72px ${base}`;
+      const plain = ctx.measureText(sample).width;
+      ctx.font = `72px "${family}", ${base}`;
+      return ctx.measureText(sample).width !== plain;
+    });
+  } catch {
+    // No canvas: assume the font is there rather than warn without evidence.
+    return true;
+  }
+}
+
+/**
+ * Writes the appearance to the root element: the theme class, `data-ui-size`,
+ * `data-density`, `data-motion` and the interface font token (docs/design.md).
+ * Theme System removes both classes so the OS decides. Motion System follows
+ * the OS setting at call time, Reduce always reduces, and Full motion writes
+ * no attribute. Interface text size and density Default write no attribute
+ * either. O(1).
+ */
+export function applyAppearance(
+  root: HTMLElement,
+  appearance: Appearance,
+  osReduced: boolean,
+): void {
+  applyTheme(root, appearance.theme);
+  setAttr(root, "data-ui-size", appearance.uiSize === "default" ? null : appearance.uiSize);
+  setAttr(root, "data-density", appearance.density === "default" ? null : appearance.density);
+  const reduced = appearance.motion === "reduce" || (appearance.motion === "system" && osReduced);
+  setAttr(root, "data-motion", reduced ? "reduced" : null);
+  if (appearance.uiFont === "Geist") root.style.removeProperty("--tm-font-ui");
+  else root.style.setProperty("--tm-font-ui", fontStack(appearance.uiFont));
+}
+
+function setAttr(root: HTMLElement, name: string, value: string | null): void {
+  if (value === null) root.removeAttribute(name);
+  else root.setAttribute(name, value);
+}
+
+export function osPrefersReducedMotion(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
