@@ -1544,6 +1544,8 @@ export type TransferView = {
 	/**  Bytes a second and seconds left, once 3 s of data exist. */
 	speed: number | null,
 	secondsLeft: number | null,
+	/**  On a Cancelled row: why its part file was not removed. */
+	leftover: string | null,
 };
 
 export type TriggerSetInput = {

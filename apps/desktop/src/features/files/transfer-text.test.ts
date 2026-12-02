@@ -32,6 +32,7 @@ function view(patch: Partial<TransferView> = {}): TransferView {
     resume: null,
     speed: null,
     secondsLeft: null,
+    leftover: null,
     ...patch,
   };
 }
@@ -81,6 +82,15 @@ describe("statusText", () => {
       "Waiting for the connection, retry in 5 s",
     );
     expect(statusText(view({ stopping: true }))).toBe("Stopping");
+  });
+
+  it("says when the part file of a cancelled item could not be removed", () => {
+    const left =
+      "The part file was left on the host; it is removed or resumed the next time this file is transferred";
+    expect(statusText(view({ status: { kind: "cancelled" }, leftover: left }))).toBe(
+      `Cancelled. ${left}`,
+    );
+    expect(statusText(view({ status: { kind: "cancelled" } }))).toBe("Cancelled");
   });
 
   it("never uses a middle dot connector or an em dash", () => {

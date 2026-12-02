@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { BUILTIN_DEFINITIONS, fakeSettings } from "@/ipc/fake-settings.ts";
 
+import { valueOf } from "./appearance.ts";
 import { CATALOG, GROUPS } from "./catalog.ts";
 import {
   effectiveCloseBehavior,
@@ -12,10 +13,8 @@ import {
   readAgentsRegion,
   readCloseBehavior,
   readLaunchMode,
-  readHistoryKeep,
   readMinimizeBehavior,
   readRailLabels,
-  readTransferConcurrency,
 } from "./readers.ts";
 import { searchEntries } from "./search.ts";
 
@@ -59,29 +58,21 @@ describe("readers", () => {
   });
 });
 
-describe("transfer queue readers", () => {
-  it("read the defaults, then the stored values", async () => {
+describe("transfer queue settings", () => {
+  it("are read by the backend queue, with defaults and limits the store enforces", async () => {
     const client = fakeSettings();
-    const before = await client.list();
-    expect(readTransferConcurrency(before)).toBe(3);
-    expect(readHistoryKeep(before)).toBe(200);
-    await client.set("files.concurrent", 8);
-    await client.set("files.historyKeep", 0);
-    const after = await client.list();
-    expect(readTransferConcurrency(after)).toBe(8);
-    expect(readHistoryKeep(after)).toBe(0);
-  });
-
-  it("fall back when the store holds none, and the store refuses a value out of range", async () => {
-    expect(readTransferConcurrency([])).toBe(3);
-    expect(readHistoryKeep([])).toBe(200);
-    const client = fakeSettings();
+    const views = await client.list();
+    const value = (id: string) => valueOf(views, id);
+    expect(value("files.concurrent")).toBe(3);
+    expect(value("files.historyKeep")).toBe(200);
     await expect(client.set("files.concurrent", 0)).rejects.toThrow(/does not accept/);
     await expect(client.set("files.concurrent", 9)).rejects.toThrow(/does not accept/);
     await expect(client.set("files.historyKeep", 201)).rejects.toThrow(/does not accept/);
+    await client.set("files.concurrent", 8);
+    expect(valueOf(await client.list(), "files.concurrent")).toBe(8);
   });
 
-  it("both settings are catalogued under Files & transfers", () => {
+  it("are catalogued under Files & transfers", () => {
     const ids = CATALOG.filter((e) => e.group === "files").map((e) => e.id);
     expect(ids).toEqual(["files.concurrent", "files.historyKeep"]);
   });

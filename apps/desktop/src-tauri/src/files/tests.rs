@@ -92,6 +92,7 @@ fn state(status: TransferStatus) -> TransferState {
         resume: None,
         speed: None,
         seconds_left: None,
+        leftover: None,
     }
 }
 
@@ -159,4 +160,14 @@ fn a_host_to_host_copy_reaches_the_view_as_a_copy() {
     copy.direction = Direction::Copy;
     let view = serde_json::to_value(TransferView::from(copy)).unwrap();
     assert_eq!(view["direction"], "copy");
+}
+
+#[test]
+fn a_part_file_left_behind_reaches_the_view() {
+    let mut row = state(TransferStatus::Cancelled);
+    row.leftover = Some("The part file was left on the host".into());
+    let view = serde_json::to_value(TransferView::from(row)).unwrap();
+    assert_eq!(view["leftover"], "The part file was left on the host");
+    let clean = serde_json::to_value(TransferView::from(state(TransferStatus::Cancelled))).unwrap();
+    assert!(clean["leftover"].is_null());
 }

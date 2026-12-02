@@ -239,6 +239,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       resume: null,
       speed: null,
       secondsLeft: null,
+      leftover: null,
     };
     jobs.set(transfer, { view, source, to, target, step: 0, since: 0, doneAtStart: 0 });
     run();

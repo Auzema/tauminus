@@ -412,6 +412,53 @@ async fn the_plan_of_an_interrupted_upload_says_resume_and_a_discard_removes_the
 }
 
 #[tokio::test]
+async fn a_discard_leaves_the_part_file_of_another_source_alone() {
+    let Some(setup) = setup().await else { return };
+    write_pattern(&setup.scratch.path("older"), 32 * MIB).await;
+    write_pattern(&setup.scratch.path("newer"), 32 * MIB).await;
+    // Two files with one name in two places, both downloaded to "local".
+    let newer = download(&setup, "newer", "local");
+    interrupted(8 * MIB as u64, |tx, cancel| {
+        setup.sftp.download(&newer, tx, cancel)
+    })
+    .await;
+    let older = TransferJob::Download(download(&setup, "older", "local"));
+    setup.sftp.discard(&older).await.unwrap();
+    assert!(setup.scratch.path("local.tauminus-part").exists());
+    assert!(setup.scratch.path("local.tauminus-part.info").exists());
+    setup
+        .sftp
+        .discard(&TransferJob::Download(newer))
+        .await
+        .unwrap();
+    assert!(!setup.scratch.path("local.tauminus-part").exists());
+}
+
+#[tokio::test]
+async fn an_upload_discard_leaves_the_part_file_of_another_local_file_alone() {
+    let Some(setup) = setup().await else { return };
+    write_pattern(&setup.scratch.path("one"), 32 * MIB).await;
+    write_pattern(&setup.scratch.path("two"), 32 * MIB).await;
+    let job = upload(&setup, "one", "remote");
+    interrupted(8 * MIB as u64, |tx, cancel| {
+        setup.sftp.upload(&job, tx, cancel)
+    })
+    .await;
+    let other = TransferJob::Upload(upload(&setup, "two", "remote"));
+    setup.sftp.discard(&other).await.unwrap();
+    let parts = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tauminus-part-"))
+            .count()
+    };
+    assert_eq!(parts(&setup.scratch.0), 1, "the other file's part stays");
+    setup.sftp.discard(&TransferJob::Upload(job)).await.unwrap();
+    assert_eq!(parts(&setup.scratch.0), 0);
+}
+
+#[tokio::test]
 async fn a_source_changed_since_the_partial_copy_starts_over() {
     let Some(setup) = setup().await else { return };
     write_pattern(&setup.scratch.path("remote"), 32 * MIB).await;

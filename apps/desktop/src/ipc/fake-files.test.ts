@@ -165,7 +165,9 @@ describe("fake queue", () => {
     });
     await vi.advanceTimersByTimeAsync(2000);
     expect(kinds(await client.transfers())).toEqual(["completed"]);
-    await expect(client.copy(999, "/home/ops/app.log", other, "/srv", true)).rejects.toThrow();
+    await expect(client.copy(999, "/home/ops/app.log", other, "/srv", true)).rejects.toThrow(
+      "no such file session",
+    );
   });
 
   it("refuses the same target twice while the first is in the queue", async () => {
