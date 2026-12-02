@@ -225,6 +225,10 @@ pub enum PreviewError {
     /// The id is not an open preview: it was closed, or never was.
     #[error("no preview {0}")]
     NoSuchPreview(PreviewId),
+    /// An earlier preview of this project could not be closed and may still
+    /// exist, so a new one waits for it.
+    #[error("the earlier preview of this project could not be closed: {0}")]
+    CloseFailed(String),
     /// The page that asked reloaded while the open was pending.
     #[error("the page reloaded while the preview opened")]
     PageGone,
@@ -287,6 +291,12 @@ struct Slot {
     /// stays reserved and the close is retried.
     close_failed: bool,
     close_attempts: u32,
+    /// A close retry has claimed the slot: no other one starts until it
+    /// finishes, and the label stays reserved meanwhile.
+    retrying: bool,
+    /// The page epoch the open began under. A reload retires the slots of
+    /// older epochs and no others.
+    epoch: u64,
     project: ProjectId,
     host: HostId,
     rule: ForwardId,
@@ -374,6 +384,7 @@ impl Previews {
     /// [`PreviewError`].
     pub async fn open(&self, request: OpenPreview) -> Result<PreviewOpened, PreviewError> {
         self.retry_failed_closes();
+        self.recover_project(&request.project)?;
         if !self.page_is(request.epoch) {
             return Err(PreviewError::PageGone);
         }
@@ -475,6 +486,8 @@ impl Previews {
                 closing: false,
                 close_failed: false,
                 close_attempts: 0,
+                retrying: false,
+                epoch: request.epoch,
                 project: request.project.clone(),
                 host: request.host.clone(),
                 rule: request.rule.clone(),
@@ -545,7 +558,13 @@ impl Previews {
                             failure,
                             PreviewFailure::ServiceNotResponding(_) | PreviewFailure::RemoteUnknown
                         ) {
-                            let _ = forwards.preview_failed(&host, &rule).await;
+                            // On its own task: the probe is optional and must
+                            // never delay the failure or the retirement below.
+                            let (forwards, host, rule) =
+                                (Arc::clone(&forwards), host.clone(), rule.clone());
+                            tokio::spawn(async move {
+                                let _ = forwards.preview_failed(&host, &rule).await;
+                            });
                         }
                         events(PreviewEvent::Failed(failure));
                     }
@@ -614,7 +633,38 @@ impl Previews {
     /// on the host (spec 25 rule 6). False when no such preview was open.
     pub async fn close(&self, id: PreviewId) -> bool {
         self.retry_failed_closes();
+        // A close the person asks for again after the passive retries gave
+        // up is tried once more, not limited by their count.
+        if let Some(label) = failed_label(&self.table, |s| s.id == id) {
+            return retry_close(&self.table, &self.host, &label, id, true);
+        }
         retire(&self.table, &self.host, id).await
+    }
+
+    /// The person opens a preview of a project whose earlier view could not
+    /// be closed: one serialized attempt at that close, not limited by the
+    /// passive retries. Success frees the label. Failure keeps it reserved
+    /// and says so.
+    fn recover_project(&self, project: &ProjectId) -> Result<(), PreviewError> {
+        let Some((label, id)) = lock(&self.table)
+            .slots
+            .iter()
+            .find(|(_, s)| s.close_failed && &s.project == project)
+            .map(|(label, s)| (label.clone(), s.id))
+        else {
+            return Ok(());
+        };
+        if retry_close(&self.table, &self.host, &label, id, true) {
+            Ok(())
+        } else if lock(&self.table)
+            .slots
+            .get(&label)
+            .is_some_and(|s| s.id == id)
+        {
+            Err(PreviewError::CloseFailed(format!("{label} is still open")))
+        } else {
+            Ok(())
+        }
     }
 
     /// Tries again every native close that failed and is within its bound.
@@ -626,12 +676,27 @@ impl Previews {
             .map(|(label, s)| (label.clone(), s.id))
             .collect();
         for (label, id) in failed {
-            retry_close(&self.table, &self.host, &label, id);
+            retry_close(&self.table, &self.host, &label, id, false);
         }
     }
 
-    /// Closes every view, as at the end of the app or when the main page
-    /// reloads and every tab with it.
+    /// Closes the views of pages that reloaded: the slots opened under an
+    /// epoch older than the current one. A view opened for the new page
+    /// stays, even when this runs after it was opened. O(n).
+    pub async fn close_retired(&self) {
+        let now = self.page_epoch();
+        let ids: Vec<PreviewId> = lock(&self.table)
+            .slots
+            .values()
+            .filter(|s| s.epoch < now)
+            .map(|s| s.id)
+            .collect();
+        for id in ids {
+            self.close(id).await;
+        }
+    }
+
+    /// Closes every view, as at the end of the app.
     pub async fn close_all(&self) {
         let ids: Vec<PreviewId> = lock(&self.table).slots.values().map(|s| s.id).collect();
         for id in ids {
@@ -764,7 +829,7 @@ fn note_close_failed(
             .is_some_and(|s| s.id == id && s.close_failed && s.close_attempts < CLOSE_RETRIES)
         {
             tokio::time::sleep(CLOSE_RETRY_EVERY).await;
-            retry_close(&table, &host, &label, id);
+            retry_close(&table, &host, &label, id, false);
         }
         if lock(&table).slots.get(&label).is_some_and(|s| s.id == id) {
             tracing::warn!(
@@ -775,17 +840,39 @@ fn note_close_failed(
     });
 }
 
-/// One more try at a failed native close. True when the slot is gone.
+/// The label of the failed-close slot `pick` selects, if any.
+fn failed_label(table: &Mutex<Table>, pick: impl Fn(&Slot) -> bool) -> Option<String> {
+    lock(table)
+        .slots
+        .iter()
+        .find(|(_, s)| s.close_failed && pick(s))
+        .map(|(label, _)| label.clone())
+}
+
+/// One more try at a failed native close, by one caller at a time: the
+/// slot is claimed (`retrying`) under the table lock before the host is
+/// called, so a second retrier finds it claimed and does nothing, and the
+/// label stays reserved until this one finishes. The close can therefore
+/// only ever reach the view of this slot, never a newer one on the label.
+/// `user` lifts the limit on passive tries. True when the slot is gone.
 fn retry_close(
     table: &Arc<Mutex<Table>>,
     host: &Arc<dyn PreviewHost>,
     label: &str,
     id: PreviewId,
+    user: bool,
 ) -> bool {
     {
-        let table = lock(table);
-        match table.slots.get(label) {
-            Some(slot) if slot.id == id && slot.close_failed => {}
+        let mut table = lock(table);
+        match table.slots.get_mut(label) {
+            Some(slot)
+                if slot.id == id
+                    && slot.close_failed
+                    && !slot.retrying
+                    && (user || slot.close_attempts < CLOSE_RETRIES) =>
+            {
+                slot.retrying = true;
+            }
             Some(_) => return false,
             None => return true,
         }
@@ -795,6 +882,7 @@ fn retry_close(
     }
     if let Some(slot) = lock(table).slots.get_mut(label).filter(|s| s.id == id) {
         slot.close_attempts += 1;
+        slot.retrying = false;
     }
     false
 }

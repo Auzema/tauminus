@@ -661,7 +661,7 @@ pub fn run() -> anyhow::Result<()> {
                 let previews = Arc::clone(&webview.state::<Arc<tauminus_app::Previews>>());
                 // First, so an open that is still resolving registers nothing.
                 previews.page_reloaded();
-                tauri::async_runtime::spawn(async move { previews.close_all().await });
+                tauri::async_runtime::spawn(async move { previews.close_retired().await });
                 webview.state::<Arc<ssh::PromptBroker>>().cancel_all();
                 let closed = webview.state::<Arc<SessionManager>>().close_all();
                 if closed > 0 {

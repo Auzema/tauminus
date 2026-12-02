@@ -451,6 +451,7 @@ impl From<PreviewError> for CommandError {
             PreviewError::TooMany | PreviewError::ProjectHasOne => ErrorCode::LimitReached,
             PreviewError::TunnelNotRunning | PreviewError::OwnServer => ErrorCode::NotAllowed,
             PreviewError::PageGone => ErrorCode::Cancelled,
+            PreviewError::CloseFailed(_) => ErrorCode::Busy,
             PreviewError::NeedsConfirmation => ErrorCode::NeedsConfirmation,
             PreviewError::NotPreviewable => ErrorCode::Unsupported,
             PreviewError::Tunnel(_) => ErrorCode::ConnectFailed,

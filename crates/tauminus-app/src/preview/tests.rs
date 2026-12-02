@@ -29,6 +29,8 @@ struct FakeHost {
     refuse_create: std::sync::atomic::AtomicBool,
     /// How many native closes fail before one works.
     fail_close: Mutex<u32>,
+    /// While true, `close` records its call and then waits.
+    pause_close: (Mutex<bool>, std::sync::Condvar),
 }
 
 impl FakeHost {
@@ -80,6 +82,13 @@ impl PreviewHost for FakeHost {
 
     fn close(&self, label: &str) -> Result<(), PreviewHostError> {
         self.calls.lock().unwrap().push(format!("close {label}"));
+        {
+            let (paused, wake) = &self.pause_close;
+            let mut paused = paused.lock().unwrap();
+            while *paused {
+                paused = wake.wait(paused).unwrap();
+            }
+        }
         let mut failing = self.fail_close.lock().unwrap();
         if *failing > 0 {
             *failing -= 1;
@@ -853,5 +862,176 @@ async fn a_native_close_that_never_works_is_tried_a_bounded_number_of_times() {
         rig.host
             .calls()
             .contains(&format!("create preview-2 {}", other.port))
+    );
+}
+
+#[tokio::test]
+async fn a_reload_retires_only_the_views_of_the_page_that_went() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let old = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    rig.previews.page_reloaded();
+    // The new page opens its view before the old page's cleanup runs.
+    let new = rig.previews.open(rig.request("p2", "web")).await.unwrap();
+    rig.previews.close_retired().await;
+    let alive: Vec<_> = rig.previews.list().into_iter().map(|v| v.0).collect();
+    assert_eq!(
+        alive,
+        [new.id],
+        "the new view survived, the old one is gone"
+    );
+    assert!(!rig.previews.close(old.id).await);
+    // A second cleanup changes nothing.
+    rig.previews.close_retired().await;
+    assert_eq!(rig.previews.list().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_close_retries_are_one_and_never_reach_a_newer_view() {
+    let rig = Arc::new(rig());
+    rig.start(&local("web")).await;
+    *rig.host.fail_close.lock().unwrap() = 1;
+    let first = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert!(
+        rig.previews.close(first.id).await,
+        "the native close failed once"
+    );
+    *rig.host.pause_close.0.lock().unwrap() = true;
+    let table = Arc::clone(&rig.previews.table);
+    let host = Arc::clone(&rig.previews.host);
+    let retry = |table: Arc<Mutex<Table>>, host: Arc<dyn PreviewHost>| {
+        tokio::task::spawn_blocking(move || retry_close(&table, &host, "preview-1", first.id, true))
+    };
+    let a = retry(Arc::clone(&table), Arc::clone(&host));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while rig
+            .host
+            .calls()
+            .iter()
+            .filter(|c| *c == "close preview-1")
+            .count()
+            < 2
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first retrier is inside the host");
+    // The second finds the slot claimed and does nothing.
+    let b = retry(table, host).await.unwrap();
+    assert!(!b, "the second retrier was a no-op");
+    let closes = |rig: &Rig| {
+        rig.host
+            .calls()
+            .iter()
+            .filter(|c| *c == "close preview-1")
+            .count()
+    };
+    assert_eq!(closes(&rig), 2, "no second native close was made");
+    {
+        let (paused, wake) = &rig.host.pause_close;
+        *paused.lock().unwrap() = false;
+        wake.notify_all();
+    }
+    assert!(a.await.unwrap(), "the first one freed the label");
+    let newer = rig.previews.open(rig.request("p2", "web")).await.unwrap();
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-1 {}", newer.port)),
+        "the label is free for a newer view"
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(closes(&rig), 2, "nothing closed the newer view");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_open_recovers_a_close_the_passive_retries_gave_up_on() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    // The initial close and the four passive retries fail, a sixth works.
+    *rig.host.fail_close.lock().unwrap() = CLOSE_RETRIES;
+    let first = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert!(rig.previews.close(first.id).await);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let closes = |rig: &Rig| {
+        rig.host
+            .calls()
+            .iter()
+            .filter(|c| *c == "close preview-1")
+            .count()
+    };
+    assert_eq!(
+        closes(&rig),
+        CLOSE_RETRIES as usize,
+        "the passive tries stopped"
+    );
+    // Another project's open does not recover it, and the label stays held.
+    let other = rig.previews.open(rig.request("p2", "web")).await.unwrap();
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-2 {}", other.port))
+    );
+    assert_eq!(closes(&rig), CLOSE_RETRIES as usize);
+    // The same project opening again performs the recovery, which works.
+    let again = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert_eq!(closes(&rig), CLOSE_RETRIES as usize + 1);
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-1 {}", again.port))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recovery_that_fails_keeps_the_label_and_says_so() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    *rig.host.fail_close.lock().unwrap() = 1000;
+    let first = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert!(rig.previews.close(first.id).await);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let error = rig
+        .previews
+        .open(rig.request("p1", "web"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreviewError::CloseFailed(_)), "{error}");
+    // Closing by its id again is the other way to ask, and also tries.
+    assert!(!rig.previews.close(first.id).await);
+    *rig.host.fail_close.lock().unwrap() = 0;
+    assert!(rig.previews.close(first.id).await, "now it works");
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_probe_that_never_answers_delays_neither_the_failure_nor_the_retirement() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    *rig.connection().service.delay.lock().unwrap() = Duration::from_secs(3600);
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let status = Arc::clone(&rig.connection().previews.lock().unwrap()[0].status);
+    status.send_modify(|s| {
+        s.failure = Some(PreviewFailure::RemoteUnknown);
+        s.ended = true;
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !rig.previews.list().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("retired while the probe is still pending");
+    assert!(
+        rig.events
+            .lock()
+            .unwrap()
+            .contains(&PreviewEvent::Failed(PreviewFailure::RemoteUnknown))
+    );
+    assert_eq!(
+        rig.connection().service.asked.load(Ordering::Relaxed),
+        1,
+        "it was asked"
     );
 }
