@@ -283,21 +283,34 @@ pub(crate) async fn start(
 }
 
 /// One probe of a local rule's destination: a `direct-tcpip` channel,
-/// opened and closed at once, sending no byte. The use case bounds it
-/// with its own time limit, so none is set here.
+/// opened and closed at once, sending no byte. The open runs on a task of
+/// its own that the use case's time limit cannot drop (see
+/// `owned_probe`), under the connection's probe budget.
 fn probe_for(connection: Arc<Connection>, to: Destination) -> ServiceProbe {
     ServiceProbe::new(move || {
         let connection = Arc::clone(&connection);
         let to = to.clone();
-        Box::pin(async move {
-            let channel = connection
-                .last()
-                .channel_open_direct_tcpip(to.host.as_str(), u32::from(to.port()), "127.0.0.1", 0)
-                .await
-                .map_err(|error| error.to_string())?;
-            let _ = channel.close().await;
-            Ok(())
-        })
+        let budget = Arc::clone(&connection.probe_opens);
+        Box::pin(crate::preview::owned_probe(
+            budget,
+            Box::pin(async move {
+                connection
+                    .last()
+                    .channel_open_direct_tcpip(
+                        to.host.as_str(),
+                        u32::from(to.port()),
+                        "127.0.0.1",
+                        0,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())
+            }),
+            |channel: Channel<Msg>| {
+                Box::pin(async move {
+                    let _ = channel.close().await;
+                })
+            },
+        ))
     })
 }
 

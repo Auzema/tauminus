@@ -47,6 +47,8 @@ const OPEN_UPPER: Duration = Duration::from_secs(120);
 /// shared by every preview listener on it. Past it a connection fails at
 /// once.
 pub(crate) const MAX_PENDING_OPENS: usize = 16;
+/// Service probes in flight at once per SSH connection.
+pub(crate) const MAX_PROBES: usize = 4;
 
 /// The limits of one listener, apart from its connection cap.
 #[derive(Clone, Copy)]
@@ -383,6 +385,37 @@ async fn accept_loop(shared: Arc<Shared>, listener: tokio::net::TcpListener) {
             }
         }
     }
+}
+
+/// One service probe with the same ownership as a preview's open: the open
+/// runs on a task of its own, which a caller's time limit cannot drop, and
+/// closes what it opened whether or not anyone still waits. The permit,
+/// from `budget`, is held until the channel is closed, and a probe past
+/// the budget fails at once instead of queueing.
+pub(crate) async fn owned_probe<C: Send + 'static>(
+    budget: Arc<Semaphore>,
+    open: BoxFuture<'static, Result<C, String>>,
+    close: fn(C) -> BoxFuture<'static, ()>,
+) -> Result<(), String> {
+    let permit = budget
+        .try_acquire_owned()
+        .map_err(|_| "too many probes are waiting for the service".to_owned())?;
+    let (done, answer) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let result = match open.await {
+            Ok(opened) => {
+                close(opened).await;
+                Ok(())
+            }
+            Err(cause) => Err(cause),
+        };
+        // Nobody waiting any more is fine: the channel is already closed.
+        let _ = done.send(result);
+        drop(permit);
+    });
+    answer
+        .await
+        .map_err(|_| "the probe ended without an answer".to_owned())?
 }
 
 /// A channel opened for a connection, and the permit of its open. It is

@@ -877,3 +877,83 @@ fn an_ssh_refused_open_is_an_unknown_remote_cause_and_never_dns() {
     ));
     assert!(tauminus_domain::REMOTE_UNKNOWN_TEXT.contains("DNS failure cannot be told"));
 }
+
+#[tokio::test]
+async fn a_probe_on_a_peer_that_never_answers_holds_at_most_the_cap() {
+    let budget = Arc::new(Semaphore::new(2));
+    let started = Arc::new(AtomicUsize::new(0));
+    let mut waiting = Vec::new();
+    for _ in 0..5 {
+        let (budget, started) = (Arc::clone(&budget), Arc::clone(&started));
+        waiting.push(tokio::spawn(async move {
+            // The use case's time limit around the probe.
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                owned_probe::<()>(
+                    budget,
+                    Box::pin(async move {
+                        started.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending().await
+                    }),
+                    |()| Box::pin(async {}),
+                ),
+            )
+            .await
+        }));
+    }
+    let mut capped = 0;
+    for task in waiting {
+        match task.await.unwrap() {
+            Ok(Err(why)) if why.contains("too many probes") => capped += 1,
+            Err(_) => {} // timed out waiting: only the wait ended
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(started.load(Ordering::SeqCst), 2, "only the cap was opened");
+    assert_eq!(capped, 3, "the rest failed at once");
+    assert_eq!(
+        budget.available_permits(),
+        0,
+        "the permits stay held, not dropped"
+    );
+}
+
+#[tokio::test]
+async fn a_late_probe_channel_is_closed_and_its_permit_comes_back() {
+    let budget = Arc::new(Semaphore::new(1));
+    let closes = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (b, c, r) = (
+        Arc::clone(&budget),
+        Arc::clone(&closes),
+        Arc::clone(&release),
+    );
+    let probe = tokio::time::timeout(
+        Duration::from_millis(50),
+        owned_probe::<Arc<AtomicUsize>>(
+            b,
+            Box::pin(async move {
+                r.notified().await;
+                Ok(c)
+            }),
+            |closes| {
+                Box::pin(async move {
+                    closes.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+        ),
+    )
+    .await;
+    assert!(probe.is_err(), "the caller's limit ended its wait");
+    assert_eq!(budget.available_permits(), 0);
+    // The server confirms after the limit: the task still closes it.
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while closes.load(Ordering::SeqCst) == 0 || budget.available_permits() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("closed, and the permit is back");
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
+}
