@@ -523,3 +523,14 @@ fn a_parent_segment_is_refused_because_a_link_changes_what_it_means() {
     assert_eq!(text(posix("/a/..b/c..")), "/a/..b/c..");
     assert_eq!(text(posix(r"/a\..")), r"/a\..");
 }
+
+#[test]
+fn depth_counts_names_below_the_root() {
+    assert_eq!(posix("/").unwrap().depth(), 0);
+    assert_eq!(posix("/a").unwrap().depth(), 1);
+    assert_eq!(posix("/a/b//c/").unwrap().depth(), 3);
+    assert_eq!(win(r"C:\").unwrap().depth(), 0);
+    assert_eq!(win("c:/a/b").unwrap().depth(), 2);
+    assert_eq!(win(r"\\srv\share").unwrap().depth(), 0);
+    assert_eq!(win(r"\\srv\share\x\y").unwrap().depth(), 2);
+}

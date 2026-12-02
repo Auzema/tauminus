@@ -604,9 +604,13 @@ fn a_restart_right_after_the_final_rename_creates_the_fresh_database() {
         fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
         garbage()
     );
+    // Read the record as JSON: a Windows path has backslashes, which the
+    // record stores escaped.
     let record = fs::read_to_string(dir.0.join("state.db.quarantine")).unwrap();
-    assert!(record.contains("\"phase\":3"), "{record}");
-    assert!(record.contains(&preserved(&dir, "-wal")), "{record}");
+    let value: serde_json::Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(value["phase"], 3, "{record}");
+    let paths = value["paths"].as_array().expect("the record lists paths");
+    assert!(paths.contains(&preserved(&dir, "-wal").into()), "{record}");
 }
 
 #[test]

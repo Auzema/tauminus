@@ -16,8 +16,10 @@ mod keys;
 mod mosh;
 mod output;
 mod password_prompt;
+mod placement;
 mod project;
 mod recording;
+mod runtime;
 mod secret_ref;
 mod serial;
 mod session;
@@ -55,6 +57,7 @@ pub use keys::{KeyKind, PublicKeyLine, PublicKeyLineError, install_script, names
 pub use mosh::{MOSH_SERVER_SCRIPT, MoshConnect, MoshError, MoshKey};
 pub use output::{OutputBatcher, ReadyBatches};
 pub use password_prompt::{PROMPT_TAIL, PasswordPrompt, last_line, password_prompt};
+pub use placement::{DiscoveredSession, Placement, UnassignedReason, Window, place};
 pub use project::{
     HOME_ID, HostPath, HostRef, MAX_PATH, MAX_PROJECTS, MAX_PROJECTS_PER_HOST, OsFamily, PathError,
     Project, ProjectError, ProjectId, ProjectList, ProjectOrigin, default_name,
@@ -62,6 +65,9 @@ pub use project::{
 pub use recording::{
     Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_output,
     cast_resize,
+};
+pub use runtime::{
+    AgentRef, MAX_AGENT_REF, RuntimeError, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey,
 };
 pub use secret_ref::{SecretCommand, SecretRef, SecretRefError, SecretSlot};
 pub use serial::{

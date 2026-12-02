@@ -742,10 +742,8 @@ mod windows {
         }
         let base = bytes.as_ptr().cast::<u8>();
         // SAFETY: at least `header` >= 4 bytes are there, aligned to 8.
-        let entries = unsafe { base.cast::<u32>().read() } as usize;
-        let needed = entries
-            .checked_mul(std::mem::size_of::<T>())?
-            .checked_add(header)?;
+        let entries = unsafe { bytes.as_ptr().cast::<u32>().read() } as usize;
+        let needed = entries.checked_mul(size_of::<T>())?.checked_add(header)?;
         if needed > length {
             return None;
         }
