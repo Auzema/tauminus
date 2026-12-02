@@ -6,8 +6,8 @@ use std::sync::Arc;
 use tauminus_domain::{
     EnvVar, ForwardError, ForwardId, ForwardRule, Group, GroupId, Hop, Host, HostId, HostName,
     HostsError, IdentityAgent, IdentityId, Inventory, Label, MAX_GROUP_DEPTH, MAX_GROUPS,
-    MAX_HOSTS, Policy, Route, Settings, SnippetId, SshTarget, TelnetTarget, TriggerSetId, UserName,
-    env_list,
+    MAX_HOSTS, Policy, PolicyRevision, Route, Settings, SnippetId, SshTarget, TelnetTarget,
+    TriggerSetId, UserName, env_list,
 };
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
@@ -180,7 +180,8 @@ impl HostBook {
     }
 
     /// Applies `change` to a copy, saves it, then publishes it. Returns the
-    /// new inventory.
+    /// new inventory. Every host whose effective guard policy the change
+    /// alters takes its next policy revision in the same save.
     pub async fn edit(
         &self,
         change: impl FnOnce(&mut Inventory) -> Result<(), HostsError>,
@@ -197,11 +198,16 @@ impl HostBook {
         let mut current = self.inventory.lock().await;
         let mut next = current.clone();
         change(&mut next)?;
+        next.carry_policy_revisions(&current)?;
         match self.store.save(&next).await {
             Ok(()) => {}
             Err(StoreError::Conflict) => {
                 // Take the other window's list, so the next try builds on it.
-                *current = self.store.load().await?;
+                // Its revisions go on from the ones handed out here, so no
+                // revision names two policies.
+                let mut loaded = self.store.load().await?;
+                loaded.carry_policy_revisions(&current)?;
+                *current = loaded;
                 self.revision.send_modify(|r| *r += 1);
                 return Err(StoreError::Conflict.into());
             }
@@ -214,16 +220,19 @@ impl HostBook {
 
     /// Replaces the inventory with `next` if it is still `expected`, and
     /// saves it: a sync's merge, which must not overwrite an edit made
-    /// while it ran. `false` when the inventory changed meanwhile.
+    /// while it ran. `false` when the inventory changed meanwhile. `next`
+    /// needs no policy revisions: they carry on from the current list, and
+    /// a host whose policy the merge changed takes its next one.
     pub async fn replace_if(
         &self,
         expected: &Inventory,
-        next: Inventory,
+        mut next: Inventory,
     ) -> Result<bool, HostBookError> {
         let mut current = self.inventory.lock().await;
         if *current != *expected {
             return Ok(false);
         }
+        next.carry_policy_revisions(&current)?;
         if *current != next {
             self.store.save(&next).await?;
             *current = next;
@@ -270,9 +279,18 @@ impl HostBook {
     }
 
     /// The prod guard for a host, read from the list as it is now, so a
-    /// rule saved a moment ago applies to the next command. O(d·p).
+    /// rule saved a moment ago applies to the next command. A snapshot: it
+    /// carries the policy revision it was read at, as do its verdicts.
+    /// O(d·p).
     pub async fn guard_policy(&self, id: &HostId) -> Result<Policy, HostsError> {
         self.inventory.lock().await.guard_policy(id)
+    }
+
+    /// The current revision of a host's guard policy, for a verdict made
+    /// with an older snapshot to be told apart (`agent_decision`).
+    /// O(log H).
+    pub async fn policy_revision(&self, id: &HostId) -> Result<PolicyRevision, HostsError> {
+        self.inventory.lock().await.policy_revision(id)
     }
 
     /// Adds the hosts `source` defines to its group (`source.group()`), in

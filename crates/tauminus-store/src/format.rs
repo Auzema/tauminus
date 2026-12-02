@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The file format, versions 1 to 14. Domain types stay free of serde; these types
+//! The file format, versions 1 to 15. Domain types stay free of serde; these types
 //! translate at the boundary and validate everything they read.
 
 use std::path::PathBuf;
@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use tauminus_domain::{
     AuthMethod, Bind, BindAddress, Destination, Encoding, EnvVar, Forward, ForwardId, ForwardRule,
     Group, GroupId, GuardSettings, Hop, Host, HostId, HostName, IdentityAgent, IdentityId,
-    Inventory, Label, Origin, Pattern, ProjectId, Protocol, Route, Settings, SnippetId, Tag, Tmux,
-    TmuxSession, TriggerSetId, UserName,
+    Inventory, Label, Origin, Pattern, PolicyRevision, ProjectId, Protocol, Route, Settings,
+    SnippetId, Tag, Tmux, TmuxSession, TriggerSetId, UserName,
 };
 
 /// Bump when a change would make an older build misread the file. An older
@@ -24,9 +24,11 @@ use tauminus_domain::{
 /// Version 13 drops the AI assistant's leave: a file of version 9 to 12
 /// is read without it. Version 14 gives a forwarding rule an optional
 /// project (ADR 0010). A file of any older version reads with no project
-/// on its rules, and every save writes version 14, which an older build
-/// refuses in place.
-pub(crate) const VERSION: u32 = 14;
+/// on its rules. Version 15 gives a host its policy revision, which only
+/// the file on this device holds; the sync wire never carries it. A file
+/// of an older version reads with every revision at the first. Every save
+/// writes version 15, which an older build refuses in place.
+pub(crate) const VERSION: u32 = 15;
 /// The oldest version this build reads.
 const VERSION_OLDEST: u32 = 1;
 
@@ -73,6 +75,9 @@ struct HostRecord {
     /// `telnet`; absent is SSH.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protocol: Option<ProtocolRecord>,
+    /// The guard policy's revision, absent at the first (version 15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_revision: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -223,19 +228,36 @@ enum MethodRecord {
     Password,
 }
 
+/// `inventory` as this device saves it, policy revisions included.
 pub(crate) fn to_json(inventory: &Inventory) -> Result<Vec<u8>, serde_json::Error> {
-    to_json_at(inventory, VERSION)
+    write(inventory, VERSION, true)
 }
 
 /// As [`to_json`], with `version` in the file. The records are the same:
 /// version 13 only dropped an optional field, so a reader of version 12
 /// reads them. A caller that writes a version below 14 must have no rule
 /// with a project, which only version 14 holds (see
-/// `interchange::hosts_wire_version`).
+/// `interchange::hosts_wire_version`). It holds no policy revision: each
+/// device numbers its own.
 pub(crate) fn to_json_at(
     inventory: &Inventory,
     version: u32,
 ) -> Result<Vec<u8>, serde_json::Error> {
+    write(inventory, version, false)
+}
+
+fn write(
+    inventory: &Inventory,
+    version: u32,
+    revisions: bool,
+) -> Result<Vec<u8>, serde_json::Error> {
+    let revision = |id: &HostId| {
+        revisions
+            .then(|| inventory.policy_revision(id).ok())
+            .flatten()
+            .filter(|r| *r != PolicyRevision::FIRST)
+            .map(PolicyRevision::get)
+    };
     let file = File {
         version,
         groups: inventory
@@ -264,6 +286,7 @@ pub(crate) fn to_json_at(
                     Protocol::Telnet => Some(ProtocolRecord::Telnet),
                     Protocol::Mosh => Some(ProtocolRecord::Mosh),
                 },
+                policy_revision: revision(&h.id),
             })
             .collect(),
     };
@@ -273,15 +296,25 @@ pub(crate) fn to_json_at(
 }
 
 pub(crate) fn from_json(bytes: &[u8]) -> Result<Inventory, String> {
-    let (groups, hosts) = parts(bytes)?;
-    Inventory::new(groups, hosts).map_err(|e| e.to_string())
+    let (groups, hosts, revisions) = parts(bytes)?;
+    let mut inventory = Inventory::new(groups, hosts).map_err(|e| e.to_string())?;
+    for (id, revision) in revisions {
+        inventory
+            .set_policy_revision(&id, revision)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(inventory)
 }
+
+/// What a file holds: groups, hosts, and the policy revisions past the
+/// first.
+pub(crate) type Parts = (Vec<Group>, Vec<Host>, Vec<(HostId, PolicyRevision)>);
 
 /// The groups and hosts a file holds, each checked on its own, before the
 /// checks across them. Host names read as saved names
 /// ([`HostName::parse_stored`]), so an address an earlier build accepted
 /// still loads and can be corrected. O(n).
-pub(crate) fn parts(bytes: &[u8]) -> Result<(Vec<Group>, Vec<Host>), String> {
+pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
     let file: File = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if !(VERSION_OLDEST..=VERSION).contains(&file.version) {
         return Err(format!(
@@ -306,6 +339,7 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<(Vec<Group>, Vec<Host>), String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let mut revisions = Vec::new();
     let hosts = file
         .hosts
         .into_iter()
@@ -345,10 +379,19 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<(Vec<Group>, Vec<Host>), String> {
                 .map(|s| SnippetId::parse(s))
                 .collect::<Result<_, _>>()
                 .map_err(|e| err("startup snippet", &e))?;
+            if let Some(value) = h.policy_revision {
+                let revision = PolicyRevision::new(value).ok_or_else(|| {
+                    format!(
+                        "host policy revision: {value} is not 1 to {}",
+                        PolicyRevision::MAX
+                    )
+                })?;
+                revisions.push((host.id.clone(), revision));
+            }
             Ok(host)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok((groups, hosts))
+    Ok((groups, hosts, revisions))
 }
 
 fn settings_record(s: &Settings) -> SettingsRecord {

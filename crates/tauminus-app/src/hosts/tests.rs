@@ -557,3 +557,202 @@ async fn duplicating_into_a_full_rule_list_is_refused() {
         )))
     ));
 }
+
+fn deny(patterns: &[&str]) -> tauminus_domain::GuardSettings {
+    let patterns = patterns
+        .iter()
+        .map(|p| tauminus_domain::Pattern::parse(p).unwrap())
+        .collect();
+    tauminus_domain::GuardSettings::new(Some(true), vec![], patterns).unwrap()
+}
+
+/// A host in a group, saved through the book.
+async fn guarded_host(book: &HostBook) -> (HostId, GroupId) {
+    let group = Group {
+        id: book.new_group_id().unwrap(),
+        name: Label::parse("team").unwrap(),
+        parent: None,
+        settings: Settings::default(),
+    };
+    let mut host = sample(book, "db");
+    host.group = Some(group.id.clone());
+    let ids = (host.id.clone(), group.id.clone());
+    book.edit(|inventory| {
+        inventory.put_group(group)?;
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    ids
+}
+
+async fn revision(book: &HostBook, id: &HostId) -> u64 {
+    let revision = book.policy_revision(id).await.unwrap();
+    assert_eq!(book.guard_policy(id).await.unwrap().revision, revision);
+    revision.get()
+}
+
+#[tokio::test]
+async fn guard_edits_move_the_policy_revision_and_other_edits_do_not() {
+    let (store, book) = book().await;
+    let (id, group) = guarded_host(&book).await;
+    assert_eq!(revision(&book, &id).await, 1);
+    // A new address leaves the policy as it was.
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.address = HostName::parse("db2.example.com").unwrap();
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    assert_eq!(revision(&book, &id).await, 1);
+    // The host's own guard.
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.settings.guard = deny(&["reboot*"]);
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    assert_eq!(revision(&book, &id).await, 2);
+    // The prod tag.
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.set_tags(vec![tauminus_domain::Tag::parse("prod").unwrap()])?;
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    assert_eq!(revision(&book, &id).await, 3);
+    assert!(book.guard_policy(&id).await.unwrap().prod);
+    // Its group's guard.
+    book.edit(|inventory| {
+        let mut team = inventory.group(&group).unwrap().clone();
+        team.settings.guard = deny(&["halt"]);
+        inventory.put_group(team)
+    })
+    .await
+    .unwrap();
+    assert_eq!(revision(&book, &id).await, 4);
+    // The revision is saved with the list.
+    let saved = store.saved.lock().unwrap().clone().unwrap();
+    assert_eq!(saved.policy_revision(&id).unwrap().get(), 4);
+    // A rejected change takes no revision.
+    let result = book
+        .edit(|inventory| {
+            let mut host = inventory.host(&id).unwrap().clone();
+            host.settings.guard = deny(&["poweroff"]);
+            inventory.put_host(host)?;
+            Err(HostsError::TooMany)
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(revision(&book, &id).await, 4);
+}
+
+#[tokio::test]
+async fn concurrent_guard_edits_each_take_their_own_revision() {
+    const EDITS: u64 = 16;
+    let (_, book) = book().await;
+    let book = Arc::new(book);
+    let (id, _) = guarded_host(&book).await;
+    let tasks: Vec<_> = (0..EDITS)
+        .map(|n| {
+            let (book, id) = (Arc::clone(&book), id.clone());
+            tokio::spawn(async move {
+                let after = book
+                    .edit(|inventory| {
+                        let mut host = inventory.host(&id).unwrap().clone();
+                        host.settings.guard = deny(&[&format!("stop {n}")]);
+                        inventory.put_host(host)
+                    })
+                    .await
+                    .unwrap();
+                after.policy_revision(&id).unwrap().get()
+            })
+        })
+        .collect();
+    let mut seen = Vec::new();
+    for task in tasks {
+        seen.push(task.await.unwrap());
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, (2..=EDITS + 1).collect::<Vec<_>>());
+    assert_eq!(revision(&book, &id).await, EDITS + 1);
+}
+
+#[tokio::test]
+async fn a_sync_merge_carries_the_revisions_on() {
+    let (store, book) = book().await;
+    let (id, group) = guarded_host(&book).await;
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.settings.guard = deny(&["reboot*"]);
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    // A merge rebuilds the list from the wire, which holds no revision.
+    let rebuilt = |inventory: &Inventory| {
+        Inventory::new(
+            inventory.groups().cloned().collect(),
+            inventory.hosts().cloned().collect(),
+        )
+        .unwrap()
+    };
+    let current = book.snapshot().await;
+    let changes = book.changes();
+    assert!(book.replace_if(&current, rebuilt(&current)).await.unwrap());
+    assert_eq!(revision(&book, &id).await, 2);
+    assert!(!changes.has_changed().unwrap(), "nothing to save");
+    // A merge that changes the group's guard moves the member on.
+    let mut merged = rebuilt(&current);
+    let mut team = merged.group(&group).unwrap().clone();
+    team.settings.guard = deny(&["halt"]);
+    merged.put_group(team).unwrap();
+    assert!(book.replace_if(&current, merged).await.unwrap());
+    assert_eq!(revision(&book, &id).await, 3);
+    let saved = store.saved.lock().unwrap().clone().unwrap();
+    assert_eq!(saved.policy_revision(&id).unwrap().get(), 3);
+}
+
+#[tokio::test]
+async fn after_a_conflict_revisions_go_on_from_this_window_s() {
+    let (store, book) = book().await;
+    let (id, _) = guarded_host(&book).await;
+    for pattern in ["a", "b"] {
+        book.edit(|inventory| {
+            let mut host = inventory.host(&id).unwrap().clone();
+            host.settings.guard = deny(&[pattern]);
+            inventory.put_host(host)
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(revision(&book, &id).await, 3);
+    // Another window saved the same host with an older revision and
+    // another policy.
+    let mut theirs = book.snapshot().await;
+    let mut host = theirs.host(&id).unwrap().clone();
+    host.settings.guard = deny(&["c"]);
+    theirs.put_host(host).unwrap();
+    theirs
+        .set_policy_revision(&id, PolicyRevision::new(2).unwrap())
+        .unwrap();
+    *store.saved.lock().unwrap() = Some(theirs);
+    store.conflict.store(true, Ordering::Relaxed);
+    let result = book
+        .edit(|inventory| {
+            let mut host = inventory.host(&id).unwrap().clone();
+            host.label = Label::parse("mine").unwrap();
+            inventory.put_host(host)
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(HostBookError::Store(StoreError::Conflict))
+    ));
+    // Their policy is new here, so it takes the revision after this
+    // window's, never one it already handed out.
+    assert_eq!(revision(&book, &id).await, 4);
+}
