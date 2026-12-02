@@ -912,3 +912,37 @@ fn a_local_project_opens_its_shell_in_its_folder() {
     let shell = shell_for(&app, id).unwrap();
     assert_eq!(shell.cwd, Some(work));
 }
+
+#[test]
+fn the_open_tree_branches_load_back_from_state_db() {
+    let (app, _dir) = app("tree-layout");
+    // Nothing saved: hosts open, tab lists closed.
+    assert_eq!(
+        call(&app, "layout_open_branches", json!({})).unwrap(),
+        json!({"hostsOpen": true, "projectsOpen": false, "flipped": []})
+    );
+    let saved = json!({
+        "hostsOpen": false,
+        "projectsOpen": false,
+        "flipped": [{"kind": "host", "id": null}, {"kind": "project", "id": "api"}],
+    });
+    call(
+        &app,
+        "layout_save_open_branches",
+        json!({"branches": saved}),
+    )
+    .unwrap();
+    let refused = call(
+        &app,
+        "layout_save_open_branches",
+        json!({"branches": {"hostsOpen": true, "projectsOpen": false, "flipped": [
+            {"kind": "project", "id": "api"}, {"kind": "project", "id": "api"}
+        ]}}),
+    )
+    .unwrap_err();
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert_eq!(
+        call(&app, "layout_open_branches", json!({})).unwrap(),
+        saved
+    );
+}

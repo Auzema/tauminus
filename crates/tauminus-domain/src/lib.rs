@@ -34,6 +34,7 @@ mod telnet;
 mod terminal;
 mod tmux_control;
 mod transfer;
+pub mod tree;
 mod trigger;
 pub mod trzsz;
 pub mod workspace;

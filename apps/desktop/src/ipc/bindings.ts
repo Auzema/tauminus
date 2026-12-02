@@ -160,6 +160,16 @@ export const commands = {
 	workspaceOnClose: (onClose: Channel<null>) => __TAURI_INVOKE<void>("workspace_on_close", { onClose }),
 	/**  The view sent its last change: write it now, and let the window close. */
 	workspaceClosed: () => typedError<null, CommandError>(__TAURI_INVOKE("workspace_closed")),
+	/**
+	 *  The open branches of the sidebar tree on this device. Hosts open and
+	 *  tab lists closed when nothing was saved or the save cannot be read.
+	 */
+	layoutOpenBranches: () => typedError<OpenBranchesSpec, CommandError>(__TAURI_INVOKE("layout_open_branches")),
+	/**
+	 *  Saves the open branches of the sidebar tree on this device. At most 512
+	 *  nodes in `flipped`, none twice.
+	 */
+	layoutSaveOpenBranches: (branches: OpenBranchesSpec) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_open_branches", { branches })),
 	/**  The sets every session gets, in precedence order. */
 	triggerDefaultsSave: (ids: string[]) => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_defaults_save", { ids })),
 	/**
@@ -1204,6 +1214,16 @@ export type LoadedWorkspaceView = {
 };
 
 /**
+ *  Which branches are open: hosts follow `hostsOpen` and tab lists follow
+ *  `projectsOpen`, except the nodes in `flipped`, which take the opposite.
+ */
+export type OpenBranchesSpec = {
+	hostsOpen: boolean,
+	projectsOpen: boolean,
+	flipped: TreeNodeSpec[],
+};
+
+/**
  *  What a pane opens when the workspace is restored. Never a command line,
  *  an endpoint, a jump host, or a proxy command.
  */
@@ -1766,6 +1786,9 @@ export type TransferView = {
 };
 
 export type TransportSpec = "ssh" | "telnet" | "mosh" | "tmux";
+
+/**  A branch of the sidebar tree. A host with no id is This computer. */
+export type TreeNodeSpec = { kind: "host"; id: string | null } | { kind: "project"; id: string };
 
 export type TriggerSetInput = {
 	/**  Absent for a new set. */
