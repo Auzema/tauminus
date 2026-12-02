@@ -976,7 +976,10 @@ async fn retry_one(inner: Arc<Inner>, session: Arc<dyn SftpPort>, id: u64) {
         let pending = state.pending.remove(at);
         if state.writing.contains_key(&pending.key) {
             // A newer transfer of the file has it now.
-            let upload = matches!(pending.target.job, TransferJob::Upload(_));
+            let upload = matches!(
+                pending.target.job,
+                TransferJob::Upload(_) | TransferJob::Copy(_)
+            );
             set_leftover(&mut state, id, upload.then(|| MAY_REMAIN.to_owned()));
             return;
         }
