@@ -6,13 +6,13 @@
 // fake dialog picks `notes.txt`.
 
 import { type Page, expect, test } from "@playwright/test";
+import { frame } from "./pages/index.ts";
 
-const screen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const screen = (page: Page) => frame(page).focusedScreen;
 const banner = (page: Page) => page.getByTestId("receive");
 
 async function run(page: Page, line: string) {
-  const input = page.getByRole("textbox", { name: "Terminal input" });
+  const input = frame(page).terminalInput;
   await expect(input).toBeFocused();
   await page.keyboard.type(line);
   await page.keyboard.press("Enter");

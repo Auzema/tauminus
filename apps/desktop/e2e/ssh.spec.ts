@@ -6,14 +6,15 @@
 // code 123456, `changed.test` has a changed key, and others do not resolve.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const focusedPane = (page: Page) => page.locator('section[data-pane-id][data-focused="true"]');
+const focusedPane = (page: Page) => frame(page).focusedPane;
 const screenOf = (page: Page) => focusedPane(page).locator(".xterm-rows");
-const tabs = (page: Page) => page.getByRole("tab");
+const tabs = (page: Page) => frame(page).tabs;
 
 async function connect(page: Page, destination: string, jumps = "") {
   await page.keyboard.press("Control+Shift+O");
-  const dialog = page.getByRole("dialog", { name: "Connect to SSH host" });
+  const dialog = dialogs(page).named("Connect to SSH host");
   await dialog.getByLabel("Destination").fill(destination);
   if (jumps) await dialog.getByLabel(/Jump hosts/).fill(jumps);
   await dialog.getByRole("button", { name: "Connect" }).click();
@@ -28,12 +29,12 @@ test("trusts a new host, signs in with a password, and runs a command", async ({
   await connect(page, "alice@prompt.test");
   await expect(tabs(page)).toHaveCount(2);
 
-  const hostKey = page.getByRole("dialog", { name: "New host: prompt.test" });
+  const hostKey = dialogs(page).named("New host: prompt.test");
   await expect(hostKey.getByTestId("host-key-fingerprint")).toHaveText(/^SHA256:/);
   await expect(hostKey.getByRole("button", { name: "Cancel" })).toBeFocused();
   await hostKey.getByRole("button", { name: "Trust and remember" }).click();
 
-  const password = page.getByRole("dialog", { name: "Password for alice@prompt.test" });
+  const password = dialogs(page).named("Password for alice@prompt.test");
   await password.getByLabel("Password").fill("wrong");
   await password.getByLabel("Password").press("Enter");
   // Asked again, with the field cleared.
@@ -50,8 +51,8 @@ test("trusts a new host, signs in with a password, and runs a command", async ({
 
 test("answers a keyboard-interactive challenge", async ({ page }) => {
   await connect(page, "bob@kbd.test:2222");
-  await page.getByRole("button", { name: "Trust once" }).click();
-  const challenge = page.getByRole("dialog", { name: "Two-factor" });
+  await dialogs(page).trustOnce.click();
+  const challenge = dialogs(page).named("Two-factor");
   await expect(challenge).toContainText("Enter the code from your app");
   await challenge.getByLabel("Code:").fill("123456");
   await challenge.getByLabel("Code:").press("Enter");
@@ -70,11 +71,11 @@ test("blocks a changed host key and offers no way around it", async ({ page }) =
 
 test("cancelling the host key prompt ends the attempt and allows a retry", async ({ page }) => {
   await connect(page, "alice@prompt.test");
-  await page.getByRole("dialog", { name: "New host: prompt.test" }).press("Escape");
+  await dialogs(page).named("New host: prompt.test").press("Escape");
   const alert = page.getByRole("alert");
   await expect(alert.getByRole("heading")).toHaveText("Connection to alice@prompt.test cancelled");
   await alert.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByRole("dialog", { name: "New host: prompt.test" })).toBeVisible();
+  await expect(dialogs(page).named("New host: prompt.test")).toBeVisible();
 });
 
 test("reports an unreachable host with next steps", async ({ page }) => {
@@ -98,7 +99,7 @@ test("says when a password manager gave no secret, and how to sign in to it", as
 
 test("validates the destination before connecting", async ({ page }) => {
   await page.keyboard.press("Control+Shift+O");
-  const dialog = page.getByRole("dialog", { name: "Connect to SSH host" });
+  const dialog = dialogs(page).named("Connect to SSH host");
   await dialog.getByLabel("Destination").fill("alice@bad host");
   await dialog.getByRole("button", { name: "Connect" }).click();
   await expect(dialog.getByRole("alert")).toHaveText('"bad host" is not a valid host name');
@@ -109,10 +110,10 @@ test("validates the destination before connecting", async ({ page }) => {
 
 test("a split of an SSH pane connects to the same host", async ({ page }) => {
   await connect(page, "bob@kbd.test");
-  await page.getByRole("button", { name: "Trust once" }).click();
+  await dialogs(page).trustOnce.click();
   await page.getByLabel("Code:").fill("123456");
   await page.getByLabel("Code:").press("Enter");
   await expect(screenOf(page)).toContainText("Welcome to kbd.test");
   await page.keyboard.press("Control+Shift+D");
-  await expect(page.getByRole("dialog", { name: "New host: kbd.test" })).toBeVisible();
+  await expect(dialogs(page).named("New host: kbd.test")).toBeVisible();
 });

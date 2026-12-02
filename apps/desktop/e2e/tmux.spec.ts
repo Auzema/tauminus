@@ -6,15 +6,15 @@
 // is too old, and it joins as one terminal.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const tabs = (page: Page) => page.getByRole("tablist", { name: "Terminal tabs" }).getByRole("tab");
-const screen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const tabs = (page: Page) => frame(page).tabsInList;
+const screen = (page: Page) => frame(page).focusedScreen;
 
 async function tmuxHost(page: Page, name: string, address: string) {
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const editor = page.getByRole("dialog", { name: "New host" });
+  const editor = dialogs(page).named("New host");
   await editor.getByLabel("Name").fill(name);
   await editor.getByLabel("Address").fill(address);
   await editor.getByText("Session").click();
@@ -25,11 +25,7 @@ async function tmuxHost(page: Page, name: string, address: string) {
 }
 
 async function palette(page: Page, command: string) {
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
-  await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
-  await input.fill(command);
-  await input.press("Enter");
+  await palettePage(page).run(command, { focused: true });
 }
 
 test.beforeEach(async ({ page }) => {
@@ -49,7 +45,7 @@ test("opens each tmux window as a tab, the first in front", async ({ page }) => 
   await tabs(page).nth(2).click();
   await expect(screen(page)).toContainText("tmux pane %2");
   // A new window comes back from tmux as a tab of its own.
-  await page.getByRole("textbox", { name: "Terminal input" }).focus();
+  await frame(page).terminalInput.focus();
   await palette(page, "New tmux window");
   await expect(tabs(page)).toHaveCount(4);
   await expect(tabs(page).nth(3)).toContainText("work box: new");

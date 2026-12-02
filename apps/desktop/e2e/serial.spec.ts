@@ -5,14 +5,15 @@
 // tab, against `src/ipc/fake-serial.ts`.
 
 import { expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
 test("a serial port opens with the settings chosen", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".xterm-rows").first()).toContainText("$");
+  await expect(frame(page).screens.first()).toContainText("$");
   await page.keyboard.press("Control+Shift+P");
-  await page.getByPlaceholder("Type a command").fill("Open a serial port");
-  await page.getByPlaceholder("Type a command").press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Open a serial port" });
+  await palettePage(page).input.fill("Open a serial port");
+  await palettePage(page).input.press("Enter");
+  const dialog = dialogs(page).named("Open a serial port");
   await expect(dialog.getByRole("list", { name: "Attached ports" })).toContainText(
     "USB: FTDI FT232R",
   );
@@ -22,11 +23,9 @@ test("a serial port opens with the settings chosen", async ({ page }) => {
   await dialog.getByLabel("Data bits").selectOption("7");
   await dialog.getByRole("button", { name: "Open" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: /\/dev\/ttyUSB0 9600 7E1/u })).toHaveAttribute(
+  await expect(frame(page).tab({ name: /\/dev\/ttyUSB0 9600 7E1/u })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await expect(
-    page.locator('section[data-pane-id][data-focused="true"] .xterm-rows'),
-  ).toContainText("Opened /dev/ttyUSB0 at 9600 baud");
+  await expect(frame(page).focusedScreen).toContainText("Opened /dev/ttyUSB0 at 9600 baud");
 });

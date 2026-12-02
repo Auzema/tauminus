@@ -5,24 +5,20 @@
 // in `src/ipc/fake-recordings.ts`, sealed to the shared fake vault.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const vault = (page: Page) => page.getByRole("dialog", { name: "Vault" });
-const recordings = (page: Page) => page.getByRole("dialog", { name: "Recordings" });
-const screen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const vault = (page: Page) => dialogs(page).named("Vault");
+const recordings = (page: Page) => dialogs(page).named("Recordings");
+const screen = (page: Page) => frame(page).focusedScreen;
 
 async function palette(page: Page, command: string) {
   // The keys go to the pane: wait for it to have focus again.
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
-  await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
-  await input.fill(command);
-  await input.press("Enter");
+  await palettePage(page).run(command, { focused: true });
 }
 
 async function run(page: Page, command: string) {
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  await expect(frame(page).terminalInput).toBeFocused();
   await page.keyboard.type(command);
   await expect(screen(page)).toContainText(command);
   await page.keyboard.press("Enter");
@@ -159,12 +155,12 @@ test("an hour-long recording seeks anywhere in under 200 ms", async ({ page }) =
 test("shows the recording badge beside the broadcast one", async ({ page }) => {
   await createVault(page);
   await palette(page, "Split pane right");
-  const pane = page.locator('section[data-pane-id][data-focused="true"]');
+  const pane = frame(page).focusedPane;
   // Two panes now: run commands once the focused one has the keyboard.
   const command = async (name: string) => {
-    await expect(pane.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+    await expect(frame(page).inputOf(pane)).toBeFocused();
     await page.keyboard.press("Control+Shift+P");
-    await page.getByPlaceholder("Type a command").fill(name);
+    await palettePage(page).input.fill(name);
     await page.keyboard.press("Enter");
   };
   await command("Broadcast input to every pane in this tab");

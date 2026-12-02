@@ -5,16 +5,16 @@
 // without SSH's prompts, against the in-memory backend.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame } from "./pages/index.ts";
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const focusedScreen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
+const sidebar = (page: Page) => frame(page).sidebar;
+const focusedScreen = (page: Page) => frame(page).focusedScreen;
 
 test("a Telnet host opens without SSH prompts and has no files", async ({ page }) => {
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
   await sidebar(page).getByRole("button", { name: "New host" }).click();
-  const editor = page.getByRole("dialog", { name: "New host" });
+  const editor = dialogs(page).named("New host");
   await editor.getByLabel("Name").fill("router");
   await editor.getByLabel("Address").fill("10.0.0.1");
   await editor.getByLabel("Protocol").selectOption("telnet");
@@ -27,7 +27,7 @@ test("a Telnet host opens without SSH prompts and has no files", async ({ page }
     .getByRole("button", { name: /^router/ })
     .click();
   await expect(focusedScreen(page)).toContainText("Connected to router over Telnet");
-  await expect(page.getByRole("tab", { name: /^router/ })).toHaveAttribute("aria-selected", "true");
+  await expect(frame(page).tab({ name: /^router/ })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.type("echo over telnet");
   await page.keyboard.press("Enter");
   await expect(focusedScreen(page)).toContainText("echo over telnetover telnet$");

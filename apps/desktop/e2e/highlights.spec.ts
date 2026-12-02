@@ -4,21 +4,17 @@
 // Highlight sets against the in-memory library in `src/ipc/fake-triggers.ts`.
 
 import { type Page, expect, test } from "@playwright/test";
+import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
-const screen = (page: Page) =>
-  page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
-const dialog = (page: Page) => page.getByRole("dialog", { name: "Highlight sets" });
+const screen = (page: Page) => frame(page).focusedScreen;
+const dialog = (page: Page) => dialogs(page).named("Highlight sets");
 
 async function palette(page: Page, command: string) {
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
-  await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
-  await input.fill(command);
-  await input.press("Enter");
+  await palettePage(page).run(command, { focused: true });
 }
 
 async function run(page: Page, command: string) {
-  await expect(page.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+  await expect(frame(page).terminalInput).toBeFocused();
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
 }
@@ -28,7 +24,7 @@ test.beforeEach(async ({ page }) => {
   await expect(screen(page)).toContainText("$");
 });
 
-const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
+const sidebar = (page: Page) => frame(page).sidebar;
 /** Cells a decoration colours in the focused pane, by their text. */
 const coloured = (page: Page) => screen(page).locator("span.xterm-decoration-top");
 
@@ -89,7 +85,7 @@ test("a group's set colours its hosts' panes and no other", async ({ page }) => 
   await dialog(page).getByRole("button", { name: "Close" }).click();
   await sidebar(page).getByRole("button", { name: "Import 3 hosts from ~/.ssh/config" }).click();
   await sidebar(page).getByRole("button", { name: "Edit group SSH config" }).click();
-  const group = page.getByRole("dialog", { name: "Edit group SSH config" });
+  const group = dialogs(page).named("Edit group SSH config");
   await group.getByText("Highlight sets", { exact: true }).click();
   await group.getByLabel("Add a highlight set").selectOption({ label: "Errors" });
   await expect(group.getByRole("list", { name: "Highlight sets" })).toContainText("Errors");
@@ -97,22 +93,22 @@ test("a group's set colours its hosts' panes and no other", async ({ page }) => 
   await expect(group).toHaveCount(0);
 
   // The local pane names no set.
-  await page.locator('section[data-pane-id][data-focused="true"]').click();
+  await frame(page).focusedPane.click();
   await run(page, "echo local ERROR");
   await expect(screen(page)).toContainText("local ERROR");
 
   await sidebar(page)
     .getByRole("button", { name: /^prompt alice@prompt\.test/ })
     .click();
-  await page.getByRole("button", { name: "Trust once" }).click();
-  const password = page.getByRole("dialog", { name: "Password for alice@prompt.test" });
+  await dialogs(page).trustOnce.click();
+  const password = dialogs(page).named("Password for alice@prompt.test");
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
   await expect(screen(page)).toContainText("Welcome to prompt.test");
   await run(page, "echo remote ERROR");
   await expect(coloured(page)).toHaveCount(2 * "ERROR".length);
 
-  await page.getByRole("tab").first().click();
+  await frame(page).tabs.first().click();
   await expect(screen(page)).toContainText("local ERROR");
   // Give a scan time to run, then check it found nothing to colour.
   await page.waitForTimeout(500);

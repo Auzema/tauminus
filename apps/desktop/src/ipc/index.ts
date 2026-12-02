@@ -304,7 +304,7 @@ export async function snippetsClient(
  */
 export async function projectsClient(): Promise<ProjectsClient> {
   if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake-projects.ts")).fakeProjects({ home: "/home/me" });
+    return (await import("./fake-seed.ts")).fakeSeededProjects();
   }
   return (await import("./projects.ts")).tauriProjects;
 }
