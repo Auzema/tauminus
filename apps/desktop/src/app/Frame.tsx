@@ -112,6 +112,18 @@ export function Frame({
   // mode keeps the content's state (an open editor, a search, expanded groups).
   const [navHost] = useState(() => slotHost());
   const [inspectorHost] = useState(() => slotHost());
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    const look = () => setEditing(navHost.querySelector("dialog[open]") !== null);
+    const watch = new MutationObserver(look);
+    watch.observe(navHost, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["open"],
+    });
+    return () => watch.disconnect();
+  }, [navHost]);
   // An editor open in the sidebar when the window turns narrow keeps showing, in the sheet.
   useLayoutEffect(() => {
     if (mode === "narrow" && navHost.querySelector("dialog[open]")) onNavSheetChange(true);
@@ -129,7 +141,9 @@ export function Frame({
   // The Inspector docks in wide, which ends its sheet for good: shrinking
   // again must not bring the modal back without a click.
   if (mode === "wide" && inspectorSheet) setInspectorSheet(false);
-  const navDocked = mode !== "narrow" && sidebarOpen;
+  // An editor open in the sidebar keeps the dock up even when the user hid it,
+  // so a draft is never left with nowhere to show; the dock goes when it closes.
+  const navDocked = mode !== "narrow" && (sidebarOpen || editing);
   const inspectorDocked = mode === "wide" && inspectorOpen && inspector !== undefined;
   const dismiss = useCallback(() => {
     onNavSheetChange(false);

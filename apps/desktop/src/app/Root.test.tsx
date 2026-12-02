@@ -19,6 +19,7 @@ import { AppShell } from "./shell.ts";
 const bar = () => document.querySelector('footer[aria-label="Status bar"]')?.textContent;
 
 const name = () => document.querySelector<HTMLInputElement>("dialog[open] input[required]");
+const dock = () => document.querySelector('aside[aria-label="Hosts"]');
 const query = () =>
   document.querySelector<HTMLInputElement>('input[aria-label="Search hosts"]')?.value;
 
@@ -251,6 +252,49 @@ describe("Root", () => {
       if (mode === "narrow") app.setNavSheet(true);
       // oxlint-disable-next-line no-await-in-loop -- see above
       await vi.waitFor(() => expect(query()).toBe("web"));
+    }
+  });
+
+  it("keeps an editor open in a hidden sidebar's sheet when the window widens, then hides the sidebar again", async () => {
+    localStorage.setItem("tauminus.sidebar", "0");
+    try {
+      const app = shell();
+      app.workspace.newTab();
+      const box = (width: number) => (
+        <div style={{ width, height: 700 }}>
+          <Root shell={app} />
+        </div>
+      );
+      const view = await render(box(1200));
+      await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
+      expect(dock()).toBeNull();
+
+      await view.rerender(box(770));
+      await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
+      app.setNavSheet(true);
+      await userEvent.click(view.getByRole("button", { name: "New host" }));
+      await vi.waitFor(() => expect(name()).not.toBeNull());
+      await userEvent.type(view.getByRole("textbox", { name: "Name" }), "db-prod");
+      await userEvent.type(view.getByRole("textbox", { name: "Address" }), "10.0.0.5");
+      const addr = view.getByRole("textbox", { name: "Address" }).element();
+
+      await view.rerender(box(1200));
+      await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
+      // The user hid the sidebar, but the editor has nowhere else to show.
+      await vi.waitFor(() => expect(dock()).not.toBeNull());
+      expect(name()?.value).toBe("db-prod");
+      expect(document.querySelector("dialog:modal")).not.toBeNull();
+      expect(document.activeElement).toBe(addr);
+      await userEvent.keyboard("0");
+      expect(addr instanceof HTMLInputElement && addr.value).toBe("10.0.0.50");
+      expect(name()?.value).toBe("db-prod");
+
+      // Closing the editor returns the sidebar to the hidden state the user chose.
+      await userEvent.keyboard("{Escape}");
+      await vi.waitFor(() => expect(dock()).toBeNull());
+      expect(localStorage.getItem("tauminus.sidebar")).toBe("0");
+    } finally {
+      localStorage.removeItem("tauminus.sidebar");
     }
   });
 });
