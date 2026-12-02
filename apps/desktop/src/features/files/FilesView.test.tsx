@@ -157,6 +157,29 @@ describe("FilesView idle rows", () => {
   });
 });
 
+describe("FilesView cleanup warning", () => {
+  it("shows the warning on a cancelled row once its cleanup ends, with nothing else running", async () => {
+    const left = "The part file was left on this computer";
+    const client = fakeFiles({ steps: 50, tickMs: 50, leftoverOnCancel: left });
+    const store = new FilesStore(client, "db", () => {});
+    await store.open();
+    store.select("remote", "app.log");
+    await store.download();
+    const screen = await render(
+      <div style={{ height: 600 }}>
+        <FilesView store={store} client={client} hostLabel="db" onClose={() => {}} />
+      </div>,
+    );
+    const rows = screen.getByRole("list", { name: "Transfers" });
+    await screen.getByRole("button", { name: "Pause app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Paused");
+    await screen.getByRole("button", { name: "Cancel app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Cancelled");
+    // The warning arrives after the cancel answered, by a later read.
+    await expect.poll(() => rows.element().textContent, { timeout: 6000 }).toContain(left);
+  });
+});
+
 describe("sizeText", () => {
   it("writes sizes as file managers do", () => {
     expect(sizeText(999)).toBe("999 B");

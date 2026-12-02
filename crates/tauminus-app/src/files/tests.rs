@@ -2190,3 +2190,98 @@ async fn each_job_carries_its_own_owner_token_to_the_adapter() {
         "the run is in it"
     );
 }
+
+/// Reads the row until `cleaning` turns false, asserting that the note is
+/// final by then: a reader that sees the cleaning over never sees it early.
+async fn watch_cleaning(files: &Files, id: u64, expect_note: bool) -> TransferState {
+    let mut saw_cleaning = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let row = get(files, id);
+            if row.cleaning {
+                assert_eq!(row.status, TransferStatus::Cancelled, "{row:?}");
+                saw_cleaning = true;
+            } else if saw_cleaning {
+                assert_eq!(row.leftover.is_some(), expect_note, "{row:?}");
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the cleaning ended")
+}
+
+#[tokio::test]
+async fn a_cancelled_idle_row_is_cleaning_from_the_cancel_and_its_note_is_final_when_that_ends() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.progress.done >= 1).await;
+    files.pause(transfer).unwrap();
+    until(&files, transfer, |t| t.status == TransferStatus::Paused).await;
+    *fake.discard_delay.lock().unwrap() = Duration::from_millis(100);
+    *fake.discard_error.lock().unwrap() = Some("permission denied".into());
+    assert!(files.cancel(transfer));
+    // The first read after the cancel already says it is being cleaned.
+    let first = get(&files, transfer);
+    assert_eq!(first.status, TransferStatus::Cancelled);
+    assert!(first.cleaning && first.leftover.is_none(), "{first:?}");
+    let last = watch_cleaning(&files, transfer, true).await;
+    assert!(last.leftover.unwrap().contains("permission denied"));
+}
+
+#[tokio::test]
+async fn a_cancelled_running_row_is_cleaning_when_it_turns_cancelled() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    *fake.discard_delay.lock().unwrap() = Duration::from_millis(100);
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.progress.done >= 1).await;
+    assert!(files.cancel(transfer));
+    let row = until(&files, transfer, |t| t.status == TransferStatus::Cancelled).await;
+    assert!(row.cleaning, "{row:?}");
+    let last = watch_cleaning(&files, transfer, false).await;
+    assert!(!last.cleaning && last.leftover.is_none());
+}
+
+#[tokio::test]
+async fn a_row_is_cleaning_while_a_retried_discard_runs_and_its_note_is_final_after() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    let transfer = cancelled_with_a_waiting_discard(&files, &fake, id, "big").await;
+    // Waiting for a session is not cleaning: the note says what is left.
+    let waiting = get(&files, transfer);
+    assert!(
+        !waiting.cleaning && waiting.leftover.is_some(),
+        "{waiting:?}"
+    );
+    *fake.discard_error.lock().unwrap() = None;
+    *fake.discard_delay.lock().unwrap() = Duration::from_millis(100);
+    files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    let last = watch_cleaning(&files, transfer, false).await;
+    assert_eq!(last.leftover, None);
+}
+
+#[tokio::test]
+async fn a_row_that_never_ran_is_never_cleaning() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let id = open(&files).await;
+    *sftp(&connector).delay.lock().unwrap() = Duration::from_secs(60);
+    let _running = download(&files, id, "a");
+    let waiting = download(&files, id, "b");
+    assert!(files.cancel(waiting));
+    assert!(!get(&files, waiting).cleaning);
+    files.cancel_many(&[1]);
+}

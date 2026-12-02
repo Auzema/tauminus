@@ -121,6 +121,11 @@ pub struct TransferState {
     /// Set on a Cancelled row whose part file could not be removed, and
     /// why. Cleared when a later session removes it.
     pub leftover: Option<String>,
+    /// A discard of its part files, or a retry of one, is running for this
+    /// Cancelled row. `leftover` is final once this is false. A discard that
+    /// waits for a session to the host is not running, and its `leftover`
+    /// note says so.
+    pub cleaning: bool,
 }
 
 struct Session {
@@ -221,6 +226,8 @@ struct State {
     /// Part files that could not be removed for want of a session, tried
     /// again when a session to the host opens.
     pending: Vec<Pending>,
+    /// Items whose part files are being removed right now.
+    cleaning: HashSet<u64>,
     /// Items with a `leftover` note, so a new transfer of their file finds
     /// them without scanning every row.
     left: HashSet<u64>,
@@ -678,6 +685,7 @@ impl Files {
                     speed,
                     seconds_left,
                     leftover: item.leftover.clone(),
+                    cleaning: state.cleaning.contains(&shown.id),
                 })
             })
             .collect()
@@ -947,8 +955,10 @@ fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
     if !held && state.writing.contains_key(&key) {
         return None;
     }
-    // The discard task frees the key when it is done.
+    // The discard task frees the key when it is done. The row says it is
+    // being cleaned from the moment the cancel answers.
     state.writing.insert(key.clone(), id);
+    state.cleaning.insert(id);
     Some((taken.0, key, taken.1))
 }
 
@@ -1038,7 +1048,9 @@ impl KeyGuard {
 
 impl Drop for KeyGuard {
     fn drop(&mut self) {
-        release_key(&mut self.inner.lock(), &self.key, self.id);
+        let mut state = self.inner.lock();
+        release_key(&mut state, &self.key, self.id);
+        state.cleaning.remove(&self.id);
     }
 }
 
@@ -1073,7 +1085,10 @@ async fn discard_and_report(
         }
         Discarded::Failed(cause) => Some(cause_note(cause)),
     };
+    // The note first, then the end of the cleaning, in one lock section, so
+    // a reader that sees the cleaning over sees the final note.
     set_leftover(&mut state, id, leftover);
+    state.cleaning.remove(&id);
 }
 
 /// Tries again the discards that waited for a session to `host`, on
@@ -1118,6 +1133,7 @@ async fn retry_one(inner: Arc<Inner>, session: Arc<dyn SftpPort>, id: u64) {
             return;
         }
         state.writing.insert(pending.key.clone(), id);
+        state.cleaning.insert(id);
         pending
     };
     let _held = KeyGuard::new(&inner, &pending.key, id);
@@ -1132,6 +1148,7 @@ async fn retry_one(inner: Arc<Inner>, session: Arc<dyn SftpPort>, id: u64) {
         Err(SftpError::Closed) => set_leftover(&mut state, id, Some(EXHAUSTED.to_owned())),
         Err(error) => set_leftover(&mut state, id, Some(cause_note(error))),
     }
+    state.cleaning.remove(&id);
 }
 
 /// Starts queued items while fewer than the limit run.
@@ -1254,6 +1271,10 @@ async fn work(inner: Arc<Inner>, run: Run) {
             outcome = TransferOutcome::Stopped;
         }
         let status = state.machine.finish(run.id, outcome);
+        if status == Ok(TransferStatus::Cancelled) {
+            // Its part files go next: the row says so from the first read.
+            state.cleaning.insert(run.id);
+        }
         if let Some(item) = state.items.get_mut(&run.id) {
             item.stop = None;
             item.note = None;

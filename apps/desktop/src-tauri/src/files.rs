@@ -158,6 +158,8 @@ pub(crate) struct TransferView {
     pub(crate) seconds_left: Option<f64>,
     /// On a Cancelled row: why its part file was not removed.
     pub(crate) leftover: Option<String>,
+    /// Its part files are being removed: `leftover` is final once false.
+    pub(crate) cleaning: bool,
 }
 
 impl From<TransferState> for TransferView {
@@ -197,6 +199,7 @@ impl From<TransferState> for TransferView {
             speed: state.speed.map(as_number),
             seconds_left: state.seconds_left.map(as_number),
             leftover: state.leftover,
+            cleaning: state.cleaning,
         }
     }
 }

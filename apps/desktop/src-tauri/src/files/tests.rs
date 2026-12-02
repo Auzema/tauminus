@@ -93,6 +93,7 @@ fn state(status: TransferStatus) -> TransferState {
         speed: None,
         seconds_left: None,
         leftover: None,
+        cleaning: false,
     }
 }
 
@@ -170,4 +171,14 @@ fn a_part_file_left_behind_reaches_the_view() {
     assert_eq!(view["leftover"], "The part file was left on the host");
     let clean = serde_json::to_value(TransferView::from(state(TransferStatus::Cancelled))).unwrap();
     assert!(clean["leftover"].is_null());
+}
+
+#[test]
+fn a_row_being_cleaned_says_so() {
+    let mut row = state(TransferStatus::Cancelled);
+    row.cleaning = true;
+    let view = serde_json::to_value(TransferView::from(row)).unwrap();
+    assert_eq!(view["cleaning"], true);
+    let idle = serde_json::to_value(TransferView::from(state(TransferStatus::Cancelled))).unwrap();
+    assert_eq!(idle["cleaning"], false);
 }

@@ -79,6 +79,9 @@ export function modeText(mode: number | null | undefined): string {
   return text;
 }
 
+/** Longest the store reads on for a cleanup alone. The backend ends one in seconds. */
+const CLEANING_LIMIT_MS = 120_000;
+
 /**
  * One file session with a host, outside React: both folders, what is
  * selected in each, and the transfers in the queue, read once a second
@@ -97,6 +100,8 @@ export class FilesStore {
   #readAgain = false;
   /** Counts calls to watch, so a read that began before one never stops the timer. */
   #watched = 0;
+  /** When reading began only for a cleanup, in ms; `undefined` while none runs. */
+  #cleaningSince: number | undefined;
   /** When each side was last listed again because a transfer landed. */
   readonly #landed = { local: 0, remote: 0 };
   readonly #pendingReload = { local: false, remote: false };
@@ -385,8 +390,16 @@ export class FilesStore {
       }
     }
     this.#set({ ...this.#state, transfers: all });
-    const busy = all.some((t) => t.status.kind === "queued" || t.status.kind === "transferring");
-    if (!busy && watched === this.#watched) {
+    const active = all.some((t) => t.status.kind === "queued" || t.status.kind === "transferring");
+    // A cancelled row whose part files are still being removed gets its
+    // warning later, so reading goes on until none is, for at most
+    // `CLEANING_LIMIT_MS` so a stuck cleanup cannot poll forever.
+    const cleaning = all.some((t) => t.cleaning);
+    if (!cleaning) this.#cleaningSince = undefined;
+    else this.#cleaningSince ??= Date.now();
+    const cleaningLeft =
+      cleaning && Date.now() - (this.#cleaningSince ?? Date.now()) < CLEANING_LIMIT_MS;
+    if (!active && !cleaningLeft && watched === this.#watched) {
       this.#stopWatching();
     }
     for (const side of landed) this.#reloadSoon(side);
