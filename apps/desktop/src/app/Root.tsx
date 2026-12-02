@@ -8,7 +8,7 @@ import { type MenuEntry } from "@/design/Menu.tsx";
 import { Power, Settings, StartScreen } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
-import { Sidebar } from "@/features/hosts/Sidebar.tsx";
+import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
@@ -181,23 +181,21 @@ function HostSidebar({ shell }: { shell: AppShell }) {
   const reason = shell.commands.unavailableReason("app.settings");
   const settingsChord = shell.keymap.chords("app.settings")[0];
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col">
-      <Sidebar
-        store={shell.hosts}
-        onConnect={(host: HostView) => {
-          shell.connectHost(host);
-          // A sheet covers the terminal, so connecting puts it away.
-          dismiss();
-        }}
-        onOpenVault={() => shell.legacy.open("vault")}
-        {...(shell.sync ? { onOpenSync: () => shell.legacy.open("sync") } : {})}
-        {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
-        identities={vault.identities}
-        snippets={snippets}
-        highlightSets={highlightSets}
-        className="min-h-0 w-full flex-1 border-r"
-      />
-      <div className="flex shrink-0 border-t border-r border-line p-1.5">
+    <HostsPanel
+      shell={shell}
+      onConnect={(host: HostView) => {
+        shell.connectHost(host);
+        // A sheet covers the terminal, so connecting puts it away.
+        dismiss();
+      }}
+      onDone={dismiss}
+      onOpenVault={() => shell.legacy.open("vault")}
+      {...(shell.sync ? { onOpenSync: () => shell.legacy.open("sync") } : {})}
+      {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
+      identities={vault.identities}
+      snippets={snippets}
+      highlightSets={highlightSets}
+      footer={
         <Button
           size="sm"
           variant="ghost"
@@ -212,8 +210,8 @@ function HostSidebar({ shell }: { shell: AppShell }) {
         >
           Settings
         </Button>
-      </div>
-    </div>
+      }
+    />
   );
 }
 

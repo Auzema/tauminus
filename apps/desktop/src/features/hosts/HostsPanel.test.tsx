@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import "@/app/styles.css";
+
+import { afterEach, describe, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+import { AppShell } from "@/app/shell.ts";
+import { fakeSessionsOver } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { type FakeLayout, fakeLayout } from "@/ipc/fake-layout.ts";
+import { fakeProjects } from "@/ipc/fake-projects.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
+import type { HostView, ProjectView } from "@/ipc/index.ts";
+
+import { HostsPanel, NO_OPEN_TAB } from "./HostsPanel.tsx";
+
+const KEPT = "tauminus.e2e.workspace";
+const shells: AppShell[] = [];
+afterEach(() => {
+  for (const made of shells.splice(0)) made.dispose();
+  localStorage.removeItem(KEPT);
+});
+
+interface Setup {
+  app: AppShell;
+  layout: FakeLayout;
+  api: ProjectView;
+  web: HostView;
+}
+
+/** This computer with Home and one tab, and host web with project api. */
+async function setup(options: { layout?: FakeLayout; tabs?: boolean } = {}): Promise<Setup> {
+  const hosts = fakeHosts();
+  await hosts.saveHost({ label: "web", address: "web.test" });
+  const [saved] = await hosts.list().then((list) => list.hosts);
+  if (!saved) throw new Error("no host");
+  const projects = fakeProjects({
+    home: "/home/me",
+    folders: [
+      { host: null, path: "/home/me" },
+      { host: saved.id, path: "/srv/api" },
+    ],
+    hosts: () => [saved.id],
+  });
+  const { added: api } = await projects.add({ host: saved.id, path: "/srv/api", name: "api" });
+  const layout = options.layout ?? fakeLayout();
+  const app = new AppShell({
+    sessions: fakeSessionsOver(projects),
+    projects,
+    hosts,
+    layout,
+    vault: fakeVault(),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  shells.push(app);
+  await app.hosts.load();
+  if (options.tabs !== false) await app.restoreWorkspace(fakeWorkspace());
+  await Promise.all([app.projects.load(), app.tree.load()]);
+  const web = app.hosts.getSnapshot().view.hosts[0];
+  if (!web) throw new Error("no host");
+  return { app, layout, api, web };
+}
+
+async function show(app: AppShell, connected: HostView[] = []) {
+  return render(
+    <div style={{ width: 280, height: 700, display: "flex", flexDirection: "column" }}>
+      <HostsPanel shell={app} onConnect={(host) => connected.push(host)} />
+    </div>,
+  );
+}
+
+const item = (name: string) => page.getByRole("treeitem", { name, exact: true });
+const names = () =>
+  page
+    .getByRole("treeitem")
+    .elements()
+    .map((el) => el.getAttribute("aria-label"));
+
+describe("HostsPanel", () => {
+  it("collapses everything from the header and closes no tab", async () => {
+    const { app } = await setup();
+    await show(app);
+    const before = app.workspace.getSnapshot().tabs.map((t) => t.id);
+    await page.getByRole("button", { name: "Show tabs in Home" }).click();
+    expect(names()).toEqual(["This computer", "Home", "Terminal", "web", "api"]);
+    await page.getByRole("button", { name: "Collapse all hosts and projects" }).click();
+    expect(names()).toEqual(["This computer", "web"]);
+    expect(app.workspace.getSnapshot().tabs.map((t) => t.id)).toEqual(before);
+    expect(app.workspace.activeTab?.id).toBe(before[0]);
+  });
+
+  it("expands everything from the header menu", async () => {
+    const { app } = await setup();
+    await show(app);
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Expand all" }).click();
+    expect(names()).toEqual(["This computer", "Home", "Terminal", "web", "api", "New terminal"]);
+  });
+
+  it("reveals exactly the active tab's host and project", async () => {
+    const { app, api } = await setup();
+    // A project of This computer that stays closed.
+    expect(app.newTerminalIn(api).ok).toBe(true);
+    await show(app);
+    await page.getByRole("button", { name: "Collapse all hosts and projects" }).click();
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Reveal active tab" }).click();
+    expect(names()).toEqual(["This computer", "web", "api", expect.any(String)]);
+    await expect.element(item("api")).toHaveAttribute("aria-expanded", "true");
+    await expect.element(item("This computer")).toHaveAttribute("aria-expanded", "false");
+    const row = page.getByRole("treeitem").last();
+    await expect.element(row).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("says why Reveal active tab is unavailable with no tab open", async () => {
+    const { app } = await setup({ tabs: false });
+    await show(app);
+    await page.getByRole("button", { name: "More host actions" }).click();
+    const reveal = page.getByRole("menuitem", { name: /Reveal active tab/u });
+    await expect.element(reveal).toHaveAttribute("aria-disabled", "true");
+    await expect.element(reveal).toHaveAccessibleDescription(NO_OPEN_TAB);
+  });
+
+  it("opens the tree as it was left on this device", async () => {
+    const layout = fakeLayout();
+    const first = await setup({ layout });
+    const view = await show(first.app);
+    await item("This computer").click();
+    await page.getByRole("button", { name: "Show tabs in api" }).click();
+    await first.app.tree.settled();
+    await view.unmount();
+    const second = await setup({ layout });
+    await show(second.app);
+    expect(names()).toEqual(["This computer", "web", "api", "New terminal"]);
+  });
+
+  it("selects a project: its last tab, else marks it picked", async () => {
+    const { app, api } = await setup();
+    await show(app);
+    const home = app.workspace.activeTab?.id;
+    await item("api").click();
+    expect(app.getState().pickedProject).toBe(api.id);
+    expect(app.workspace.activeTab?.id).toBe(home);
+    await expect.element(item("api")).toHaveAttribute("aria-selected", "true");
+    await expect.element(item("Home")).toHaveAttribute("aria-selected", "false");
+    // A New terminal opens in the project, on its host.
+    await page.getByRole("button", { name: "Show tabs in api" }).click();
+    await item("New terminal").click();
+    expect(app.workspace.activeTab).toMatchObject({ host: api.host, project: api.id });
+    const apiTab = app.workspace.activeTab?.id;
+    // Home again shows its tab; api again shows the tab it showed last.
+    await item("Home").click();
+    expect(app.workspace.activeTab?.id).toBe(home);
+    await item("api").click();
+    expect(app.workspace.activeTab?.id).toBe(apiTab);
+  });
+
+  it("narrows the hosts by search and connects the best match on Enter", async () => {
+    const { app, web } = await setup();
+    const connected: HostView[] = [];
+    await show(app, connected);
+    await userEvent.type(page.getByRole("searchbox", { name: "Search hosts" }), "web");
+    await expect.poll(names).toEqual(["web", "api"]);
+    await userEvent.keyboard("{Enter}");
+    expect(connected.map((h) => h.id)).toEqual([web.id]);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(names).toEqual(["This computer", "Home", "web", "api"]);
+  });
+
+  it("connects and edits a host from its menu", async () => {
+    const { app, web } = await setup();
+    const connected: HostView[] = [];
+    await show(app, connected);
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    await page.getByRole("menuitem", { name: "Connect" }).click();
+    expect(connected.map((h) => h.id)).toEqual([web.id]);
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    await page.getByRole("menuitem", { name: "Edit host" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toHaveValue("web");
+  });
+});

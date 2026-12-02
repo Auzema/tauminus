@@ -52,6 +52,50 @@ export class FramePage {
   get sidebar(): Locator {
     return this.page.getByRole("complementary", { name: "Hosts" });
   }
+  /** The tree of hosts, projects and tabs in the sidebar. */
+  get hostTree(): Locator {
+    return this.sidebar.getByRole("tree", { name: "Hosts and projects" });
+  }
+  /** A host's row: This computer or a saved host, by its name. */
+  host(name: string): Locator {
+    return this.hostTree
+      .getByRole("treeitem", { name, exact: true })
+      .and(this.page.locator('[aria-level="1"]'));
+  }
+  /** A project's row, by its name. */
+  project(name: string): Locator {
+    return this.hostTree
+      .getByRole("treeitem", { name, exact: true })
+      .and(this.page.locator('[aria-level="2"]'));
+  }
+  /** The bottom bar's button that opens the new host editor. */
+  get addHostButton(): Locator {
+    return this.sidebar.getByRole("button", { name: "Add host", exact: true });
+  }
+  /** The menu of a host's row, opened from its More actions button. */
+  async openHostMenu(name: string): Promise<Locator> {
+    await this.sidebar.getByRole("button", { name: `More actions for ${name}` }).click();
+    const menu = this.page.getByRole("menu", { name: `Actions for ${name}` });
+    await expect(menu).toBeVisible();
+    return menu;
+  }
+  /** Runs an entry of a host's menu: Connect, Files, Edit host, Edit group. */
+  async hostAction(name: string, action: string): Promise<void> {
+    const menu = await this.openHostMenu(name);
+    await menu.getByRole("menuitem", { name: action, exact: true }).click();
+  }
+  /** Connects to a saved host from its menu. */
+  async connectHost(name: string): Promise<void> {
+    await this.hostAction(name, "Connect");
+  }
+  /** Runs an entry of the sidebar's More menu: Vault, Sync, New group. */
+  async sidebarAction(action: string): Promise<void> {
+    await this.sidebar.getByRole("button", { name: "More sidebar actions" }).click();
+    await this.page
+      .getByRole("menu", { name: "Sidebar actions" })
+      .getByRole("menuitem", { name: action, exact: true })
+      .click();
+  }
   get sidebarSheet(): Locator {
     return this.page.getByRole("dialog", { name: "Sidebar" });
   }

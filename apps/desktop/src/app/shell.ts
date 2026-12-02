@@ -25,6 +25,8 @@ import {
   Workspace,
 } from "@/features/workspace/workspace.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
+import { ProjectsStore } from "@/features/hosts/projects-store.ts";
+import { TreeState } from "@/features/hosts/tree-state.ts";
 import { VaultStore } from "@/features/vault/vault-store.ts";
 import { SyncStore } from "@/features/sync/sync-store.ts";
 import { UpdatesStore } from "@/features/updates/updates-store.ts";
@@ -42,9 +44,11 @@ import type {
   HistoryClient,
   HostView,
   HostsClient,
+  LayoutClient,
   LinkOpener,
   LoadedWorkspaceView,
   PaneLaunchSpec,
+  ProjectView,
   ProjectsClient,
   SessionClient,
   SessionSpec,
@@ -89,7 +93,15 @@ interface ShellState {
   frameMode: FrameMode;
   /** Whether the narrow window's sidebar sheet is open. Never saved. */
   navSheet: boolean;
+  /**
+   * The project picked in the host tree that has no tab to show; unset,
+   * the active tab's project is the selected one. Never saved.
+   */
+  pickedProject: string | undefined;
 }
+
+/** The system This computer runs, for its mark in the host tree. */
+export type LocalOs = "macOS" | "Windows" | "Linux";
 
 /**
  * The app outside React: the workspace and its terminals, the stores, the
@@ -103,6 +115,13 @@ export class AppShell {
   readonly legacy: LegacyBridge;
   readonly workspace: Workspace<TerminalController, SessionSpec>;
   readonly hosts: HostsStore;
+  /** The projects the host tree shows. */
+  readonly projects: ProjectsStore;
+  /** Which branches of the host tree are open on this device. */
+  readonly tree: TreeState;
+  readonly localOs: LocalOs;
+  /** The tab each project showed last, keyed by host and project. */
+  readonly #lastTab = new Map<string, string>();
   readonly vault: VaultStore;
   /** Sync with other devices, when this window has a backend for it. */
   readonly sync: SyncStore | undefined;
@@ -197,6 +216,8 @@ export class AppShell {
     history?: HistoryClient;
     /** The projects; without them a new local terminal takes its tab's project as it is. */
     projects?: ProjectsClient;
+    /** The device layout; without it the host tree's open branches are not kept. */
+    layout?: LayoutClient;
     forwards?: ForwardsClient;
     files?: FilesClient;
     snippets?: SnippetsClient;
@@ -228,6 +249,9 @@ export class AppShell {
     }
     this.keymap = keymap;
     this.hosts = new HostsStore(options.hosts);
+    this.projects = new ProjectsStore(options.projects);
+    this.tree = new TreeState(options.layout, (message) => this.hosts.notify(message));
+    this.localOs = localOsOf(options.userAgent);
     this.vault = new VaultStore(options.vault, undefined, options.storage);
     this.files = options.files;
     this.forwards = options.forwards
@@ -262,6 +286,7 @@ export class AppShell {
       sidebarOpen: readFlag(options.storage, SIDEBAR_STORAGE_KEY, true),
       frameMode: "wide",
       navSheet: false,
+      pickedProject: undefined,
     };
     this.settings = new SettingsHub(options.settings, options.root, () =>
       this.workspace.forEachTerminal((terminal) => terminal.refreshTheme()),
@@ -365,6 +390,18 @@ export class AppShell {
         if (!open.has(pane)) this.broadcast.remove(pane);
       }
       for (const pane of this.#secret.keys()) if (!open.has(pane)) this.#secret.delete(pane);
+    });
+    // The tab each project showed last, and a picked project gives way to
+    // the active tab once another tab becomes active. O(1) per change.
+    let activeSeen: string | undefined;
+    this.workspace.subscribe(() => {
+      const active = this.workspace.activeTab;
+      if (active?.id === activeSeen) return;
+      activeSeen = active?.id;
+      if (active) this.#lastTab.set(placeKey(active.host, active.project), active.id);
+      if (this.#state.pickedProject !== undefined) {
+        this.#set({ ...this.#state, pickedProject: undefined });
+      }
     });
     registerCommands(this);
   }
@@ -1263,6 +1300,52 @@ export class AppShell {
     retry();
   }
 
+  /**
+   * Selects a project from the host tree: shows the tab it showed last, else
+   * its first tab, else marks it picked. O(T) for T tabs.
+   */
+  selectProject(project: ProjectView): void {
+    const { tabs } = this.workspace.getSnapshot();
+    const mine = tabs.filter((t) => t.host === project.host && t.project === project.id);
+    const last = this.#lastTab.get(placeKey(project.host, project.id));
+    const tab = mine.find((t) => t.id === last) ?? mine[0];
+    if (tab) {
+      this.workspace.activateTab(tab.id);
+      this.focusActivePane();
+      return;
+    }
+    this.#set({ ...this.#state, pickedProject: project.id });
+  }
+
+  /**
+   * Opens a terminal tab in a project: a shell of This computer in its
+   * folder, or a connection to its saved host. Says why when it cannot.
+   */
+  newTerminalIn(project: ProjectView): Opened {
+    const placement: Placement = { host: project.host, project: project.id, kind: "terminal" };
+    if (project.host === null) {
+      return this.#opened(this.workspace.newTab(placement, { kind: "local", project: project.id }));
+    }
+    const host = this.hosts.getSnapshot().view.hosts.find((h) => h.id === project.host);
+    const spec = host ? specFor(host) : "the host was deleted";
+    if (typeof spec === "string") {
+      const opened: Opened = { ok: false, reason: `${host?.label ?? project.name}: ${spec}` };
+      return this.#say(opened);
+    }
+    return this.#opened(this.workspace.newTab(placement, spec));
+  }
+
+  /**
+   * Opens exactly the host and the project of the active tab in the host
+   * tree, and returns the tab's id, or nothing with no tab open.
+   */
+  revealActiveTab(): string | undefined {
+    const active = this.workspace.activeTab;
+    if (!active) return undefined;
+    this.tree.reveal(active.host, active.project, active.id);
+    return active.id;
+  }
+
   /** Connects to a saved host in a new tab, or says why it cannot. */
   connectHost(host: HostView): void {
     const spec = specFor(host);
@@ -1444,6 +1527,18 @@ export class AppShell {
     this.#state = state;
     for (const listener of this.#listeners) listener();
   }
+}
+
+/** A tab's host and project as one key. */
+function placeKey(host: string | null, project: string): string {
+  return `${host ?? ""}/${project}`;
+}
+
+/** The system This computer runs, read from the webview's user agent. */
+function localOsOf(userAgent: string): LocalOs {
+  if (/\bMac OS X\b|\bMacintosh\b/u.test(userAgent)) return "macOS";
+  if (/\bWindows\b/u.test(userAgent)) return "Windows";
+  return "Linux";
 }
 
 /** What opens a saved host, by its protocol, or why it cannot open. */

@@ -8,27 +8,38 @@
 // accessible name.
 
 import {
+  AppleLogo as PhAppleLogo,
   ArrowLeft as PhArrowLeft,
+  ArrowsInLineVertical as PhArrowsInLineVertical,
+  ArrowsOutLineVertical as PhArrowsOutLineVertical,
   ArrowsClockwise as PhArrowsClockwise,
   CaretDown as PhCaretDown,
   CaretRight as PhCaretRight,
   Check as PhCheck,
   CheckCircle as PhCheckCircle,
   Copy as PhCopy,
+  Crosshair as PhCrosshair,
+  Cube as PhCube,
   DotsThree as PhDotsThree,
+  Folder as PhFolder,
+  FolderPlus as PhFolderPlus,
   GearSix as PhGearSix,
+  HardDrives as PhHardDrives,
   Info as PhInfo,
   Layout as PhLayout,
+  LinuxLogo as PhLinuxLogo,
   MagnifyingGlass as PhMagnifyingGlass,
   Minus as PhMinus,
   Pencil as PhPencil,
   Plus as PhPlus,
   Power as PhPower,
   SidebarSimple as PhSidebarSimple,
+  Stack as PhStack,
   Terminal as PhTerminal,
   Trash as PhTrash,
   Warning as PhWarning,
   WarningCircle as PhWarningCircle,
+  WindowsLogo as PhWindowsLogo,
   X as PhX,
   type Icon as PhosphorIcon,
   type IconProps,
@@ -64,6 +75,20 @@ export const Settings = adapt(PhGearSix);
 export const Power = adapt(PhPower);
 export const StartScreen = adapt(PhLayout);
 export const TerminalMark = adapt(PhTerminal);
+export const CollapseAll = adapt(PhArrowsInLineVertical);
+export const ExpandAll = adapt(PhArrowsOutLineVertical);
+export const Reveal = adapt(PhCrosshair);
+export const Folder = adapt(PhFolder);
+export const FolderPlus = adapt(PhFolderPlus);
+/** A saved host whose system is not known yet. */
+export const Server = adapt(PhHardDrives);
+/** Tabs that hold tmux panes. */
+export const Layers = adapt(PhStack);
+/** A project that came from Herdr. */
+export const HerdrMark = adapt(PhCube);
+export const MacMark = adapt(PhAppleLogo);
+export const WindowsMark = adapt(PhWindowsLogo);
+export const LinuxMark = adapt(PhLinuxLogo);
 /** A panel on the left edge; mirrored for the Inspector on the right. */
 export const PanelLeft = adapt(PhSidebarSimple);
 export function PanelRight(props: IconProps) {

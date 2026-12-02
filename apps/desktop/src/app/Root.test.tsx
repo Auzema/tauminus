@@ -195,7 +195,7 @@ describe("Root", () => {
     expect(app.getState().navSheet).toBe(false);
   });
 
-  it("keeps an open New host editor and its text through every layout change", async () => {
+  it("keeps an open host editor and its text through every layout change", async () => {
     const app = shell();
     app.workspace.newTab(HOME_TERMINAL);
     const box = (width: number) => (
@@ -205,7 +205,7 @@ describe("Root", () => {
     );
     const view = await render(box(820));
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("medium"));
-    await userEvent.click(view.getByRole("button", { name: "New host" }));
+    await userEvent.click(view.getByRole("button", { name: "Add host" }));
     await vi.waitFor(() => expect(name()).not.toBeNull());
     await userEvent.type(view.getByRole("textbox", { name: "Name" }), "db-prod");
     await userEvent.type(view.getByRole("textbox", { name: "Address" }), "10.0.0.5");
@@ -273,7 +273,7 @@ describe("Root", () => {
       await view.rerender(box(770));
       await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
       app.setNavSheet(true);
-      await userEvent.click(view.getByRole("button", { name: "New host" }));
+      await userEvent.click(view.getByRole("button", { name: "Add host" }));
       await vi.waitFor(() => expect(name()).not.toBeNull());
       await userEvent.type(view.getByRole("textbox", { name: "Name" }), "db-prod");
       await userEvent.type(view.getByRole("textbox", { name: "Address" }), "10.0.0.5");
