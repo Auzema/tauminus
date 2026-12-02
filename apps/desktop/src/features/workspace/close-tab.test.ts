@@ -10,12 +10,24 @@ import { closeImpact, isLive } from "./close-tab.ts";
 const local: SessionSpec = { kind: "local", project: "home" };
 const tmux: SessionSpec = { kind: "tmux", hostId: "h", label: "web" };
 const mosh: SessionSpec = { kind: "mosh", hostId: "h", label: "web" };
+const serial: SessionSpec = {
+  kind: "serial",
+  port: {
+    path: "/dev/ttyUSB0",
+    baud: 115200,
+    dataBits: 8,
+    parity: "none",
+    stopBits: 1,
+    flow: "none",
+  },
+};
 
 describe("closeImpact", () => {
   it("asks before ending a live local shell, and the answer ends its process", () => {
     expect(closeImpact([{ spec: local, live: true }])).toEqual({
       ask: true,
       ends: true,
+      closesPort: false,
       lines: ["This is a local shell. Closing the tab ends its process."],
     });
   });
@@ -24,6 +36,7 @@ describe("closeImpact", () => {
     expect(closeImpact([{ spec: local, live: false }])).toEqual({
       ask: false,
       ends: false,
+      closesPort: false,
       lines: [],
     });
   });
@@ -50,18 +63,23 @@ describe("closeImpact", () => {
     ]);
   });
 
+  it("says a serial port closes, which ends no process", () => {
+    expect(closeImpact([{ spec: serial, live: true }])).toEqual({
+      ask: true,
+      ends: false,
+      closesPort: true,
+      lines: ["This is a serial port. Closing the tab closes the port."],
+    });
+    // Beside a local shell, the process that ends decides the answer.
+    expect(
+      closeImpact([
+        { spec: serial, live: true },
+        { spec: local, live: true },
+      ]),
+    ).toMatchObject({ ends: true, closesPort: false });
+  });
+
   it("says what closing one pane does in a pane's words", () => {
-    const serial: SessionSpec = {
-      kind: "serial",
-      port: {
-        path: "/dev/ttyUSB0",
-        baud: 115200,
-        dataBits: 8,
-        parity: "none",
-        stopBits: 1,
-        flow: "none",
-      },
-    };
     expect(
       closeImpact(
         [

@@ -19,26 +19,32 @@ import {
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import {
+  type IconProps,
   AsksInput,
   Close,
   Dot,
   Info,
+  Layers,
   Maximize,
   More,
   Pencil,
   Plus,
+  RemoteMark,
   Restore,
+  SerialMark,
   Share,
   SplitPane,
   TerminalMark,
   Warning,
 } from "@/design/icons.tsx";
 import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
+import { Pill } from "@/design/Pill.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { type Activity, mostUrgent } from "@/features/terminal/controller.ts";
 import type { AppShell } from "@/app/shell.ts";
 
 import { paneIds } from "./layout.ts";
+import { type OriginKind, tabOriginOf } from "./origin.ts";
 import { MAX_TAB_NAME_BYTES, type Tab } from "./workspace.ts";
 
 /** Why Share session is unavailable (D23). */
@@ -76,6 +82,16 @@ const MARKS: Record<
   },
 };
 
+/** The origin marks: each kind its own shape, with its words as the name. */
+const ORIGIN_ICONS: Record<OriginKind, (props: IconProps) => React.ReactNode> = {
+  tmux: (props) => <Layers {...props} />,
+  serial: (props) => <SerialMark {...props} />,
+  remote: (props) => <RemoteMark {...props} />,
+};
+
+/** The production mark's name: the pill reads prod, this says what it means. */
+export const PROD_LABEL = "Production host, commands are checked before they run";
+
 /** An icon read as an image with a name, for the marks that carry meaning. */
 function named(id: string, label: string) {
   return { id, role: "img", "aria-hidden": false, "aria-label": label } as const;
@@ -101,13 +117,24 @@ export function TabStrip({ shell }: TabStripProps) {
   const [dragged, setDragged] = useState<string | undefined>();
   const list = useRef<HTMLDivElement>(null);
 
-  // The selected tab stays in view, however far the strip scrolled.
+  // The selected tab stays in view, however far the strip scrolled: when
+  // the selection changes, when tabs move or are renamed, and when the strip
+  // narrows with the window.
+  const order = tabs.map((t) => `${t.id}\u0000${names.get(t.id) ?? ""}`).join("\u0001");
   useEffect(() => {
-    if (activeTabId === undefined) return;
-    list.current
-      ?.querySelector<HTMLElement>(`[data-tab-wrap="${activeTabId}"]`)
-      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeTabId]);
+    const el = list.current;
+    if (activeTabId === undefined || !el) return undefined;
+    const reveal = () =>
+      el
+        .querySelector<HTMLElement>(`[data-tab-wrap="${activeTabId}"]`)
+        ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(el);
+    return () => observer.disconnect();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `order` is the trigger: tabs moved or renamed
+  }, [activeTabId, order]);
 
   const focusTab = (tabId: string) =>
     list.current?.querySelector<HTMLElement>(`[role="tab"][data-tab-id="${tabId}"]`)?.focus();
@@ -252,6 +279,33 @@ function TabItem({
   );
   const mark = selected || activity === "idle" ? undefined : MARKS[activity];
   const markId = `tab-mark-${tab.id}`;
+  // Marked when any of its panes is on a production host, not just the focused one.
+  const subscribeGuards = useCallback(
+    (listener: () => void) => {
+      const stops = paneIds(tab.root).map(
+        (id) => workspace.terminal(id)?.subscribeGuard(listener) ?? (() => {}),
+      );
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+    [workspace, tab.root],
+  );
+  const guarded = useSyncExternalStore(subscribeGuards, () =>
+    paneIds(tab.root).some((id) => workspace.terminal(id)?.guarded ?? false),
+  );
+  const prodId = `tab-prod-${tab.id}`;
+  const originId = `tab-origin-${tab.id}`;
+  // A pane's session kind never changes, so the origin follows the layout.
+  const origin = tabOriginOf(paneIds(tab.root).map((id) => workspace.terminal(id)?.spec));
+  // The tab's name overrides what it holds, so the marks describe it.
+  const described = [
+    origin ? originId : undefined,
+    guarded ? prodId : undefined,
+    mark ? markId : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const split = tab.root.kind === "split";
   const chord = (action: Parameters<typeof shell.keymap.chords>[0]) => {
@@ -295,6 +349,7 @@ function TabItem({
       role="presentation"
       data-tab-wrap={tab.id}
       data-selected={selected}
+      data-guarded={guarded}
       draggable={!renaming}
       className={cx(
         "group relative flex h-full max-w-[220px] min-w-0 shrink-0 items-center rounded-t-lg transition-colors",
@@ -317,12 +372,19 @@ function TabItem({
         onDrop();
       }}
     >
+      {guarded && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-0.5 rounded-t-lg bg-prod"
+        />
+      )}
       {renaming ? (
         <RenameField
           initial={tab.name ?? name}
-          // Kept as it was, a name read from the pane is not frozen into the tab.
-          onDone={(typed) =>
-            onRenamed(typed?.trim() === name && tab.name === undefined ? undefined : typed)
+          // Kept as it opened, a name read from the pane is not frozen into the
+          // tab, even when the program changed its title meanwhile.
+          onDone={(typed, unchanged) =>
+            onRenamed(unchanged && tab.name === undefined ? undefined : typed)
           }
         />
       ) : (
@@ -334,7 +396,7 @@ function TabItem({
           data-activity={activity}
           aria-selected={selected}
           aria-label={name}
-          aria-describedby={mark ? markId : undefined}
+          aria-describedby={described || undefined}
           tabIndex={selected ? 0 : -1}
           data-tip={name}
           className="flex h-full min-w-0 flex-1 items-center gap-2 pr-1 pl-3 outline-none focus-visible:ring-2 focus-visible:ring-focus-border focus-visible:ring-inset"
@@ -375,6 +437,23 @@ function TabItem({
             className={cx("size-3.5 shrink-0", selected ? "text-accent" : "text-faint")}
           />
           <span className="min-w-0 flex-1 truncate">{name}</span>
+          {origin && (
+            <span
+              data-tip={origin.label}
+              data-origin={origin.kind}
+              className="flex size-3.5 shrink-0 items-center justify-center text-faint"
+            >
+              {ORIGIN_ICONS[origin.kind]({ size: 13, ...named(originId, origin.label) })}
+            </span>
+          )}
+          {guarded && (
+            <span data-tip={PROD_LABEL} data-prod className="flex shrink-0">
+              <Pill tone="prod">prod</Pill>
+              <span id={prodId} className="sr-only">
+                {PROD_LABEL}
+              </span>
+            </span>
+          )}
           {mark && (
             <span
               data-tip={mark.label}
@@ -424,26 +503,31 @@ function TabItem({
   );
 }
 
-/** The tab's name as a field: Enter or leaving keeps it, Escape drops it. */
+/**
+ * The tab's name as a field: Enter or leaving keeps it, Escape drops it.
+ * `onDone` also says whether the name is the one the field opened with.
+ */
 function RenameField({
   initial,
   onDone,
 }: {
   initial: string;
-  onDone: (name: string | undefined) => void;
+  onDone: (name: string | undefined, unchanged: boolean) => void;
 }) {
   const done = useRef(false);
+  // The name as it opened: a later title does not count as typed.
+  const [opened] = useState(initial);
   const finish = (name: string | undefined) => {
     if (done.current) return;
     done.current = true;
-    onDone(name);
+    onDone(name, name !== undefined && name.trim() === opened.trim());
   };
   return (
     <input
       // oxlint-disable-next-line jsx-a11y/no-autofocus -- the field opens on the user's request
       autoFocus
       aria-label="Tab name"
-      defaultValue={initial}
+      defaultValue={opened}
       maxLength={MAX_TAB_NAME_BYTES}
       className="mx-2 h-6 w-36 min-w-0 rounded border border-focus-border bg-surface-1 px-1.5 text-[13px] text-foreground outline-none"
       onFocus={(event) => event.currentTarget.select()}

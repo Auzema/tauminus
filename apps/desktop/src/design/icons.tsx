@@ -29,6 +29,7 @@ import {
   Folder as PhFolder,
   FolderPlus as PhFolderPlus,
   GearSix as PhGearSix,
+  GlobeSimple as PhGlobeSimple,
   HardDrives as PhHardDrives,
   Info as PhInfo,
   Layout as PhLayout,
@@ -36,6 +37,7 @@ import {
   MagnifyingGlass as PhMagnifyingGlass,
   Minus as PhMinus,
   Pencil as PhPencil,
+  Plug as PhPlug,
   Plus as PhPlus,
   Power as PhPower,
   ShareNetwork as PhShareNetwork,
@@ -97,6 +99,10 @@ export const FolderPlus = adapt(PhFolderPlus);
 export const Server = adapt(PhHardDrives);
 /** Tabs that hold tmux panes. */
 export const Layers = adapt(PhStack);
+/** A serial port, as a tab's origin. */
+export const SerialMark = adapt(PhPlug);
+/** A connection to another machine, as a tab's origin. */
+export const RemoteMark = adapt(PhGlobeSimple);
 /** A project that came from Herdr. */
 export const HerdrMark = adapt(PhCube);
 export const MacMark = adapt(PhAppleLogo);

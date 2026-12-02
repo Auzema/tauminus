@@ -1294,7 +1294,9 @@ export class AppShell {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
       const project = tab.hostId === null ? tab.projectId : HOME_PROJECT;
       const template = templateOf(tab.tree, (launch) => open(launch, project));
-      if (this.workspace.openTemplate(template, placement, { name: tab.title }).ok) {
+      if (
+        this.workspace.openTemplate(template, placement, { name: tab.title, restored: true }).ok
+      ) {
         if (tab.id === loaded?.workspace.activeTab) active = this.workspace.activeTab?.id;
       } else {
         skipped += 1;

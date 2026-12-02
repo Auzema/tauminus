@@ -194,7 +194,13 @@ test.describe("saved hosts", () => {
   }) => {
     await connectProd(page);
     await expect(frame(page).focusedPane).toHaveAttribute("data-guarded", "true");
-    await expect(frame(page).tab({ name: "db", exact: true })).toBeVisible();
+    const strip = frame(page).tab({ name: "db", exact: true });
+    await expect(strip).toBeVisible();
+    // The strip's tab says prod too, by text and by name.
+    await expect(strip).toHaveAccessibleDescription(
+      "Production host, commands are checked before they run",
+    );
+    await expect(strip.getByText("prod", { exact: true })).toBeVisible();
     await expect(page.getByTestId("prod-status")).toContainText("PROD · db");
     // The connection sits under its saved host, prod tag in sight, and not under Home.
     const tree = frame(page).hostTree;

@@ -16,7 +16,7 @@ import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
 import type { ProjectView } from "@/ipc/index.ts";
 
 import { paneIds } from "./layout.ts";
-import { NO_RELAY } from "./TabStrip.tsx";
+import { NO_RELAY, PROD_LABEL } from "./TabStrip.tsx";
 
 const shells: AppShell[] = [];
 afterEach(() => {
@@ -36,6 +36,8 @@ async function setup(): Promise<Setup> {
   // The fake signs in to vault.test with the shared vault.
   await hosts.saveHost({ label: "secure", address: "vault.test", tags: [] });
   await hosts.saveHost({ label: "router", address: "10.0.0.1", tags: [], protocol: "telnet" });
+  // Guarded by its prod tag.
+  await hosts.saveHost({ label: "live", address: "web.test", tags: ["prod"] });
   // Joins tmux as one terminal: its tmux is too old to show tabs.
   await hosts.saveHost({
     label: "jobs",
@@ -126,6 +128,9 @@ function connect(app: AppShell, label: string): string {
   if (!id) throw new Error("no tab");
   return id;
 }
+const stripEl = () => document.querySelector<HTMLElement>("[role=tablist]")!;
+/** The origin mark of `id`'s tab, if it shows one. */
+const origin = (id: string) => tabEl(id)?.querySelector<HTMLElement>("[data-origin]");
 const tabIds = (app: AppShell) => app.workspace.getSnapshot().tabs.map((t) => t.id);
 
 describe("TabStrip", () => {
@@ -190,6 +195,31 @@ describe("TabStrip", () => {
         return box.left >= view.left - 1 && box.right <= view.right + 1;
       })
       .toBe(true);
+  });
+
+  it("brings the selected tab back into view when the strip narrows", async () => {
+    const { app, home } = await setup();
+    const ids = open(app, home, 6);
+    const last = ids.at(-1)!;
+    await page.viewport(1600, 900);
+    await show(app);
+    const inView = () => {
+      const box = wrap(last)?.getBoundingClientRect();
+      const view = stripEl()?.getBoundingClientRect();
+      return !!box && !!view && box.left >= view.left - 1 && box.right <= view.right + 1;
+    };
+    await expect.poll(() => stripEl() && stripEl().scrollWidth <= stripEl().clientWidth).toBe(true);
+    await expect.poll(inView).toBe(true);
+    try {
+      // The window narrows; the selection stays the same tab.
+      await page.viewport(600, 900);
+      await expect.poll(() => stripEl().scrollWidth > stripEl().clientWidth).toBe(true);
+      await expect.poll(inView).toBe(true);
+      expect(app.workspace.activeTab?.id).toBe(last);
+    } finally {
+      // The size the other tests run at.
+      await page.viewport(414, 896);
+    }
   });
 
   it("asks before a middle click ends a local shell: Cancel is focused, End process is the danger", async () => {
@@ -508,6 +538,105 @@ describe("TabStrip", () => {
     await expect.element(dialog).not.toBeInTheDocument();
     expect(tabIds(app)).toEqual([a]);
     expect(app.getState().closing).toBeUndefined();
+  });
+
+  it("marks a tab with a pane on a production host, with a name", async () => {
+    const { app, home } = await setup();
+    const [plain] = open(app, home, 1);
+    const live = connect(app, "live");
+    await show(app);
+    await expect.element(tabEl(live)!).toHaveAccessibleDescription(PROD_LABEL);
+    expect(wrap(live)!.getAttribute("data-guarded")).toBe("true");
+    await expect.element(tabEl(live)!.querySelector<HTMLElement>("[data-prod]")!).toBeVisible();
+    expect(tabEl(live)!.querySelector("[data-prod] .tm-pill")?.textContent).toBe("prod");
+    // Any pane counts: a local split does not hide it.
+    app.workspace.split("row", { kind: "local", project: "home" });
+    await expect.element(tabEl(live)!).toHaveAccessibleDescription(PROD_LABEL);
+    app.workspace.activateTab(plain!);
+    await expect.poll(() => wrap(plain!)?.getAttribute("data-guarded")).toBe("false");
+    expect(tabEl(plain!)!.getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("marks where a tab runs when its project does not say it", async () => {
+    const { app, home } = await setup();
+    const [shell] = open(app, home, 1);
+    const jobs = connect(app, "jobs");
+    const router = connect(app, "router");
+    const web = connect(app, "web");
+    await show(app);
+    app.workspace.activateTab(jobs);
+    await expect.element(page.getByRole("img", { name: "tmux session on jobs" })).toBeVisible();
+    expect(origin(jobs)?.getAttribute("data-origin")).toBe("tmux");
+    await expect.element(tabEl(jobs)!).toHaveAccessibleDescription("tmux session on jobs");
+    app.workspace.activateTab(router);
+    await expect.element(page.getByRole("img", { name: "Telnet to router" })).toBeVisible();
+    expect(origin(router)?.getAttribute("data-origin")).toBe("remote");
+    // A shell of the project's own host has none.
+    app.workspace.activateTab(web);
+    await expect.poll(() => tabEl(web)).not.toBeNull();
+    expect(origin(web)).toBeNull();
+    app.workspace.activateTab(shell!);
+    await expect.poll(() => tabEl(shell!)).not.toBeNull();
+    expect(origin(shell!)).toBeNull();
+    // Each kind its own shape.
+    app.openSerial({
+      path: "/dev/ttyUSB0",
+      baud: 115200,
+      dataBits: 8,
+      parity: "none",
+      stopBits: 1,
+      flow: "none",
+    });
+    const serial = app.workspace.activeTab!.id;
+    await expect.element(page.getByRole("img", { name: "Serial port /dev/ttyUSB0" })).toBeVisible();
+    expect(origin(serial)?.getAttribute("data-origin")).toBe("serial");
+  });
+
+  it("asks before closing a serial port with Close port as the answer", async () => {
+    const { app } = await setup();
+    app.openSerial({
+      path: "/dev/ttyUSB0",
+      baud: 115200,
+      dataBits: 8,
+      parity: "none",
+      stopBits: 1,
+      flow: "none",
+    });
+    const port = app.workspace.activeTab!.id;
+    await show(app);
+    await running(app, port);
+    tabEl(port)!.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
+    const dialog = page.getByRole("dialog");
+    await expect
+      .element(dialog.getByText("This is a serial port. Closing the tab closes the port."))
+      .toBeVisible();
+    await expect
+      .element(dialog.getByRole("button", { name: "End process" }))
+      .not.toBeInTheDocument();
+    const close = dialog.getByRole("button", { name: "Close port" });
+    await expect.element(close).toHaveClass(/tm-btn-danger/u);
+    await close.click();
+    expect(tabIds(app)).not.toContain(port);
+  });
+
+  it("keeps a name read from the pane unfrozen when the title changes while renaming", async () => {
+    const { app, home } = await setup();
+    const [a] = open(app, home, 1);
+    await show(app);
+    await running(app, a!);
+    focusedOf(app, a!).terminal.write("\u001b]0;vim notes\u0007");
+    await expect.poll(tabNames).toEqual(["vim notes"]);
+    tabEl(a!)!.focus();
+    await userEvent.keyboard("{F2}");
+    const field = page.getByRole("textbox", { name: "Tab name" });
+    await expect.element(field).toHaveFocus();
+    // The program renames itself while the field is open.
+    focusedOf(app, a!).terminal.write("\u001b]0;less log\u0007");
+    await expect.poll(() => focusedOf(app, a!).title).toBe("less log");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => tabEl(a!)).not.toBeNull();
+    expect(app.workspace.getSnapshot().tabs[0]?.name).toBeUndefined();
+    await expect.poll(tabNames).toEqual(["less log"]);
   });
 
   it("keeps a name read from the pane unfrozen when rename ends unchanged", async () => {

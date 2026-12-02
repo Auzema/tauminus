@@ -99,6 +99,11 @@ function withName(tab: Tab, name: string): Tab {
 export interface TabOptions {
   /** A name the user gave it, such as one kept in `state.db`. */
   readonly name?: string | undefined;
+  /**
+   * The tab is put back from `state.db`, which keeps no opener: the tab
+   * active before it is not the one it was opened from, so it gets none.
+   */
+  readonly restored?: boolean;
 }
 
 /** Whether a tab or pane opened, and why not when it did not. */
@@ -453,7 +458,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   #add(placement: Placement, root: LayoutNode, focused: PaneId, options?: TabOptions): void {
     const name = tabName(options?.name ?? "");
-    const opener = this.#snapshot.activeTabId;
+    const opener = options?.restored === true ? undefined : this.#snapshot.activeTabId;
     const tab: Tab = {
       id: this.#id("tab"),
       host: placement.host,

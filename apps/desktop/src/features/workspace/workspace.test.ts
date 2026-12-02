@@ -86,6 +86,22 @@ describe("Workspace tabs", () => {
     expect(workspace.getSnapshot().activeTabId).toBe(a);
   });
 
+  it("gives a restored tab no opener, so closing it shows the last tab", () => {
+    const { workspace } = setup();
+    workspace.newTab(HOME_TERMINAL, undefined, { restored: true });
+    workspace.newTab(HOME_TERMINAL, undefined, { restored: true });
+    workspace.newTab(HOME_TERMINAL, undefined, { restored: true });
+    expect(workspace.getSnapshot().tabs.map((t) => t.opener)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const [, b] = tabIds(workspace);
+    workspace.activateTab(b!);
+    workspace.closeTab(b!);
+    expect(workspace.getSnapshot().activeTabId).toBe(tabIds(workspace)[1]);
+  });
+
   it("closing the active tab whose opener is gone shows the last tab of its group", () => {
     const { workspace } = setup();
     const other: Placement = { host: null, project: "api", kind: "terminal" };

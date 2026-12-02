@@ -39,14 +39,16 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
             <>
               <Button onClick={() => shell.answerCloseTab(false)}>Cancel</Button>
               <Button
-                variant={closing.impact.ends ? "danger" : "primary"}
+                variant={closing.impact.ends || closing.impact.closesPort ? "danger" : "primary"}
                 onClick={() => shell.answerCloseTab(true)}
               >
                 {closing.impact.ends
                   ? "End process"
-                  : closing.paneId === undefined
-                    ? "Close tab"
-                    : "Close pane"}
+                  : closing.impact.closesPort
+                    ? "Close port"
+                    : closing.paneId === undefined
+                      ? "Close tab"
+                      : "Close pane"}
               </Button>
             </>
           }

@@ -32,6 +32,11 @@ export interface CloseImpact {
   readonly ask: boolean;
   /** Some pane's process ends: the confirm button is End process, a danger. */
   readonly ends: boolean;
+  /**
+   * Some pane holds a serial port the close lets go of, and no process
+   * ends: the confirm button is Close port, a danger.
+   */
+  readonly closesPort: boolean;
   /** One sentence per kind of live pane, in pane order, each once. */
   readonly lines: readonly string[];
 }
@@ -40,7 +45,7 @@ export interface CloseImpact {
 function effectOf(
   spec: SessionSpec | undefined,
   what: Closing,
-): { line: string; ends: boolean } | undefined {
+): { line: string; ends: boolean; closesPort?: true } | undefined {
   switch (spec?.kind) {
     case undefined:
     case "local":
@@ -59,7 +64,11 @@ function effectOf(
         ends: true,
       };
     case "serial":
-      return { line: `This is a serial port. Closing the ${what} closes the port.`, ends: true };
+      return {
+        line: `This is a serial port. Closing the ${what} closes the port.`,
+        ends: false,
+        closesPort: true,
+      };
     case "tmux":
       return {
         line: `This ${what} shows a tmux session. Closing the ${what} detaches it; the session keeps running.`,
@@ -79,11 +88,13 @@ function effectOf(
 export function closeImpact(panes: readonly ClosingPane[], what: Closing = "tab"): CloseImpact {
   const lines: string[] = [];
   let ends = false;
+  let port = false;
   for (const pane of panes) {
     const effect = pane.live ? effectOf(pane.spec, what) : undefined;
     if (!effect) continue;
     ends ||= effect.ends;
+    port ||= effect.closesPort === true;
     if (!lines.includes(effect.line)) lines.push(effect.line);
   }
-  return { ask: lines.length > 0, ends, lines };
+  return { ask: lines.length > 0, ends, closesPort: port && !ends, lines };
 }
