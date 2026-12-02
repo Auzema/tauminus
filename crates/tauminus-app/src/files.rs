@@ -227,6 +227,20 @@ struct Refusal {
 /// with.
 type IdleSession = (Arc<dyn SftpPort>, u64, Login);
 
+/// What a login resolves to, as a short hash: the same comparison as
+/// [`same_login`], made storable. It changes when the host is edited to
+/// another endpoint, route or identity.
+fn login_fingerprint(login: &Login) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(format!("{:?}\n{:?}", login.target, login.identity).as_bytes())
+        .finalize();
+    digest.iter().take(16).fold(String::new(), |mut out, byte| {
+        out.push_str(&format!("{byte:02x}"));
+        out
+    })
+}
+
 /// Whether two logins reach the same server as the same account: the same
 /// resolved target (endpoint, jump hosts, proxy, authentication and host key
 /// policy) and identity. This is the comparison the shared connection pool
@@ -530,6 +544,8 @@ impl Files {
             from_host: from_host.to_string(),
             to: to.clone(),
             to_host: host.to_string(),
+            from_login: login_fingerprint(&from_login),
+            to_login: login_fingerprint(&login),
             overwrite,
             state,
             resume: true,

@@ -1020,6 +1020,8 @@ mod host_to_host {
             from_host: "a".into(),
             to: b.remote(to),
             to_host: "b".into(),
+            from_login: String::new(),
+            to_login: String::new(),
             overwrite: true,
             // A local folder for the small record a resume needs.
             state: a.scratch.path("state"),
@@ -1886,6 +1888,183 @@ mod host_to_host {
             a.scratch.path("e/real"),
             "the source link is still a link to its file"
         );
+    }
+
+    /// Entries of `dir` left by a swap or a probe.
+    fn swap_leftovers(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tauminus-old-") || n.contains(".tauminus-probe-"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn replacing_swaps_the_target_aside_and_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 2 * MIB).await;
+        let mode = |name: &str| {
+            std::fs::metadata(b.scratch.path(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+        // A 0644 target replaced by a 0644 source.
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        std::fs::write(b.scratch.path("t644"), b"old").unwrap();
+        std::fs::set_permissions(
+            b.scratch.path("t644"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "t644"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mode("t644"), 0o644);
+        assert_eq!(
+            sha256(&b.scratch.path("t644")).await,
+            sha256(&a.scratch.path("source")).await
+        );
+        // A 0400 target keeps 0400.
+        std::fs::write(b.scratch.path("t400"), b"old").unwrap();
+        std::fs::set_permissions(
+            b.scratch.path("t400"),
+            std::fs::Permissions::from_mode(0o400),
+        )
+        .unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "t400"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mode("t400"), 0o400);
+        // A folder is not replaced.
+        std::fs::create_dir(b.scratch.path("folder")).unwrap();
+        let result = copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "folder"),
+            progress().0,
+            never(),
+        )
+        .await;
+        assert!(result.is_err(), "{result:?}");
+        assert!(b.scratch.path("folder").is_dir());
+        assert_eq!(swap_leftovers(&b.scratch.0), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_0600_file_that_appears_is_never_replaced_by_a_wider_one_whoever_wins() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        // A 0644 target is there at the start; before the end a 0600 file
+        // takes its place.
+        std::fs::write(b.scratch.path("target"), b"first").unwrap();
+        std::fs::set_permissions(
+            b.scratch.path("target"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let (tx, mut rx) = progress();
+        let target = b.scratch.path("target");
+        let watcher = tokio::spawn(async move {
+            let _ = rx.wait_for(|p| p.done >= 60 * MIB as u64).await;
+            let secret = target.with_extension("secret");
+            std::fs::write(&secret, b"secret").unwrap();
+            std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::rename(&secret, &target).unwrap();
+        });
+        let result = copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "target"),
+            tx,
+            never(),
+        )
+        .await;
+        watcher.abort();
+        let mode = std::fs::metadata(b.scratch.path("target"))
+            .unwrap()
+            .permissions()
+            .mode();
+        if result.is_ok() {
+            assert_eq!(mode & 0o7777, 0o600, "published over a 0600 file: no wider");
+        } else {
+            assert_eq!(
+                std::fs::read(b.scratch.path("target")).unwrap(),
+                b"secret",
+                "{result:?}"
+            );
+        }
+        assert!(
+            swap_leftovers(&b.scratch.0).is_empty() || result.is_err(),
+            "a finished copy leaves nothing aside"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_continues_a_part_file_only_with_the_same_logins() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        let mut first = job(&a, &b, "source", "target");
+        first.from_login = "login-a".into();
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &first, tx, cancel)
+        })
+        .await;
+        // The source login changed: the part file of the other is removed
+        // and the copy starts from 0, leaving exactly one part file.
+        let mut edited = first.clone();
+        edited.from_login = "login-b".into();
+        let (tx, rx) = progress();
+        let watcher_rx = rx.clone();
+        let (stop, cancel) = watch::channel(());
+        let stopper = tokio::spawn(async move {
+            let mut rx = watcher_rx;
+            let _ = rx.wait_for(|p| p.done >= 4 * MIB as u64).await;
+            stop.send_replace(());
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let result = copy(&*a.sftp, &*b.sftp, &edited, tx, cancel).await;
+        stopper.abort();
+        assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
+        assert_eq!(rx.borrow().resumed_from, 0, "it started over");
+        assert_eq!(part_files(&b.scratch.0), 1, "the old part file went");
+        // The same login continues.
+        let (tx, rx) = progress();
+        copy(&*a.sftp, &*b.sftp, &edited, tx, never())
+            .await
+            .unwrap();
+        assert!(rx.borrow().resumed_from > 0, "the same logins resume");
     }
 
     #[tokio::test]

@@ -105,6 +105,8 @@ pub(crate) struct FakeConnector {
     /// Every connection made, so a test can close one.
     pub(crate) made: Mutex<Vec<Arc<FakeConnection>>>,
     pub(crate) refuse: AtomicBool,
+    /// Files each new connection's server holds, by path.
+    pub(crate) seeded: Mutex<std::collections::BTreeMap<String, FakeFile>>,
     /// Fails logins as an unreachable network would, for a while.
     pub(crate) unreachable: AtomicBool,
     /// Ports other processes hold: a listener on one fails as busy.
@@ -143,6 +145,16 @@ impl SshConnector for FakeConnector {
                 service: Arc::clone(&self.service),
                 ..FakeConnection::default()
             });
+            // Files every new connection's server holds from the start.
+            for (path, file) in self.seeded.lock().unwrap().iter() {
+                connection
+                    .sftp
+                    .store
+                    .files
+                    .lock()
+                    .unwrap()
+                    .insert(path.clone(), file.clone());
+            }
             self.made.lock().unwrap().push(Arc::clone(&connection));
             Ok(connection as Arc<dyn SshConnection>)
         })
@@ -246,7 +258,7 @@ pub(crate) struct FakePart {
     pub(crate) data: Vec<u8>,
     pub(crate) acked: u64,
     /// Size and time of the source it copies.
-    pub(crate) source: (u64, Option<u64>),
+    pub(crate) source: (u64, Option<u64>, String, String),
 }
 
 /// Bytes read from a source and not yet acknowledged by a destination,
@@ -655,7 +667,12 @@ impl crate::ports::SftpPort for FakeSftp {
             if !job.overwrite && store.files.lock().unwrap().contains_key(&job.to) {
                 return Err(crate::ports::SftpError::Exists(job.to.clone()));
             }
-            let now = (source.size, source.modified);
+            let now = (
+                source.size,
+                source.modified,
+                job.from_login.clone(),
+                job.to_login.clone(),
+            );
             let offset = {
                 let mut parts = store.parts.lock().unwrap();
                 let kept = parts

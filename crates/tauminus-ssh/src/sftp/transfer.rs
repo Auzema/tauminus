@@ -167,6 +167,8 @@ pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start,
             } else {
                 None
             };
+            // A record made with other logins is of another source.
+            let recorded = recorded.filter(|(source, _)| source.host == copy_hosts(job));
             let Some((source, (part, acked, _owner))) = recorded else {
                 return Ok(Start::Fresh);
             };
@@ -372,8 +374,16 @@ async fn remove_part(sftp: &Sftp, part: &str) -> Result<(), SftpError> {
 /// Whether `source`, the record of a partial host-to-host copy, was made
 /// for `job`: the same two hosts and the same two files.
 fn copy_is_for(source: &Source, job: &HostCopy) -> bool {
-    source.host == format!("{}\n{}", job.from_host, job.to_host)
-        && source.path == format!("{}\n{}", job.to, job.from)
+    source.host == copy_hosts(job) && source.path == format!("{}\n{}", job.to, job.from)
+}
+
+/// The two hosts of a copy and the logins they resolve to, as its record
+/// keeps them.
+fn copy_hosts(job: &HostCopy) -> String {
+    format!(
+        "{}\n{}\n{}\n{}",
+        job.from_host, job.to_host, job.from_login, job.to_login
+    )
 }
 
 #[cfg(unix)]

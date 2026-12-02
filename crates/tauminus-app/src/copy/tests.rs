@@ -34,6 +34,8 @@ fn job(from: &str, to: &str) -> HostCopy {
         from_host: "db".into(),
         to: to.into(),
         to_host: "web".into(),
+        from_login: String::new(),
+        to_login: String::new(),
         overwrite: true,
         state: "/state".into(),
         resume: true,
@@ -652,4 +654,48 @@ async fn a_symlink_source_replaced_through_another_name_of_its_folder_is_refused
         w.dst.store.files.lock().unwrap().is_empty(),
         "nothing was written"
     );
+}
+
+/// A copy made with `from_login` and `to_login` cut at 1 MiB, leaving a
+/// part file on the destination.
+async fn cut_with(w: &World, from_login: &str, to_login: &str) -> HostCopy {
+    let mut copy_job = job("/srv/a.bin", "/out/a.bin");
+    copy_job.from_login = from_login.into();
+    copy_job.to_login = to_login.into();
+    *w.dst.store.cut_at.lock().unwrap() = Some(MIB as u64);
+    let _ = run(w, &copy_job).await;
+    assert!(w.dst.store.parts.lock().unwrap()["/out/a.bin"].acked > 0);
+    copy_job
+}
+
+#[tokio::test]
+async fn a_copy_continues_a_part_file_only_when_both_logins_are_the_same() {
+    let size = 4 * MIB;
+    // The same logins: it continues.
+    let w = world(pattern(size), Some(9), Some(0o644));
+    let same = cut_with(&w, "source-a", "dest-a").await;
+    let (tx, rx) = channel();
+    copy(&w.src, &w.dst, &same, tx, never()).await.unwrap();
+    assert!(rx.borrow().resumed_from > 0);
+    // The source host was repointed elsewhere: it starts over, and the
+    // part file of the other server is gone, one new one in its place.
+    let w = world(pattern(size), Some(9), Some(0o644));
+    cut_with(&w, "source-a", "dest-a").await;
+    let mut edited = job("/srv/a.bin", "/out/a.bin");
+    edited.from_login = "source-b".into();
+    edited.to_login = "dest-a".into();
+    let (tx, rx) = channel();
+    let moved = copy(&w.src, &w.dst, &edited, tx, never()).await.unwrap();
+    assert_eq!(rx.borrow().resumed_from, 0);
+    assert_eq!(moved, size as u64);
+    assert_eq!(stored(&w, "/out/a.bin").data, pattern(size));
+    // The destination's identity changed: the same.
+    let w = world(pattern(size), Some(9), Some(0o644));
+    cut_with(&w, "source-a", "dest-a").await;
+    let mut edited = job("/srv/a.bin", "/out/a.bin");
+    edited.from_login = "source-a".into();
+    edited.to_login = "dest-b".into();
+    let (tx, rx) = channel();
+    copy(&w.src, &w.dst, &edited, tx, never()).await.unwrap();
+    assert_eq!(rx.borrow().resumed_from, 0);
 }

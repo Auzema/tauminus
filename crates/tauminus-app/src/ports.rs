@@ -1032,6 +1032,12 @@ pub struct HostCopy {
     pub from_host: String,
     pub to: String,
     pub to_host: String,
+    /// What each side's login resolves to (endpoint, jump hosts, proxy,
+    /// authentication, identity): a saved host repointed elsewhere is
+    /// another source, whatever its id. The record of a partial copy keeps
+    /// them, and a copy only continues one made with the same.
+    pub from_login: String,
+    pub to_login: String,
     pub overwrite: bool,
     pub state: std::path::PathBuf,
     /// Continue a partial copy of the same file; off, it starts over.

@@ -2907,3 +2907,39 @@ async fn a_row_that_changes_after_it_was_read_cannot_be_pruned_by_the_old_read()
     assert_eq!(rows.len(), 1, "the new outcome is still unread");
     assert_eq!(rows[0].status, TransferStatus::Completed);
 }
+
+#[test]
+fn a_login_fingerprint_changes_with_the_endpoint_and_the_identity_only() {
+    let same = login_fingerprint(&login("db", "db.internal"));
+    assert_eq!(same, login_fingerprint(&login("db", "db.internal")));
+    assert_ne!(same, login_fingerprint(&edited_endpoint()));
+    assert_ne!(same, login_fingerprint(&edited_identity()));
+    assert_eq!(same.len(), 32);
+}
+
+#[tokio::test]
+async fn a_copy_hands_the_fingerprints_of_both_logins_to_the_adapter() {
+    use crate::fakes::FakeFile;
+    let (connector, files) = files();
+    connector.seeded.lock().unwrap().insert(
+        "/srv/a.bin".into(),
+        FakeFile {
+            data: vec![1; 100],
+            modified: Some(1),
+            mode: Some(0o644),
+        },
+    );
+    let source = files.open(&edited_endpoint(), prompter()).await.unwrap();
+    let dest = files.open(&edited_identity(), prompter()).await.unwrap();
+    files
+        .copy(source, "/srv/a.bin", dest, "/out", true, "/tmp/s".into())
+        .unwrap();
+    let states = settle(&files).await;
+    let made = connector.made.lock().unwrap();
+    let job = made
+        .iter()
+        .find_map(|c| c.sftp.store.opened.lock().unwrap().first().cloned())
+        .unwrap_or_else(|| panic!("the destination was opened: {states:?}"));
+    assert_eq!(job.from_login, login_fingerprint(&edited_endpoint()));
+    assert_eq!(job.to_login, login_fingerprint(&edited_identity()));
+}
