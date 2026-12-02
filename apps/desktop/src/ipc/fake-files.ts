@@ -78,6 +78,8 @@ export interface FakeFilesOptions {
   readonly steps?: number;
   /** Names of files whose first transfer fails half way; a retry goes through. */
   readonly failOnce?: readonly string[];
+  /** A note a cancelled transfer that had moved bytes carries, as when its part file could not be removed. */
+  readonly leftoverOnCancel?: string;
 }
 
 /** A transfer the fake runs: its view and what it needs to land the file. */
@@ -265,7 +267,8 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
   const cancel = (transfer: number): boolean => {
     const job = jobs.get(transfer);
     if (!job || !["queued", "transferring", "paused", "failed"].includes(kind(job))) return false;
-    // The part file goes with it.
+    // The part file goes with it, unless the options say it stayed.
+    const kept = options.leftoverOnCancel !== undefined && (job.view.done ?? 0) > 0;
     job.step = 0;
     set(job, {
       status: { kind: "cancelled" },
@@ -274,6 +277,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       note: null,
       speed: null,
       secondsLeft: null,
+      leftover: kept ? (options.leftoverOnCancel ?? null) : null,
     });
     schedule();
     return true;

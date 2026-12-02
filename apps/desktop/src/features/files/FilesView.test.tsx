@@ -136,6 +136,27 @@ describe("FilesView transfer queue", () => {
   });
 });
 
+describe("FilesView idle rows", () => {
+  it("cancelling a paused row, with nothing else running, shows Cancelled", async () => {
+    const client = fakeFiles({ steps: 50, tickMs: 50 });
+    const store = new FilesStore(client, "db", () => {});
+    await store.open();
+    store.select("remote", "app.log");
+    await store.download();
+    const screen = await render(
+      <div style={{ height: 600 }}>
+        <FilesView store={store} client={client} hostLabel="db" onClose={() => {}} />
+      </div>,
+    );
+    const rows = screen.getByRole("list", { name: "Transfers" });
+    await screen.getByRole("button", { name: "Pause app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Paused");
+    await screen.getByRole("button", { name: "Cancel app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Cancelled");
+    await expect.poll(() => rows.element().textContent).not.toContain("Resume");
+  });
+});
+
 describe("sizeText", () => {
   it("writes sizes as file managers do", () => {
     expect(sizeText(999)).toBe("999 B");

@@ -180,6 +180,79 @@ describe("the queue from the store", () => {
     }
   });
 
+  it("cancelling an idle paused row shows Cancelled with no polling tick", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ steps: 4 });
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.pause(id);
+      // Nothing is active now: polling has stopped. No tick is advanced from here.
+      expect(kinds(store)).toEqual(["paused"]);
+      expect(await store.cancel(id)).toBe(true);
+      expect(kinds(store)).toEqual(["cancelled"]);
+      expect(await store.cancel(id)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancelling an idle failed row shows Cancelled with no polling tick", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ failOnce: ["app.log"] });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(kinds(store)).toEqual(["failed"]);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.cancel(id);
+      expect(kinds(store)).toEqual(["cancelled"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a part file left behind is shown on the cancelled row and stays after later reads", async () => {
+    vi.useFakeTimers();
+    try {
+      const left =
+        "The part file was left on this computer; it is removed or resumed the next time this file is transferred";
+      const store = await queued({ steps: 4, leftoverOnCancel: left });
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.pause(id);
+      await store.cancel(id);
+      expect(store.getSnapshot().transfers[0]?.leftover).toBe(left);
+      await store.refresh();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(kinds(store)).toEqual(["cancelled"]);
+      expect(store.getSnapshot().transfers[0]?.leftover).toBe(left);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("every queue action reads the queue when nothing else is polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ steps: 4, failOnce: ["app.log"] });
+      await vi.advanceTimersByTimeAsync(1500);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      expect(kinds(store)).toEqual(["failed"]);
+      await store.retry(id);
+      expect(["queued", "transferring"]).toContain(kinds(store)[0]);
+      await store.pause(id);
+      expect(kinds(store)).toEqual(["paused"]);
+      await store.resume(id);
+      expect(["queued", "transferring"]).toContain(kinds(store)[0]);
+      await store.cancelGroup([id]);
+      expect(kinds(store)).toEqual(["cancelled"]);
+      await store.clearHistory();
+      expect(store.getSnapshot().transfers).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels a group", async () => {
     vi.useFakeTimers();
     try {
