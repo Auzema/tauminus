@@ -285,6 +285,14 @@ pub(crate) struct Store {
     pub(crate) checkpoints: AtomicUsize,
     /// Paths the fake server resolves to another (links), for `canonicalize`.
     pub(crate) resolves: Mutex<std::collections::BTreeMap<String, String>>,
+    /// Opening a file for reading never answers.
+    pub(crate) stall_open_read: AtomicBool,
+    /// Opening the destination of a copy never answers, once it has made
+    /// its part file (which it removes again when dropped, as the adapter
+    /// does).
+    pub(crate) stall_open_write: AtomicBool,
+    /// Reads never answer.
+    pub(crate) stall_read: AtomicBool,
     /// The server reports no size for a file it opens for reading.
     pub(crate) no_size: AtomicBool,
     /// `canonicalize` never answers.
@@ -337,7 +345,11 @@ impl crate::ports::RemoteRead for FakeReader {
         meter.take(len as usize);
         self.store.reads.lock().unwrap().push((offset, len));
         let delay = *self.store.read_delay.lock().unwrap();
+        let stalled = self.store.stall_read.load(Ordering::SeqCst);
         Box::pin(async move {
+            if stalled {
+                std::future::pending::<()>().await;
+            }
             tokio::time::sleep(delay).await;
             let files = self.store.files.lock().unwrap();
             let data = files.get(&self.entry.name).map_or(&[][..], |f| &f.data[..]);
@@ -605,7 +617,11 @@ impl crate::ports::SftpPort for FakeSftp {
         let store = Arc::clone(&self.store);
         let found = store.files.lock().unwrap().get(path).cloned();
         let unsized_source = store.no_size.load(Ordering::SeqCst);
+        let stalled = store.stall_open_read.load(Ordering::SeqCst);
         Box::pin(async move {
+            if stalled {
+                std::future::pending::<()>().await;
+            }
             if unsized_source {
                 return Err(crate::ports::SftpError::Server(
                     "the source host does not report the file size".into(),
@@ -638,33 +654,49 @@ impl crate::ports::SftpPort for FakeSftp {
                 return Err(crate::ports::SftpError::Exists(job.to.clone()));
             }
             let now = (source.size, source.modified);
-            let mut parts = store.parts.lock().unwrap();
-            let kept = parts
-                .get(&job.to)
-                .filter(|p| {
-                    job.resume
-                        && now.1.is_some()
-                        && p.source == now
-                        && p.acked > 0
-                        && p.acked < source.size
-                })
-                .map(|p| p.acked);
-            let offset = kept.unwrap_or(0);
-            if let Some(acked) = kept
-                && let Some(part) = parts.get_mut(&job.to)
-            {
-                part.data
-                    .truncate(usize::try_from(acked).unwrap_or(usize::MAX));
-            } else {
-                parts.insert(
-                    job.to.clone(),
-                    FakePart {
-                        source: now,
-                        ..FakePart::default()
-                    },
-                );
+            let offset = {
+                let mut parts = store.parts.lock().unwrap();
+                let kept = parts
+                    .get(&job.to)
+                    .filter(|p| {
+                        job.resume
+                            && now.1.is_some()
+                            && p.source == now
+                            && p.acked > 0
+                            && p.acked < source.size
+                    })
+                    .map(|p| p.acked);
+                let offset = kept.unwrap_or(0);
+                if let Some(acked) = kept
+                    && let Some(part) = parts.get_mut(&job.to)
+                {
+                    part.data
+                        .truncate(usize::try_from(acked).unwrap_or(usize::MAX));
+                } else {
+                    parts.insert(
+                        job.to.clone(),
+                        FakePart {
+                            source: now,
+                            ..FakePart::default()
+                        },
+                    );
+                }
+                offset
+            };
+            if store.stall_open_write.load(Ordering::SeqCst) {
+                // The adapter's guard: a part file this try made goes when
+                // the open is dropped; one it continues stays.
+                struct Made(Arc<Store>, String, bool);
+                impl Drop for Made {
+                    fn drop(&mut self) {
+                        if self.2 {
+                            self.0.parts.lock().unwrap().remove(&self.1);
+                        }
+                    }
+                }
+                let _guard = Made(Arc::clone(&store), job.to.clone(), offset == 0);
+                std::future::pending::<()>().await;
             }
-            drop(parts);
             Ok(Arc::new(FakeWriter {
                 store,
                 job: job.clone(),

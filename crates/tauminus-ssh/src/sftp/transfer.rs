@@ -840,6 +840,68 @@ async fn open_resumable(
     Some(handle)
 }
 
+/// Closes an open remote handle, and removes the part file a try made, when
+/// the future that holds it is dropped before it finishes: a pause or a
+/// cancel does not wait for the steps that open a destination, and must not
+/// leave a handle or an unrecorded part file behind. The cleanup runs in the
+/// background.
+pub(super) struct OpenGuard {
+    sftp: Sftp,
+    handle: std::sync::Mutex<Option<String>>,
+    part: Option<String>,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl OpenGuard {
+    /// Guards the part file `part`, if the open makes one.
+    pub(super) fn new(sftp: &Sftp, part: Option<&str>) -> Self {
+        Self {
+            sftp: sftp.clone(),
+            handle: std::sync::Mutex::new(None),
+            part: part.map(str::to_owned),
+            armed: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+
+    /// The handle the open got, to close.
+    pub(super) fn set_handle(&self, handle: &str) {
+        *self
+            .handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle.to_owned());
+    }
+
+    /// The open finished: what it opened is the caller's now.
+    pub(super) fn disarm(&self) {
+        self.armed.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        if !self.armed.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let handle = self
+            .handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let (sftp, part) = (self.sftp.clone(), self.part.take());
+        runtime.spawn(async move {
+            if let Some(handle) = handle {
+                let _ = sftp.raw.close(handle.as_str()).await;
+            }
+            if let Some(part) = part {
+                let _ = sftp.raw.remove(part.as_str()).await;
+            }
+        });
+    }
+}
+
 /// A new partial upload under an unguessable name, created exclusively so
 /// a link planted there is refused, and its records.
 async fn fresh_part(
@@ -852,6 +914,9 @@ async fn fresh_part(
     use rand::RngExt;
     let tag: u64 = rand::rng().random();
     let part = format!("{remote}{PART}-{tag:016x}");
+    // From before the open request goes out: a drop while its reply is on
+    // the way must still remove the file the server may be making.
+    let guard = OpenGuard::new(sftp, Some(&part));
     remove_if_file(record).await?;
     remove_if_file(part_record).await?;
     let private = FileAttributes {
@@ -868,6 +933,7 @@ async fn fresh_part(
         .await
         .map_err(server_error)?
         .handle;
+    guard.set_handle(&handle);
     let owner = sftp
         .raw
         .fstat(handle.as_str())
@@ -891,10 +957,12 @@ async fn fresh_part(
     .await;
     if let Err(error) = saved {
         // No record names the new part file: it must not outlive the try.
+        guard.disarm();
         let _ = sftp.raw.close(handle.as_str()).await;
         let _ = sftp.raw.remove(part.as_str()).await;
         return Err(error);
     }
+    guard.disarm();
     Ok((part, handle, 0, owner))
 }
 

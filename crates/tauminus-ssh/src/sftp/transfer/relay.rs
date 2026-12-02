@@ -20,7 +20,7 @@ use tauminus_app::ports::{
 use tauminus_domain::{Source, Start, copy_mode, plan};
 
 use super::{
-    PartRecord, fresh_part, is_part_name, open_resumable, owner_path, read_part_record,
+    OpenGuard, PartRecord, fresh_part, is_part_name, open_resumable, owner_path, read_part_record,
     read_record, read_remote, record_name, remove_if_file, resumable, with_suffix, write_owner,
 };
 use crate::sftp::{Sftp, base_name, is_eof, server_error};
@@ -187,25 +187,35 @@ pub(in crate::sftp) async fn open_write(
         }
         _ => None,
     };
-    let (part, handle, offset, owner) = if let Some(kept) = kept {
+    // A dropped open (a pause or a cancel) closes the handle, and removes
+    // the part file only when this try made it: one it continues stays.
+    let (part, handle, offset, owner, guard) = if let Some(kept) = kept {
+        let guard = OpenGuard::new(&sftp, None);
+        guard.set_handle(&kept.1);
         // A resumed part file is now this run's to discard. When that
         // cannot be written the handle is closed, not left open.
         if let Err(error) = write_owner(&record, job.owner).await {
+            guard.disarm();
             let _ = sftp.raw.close(kept.1.as_str()).await;
             return Err(error);
         }
-        kept
+        (kept.0, kept.1, kept.2, kept.3, guard)
     } else {
         if let Some((_, (old, _, _))) = &recorded
             && is_part_name(old, &job.to)
         {
             let _ = sftp.raw.remove(old.as_str()).await;
         }
-        fresh_part(&sftp, (&job.to, job.owner), &record, &part_record, &now).await?
+        let (part, handle, offset, owner) =
+            fresh_part(&sftp, (&job.to, job.owner), &record, &part_record, &now).await?;
+        let guard = OpenGuard::new(&sftp, Some(&part));
+        guard.set_handle(&handle);
+        (part, handle, offset, owner, guard)
     };
     let existing_mode = existing
         .filter(|e| !e.is_symlink())
         .and_then(|e| e.permissions);
+    guard.disarm();
     Ok(Arc::new(Writer {
         sftp,
         job: job.clone(),
@@ -260,10 +270,9 @@ impl Writer {
         self.ended.store(true, Ordering::Relaxed);
     }
 
-    /// Fails unless the open part file has no more access than `mode`.
-    /// A file made private (0600) and left so by a server that refuses the
-    /// change is fine for any mode that includes owner read and write, and
-    /// nothing else is.
+    /// Fails unless the open part file has no more access than `mode`,
+    /// special bits included. The file's own report is the only proof: no
+    /// report means no copy, and the part file stays for a resume.
     async fn verify_mode(&self, handle: &str, mode: u32) -> Result<(), SftpError> {
         let actual = self
             .sftp
@@ -271,16 +280,8 @@ impl Writer {
             .fstat(handle)
             .await
             .ok()
-            .and_then(|a| a.attrs.permissions)
-            .map(|p| p & 0o777)
-            .or((mode & 0o600 == 0o600).then_some(0o600));
-        if actual.is_some_and(|actual| actual & !mode == 0) {
-            return Ok(());
-        }
-        Err(SftpError::Server(format!(
-            "the destination host would not set the file's mode to {mode:04o}, \
-             so the copy was not published"
-        )))
+            .and_then(|a| a.attrs.permissions);
+        check_mode(actual, mode)
     }
 
     async fn save(&self) -> std::io::Result<()> {
@@ -447,5 +448,49 @@ impl RemoteWrite for Writer {
                 self.forget().await;
             }
         })
+    }
+}
+
+/// Whether the permission bits a server reports for the part file (all of
+/// them: setuid, setgid and sticky too) are within `requested`.
+fn check_mode(actual: Option<u32>, requested: u32) -> Result<(), SftpError> {
+    let Some(actual) = actual.map(|p| p & 0o7777) else {
+        return Err(SftpError::Server(format!(
+            "the destination host did not confirm the file's mode, so the copy \
+             (asked to be {requested:04o}) was not published"
+        )));
+    };
+    if actual & !requested == 0 {
+        return Ok(());
+    }
+    Err(SftpError::Server(format!(
+        "the destination host would not set the file's mode to {requested:04o} \
+         (it is {actual:04o}), so the copy was not published"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mode_must_be_confirmed_and_no_wider_than_asked() {
+        assert!(check_mode(Some(0o600), 0o600).is_ok());
+        assert!(
+            check_mode(Some(0o100_400), 0o644).is_ok(),
+            "the file type is not a mode"
+        );
+        assert!(check_mode(Some(0o400), 0o644).is_ok(), "narrower is fine");
+        // Wider, by a permission bit or by a special bit.
+        assert!(check_mode(Some(0o600), 0o400).is_err());
+        assert!(check_mode(Some(0o4600), 0o600).is_err(), "setuid is wider");
+        assert!(check_mode(Some(0o2600), 0o600).is_err(), "setgid is wider");
+        assert!(check_mode(Some(0o1600), 0o600).is_err(), "sticky is wider");
+        assert!(check_mode(Some(0o4600), 0o4755).is_ok());
+        // No report: nothing is assumed.
+        let Err(SftpError::Server(why)) = check_mode(None, 0o600) else {
+            panic!("an omitted mode must fail");
+        };
+        assert!(why.contains("did not confirm"), "{why}");
     }
 }

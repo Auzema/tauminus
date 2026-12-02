@@ -1438,6 +1438,78 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn a_pause_while_the_source_is_being_opened_frees_the_slot_and_a_resume_goes_on() {
+        let (connector, files, from, to) = two_hosts(5000).await;
+        files.set_limits(limits(1));
+        let src = side(&connector, 0);
+        src.sftp.store.stall_open_read.store(true, Ordering::SeqCst);
+        let id = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, id, |t| t.status == TransferStatus::Transferring).await;
+        // Another transfer waits for the one slot.
+        let waiting = files
+            .upload(
+                to,
+                Path::new("/tmp/other.bin"),
+                "/out",
+                true,
+                "/tmp/s".into(),
+            )
+            .unwrap();
+        files.pause(id).unwrap();
+        // Paused at once, though the open would never have answered.
+        until(&files, id, |t| t.status == TransferStatus::Paused).await;
+        until(&files, waiting, |t| t.status == TransferStatus::Completed).await;
+        src.sftp
+            .store
+            .stall_open_read
+            .store(false, Ordering::SeqCst);
+        files.resume(id).unwrap();
+        until(&files, id, |t| t.status == TransferStatus::Completed).await;
+        assert!(
+            side(&connector, 1)
+                .sftp
+                .store
+                .parts
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_while_the_destination_is_being_opened_frees_the_slot_and_the_key() {
+        let (connector, files, from, to) = two_hosts(5000).await;
+        files.set_limits(limits(1));
+        let dst = side(&connector, 1);
+        dst.sftp
+            .store
+            .stall_open_write
+            .store(true, Ordering::SeqCst);
+        let id = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, id, |t| {
+            t.status == TransferStatus::Transferring
+                && !dst.sftp.store.opened.lock().unwrap().is_empty()
+        })
+        .await;
+        assert!(files.cancel(id));
+        until(&files, id, |t| t.status == TransferStatus::Cancelled).await;
+        assert!(dst.sftp.store.parts.lock().unwrap().is_empty());
+        dst.sftp
+            .store
+            .stall_open_write
+            .store(false, Ordering::SeqCst);
+        // The key and the slot are free: the same copy runs.
+        let again = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, again, |t| t.status == TransferStatus::Completed).await;
+    }
+
+    #[tokio::test]
     async fn two_copies_to_one_target_are_not_queued_together() {
         let (_, files, from, to) = two_hosts(10).await;
         files

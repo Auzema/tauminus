@@ -32,6 +32,10 @@
 //! within the same second as its opening time cannot be told from the
 //! file that was opened (SFTP gives times in seconds).
 //!
+//! A pause or a cancel is taken at every step before the bytes move too:
+//! the check of the destination, opening the source and opening the
+//! destination (see the notes in `copy_within`).
+//!
 //! Once the bytes are all written, `finish` is not cancellable: it is a
 //! few requests that set the mode and time and rename, and a cancel that
 //! arrives meanwhile is seen after it, with the file fully in place.
@@ -120,13 +124,28 @@ async fn copy_within(
             Ok(false) | Err(_) => {}
         }
     }
-    let reader = from.open_read(&job.from).await?;
+    // The opening steps are requests of up to 30 s each, and a pause or a
+    // cancel must not wait for them. An open that loses the race is
+    // dropped, and the adapter's guards close what it had opened and remove
+    // the part file it had made. The reader is closed in the background.
+    let reader = tokio::select! {
+        reader = from.open_read(&job.from) => reader?,
+        _ = cancel.changed() => return Err(SftpError::Cancelled),
+    };
     let entry = reader.entry().clone();
-    let writer = match to.open_write(job, &entry).await {
-        Ok(writer) => writer,
-        Err(error) => {
+    let opened = tokio::select! {
+        writer = to.open_write(job, &entry) => Some(writer),
+        _ = cancel.changed() => None,
+    };
+    let writer = match opened {
+        Some(Ok(writer)) => writer,
+        Some(Err(error)) => {
             reader.close().await;
             return Err(error);
+        }
+        None => {
+            tokio::spawn(async move { reader.close().await });
+            return Err(SftpError::Cancelled);
         }
     };
     let outcome = tokio::select! {

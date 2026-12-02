@@ -1564,6 +1564,61 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn special_bits_of_the_source_are_not_propagated() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), MIB).await;
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o4755),
+        )
+        .unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "target"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        let mode = std::fs::metadata(b.scratch.path("target"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o755, "no setuid on the copy");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_open_leaves_no_part_file_and_no_handle_however_far_it_got() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), MIB).await;
+        let reader = a.sftp.open_read(&a.remote("source")).await.unwrap();
+        let entry = reader.entry().clone();
+        let copy_job = job(&a, &b, "source", "target");
+        // Drop the open after longer and longer waits: some land before the
+        // part file exists, some after it was made and before it was
+        // recorded, some after it all.
+        for micros in [0_u64, 100, 300, 600, 1000, 2000, 4000, 8000, 20_000] {
+            let opening = b.sftp.open_write(&copy_job, &entry);
+            // An open that finished in time is the copy's: it ends it.
+            if let Ok(Ok(writer)) =
+                tokio::time::timeout(Duration::from_micros(micros), opening).await
+            {
+                writer.abort(false).await;
+            }
+            // The background cleanup of a guard.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(part_files(&b.scratch.0), 0, "after {micros} us");
+        }
+        reader.close().await;
+    }
+
+    #[tokio::test]
     async fn a_discard_removes_the_part_file_on_the_destination() {
         let (Some(a), Some(b)) = (setup().await, setup().await) else {
             return;

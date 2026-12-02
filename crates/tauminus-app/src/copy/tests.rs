@@ -506,3 +506,105 @@ async fn a_source_that_reports_no_size_is_refused_before_the_destination_is_open
     assert!(w.dst.store.parts.lock().unwrap().is_empty());
     assert!(w.dst.store.files.lock().unwrap().is_empty());
 }
+
+/// Runs `copy` and drops its cancel sender after `after`; returns how long
+/// the copy took to end and what it said.
+async fn cancelled_after(
+    w: &World,
+    copy_job: &HostCopy,
+    after: Duration,
+) -> (Duration, Result<u64, SftpError>) {
+    let (stop, cancel) = watch::channel(());
+    let started = tokio::time::Instant::now();
+    let stopper = async {
+        tokio::time::sleep(after).await;
+        drop(stop);
+    };
+    let (result, ()) = tokio::join!(copy(&w.src, &w.dst, copy_job, channel().0, cancel), stopper);
+    (started.elapsed(), result)
+}
+
+/// A copy cut at 1 MiB, so a resumable part file waits on the destination.
+async fn with_resumable_part(size: usize) -> (World, HostCopy) {
+    let w = world(pattern(size), Some(9), Some(0o644));
+    let copy_job = job("/srv/a.bin", "/out/a.bin");
+    *w.dst.store.cut_at.lock().unwrap() = Some(MIB as u64);
+    let _ = run(&w, &copy_job).await;
+    assert!(w.dst.store.parts.lock().unwrap()["/out/a.bin"].acked > 0);
+    w.src.store.closed_reads.store(0, Ordering::SeqCst);
+    (w, copy_job)
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_source_is_being_opened_ends_the_copy_at_once() {
+    let w = world(pattern(MIB), Some(9), Some(0o644));
+    w.src.store.stall_open_read.store(true, Ordering::SeqCst);
+    let (took, result) = cancelled_after(
+        &w,
+        &job("/srv/a.bin", "/out/a.bin"),
+        Duration::from_millis(30),
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert!(
+        w.dst.store.opened.lock().unwrap().is_empty(),
+        "the destination was never opened"
+    );
+    assert!(w.dst.store.parts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_destination_is_being_opened_leaves_no_part_file() {
+    let w = world(pattern(MIB), Some(9), Some(0o644));
+    w.dst.store.stall_open_write.store(true, Ordering::SeqCst);
+    let (took, result) = cancelled_after(
+        &w,
+        &job("/srv/a.bin", "/out/a.bin"),
+        Duration::from_millis(30),
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert!(
+        w.dst.store.parts.lock().unwrap().is_empty(),
+        "no new part file"
+    );
+    // The reader is closed, in the background.
+    for _ in 0..100 {
+        if w.src.store.closed_reads.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(w.src.store.closed_reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_resumable_part_file_survives_a_cancel_while_the_destination_is_being_opened() {
+    let (w, copy_job) = with_resumable_part(3 * MIB).await;
+    w.dst.store.stall_open_write.store(true, Ordering::SeqCst);
+    let (took, result) = cancelled_after(&w, &copy_job, Duration::from_millis(30)).await;
+    assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert!(
+        w.dst.store.parts.lock().unwrap().contains_key("/out/a.bin"),
+        "the part file that existed before is kept"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_tail_check_keeps_the_resumable_part_file() {
+    let (w, copy_job) = with_resumable_part(3 * MIB).await;
+    // The tail check reads the source: it never answers.
+    w.src.store.stall_read.store(true, Ordering::SeqCst);
+    let (took, result) = cancelled_after(&w, &copy_job, Duration::from_millis(30)).await;
+    assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert!(w.dst.store.parts.lock().unwrap().contains_key("/out/a.bin"));
+    assert_eq!(
+        w.src.store.closed_reads.load(Ordering::SeqCst),
+        1,
+        "handles closed"
+    );
+}
