@@ -27,12 +27,14 @@ serde.workspace = true
 serde_json.workspace = true
 tauminus-app.workspace = true
 tauminus-domain.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 
 # The command history: SQLite with FTS5, encrypted page by page with
 # SQLCipher, built from source with a vendored OpenSSL so every platform
-# runs the same cipher code.
-rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
+# runs the same cipher code. The `hooks` feature adds only rusqlite code (no new
+# crate and no C flag): the state store uses its progress handler to interrupt
+# a runaway statement.
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl", "hooks"] }
 # Entries recorded while the vault is locked are sealed to an X25519 key
 # (ECIES: ephemeral key, HKDF-SHA256, XChaCha20-Poly1305). curve25519-dalek,
 # hkdf, and sha2 are already in the tree through russh.
@@ -59,6 +61,7 @@ windows-native-keyring-store = "1.1.0"
 zbus-secret-service-keyring-store = { version = "1.0.1", default-features = false, features = ["rt-async-io-crypto-rust"] }
 
 [dev-dependencies]
+tauminus-app = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing-subscriber.workspace = true
 

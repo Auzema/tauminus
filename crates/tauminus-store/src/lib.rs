@@ -19,6 +19,7 @@ mod keychain;
 mod recordings;
 mod sealed_stream;
 mod snippets;
+pub mod state;
 mod triggers;
 mod trust;
 pub mod vault;
