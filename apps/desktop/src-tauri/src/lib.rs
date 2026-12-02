@@ -32,6 +32,7 @@ mod tmux;
 mod triggers;
 mod update;
 mod vault;
+mod workspaces;
 mod zmodem;
 
 use std::sync::Arc;
@@ -99,6 +100,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         projects::project_remove,
         projects::project_move,
         projects::project_check,
+        workspaces::workspace_load,
+        workspaces::workspace_save,
+        workspaces::workspace_import_legacy,
+        workspaces::workspace_on_close,
+        workspaces::workspace_closed,
         triggers::trigger_defaults_save,
         triggers::trigger_pattern_check,
         triggers::trigger_prepare,
@@ -286,6 +292,25 @@ fn manage_settings<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::pat
     });
 }
 
+/// The current workspace in `state.db`. It reads the saved hosts to tell
+/// a pane whose host is gone; without them no pane is marked so.
+fn manage_workspaces<R: tauri::Runtime>(app: &tauri::App<R>) {
+    let store = app.state::<settings::StateDb>().store.clone();
+    let hosts = match &*app.state::<hosts::Hosts>() {
+        hosts::Hosts::Ready(book) => Some(Arc::clone(book)),
+        hosts::Hosts::Unavailable(_) => None,
+    };
+    app.manage(match store {
+        Ok(state) => workspaces::WorkspacesState::Ready(tauminus_app::workspaces::Workspaces::new(
+            state,
+            Arc::new(tauminus_store::JsonPaneTrees),
+            hosts,
+        )),
+        Err(why) => workspaces::WorkspacesState::Unavailable(why),
+    });
+    app.manage(workspaces::CloseGate::default());
+}
+
 /// The projects, in `projects.json`. They need the saved hosts to tell a
 /// project whose host is gone, so a damaged `hosts.json` leaves them
 /// unavailable too. A damaged `projects.json` is kept as it is.
@@ -414,6 +439,7 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     if let Ok(book) = app.state::<settings::Settings>().book() {
         files::apply_settings(book, &app.state::<Arc<tauminus_app::Files>>());
     }
+    manage_workspaces(app);
     let vault = open_vault(app, &config_dir);
     manage_projects(
         app,
@@ -643,6 +669,35 @@ pub fn run() -> anyhow::Result<()> {
                 let handle = app.handle().clone();
                 let this = window.clone();
                 window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        // Every request waits for the save: the first asks
+                        // the view to send its last change, writes what is
+                        // pending and then closes the window; a request made
+                        // meanwhile changes nothing.
+                        api.prevent_close();
+                        let Some(asked) = handle.state::<workspaces::CloseGate>().begin() else {
+                            return;
+                        };
+                        let handle = handle.clone();
+                        let window = this.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if asked {
+                                handle
+                                    .state::<workspaces::CloseGate>()
+                                    .answered(workspaces::CLOSE_WAIT)
+                                    .await;
+                            }
+                            if let workspaces::WorkspacesState::Ready(workspaces) =
+                                &*handle.state::<workspaces::WorkspacesState>()
+                                && let Err(error) = workspaces.flush().await
+                            {
+                                tracing::warn!(%error, "the workspace could not be saved");
+                            }
+                            if let Err(error) = window.destroy() {
+                                tracing::warn!(%error, "the window could not be closed");
+                            }
+                        });
+                    }
                     if let tauri::WindowEvent::Focused(focused) = event {
                         handle.state::<notices::Notices>().set_focused(*focused);
                     }

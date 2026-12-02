@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 
 import { Root } from "@/app/Root.tsx";
 import { openSettingsStorage } from "@/app/settings-storage.ts";
+import { importLegacyWorkspaces } from "@/features/workspace/persist.ts";
 import { AppShell } from "@/app/shell.ts";
 import {
   type ForwardSpec,
@@ -26,6 +27,7 @@ import {
   textClipboard,
   updatesClient,
   vaultClient,
+  workspacesClient,
 } from "@/ipc/index.ts";
 import "@/app/styles.css";
 
@@ -84,9 +86,14 @@ const shell = new AppShell({
 });
 // The theme and the other appearance settings apply before the first paint.
 await shell.settings.load();
-// Restore last workspace needs the saved workspaces of M4-11; until then both launch modes open a terminal.
-shell.workspace.newTab();
-void shell.hosts.load();
+// The old saved workspaces move into `state.db` once. Then the tabs the
+// backend kept open again, unless the person chose a new terminal at
+// launch, and every change to them is saved.
+const workspaces = await workspacesClient();
+void importLegacyWorkspaces(safeLocalStorage(), workspaces).then((notice) => {
+  if (notice) shell.hosts.notify(notice);
+});
+await shell.restoreWorkspace(workspaces, shell.settings.launchMode === "restore");
 void shell.snippets?.load();
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));
 void shell.triggers?.load();

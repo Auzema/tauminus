@@ -282,7 +282,6 @@ test("follows the system theme when the OS switches", async ({ page }) => {
 for (const [command, name] of [
   ["Snippets", "Snippets"],
   ["Highlight sets and triggers", "Highlight sets"],
-  ["Workspaces", "Workspaces"],
 ] as const) {
   test(`a dialog opened from the palette keeps focus: ${name}`, async ({ page }) => {
     await page.goto("/");

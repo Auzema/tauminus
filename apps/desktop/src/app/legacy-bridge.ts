@@ -15,7 +15,6 @@ export type LegacyDialog =
   | "history"
   | "forwards"
   | "snippets"
-  | "workspaces"
   | "serial"
   | "recordings"
   | "triggers"

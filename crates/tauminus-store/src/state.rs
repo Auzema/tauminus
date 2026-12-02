@@ -78,9 +78,10 @@ use tauminus_app::state::{
     DeviceClass, InventoryCacheRecord, MAX_ID_BYTES, MAX_INVENTORY_BYTES, MAX_INVENTORY_HOSTS,
     MAX_LAYOUT_BYTES, MAX_MAPPINGS, MAX_NAME_BYTES, MAX_PANE_TREE_BYTES, MAX_PATH_BYTES,
     MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTING_BYTES,
-    MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, QuarantineNotice, RecentRecord, SessionRecord,
-    StateError, StateStore, TabRecord, WorkspaceRecord, check_inventory, check_key, check_layout,
-    check_lookup, check_pane_tree, check_replacement, check_seen, check_setting,
+    MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, QuarantineNotice, RecentRecord,
+    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet, check_import,
+    check_inventory, check_key, check_layout, check_lookup, check_pane_tree, check_seen, check_set,
+    check_setting,
 };
 
 mod files;
@@ -936,6 +937,64 @@ fn upsert_pane_tree(tx: &Transaction<'_>, tab_id: &str, tree: &str) -> Result<()
     Ok(())
 }
 
+/// Bytes a set holds, for the writer's queue budget.
+fn set_bytes(set: &WorkspaceSet) -> usize {
+    len(&set.workspace.id)
+        + len(&set.workspace.name)
+        + opt(set.workspace.active_tab.as_deref())
+        + set.tabs.iter().map(tab_bytes).sum::<usize>()
+        + set
+            .pane_trees
+            .iter()
+            .map(|(id, tree)| len(id) + len(tree))
+            .sum::<usize>()
+        + set
+            .selections
+            .iter()
+            .map(|s| len(&s.project_id) + len(&s.tab_id))
+            .sum::<usize>()
+}
+
+/// Writes a checked set inside `tx`: the row, then the tabs (the old ones go
+/// first, their trees by cascade), the trees and the selections. A tab id
+/// another workspace holds is refused.
+fn write_set(tx: &Transaction<'_>, set: &WorkspaceSet) -> Result<(), StateError> {
+    upsert_workspace(tx, &set.workspace)?;
+    db(tx.execute(
+        "DELETE FROM project_selections WHERE workspace_id = ?1",
+        [&set.workspace.id],
+    ))?;
+    db(tx.execute(
+        "DELETE FROM tabs WHERE workspace_id = ?1",
+        [&set.workspace.id],
+    ))?;
+    for tab in &set.tabs {
+        if exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab.id)? {
+            return Err(StateError::Invalid {
+                what: "tab id",
+                why: "another workspace uses it",
+            });
+        }
+        upsert_tab(tx, tab)?;
+    }
+    for (tab_id, tree) in &set.pane_trees {
+        upsert_pane_tree(tx, tab_id, tree)?;
+    }
+    for selection in &set.selections {
+        db(tx.execute(
+            "INSERT INTO project_selections (workspace_id, project_id, tab_id) VALUES (?1, ?2, ?3)",
+            params![set.workspace.id, selection.project_id, selection.tab_id],
+        ))?;
+    }
+    Ok(())
+}
+
+/// Rows in `table`. O(rows), the table being bounded.
+fn count(tx: &Transaction<'_>, table: &str) -> Result<usize, StateError> {
+    let rows: i64 = db(tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)))?;
+    Ok(usize::try_from(rows).unwrap_or(usize::MAX))
+}
+
 /// Loads tab rows, at most `limit`; one more is [`StateError::Limit`]. The
 /// port calls it with `MAX_TABS`, ADR 0042's read-back bound; the 10 000-row
 /// timing test calls it with a larger `limit`. One workspace's tabs come in
@@ -1028,6 +1087,13 @@ impl StateStore for SqliteStateStore {
                 if !exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab.id)? {
                     room(tx, "tabs", MAX_TABS, "tabs")?;
                 }
+                // A tab that moves to another project or workspace, or out
+                // of a project, is no longer selected where it was.
+                db(tx.execute(
+                    "DELETE FROM project_selections
+                     WHERE tab_id = ?1 AND (project_id IS NOT ?2 OR workspace_id IS NOT ?3)",
+                    params![tab.id, tab.project_id, tab.workspace_id],
+                ))?;
                 upsert_tab(tx, &tab)
             })
         })
@@ -1044,49 +1110,109 @@ impl StateStore for SqliteStateStore {
         self.run(|conn| load_tabs(conn, None, MAX_TABS))
     }
 
-    fn replace_workspace(
-        &self,
-        workspace: WorkspaceRecord,
-        tabs: Vec<TabRecord>,
-        pane_trees: Vec<(String, String)>,
-    ) -> BoxFuture<'_, Result<(), StateError>> {
-        early!(check_replacement(&workspace, &tabs, &pane_trees));
-        let bytes = len(&workspace.id)
-            + len(&workspace.name)
-            + opt(workspace.active_tab.as_deref())
-            + tabs.iter().map(tab_bytes).sum::<usize>()
-            + pane_trees
-                .iter()
-                .map(|(id, tree)| len(id) + len(tree))
-                .sum::<usize>();
-        self.run_sized(bytes, move |conn| {
+    fn save_workspace(&self, set: WorkspaceSet) -> BoxFuture<'_, Result<(), StateError>> {
+        early!(check_set(&set));
+        self.run_sized(set_bytes(&set), move |conn| {
             write(conn, |tx| {
-                if !exists(tx, "SELECT 1 FROM workspaces WHERE id = ?1", &workspace.id)? {
+                if !exists(
+                    tx,
+                    "SELECT 1 FROM workspaces WHERE id = ?1",
+                    &set.workspace.id,
+                )? {
                     room(tx, "workspaces", MAX_WORKSPACES, "workspaces")?;
                 }
-                upsert_workspace(tx, &workspace)?;
-                // The old tabs go, and their pane trees with them.
-                db(tx.execute("DELETE FROM tabs WHERE workspace_id = ?1", [&workspace.id]))?;
-                // What remains belongs to other workspaces.
-                let others: i64 = db(tx.query_row("SELECT COUNT(*) FROM tabs", [], |r| r.get(0)))?;
-                if usize::try_from(others).unwrap_or(usize::MAX) + tabs.len() > MAX_TABS {
+                // What remains after this workspace's tabs belongs to others.
+                let own: i64 = db(tx.query_row(
+                    "SELECT COUNT(*) FROM tabs WHERE workspace_id = ?1",
+                    [&set.workspace.id],
+                    |r| r.get(0),
+                ))?;
+                let others =
+                    count(tx, "tabs")?.saturating_sub(usize::try_from(own).unwrap_or(usize::MAX));
+                if others + set.tabs.len() > MAX_TABS {
                     return Err(StateError::Limit {
                         what: "tabs",
                         max: MAX_TABS,
                     });
                 }
-                for tab in &tabs {
-                    if exists(tx, "SELECT 1 FROM tabs WHERE id = ?1", &tab.id)? {
+                write_set(tx, &set)
+            })
+        })
+    }
+
+    fn project_selections(
+        &self,
+        workspace_id: String,
+    ) -> BoxFuture<'_, Result<Vec<ProjectSelectionRecord>, StateError>> {
+        early!(check_lookup("key", &workspace_id));
+        self.run_sized(len(&workspace_id), move |conn| {
+            let sql = format!(
+                "SELECT project_id, tab_id, {} FROM project_selections
+                 WHERE workspace_id = ?1 ORDER BY project_id LIMIT {}",
+                over(&[("project_id", MAX_ID_BYTES), ("tab_id", MAX_ID_BYTES)]),
+                MAX_TABS + 1
+            );
+            let mut statement = db(conn.prepare_cached(&sql))?;
+            let rows = db(statement.query_map([&workspace_id], |r| {
+                check_over(r, 2)?;
+                Ok(ProjectSelectionRecord {
+                    project_id: r.get(0)?,
+                    tab_id: r.get(1)?,
+                })
+            }))?;
+            capped(rows, MAX_TABS, "project selections")
+        })
+    }
+
+    fn import_workspaces(
+        &self,
+        sets: Vec<WorkspaceSet>,
+        marker: (String, String),
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        early!(check_import(&sets, &marker));
+        let bytes = sets.iter().map(set_bytes).sum::<usize>() + len(&marker.0) + len(&marker.1);
+        self.run_sized(bytes, move |conn| {
+            write(conn, |tx| {
+                // In this transaction: of two overlapping imports, one commits.
+                if exists(tx, "SELECT 1 FROM device_settings WHERE id = ?1", &marker.0)? {
+                    return Err(StateError::Invalid {
+                        what: "import marker",
+                        why: "an import already ran",
+                    });
+                }
+                for set in &sets {
+                    if exists(
+                        tx,
+                        "SELECT 1 FROM workspaces WHERE id = ?1",
+                        &set.workspace.id,
+                    )? {
                         return Err(StateError::Invalid {
-                            what: "tab id",
-                            why: "another workspace uses it",
+                            what: "workspace id",
+                            why: "it already exists",
                         });
                     }
-                    upsert_tab(tx, tab)?;
                 }
-                for (tab_id, tree) in &pane_trees {
-                    upsert_pane_tree(tx, tab_id, tree)?;
+                if count(tx, "workspaces")? + sets.len() > MAX_WORKSPACES {
+                    return Err(StateError::Limit {
+                        what: "workspaces",
+                        max: MAX_WORKSPACES,
+                    });
                 }
+                let adding: usize = sets.iter().map(|set| set.tabs.len()).sum();
+                if count(tx, "tabs")? + adding > MAX_TABS {
+                    return Err(StateError::Limit {
+                        what: "tabs",
+                        max: MAX_TABS,
+                    });
+                }
+                room(tx, "device_settings", MAX_SETTINGS, "settings")?;
+                for set in &sets {
+                    write_set(tx, set)?;
+                }
+                db(tx.execute(
+                    "INSERT INTO device_settings (id, value) VALUES (?1, ?2)",
+                    params![marker.0, marker.1],
+                ))?;
                 Ok(())
             })
         })

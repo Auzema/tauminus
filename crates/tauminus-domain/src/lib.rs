@@ -34,6 +34,7 @@ mod tmux_control;
 mod transfer;
 mod trigger;
 pub mod trzsz;
+pub mod workspace;
 mod zmodem;
 
 pub use flow::{FlowControl, FlowSignal, Watermarks};

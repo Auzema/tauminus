@@ -1,0 +1,629 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+
+use tauminus_domain::{Host, HostName, Inventory, Label};
+
+use crate::ports::{BoxFuture, HostStore, StoreError};
+use crate::state::MemoryStateStore;
+
+use super::*;
+
+/// Keeps each encoded tree in a table and hands out its key.
+#[derive(Default)]
+struct TableCodec(StdMutex<HashMap<String, PaneTree>>);
+
+impl PaneTreeCodec for TableCodec {
+    fn encode(&self, tree: &PaneTree) -> String {
+        let mut table = self.0.lock().unwrap();
+        let key = format!("tree-{}", table.len());
+        table.insert(key.clone(), tree.clone());
+        key
+    }
+
+    fn decode(&self, text: &str) -> Result<PaneTree, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(text)
+            .cloned()
+            .ok_or_else(|| format!("no tree called {text}"))
+    }
+}
+
+#[derive(Default)]
+struct MemoryHosts(StdMutex<Option<Inventory>>);
+
+impl HostStore for MemoryHosts {
+    fn load(&self) -> BoxFuture<'_, Result<Inventory, StoreError>> {
+        let inventory = self.0.lock().unwrap().clone().unwrap_or_default();
+        Box::pin(async move { Ok(inventory) })
+    }
+
+    fn save<'a>(&'a self, inventory: &'a Inventory) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            *self.0.lock().unwrap() = Some(inventory.clone());
+            Ok(())
+        })
+    }
+
+    fn new_id(&self) -> String {
+        "x".to_owned()
+    }
+}
+
+struct Rig {
+    state: Arc<MemoryStateStore>,
+    workspaces: Workspaces,
+}
+
+async fn rig() -> Rig {
+    let state = Arc::new(MemoryStateStore::new());
+    let hosts = Arc::new(
+        HostBook::open(Arc::new(MemoryHosts::default()))
+            .await
+            .unwrap(),
+    );
+    let web = Host::new(
+        HostId::parse("web").unwrap(),
+        Label::parse("web").unwrap(),
+        HostName::parse("web.example.com").unwrap(),
+    );
+    hosts.edit(|i| i.put_host(web)).await.unwrap();
+    let workspaces = Workspaces::new(
+        Arc::clone(&state) as Arc<dyn StateStore>,
+        Arc::new(TableCodec::default()),
+        Some(hosts),
+    );
+    Rig { state, workspaces }
+}
+
+fn local() -> PaneTree {
+    PaneTree::Pane(PaneLaunch::Local { folder: None })
+}
+
+fn host(id: &str) -> PaneTree {
+    PaneTree::Pane(PaneLaunch::Host {
+        host: id.into(),
+        transport: Transport::Ssh,
+    })
+}
+
+fn tab(id: &str, project: Option<&str>, tree: PaneTree) -> SavedTab {
+    SavedTab {
+        id: id.into(),
+        title: format!("Tab {id}"),
+        host: None,
+        project: project.map(Into::into),
+        folder: None,
+        tree,
+    }
+}
+
+fn select(project: &str, tab: &str) -> ProjectSelection {
+    ProjectSelection {
+        project: project.into(),
+        tab: tab.into(),
+    }
+}
+
+fn split(children: Vec<PaneTree>) -> PaneTree {
+    PaneTree::Split {
+        direction: Direction::Row,
+        sizes: vec![1.0; children.len()],
+        children,
+    }
+}
+
+#[tokio::test]
+async fn a_saved_workspace_loads_back_as_it_was() {
+    let rig = rig().await;
+    assert_eq!(
+        rig.workspaces.load().await.unwrap(),
+        LoadedWorkspace::default()
+    );
+    let doc = WorkspaceDoc {
+        tabs: vec![
+            tab("t1", None, split(vec![local(), host("web")])),
+            tab("t2", Some("alpha"), local()),
+        ],
+        active_tab: Some("t1".into()),
+        selections: vec![select("alpha", "t2")],
+    };
+    rig.workspaces.save(doc.clone()).unwrap();
+    rig.workspaces.flush().await.unwrap();
+    let loaded = rig.workspaces.load().await.unwrap();
+    assert_eq!(loaded.doc, doc);
+    assert_eq!(loaded.missing_hosts.len(), 0);
+    assert_eq!(loaded.unreadable_tabs.len(), 0);
+}
+
+#[tokio::test]
+async fn switching_projects_keeps_each_projects_tabs_and_selection() {
+    let rig = rig().await;
+    let tabs = vec![
+        tab("a1", Some("alpha"), local()),
+        tab("a2", Some("alpha"), host("web")),
+        tab("b1", Some("beta"), local()),
+        tab("b2", Some("beta"), local()),
+        tab("loose", None, local()),
+    ];
+    // In alpha, a2 is selected; the view switches to beta and selects b2.
+    let in_alpha = WorkspaceDoc {
+        tabs: tabs.clone(),
+        active_tab: Some("a2".into()),
+        selections: vec![select("alpha", "a2")],
+    };
+    rig.workspaces.save(in_alpha).unwrap();
+    let in_beta = WorkspaceDoc {
+        tabs: tabs.clone(),
+        active_tab: Some("b2".into()),
+        selections: vec![select("alpha", "a2"), select("beta", "b2")],
+    };
+    rig.workspaces.save(in_beta.clone()).unwrap();
+    let loaded = rig.workspaces.load().await.unwrap().doc;
+    assert_eq!(loaded, in_beta);
+    let of = |project: &str| -> Vec<&str> {
+        loaded
+            .tabs
+            .iter()
+            .filter(|t| t.project.as_deref() == Some(project))
+            .map(|t| t.id.as_str())
+            .collect()
+    };
+    assert_eq!(of("alpha"), ["a1", "a2"]);
+    assert_eq!(of("beta"), ["b1", "b2"]);
+    assert_eq!(
+        loaded.selections,
+        [select("alpha", "a2"), select("beta", "b2")]
+    );
+
+    // A selection that names another project's tab is refused, and the
+    // stored workspace stays.
+    let wrong = WorkspaceDoc {
+        selections: vec![select("alpha", "b1")],
+        ..in_beta.clone()
+    };
+    assert!(rig.workspaces.save(wrong).is_err());
+    rig.workspaces.flush().await.unwrap();
+    assert_eq!(rig.workspaces.load().await.unwrap().doc, in_beta);
+}
+
+#[tokio::test]
+async fn a_pane_whose_host_is_gone_stays_that_host_and_is_reported() {
+    let rig = rig().await;
+    let doc = WorkspaceDoc {
+        tabs: vec![tab(
+            "t1",
+            None,
+            split(vec![host("web"), host("gone"), host("gone")]),
+        )],
+        ..WorkspaceDoc::default()
+    };
+    rig.workspaces.save(doc.clone()).unwrap();
+    let loaded = rig.workspaces.load().await.unwrap();
+    assert_eq!(loaded.missing_hosts, ["gone"]);
+    // Never a local shell in its place.
+    assert_eq!(loaded.doc, doc);
+}
+
+#[tokio::test]
+async fn a_tab_that_cannot_be_read_becomes_one_placeholder() {
+    let rig = rig().await;
+    let doc = WorkspaceDoc {
+        tabs: vec![tab("t1", None, local()), tab("t2", None, host("web"))],
+        ..WorkspaceDoc::default()
+    };
+    rig.workspaces.save(doc).unwrap();
+    rig.workspaces.flush().await.unwrap();
+    rig.state
+        .put_pane_tree("t2".into(), "not a tree".into())
+        .await
+        .unwrap();
+    let loaded = rig.workspaces.load().await.unwrap();
+    assert_eq!(loaded.unreadable_tabs, ["t2"]);
+    assert_eq!(loaded.doc.tabs[0].tree, local());
+    assert_eq!(
+        loaded.doc.tabs[1].tree,
+        PaneTree::Pane(PaneLaunch::Unavailable {
+            label: UNREADABLE_TAB.into(),
+            reason: UnavailableReason::NotRestorable,
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_changes_writes_at_most_twice_a_second() {
+    let rig = rig().await;
+    let started = tokio::time::Instant::now();
+    for i in 0..100 {
+        let doc = WorkspaceDoc {
+            tabs: vec![tab("t1", None, local())],
+            active_tab: Some("t1".into()),
+            selections: vec![],
+        };
+        let doc = WorkspaceDoc {
+            tabs: vec![SavedTab {
+                title: format!("change {i}"),
+                ..doc.tabs[0].clone()
+            }],
+            ..doc
+        };
+        rig.workspaces.save(doc).unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Let the writer finish what is pending.
+    tokio::time::sleep(SAVE_DELAY * 2).await;
+    let elapsed = started.elapsed();
+    let writes = rig.state.workspace_saves();
+    let seconds = elapsed.as_secs_f64();
+    assert!(writes >= 1);
+    assert!(
+        f64::from(u32::try_from(writes).unwrap()) <= 2.0 * seconds.ceil(),
+        "{writes} writes in {seconds} s"
+    );
+    // The writer stored the last change by itself: read the store, since
+    // load() would write what is pending first.
+    let stored = rig.state.tabs(CURRENT_WORKSPACE.into()).await.unwrap();
+    assert_eq!(stored[0].title, "change 99");
+}
+
+#[tokio::test(start_paused = true)]
+async fn flush_writes_what_is_pending_at_once() {
+    let rig = rig().await;
+    rig.workspaces
+        .save(WorkspaceDoc {
+            tabs: vec![tab("t1", None, local())],
+            ..WorkspaceDoc::default()
+        })
+        .unwrap();
+    assert_eq!(rig.state.workspace_saves(), 0);
+    rig.workspaces.flush().await.unwrap();
+    assert_eq!(rig.state.workspace_saves(), 1);
+    // Nothing is left for the writer.
+    tokio::time::sleep(SAVE_DELAY * 2).await;
+    assert_eq!(rig.state.workspace_saves(), 1);
+}
+
+#[tokio::test]
+async fn a_workspace_over_a_bound_is_refused_at_once() {
+    let rig = rig().await;
+    let tabs = (0..5)
+        .map(|i| {
+            tab(
+                &format!("t{i}"),
+                None,
+                split((0..MAX_PANES / 4).map(|_| local()).collect()),
+            )
+        })
+        .collect();
+    let result = rig.workspaces.save(WorkspaceDoc {
+        tabs,
+        ..WorkspaceDoc::default()
+    });
+    assert!(matches!(
+        result,
+        Err(WorkspacesError::Workspace(WorkspaceError::Limit { .. }))
+    ));
+    rig.workspaces.flush().await.unwrap();
+    assert_eq!(rig.state.workspace_saves(), 0);
+}
+
+fn legacy(name: &str, tabs: Vec<LegacyTree>) -> LegacyWorkspace {
+    LegacyWorkspace {
+        name: name.into(),
+        tabs,
+    }
+}
+
+fn ssh(endpoint: &str) -> LegacyTree {
+    LegacyTree::Pane(LegacyPane::Ssh {
+        endpoint: endpoint.into(),
+    })
+}
+
+fn legacy_split(children: Vec<LegacyTree>) -> LegacyTree {
+    LegacyTree::Split {
+        direction: Direction::Column,
+        sizes: vec![50.0; children.len()],
+        children,
+    }
+}
+
+fn three_workspaces() -> LegacyPayload {
+    LegacyPayload {
+        workspaces: vec![
+            legacy(
+                "Dev",
+                vec![
+                    LegacyTree::Pane(LegacyPane::Local),
+                    legacy_split(vec![
+                        LegacyTree::Pane(LegacyPane::Host("web".into())),
+                        LegacyTree::Pane(LegacyPane::Local),
+                    ]),
+                ],
+            ),
+            legacy(
+                "Ops",
+                vec![LegacyTree::Pane(LegacyPane::Serial(
+                    SerialSettings::new("/dev/ttyUSB0", 115_200, 8).unwrap(),
+                ))],
+            ),
+            legacy(
+                "Typed in",
+                vec![
+                    ssh("root@10.0.0.1:22"),
+                    legacy_split(vec![ssh("me@db:2222 via bastion"), ssh("me@cache:22")]),
+                ],
+            ),
+        ],
+        skipped: vec![],
+    }
+}
+
+async fn named(rig: &Rig) -> Vec<String> {
+    rig.state
+        .workspaces()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|w| w.name)
+        .collect()
+}
+
+#[tokio::test]
+async fn three_legacy_workspaces_import_once_and_the_key_may_go() {
+    let rig = rig().await;
+    let report = rig
+        .workspaces
+        .import_legacy("raw-1", Ok(three_workspaces()))
+        .await
+        .unwrap();
+    assert!(report.delete_key, "{report:?}");
+    assert_eq!(report.imported, ["Dev", "Ops", "Typed in"]);
+    assert_eq!(report.skipped.len(), 0);
+    assert_eq!(named(&rig).await, ["Dev", "Ops", "Typed in"]);
+    let marker = rig
+        .state
+        .setting(LEGACY_MARKER.into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker_digest(&marker), Some(digest("raw-1").as_str()));
+
+    // The current workspace is not touched by an import.
+    assert_eq!(
+        rig.workspaces.load().await.unwrap(),
+        LoadedWorkspace::default()
+    );
+    let dev = &rig.state.workspaces().await.unwrap()[0];
+    let tabs = rig.state.tabs(dev.id.clone()).await.unwrap();
+    assert_eq!(tabs.len(), 2);
+    assert_eq!(tabs[1].host_id.as_deref(), Some("web"));
+}
+
+#[tokio::test]
+async fn an_all_ssh_legacy_workspace_keeps_its_shape_with_placeholders() {
+    let rig = rig().await;
+    let codec = Arc::new(TableCodec::default());
+    let workspaces = Workspaces::new(
+        Arc::clone(&rig.state) as Arc<dyn StateStore>,
+        Arc::clone(&codec) as Arc<dyn PaneTreeCodec>,
+        None,
+    );
+    let report = workspaces
+        .import_legacy("raw-1", Ok(three_workspaces()))
+        .await
+        .unwrap();
+    assert!(report.delete_key);
+    assert!(report.imported.contains(&"Typed in".to_owned()));
+    let endpoints: Vec<&str> = report
+        .converted
+        .iter()
+        .map(|c| c.endpoint.as_str())
+        .collect();
+    assert_eq!(
+        endpoints,
+        ["root@10.0.0.1:22", "me@db:2222 via bastion", "me@cache:22"]
+    );
+    assert!(report.converted.iter().all(|c| c.workspace == "Typed in"));
+
+    let typed = rig
+        .state
+        .workspaces()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|w| w.name == "Typed in")
+        .unwrap();
+    let tabs = rig.state.tabs(typed.id).await.unwrap();
+    assert_eq!(tabs.len(), 2, "every tab stays");
+    let placeholder = || {
+        PaneTree::Pane(PaneLaunch::Unavailable {
+            label: CONNECTION_NOT_SAVED.into(),
+            reason: UnavailableReason::ConnectionNotSaved,
+        })
+    };
+    let mut trees = Vec::new();
+    for tab in &tabs {
+        assert_eq!(tab.host_id, None, "no host and no local shell");
+        let text = rig.state.pane_tree(tab.id.clone()).await.unwrap().unwrap();
+        trees.push(codec.decode(&text).unwrap());
+    }
+    assert_eq!(trees[0], placeholder());
+    let PaneTree::Split { children, .. } = &trees[1] else {
+        panic!("the split stays a split");
+    };
+    assert_eq!(children, &[placeholder(), placeholder()]);
+
+    // Nothing of the endpoints is stored anywhere.
+    for text in codec.0.lock().unwrap().values() {
+        let shown = format!("{text:?}");
+        assert!(!shown.contains("10.0.0.1") && !shown.contains("bastion"));
+    }
+    for tab in rig.state.all_tabs().await.unwrap() {
+        assert!(!tab.title.contains("10.0.0.1") && !tab.title.contains("db"));
+    }
+}
+
+#[tokio::test]
+async fn an_import_interrupted_before_the_key_went_is_safe_to_run_again() {
+    let rig = rig().await;
+    // The import commits, but the window closes before it reaches the key:
+    // here, the barrier after the commit fails.
+    rig.state.fail_make_durable(true);
+    let first = rig
+        .workspaces
+        .import_legacy("raw-1", Ok(three_workspaces()))
+        .await
+        .unwrap();
+    assert!(!first.delete_key);
+    assert!(first.kept.is_some());
+    assert_eq!(named(&rig).await.len(), 3);
+
+    // A second start with the barrier still failing keeps the key too: the
+    // committed import may not be on disk yet.
+    let still = rig
+        .workspaces
+        .import_legacy("raw-1", Ok(three_workspaces()))
+        .await
+        .unwrap();
+    assert!(!still.delete_key);
+    assert!(still.kept.as_deref().unwrap().contains("durable"));
+    assert_eq!(named(&rig).await.len(), 3);
+
+    // The next start reads the same key again: nothing is added and the key
+    // may go now.
+    rig.state.fail_make_durable(false);
+    let again = rig
+        .workspaces
+        .import_legacy("raw-1", Ok(three_workspaces()))
+        .await
+        .unwrap();
+    assert!(again.delete_key);
+    assert_eq!(again.imported.len(), 0);
+    assert_eq!(named(&rig).await.len(), 3);
+
+    // A key that changed after the import stays, reported.
+    let changed = rig
+        .workspaces
+        .import_legacy("raw-2", Ok(three_workspaces()))
+        .await
+        .unwrap();
+    assert!(!changed.delete_key);
+    assert!(changed.kept.is_some());
+    assert_eq!(named(&rig).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_legacy_payload_over_the_bounds_imports_nothing() {
+    let rig = rig().await;
+    let many = LegacyPayload {
+        workspaces: (0..=MAX_WORKSPACES)
+            .map(|i| legacy(&format!("W{i}"), vec![LegacyTree::Pane(LegacyPane::Local)]))
+            .collect(),
+        skipped: vec![],
+    };
+    let report = rig
+        .workspaces
+        .import_legacy("raw-many", Ok(many))
+        .await
+        .unwrap();
+    assert!(!report.delete_key);
+    let kept = report.kept.as_deref().unwrap();
+    assert!(kept.contains("do not fit"));
+    assert!(!kept.contains("  "), "{kept}");
+    assert_eq!(report.imported.len(), 0);
+    assert_eq!(rig.state.workspaces().await.unwrap().len(), 0);
+    assert_eq!(rig.state.setting(LEGACY_MARKER.into()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_import_leaves_room_for_the_open_tabs() {
+    let one = || vec![LegacyTree::Pane(LegacyPane::Local)];
+    let payload = |n: usize| LegacyPayload {
+        workspaces: (0..n).map(|i| legacy(&format!("W{i}"), one())).collect(),
+        skipped: vec![],
+    };
+    // Fifty would fill the store before the open tabs are first written.
+    let full = rig().await;
+    let report = full
+        .workspaces
+        .import_legacy("raw-50", Ok(payload(MAX_WORKSPACES)))
+        .await
+        .unwrap();
+    assert!(!report.delete_key);
+    assert!(report.kept.as_deref().unwrap().contains("do not fit"));
+
+    // Forty-nine fit, whether the open tabs were written first or after.
+    for current_first in [true, false] {
+        let rig = rig().await;
+        let current = WorkspaceDoc {
+            tabs: (0..MAX_PANES)
+                .map(|i| tab(&format!("t{i}"), None, local()))
+                .collect(),
+            ..WorkspaceDoc::default()
+        };
+        if current_first {
+            rig.workspaces.save(current.clone()).unwrap();
+            rig.workspaces.flush().await.unwrap();
+        }
+        let report = rig
+            .workspaces
+            .import_legacy("raw-49", Ok(payload(MAX_WORKSPACES - 1)))
+            .await
+            .unwrap();
+        assert!(report.delete_key, "{report:?}");
+        rig.workspaces.save(current).unwrap();
+        rig.workspaces.flush().await.unwrap();
+        assert_eq!(rig.state.workspaces().await.unwrap().len(), MAX_WORKSPACES);
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_workspace_that_does_not_convert_is_skipped_and_reported() {
+    let rig = rig().await;
+    let mut deep = LegacyTree::Pane(LegacyPane::Local);
+    for _ in 0..=MAX_SPLIT_DEPTH {
+        deep = legacy_split(vec![deep]);
+    }
+    let payload = LegacyPayload {
+        workspaces: vec![
+            legacy("Empty", vec![]),
+            legacy("Deep", vec![deep]),
+            legacy("Fine", vec![LegacyTree::Pane(LegacyPane::Local)]),
+        ],
+        skipped: vec![LegacySkip {
+            workspace: "Broken".into(),
+            why: "it is not an object".into(),
+        }],
+    };
+    let report = rig
+        .workspaces
+        .import_legacy("raw-3", Ok(payload))
+        .await
+        .unwrap();
+    assert!(report.delete_key);
+    assert_eq!(report.imported, ["Fine"]);
+    let skipped: Vec<&str> = report
+        .skipped
+        .iter()
+        .map(|s| s.workspace.as_str())
+        .collect();
+    assert_eq!(skipped, ["Broken", "Empty", "Deep"]);
+}
+
+#[tokio::test]
+async fn an_unreadable_legacy_key_stays() {
+    let rig = rig().await;
+    let report = rig
+        .workspaces
+        .import_legacy("{", Err("expected a list".into()))
+        .await
+        .unwrap();
+    assert!(!report.delete_key);
+    assert!(report.kept.as_deref().unwrap().contains("expected a list"));
+    assert_eq!(rig.state.setting(LEGACY_MARKER.into()).await.unwrap(), None);
+}

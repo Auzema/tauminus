@@ -43,9 +43,6 @@ export class DialogsPage {
   get history(): Locator {
     return this.named("Command history");
   }
-  get workspaces(): Locator {
-    return this.named("Workspaces");
-  }
   get connect(): Locator {
     return this.named("Connect to SSH host");
   }

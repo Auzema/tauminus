@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
-pub(super) const MIGRATIONS: &[&str] = &[V1];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2];
 
 const V1: &str = "
 CREATE TABLE workspaces (
@@ -76,6 +76,19 @@ CREATE TABLE recents (
     PRIMARY KEY (kind, item)
 ) WITHOUT ROWID;
 CREATE INDEX recents_by_time ON recents (kind, used_ms DESC, item);
+";
+
+/// The tab selected in each project of a workspace. A row goes with its
+/// workspace and with its tab; the adapter removes one whose tab moves to
+/// another project.
+const V2: &str = "
+CREATE TABLE project_selections (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    tab_id TEXT NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+    PRIMARY KEY (workspace_id, project_id)
+) WITHOUT ROWID;
+CREATE INDEX project_selections_by_tab ON project_selections (tab_id);
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and

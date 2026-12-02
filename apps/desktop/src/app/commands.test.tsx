@@ -96,14 +96,15 @@ describe("CommandRegistry", () => {
 
 describe("the shell's commands", () => {
   it("registers every former keymap action under its own id", () => {
-    // The 51 actions before #102: the 48 below, and these 3 that #243 removed with the AI assistant.
-    const removed = ["ai.ask", "ai.explain", "ai.settings"];
+    // The 51 actions before #102: the 47 below, these 3 that #243 removed with the AI
+    // assistant, and the saved workspaces dialog that #106 removed.
+    const removed = ["ai.ask", "ai.explain", "ai.settings", "workspaces.open"];
     expect(ACTIONS.length + removed.length).toBe(51);
     for (const id of removed) expect(ACTIONS).not.toContain(id);
     const app = bare();
     const missing = ACTIONS.filter((action) => !app.commands.has(action));
     expect(missing).toEqual([]);
-    expect(ACTIONS).toHaveLength(48);
+    expect(ACTIONS).toHaveLength(47);
   });
 
   it("gives every command a label, and lists the legacy dialogs under Host tools", () => {
@@ -122,7 +123,6 @@ describe("the shell's commands", () => {
         "forwards.open",
         "files.open",
         "snippets.open",
-        "workspaces.open",
         "serial.open",
         "recordings.open",
         "triggers.open",
@@ -133,10 +133,10 @@ describe("the shell's commands", () => {
 
   it("opens a legacy dialog through the bridge", () => {
     const app = bare();
-    expect(app.commands.run("workspaces.open")).toEqual({ status: "ran" });
-    expect(app.legacy.isOpen("workspaces")).toBe(true);
+    expect(app.commands.run("captures.open")).toEqual({ status: "ran" });
+    expect(app.legacy.isOpen("captures")).toBe(true);
     expect(app.legacy.anyOpen()).toBe(true);
-    app.legacy.close("workspaces");
+    app.legacy.close("captures");
     expect(app.legacy.anyOpen()).toBe(false);
   });
 

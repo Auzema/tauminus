@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::{
     DeviceClass, InventoryCacheRecord, MAX_INVENTORY_HOSTS, MAX_MAPPINGS, MAX_RECENT_KINDS,
     MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES,
-    QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
-    WorkspaceRecord, check_inventory, check_key, check_layout, check_lookup, check_pane_tree,
-    check_replacement, check_seen, check_setting,
+    ProjectSelectionRecord, QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore,
+    TabRecord, WorkspaceRecord, WorkspaceSet, check_import, check_inventory, check_key,
+    check_layout, check_lookup, check_pane_tree, check_seen, check_set, check_setting,
 };
 use crate::ports::BoxFuture;
 
@@ -21,6 +21,8 @@ struct Inner {
     workspaces: BTreeMap<String, WorkspaceRecord>,
     tabs: BTreeMap<String, TabRecord>,
     pane_trees: BTreeMap<String, String>,
+    /// (workspace id, project id) to the selected tab.
+    selections: BTreeMap<(String, String), String>,
     layouts: BTreeMap<DeviceClass, String>,
     settings: BTreeMap<String, String>,
     sessions: BTreeMap<String, SessionRecord>,
@@ -38,6 +40,8 @@ struct Inner {
     /// `put_setting` commits this long after it is called, on a task the
     /// caller cannot cancel, as a slow disk finishing after a timeout would.
     put_setting_delay: std::time::Duration,
+    /// Calls to `save_workspace` that wrote.
+    workspace_saves: usize,
 }
 
 /// The state store held in memory. Calls apply when made, under one lock.
@@ -82,6 +86,12 @@ impl MemoryStateStore {
         self.lock().put_setting_delay = delay;
     }
 
+    /// How many times `save_workspace` wrote, to test how often a caller
+    /// writes.
+    pub fn workspace_saves(&self) -> usize {
+        self.lock().workspace_saves
+    }
+
     /// Makes `settings` fail, to test a device store that cannot be read.
     pub fn fail_settings_reads(&self, fail: bool) {
         self.lock().fail_settings_reads = fail;
@@ -110,6 +120,34 @@ fn full<V>(
         return Err(StateError::Limit { what, max });
     }
     Ok(())
+}
+
+/// Replaces a workspace's row, tabs, trees and selections. The caller has
+/// checked the set and the bounds.
+fn insert_set(s: &mut Inner, set: WorkspaceSet) {
+    let id = set.workspace.id.clone();
+    let old: Vec<String> = s
+        .tabs
+        .values()
+        .filter(|t| t.workspace_id == id)
+        .map(|t| t.id.clone())
+        .collect();
+    for tab in old {
+        s.tabs.remove(&tab);
+        s.pane_trees.remove(&tab);
+    }
+    s.selections.retain(|(workspace, _), _| *workspace != id);
+    for tab in set.tabs {
+        s.tabs.insert(tab.id.clone(), tab);
+    }
+    for (tab_id, tree) in set.pane_trees {
+        s.pane_trees.insert(tab_id, tree);
+    }
+    for selection in set.selections {
+        s.selections
+            .insert((id.clone(), selection.project_id), selection.tab_id);
+    }
+    s.workspaces.insert(id, set.workspace);
 }
 
 impl StateStore for MemoryStateStore {
@@ -144,6 +182,7 @@ impl StateStore for MemoryStateStore {
                 s.tabs.remove(&tab);
                 s.pane_trees.remove(&tab);
             }
+            s.selections.retain(|(workspace, _), _| *workspace != id);
             Ok(existed)
         })
     }
@@ -155,6 +194,14 @@ impl StateStore for MemoryStateStore {
                 return Err(StateError::Missing("workspace"));
             }
             full(&s.tabs, &tab.id, MAX_TABS, "tabs")?;
+            // A selection names a tab of its project in its workspace; a tab
+            // that moves to another project or workspace, or out of a
+            // project, is no longer selected where it was.
+            s.selections.retain(|(workspace, project), selected| {
+                *selected != tab.id
+                    || (tab.project_id.as_deref() == Some(project.as_str())
+                        && tab.workspace_id == *workspace)
+            });
             s.tabs.insert(tab.id.clone(), tab);
             Ok(())
         })
@@ -184,19 +231,19 @@ impl StateStore for MemoryStateStore {
         })
     }
 
-    fn replace_workspace(
-        &self,
-        workspace: WorkspaceRecord,
-        tabs: Vec<TabRecord>,
-        pane_trees: Vec<(String, String)>,
-    ) -> BoxFuture<'_, Result<(), StateError>> {
+    fn save_workspace(&self, set: WorkspaceSet) -> BoxFuture<'_, Result<(), StateError>> {
         self.run(|s| {
-            check_replacement(&workspace, &tabs, &pane_trees)?;
-            full(&s.workspaces, &workspace.id, MAX_WORKSPACES, "workspaces")?;
-            if tabs.iter().any(|t| {
+            check_set(&set)?;
+            full(
+                &s.workspaces,
+                &set.workspace.id,
+                MAX_WORKSPACES,
+                "workspaces",
+            )?;
+            if set.tabs.iter().any(|t| {
                 s.tabs
                     .get(&t.id)
-                    .is_some_and(|old| old.workspace_id != workspace.id)
+                    .is_some_and(|old| old.workspace_id != set.workspace.id)
             }) {
                 return Err(StateError::Invalid {
                     what: "tab id",
@@ -206,31 +253,87 @@ impl StateStore for MemoryStateStore {
             let others = s
                 .tabs
                 .values()
-                .filter(|t| t.workspace_id != workspace.id)
+                .filter(|t| t.workspace_id != set.workspace.id)
                 .count();
-            if others + tabs.len() > MAX_TABS {
+            if others + set.tabs.len() > MAX_TABS {
                 return Err(StateError::Limit {
                     what: "tabs",
                     max: MAX_TABS,
                 });
             }
-            let old: Vec<String> = s
-                .tabs
-                .values()
-                .filter(|t| t.workspace_id == workspace.id)
-                .map(|t| t.id.clone())
-                .collect();
-            for id in old {
-                s.tabs.remove(&id);
-                s.pane_trees.remove(&id);
+            s.workspace_saves += 1;
+            insert_set(s, set);
+            Ok(())
+        })
+    }
+
+    fn project_selections(
+        &self,
+        workspace_id: String,
+    ) -> BoxFuture<'_, Result<Vec<ProjectSelectionRecord>, StateError>> {
+        self.run(|s| {
+            check_lookup("key", &workspace_id)?;
+            Ok(s.selections
+                .iter()
+                .filter(|((workspace, _), _)| *workspace == workspace_id)
+                .map(|((_, project), tab)| ProjectSelectionRecord {
+                    project_id: project.clone(),
+                    tab_id: tab.clone(),
+                })
+                .collect())
+        })
+    }
+
+    fn import_workspaces(
+        &self,
+        sets: Vec<WorkspaceSet>,
+        marker: (String, String),
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            check_import(&sets, &marker)?;
+            if s.settings.contains_key(&marker.0) {
+                return Err(StateError::Invalid {
+                    what: "import marker",
+                    why: "an import already ran",
+                });
             }
-            for tab in tabs {
-                s.tabs.insert(tab.id.clone(), tab);
+            if sets
+                .iter()
+                .any(|set| s.workspaces.contains_key(&set.workspace.id))
+            {
+                return Err(StateError::Invalid {
+                    what: "workspace id",
+                    why: "it already exists",
+                });
             }
-            for (tab_id, tree) in pane_trees {
-                s.pane_trees.insert(tab_id, tree);
+            if sets
+                .iter()
+                .flat_map(|set| &set.tabs)
+                .any(|t| s.tabs.contains_key(&t.id))
+            {
+                return Err(StateError::Invalid {
+                    what: "tab id",
+                    why: "another workspace uses it",
+                });
             }
-            s.workspaces.insert(workspace.id.clone(), workspace);
+            if s.workspaces.len() + sets.len() > MAX_WORKSPACES {
+                return Err(StateError::Limit {
+                    what: "workspaces",
+                    max: MAX_WORKSPACES,
+                });
+            }
+            let adding: usize = sets.iter().map(|set| set.tabs.len()).sum();
+            if s.tabs.len() + adding > MAX_TABS {
+                return Err(StateError::Limit {
+                    what: "tabs",
+                    max: MAX_TABS,
+                });
+            }
+            full(&s.settings, &marker.0, MAX_SETTINGS, "settings")?;
+            for set in sets {
+                insert_set(s, set);
+            }
+            s.settings.insert(marker.0, marker.1);
             Ok(())
         })
     }
@@ -239,6 +342,7 @@ impl StateStore for MemoryStateStore {
         self.run(|s| {
             check_lookup("key", &id)?;
             s.pane_trees.remove(&id);
+            s.selections.retain(|_, tab| *tab != id);
             Ok(s.tabs.remove(&id).is_some())
         })
     }

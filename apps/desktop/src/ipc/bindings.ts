@@ -138,6 +138,25 @@ export const commands = {
 	projectMove: (id: string, position: number) => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("project_move", { id, position })),
 	/**  Whether the project's folder works now, and its Git root and branch. */
 	projectCheck: (id: string) => typedError<ProjectCheck, CommandError>(__TAURI_INVOKE("project_check", { id })),
+	/**  The current workspace; empty when none was saved. */
+	workspaceLoad: () => typedError<LoadedWorkspaceView, CommandError>(__TAURI_INVOKE("workspace_load")),
+	/**
+	 *  Keeps `workspace` as the current one. It is checked now and written
+	 *  within half a second; a newer save replaces one not written yet.
+	 */
+	workspaceSave: (workspace: WorkspaceSpec) => typedError<null, CommandError>(__TAURI_INVOKE("workspace_save", { workspace })),
+	/**
+	 *  Imports the old saved workspaces, `raw` being the exact text of the
+	 *  webview's old saved-workspaces key. Delete the key only when `deleteKey` is true.
+	 */
+	workspaceImportLegacy: (raw: string) => typedError<LegacyImportView, CommandError>(__TAURI_INVOKE("workspace_import_legacy", { raw })),
+	/**
+	 *  Asks to be told when the window is about to close, so the view can
+	 *  send its last change first. It answers with `workspace_closed`.
+	 */
+	workspaceOnClose: (onClose: Channel<null>) => __TAURI_INVOKE<void>("workspace_on_close", { onClose }),
+	/**  The view sent its last change: write it now, and let the window close. */
+	workspaceClosed: () => typedError<null, CommandError>(__TAURI_INVOKE("workspace_closed")),
 	/**  The sets every session gets, in precedence order. */
 	triggerDefaultsSave: (ids: string[]) => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_defaults_save", { ids })),
 	/**
@@ -1101,10 +1120,30 @@ export type KeychainSpec = { kind: "unavailable"; reason: string } | { kind: "of
  */
 { kind: "on"; presence: boolean };
 
+/**
+ *  A connection typed in by hand that became an unavailable pane. The
+ *  endpoint is shown once and not stored.
+ */
+export type LegacyConversionView = {
+	workspace: string,
+	endpoint: string,
+};
+
 /**  A legacy webview key and the text it held. */
 export type LegacyEntryInput = {
 	key: string,
 	value: string,
+};
+
+/**  What the import of the old saved workspaces did. */
+export type LegacyImportView = {
+	/**  Delete the old key now: its exact text is stored and read back. */
+	deleteKey: boolean,
+	imported: string[],
+	skipped: LegacySkipView[],
+	converted: LegacyConversionView[],
+	/**  Why the key stays, when it does. */
+	kept: string | null,
 };
 
 export type LegacyKeptView = {
@@ -1121,12 +1160,42 @@ export type LegacyReportView = {
 	kept: LegacyKeptView[],
 };
 
+export type LegacySkipView = {
+	workspace: string,
+	why: string,
+};
+
 /**  A folder's entries and where it is, so the view can go up. */
 export type Listing = {
 	path: string,
 	parent: string | null,
 	entries: EntryView[],
 };
+
+export type LoadedWorkspaceView = {
+	workspace: WorkspaceSpec,
+	/**
+	 *  Saved hosts that panes name but that are gone. Show those panes in
+	 *  an error state; never open a local shell in their place.
+	 */
+	missingHosts: string[],
+	/**  Tabs whose saved panes did not read; each holds one unavailable pane. */
+	unreadableTabs: string[],
+};
+
+/**
+ *  What a pane opens when the workspace is restored. Never a command line,
+ *  an endpoint, a jump host, or a proxy command.
+ */
+export type PaneLaunchSpec = { kind: "local"; folder?: string | null } | { kind: "host"; hostId: string; transport: TransportSpec } | { kind: "serial"; port: SerialSpec } | 
+/**  Shown in an error state; opens nothing. */
+{ kind: "unavailable"; label: string; reason: UnavailableReasonSpec };
+
+/**
+ *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
+ *  split, one per child.
+ */
+export type PaneTreeSpec = { kind: "pane"; launch: PaneLaunchSpec } | { kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec[] };
 
 export type ParitySpec = "none" | "odd" | "even";
 
@@ -1219,6 +1288,12 @@ export type ProjectCheck = {
 };
 
 export type ProjectOriginView = { kind: "manual" } | { kind: "herdr"; space: string } | { kind: "assignSession" };
+
+/**  The tab selected in one project. */
+export type ProjectSelectionSpec = {
+	projectId: string,
+	tabId: string,
+};
 
 export type ProjectView = {
 	id: string,
@@ -1341,6 +1416,17 @@ export type S3Input = {
 	prefix?: string,
 	keyId: string,
 	secret: string,
+};
+
+export type SavedTabSpec = {
+	id: string,
+	title: string,
+	/**  The saved host the tab is about, if any. */
+	hostId?: string | null,
+	/**  The project the tab belongs to; absent for a tab of none. */
+	projectId?: string | null,
+	folder?: string | null,
+	tree: PaneTreeSpec,
 };
 
 /**  Where a password manager holds one secret. */
@@ -1542,6 +1628,8 @@ export type SnippetView = {
 	variables: VariableView[],
 };
 
+export type SplitDirectionSpec = "row" | "column";
+
 /**
  *  Where and how to connect. Omitted auth fields take the defaults: agent,
  *  default key files, keyboard-interactive, then password.
@@ -1653,6 +1741,8 @@ export type TransferView = {
 	revision: number,
 };
 
+export type TransportSpec = "ssh" | "telnet" | "mosh" | "tmux";
+
 export type TriggerSetInput = {
 	/**  Absent for a new set. */
 	id?: string | null,
@@ -1677,6 +1767,15 @@ export type TriggerView = {
 	action: ActionSpec,
 };
 
+export type UnavailableReasonSpec = 
+/**
+ *  The pane was opened over a connection typed in by hand, which is not
+ *  kept. Re-select a saved host to open it.
+ */
+"connectionNotSaved" | 
+/**  The pane cannot be opened again, or its saved form did not read. */
+"notRestorable";
+
 /**  A newer version, as the user sees it. */
 export type UpdateView = {
 	version: string,
@@ -1697,6 +1796,16 @@ export type VaultStatusSpec = {
 	presence: PresenceSpec,
 	/**  Minutes unused before the vault locks itself. */
 	idleMinutes: number,
+};
+
+/**
+ *  The current workspace: its tabs in order, the selected tab, and the tab
+ *  selected in each project. At most 64 panes in all, 16 per tab.
+ */
+export type WorkspaceSpec = {
+	tabs: SavedTabSpec[],
+	activeTab?: string | null,
+	selections?: ProjectSelectionSpec[],
 };
 
 /**  What a session's transfer tells the view. */

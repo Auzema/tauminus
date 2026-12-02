@@ -19,7 +19,6 @@ import { SyncDialog } from "@/features/sync/SyncDialog.tsx";
 import { CapturesDialog } from "@/features/triggers/CapturesDialog.tsx";
 import { TriggersDialog } from "@/features/triggers/TriggersDialog.tsx";
 import { VaultDialog } from "@/features/vault/VaultDialog.tsx";
-import { WorkspacesDialog } from "@/features/workspace/WorkspacesDialog.tsx";
 
 import type { AppShell } from "./shell.ts";
 
@@ -93,14 +92,6 @@ export function LegacyDialogs({ shell }: { shell: AppShell }) {
           store={shell.captures}
           onCopy={(text) => shell.copyText(text)}
           onClose={close("captures")}
-        />
-      )}
-      {open.has("workspaces") && (
-        <WorkspacesDialog
-          workspaces={shell.workspaces}
-          onSave={(name) => shell.saveWorkspace(name)}
-          onOpen={(id) => void shell.openWorkspace(id)}
-          onClose={close("workspaces")}
         />
       )}
       {snippetHosts && (

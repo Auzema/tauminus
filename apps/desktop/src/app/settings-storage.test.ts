@@ -41,12 +41,12 @@ const left = (s: Storage) => Object.keys(LEGACY).filter((k) => s.getItem(k) !== 
 
 describe("legacy key migration", () => {
   it("leaves no legacy key in storage and keeps every value", async () => {
-    const base = memory({ ...LEGACY, "tauminus.workspaces": "{}" });
+    const base = memory({ ...LEGACY, "tauminus.other": "{}" });
     const client = fakeSettings();
     const storage = await openSettingsStorage(base, client);
     expect(left(base)).toEqual([]);
     // Not a setting: untouched.
-    expect(base.getItem("tauminus.workspaces")).toBe("{}");
+    expect(base.getItem("tauminus.other")).toBe("{}");
     for (const [key, text] of Object.entries(LEGACY)) expect(storage?.getItem(key)).toBe(text);
   });
 
@@ -109,8 +109,8 @@ describe("settings storage", () => {
     const base = memory();
     const client = fakeSettings();
     const storage = new SettingsStorage(base, client, await client.list());
-    storage.setItem("tauminus.workspaces", "x");
-    expect(base.getItem("tauminus.workspaces")).toBe("x");
+    storage.setItem("tauminus.other", "x");
+    expect(base.getItem("tauminus.other")).toBe("x");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     storage.setItem("tauminus.theme", "purple");
     expect(storage.getItem("tauminus.theme")).toBeNull();
@@ -285,14 +285,14 @@ describe("write ordering and removal", () => {
   });
 
   it("clear resets every settings key and empties the browser's storage", async () => {
-    const base = memory({ "tauminus.workspaces": "{}" });
+    const base = memory({ "tauminus.other": "{}" });
     const client = fakeSettings();
     await client.set("appearance.theme", "dark");
     await client.set("vault.idleMinutes", 30);
     const storage = new SettingsStorage(base, client, await client.list());
     storage.clear();
     await new Promise((r) => setTimeout(r, 0));
-    expect(base.getItem("tauminus.workspaces")).toBeNull();
+    expect(base.getItem("tauminus.other")).toBeNull();
     expect(storage.getItem("tauminus.theme")).toBeNull();
     const sources = (await client.list()).map((v) => v.source);
     expect(new Set(sources)).toEqual(new Set(["default"]));
