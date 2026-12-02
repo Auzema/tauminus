@@ -1,7 +1,8 @@
 # ADR 0006: The prod guard reads the screen and over-approximates the shell
 
 - Status: accepted, amended 2026-12-02 (high impact and the typed host name;
-  a failed pane check asks, a failed agent check denies; the production line)
+  a failed pane check asks, a failed agent check denies; the production line;
+  the `guard-tamper` rule)
 - Date: 2026-10-22
 
 ## Context
@@ -190,3 +191,31 @@ D30 replaces the cue of "Consequences" above. A `prod` host shows the `prod`
 tag on its host row, a Production pill in its dialogs and a 2 px line in the
 production colour along the top of the work area. No pane gets a frame. The
 cue follows the host list from the next render, as the frame did.
+
+### The `guard-tamper` rule
+
+Added 2026-12-02 for case (c) of
+[ADR 0045](0045-guard-helper.md#what-the-helper-does-not-deny): an agent's
+shell command can remove its own hook or replace the guard helper. The rule
+is built in (`M6-02`) and flags a command with a word or a redirect target
+that names one of these places:
+
+- `.local/share/tauminus`, where the helper is installed;
+- `.local/state/tauminus`, which holds the journal of ADR 0037, the spool and
+  the broker's folder when `XDG_RUNTIME_DIR` is unset;
+- `XDG_RUNTIME_DIR` followed by `/tauminus`, and `/run/user/<digits>/tauminus`,
+  the broker's folder;
+- `.claude/settings.json`, `.claude/settings.local.json`, and a word whose
+  last part is `.claude`, the settings that can remove the hook.
+
+Matching runs on each word after quotes and escapes are removed and `.` and
+`..` are resolved as for allow patterns. The name may appear anywhere in the
+word, so `~/`, `$HOME/`, `"$HOME"/`, `/home/<user>/` and a relative path all
+match. A read matches as a write does, since the rule cannot tell them apart
+in general. The rule tracks no `cd`, so `cd ~/.local && rm -rf share/tauminus`
+is not flagged; ADR 0045 lists this and the other evasions under case (c).
+
+The rule is part of `Policy::check`, so it asks in a pane too, as any finding
+does: the confirm dialog with Cancel focused, or **Run on production?** with
+the typed host name on a `prod` host. On the agent path the call is held for
+the user.

@@ -64,6 +64,7 @@ settings.
 | `disk-write` | `dd of=/dev/...`, `> /dev/sd*` and other block devices, `tee`, `cp`, or `shred` onto one |
 | `open-permissions` | `chmod`, `chown`, or `chgrp` with `-R` on `/` or a top-level directory |
 | `pipe-to-shell` | `curl ... \| sh`, `bash <(curl ...)`, `source <(...)`, `xargs sh -c`, `... \| at now` |
+| `guard-tamper` | a command that names the guard helper's folders (`~/.local/share/tauminus`, `~/.local/state/tauminus`, `$XDG_RUNTIME_DIR/tauminus`) or an agent's settings (`.claude/settings.json`, `.claude/settings.local.json`, the `.claude` folder), by any path that resolves to them, reads included. It asks in a pane as every rule does. It does not follow `cd`. |
 | `opaque` | a command name only the shell can resolve: `$CMD`, `$(echo rm)`, `/bin/r?`, `!!`, `^old^new` |
 | `unreadable` | lines over 64 KiB, nesting deeper than 8 levels, more than 4096 commands, more work than 8 × 64 KiB of text, or a host whose groups give it more than 400 patterns |
 | `denied` | a deny pattern of the host or one of its groups |
@@ -130,8 +131,9 @@ connected to the host is denied too. Codex cannot run on a guarded host
 until a route reaches the check. [ADR 0045](adr/0045-guard-helper.md) lists
 every case, and the cases the check cannot see.
 
-Until M6 ships, the build checks no agent tool call. An agent started in a
-pane is guarded only on the line that starts it.
+Until M6 ships, the build checks no agent tool call and has no
+`guard-tamper` rule. An agent started in a pane is guarded only on the line
+that starts it.
 
 ## Limits
 
