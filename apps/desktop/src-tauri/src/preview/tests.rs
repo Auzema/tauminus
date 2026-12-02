@@ -543,3 +543,48 @@ fn removing_a_data_directory_is_quiet_when_it_is_gone_and_removes_it_otherwise()
     remove_data_dir(&root.join("a"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_rule_id_on_two_hosts_resolves_by_project_and_ambiguity_is_refused() {
+    let host = |id: &str| HostId::parse(id).unwrap();
+    let project = |id: &str| ProjectId::parse(id).unwrap();
+    let (p1, p2) = (project("p1"), project("p2"));
+    // The same rule id runs on two hosts, for two projects.
+    let both = vec![(host("a"), Some(p2.clone())), (host("b"), Some(p1.clone()))];
+    assert_eq!(pick_host(both.clone(), &p1).unwrap(), host("b"));
+    assert_eq!(pick_host(both, &p2).unwrap(), host("a"));
+    // Another project's rule is not found, whichever host answers first.
+    let other = vec![(host("a"), Some(p2.clone())), (host("b"), None)];
+    assert!(pick_host(other, &p1).is_err());
+    assert!(pick_host(Vec::new(), &p1).is_err());
+    // The same id for the same project on two hosts is ambiguous.
+    let twice = vec![(host("a"), Some(p1.clone())), (host("b"), Some(p1.clone()))];
+    let error = pick_host(twice, &p1).unwrap_err();
+    assert!(
+        error.message.contains("more than one host"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn the_preview_is_refused_while_the_native_checks_are_not_done() {
+    // False on every platform until someone runs the engine checks.
+    let checked = std::hint::black_box(NATIVE_CHECKED);
+    let gate = require_native_checks(checked);
+    let availability = preview_available();
+    assert_eq!(gate.is_ok(), checked);
+    assert_eq!(availability.available, checked);
+    if !checked {
+        let error = gate.unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error.code).unwrap(),
+            json!("unsupported_platform")
+        );
+        assert!(error.message.contains("isolation checks"));
+        assert!(availability.reason.is_some());
+    }
+    // A platform whose checks are done passes, and one whose are not is refused.
+    assert!(require_native_checks(true).is_ok());
+    assert!(require_native_checks(false).is_err());
+}

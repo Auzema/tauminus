@@ -132,6 +132,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         forwards::forward_check,
         forwards::forward_duplicate,
         forwards::forwards_status,
+        preview::preview_available,
         preview::preview_open,
         preview::preview_navigate,
         preview::preview_reload,
@@ -655,7 +656,10 @@ pub fn run() -> anyhow::Result<()> {
         // A reload or navigation destroys every view, and nothing can attach
         // to the old sessions again. End them instead of leaking shells.
         .on_page_load(|webview, payload| {
-            if payload.event() == PageLoadEvent::Started {
+            if ends_sessions(webview.label(), payload.event() == PageLoadEvent::Started) {
+                // The main page's tabs are gone with it, and their previews.
+                let previews = Arc::clone(&webview.state::<Arc<tauminus_app::Previews>>());
+                tauri::async_runtime::spawn(async move { previews.close_all().await });
                 webview.state::<Arc<ssh::PromptBroker>>().cancel_all();
                 let closed = webview.state::<Arc<SessionManager>>().close_all();
                 if closed > 0 {
@@ -665,6 +669,13 @@ pub fn run() -> anyhow::Result<()> {
         })
         .run(tauri::generate_context!())?;
     Ok(())
+}
+
+/// Whether a page load ends every terminal session and prompt: only the
+/// main webview starting a page. A child webview, such as a preview, loads
+/// pages of its own all the time and must leave them alone.
+pub(crate) fn ends_sessions(webview_label: &str, started: bool) -> bool {
+    started && webview_label == "main"
 }
 
 #[cfg(test)]
@@ -678,6 +689,17 @@ mod tests {
     use specta_typescript::Typescript;
 
     include!("command_names.rs");
+
+    #[test]
+    fn only_the_main_webview_starting_a_page_ends_sessions() {
+        assert!(super::ends_sessions("main", true));
+        assert!(!super::ends_sessions("main", false));
+        for n in 1..=8 {
+            // A preview loading or reloading keeps terminals and prompts.
+            assert!(!super::ends_sessions(&format!("preview-{n}"), true));
+        }
+        assert!(!super::ends_sessions("other", true));
+    }
 
     fn manifest_dir() -> &'static Path {
         Path::new(env!("CARGO_MANIFEST_DIR"))

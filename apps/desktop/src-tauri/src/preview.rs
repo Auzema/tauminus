@@ -40,6 +40,59 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, State, We
 
 use crate::ipc::{CommandError, ErrorCode};
 
+/// Whether the native engine checks of ADR 0046 (cookie isolation from the
+/// main webview, redirect and frame navigation, popup, download, permission
+/// prompt, `__TAURI__` undefined) were run on this platform's engine. They
+/// cannot run in unit tests, so each is false until someone runs the list in
+/// `docs/adr/0046-preview-view.md` ("Native engine checks") and sets it.
+/// While false, the preview is unavailable here.
+#[cfg(target_os = "linux")]
+pub(crate) const NATIVE_CHECKED: bool = false;
+#[cfg(target_os = "windows")]
+pub(crate) const NATIVE_CHECKED: bool = false;
+#[cfg(target_os = "macos")]
+pub(crate) const NATIVE_CHECKED: bool = false;
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+pub(crate) const NATIVE_CHECKED: bool = false;
+
+/// Why the preview is unavailable, or `None` when it is available.
+pub(crate) fn unavailable_reason(checked: bool) -> Option<String> {
+    (!checked).then(|| {
+        "The preview is off on this platform until its engine's isolation checks \
+         have been run (ADR 0046). Open the address in the external browser."
+            .to_owned()
+    })
+}
+
+/// The gate of `preview_open`: refuses with a typed error while the native
+/// checks of this platform are not done.
+pub(crate) fn require_native_checks(checked: bool) -> Result<(), CommandError> {
+    match unavailable_reason(checked) {
+        None => Ok(()),
+        Some(reason) => Err(CommandError::new(ErrorCode::UnsupportedPlatform, reason)),
+    }
+}
+
+/// Whether the preview can be opened here, and if not why.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreviewAvailability {
+    pub(crate) available: bool,
+    pub(crate) reason: Option<String>,
+}
+
+/// Whether the preview is available on this platform. The tab shows the
+/// reason instead of a view when it is not.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn preview_available() -> PreviewAvailability {
+    let reason = unavailable_reason(NATIVE_CHECKED);
+    PreviewAvailability {
+        available: reason.is_none(),
+        reason,
+    }
+}
+
 /// What the page is built with, apart from its handlers. The test below
 /// holds these values.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -413,34 +466,55 @@ async fn resolve(
     project: &ProjectId,
     rule: &ForwardId,
 ) -> Result<(HostId, bool), CommandError> {
-    let host = forwards
+    let book = hosts.book()?;
+    // Rule ids are scoped per host, so every host that runs this id is a
+    // candidate, and the project of its saved rule decides.
+    let mut candidates = Vec::new();
+    for state in forwards
         .list()
         .into_iter()
-        .find(|state| state.rule == *rule)
-        .map(|state| state.host)
-        .ok_or_else(|| CommandError::from(PreviewError::TunnelNotRunning))?;
-    let book = hosts.book()?;
-    let saved = book
-        .forward_rules(&host)
-        .await
-        .map_err(invalid)?
-        .into_iter()
-        .find(|r| r.id == *rule)
-        .ok_or_else(|| {
-            CommandError::new(ErrorCode::NotFound, format!("no forwarding rule {rule}"))
-        })?;
-    if saved.project.as_ref() != Some(project) {
-        return Err(CommandError::new(
-            ErrorCode::NotAllowed,
-            "this rule belongs to another project",
-        ));
+        .filter(|s| s.rule == *rule && s.phase == tauminus_app::Phase::Active)
+    {
+        let saved = book
+            .forward_rules(&state.host)
+            .await
+            .ok()
+            .and_then(|rules| rules.into_iter().find(|r| r.id == *rule));
+        if let Some(saved) = saved {
+            candidates.push((state.host, saved.project));
+        }
     }
+    let host = pick_host(candidates, project)?;
     let prod = book
         .reading()
         .await
         .host(&host)
         .is_some_and(|h| h.tags().iter().any(|t| t.as_str() == PROD_TAG));
     Ok((host, prod))
+}
+
+/// The one host whose running rule belongs to `project`. None is a rule
+/// that is not running or belongs to another project, and more than one is
+/// refused rather than guessed.
+pub(crate) fn pick_host(
+    candidates: Vec<(HostId, Option<ProjectId>)>,
+    project: &ProjectId,
+) -> Result<HostId, CommandError> {
+    let mut mine = candidates
+        .into_iter()
+        .filter(|(_, p)| p.as_ref() == Some(project))
+        .map(|(host, _)| host);
+    match (mine.next(), mine.next()) {
+        (Some(host), None) => Ok(host),
+        (None, _) => Err(CommandError::new(
+            ErrorCode::NotAllowed,
+            "Tunnel not running, or the rule belongs to another project",
+        )),
+        (Some(_), Some(_)) => Err(CommandError::new(
+            ErrorCode::NotAllowed,
+            "this rule id runs on more than one host of the project",
+        )),
+    }
 }
 
 /// Opens the preview of a running local rule over the tab's area. The tab
@@ -466,6 +540,7 @@ pub(crate) async fn preview_open(
     allow_writes: bool,
     on_event: Channel<PreviewEventSpec>,
 ) -> Result<PreviewOpenedSpec, CommandError> {
+    require_native_checks(NATIVE_CHECKED)?;
     let project = ProjectId::parse(&project).map_err(invalid)?;
     let rule = ForwardId::parse(&rule).map_err(invalid)?;
     let (host, prod) = resolve(&hosts, &forwards, &project, &rule).await?;

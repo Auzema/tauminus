@@ -78,6 +78,7 @@ const COMMANDS: &[&str] = &[
     "forward_start",
     "forward_stop",
     "forward_apply",
+    "preview_available",
     "preview_open",
     "preview_navigate",
     "preview_reload",

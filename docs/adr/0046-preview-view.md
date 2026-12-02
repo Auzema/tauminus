@@ -396,6 +396,44 @@ listener with a counting upstream:
   WebSocket upgrade gets 405 and reaches no upstream byte. With Allow writes the
   upgrade passes.
 
+### Native engine checks
+
+Unit tests cannot show what the native engine does with a page. The preview
+is therefore off on a platform until a person has run the list below on that
+platform's engine (WebKitGTK on Linux, WebView2 on Windows, WKWebView on
+macOS) against the fixture dev server, and has set that platform's
+`NATIVE_CHECKED` constant in `apps/desktop/src-tauri/src/preview.rs` to true.
+While it is false, `preview_open` answers `unsupported_platform`,
+`preview_available` gives the reason, and the tab offers the external
+browser.
+
+Run on each platform:
+
+1. Cookies: a cookie set by the page is absent from the main webview and from
+   a second preview. After close and reopen, the first preview's cookie is
+   gone. A cookie set in the main webview is absent from the preview.
+2. Redirect: a 302 to another origin and to `tauri://localhost/` is blocked
+   and reported with its URL.
+3. Frame navigation: an iframe that navigates to a blocked origin. wry 0.57
+   routes every WebKitGTK and WKWebView frame navigation through the
+   navigation handler, so it is expected to be blocked there. On Windows wry
+   wires WebView2's `NavigationStarting` only, which is the main frame. A
+   subframe navigation there is not covered by `on_navigation`. A page in a
+   frame still has no capability and no way into the app, so record what the
+   check shows and keep the limit in Consequences.
+4. Popup: `window.open` and `target=_blank` open nothing and are reported.
+5. Download: a `Content-Disposition: attachment` response saves nothing and
+   is reported.
+6. Permission prompt: `getUserMedia`, `Notification.requestPermission`,
+   `navigator.geolocation` and `navigator.clipboard.readText` each end in a
+   denial with no prompt shown.
+7. Globals: `typeof window.__TAURI__` is `undefined`, and `invoke` of any
+   command, `plugin:event|listen` and `plugin:window|close` rejects.
+8. Drop: a file dropped on the view starts no transfer.
+
+Record the engine version and the date next to the constant when it is set.
+Issue #195's cookie criterion stays unverified until item 1 has run.
+
 ## Alternatives rejected
 
 - **One listener per rule with a Host check on it.** It breaks every other

@@ -127,6 +127,9 @@ pub(crate) enum ErrorCode {
     /// The person must confirm first, such as before a preview of a prod
     /// host. Ask, then call again with the confirmation set.
     NeedsConfirmation,
+    /// The preview is off on this platform until its engine's isolation
+    /// checks were run. The message says so.
+    UnsupportedPlatform,
     Internal,
 }
 

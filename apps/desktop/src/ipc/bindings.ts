@@ -307,6 +307,11 @@ export const commands = {
 	/**  Every rule that ran or failed since the app started. */
 	forwardsStatus: () => __TAURI_INVOKE<ForwardState[]>("forwards_status"),
 	/**
+	 *  Whether the preview is available on this platform. The tab shows the
+	 *  reason instead of a view when it is not.
+	 */
+	previewAvailable: () => __TAURI_INVOKE<PreviewAvailability>("preview_available"),
+	/**
 	 *  Opens the preview of a running local rule over the tab's area. The tab
 	 *  passes the project, the rule and where to draw; the host, the
 	 *  destination and the address come from the app. Fails with `notAllowed`
@@ -702,7 +707,12 @@ export type ErrorCode = "invalid_argument" | "not_found" | "limit_reached" | "la
  *  The person must confirm first, such as before a preview of a prod
  *  host. Ask, then call again with the confirmation set.
  */
-"needs_confirmation" | "internal";
+"needs_confirmation" | 
+/**
+ *  The preview is off on this platform until its engine's isolation
+ *  checks were run. The message says so.
+ */
+"unsupported_platform" | "internal";
 
 export type ExitFilterSpec = "any" | "success" | "failure";
 
@@ -1103,6 +1113,12 @@ export type PreparedView = {
 export type PresenceSpec = {
 	name: string,
 	unavailable: string | null,
+};
+
+/**  Whether the preview can be opened here, and if not why. */
+export type PreviewAvailability = {
+	available: boolean,
+	reason: string | null,
 };
 
 export type PreviewBounds = {

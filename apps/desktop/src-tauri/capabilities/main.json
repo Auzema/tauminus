@@ -79,6 +79,7 @@
     "allow-forward-check",
     "allow-forward-duplicate",
     "allow-forwards-status",
+    "allow-preview-available",
     "allow-preview-open",
     "allow-preview-navigate",
     "allow-preview-reload",
