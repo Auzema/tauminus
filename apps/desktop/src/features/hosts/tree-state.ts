@@ -9,7 +9,10 @@
 // oldest goes back to its default first. The backend keeps the state in
 // state.db (ADR 0042); a change saves it, in order, one save at a time.
 // A run of failing saves reports once, until a save succeeds again. A
-// change made while the saved state loads is applied on top of it.
+// change made while the saved state loads is kept as asked, even when it
+// matches the defaults, and applied on top of what the load read; the
+// save waits for the load, so it never writes the defaults over the
+// saved state.
 //
 // Opening or closing a branch only changes what the tree shows. It closes
 // no tab and no session.
@@ -87,14 +90,18 @@ export class TreeState {
    */
   async load(): Promise<void> {
     if (!this.#client) return;
-    const journal: Change[] = [];
+    // A load that starts over an unsettled one keeps that one's changes.
+    const journal: Change[] = [...(this.#journal ?? [])];
     this.#journal = journal;
     let saved: OpenBranchesSpec;
     try {
       saved = await this.#client.openBranches();
     } catch (error) {
-      if (this.#journal === journal) this.#journal = undefined;
       this.#onError(`The open hosts and projects could not be read: ${messageOf(error)}`);
+      if (this.#journal !== journal) return;
+      this.#journal = undefined;
+      // The saves held back for the load run now.
+      if (journal.length > 0) this.#commit();
       return;
     }
     if (this.#journal !== journal) return;
@@ -125,6 +132,8 @@ export class TreeState {
   }
 
   setOpen(key: NodeKey, open: boolean): void {
+    // While loading, the defaults may not be what the load reads.
+    this.#journal?.push({ kind: "set", key, open });
     if (this.isOpen(key) === open) return;
     this.#flip(key, open);
     this.#commit();
@@ -147,6 +156,7 @@ export class TreeState {
    */
   reveal(host: string | null, project: string | undefined, tabId?: string): void {
     const wanted = project === undefined ? [hostKey(host)] : [hostKey(host), projectKey(project)];
+    for (const key of wanted) this.#journal?.push({ kind: "set", key, open: true });
     const keys = wanted.filter((key) => !this.isOpen(key));
     for (const key of keys) this.#flip(key, true);
     if (keys.length > 0) this.#commit();
@@ -157,7 +167,6 @@ export class TreeState {
   }
 
   #flip(key: NodeKey, open: boolean): void {
-    this.#journal?.push({ kind: "set", key, open });
     const fallback = key.startsWith("h:") ? this.#hostsOpen : this.#projectsOpen;
     this.#flipped.delete(key);
     if (open !== fallback) this.#flipped.add(key);
@@ -169,6 +178,7 @@ export class TreeState {
   }
 
   #reset(hostsOpen: boolean, projectsOpen: boolean): void {
+    this.#journal?.push({ kind: "reset", hostsOpen, projectsOpen });
     if (
       this.#hostsOpen === hostsOpen &&
       this.#projectsOpen === projectsOpen &&
@@ -176,7 +186,6 @@ export class TreeState {
     ) {
       return;
     }
-    this.#journal?.push({ kind: "reset", hostsOpen, projectsOpen });
     this.#hostsOpen = hostsOpen;
     this.#projectsOpen = projectsOpen;
     this.#flipped = new Set();
@@ -186,7 +195,8 @@ export class TreeState {
   #commit(): void {
     this.#changed();
     const client = this.#client;
-    if (!client) return;
+    // A load replays the change and saves once it settles.
+    if (!client || this.#journal) return;
     const spec: OpenBranchesSpec = {
       hostsOpen: this.#hostsOpen,
       projectsOpen: this.#projectsOpen,

@@ -180,6 +180,30 @@ describe("HostsPanel", () => {
     expect(app.workspace.activeTab?.id).toBe(apiTab);
   });
 
+  it("selects Home over a connection the tree lists under its saved host", async () => {
+    const { app, web } = await setup();
+    const home = app.workspace.activeTab?.id;
+    app.connectHost(web);
+    const ssh = app.workspace.activeTab?.id;
+    expect(ssh).not.toBe(home);
+    await show(app);
+    await item("Home").click();
+    expect(app.workspace.activeTab?.id).toBe(home);
+    await expect.element(item("Home")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("marks Home picked without showing a connection when Home has no tab of its own", async () => {
+    const { app, web } = await setup({ tabs: false });
+    app.connectHost(web);
+    const ssh = app.workspace.activeTab?.id;
+    expect(app.workspace.activeTab).toMatchObject({ host: null, project: "home" });
+    await show(app);
+    await item("Home").click();
+    expect(app.workspace.activeTab?.id).toBe(ssh);
+    expect(app.getState().pickedProject).toBe("home");
+    await expect.element(item("Home")).toHaveAttribute("aria-selected", "true");
+  });
+
   it("narrows the hosts by search and connects the best match on Enter", async () => {
     const { app, web } = await setup();
     const connected: HostView[] = [];

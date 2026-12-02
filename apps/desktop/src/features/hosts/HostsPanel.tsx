@@ -21,7 +21,7 @@ import type {
   SnippetView,
   TriggerSetView,
 } from "@/ipc/index.ts";
-import { type AppShell, sessionHost } from "@/app/shell.ts";
+import type { AppShell } from "@/app/shell.ts";
 
 import { CloudImportDialog } from "./CloudImportDialog.tsx";
 import { type Editing, EditorDialog } from "./HostEditor.tsx";
@@ -96,24 +96,16 @@ export function HostsPanel({
         : saved.toSorted((a, b) => a.label.localeCompare(b.label)),
     [saved, deferredQuery, store],
   );
-  // Each tab goes under the host its sessions run on (rule H1): a tab kept
-  // in Home whose panes all reach one saved host shows under that host,
-  // with no project there. The tab model needs a project, and Home is on
-  // This computer only, so a connection keeps Home as its placement until
-  // the host has projects (M2-08). O(panes).
+  // Each tab goes where the shell places it (rule H1), the place a
+  // project's selection follows too. O(panes).
   const { tabRefs, hostLabels } = useMemo(() => {
     const labels = new Map<string, string>();
     const refs = tabs.map((tab): TabRef => {
-      if (tab.host !== null) return { id: tab.id, host: tab.host, project: tab.project };
-      const reached = paneIds(tab.root).map((id) =>
-        sessionHost(shell.workspace.terminal(id)?.spec),
-      );
-      const first = reached[0];
-      if (!first || reached.some((host) => host?.id !== first.id)) {
-        return { id: tab.id, host: null, project: tab.project };
+      const { host, project, hostLabel } = shell.tabPlace(tab);
+      if (host !== null && hostLabel !== undefined && !labels.has(host)) {
+        labels.set(host, hostLabel);
       }
-      if (!labels.has(first.id)) labels.set(first.id, first.label);
-      return { id: tab.id, host: first.id, project: null };
+      return { id: tab.id, host, project };
     });
     return { tabRefs: refs, hostLabels: labels };
   }, [tabs, shell]);

@@ -11,9 +11,12 @@
 // size, so the tree reads as a tree and a virtual list can drop the rows
 // out of view: above 500 visible rows only the rows in view, plus a few,
 // are in the DOM. One row takes focus (roving tabindex); Up, Down, Left,
-// Right, Home and End move it, Enter and Space act on it. That row stays
-// in the DOM when it scrolls out of the virtual slice, and when it
-// vanishes, as a collapse hides it, its nearest shown ancestor takes over.
+// Right, Home and End move it, also from a row's buttons, and Enter and
+// Space act on it. The buttons in a row stay out of the tab order: the
+// menu key opens a row's menu and Left and Right do what its chevron
+// does, so the tree is one tab stop. The focused row stays in the DOM when
+// it scrolls out of the virtual slice, and when it vanishes, as a collapse
+// hides it, its nearest shown ancestor takes over.
 //
 // A tab outside a listed project shows under its host in a place row (No
 // project or Missing project), so no tab drops out of the tree (rule S6).
@@ -133,6 +136,15 @@ function inRow(event: { currentTarget: Element; target: EventTarget }): boolean 
   return event.target instanceof Node && event.currentTarget.contains(event.target);
 }
 
+/**
+ * The event started on a button inside the row. A disabled button runs no
+ * handler of its own, so the row has to tell its click from a click on it.
+ */
+function onButton(event: { currentTarget: Element; target: EventTarget }): boolean {
+  const button = event.target instanceof Element ? event.target.closest("button") : null;
+  return button !== null && event.currentTarget.contains(button);
+}
+
 /** The keys of the row at `at` and of its ancestors, nearest first. O(depth). */
 function pathOf(rows: readonly Row[], at: number): string[] {
   const path: string[] = [];
@@ -221,6 +233,13 @@ export function HostTree({
     return () => observer.disconnect();
   }, []);
 
+  // A scroll while the list draws every row records nothing, so the list
+  // reads where it is scrolled to when it turns virtual. O(1).
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (virtual && el) setView({ top: el.scrollTop, height: el.clientHeight });
+  }, [virtual]);
+
   // What the last render drew, for the handlers that run after a change.
   const drawn = useRef({ at, offsets });
   useLayoutEffect(() => {
@@ -289,8 +308,11 @@ export function HostTree({
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-    // Keys on a row's buttons stay with the buttons.
-    if (event.target !== event.currentTarget) return;
+    // Enter and Space on a row's button press the button; the keys that
+    // move or toggle act on the row, so a click on a button leaves the
+    // arrows working.
+    const fromButton = event.target !== event.currentTarget;
+    if (fromButton && (event.key === "Enter" || event.key === " ")) return;
     const from = at.get(event.currentTarget.dataset["key"] ?? "") ?? -1;
     const action = keyAction(rows, from, event.key);
     if (!action) return;
@@ -298,8 +320,10 @@ export function HostTree({
     const row = rows[action.index];
     if (!row) return;
     if (action.kind === "focus") moveTo(action.index);
-    else if (action.kind === "toggle") tree.toggle(row.key);
-    else activate(row);
+    else if (action.kind === "toggle") {
+      tree.toggle(row.key);
+      if (fromButton) moveTo(action.index);
+    } else activate(row);
   };
 
   // Descriptions live outside the rows, so a row's text is its name only.
@@ -530,13 +554,15 @@ function Item({
       aria-disabled={disabledReason ? true : undefined}
       data-reason={disabledReason}
       tabIndex={focusable ? 0 : -1}
+      // Focus on a row's button makes the row the focused one too.
       onFocus={(event) => {
-        if (event.target === event.currentTarget) onFocus();
+        if (inRow(event)) onFocus();
       }}
       // The row's menu renders in a portal, and React bubbles its events
-      // here: only events from the row's own DOM act on the row.
+      // here: only events from the row's own DOM act on the row. A click
+      // on a row's button, disabled or not, is not a click on the row.
       onClick={(event) => {
-        if (inRow(event)) onActivate?.();
+        if (inRow(event) && !onButton(event)) onActivate?.();
       }}
       aria-haspopup={menu?.["aria-haspopup"]}
       onContextMenu={(event) => {
@@ -652,8 +678,6 @@ function HostRow({
   const { host } = row;
   const actions = useMenu();
   const label = host.label;
-  // Inner buttons sit in the tab order only on the row that holds it.
-  const inner = rest.focusable ? 0 : -1;
   const gone = host.gone !== undefined;
   return (
     <Item
@@ -691,23 +715,18 @@ function HostRow({
         <RowActions>
           <IconButton
             size="sm"
-            tabIndex={inner}
+            tabIndex={-1}
             label={`Add project on ${label}`}
             icon={<Plus />}
             disabled
             reason={NO_ADD_PROJECT}
-            onClick={(event) => event.stopPropagation()}
           />
           <IconButton
             size="sm"
-            tabIndex={inner}
+            tabIndex={-1}
             label={`More actions for ${label}`}
             icon={<More />}
             {...actions.buttonProps}
-            onClick={(event) => {
-              event.stopPropagation();
-              actions.buttonProps.onClick(event);
-            }}
           />
         </RowActions>
       )}
@@ -745,7 +764,6 @@ function ProjectRow({
   onToggle: () => void;
 }) {
   const { project } = row;
-  const inner = rest.focusable ? 0 : -1;
   return (
     <Item
       {...rest}
@@ -759,19 +777,16 @@ function ProjectRow({
     >
       <button
         type="button"
-        tabIndex={inner}
+        tabIndex={-1}
         aria-label={`${row.open ? "Hide" : "Show"} tabs in ${project.name}`}
         aria-expanded={row.open}
-        onClick={(event) => {
-          event.stopPropagation();
-          onToggle();
-        }}
+        onClick={onToggle}
         className="-mr-1 -ml-1 flex size-5 shrink-0 items-center justify-center rounded hover:bg-hover pointer-coarse:size-10"
       >
         <Chevron open={row.open} />
       </button>
       <Folder className="shrink-0 text-muted" />
-      <span className="min-w-0 truncate text-foreground">{project.name}</span>
+      <span className="min-w-0 truncate font-medium text-foreground">{project.name}</span>
       {herdr && (
         <Marker kind="herdr" text={herdr}>
           <HerdrMark size={12} />

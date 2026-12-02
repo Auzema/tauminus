@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import { fakeLayout } from "@/ipc/fake-layout.ts";
-import { MAX_FLIPPED } from "@/ipc/index.ts";
+import { MAX_FLIPPED, type OpenBranchesSpec } from "@/ipc/index.ts";
 
 import { TreeState, hostKey, projectKey } from "./tree-state.ts";
 
@@ -221,5 +221,85 @@ describe("TreeState", () => {
     stop = tree.onReveal(listen);
     tree.reveal("web", "api", "t1");
     expect(heard).toEqual(["t1"]);
+  });
+
+  it("keeps a reveal or a toggle made while loading that matches the defaults", async () => {
+    const layout = fakeLayout();
+    await layout.saveOpenBranches({
+      hostsOpen: true,
+      projectsOpen: false,
+      flipped: [
+        { kind: "host", id: "web" },
+        { kind: "host", id: "db" },
+      ],
+    });
+    const tree = new TreeState(layout);
+    const loading = tree.load();
+    // The defaults have both hosts open already; the saved state has them closed.
+    tree.reveal("web", "api");
+    tree.setOpen(hostKey("db"), true);
+    await loading;
+    expect(tree.isOpen(hostKey("web"))).toBe(true);
+    expect(tree.isOpen(projectKey("api"))).toBe(true);
+    expect(tree.isOpen(hostKey("db"))).toBe(true);
+    await tree.settled();
+    const again = new TreeState(layout);
+    await again.load();
+    expect(again.isOpen(hostKey("web"))).toBe(true);
+    expect(again.isOpen(hostKey("db"))).toBe(true);
+  });
+
+  it("saves nothing while loading, then once on top of what the load read", async () => {
+    const layout = fakeLayout();
+    await layout.saveOpenBranches({
+      hostsOpen: true,
+      projectsOpen: false,
+      flipped: [{ kind: "project", id: "api" }],
+    });
+    const saves: OpenBranchesSpec[] = [];
+    let release: () => void = noop;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tree = new TreeState({
+      ...layout,
+      async openBranches() {
+        await held;
+        return layout.openBranches();
+      },
+      async saveOpenBranches(spec) {
+        saves.push(spec);
+        return layout.saveOpenBranches(spec);
+      },
+    });
+    const loading = tree.load();
+    tree.toggle(hostKey("web"));
+    await tree.settled();
+    expect(saves).toEqual([]);
+    release();
+    await loading;
+    await tree.settled();
+    expect(saves).toEqual([
+      {
+        hostsOpen: true,
+        projectsOpen: false,
+        flipped: [
+          { kind: "project", id: "api" },
+          { kind: "host", id: "web" },
+        ],
+      },
+    ]);
+  });
+
+  it("saves the changes made while a failed load ran", async () => {
+    const layout = fakeLayout();
+    const tree = new TreeState(layout);
+    layout.fail(true);
+    const loading = tree.load();
+    tree.toggle(hostKey("web"));
+    layout.fail(false);
+    await loading;
+    await tree.settled();
+    expect((await layout.openBranches()).flipped).toEqual([{ kind: "host", id: "web" }]);
   });
 });

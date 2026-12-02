@@ -22,6 +22,7 @@ import {
   HOME_TERMINAL,
   type Opened,
   type Placement,
+  type Tab,
   Workspace,
 } from "@/features/workspace/workspace.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
@@ -98,6 +99,17 @@ interface ShellState {
    * the active tab's project is the selected one. Never saved.
    */
   pickedProject: string | undefined;
+}
+
+/**
+ * Where the host tree lists a tab: a host and a project there, or no
+ * project. `hostLabel` is the host's name as the tab's panes know it, for
+ * a host the hosts store does not list.
+ */
+export interface TabPlace {
+  readonly host: string | null;
+  readonly project: string | null;
+  readonly hostLabel?: string;
 }
 
 /** The system This computer runs, for its mark in the host tree. */
@@ -398,7 +410,11 @@ export class AppShell {
       const active = this.workspace.activeTab;
       if (active?.id === activeSeen) return;
       activeSeen = active?.id;
-      if (active) this.#lastTab.set(placeKey(active.host, active.project), active.id);
+      // Keyed by where the tree lists the tab, as selectProject looks it up.
+      const place = active ? this.tabPlace(active) : undefined;
+      if (active && place && place.project !== null) {
+        this.#lastTab.set(placeKey(place.host, place.project), active.id);
+      }
       if (this.#state.pickedProject !== undefined) {
         this.#set({ ...this.#state, pickedProject: undefined });
       }
@@ -1301,12 +1317,33 @@ export class AppShell {
   }
 
   /**
+   * Where the host tree lists a tab: under the host its sessions run on
+   * (rule H1). A tab kept in Home whose panes all reach one saved host
+   * lists under that host, with no project there. The tab model needs a
+   * project, and Home is on This computer only, so a connection keeps Home
+   * as its placement until the host has projects (M2-08). O(panes).
+   */
+  tabPlace(tab: Tab): TabPlace {
+    if (tab.host !== null) return { host: tab.host, project: tab.project };
+    const reached = paneIds(tab.root).map((id) => sessionHost(this.workspace.terminal(id)?.spec));
+    const first = reached[0];
+    if (!first || reached.some((host) => host?.id !== first.id)) {
+      return { host: null, project: tab.project };
+    }
+    return { host: first.id, project: null, hostLabel: first.label };
+  }
+
+  /**
    * Selects a project from the host tree: shows the tab it showed last, else
-   * its first tab, else marks it picked. O(T) for T tabs.
+   * its first tab, else marks it picked. A project's tabs are the ones the
+   * tree lists under it. O(P) for P panes.
    */
   selectProject(project: ProjectView): void {
     const { tabs } = this.workspace.getSnapshot();
-    const mine = tabs.filter((t) => t.host === project.host && t.project === project.id);
+    const mine = tabs.filter((t) => {
+      const place = this.tabPlace(t);
+      return place.host === project.host && place.project === project.id;
+    });
     const last = this.#lastTab.get(placeKey(project.host, project.id));
     const tab = mine.find((t) => t.id === last) ?? mine[0];
     if (tab) {

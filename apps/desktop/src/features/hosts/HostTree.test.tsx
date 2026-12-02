@@ -249,7 +249,7 @@ describe("HostTree", () => {
     expect(item("api").element().querySelector("[data-marker]")).toBeNull();
   });
 
-  it("gives hosts the secondary text and projects the brighter one", async () => {
+  it("gives hosts the secondary text and projects the brighter one in medium weight", async () => {
     await show();
     const root = getComputedStyle(document.documentElement);
     expect(root.getPropertyValue("--tm-text")).not.toBe(root.getPropertyValue("--tm-text2"));
@@ -257,6 +257,7 @@ describe("HostTree", () => {
     const projectName = page.getByText("api", { exact: true }).element();
     expect(getComputedStyle(hostName).color).toBe(probe("--tm-text2"));
     expect(getComputedStyle(projectName).color).toBe(probe("--tm-text"));
+    expect(getComputedStyle(projectName).fontWeight).toBe("500");
   });
 
   it("shows a prod tag, a neutral status and the row buttons on hover or focus", async () => {
@@ -536,5 +537,81 @@ describe("HostTree", () => {
     // The menu's click and keys reach the row through React, not the DOM.
     await expect.element(web).toHaveAttribute("aria-expanded", "true");
     expect(names()).toEqual(["This computer", "Home", "web", "api", "ui", "db", "Add project"]);
+  });
+
+  it("keeps the host open on a click or Enter on its disabled Add project", async () => {
+    await show();
+    const web = item("web");
+    const add = page.getByRole("button", { name: "Add project on web" });
+    await add.click({ force: true });
+    await expect.element(web).toHaveAttribute("aria-expanded", "true");
+    add.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(web).toHaveAttribute("aria-expanded", "true");
+    expect(names()).toContain("api");
+  });
+
+  it("draws rows in view when the list turns virtual while scrolled", async () => {
+    const hosts = Array.from({ length: 300 }, (_, i) => ({ ...DB, id: `h${i}`, label: `h${i}` }));
+    const tree = new TreeState();
+    tree.collapseAll();
+    await show({ tree, hosts, projects: [], tabs: [] });
+    await expect.element(page.getByRole("tree")).not.toHaveAttribute("data-virtual");
+    const scroller = page.getByRole("tree").element().parentElement;
+    if (!scroller) throw new Error("no scroller");
+    // The scroll's own event comes before the change, as a user's does.
+    const scrolled = new Promise((resolve) => {
+      scroller.addEventListener("scroll", resolve, { once: true });
+    });
+    scroller.scrollTop = scroller.scrollHeight;
+    await scrolled;
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    // 300 hosts with Add project under each: 600 rows.
+    tree.expandAll();
+    await expect.element(page.getByRole("tree")).toHaveAttribute("data-virtual", "true");
+    const view = scroller.getBoundingClientRect();
+    const inView = () =>
+      page
+        .getByRole("treeitem")
+        .elements()
+        .filter((el) => {
+          const box = el.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom;
+        }).length;
+    await expect.poll(inView).toBeGreaterThan(0);
+  });
+
+  it("keeps the arrow keys working after a click on a row's chevron or menu button", async () => {
+    await show();
+    await page.getByRole("button", { name: "Show tabs in api" }).click();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(item("title t2")).toHaveFocus();
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    await expect.element(page.getByRole("menuitem", { name: "Connect web" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("menuitem")).not.toBeInTheDocument();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(item("api")).toHaveFocus();
+    // Left on a row's button closes the row, as on the row.
+    await page.getByRole("button", { name: "More actions for web" }).click();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.element(item("web")).toHaveAttribute("aria-expanded", "false");
+    await expect.element(item("web")).toHaveFocus();
+  });
+
+  it("is one tab stop: the buttons in its rows stay out of the tab order", async () => {
+    const tree = new TreeState();
+    tree.setOpen(projectKey("api"), true);
+    await show({ tree });
+    const box = page.getByRole("tree").element();
+    const tabbable = () =>
+      [...box.querySelectorAll<HTMLElement>("*")].filter(
+        (el) => el.tabIndex >= 0 && !(el instanceof HTMLButtonElement && el.disabled),
+      );
+    expect(tabbable()).toHaveLength(1);
+    await item("web").click();
+    await item("web").click();
+    expect(tabbable().map((el) => el.getAttribute("aria-label"))).toEqual(["web"]);
   });
 });
