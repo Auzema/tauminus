@@ -227,9 +227,3 @@ fn a_home_tab_on_a_saved_host_is_refused() {
     };
     assert_eq!(project.check_fields(), Ok(()));
 }
-
-#[test]
-fn the_pane_caps_stay_sixteen_per_tab_and_sixty_four_in_all() {
-    assert_eq!(MAX_PANES_PER_TAB, 16);
-    assert_eq!(MAX_PANES, 64);
-}

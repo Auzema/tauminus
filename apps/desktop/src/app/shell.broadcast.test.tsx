@@ -250,4 +250,19 @@ describe("AppShell broadcast", () => {
     const rects = [...paneRects(tab.root).values()];
     for (const rect of rects) expect(rect.width * rect.height).toBeGreaterThan(1 / 6 - 1e-9);
   });
+
+  it("names the hosts a full grid leaves out, with the reason", async () => {
+    const hosts = fakeHosts();
+    for (let i = 0; i < 17; i += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- each save returns the list so far
+      await hosts.saveHost({ label: `web${String(i).padStart(2, "0")}`, address: "prompt.test" });
+    }
+    const made = shell(hosts);
+    await made.hosts.load();
+    await made.snippets!.save({ id: null, name: "up", folder: null, body: "uptime" });
+    const ids = made.hosts.getSnapshot().view.hosts.map((h) => h.id);
+    await made.runSnippet("snippet-1", {}, ids);
+    expect(paneIds(made.workspace.activeTab!.root)).toHaveLength(16);
+    expect(made.hosts.getSnapshot().notice).toBe("Not run on web16 (A tab holds at most 16 panes)");
+  });
 });

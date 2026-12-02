@@ -16,6 +16,7 @@ import {
   historyClient,
   hostsClient,
   linkOpener,
+  projectsClient,
   zmodemClient,
   recordingsClient,
   serialClient,
@@ -59,6 +60,7 @@ const shell = new AppShell({
   hosts: await hostsClient(),
   vault: await vaultClient(),
   history: await historyClient(),
+  projects: await projectsClient(),
   forwards: await forwardsClient((host, rule) => ruleLabel(host, rule), {
     list: (host) => shell.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.forwards ?? [],
     save: (host, forwards) => saveRules(host, forwards),

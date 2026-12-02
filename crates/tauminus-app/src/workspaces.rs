@@ -17,7 +17,8 @@
 //! placeholder pane and is listed, so the rest of the workspace loads. A tab
 //! stored without a project or a kind, or with a host, project or kind that
 //! does not parse, does not load: it is listed with the reason in
-//! [`LoadedWorkspace::failed_tabs`].
+//! [`LoadedWorkspace::failed_tabs`]. Its rows stay as they are: every
+//! save after that load writes them back after the view's tabs.
 //!
 //! The import reads the old key's text once, commits every valid workspace
 //! and an import marker (the import's id, its time and a digest of that
@@ -166,12 +167,21 @@ struct Saver {
     running: bool,
 }
 
+/// A stored tab that did not load, as read, so a save keeps it.
+#[derive(Debug, Clone)]
+struct KeptTab {
+    record: TabRecord,
+    tree: Option<String>,
+}
+
 struct Inner {
     state: Arc<dyn StateStore>,
     codec: Arc<dyn PaneTreeCodec>,
     hosts: Option<Arc<HostBook>>,
     delay: Duration,
     saver: StdMutex<Saver>,
+    /// The tabs the last load left out. Saves write them back.
+    kept: StdMutex<Vec<KeptTab>>,
     /// Held across taking the pending copy and writing it, so an older copy
     /// never lands after a newer one.
     writer: Mutex<()>,
@@ -219,6 +229,7 @@ impl Workspaces {
                     pending: None,
                     running: false,
                 }),
+                kept: StdMutex::new(Vec::new()),
                 writer: Mutex::new(()),
             }),
         }
@@ -274,23 +285,34 @@ impl Workspaces {
             .into_iter()
             .find(|w| w.id == CURRENT_WORKSPACE)
         else {
+            self.inner.kept().clear();
             return Ok(LoadedWorkspace::default());
         };
         let tabs = state.tabs(CURRENT_WORKSPACE.to_owned()).await?;
         let mut unreadable_tabs = Vec::new();
         let mut failed_tabs = Vec::new();
+        let mut kept = Vec::new();
         let mut saved = Vec::with_capacity(tabs.len());
         for tab in tabs {
+            let text = state.pane_tree(tab.id.clone()).await?;
             let (host, project, kind) = match placement(&tab) {
                 Ok(placement) => placement,
                 Err(why) => {
                     tracing::warn!(tab = %tab.id, %why, "a saved tab did not load");
-                    failed_tabs.push(FailedTab { id: tab.id, why });
+                    failed_tabs.push(FailedTab {
+                        id: tab.id.clone(),
+                        why,
+                    });
+                    kept.push(KeptTab {
+                        record: tab,
+                        tree: text,
+                    });
                     continue;
                 }
             };
-            let text = state.pane_tree(tab.id.clone()).await?;
+            let record = tab.clone();
             let tree = text
+                .clone()
                 .ok_or_else(|| "it has no pane tree".to_owned())
                 .and_then(|t| self.inner.codec.decode(&t))
                 .and_then(|t| t.check().map_err(|e| e.to_string()));
@@ -313,10 +335,13 @@ impl Workspaces {
             };
             match tab.check_fields() {
                 Ok(()) => saved.push(tab),
-                Err(why) => failed_tabs.push(FailedTab {
-                    id: tab.id,
-                    why: why.to_string(),
-                }),
+                Err(why) => {
+                    failed_tabs.push(FailedTab {
+                        id: tab.id,
+                        why: why.to_string(),
+                    });
+                    kept.push(KeptTab { record, tree: text });
+                }
             }
         }
         // A selection goes with its tab when the tab did not load. O(s + f).
@@ -338,6 +363,7 @@ impl Workspaces {
         }
         .check(MAX_PANES)?;
         let missing_hosts = self.missing_hosts(&doc).await;
+        *self.inner.kept() = kept;
         Ok(LoadedWorkspace {
             doc,
             missing_hosts,
@@ -377,9 +403,14 @@ impl Workspaces {
         Ok(Some(report))
     }
 
+    /// The rows a save writes: the view's tabs, then the tabs the last load
+    /// left out. A kept tab whose id the view now uses for another tab gets
+    /// a free `kept-N` id. O(t + k) for t tabs and k kept ones, plus the
+    /// probes for free ids, at most k + t.
     fn set_of(&self, doc: WorkspaceDoc) -> WorkspaceSet {
-        let mut tabs = Vec::with_capacity(doc.tabs.len());
-        let mut pane_trees = Vec::with_capacity(doc.tabs.len());
+        let kept = self.inner.kept().clone();
+        let mut tabs = Vec::with_capacity(doc.tabs.len() + kept.len());
+        let mut pane_trees = Vec::with_capacity(doc.tabs.len() + kept.len());
         for (position, tab) in doc.tabs.into_iter().enumerate() {
             pane_trees.push((tab.id.clone(), self.inner.codec.encode(&tab.tree)));
             tabs.push(TabRecord {
@@ -396,6 +427,26 @@ impl Workspaces {
                 title: tab.title,
                 session_id: None,
             });
+        }
+        let views: HashSet<String> = tabs.iter().map(|t| t.id.clone()).collect();
+        let mut used = views.clone();
+        used.extend(kept.iter().map(|k| k.record.id.clone()));
+        let mut next = 0_usize;
+        for KeptTab { mut record, tree } in kept {
+            if views.contains(&record.id) {
+                record.id = loop {
+                    next += 1;
+                    let id = format!("kept-{next}");
+                    if used.insert(id.clone()) {
+                        break id;
+                    }
+                };
+            }
+            record.position = u32::try_from(tabs.len()).unwrap_or(u32::MAX);
+            if let Some(tree) = tree {
+                pane_trees.push((record.id.clone(), tree));
+            }
+            tabs.push(record);
         }
         WorkspaceSet {
             workspace: WorkspaceRecord {
@@ -726,6 +777,10 @@ fn now_ms() -> u128 {
 impl Inner {
     fn saver(&self) -> std::sync::MutexGuard<'_, Saver> {
         self.saver.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Vec<KeptTab>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Writes the newest copy once per delay until none is left.

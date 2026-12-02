@@ -2394,16 +2394,43 @@ fn a_version_2_file_puts_its_tabs_in_home_on_this_computer_as_terminals() {
         conn.execute_batch(
             "INSERT INTO workspaces (id, name, position) VALUES ('w1', 'Main', 0);
              INSERT INTO tabs (id, workspace_id, position, host_id, title)
-                 VALUES ('local', 'w1', 0, NULL, 'Shell'), ('ssh', 'w1', 1, 'h1', 'web');",
+                 VALUES ('local', 'w1', 0, NULL, 'Shell'), ('ssh', 'w1', 1, 'h1', 'web');
+             INSERT INTO tabs (id, workspace_id, position, host_id, project_id, title)
+                 VALUES ('placed', 'w1', 2, 'h1', 'api', 'api');",
         )
         .unwrap();
     }
     let store = open(&dir).store;
     let tabs = futures_block(store.tabs("w1".into())).unwrap();
-    assert_eq!(tabs.len(), 2);
-    for tab in &tabs {
+    assert_eq!(tabs.len(), 3);
+    for tab in &tabs[..2] {
         assert_eq!(tab.host_id, None, "{}", tab.id);
         assert_eq!(tab.project_id.as_deref(), Some("home"), "{}", tab.id);
         assert_eq!(tab.kind.as_deref(), Some("terminal"), "{}", tab.id);
     }
+    // A tab that had a project keeps it and its host, and becomes a terminal.
+    let placed = &tabs[2];
+    assert_eq!(placed.id, "placed");
+    assert_eq!(placed.host_id.as_deref(), Some("h1"));
+    assert_eq!(placed.project_id.as_deref(), Some("api"));
+    assert_eq!(placed.kind.as_deref(), Some("terminal"));
+}
+
+#[test]
+fn a_version_2_file_without_tabs_moves_to_version_3() {
+    let dir = Dir::new("v2-empty");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..2]).unwrap();
+        conn.execute_batch("INSERT INTO workspaces (id, name, position) VALUES ('w1', 'Main', 0);")
+            .unwrap();
+    }
+    let store = open(&dir).store;
+    assert_eq!(futures_block(store.tabs("w1".into())).unwrap(), Vec::new());
+    let conn = Connection::open(dir.db()).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 3);
 }

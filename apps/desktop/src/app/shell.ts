@@ -16,7 +16,7 @@ import { formatEndpoint } from "@/features/ssh/destination.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
-import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
+import { type Direction, type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import {
   HOME_PROJECT,
   HOME_TERMINAL,
@@ -45,6 +45,7 @@ import type {
   LinkOpener,
   LoadedWorkspaceView,
   PaneLaunchSpec,
+  ProjectsClient,
   SessionClient,
   SessionSpec,
   RecordingsClient,
@@ -177,6 +178,7 @@ export class AppShell {
   readonly #startupTyped = new WeakMap<TerminalController, boolean>();
   /** A connect waiting for the vault to unlock. */
   #afterUnlock: (() => void) | undefined;
+  readonly #projects: ProjectsClient | undefined;
   readonly keymap: Keymap;
   readonly platform: Platform;
   readonly #listeners = new Set<() => void>();
@@ -193,6 +195,8 @@ export class AppShell {
     clipboard: TextClipboard | undefined;
     /** Where commands are recorded; none keeps no history. */
     history?: HistoryClient;
+    /** The projects; without them a new local terminal takes its tab's project as it is. */
+    projects?: ProjectsClient;
     forwards?: ForwardsClient;
     files?: FilesClient;
     snippets?: SnippetsClient;
@@ -212,6 +216,7 @@ export class AppShell {
     this.#storage = options.storage;
     this.#clipboard = options.clipboard;
     this.#history = options.history;
+    this.#projects = options.projects;
     const { keymap, problems } = buildKeymap(
       defaultBindings(this.platform),
       readOverrides(options.storage),
@@ -439,14 +444,16 @@ export class AppShell {
   #tmuxEvents(paneId: PaneId, spec: { hostId: string; label: string }): TmuxEvents {
     let control: number | undefined;
     const tabFor = (window: TabWindowView, id: number) => {
-      this.workspace.newTab(HOME_TERMINAL, {
-        kind: "tmux",
-        hostId: spec.hostId,
-        label: `${spec.label}: ${window.name}`,
-        control: id,
-        window: window.window,
-        pane: window.pane,
-      });
+      this.#say(
+        this.workspace.newTab(HOME_TERMINAL, {
+          kind: "tmux",
+          hostId: spec.hostId,
+          label: `${spec.label}: ${window.name}`,
+          control: id,
+          window: window.window,
+          pane: window.pane,
+        }),
+      );
     };
     return {
       opened: (id, first, rest) => {
@@ -716,10 +723,10 @@ export class AppShell {
       }
       specs.push(spec);
     }
-    const panes = this.#openGrid(specs);
+    const { panes, reason } = this.#openGrid(specs);
     for (const spec of specs.slice(panes.length)) {
       if (spec.kind === "host" || spec.kind === "telnet" || spec.kind === "mosh") {
-        unable.push(`${spec.label} (no room for more panes)`);
+        unable.push(`${spec.label} (${reason ?? "no room for more panes"})`);
       }
     }
     // One notice: each would replace the one before.
@@ -739,11 +746,14 @@ export class AppShell {
 
   /**
    * One new tab with a pane per spec, in a grid of about √n columns.
-   * Stops at the pane limit. Returns the panes opened.
+   * Stops at the pane limit. Returns the panes opened, and the reason it
+   * stopped when it did.
    */
-  #openGrid(specs: readonly SessionSpec[]): PaneId[] {
+  #openGrid(specs: readonly SessionSpec[]): { panes: PaneId[]; reason?: string } {
     const [first, ...rest] = specs;
-    if (!first || !this.workspace.newTab(HOME_TERMINAL, first).ok) return [];
+    if (!first) return { panes: [] };
+    const tab = this.workspace.newTab(HOME_TERMINAL, first);
+    if (!tab.ok) return { panes: [], reason: tab.reason };
     try {
       return this.#fillGrid(specs.length, rest);
     } finally {
@@ -753,7 +763,7 @@ export class AppShell {
   }
 
   /** The panes after the first, row then columns; see {@link #openGrid}. */
-  #fillGrid(count: number, rest: readonly SessionSpec[]): PaneId[] {
+  #fillGrid(count: number, rest: readonly SessionSpec[]): { panes: PaneId[]; reason?: string } {
     const focused = () => this.workspace.activeTab?.focused;
     const opened: PaneId[] = [];
     const head = focused();
@@ -764,7 +774,8 @@ export class AppShell {
     let next = 0;
     // The first row, left to right.
     for (let c = 1; c < columns && next < rest.length; c += 1) {
-      if (!this.workspace.split("row", rest[next]).ok) return opened;
+      const split = this.workspace.split("row", rest[next]);
+      if (!split.ok) return { panes: opened, reason: split.reason };
       next += 1;
       const pane = focused();
       if (pane) {
@@ -776,14 +787,15 @@ export class AppShell {
     for (const top of heads) {
       this.workspace.focusPane(top);
       for (let r = 1; r < rows && next < rest.length; r += 1) {
-        if (!this.workspace.split("column", rest[next]).ok) return opened;
+        const split = this.workspace.split("column", rest[next]);
+        if (!split.ok) return { panes: opened, reason: split.reason };
         next += 1;
         const pane = focused();
         if (pane) opened.push(pane);
       }
     }
     if (head) this.workspace.focusPane(head);
-    return opened;
+    return { panes: opened };
   }
 
   /**
@@ -1100,9 +1112,10 @@ export class AppShell {
    * opens nothing, never a local shell in its place. Each tab opens where it
    * was placed; a local pane opens in its tab's project when the tab is on
    * This computer, else in Home. With nothing kept, or the backend out of
-   * reach, one terminal tab opens in Home. When the kept tabs did not all
-   * come back (the load failed, a tab did not read or did not load, or tabs
-   * did not fit), nothing is saved, so the store keeps them. With `restore` false
+   * reach, one terminal tab opens in Home. A tab that did not load stays in
+   * the store, which writes it back on every save, so saving goes on. When
+   * other kept tabs did not come back (the load failed, a tab did not read,
+   * or tabs did not fit), nothing is saved, so the store keeps them. With `restore` false
    * (the person chose a new terminal at launch), only that tab opens.
    */
   async restoreWorkspace(client: WorkspacesClient, restore = true): Promise<void> {
@@ -1177,19 +1190,20 @@ export class AppShell {
       ...((loaded?.unreadableTabs.length ?? 0) > 0
         ? [`${loaded?.unreadableTabs.length} tabs could not be read`]
         : []),
-      ...failedTabs.map((tab) => `tab ${tab.id} did not load: ${tab.why}`),
+      ...(failedTabs.length > 0
+        ? [
+            `${failedTabs.length} tab${failedTabs.length === 1 ? "" : "s"} did not load and ${
+              failedTabs.length === 1 ? "is" : "are"
+            } kept as saved`,
+          ]
+        : []),
       ...(skipped > 0 ? [`${skipped} tabs did not fit under the pane limit`] : []),
     ];
     this.#stopSaving?.();
     this.#stopSaving = undefined;
     // What did not come back is still in the store. Saving now would replace
     // it, so this window keeps its changes to itself.
-    if (
-      failed !== undefined ||
-      (loaded?.unreadableTabs.length ?? 0) > 0 ||
-      failedTabs.length > 0 ||
-      skipped > 0
-    ) {
+    if (failed !== undefined || (loaded?.unreadableTabs.length ?? 0) > 0 || skipped > 0) {
       const why =
         failed === undefined
           ? `Restored tabs: ${notes.join("; ")}`
@@ -1307,19 +1321,43 @@ export class AppShell {
 
   /**
    * Opens a shell of This computer in a new terminal tab: in the active
-   * tab's project when that tab is on This computer, else in Home. At the
-   * pane limit it opens nothing and says why.
+   * tab's project when that tab is on This computer and the project is
+   * still in the list, else in Home. A list that cannot be read leaves the
+   * choice to the backend, which refuses a project that is gone. At the
+   * pane limit it opens nothing and says why. Cost: one list read, O(P)
+   * for P projects, when the tab is in a project other than Home.
    */
-  newLocalTerminal(): Opened {
+  async newLocalTerminal(): Promise<Opened> {
     const active = this.workspace.activeTab;
-    const project = active?.host === null ? active.project : HOME_PROJECT;
+    let project = active?.host === null ? active.project : HOME_PROJECT;
+    if (project !== HOME_PROJECT && this.#projects) {
+      const wanted = project;
+      const listed = await this.#projects.list().then(
+        (projects) => projects.some((p) => p.id === wanted && p.host === null),
+        () => true,
+      );
+      if (!listed) project = HOME_PROJECT;
+    }
     const placement: Placement = { host: null, project, kind: "terminal" };
     return this.#opened(this.workspace.newTab(placement, { kind: "local", project }));
   }
 
+  /**
+   * Splits the focused pane. At the pane limit it opens nothing and says
+   * why.
+   */
+  splitPane(direction: Direction): Opened {
+    return this.#opened(this.workspace.split(direction));
+  }
+
   #opened(opened: Opened): Opened {
     if (opened.ok) this.focusActivePane();
-    else this.hosts.notify(opened.reason);
+    return this.#say(opened);
+  }
+
+  /** Says why an open was refused. */
+  #say(opened: Opened): Opened {
+    if (!opened.ok) this.hosts.notify(opened.reason);
     return opened;
   }
 

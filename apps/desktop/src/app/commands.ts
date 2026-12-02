@@ -221,7 +221,7 @@ export function registerCommands(shell: AppShell): void {
     "Split pane right",
     "Panes",
     ["vertical"],
-    refocus(() => void w.split("row")),
+    refocus(() => void shell.splitPane("row")),
     noSplit,
   );
   add(
@@ -229,7 +229,7 @@ export function registerCommands(shell: AppShell): void {
     "Split pane down",
     "Panes",
     ["horizontal"],
-    refocus(() => void w.split("column")),
+    refocus(() => void shell.splitPane("column")),
     noSplit,
   );
   add(

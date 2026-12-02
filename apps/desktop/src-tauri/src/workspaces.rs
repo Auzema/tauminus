@@ -196,7 +196,7 @@ pub(crate) struct LoadedWorkspaceView {
     pub(crate) unreadable_tabs: Vec<String>,
     /// Saved tabs that did not load, left out of `workspace`, each with the
     /// reason: a tab without a project or a kind, or with one that is not
-    /// valid.
+    /// valid. Every save after the load writes them back as they are.
     pub(crate) failed_tabs: Vec<FailedTabView>,
 }
 

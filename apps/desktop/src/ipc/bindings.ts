@@ -12,7 +12,8 @@ export const commands = {
 	 *  Opens a local shell in the folder of `project`, a project of This
 	 *  computer (`home` for Home). A folder that is gone refuses the shell; it
 	 *  never opens somewhere else. Output arrives on `on_output`, and `on_exit`
-	 *  fires once when the shell ends.
+	 *  fires once when the shell ends. Home opens the default shell when the
+	 *  projects cannot be read or no home folder is known.
 	 */
 	sessionOpen: (project: string, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("session_open", { project, size, onOutput, onExit })),
 	/**  Sends text input: keystrokes, paste, or terminal replies. */
@@ -1191,7 +1192,7 @@ export type LoadedWorkspaceView = {
 	/**
 	 *  Saved tabs that did not load, left out of `workspace`, each with the
 	 *  reason: a tab without a project or a kind, or with one that is not
-	 *  valid.
+	 *  valid. Every save after the load writes them back as they are.
 	 */
 	failedTabs: FailedTabView[],
 };

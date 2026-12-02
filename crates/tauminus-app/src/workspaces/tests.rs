@@ -283,6 +283,84 @@ async fn a_stored_tab_without_a_host_project_or_kind_fails_to_load_with_an_error
 }
 
 #[tokio::test]
+async fn a_save_after_a_load_keeps_the_tabs_that_did_not_load() {
+    let rig = rig().await;
+    rig.workspaces
+        .save(WorkspaceDoc {
+            tabs: vec![tab("t1", "alpha", local()), tab("t2", "alpha", local())],
+            ..WorkspaceDoc::default()
+        })
+        .unwrap();
+    rig.workspaces.flush().await.unwrap();
+    let mut stored = rig.state.tabs(CURRENT_WORKSPACE.into()).await.unwrap();
+    stored[1].kind = None;
+    let broken = stored[1].clone();
+    let trees = vec![
+        (
+            "t1".to_owned(),
+            rig.state.pane_tree("t1".into()).await.unwrap().unwrap(),
+        ),
+        (
+            "t2".to_owned(),
+            rig.state.pane_tree("t2".into()).await.unwrap().unwrap(),
+        ),
+    ];
+    rig.state
+        .save_workspace(WorkspaceSet {
+            workspace: WorkspaceRecord {
+                id: CURRENT_WORKSPACE.into(),
+                name: "Current".into(),
+                position: 0,
+                active_tab: None,
+            },
+            tabs: stored,
+            pane_trees: trees.clone(),
+            selections: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    // The second launch: t2 does not load, and the view's new tab takes
+    // the id t2 had.
+    let loaded = rig.workspaces.load().await.unwrap();
+    assert_eq!(loaded.failed_tabs.len(), 1);
+    let doc = WorkspaceDoc {
+        tabs: vec![
+            loaded.doc.tabs[0].clone(),
+            tab("t2", "beta", local()),
+            tab("t3", "beta", local()),
+        ],
+        ..WorkspaceDoc::default()
+    };
+    rig.workspaces.save(doc.clone()).unwrap();
+    rig.workspaces.flush().await.unwrap();
+
+    let rows = rig.state.tabs(CURRENT_WORKSPACE.into()).await.unwrap();
+    let ids: Vec<&str> = rows.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["t1", "t2", "t3", "kept-1"], "new tabs save");
+    assert_eq!(
+        rows[3],
+        TabRecord {
+            id: "kept-1".into(),
+            position: 3,
+            ..broken
+        },
+        "the tab that did not load keeps its row"
+    );
+    assert_eq!(
+        rig.state.pane_tree("kept-1".into()).await.unwrap(),
+        Some(trees[1].1.clone()),
+        "and its pane tree"
+    );
+
+    // A third launch reports it again and loads what was saved.
+    let again = rig.workspaces.load().await.unwrap();
+    assert_eq!(again.doc.tabs, doc.tabs);
+    assert_eq!(again.failed_tabs.len(), 1);
+    assert_eq!(again.failed_tabs[0].id, "kept-1");
+}
+
+#[tokio::test]
 async fn a_pane_whose_host_is_gone_stays_that_host_and_is_reported() {
     let rig = rig().await;
     let doc = WorkspaceDoc {

@@ -226,6 +226,13 @@ export interface FakeProjects extends ProjectsClient {
   readonly removeFolder: (host: string | null, path: string) => void;
   /** The folder exists, or has `problem` (lost its permissions). */
   readonly setFolder: (folder: FakeFolder) => void;
+  /**
+   * The backend's choice of folder for a local shell of project `id`: its
+   * path, checked now, or `null` for the default shell when Home is asked
+   * for and no home folder is known. Throws as the backend refuses: no
+   * such project, a project of a saved host, or a folder with a problem.
+   */
+  readonly shellFolder: (id: string) => string | null;
 }
 
 export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
@@ -336,6 +343,16 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       );
       if (at >= 0) folders.splice(at, 1);
       folders.push(folder);
+    },
+    shellFolder: (id) => {
+      const home = id === "home" ? homeView()[0] : undefined;
+      if (id === "home" && home === undefined) return null;
+      const project =
+        home ?? stored.find((p) => p.id === id) ?? fail("not_found", `no project ${id}`);
+      if (project.host !== null) fail("not_allowed", `project ${id} is not on This computer`);
+      const problem = probe(null, project.path);
+      if (problem !== null) fail("invalid_argument", `path: ${problemMessage(problem)}`);
+      return project.path;
     },
     list: () => Promise.resolve(list()),
     add: async (input: ProjectAddInput): Promise<AddedProjectView> => {

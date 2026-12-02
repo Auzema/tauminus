@@ -5,7 +5,9 @@
 // the backend's bounds (64 panes, 16 per tab, unique tab ids, a selection
 // names a tab of its own project, a Home tab is on This computer) and holds
 // what was saved last. A kept tab without a project or a kind fails to load
-// with the reason, as in the backend. The `e2e`
+// with the reason, as in the backend, and every save after that load writes
+// it back after the view's tabs, under a free `kept-N` id when the view now
+// uses its id. The `e2e`
 // build keeps it in session storage, so a reload restores the tabs as the
 // app does. The legacy import only counts what it is given: the real parser
 // and its tests live in the backend.
@@ -111,6 +113,7 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
     saved = undefined;
   }
   let saves = 0;
+  let kept: SavedTabSpec[] = [];
   let drain: (() => Promise<void>) | undefined;
   let held: Promise<void> | undefined;
   return {
@@ -140,9 +143,13 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
     async load(): Promise<LoadedWorkspaceView> {
       const workspace = structuredClone(saved ?? { tabs: [], activeTab: null, selections: [] });
       const failedTabs: FailedTabView[] = [];
+      kept = [];
       workspace.tabs = workspace.tabs.filter((tab) => {
         const why = failure(tab);
-        if (why !== undefined) failedTabs.push({ id: tab.id, why });
+        if (why !== undefined) {
+          failedTabs.push({ id: tab.id, why });
+          kept.push(tab);
+        }
         return why === undefined;
       });
       const failed = new Set(failedTabs.map((f) => f.id));
@@ -162,6 +169,20 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
       if (held) await held;
       saves += 1;
       saved = structuredClone(workspace);
+      const views = new Set(workspace.tabs.map((t) => t.id));
+      const used = new Set([...views, ...kept.map((t) => t.id)]);
+      let next = 0;
+      for (const tab of kept) {
+        let id = tab.id;
+        if (views.has(id)) {
+          do {
+            next += 1;
+            id = `kept-${next}`;
+          } while (used.has(id));
+          used.add(id);
+        }
+        saved.tabs.push({ ...structuredClone(tab), id });
+      }
       try {
         options.storage?.setItem(KEY, JSON.stringify(saved));
       } catch {

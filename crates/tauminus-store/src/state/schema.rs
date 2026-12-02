@@ -91,15 +91,16 @@ CREATE TABLE project_selections (
 CREATE INDEX project_selections_by_tab ON project_selections (tab_id);
 ";
 
-/// What a tab shows: terminal, agent, preview or diff. Before this step no
-/// tab had a project or a kind, and each was a terminal opened outside any
-/// project; such a tab now belongs to the Home project on This computer,
-/// where the app places a tab opened outside a project. A row written
-/// later without a project or a kind fails to load.
+/// What a tab shows: terminal, agent, preview or diff. Every tab before
+/// this step was a terminal. One opened outside any project now belongs to
+/// the Home project on This computer, where the app places such a tab; one
+/// with a project keeps it and its host. A row written later without a
+/// project or a kind fails to load.
 const V3: &str = "
 ALTER TABLE tabs ADD COLUMN kind TEXT;
 UPDATE tabs SET kind = 'terminal', project_id = 'home', host_id = NULL
     WHERE project_id IS NULL;
+UPDATE tabs SET kind = 'terminal' WHERE kind IS NULL;
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and
