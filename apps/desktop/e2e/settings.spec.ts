@@ -2,66 +2,59 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test } from "@playwright/test";
+import { dialogs, frame, settings } from "./pages/index.ts";
 
 test("opens from Ctrl+comma, the app menu and the palette, one dialog each time", async ({
   page,
 }) => {
   await page.goto("/");
-  await expect(page.getByRole("tab").first()).toBeVisible();
-  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(frame(page).tabs.first()).toBeVisible();
+  const dialog = settings(page).dialog;
 
-  await page.keyboard.press("Control+,");
+  await settings(page).openWithShortcut();
   await expect(dialog).toBeVisible();
   // A second press while it is open does not stack another dialog.
-  await page.keyboard.press("Control+,");
-  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await settings(page).openWithShortcut();
+  await expect(dialogs(page).named()).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
-  await page.getByRole("button", { name: "tauminus" }).click();
-  await page.getByRole("menuitem", { name: "Settings" }).click();
+  await settings(page).openFromAppMenu();
   await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
-  await page.keyboard.press("Control+Shift+P");
-  const input = page.getByPlaceholder("Type a command");
-  await input.fill("Settings");
-  await input.press("Enter");
+  await settings(page).openFromPalette();
   await expect(dialog).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(dialogs(page).named()).toHaveCount(1);
 });
 
 test("a theme chosen in Settings applies, survives a reload and reaches the store", async ({
   page,
 }) => {
   await page.goto("/");
-  await expect(page.getByRole("tab").first()).toBeVisible();
-  await page.keyboard.press("Control+,");
-  await page.getByRole("button", { name: "Theme" }).click();
-  await page.getByRole("option", { name: "Dark" }).click();
+  await expect(frame(page).tabs.first()).toBeVisible();
+  await settings(page).openWithShortcut();
+  await settings(page).choose("Theme", "Dark");
   await expect(page.locator("html")).toHaveClass(/dark/);
-  await page.getByRole("button", { name: "Density" }).click();
-  await page.getByRole("option", { name: "Compact" }).click();
+  await settings(page).choose("Density", "Compact");
   await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
   await page.reload();
-  await expect(page.getByRole("tab").first()).toBeVisible();
+  await expect(frame(page).tabs.first()).toBeVisible();
   await expect(page.locator("html")).toHaveClass(/dark/);
   await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
   // The page keeps no `tauminus.theme` key; the store holds the value.
   expect(await page.evaluate(() => window.localStorage.getItem("tauminus.theme"))).toBeNull();
-  await page.keyboard.press("Control+,");
-  await page.getByRole("button", { name: "Theme" }).click();
-  await page.getByRole("option", { name: "System" }).click();
+  await settings(page).openWithShortcut();
+  await settings(page).choose("Theme", "System");
   await expect(page.locator("html")).not.toHaveClass(/dark/);
 });
 
 test("the interface font chosen in Settings reaches the page and its buttons", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("tab").first()).toBeVisible();
-  await page.keyboard.press("Control+,");
-  await page.getByRole("button", { name: "Interface font" }).click();
-  await page.getByRole("option", { name: /Segoe UI/ }).click();
+  await expect(frame(page).tabs.first()).toBeVisible();
+  await settings(page).openWithShortcut();
+  await settings(page).choose("Interface font", /Segoe UI/);
   const families = await page.evaluate(() => [
     getComputedStyle(document.body).fontFamily,
     getComputedStyle(document.querySelectorAll("button")[0] ?? document.body).fontFamily,
@@ -71,13 +64,9 @@ test("the interface font chosen in Settings reaches the page and its buttons", a
 
 test("the sidebar footer opens Settings", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("tab").first()).toBeVisible();
-  await page
-    .getByRole("complementary", { name: "Hosts" })
-    .locator("xpath=..")
-    .getByRole("button", { name: "Settings" })
-    .click();
-  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(1);
-  await expect(page.getByRole("searchbox", { name: "Search all settings" })).toBeFocused();
+  await expect(frame(page).tabs.first()).toBeVisible();
+  await settings(page).footerButton.click();
+  await expect(settings(page).dialog).toBeVisible();
+  await expect(dialogs(page).named()).toHaveCount(1);
+  await expect(settings(page).search).toBeFocused();
 });
