@@ -120,11 +120,19 @@ impl Upstream for SshUpstream {
             // it. The caller's worker owns this future until it answers.
             match opening.await {
                 Ok(channel) => Ok(Remote::Channel(channel)),
-                // The server's reason text is dropped by the SSH library, so a
-                // refusal reads as the service not responding, never as DNS.
-                Err(error) => Err(PreviewFailure::from_connect(&error.to_string())),
+                Err(error) => Err(classify_open(&error)),
             }
         })
+    }
+}
+
+/// What a failed channel open over SSH means. The SSH library drops the
+/// server's reason text, so a refusal is an unknown remote cause, never DNS.
+/// Any other error is the link, named by its own text.
+fn classify_open(error: &russh::Error) -> PreviewFailure {
+    match error {
+        russh::Error::ChannelOpenFailure(_) => PreviewFailure::RemoteUnknown,
+        other => PreviewFailure::from_connect(&other.to_string()),
     }
 }
 

@@ -195,7 +195,12 @@ pub trait PreviewHost: Send + Sync {
 
     /// Destroys the webview and its data directory. Does nothing for an
     /// unknown label.
-    fn close(&self, label: &str);
+    ///
+    /// # Errors
+    ///
+    /// When the webview could not be closed and may still exist. The
+    /// caller then keeps the label reserved and tries again.
+    fn close(&self, label: &str) -> Result<(), PreviewHostError>;
 }
 
 #[derive(Debug, Error)]
@@ -220,6 +225,9 @@ pub enum PreviewError {
     /// The id is not an open preview: it was closed, or never was.
     #[error("no preview {0}")]
     NoSuchPreview(PreviewId),
+    /// The page that asked reloaded while the open was pending.
+    #[error("the page reloaded while the preview opened")]
+    PageGone,
     #[error(transparent)]
     Navigation(#[from] NavigationError),
 }
@@ -237,6 +245,10 @@ pub struct OpenPreview {
     pub allow_writes: bool,
     pub bounds: Bounds,
     pub events: PreviewEvents,
+    /// [`Previews::page_epoch`] as it was when the caller began, before it
+    /// resolved anything. An open whose epoch is no longer current is for
+    /// a page that is gone and registers nothing.
+    pub epoch: u64,
 }
 
 impl fmt::Debug for OpenPreview {
@@ -271,6 +283,10 @@ struct Slot {
     /// Being torn down: the label stays taken until the webview and the
     /// listener are gone, and no command finds it.
     closing: bool,
+    /// The native close failed: the webview may still exist, so the label
+    /// stays reserved and the close is retried.
+    close_failed: bool,
+    close_attempts: u32,
     project: ProjectId,
     host: HostId,
     rule: ForwardId,
@@ -304,6 +320,8 @@ pub struct Previews {
     forwards: Arc<Forwards>,
     host: Arc<dyn PreviewHost>,
     table: Arc<Mutex<Table>>,
+    /// Bumped each time the main page reloads.
+    epoch: std::sync::atomic::AtomicU64,
 }
 
 impl fmt::Debug for Previews {
@@ -322,7 +340,25 @@ impl Previews {
             forwards,
             host,
             table: Arc::default(),
+            epoch: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// The page's lifetime counter. A caller reads it before it resolves
+    /// anything for an open and passes it in [`OpenPreview::epoch`].
+    pub fn page_epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The main page reloaded or navigated: every tab it had is gone. Opens
+    /// begun for the old page are refused from here on. Call it before
+    /// [`Previews::close_all`], so no registration slips between.
+    pub fn page_reloaded(&self) {
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn page_is(&self, epoch: u64) -> bool {
+        self.page_epoch() == epoch
     }
 
     /// Opens a preview of a running local rule.
@@ -337,6 +373,10 @@ impl Previews {
     ///
     /// [`PreviewError`].
     pub async fn open(&self, request: OpenPreview) -> Result<PreviewOpened, PreviewError> {
+        self.retry_failed_closes();
+        if !self.page_is(request.epoch) {
+            return Err(PreviewError::PageGone);
+        }
         let source = self
             .forwards
             .preview_source(&request.host, &request.rule)
@@ -350,31 +390,7 @@ impl Previews {
         if request.prod && !request.confirmed {
             return Err(PreviewError::NeedsConfirmation);
         }
-        let (label, id) = {
-            let mut table = lock(&self.table);
-            if table
-                .slots
-                .values()
-                .any(|s| !s.closing && s.project == request.project)
-            {
-                return Err(PreviewError::ProjectHasOne);
-            }
-            let label = table.free_label().ok_or(PreviewError::TooMany)?;
-            table.last_id += 1;
-            let id = table.last_id;
-            table.slots.insert(
-                label.clone(),
-                Slot {
-                    id,
-                    closing: false,
-                    project: request.project.clone(),
-                    host: request.host.clone(),
-                    rule: request.rule.clone(),
-                    open: None,
-                },
-            );
-            (label, id)
-        };
+        let (label, id) = self.reserve(&request)?;
         let read_only = request.prod && !request.allow_writes;
         let listener = match source.starter.start(read_only).await {
             Ok(listener) => listener,
@@ -385,6 +401,12 @@ impl Previews {
         };
         let port = listener.port();
         let watcher = listener.watch();
+        // After the await: the page may have reloaded while it started.
+        if !self.page_is(request.epoch) {
+            listener.stop(RELEASE).await;
+            remove_slot(&self.table, &label, id);
+            return Err(PreviewError::PageGone);
+        }
         if let Err(error) =
             self.host
                 .create(&label, port, request.bounds, Arc::clone(&request.events))
@@ -399,7 +421,12 @@ impl Previews {
         let kept = {
             let mut table = lock(&self.table);
             match table.slots.get_mut(&label) {
-                Some(slot) if slot.id == id && !slot.closing => {
+                Some(slot)
+                    if slot.id == id
+                        && !slot.closing
+                        && self.epoch.load(std::sync::atomic::Ordering::SeqCst)
+                            == request.epoch =>
+                {
                     slot.open = Some(Open {
                         listener,
                         destination: source.destination,
@@ -411,13 +438,9 @@ impl Previews {
             }
         };
         if let Some(listener) = kept {
-            // The slot stays until the webview and the listener are gone.
-            if owns_slot(&self.table, &label, id) {
-                self.host.close(&label);
-            }
-            listener.stop(RELEASE).await;
-            remove_slot(&self.table, &label, id);
-            return Err(PreviewError::NoSuchPreview(id));
+            return Err(self
+                .finish_cancelled(&label, id, request.epoch, listener)
+                .await);
         }
         self.watch_failures(&label, id, &request.host, &request.rule, watcher, events);
         Ok(PreviewOpened {
@@ -425,6 +448,64 @@ impl Previews {
             id,
             port,
         })
+    }
+
+    /// Takes the label and the slot for an open, under the table lock the
+    /// reload's teardown also takes.
+    fn reserve(&self, request: &OpenPreview) -> Result<(String, PreviewId), PreviewError> {
+        let mut table = lock(&self.table);
+        if table
+            .slots
+            .values()
+            .any(|s| !s.closing && s.project == request.project)
+        {
+            return Err(PreviewError::ProjectHasOne);
+        }
+        // Checked under the lock the reload's teardown also takes.
+        if !self.page_is(request.epoch) {
+            return Err(PreviewError::PageGone);
+        }
+        let label = table.free_label().ok_or(PreviewError::TooMany)?;
+        table.last_id += 1;
+        let id = table.last_id;
+        table.slots.insert(
+            label.clone(),
+            Slot {
+                id,
+                closing: false,
+                close_failed: false,
+                close_attempts: 0,
+                project: request.project.clone(),
+                host: request.host.clone(),
+                rule: request.rule.clone(),
+                open: None,
+            },
+        );
+        Ok((label, id))
+    }
+
+    /// An open that was closed, or whose page reloaded, while it started:
+    /// the slot stays until the webview and the listener are gone.
+    async fn finish_cancelled(
+        &self,
+        label: &str,
+        id: PreviewId,
+        epoch: u64,
+        listener: PreviewListener,
+    ) -> PreviewError {
+        let closed = owns_slot(&self.table, label, id).then(|| self.host.close(label));
+        listener.stop(RELEASE).await;
+        match closed {
+            Some(Err(error)) => note_close_failed(&self.table, &self.host, label, id, &error),
+            _ => {
+                remove_slot(&self.table, label, id);
+            }
+        }
+        if self.page_is(epoch) {
+            PreviewError::NoSuchPreview(id)
+        } else {
+            PreviewError::PageGone
+        }
     }
 
     /// Tells the tab why a load failed, and asks the rule's service once
@@ -460,7 +541,10 @@ impl Previews {
                 if failure != last {
                     last.clone_from(&failure);
                     if let Some(failure) = failure.clone() {
-                        if matches!(failure, PreviewFailure::ServiceNotResponding(_)) {
+                        if matches!(
+                            failure,
+                            PreviewFailure::ServiceNotResponding(_) | PreviewFailure::RemoteUnknown
+                        ) {
                             let _ = forwards.preview_failed(&host, &rule).await;
                         }
                         events(PreviewEvent::Failed(failure));
@@ -529,7 +613,21 @@ impl Previews {
     /// listener closes. The tunnel rule is not touched, and no command runs
     /// on the host (spec 25 rule 6). False when no such preview was open.
     pub async fn close(&self, id: PreviewId) -> bool {
+        self.retry_failed_closes();
         retire(&self.table, &self.host, id).await
+    }
+
+    /// Tries again every native close that failed and is within its bound.
+    fn retry_failed_closes(&self) {
+        let failed: Vec<(String, PreviewId)> = lock(&self.table)
+            .slots
+            .iter()
+            .filter(|(_, s)| s.close_failed && s.close_attempts < CLOSE_RETRIES)
+            .map(|(label, s)| (label.clone(), s.id))
+            .collect();
+        for (label, id) in failed {
+            retry_close(&self.table, &self.host, &label, id);
+        }
     }
 
     /// Closes every view, as at the end of the app or when the main page
@@ -605,8 +703,9 @@ fn remove_slot(table: &Mutex<Table>, label: &str, id: u64) -> bool {
 /// slot. The label stays taken until they are gone, so a later open cannot
 /// meet a half-closed one, and an id that is not the slot's current one is
 /// refused. When the open is still starting, it finishes the teardown
-/// itself. False when there is nothing to close.
-async fn retire(table: &Mutex<Table>, host: &Arc<dyn PreviewHost>, id: PreviewId) -> bool {
+/// itself. When the webview cannot be closed, the slot stays with the label
+/// reserved and the close is retried. False when there is nothing to close.
+async fn retire(table: &Arc<Mutex<Table>>, host: &Arc<dyn PreviewHost>, id: PreviewId) -> bool {
     let (label, open) = {
         let mut table = lock(table);
         let Some((label, slot)) = table
@@ -623,10 +722,81 @@ async fn retire(table: &Mutex<Table>, host: &Arc<dyn PreviewHost>, id: PreviewId
             None => return true,
         }
     };
-    host.close(&label);
+    let closed = host.close(&label);
     open.listener.stop(RELEASE).await;
-    remove_slot(table, &label, id);
+    match closed {
+        Ok(()) => {
+            remove_slot(table, &label, id);
+        }
+        Err(error) => note_close_failed(table, host, &label, id, &error),
+    }
     true
+}
+
+/// How many times a failed native close is tried again, and how often.
+const CLOSE_RETRIES: u32 = 5;
+const CLOSE_RETRY_EVERY: Duration = Duration::from_millis(250);
+
+/// The webview could not be closed and may still exist: the slot keeps its
+/// label, and the close is retried in the background and on the next open
+/// or close.
+fn note_close_failed(
+    table: &Arc<Mutex<Table>>,
+    host: &Arc<dyn PreviewHost>,
+    label: &str,
+    id: PreviewId,
+    error: &PreviewHostError,
+) {
+    tracing::warn!(%error, label, "could not close a preview view; keeping its label");
+    {
+        let mut table = lock(table);
+        let Some(slot) = table.slots.get_mut(label).filter(|s| s.id == id) else {
+            return;
+        };
+        slot.close_failed = true;
+        slot.close_attempts = 1;
+    }
+    let (table, host, label) = (Arc::clone(table), Arc::clone(host), label.to_owned());
+    tokio::spawn(async move {
+        while lock(&table)
+            .slots
+            .get(&label)
+            .is_some_and(|s| s.id == id && s.close_failed && s.close_attempts < CLOSE_RETRIES)
+        {
+            tokio::time::sleep(CLOSE_RETRY_EVERY).await;
+            retry_close(&table, &host, &label, id);
+        }
+        if lock(&table).slots.get(&label).is_some_and(|s| s.id == id) {
+            tracing::warn!(
+                label,
+                "gave up closing a preview view; its label stays reserved"
+            );
+        }
+    });
+}
+
+/// One more try at a failed native close. True when the slot is gone.
+fn retry_close(
+    table: &Arc<Mutex<Table>>,
+    host: &Arc<dyn PreviewHost>,
+    label: &str,
+    id: PreviewId,
+) -> bool {
+    {
+        let table = lock(table);
+        match table.slots.get(label) {
+            Some(slot) if slot.id == id && slot.close_failed => {}
+            Some(_) => return false,
+            None => return true,
+        }
+    }
+    if host.close(label).is_ok() {
+        return remove_slot(table, label, id);
+    }
+    if let Some(slot) = lock(table).slots.get_mut(label).filter(|s| s.id == id) {
+        slot.close_attempts += 1;
+    }
+    false
 }
 
 /// In a debug build the app's own page loads from `localhost:1420`, which

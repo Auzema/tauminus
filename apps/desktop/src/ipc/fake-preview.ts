@@ -61,6 +61,8 @@ const message: Record<PreviewFailureClass, string> = {
   dnsError: "The name of the service did not resolve",
   tlsError: "The service answers TLS to a plain request",
   serviceNotResponding: "connection refused",
+  remoteUnknown:
+    "The remote host did not answer; the cause is not known over SSH, so a DNS failure cannot be told from a stopped service.",
 };
 
 const fail = (code: SessionCommandError["code"], text: string) =>

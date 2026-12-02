@@ -27,6 +27,8 @@ struct FakeHost {
     /// can act between a lookup and its dispatch.
     pause: (Mutex<bool>, std::sync::Condvar),
     refuse_create: std::sync::atomic::AtomicBool,
+    /// How many native closes fail before one works.
+    fail_close: Mutex<u32>,
 }
 
 impl FakeHost {
@@ -76,8 +78,14 @@ impl PreviewHost for FakeHost {
         Ok(())
     }
 
-    fn close(&self, label: &str) {
+    fn close(&self, label: &str) -> Result<(), PreviewHostError> {
         self.calls.lock().unwrap().push(format!("close {label}"));
+        let mut failing = self.fail_close.lock().unwrap();
+        if *failing > 0 {
+            *failing -= 1;
+            return Err(PreviewHostError("the webview would not close".into()));
+        }
+        Ok(())
     }
 }
 
@@ -166,6 +174,7 @@ impl Rig {
             confirmed: false,
             allow_writes: false,
             bounds: BOUNDS,
+            epoch: self.previews.page_epoch(),
             events: Arc::new(move |event| sink.lock().unwrap().push(event)),
         }
     }
@@ -747,5 +756,102 @@ async fn closing_and_reopening_between_lookup_and_dispatch_never_touches_the_rep
         calls.iter().filter(|c| c.starts_with("navigate")).count(),
         1,
         "nothing reached the replacement"
+    );
+}
+
+#[tokio::test]
+async fn an_open_pending_while_the_main_page_reloads_registers_no_view() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *rig.connection().preview_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let request = rig.request("p1", "web");
+    let first = rig.previews.open(request);
+    tokio::pin!(first);
+    tokio::select! {
+        biased;
+        _ = &mut first => panic!("the open finished before its listener"),
+        () = tokio::task::yield_now() => {}
+    }
+    // The page reloads: its tabs are closed, then the pending open resumes.
+    rig.previews.page_reloaded();
+    rig.previews.close_all().await;
+    *rig.connection().preview_gate.lock().unwrap() = None;
+    gate.notify_one();
+    let error = first.await.unwrap_err();
+    assert!(matches!(error, PreviewError::PageGone), "{error}");
+    assert_eq!(rig.previews.list().len(), 0);
+    assert!(
+        !rig.host.calls().iter().any(|c| c.starts_with("create")),
+        "no native view was registered for a page that is gone"
+    );
+    let stopped = rig.connection().previews.lock().unwrap()[0].stopped.clone();
+    assert!(stopped.has_changed().is_err(), "its listener was closed");
+    // An open that began before the reload and only now reaches the app is
+    // refused up front, and a new one on the new page works.
+    let mut stale = rig.request("p2", "web");
+    stale.epoch = 0;
+    assert!(matches!(
+        rig.previews.open(stale).await,
+        Err(PreviewError::PageGone)
+    ));
+    rig.previews.open(rig.request("p2", "web")).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_native_close_keeps_the_label_reserved_and_is_retried_until_it_works() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    *rig.host.fail_close.lock().unwrap() = 2;
+    let first = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert!(rig.previews.close(first.id).await);
+    // The webview may still exist: another open must not take its label.
+    let other = rig.previews.open(rig.request("p2", "web")).await.unwrap();
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-2 {}", other.port)),
+        "preview-1 stayed reserved"
+    );
+    // The retries run in the background until the close works.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let closes = rig
+        .host
+        .calls()
+        .iter()
+        .filter(|c| *c == "close preview-1")
+        .count();
+    assert_eq!(closes, 3, "two failures, then success");
+    let third = rig.previews.open(rig.request("p3", "web")).await.unwrap();
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-1 {}", third.port)),
+        "the label is free once the close worked"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_native_close_that_never_works_is_tried_a_bounded_number_of_times() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    *rig.host.fail_close.lock().unwrap() = 1000;
+    let first = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert!(rig.previews.close(first.id).await);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let closes = |rig: &Rig| {
+        rig.host
+            .calls()
+            .iter()
+            .filter(|c| *c == "close preview-1")
+            .count()
+    };
+    assert_eq!(closes(&rig), CLOSE_RETRIES as usize, "bounded");
+    // Still reserved: a child may still exist.
+    let other = rig.previews.open(rig.request("p2", "web")).await.unwrap();
+    assert!(
+        rig.host
+            .calls()
+            .contains(&format!("create preview-2 {}", other.port))
     );
 }

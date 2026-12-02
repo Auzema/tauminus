@@ -304,7 +304,17 @@ connection failed, so it reports the class:
 | Service not responding | The channel open is refused or times out (15 s), the connect fails, or a probe fails, and the text is not a lookup failure. |
 
 A refusal text that matches nothing reads Service not responding with the
-server's text. It never reads DNS error by guess. A failure triggers one
+server's text. It never reads DNS error by guess.
+
+Over SSH the cause is not available at all: the SSH library drops the
+description that comes with a channel-open refusal. A refused open over SSH
+therefore reads as a fifth state, **Remote cause unknown**, with the text
+"The remote host did not answer; the cause is not known over SSH, so a DNS
+failure cannot be told from a stopped service." It is typed
+(`PreviewFailure::RemoteUnknown`, `remoteUnknown` in the bindings) and it
+triggers the same rate-limited service probe. DNS error appears only for a
+destination on this machine, where the resolver's own error text is
+visible. A failure triggers one
 service probe ([ADR 0010](0010-connections-and-forwarding.md), amendment), at
 most one per rule every 2 s, so a Reload loop does not hit the service.
 

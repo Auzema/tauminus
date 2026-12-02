@@ -465,7 +465,7 @@ fn closing_the_host_view_frees_the_webview_and_its_data_directory() {
         host.navigate("preview-2", "http://127.0.0.1:41000/")
             .is_err()
     );
-    host.close("preview-2");
+    host.close("preview-2").unwrap();
     assert!(
         app.get_webview("preview-2").is_none(),
         "the webview is gone"
@@ -475,7 +475,7 @@ fn closing_the_host_view_frees_the_webview_and_its_data_directory() {
         0,
         "its data is gone"
     );
-    host.close("preview-2");
+    host.close("preview-2").unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -592,4 +592,22 @@ fn the_preview_is_refused_while_the_native_checks_are_not_done() {
     // A platform whose checks are done passes, and one whose are not is refused.
     assert!(require_native_checks(true).is_ok());
     assert!(require_native_checks(false).is_err());
+}
+
+#[test]
+fn the_tab_hears_dns_for_a_local_name_and_unknown_cause_over_ssh() {
+    let class = |failure| match PreviewEventSpec::from(PreviewEvent::Failed(failure)) {
+        PreviewEventSpec::Failed { class, message } => (class, message),
+        other @ PreviewEventSpec::Blocked { .. } => panic!("{other:?}"),
+    };
+    assert_eq!(
+        class(PreviewFailure::from_connect("Name or service not known")).0,
+        PreviewFailureClass::DnsError
+    );
+    let (kind, message) = class(PreviewFailure::RemoteUnknown);
+    assert_eq!(kind, PreviewFailureClass::RemoteUnknown);
+    assert_eq!(
+        message,
+        "The remote host did not answer; the cause is not known over SSH, so a DNS failure cannot be told from a stopped service."
+    );
 }

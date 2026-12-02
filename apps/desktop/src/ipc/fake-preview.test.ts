@@ -122,7 +122,7 @@ describe("the fake preview", () => {
     expect(events[0]).toEqual({ kind: "blocked", url: "http://internal.example/" });
   });
 
-  it("reports each of the four failure classes to its tab", async () => {
+  it("reports each failure class to its tab", async () => {
     const { client, events, open } = setup({ web });
     const { id } = await open("p1");
     for (const failure of [
@@ -130,6 +130,7 @@ describe("the fake preview", () => {
       "dnsError",
       "tlsError",
       "serviceNotResponding",
+      "remoteUnknown",
     ] as const) {
       client.fail(id, failure);
     }
@@ -138,8 +139,12 @@ describe("the fake preview", () => {
       "dnsError",
       "tlsError",
       "serviceNotResponding",
+      "remoteUnknown",
     ]);
     expect(events[0]).toMatchObject({ message: "Tunnel not running" });
+    expect(events[4]).toMatchObject({
+      message: expect.stringContaining("cause is not known over SSH"),
+    });
   });
 
   it("closing frees the view and reports nothing more", async () => {

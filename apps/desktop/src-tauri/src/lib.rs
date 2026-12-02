@@ -659,6 +659,8 @@ pub fn run() -> anyhow::Result<()> {
             if ends_sessions(webview.label(), payload.event() == PageLoadEvent::Started) {
                 // The main page's tabs are gone with it, and their previews.
                 let previews = Arc::clone(&webview.state::<Arc<tauminus_app::Previews>>());
+                // First, so an open that is still resolving registers nothing.
+                previews.page_reloaded();
                 tauri::async_runtime::spawn(async move { previews.close_all().await });
                 webview.state::<Arc<ssh::PromptBroker>>().cancel_all();
                 let closed = webview.state::<Arc<SessionManager>>().close_all();

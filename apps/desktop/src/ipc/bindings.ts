@@ -1138,7 +1138,12 @@ export type PreviewEventSpec =
 /**  A load failed, by class. */
 { kind: "failed"; class: PreviewFailureClass; message: string };
 
-export type PreviewFailureClass = "tunnelNotRunning" | "dnsError" | "tlsError" | "serviceNotResponding";
+export type PreviewFailureClass = "tunnelNotRunning" | "dnsError" | "tlsError" | "serviceNotResponding" | 
+/**
+ *  Refused over SSH with the cause not known: DNS cannot be told from
+ *  a stopped service.
+ */
+"remoteUnknown";
 
 /**  An open preview, as the tab needs it. */
 export type PreviewOpenedSpec = {

@@ -923,7 +923,15 @@ pub enum PreviewFailure {
     /// The destination refused, timed out, or failed a probe. Carries the
     /// cause as the network or server worded it.
     ServiceNotResponding(String),
+    /// A channel to the destination was refused over SSH. The SSH library
+    /// drops the server's reason text, so a name that did not resolve on
+    /// the server cannot be told from a stopped service. Never reads as
+    /// DNS.
+    RemoteUnknown,
 }
+
+/// What the view says for [`PreviewFailure::RemoteUnknown`].
+pub const REMOTE_UNKNOWN_TEXT: &str = "The remote host did not answer; the cause is not known over SSH, so a DNS failure cannot be told from a stopped service.";
 
 impl PreviewFailure {
     /// A failure to reach the destination, named by its cause. A cause that

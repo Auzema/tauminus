@@ -342,15 +342,16 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
             .map_err(host_error)
     }
 
-    fn close(&self, label: &str) {
-        if let Some(webview) = self.app.get_webview(label)
-            && let Err(error) = webview.close()
-        {
-            tracing::warn!(%error, label, "could not close a preview view");
+    fn close(&self, label: &str) -> Result<(), PreviewHostError> {
+        // A webview that cannot be closed may still exist: its entry and
+        // data directory stay, and the caller keeps the label reserved.
+        if let Some(webview) = self.app.get_webview(label) {
+            webview.close().map_err(host_error)?;
         }
         if let Some(view) = self.views().remove(label) {
             remove_data_dir(&view.data);
         }
+        Ok(())
     }
 }
 
@@ -381,6 +382,9 @@ pub(crate) enum PreviewFailureClass {
     DnsError,
     TlsError,
     ServiceNotResponding,
+    /// Refused over SSH with the cause not known: DNS cannot be told from
+    /// a stopped service.
+    RemoteUnknown,
 }
 
 /// What the tab hears from the view.
@@ -415,6 +419,10 @@ impl From<PreviewEvent> for PreviewEventSpec {
                         PreviewFailureClass::TlsError,
                         "The service answers TLS to a plain request".to_owned(),
                     ),
+                    PreviewFailure::RemoteUnknown => (
+                        PreviewFailureClass::RemoteUnknown,
+                        tauminus_domain::REMOTE_UNKNOWN_TEXT.to_owned(),
+                    ),
                     PreviewFailure::ServiceNotResponding(cause) => {
                         (PreviewFailureClass::ServiceNotResponding, cause)
                     }
@@ -442,6 +450,7 @@ impl From<PreviewError> for CommandError {
         let code = match error {
             PreviewError::TooMany | PreviewError::ProjectHasOne => ErrorCode::LimitReached,
             PreviewError::TunnelNotRunning | PreviewError::OwnServer => ErrorCode::NotAllowed,
+            PreviewError::PageGone => ErrorCode::Cancelled,
             PreviewError::NeedsConfirmation => ErrorCode::NeedsConfirmation,
             PreviewError::NotPreviewable => ErrorCode::Unsupported,
             PreviewError::Tunnel(_) => ErrorCode::ConnectFailed,
@@ -547,6 +556,9 @@ pub(crate) async fn preview_open(
     on_event: Channel<PreviewEventSpec>,
 ) -> Result<PreviewOpenedSpec, CommandError> {
     require_native_checks(NATIVE_CHECKED)?;
+    // Before anything is resolved: a reload of the main page while this
+    // waits makes the open stale, and it registers nothing.
+    let epoch = previews.page_epoch();
     let project = ProjectId::parse(&project).map_err(invalid)?;
     let rule = ForwardId::parse(&rule).map_err(invalid)?;
     let (host, prod) = resolve(&hosts, &forwards, &project, &rule).await?;
@@ -559,6 +571,7 @@ pub(crate) async fn preview_open(
             confirmed: confirm_prod,
             allow_writes,
             bounds: bounds.into(),
+            epoch,
             events: Arc::new(move |event| {
                 let _ = on_event.send(PreviewEventSpec::from(event));
             }),

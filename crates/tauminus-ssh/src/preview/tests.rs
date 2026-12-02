@@ -854,3 +854,26 @@ async fn a_queued_channel_nobody_received_is_closed_and_frees_its_permit() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(closes.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn an_ssh_refused_open_is_an_unknown_remote_cause_and_never_dns() {
+    for reason in [
+        russh::ChannelOpenFailure::ConnectFailed,
+        russh::ChannelOpenFailure::AdministrativelyProhibited,
+        russh::ChannelOpenFailure::ResourceShortage,
+        russh::ChannelOpenFailure::Other {
+            code: 9,
+            reason: "Name or service not known".into(),
+        },
+    ] {
+        let error = russh::Error::ChannelOpenFailure(reason);
+        assert_eq!(classify_open(&error), PreviewFailure::RemoteUnknown);
+    }
+    // A link error keeps its own text, and a name only a resolver can fail
+    // on is still DNS there.
+    assert!(matches!(
+        classify_open(&russh::Error::Disconnect),
+        PreviewFailure::ServiceNotResponding(_)
+    ));
+    assert!(tauminus_domain::REMOTE_UNKNOWN_TEXT.contains("DNS failure cannot be told"));
+}
