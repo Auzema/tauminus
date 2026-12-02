@@ -16,10 +16,16 @@ import {
   CheckCircle as PhCheckCircle,
   Copy as PhCopy,
   DotsThree as PhDotsThree,
+  GearSix as PhGearSix,
   Info as PhInfo,
+  Layout as PhLayout,
+  MagnifyingGlass as PhMagnifyingGlass,
   Minus as PhMinus,
   Pencil as PhPencil,
   Plus as PhPlus,
+  Power as PhPower,
+  SidebarSimple as PhSidebarSimple,
+  Terminal as PhTerminal,
   Trash as PhTrash,
   Warning as PhWarning,
   WarningCircle as PhWarningCircle,
@@ -53,3 +59,13 @@ export const Trash = adapt(PhTrash);
 export const Warning = adapt(PhWarning);
 export const WarningCircle = adapt(PhWarningCircle);
 export const Close = adapt(PhX);
+export const Search = adapt(PhMagnifyingGlass);
+export const Settings = adapt(PhGearSix);
+export const Power = adapt(PhPower);
+export const StartScreen = adapt(PhLayout);
+export const TerminalMark = adapt(PhTerminal);
+/** A panel on the left edge; mirrored for the Inspector on the right. */
+export const PanelLeft = adapt(PhSidebarSimple);
+export function PanelRight(props: IconProps) {
+  return <PanelLeft mirrored {...props} />;
+}

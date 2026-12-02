@@ -124,6 +124,15 @@ export function useModalFocus(
     if (!root.contains(document.activeElement)) {
       (initialFocusTarget(root, destructive) ?? root).focus();
     }
+    let offered: KeyboardEvent | undefined;
+    const onEscapeUnhandled = (e: KeyboardEvent) => {
+      if (offered !== e) return;
+      offered = undefined;
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      escape();
+    };
     const onKey = (e: KeyboardEvent) => {
       if (layers[layers.length - 1] !== root || composing(e)) return;
       const target = e.target;
@@ -131,10 +140,20 @@ export function useModalFocus(
       // Focus that fell to the body (its element was removed) still belongs to the top layer.
       const loose = target === document.body || target === document.documentElement;
       if (!inside && !loose) return;
+      // A native dialog opened from inside this layer owns its own keys.
+      const nested = target instanceof Element ? target.closest("dialog") : null;
+      if (nested && nested !== root && root.contains(nested)) return;
       if (e.key === "Enter" && destructive && performance.now() - mounted < ENTER_GUARD_MS) {
         e.preventDefault();
         e.stopPropagation();
       } else if (e.key === "Escape") {
+        if (inside) {
+          // A control inside the layer may use Escape first, as a search
+          // field does to clear its query; the bubble listener below closes
+          // the layer only when nothing did.
+          offered = e;
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         escape();
@@ -149,9 +168,11 @@ export function useModalFocus(
       (initialFocusTarget(root, destructive) ?? root).focus();
     };
     document.addEventListener("keydown", onKey, true);
+    document.addEventListener("keydown", onEscapeUnhandled);
     document.addEventListener("focusin", guard);
     return () => {
       document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("keydown", onEscapeUnhandled);
       document.removeEventListener("focusin", guard);
       const at = layers.lastIndexOf(root);
       if (at >= 0) layers.splice(at, 1);

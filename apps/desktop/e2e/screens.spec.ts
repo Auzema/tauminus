@@ -87,7 +87,7 @@ for (const size of SIZES) {
       await page.keyboard.press("Control+C");
 
       if (!(await sidebar(page).isVisible())) {
-        await page.getByRole("button", { name: "Hosts", exact: true }).click();
+        await page.getByRole("button", { name: "Show sidebar" }).click();
       }
       await seedHosts(page);
       await shot(page, `${prefix}-02-hosts`);
