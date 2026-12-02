@@ -191,26 +191,68 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
         TransferJob::Download(job) => {
             let part = with_suffix(&job.local, PART);
             let record = with_suffix(&part, ".info");
-            // A file of that name that has no record of ours is not ours.
-            if read_record(&record).await.is_some() {
+            // A part file with no record of ours is not ours, and a record
+            // of another source belongs to another transfer to this file.
+            if read_record(&record)
+                .await
+                .is_some_and(|source| download_is_for(&source, job))
+            {
                 remove_if_file(&part).await?;
+                remove_if_file(&record).await?;
             }
-            remove_if_file(&record).await?;
         }
         TransferJob::Upload(job) => {
             let record = job.state.join(record_name(&job.host, &job.remote));
             let part_record = with_suffix(&record, ".part");
+            if read_record(&record)
+                .await
+                .is_some_and(|source| !upload_is_for(&source, job))
+            {
+                return Ok(());
+            }
             if let Some((part, _, _)) = read_part_record(&part_record).await
                 && is_part_name(&part, &job.remote)
-                && resumable(sftp, &part).await.is_some()
             {
-                sftp.raw.remove(part.as_str()).await.map_err(server_error)?;
+                // A part file that cannot be removed keeps its records, so a
+                // later try or a resume still finds it. Only a part file
+                // that is not there lets them go.
+                remove_part(sftp, &part).await?;
             }
             remove_if_file(&part_record).await?;
             remove_if_file(&record).await?;
         }
     }
     Ok(())
+}
+
+/// Whether `source`, the record beside a partial download, was made for
+/// `job`: the same host and remote file.
+fn download_is_for(source: &Source, job: &Download) -> bool {
+    source.host == job.host && source.path == job.remote
+}
+
+/// Whether `source`, the record of a partial upload, was made for `job`:
+/// the same host, remote file and local file.
+fn upload_is_for(source: &Source, job: &Upload) -> bool {
+    source.host == job.host && source.path == format!("{}\n{}", job.remote, job.local.display())
+}
+
+/// Removes the partial upload `part` if it is a regular file of its own.
+/// Fine when it is not there; any other failure, such as a lost
+/// connection, is returned.
+async fn remove_part(sftp: &Sftp, part: &str) -> Result<(), SftpError> {
+    let gone = |error: &RawError| matches!(error, RawError::Status(s) if s.status_code == russh_sftp::protocol::StatusCode::NoSuchFile);
+    match sftp.raw.lstat(part).await {
+        Ok(found) if found.attrs.is_regular() && !found.attrs.is_symlink() => {}
+        Ok(_) => return Ok(()),
+        Err(error) if gone(&error) => return Ok(()),
+        Err(error) => return Err(server_error(error)),
+    }
+    match sftp.raw.remove(part).await {
+        Ok(_) => Ok(()),
+        Err(error) if gone(&error) => Ok(()),
+        Err(error) => Err(server_error(error)),
+    }
 }
 
 #[cfg(unix)]
@@ -1029,6 +1071,42 @@ async fn remove_if_file(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_of_another_source_is_not_this_jobs() {
+        let source = |host: &str, path: &str| Source {
+            host: host.into(),
+            path: path.into(),
+            size: 1,
+            modified: 1,
+        };
+        let down = Download {
+            remote: "/a/x.txt".into(),
+            local: "/home/me/x.txt".into(),
+            host: "db".into(),
+            overwrite: true,
+            resume: true,
+            max: None,
+        };
+        assert!(download_is_for(&source("db", "/a/x.txt"), &down));
+        assert!(!download_is_for(&source("db", "/b/x.txt"), &down));
+        assert!(!download_is_for(&source("web", "/a/x.txt"), &down));
+        let up = Upload {
+            local: "/home/me/x.txt".into(),
+            remote: "/srv/x.txt".into(),
+            host: "db".into(),
+            overwrite: true,
+            state: "/state".into(),
+            resume: true,
+        };
+        let path = "/srv/x.txt\n/home/me/x.txt";
+        assert!(upload_is_for(&source("db", path), &up));
+        assert!(!upload_is_for(
+            &source("db", "/srv/x.txt\n/other/x.txt"),
+            &up
+        ));
+        assert!(!upload_is_for(&source("web", path), &up));
+    }
 
     #[test]
     fn only_a_name_fresh_part_would_give_is_a_part_name() {
