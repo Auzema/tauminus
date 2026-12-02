@@ -39,6 +39,9 @@ A host guarded by the **On** setting without the `prod` tag keeps the
 confirm dialog with Cancel focused. A paste of more than one line with no
 finding also gets that dialog.
 
+Until issue #164 ships, the build shows the confirm dialog with Cancel
+focused on every guarded host, and no dialog asks for the host's name.
+
 ## Turning it on and off
 
 The guard is on for a host tagged `prod`. The **Prod guard** section of a
@@ -123,8 +126,12 @@ command its tool calls would run goes through the same rules on the host. A
 flagged call waits for the user in Tauminus, with the typed host name on a
 `prod` host. The pane and the agent differ when the check itself fails: the
 pane asks, the agent's call is denied. A call made while Tauminus is not
-connected to the host is denied too. [ADR 0045](adr/0045-guard-helper.md)
-lists every case.
+connected to the host is denied too. Codex cannot run on a guarded host
+until a route reaches the check. [ADR 0045](adr/0045-guard-helper.md) lists
+every case, and the cases the check cannot see.
+
+Until M6 ships, the build checks no agent tool call. An agent started in a
+pane is guarded only on the line that starts it.
 
 ## Limits
 
