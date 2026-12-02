@@ -4,6 +4,7 @@
 import { Channel } from "@tauri-apps/api/core";
 
 import {
+  type PreviewAvailability,
   type PreviewBounds,
   type PreviewEventSpec,
   type PreviewFailureClass,
@@ -12,7 +13,13 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { PreviewBounds, PreviewEventSpec, PreviewFailureClass, PreviewOpenedSpec };
+export type {
+  PreviewAvailability,
+  PreviewBounds,
+  PreviewEventSpec,
+  PreviewFailureClass,
+  PreviewOpenedSpec,
+};
 
 /** What the tab passes to open a preview. */
 export interface PreviewOpenInput {
@@ -35,6 +42,12 @@ export interface PreviewOpenInput {
  * forward on `127.0.0.1` and nothing else.
  */
 export interface PreviewClient {
+  /**
+   * Whether the preview works on this platform. It is off until the
+   * platform's engine checks were run (ADR 0046), and `reason` says so for
+   * the tab to show. `open` then fails with `unsupported_platform`.
+   */
+  availability(): Promise<PreviewAvailability>;
   /**
    * Opens the view and returns its id and origin. Fails with `not_allowed`
    * and the text "Tunnel not running" when the rule is not Active,
@@ -76,6 +89,7 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 }
 
 export const tauriPreview: PreviewClient = {
+  availability: () => commands.previewAvailable(),
   open: (input, onEvent) => {
     const channel = new Channel<PreviewEventSpec>();
     channel.onmessage = onEvent;

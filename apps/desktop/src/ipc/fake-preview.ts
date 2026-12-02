@@ -108,7 +108,11 @@ export function addressPath(origin: string, destination: string, text: string): 
   return bad || path.length > MAX_PATH ? null : path;
 }
 
-export function fakePreview(rules: (rule: string) => FakeRule | undefined): FakePreview {
+export function fakePreview(
+  rules: (rule: string) => FakeRule | undefined,
+  /** A reason to make the preview unavailable, as an unchecked platform is. */
+  unavailable?: string,
+): FakePreview {
   const open = new Map<string, FakePreviewView & { destination: string }>();
   const sinks = new Map<string, (event: PreviewEventSpec) => void>();
   let confirmed = new Set<string>();
@@ -126,7 +130,12 @@ export function fakePreview(rules: (rule: string) => FakeRule | undefined): Fake
 
   return {
     views: () => [...open.values()],
+    availability: async () => ({
+      available: unavailable === undefined,
+      reason: unavailable ?? null,
+    }),
     async open(input: PreviewOpenInput, onEvent): Promise<PreviewOpenedSpec> {
+      if (unavailable !== undefined) return fail("unsupported_platform", unavailable);
       const rule = rules(input.rule);
       if (rule === undefined || !rule.running) return fail("not_allowed", "Tunnel not running");
       if (rule.project !== input.project) {

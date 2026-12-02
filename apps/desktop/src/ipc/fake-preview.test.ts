@@ -159,6 +159,23 @@ describe("the fake preview", () => {
   });
 });
 
+describe("an unavailable platform", () => {
+  it("says why and refuses to open", async () => {
+    const client = fakePreview(() => web, "engine checks not run");
+    expect(await client.availability()).toEqual({
+      available: false,
+      reason: "engine checks not run",
+    });
+    await expect(
+      client.open(
+        { project: "p1", rule: "web", bounds, confirmProd: false, allowWrites: false },
+        () => {},
+      ),
+    ).rejects.toMatchObject({ code: "unsupported_platform" });
+    expect(await fakePreview(() => web).availability()).toEqual({ available: true, reason: null });
+  });
+});
+
 describe("addressPath", () => {
   const origin = "http://127.0.0.1:41001";
   it("refuses a path that is too long or holds a space or backslash", () => {

@@ -78,6 +78,7 @@ export {
   tauriForwards,
 } from "./forwards.ts";
 export {
+  type PreviewAvailability,
   type PreviewBounds,
   type PreviewClient,
   type PreviewEventSpec,
