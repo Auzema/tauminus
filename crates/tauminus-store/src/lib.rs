@@ -18,6 +18,7 @@ pub mod interchange;
 mod keychain;
 mod recordings;
 mod sealed_stream;
+mod settings;
 mod snippets;
 pub mod state;
 mod triggers;
@@ -28,6 +29,7 @@ mod vault_backend;
 pub use history_backend::FileHistoryBackend;
 pub use keychain::OsKeychain;
 pub use recordings::FileRecordingStore;
+pub use settings::JsonSettingsStore;
 pub use vault_backend::{FileVaultBackend, KeyStore};
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -65,6 +67,8 @@ struct JsonFile {
     seen: Arc<Mutex<Option<Seen>>>,
     /// What the file holds, for messages.
     what: &'static str,
+    /// Refuse a symlink or anything but a regular file at the path.
+    strict: bool,
 }
 
 impl JsonFile {
@@ -73,7 +77,15 @@ impl JsonFile {
             path,
             seen: Arc::default(),
             what,
+            strict: false,
         }
+    }
+
+    /// Reads only a regular file that is not reached through a symlink, so
+    /// a link or a FIFO planted at the path cannot redirect or hang a read.
+    fn strict(mut self) -> Self {
+        self.strict = true;
+        self
     }
 
     /// Parses the file with `parse`, or gives `empty` when it does not exist.
@@ -84,12 +96,15 @@ impl JsonFile {
     ) -> Result<T, StoreError> {
         let path = self.path.clone();
         let seen = Arc::clone(&self.seen);
+        let (what, strict) = (self.what, self.strict);
         blocking(move || {
-            let bytes = read_limited(&path)?;
+            let bytes = read_with(&path, strict)?;
             *lock(&seen) = Some(bytes.as_deref().map(fingerprint));
             match bytes {
                 None => Ok(empty()),
-                Some(bytes) => parse(&bytes).map_err(StoreError::Corrupt),
+                Some(bytes) => {
+                    parse(&bytes).map_err(|why| StoreError::Corrupt(format!("the {what}: {why}")))
+                }
             }
         })
         .await
@@ -109,10 +124,11 @@ impl JsonFile {
         let path = self.path.clone();
         let seen = Arc::clone(&self.seen);
         let temp_name = new_id();
+        let strict = self.strict;
         blocking(move || {
             let mut seen = lock(&seen);
             if let Some(expected) = *seen {
-                let current = read_limited(&path)?.as_deref().map(fingerprint);
+                let current = read_with(&path, strict)?.as_deref().map(fingerprint);
                 if current != expected {
                     return Err(StoreError::Conflict);
                 }
@@ -317,17 +333,51 @@ async fn blocking<T: Send + 'static>(
 /// byte past the limit from the handle it opened, so swapping the file after
 /// a size check cannot get a larger one read.
 fn read_limited(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
-    let file = match std::fs::File::open(path) {
+    read_with(path, false)
+}
+
+/// [`read_limited`], and with `strict` only a regular file reached without a
+/// symlink. On Unix the file is opened with `O_NOFOLLOW | O_NONBLOCK`, so a
+/// symlink is refused and a FIFO without a writer does not block the open;
+/// its type is then checked on the handle. The messages carry no path: they
+/// cross IPC.
+fn read_with(path: &Path, strict: bool) -> Result<Option<Vec<u8>>, StoreError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    if strict {
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        );
+        #[cfg(not(unix))]
+        if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_file()) {
+            return Err(StoreError::Corrupt(
+                "the file is a link, not a regular file".to_owned(),
+            ));
+        }
+    }
+    let file = match options.open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(e) if strict && e.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(StoreError::Corrupt(
+                "the file is a symbolic link, not a regular file".to_owned(),
+            ));
+        }
         Err(e) => return Err(e.into()),
     };
+    if strict && !file.metadata()?.is_file() {
+        return Err(StoreError::Corrupt(
+            "the file is not a regular file".to_owned(),
+        ));
+    }
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE {
         return Err(StoreError::Corrupt(format!(
-            "{} is larger than {} MiB",
-            path.display(),
+            "the file is larger than {} MiB",
             MAX_FILE / 1024 / 1024
         )));
     }

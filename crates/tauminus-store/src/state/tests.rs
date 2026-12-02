@@ -2220,6 +2220,41 @@ fn start_empty_with_nothing_moved_yet_moves_the_files_and_lists_them() {
     assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
 }
 
+/// The barrier runs after the writes queued before it: once it returns, the
+/// main file alone (copied without its WAL, as after a power loss that kept
+/// only synced pages) holds the marker and the value.
+#[tokio::test]
+async fn make_durable_puts_earlier_writes_into_the_main_file() {
+    let dir = Dir::new("durable");
+    let opened = SqliteStateStore::open(&dir.0).unwrap();
+    let store = opened.store;
+    let value = store.put_setting("vault.idleMinutes".into(), "1".into());
+    let marker = store.put_setting("_import.legacy".into(), "k\tdigest\n".into());
+    let barrier = store.make_durable();
+    value.await.unwrap();
+    marker.await.unwrap();
+    barrier.await.unwrap();
+    let copy = Dir::new("durable-copy");
+    fs::create_dir_all(&copy.0).unwrap();
+    fs::copy(dir.db(), copy.db()).unwrap();
+    assert!(!copy.db().with_extension("db-wal").exists());
+    let conn = Connection::open(copy.db()).unwrap();
+    let rows: Vec<(String, String)> = conn
+        .prepare("SELECT id, value FROM device_settings ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("_import.legacy".to_owned(), "k\tdigest\n".to_owned()),
+            ("vault.idleMinutes".to_owned(), "1".to_owned())
+        ]
+    );
+}
+
 #[test]
 fn a_flush_error_while_start_empty_archives_the_marker_never_leaves_a_silent_blank_database() {
     // Phase 1 moved the database and the WAL; the record does not list them.

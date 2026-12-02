@@ -113,4 +113,12 @@ const COMMANDS: &[&str] = &[
     "sync_reviews",
     "sync_review_accept",
     "sync_choose_folder",
+    "settings_list",
+    "settings_set",
+    "settings_reset",
+    "settings_override",
+    "settings_clear_override",
+    "settings_reset_group",
+    "settings_import_legacy",
+    "settings_settled",
 ];

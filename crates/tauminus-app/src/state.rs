@@ -253,6 +253,12 @@ pub trait StateStore: Send + Sync + 'static {
     /// In id order.
     fn settings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>>;
     fn delete_setting(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>>;
+    /// A barrier: when it returns `Ok`, every write that was queued before
+    /// it is on disk and survives a power loss. Ordinary writes are atomic
+    /// but may be lost with the last moments before a power loss. Callers
+    /// that delete the only other copy of a value (the settings migration)
+    /// call it first. Queued behind earlier writes like any call.
+    fn make_durable(&self) -> BoxFuture<'_, Result<(), StateError>>;
 
     // Session records. At most `MAX_SESSIONS`.
     fn put_session(&self, session: SessionRecord) -> BoxFuture<'_, Result<(), StateError>>;

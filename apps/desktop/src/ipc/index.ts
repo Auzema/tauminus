@@ -12,6 +12,7 @@ import type { TriggersClient } from "./triggers.ts";
 import type { HistoryClient } from "./history.ts";
 import type { SyncClient } from "./sync.ts";
 import type { VaultClient } from "./vault.ts";
+import type { SettingsClient } from "./settings.ts";
 import type { UpdatesClient } from "./updates.ts";
 import type { HostsClient } from "./hosts.ts";
 import type { LinkOpener } from "./links.ts";
@@ -41,6 +42,17 @@ export {
   tauriHosts,
 } from "./hosts.ts";
 export { type TextClipboard, tauriClipboard } from "./clipboard.ts";
+export {
+  type LegacyEntryInput,
+  type LegacyReportView,
+  type SettingValue,
+  type SettingView,
+  type SettledView,
+  type SettingsClient,
+  LEGACY_KEYS,
+  fromSpec as settingFromSpec,
+  toSpec as settingToSpec,
+} from "./settings.ts";
 export type { UpdatesClient, UpdateView } from "./updates.ts";
 export {
   type ChangeSpec,
@@ -180,6 +192,17 @@ export async function linkOpener(): Promise<LinkOpener> {
     return (await import("./fake-links.ts")).fakeLinks;
   }
   return (await import("./links.ts")).tauriLinks;
+}
+
+/**
+ * Settings; the `e2e` build keeps them in memory, and under one key of
+ * `storage` so a reload finds them.
+ */
+export async function settingsClient(storage: Storage | undefined): Promise<SettingsClient> {
+  if (import.meta.env.MODE === "e2e") {
+    return (await import("./fake-settings.ts")).fakeSettings(storage);
+  }
+  return (await import("./settings.ts")).tauriSettings;
 }
 
 /** New versions; the `e2e` build offers one only when a test asks. */

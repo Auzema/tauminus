@@ -784,6 +784,7 @@ pub(crate) async fn host_save(
 pub(crate) async fn host_delete(
     hosts: State<'_, Hosts>,
     forwards: State<'_, Arc<Forwards>>,
+    settings: State<'_, crate::settings::Settings>,
     id: String,
 ) -> Result<HostsView, CommandError> {
     let id = HostId::parse(&id).map_err(invalid)?;
@@ -792,6 +793,13 @@ pub(crate) async fn host_delete(
         .edit(|inventory| inventory.remove_host(&id).map(drop))
         .await?;
     forwards.stop_host(&id);
+    // The host is gone; its setting overrides go with it. A failure leaves
+    // them for the next start's cleanup, so it does not fail the delete.
+    if let Ok(book) = settings.book()
+        && let Err(error) = book.prune_host(&id).await
+    {
+        tracing::warn!(%error, "could not drop a deleted host's setting overrides");
+    }
     Ok(view(&inventory))
 }
 

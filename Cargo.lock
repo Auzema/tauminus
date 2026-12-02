@@ -5874,6 +5874,7 @@ dependencies = [
  "curve25519-dalek",
  "hkdf",
  "keyring-core",
+ "libc",
  "parking_lot",
  "rand 0.10.3",
  "rusqlite",

@@ -32,6 +32,13 @@ test("says nothing at start without a new version, and answers when asked", asyn
   await input.fill("Check for updates at start");
   await input.press("Enter");
   await expect
-    .poll(() => page.evaluate(() => window.localStorage.getItem("tauminus.updates.auto")))
-    .toBe("0");
+    .poll(() =>
+      page.evaluate(() => {
+        // The e2e fake keeps the settings store under one key; no
+        // `tauminus.updates.*` key is left in the page's storage.
+        const saved = JSON.parse(window.localStorage.getItem("tauminus.e2e.settings") ?? "{}");
+        return [saved.app?.["updates.auto"], window.localStorage.getItem("tauminus.updates.auto")];
+      }),
+    )
+    .toEqual([false, null]);
 });

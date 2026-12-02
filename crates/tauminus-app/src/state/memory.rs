@@ -5,7 +5,7 @@
 //! as the SQLite adapter ([`super::contract`]).
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{
     DeviceClass, InventoryCacheRecord, MAX_INVENTORY_HOSTS, MAX_MAPPINGS, MAX_RECENT_KINDS,
@@ -29,12 +29,21 @@ struct Inner {
     inventory: BTreeMap<String, InventoryCacheRecord>,
     recents: BTreeMap<String, Vec<RecentRecord>>,
     notice: Option<QuarantineNotice>,
+    /// Test hooks: calls to these fail with `Unavailable` while set.
+    fail_setting_deletes: bool,
+    fail_settings_reads: bool,
+    fail_make_durable: bool,
+    /// The settings as they were at the last `make_durable` call.
+    settings_at_barrier: Option<BTreeMap<String, String>>,
+    /// `put_setting` commits this long after it is called, on a task the
+    /// caller cannot cancel, as a slow disk finishing after a timeout would.
+    put_setting_delay: std::time::Duration,
 }
 
 /// The state store held in memory. Calls apply when made, under one lock.
 #[derive(Debug, Default)]
 pub struct MemoryStateStore {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 impl MemoryStateStore {
@@ -49,6 +58,33 @@ impl MemoryStateStore {
         let store = Self::default();
         store.lock().notice = Some(notice);
         store
+    }
+
+    /// Makes `delete_setting` fail, to test a failure between two writes.
+    pub fn fail_setting_deletes(&self, fail: bool) {
+        self.lock().fail_setting_deletes = fail;
+    }
+
+    /// Makes `make_durable` fail, to test a barrier that cannot be reached.
+    pub fn fail_make_durable(&self, fail: bool) {
+        self.lock().fail_make_durable = fail;
+    }
+
+    /// The device settings as they were when `make_durable` last ran, to
+    /// check what the barrier covered.
+    pub fn settings_at_barrier(&self) -> Option<BTreeMap<String, String>> {
+        self.lock().settings_at_barrier.clone()
+    }
+
+    /// Makes `put_setting` commit `delay` after the call, even when the caller
+    /// stops waiting for it.
+    pub fn set_put_setting_delay(&self, delay: std::time::Duration) {
+        self.lock().put_setting_delay = delay;
+    }
+
+    /// Makes `settings` fail, to test a device store that cannot be read.
+    pub fn fail_settings_reads(&self, fail: bool) {
+        self.lock().fail_settings_reads = fail;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -243,6 +279,22 @@ impl StateStore for MemoryStateStore {
     }
 
     fn put_setting(&self, id: String, value: String) -> BoxFuture<'_, Result<(), StateError>> {
+        let delay = self.lock().put_setting_delay;
+        if !delay.is_zero() {
+            let inner = Arc::clone(&self.inner);
+            let task = tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let mut s = inner.lock().unwrap_or_else(PoisonError::into_inner);
+                check_setting(&id, &value)?;
+                full(&s.settings, &id, MAX_SETTINGS, "settings")?;
+                s.settings.insert(id, value);
+                Ok(())
+            });
+            return Box::pin(async move {
+                task.await
+                    .map_err(|e| StateError::Database(e.to_string()))?
+            });
+        }
         self.run(|s| {
             check_setting(&id, &value)?;
             full(&s.settings, &id, MAX_SETTINGS, "settings")?;
@@ -260,6 +312,9 @@ impl StateStore for MemoryStateStore {
 
     fn settings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>> {
         self.run(|s| {
+            if s.fail_settings_reads {
+                return Err(StateError::Unavailable("reads are failing".to_owned()));
+            }
             Ok(s.settings
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
@@ -270,7 +325,20 @@ impl StateStore for MemoryStateStore {
     fn delete_setting(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>> {
         self.run(|s| {
             check_lookup("key", &id)?;
+            if s.fail_setting_deletes {
+                return Err(StateError::Unavailable("deletes are failing".to_owned()));
+            }
             Ok(s.settings.remove(&id).is_some())
+        })
+    }
+
+    fn make_durable(&self) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            s.settings_at_barrier = Some(s.settings.clone());
+            if s.fail_make_durable {
+                return Err(StateError::Unavailable("the barrier is failing".to_owned()));
+            }
+            Ok(())
         })
     }
 

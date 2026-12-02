@@ -36,6 +36,7 @@ macro_rules! state_store_contract_tests {
             pane_trees_round_trip,
             layouts_round_trip,
             settings_round_trip,
+            make_durable_returns_after_earlier_writes,
             sessions_round_trip,
             seen_marks_never_decrease,
             mappings_round_trip,
@@ -768,4 +769,20 @@ pub async fn concurrent_tasks_lose_no_update(store: Arc<dyn StateStore>) {
     let settings = store.settings().await.unwrap();
     assert_eq!(settings.len(), 32);
     assert!(settings.iter().all(|(k, v)| k[1..] == v[1..]));
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn make_durable_returns_after_earlier_writes(store: Arc<dyn StateStore>) {
+    // Calls queued in order; the barrier comes after the writes it covers.
+    let put = store.put_setting("zoom".into(), "110".into());
+    let barrier = store.make_durable();
+    put.await.unwrap();
+    barrier.await.unwrap();
+    assert_eq!(
+        store.setting("zoom".into()).await.unwrap().as_deref(),
+        Some("110")
+    );
+    // A second barrier with nothing new to cover is fine.
+    store.make_durable().await.unwrap();
 }

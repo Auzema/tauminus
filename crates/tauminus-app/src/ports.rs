@@ -452,17 +452,18 @@ pub trait SshConnector: Send + Sync + 'static {
     }
 }
 
-/// Why the saved hosts could not be read or written.
+/// Why a saved file (hosts, snippets, settings) could not be read or written.
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The file exists but is not a host list this version understands.
-    #[error("the saved hosts file is unreadable: {0}")]
+    /// The file exists but is not one this version understands; the text
+    /// names the file.
+    #[error("the saved file is unreadable: {0}")]
     Corrupt(String),
     /// Someone else, such as another Tauminus window, changed the file since
     /// it was read. Nothing was written.
-    #[error("the saved hosts changed in another window; the list was reloaded, try again")]
+    #[error("the saved data changed in another window and was reloaded; try again")]
     Conflict,
 }
 

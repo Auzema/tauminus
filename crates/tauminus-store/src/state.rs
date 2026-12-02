@@ -14,7 +14,9 @@
 //! of a write. A power loss (not a process crash) may drop the last
 //! transactions that were committed but not yet synced, such as the latest
 //! layout, session record or seen-mark write. Per-commit durability is not
-//! promised. The quarantine record is different: it and the folder are
+//! promised, except through `StateStore::make_durable`, a full WAL
+//! checkpoint that the settings migration uses before it lets the webview
+//! delete the old copy of a value. The quarantine record is different: it and the folder are
 //! flushed before the step they order (see `files::sync_dir`).
 //!
 //! Queue policy: the queue holds [`QUEUE_JOBS`] jobs. A call made while it is
@@ -1203,6 +1205,24 @@ impl StateStore for SqliteStateStore {
         early!(check_lookup("key", &id));
         self.run_sized(len(&id), move |conn| {
             delete_by_key(conn, "DELETE FROM device_settings WHERE id = ?1", &id)
+        })
+    }
+
+    fn make_durable(&self) -> BoxFuture<'_, Result<(), StateError>> {
+        // Runs on the writer thread behind every earlier job. A full
+        // checkpoint syncs the WAL, copies it into the main file and syncs
+        // that file, so what was committed before it survives a power loss.
+        self.run(|conn| {
+            let (busy, _, _): (i64, i64, i64) =
+                db(conn.query_row("PRAGMA wal_checkpoint(FULL)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                }))?;
+            if busy != 0 {
+                return Err(StateError::Unavailable(
+                    "the workspace file could not be written out; try again".to_owned(),
+                ));
+            }
+            Ok(())
         })
     }
 

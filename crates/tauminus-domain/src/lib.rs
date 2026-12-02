@@ -20,6 +20,7 @@ mod recording;
 mod secret_ref;
 mod serial;
 mod session;
+pub mod settings;
 mod sftp;
 mod snippet;
 mod ssh;

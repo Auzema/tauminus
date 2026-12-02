@@ -23,6 +23,7 @@ pub mod ports;
 pub mod recording;
 mod serial;
 mod session;
+pub mod settings;
 mod snippets;
 mod ssh;
 pub mod state;

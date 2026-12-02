@@ -690,3 +690,74 @@ fn a_password_manager_reference_needs_the_user_s_own_yes() {
     }
     assert_eq!(consent(&app).asked.lock().unwrap().len(), 2);
 }
+
+fn setting<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+        .unwrap()
+}
+
+#[test]
+fn settings_commands_run_against_the_managed_state() {
+    let (app, _dir) = app("settings");
+    let list = call(&app, "settings_list", json!({"host": null})).unwrap();
+    assert_eq!(setting(&list, "appearance.theme")["source"], "default");
+
+    let list = call(
+        &app,
+        "settings_set",
+        json!({"id": "appearance.theme", "value": {"text": "dark"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        setting(&list, "appearance.theme")["value"],
+        json!({"text": "dark"})
+    );
+    assert_eq!(setting(&list, "appearance.theme")["source"], "app");
+
+    // An override needs a saved host.
+    let gone = call(
+        &app,
+        "settings_override",
+        json!({"host": "nobody", "id": "appearance.theme", "value": {"text": "light"}}),
+    )
+    .unwrap_err();
+    assert_eq!(gone["code"], "not_found");
+    let saved = call(
+        &app,
+        "host_save",
+        json!({"host": {"label": "db", "address": "db.internal"}}),
+    )
+    .unwrap();
+    let host = saved["hosts"][0]["id"].as_str().unwrap().to_owned();
+    // No built-in setting is overridable per host yet, so Host scope refuses.
+    let refused = call(
+        &app,
+        "settings_override",
+        json!({"host": host, "id": "appearance.theme", "value": {"text": "light"}}),
+    )
+    .unwrap_err();
+    assert_eq!(refused["code"], "invalid_argument");
+
+    let report = call(
+        &app,
+        "settings_import_legacy",
+        json!({"entries": [{"key": "tauminus.sidebar", "value": "0"}]}),
+    )
+    .unwrap();
+    assert_eq!(report["delete"], json!(["tauminus.sidebar"]));
+
+    let list = call(
+        &app,
+        "settings_reset_group",
+        json!({"host": null, "group": "appearance"}),
+    )
+    .unwrap();
+    assert_eq!(setting(&list, "appearance.theme")["source"], "default");
+    assert_eq!(
+        setting(&list, "layout.sidebarOpen")["value"],
+        json!({"bool": false})
+    );
+}

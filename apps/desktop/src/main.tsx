@@ -5,6 +5,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "@/app/App.tsx";
+import { openSettingsStorage } from "@/app/settings-storage.ts";
 import { AppShell } from "@/app/shell.ts";
 import {
   filesClient,
@@ -17,6 +18,7 @@ import {
   recordingsClient,
   serialClient,
   sessionClient,
+  settingsClient,
   snippetsClient,
   syncClient,
   triggersClient,
@@ -43,6 +45,13 @@ if (!root) {
   throw new Error("index.html is missing #root");
 }
 
+// The old `tauminus.*` keys move into the backend's settings store before the
+// shell reads them; the shell then reads and writes them through `storage`.
+const storage = await openSettingsStorage(
+  safeLocalStorage(),
+  await settingsClient(safeLocalStorage()),
+);
+
 // Created outside React so StrictMode's double mount cannot open or close sessions.
 const shell = new AppShell({
   sessions: await sessionClient(),
@@ -62,7 +71,7 @@ const shell = new AppShell({
   triggers: await triggersClient((host) => triggersOf(host)),
   links: await linkOpener(),
   userAgent: navigator.userAgent,
-  storage: safeLocalStorage(),
+  storage,
   root: document.documentElement,
   clipboard: await textClipboard(),
   // End-to-end tests read the screen from the DOM renderer; a benchmark
