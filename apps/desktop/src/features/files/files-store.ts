@@ -237,8 +237,11 @@ export class FilesStore {
     }
   }
 
-  cancel(transfer: number): Promise<boolean> {
-    return this.#client.cancel(transfer);
+  /** Cancels one transfer and reads the queue, so an idle row shows Cancelled at once. */
+  async cancel(transfer: number): Promise<boolean> {
+    const changed = await this.#client.cancel(transfer);
+    await this.#afterAction();
+    return changed;
   }
 
   /** Cancels a group, such as every transfer still active, and reads the queue again. */
