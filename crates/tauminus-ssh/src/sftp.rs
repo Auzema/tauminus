@@ -20,7 +20,7 @@ use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as RawError;
 use russh_sftp::protocol::{FileAttributes, StatusCode};
 use tauminus_app::ports::{
-    BoxFuture, ConnectError, Download, EntryKind, RemoteEntry, SftpError, SftpPort,
+    BoxFuture, ConnectError, Download, EntryKind, RemoteEntry, SftpError, SftpPort, TransferJob,
     TransferProgress, Upload,
 };
 use tokio::sync::watch;
@@ -362,6 +362,17 @@ impl SftpPort for Sftp {
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, SftpError>> {
         Box::pin(transfer::upload(self, job, progress, cancel))
+    }
+
+    fn resume_plan<'a>(
+        &'a self,
+        job: &'a TransferJob,
+    ) -> BoxFuture<'a, Result<tauminus_domain::Start, SftpError>> {
+        Box::pin(transfer::resume_plan(self, job))
+    }
+
+    fn discard<'a>(&'a self, job: &'a TransferJob) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(transfer::discard(self, job))
     }
 }
 

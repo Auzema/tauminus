@@ -38,7 +38,7 @@ pub mod vault;
 
 pub use connections::{Connections, Login, LoginError};
 pub use files::{
-    Direction, Files, FilesError, MAX_RUNNING, MAX_SESSIONS, PER_SESSION, TransferState,
+    Direction, Files, FilesError, MAX_QUEUED, MAX_SESSIONS, TransferEffect, TransferState,
     TransferStatus,
 };
 pub use fill::{Fill, FillError, Offer};

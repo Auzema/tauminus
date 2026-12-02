@@ -174,6 +174,8 @@ pub(crate) struct FakeConnection {
     /// One per forward started; closed once its handle drops.
     pub(crate) stops: Mutex<Vec<watch::Receiver<()>>>,
     pub(crate) sftp: Arc<FakeSftp>,
+    /// SFTP sessions opened on this connection.
+    pub(crate) sftp_opens: AtomicUsize,
     pub(crate) busy: Arc<Mutex<HashSet<u16>>>,
     pub(crate) fault: Arc<Mutex<Option<Fault>>>,
     pub(crate) fault_once: Arc<Mutex<Option<Fault>>>,
@@ -185,7 +187,11 @@ pub(crate) struct FakeConnection {
     pub(crate) listening: Mutex<Vec<(bool, Bind, watch::Receiver<()>)>>,
 }
 
-/// SFTP whose transfers take `delay` each and remember what ran.
+/// Bytes in the fake's file when a test sets none.
+const FAKE_SIZE: u64 = 10;
+
+/// SFTP whose transfers take `delay` each, move a file of `size` bytes one
+/// at a time, leave a partial copy when stopped, and remember what ran.
 #[derive(Default)]
 pub(crate) struct FakeSftp {
     pub(crate) delay: Mutex<Duration>,
@@ -195,11 +201,46 @@ pub(crate) struct FakeSftp {
     pub(crate) uploads: Mutex<Vec<crate::ports::Upload>>,
     /// Transfers that fail as a dropped connection would, before one works.
     pub(crate) drops: AtomicUsize,
+    /// Bytes in the file; [`FAKE_SIZE`] when 0.
+    pub(crate) size: AtomicU64,
+    /// Bytes of the partial copy a stopped transfer left, if any.
+    pub(crate) part: Mutex<Option<u64>>,
+    /// Fails the next transfer with this server error once `size / 2`
+    /// bytes are in place, leaving the partial copy.
+    pub(crate) fail: Mutex<Option<String>>,
+    /// Connection drops that cut a transfer once `size / 2` bytes are in
+    /// place, leaving the partial copy, one per count.
+    pub(crate) cut: AtomicUsize,
+    /// The server gives no modification time: nothing can resume.
+    pub(crate) restart: AtomicBool,
+    /// How long a plan and a discard take, for tests that cancel meanwhile.
+    pub(crate) plan_delay: Mutex<Duration>,
+    pub(crate) discard_delay: Mutex<Duration>,
+    /// The source of the part file: a remote path, and for an upload also
+    /// the local one. A job of another source finds no part file of its own.
+    pub(crate) part_owner: Mutex<Option<String>>,
+    /// Makes every discard fail: `"closed"` for a lost connection, else a
+    /// server error with this text. The part file stays.
+    pub(crate) discard_error: Mutex<Option<String>>,
+    pub(crate) discard_calls: AtomicUsize,
+    /// Panics inside the next discard, once, as a bug in an adapter would.
+    pub(crate) discard_panics: AtomicBool,
+    pub(crate) plans: Mutex<Vec<crate::ports::TransferJob>>,
+    pub(crate) discards: Mutex<Vec<crate::ports::TransferJob>>,
 }
 
 impl FakeSftp {
+    fn total(&self) -> u64 {
+        match self.size.load(Ordering::SeqCst) {
+            0 => FAKE_SIZE,
+            n => n,
+        }
+    }
+
     async fn transfer(
         &self,
+        owner: String,
+        resume: bool,
         progress: watch::Sender<crate::ports::TransferProgress>,
         mut cancel: watch::Receiver<()>,
     ) -> Result<u64, crate::ports::SftpError> {
@@ -210,16 +251,52 @@ impl FakeSftp {
         if dropped {
             return Err(crate::ports::SftpError::Closed);
         }
+        let total = self.total();
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most_at_once.fetch_max(now, Ordering::SeqCst);
-        let delay = *self.delay.lock().unwrap();
-        let result = tokio::select! {
-            () = tokio::time::sleep(delay) => {
-                progress.send_modify(|p| { p.done = 10; p.total = 10; });
-                Ok(10)
-            }
-            _ = cancel.changed() => Err(crate::ports::SftpError::Cancelled),
+        let step = *self.delay.lock().unwrap() / u32::try_from(total).unwrap_or(1);
+        let ours = self.part_owner.lock().unwrap().as_ref() == Some(&owner);
+        *self.part_owner.lock().unwrap() = Some(owner);
+        let from = if resume && ours && !self.restart.load(Ordering::SeqCst) {
+            self.part.lock().unwrap().unwrap_or(0).min(total)
+        } else {
+            0
         };
+        let failing = self.fail.lock().unwrap().take();
+        progress.send_replace(crate::ports::TransferProgress {
+            done: from,
+            total,
+            resumed_from: from,
+        });
+        *self.part.lock().unwrap() = Some(from);
+        let cut = self
+            .cut
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        let mut result = Ok(total - from);
+        for at in from..total {
+            if cut && at >= total / 2 {
+                result = Err(crate::ports::SftpError::Closed);
+                break;
+            }
+            if failing.is_some() && at >= total / 2 {
+                result = Err(crate::ports::SftpError::Server(failing.clone().unwrap()));
+                break;
+            }
+            let stopped = tokio::select! {
+                () = tokio::time::sleep(step) => false,
+                _ = cancel.changed() => true,
+            };
+            if stopped {
+                result = Err(crate::ports::SftpError::Cancelled);
+                break;
+            }
+            progress.send_modify(|p| p.done = at + 1);
+            *self.part.lock().unwrap() = Some(at + 1);
+        }
+        if result.is_ok() {
+            *self.part.lock().unwrap() = None;
+        }
         self.running.fetch_sub(1, Ordering::SeqCst);
         result
     }
@@ -280,7 +357,7 @@ impl crate::ports::SftpPort for FakeSftp {
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, crate::ports::SftpError>> {
         self.downloads.lock().unwrap().push(job.clone());
-        Box::pin(self.transfer(progress, cancel))
+        Box::pin(self.transfer(job.remote.clone(), job.resume, progress, cancel))
     }
     fn upload<'a>(
         &'a self,
@@ -289,7 +366,73 @@ impl crate::ports::SftpPort for FakeSftp {
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, crate::ports::SftpError>> {
         self.uploads.lock().unwrap().push(job.clone());
-        Box::pin(self.transfer(progress, cancel))
+        let owner = format!("{}\n{}", job.remote, job.local.display());
+        Box::pin(self.transfer(owner, job.resume, progress, cancel))
+    }
+    fn resume_plan<'a>(
+        &'a self,
+        job: &'a crate::ports::TransferJob,
+    ) -> BoxFuture<'a, Result<tauminus_domain::Start, crate::ports::SftpError>> {
+        self.plans.lock().unwrap().push(job.clone());
+        let (resume, owner) = match job {
+            crate::ports::TransferJob::Download(d) => (d.resume, d.remote.clone()),
+            crate::ports::TransferJob::Upload(u) => {
+                (u.resume, format!("{}\n{}", u.remote, u.local.display()))
+            }
+        };
+        let resume = resume && self.part_owner.lock().unwrap().as_ref() == Some(&owner);
+        let part = *self.part.lock().unwrap();
+        let total = self.total();
+        let delay = *self.plan_delay.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            Ok(match part {
+                Some(offset)
+                    if resume
+                        && !self.restart.load(Ordering::SeqCst)
+                        && offset > 0
+                        && offset < total =>
+                {
+                    tauminus_domain::Start::Resume { offset }
+                }
+                _ => tauminus_domain::Start::Fresh,
+            })
+        })
+    }
+    fn discard<'a>(
+        &'a self,
+        job: &'a crate::ports::TransferJob,
+    ) -> BoxFuture<'a, Result<(), crate::ports::SftpError>> {
+        let delay = *self.discard_delay.lock().unwrap();
+        let owner = match job {
+            crate::ports::TransferJob::Download(d) => d.remote.clone(),
+            crate::ports::TransferJob::Upload(u) => {
+                format!("{}\n{}", u.remote, u.local.display())
+            }
+        };
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            self.discard_calls.fetch_add(1, Ordering::SeqCst);
+            assert!(
+                !self.discard_panics.swap(false, Ordering::SeqCst),
+                "the adapter panicked"
+            );
+            match self.discard_error.lock().unwrap().clone() {
+                Some(why) if why == "closed" => return Err(crate::ports::SftpError::Closed),
+                Some(why) => return Err(crate::ports::SftpError::Server(why)),
+                None => {}
+            }
+            // A part file of another source is not this job's to remove.
+            let mut part = self.part_owner.lock().unwrap();
+            if part.as_ref().is_some_and(|mine| *mine != owner) {
+                return Ok(());
+            }
+            *part = None;
+            drop(part);
+            self.discards.lock().unwrap().push(job.clone());
+            *self.part.lock().unwrap() = None;
+            Ok(())
+        })
     }
 }
 
@@ -412,6 +555,7 @@ impl SshConnection for FakeConnection {
     }
 
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn crate::ports::SftpPort>, ConnectError>> {
+        self.sftp_opens.fetch_add(1, Ordering::SeqCst);
         let sftp = Arc::clone(&self.sftp) as Arc<dyn crate::ports::SftpPort>;
         Box::pin(async move { Ok(sftp) })
     }

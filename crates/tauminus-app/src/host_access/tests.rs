@@ -104,6 +104,18 @@ impl SftpPort for FakeSftp {
     ) -> BoxFuture<'a, Result<u64, SftpError>> {
         Box::pin(async { Err(SftpError::Closed) })
     }
+    fn resume_plan<'a>(
+        &'a self,
+        _j: &'a crate::ports::TransferJob,
+    ) -> BoxFuture<'a, Result<tauminus_domain::Start, SftpError>> {
+        Box::pin(async { Err(SftpError::Closed) })
+    }
+    fn discard<'a>(
+        &'a self,
+        _j: &'a crate::ports::TransferJob,
+    ) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async { Err(SftpError::Closed) })
+    }
 }
 
 /// What a command prints, by a word in it.

@@ -141,6 +141,12 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         files::transfer_upload,
         files::transfers_status,
         files::transfer_cancel,
+        files::transfer_cancel_group,
+        files::transfer_pause,
+        files::transfer_resume,
+        files::transfer_retry,
+        files::transfers_clear_history,
+        files::transfers_ack,
         drops::file_drops,
         hosts::guard_check,
         links::open_link,
@@ -391,6 +397,9 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     });
     manage_libraries(app, &config_dir);
     manage_settings(app, &config_dir);
+    if let Ok(book) = app.state::<settings::Settings>().book() {
+        files::apply_settings(book, &app.state::<Arc<tauminus_app::Files>>());
+    }
     let vault = open_vault(app, &config_dir);
     manage_projects(
         app,

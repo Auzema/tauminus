@@ -111,6 +111,75 @@ describe("FilesView rows", () => {
   });
 });
 
+describe("FilesView transfer queue", () => {
+  it("shows state, pause, resume and clear history", async () => {
+    const client = fakeFiles({ steps: 50, tickMs: 50 });
+    const store = new FilesStore(client, "db", () => {});
+    await store.open();
+    store.select("remote", "app.log");
+    await store.download();
+    const screen = await render(
+      <div style={{ height: 600 }}>
+        <FilesView store={store} client={client} hostLabel="db" onClose={() => {}} />
+      </div>,
+    );
+    const rows = screen.getByRole("list", { name: "Transfers" });
+    await expect.element(rows).toBeInTheDocument();
+    await screen.getByRole("button", { name: "Pause app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Paused, resumes from");
+    await screen.getByRole("button", { name: "Resume app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("%");
+    await screen.getByRole("button", { name: "Cancel app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Cancelled");
+    await screen.getByRole("button", { name: "Clear history" }).click();
+    await expect.element(screen.getByRole("list", { name: "Transfers" })).not.toBeInTheDocument();
+  });
+});
+
+describe("FilesView idle rows", () => {
+  it("cancelling a paused row, with nothing else running, shows Cancelled", async () => {
+    const client = fakeFiles({ steps: 50, tickMs: 50 });
+    const store = new FilesStore(client, "db", () => {});
+    await store.open();
+    store.select("remote", "app.log");
+    await store.download();
+    const screen = await render(
+      <div style={{ height: 600 }}>
+        <FilesView store={store} client={client} hostLabel="db" onClose={() => {}} />
+      </div>,
+    );
+    const rows = screen.getByRole("list", { name: "Transfers" });
+    await screen.getByRole("button", { name: "Pause app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Paused");
+    await screen.getByRole("button", { name: "Cancel app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Cancelled");
+    await expect.poll(() => rows.element().textContent).not.toContain("Resume");
+  });
+});
+
+describe("FilesView cleanup warning", () => {
+  it("shows the warning on a cancelled row once its cleanup ends, with nothing else running", async () => {
+    const left = "The part file was left on this computer";
+    const client = fakeFiles({ steps: 50, tickMs: 50, leftoverOnCancel: left });
+    const store = new FilesStore(client, "db", () => {});
+    await store.open();
+    store.select("remote", "app.log");
+    await store.download();
+    const screen = await render(
+      <div style={{ height: 600 }}>
+        <FilesView store={store} client={client} hostLabel="db" onClose={() => {}} />
+      </div>,
+    );
+    const rows = screen.getByRole("list", { name: "Transfers" });
+    await screen.getByRole("button", { name: "Pause app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Paused");
+    await screen.getByRole("button", { name: "Cancel app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Cancelled");
+    // The warning arrives after the cancel answered, by a later read.
+    await expect.poll(() => rows.element().textContent, { timeout: 6000 }).toContain(left);
+  });
+});
+
 describe("sizeText", () => {
   it("writes sizes as file managers do", () => {
     expect(sizeText(999)).toBe("999 B");

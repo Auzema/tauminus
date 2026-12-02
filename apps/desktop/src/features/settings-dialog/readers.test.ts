@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { BUILTIN_DEFINITIONS, fakeSettings } from "@/ipc/fake-settings.ts";
 
+import { valueOf } from "./appearance.ts";
 import { CATALOG, GROUPS } from "./catalog.ts";
 import {
   effectiveCloseBehavior,
@@ -54,6 +55,26 @@ describe("readers", () => {
     const views = await client.list();
     expect(effectiveCloseBehavior(views)).toBe("quit");
     expect(effectiveMinimizeBehavior(views)).toBe("taskbar");
+  });
+});
+
+describe("transfer queue settings", () => {
+  it("are read by the backend queue, with defaults and limits the store enforces", async () => {
+    const client = fakeSettings();
+    const views = await client.list();
+    const value = (id: string) => valueOf(views, id);
+    expect(value("files.concurrent")).toBe(3);
+    expect(value("files.historyKeep")).toBe(200);
+    await expect(client.set("files.concurrent", 0)).rejects.toThrow(/does not accept/);
+    await expect(client.set("files.concurrent", 9)).rejects.toThrow(/does not accept/);
+    await expect(client.set("files.historyKeep", 201)).rejects.toThrow(/does not accept/);
+    await client.set("files.concurrent", 8);
+    expect(valueOf(await client.list(), "files.concurrent")).toBe(8);
+  });
+
+  it("are catalogued under Files & transfers", () => {
+    const ids = CATALOG.filter((e) => e.group === "files").map((e) => e.id);
+    expect(ids).toEqual(["files.concurrent", "files.historyKeep"]);
   });
 });
 

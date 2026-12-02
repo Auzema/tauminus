@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use russh_sftp::client::error::Error as RawError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
-use tauminus_app::ports::{Download, EntryKind, SftpError, TransferProgress, Upload};
+use tauminus_app::ports::{Download, EntryKind, SftpError, TransferJob, TransferProgress, Upload};
 use tauminus_domain::{Source, Start, plan, tail_start};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
@@ -73,6 +73,8 @@ pub(super) async fn download(
     let (mut file, offset) = match start {
         Start::Resume { offset } => {
             let mut file = open_private(&part).await?;
+            // A resumed part file is now this run's to discard.
+            write_owner(&record, job.owner).await?;
             file.set_len(offset).await?;
             file.seek(std::io::SeekFrom::Start(offset)).await?;
             (file, offset)
@@ -82,6 +84,7 @@ pub(super) async fn download(
             remove_if_file(&record).await?;
             let file = create_private(&part).await?;
             write_record(&record, &now).await?;
+            write_owner(&record, job.owner).await?;
             (file, 0)
         }
     };
@@ -122,7 +125,181 @@ pub(super) async fn download(
     drop(file);
     commit(&part, &job.local, job.overwrite).await?;
     let _ = tokio::fs::remove_file(&record).await;
+    let _ = tokio::fs::remove_file(owner_path(&record)).await;
     Ok(copied)
+}
+
+/// What [`download`] or [`upload`] would do for `job` now, without moving
+/// a byte. The tail comparison needs the file's bytes and runs at the
+/// start of the transfer.
+pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start, SftpError> {
+    match job {
+        TransferJob::Download(job) => {
+            let remote = sftp.stat_path(&job.remote).await?;
+            if remote.kind != EntryKind::File || !job.resume || remote.modified.is_none() {
+                return Ok(Start::Fresh);
+            }
+            let now = Source {
+                host: job.host.clone(),
+                path: job.remote.clone(),
+                size: remote.size,
+                modified: remote.modified.unwrap_or(0),
+            };
+            let part = with_suffix(&job.local, PART);
+            let recorded = read_record(&with_suffix(&part, ".info")).await;
+            Ok(plan(recorded.as_ref(), &now, private_file_len(&part).await))
+        }
+        TransferJob::Upload(job) => {
+            let local = tokio::fs::metadata(&job.local).await?;
+            let now = Source {
+                host: job.host.clone(),
+                path: format!("{}\n{}", job.remote, job.local.display()),
+                size: local.len(),
+                modified: modified_nanos(&local),
+            };
+            let record = job.state.join(record_name(&job.host, &job.remote));
+            let recorded = if job.resume {
+                read_record(&record)
+                    .await
+                    .zip(read_part_record(&with_suffix(&record, ".part")).await)
+            } else {
+                None
+            };
+            let Some((source, (part, acked, _owner))) = recorded else {
+                return Ok(Start::Fresh);
+            };
+            let Some(size) = resumable(sftp, &part).await else {
+                return Ok(Start::Fresh);
+            };
+            Ok(plan(Some(&source), &now, size.min(acked)))
+        }
+    }
+}
+
+/// Whether `part` is a name [`fresh_part`] gives a partial upload of
+/// `remote`: the target, the part marker, a dash and 16 hex digits. A
+/// record that names anything else is not trusted to delete a file.
+fn is_part_name(part: &str, remote: &str) -> bool {
+    part.strip_prefix(remote)
+        .and_then(|rest| rest.strip_prefix(PART))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|tag| tag.len() == 16 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Removes what a transfer of `job` left half done: the partial file and
+/// its record. A download's are beside the local file and an upload's are
+/// a partial file on the server, named by the record, and the record in the
+/// state folder. The finished file at the destination is never touched.
+pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpError> {
+    match job {
+        TransferJob::Download(job) => {
+            let part = with_suffix(&job.local, PART);
+            let record = with_suffix(&part, ".info");
+            // A part file with no record of ours is not ours, and a record
+            // of another source belongs to another transfer to this file.
+            if read_record(&record)
+                .await
+                .is_some_and(|source| download_is_for(&source, job))
+                && may_discard(job.owner, read_owner(&record).await)
+            {
+                remove_if_file(&part).await?;
+                remove_if_file(&record).await?;
+                remove_if_file(&owner_path(&record)).await?;
+            }
+        }
+        TransferJob::Upload(job) => {
+            let record = job.state.join(record_name(&job.host, &job.remote));
+            let part_record = with_suffix(&record, ".part");
+            if read_record(&record)
+                .await
+                .is_some_and(|source| !upload_is_for(&source, job))
+                || !may_discard(job.owner, read_owner(&record).await)
+            {
+                return Ok(());
+            }
+            if let Some((part, _, _)) = read_part_record(&part_record).await
+                && is_part_name(&part, &job.remote)
+            {
+                // A part file that cannot be removed keeps its records, so a
+                // later try or a resume still finds it. Only a part file
+                // that is not there lets them go.
+                remove_part(sftp, &part).await?;
+            }
+            remove_if_file(&part_record).await?;
+            remove_if_file(&record).await?;
+            remove_if_file(&owner_path(&record)).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The file beside a record that names who owns the part file.
+fn owner_path(record: &Path) -> PathBuf {
+    with_suffix(record, ".owner")
+}
+
+/// Records `owner` beside `record`, replacing an earlier one. Nothing is
+/// written for owner 0.
+async fn write_owner(record: &Path, owner: u64) -> Result<(), SftpError> {
+    if owner == 0 {
+        return Ok(());
+    }
+    let path = owner_path(record);
+    let next = with_suffix(&path, ".next");
+    remove_if_file(&next).await?;
+    let mut file = create_private(&next).await?;
+    file.write_all(format!("{owner}\n").as_bytes()).await?;
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(&next, &path).await?;
+    Ok(())
+}
+
+async fn read_owner(record: &Path) -> Option<u64> {
+    let path = owner_path(record);
+    if private_file_len(&path).await > 64 {
+        return None;
+    }
+    let mut file = open_private(&path).await.ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).await.ok()?;
+    text.trim().parse().ok()
+}
+
+/// Whether a job of `owner` may remove a part file recorded for
+/// `recorded`: unless both are known and differ.
+fn may_discard(owner: u64, recorded: Option<u64>) -> bool {
+    owner == 0 || recorded.is_none_or(|r| r == 0 || r == owner)
+}
+
+/// Whether `source`, the record beside a partial download, was made for
+/// `job`: the same host and remote file.
+fn download_is_for(source: &Source, job: &Download) -> bool {
+    source.host == job.host && source.path == job.remote
+}
+
+/// Whether `source`, the record of a partial upload, was made for `job`:
+/// the same host, remote file and local file.
+fn upload_is_for(source: &Source, job: &Upload) -> bool {
+    source.host == job.host && source.path == format!("{}\n{}", job.remote, job.local.display())
+}
+
+/// Removes the partial upload `part` if it is a regular file of its own.
+/// Fine when it is not there; any other failure, such as a lost
+/// connection, is returned.
+async fn remove_part(sftp: &Sftp, part: &str) -> Result<(), SftpError> {
+    let gone = |error: &RawError| matches!(error, RawError::Status(s) if s.status_code == russh_sftp::protocol::StatusCode::NoSuchFile);
+    match sftp.raw.lstat(part).await {
+        Ok(found) if found.attrs.is_regular() && !found.attrs.is_symlink() => {}
+        Ok(_) => return Ok(()),
+        Err(error) if gone(&error) => return Ok(()),
+        Err(error) => return Err(server_error(error)),
+    }
+    match sftp.raw.remove(part).await {
+        Ok(_) => Ok(()),
+        Err(error) if gone(&error) => Ok(()),
+        Err(error) => Err(server_error(error)),
+    }
 }
 
 #[cfg(unix)]
@@ -478,6 +655,7 @@ pub(super) async fn upload(
     }
     let _ = tokio::fs::remove_file(&record).await;
     let _ = tokio::fs::remove_file(&part_record).await;
+    let _ = tokio::fs::remove_file(owner_path(&record)).await;
     Ok(copied)
 }
 
@@ -504,6 +682,7 @@ async fn prepare_part(
             && here == there
             && let Some(handle) = open_resumable(sftp, part, offset, *owner).await
         {
+            write_owner(record, job.owner).await?;
             return Ok((part.clone(), handle, offset, *owner));
         }
     }
@@ -625,6 +804,7 @@ async fn fresh_part(
         .ok()
         .and_then(|a| a.attrs.uid);
     write_record(record, now).await?;
+    write_owner(record, job.owner).await?;
     let acked = AtomicU64::new(0);
     PartRecord {
         path: part_record,
@@ -941,6 +1121,69 @@ async fn remove_if_file(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_of_another_source_is_not_this_jobs() {
+        let source = |host: &str, path: &str| Source {
+            host: host.into(),
+            path: path.into(),
+            size: 1,
+            modified: 1,
+        };
+        let down = Download {
+            remote: "/a/x.txt".into(),
+            local: "/home/me/x.txt".into(),
+            host: "db".into(),
+            overwrite: true,
+            resume: true,
+            max: None,
+            owner: 0,
+        };
+        assert!(download_is_for(&source("db", "/a/x.txt"), &down));
+        assert!(!download_is_for(&source("db", "/b/x.txt"), &down));
+        assert!(!download_is_for(&source("web", "/a/x.txt"), &down));
+        let up = Upload {
+            local: "/home/me/x.txt".into(),
+            remote: "/srv/x.txt".into(),
+            host: "db".into(),
+            overwrite: true,
+            state: "/state".into(),
+            resume: true,
+            owner: 0,
+        };
+        let path = "/srv/x.txt\n/home/me/x.txt";
+        assert!(upload_is_for(&source("db", path), &up));
+        assert!(!upload_is_for(
+            &source("db", "/srv/x.txt\n/other/x.txt"),
+            &up
+        ));
+        assert!(!upload_is_for(&source("web", path), &up));
+    }
+
+    #[test]
+    fn a_part_file_of_another_owner_is_not_discarded() {
+        assert!(may_discard(0, Some(5)), "no owner asks for everything");
+        assert!(may_discard(5, None), "an old record names no owner");
+        assert!(may_discard(5, Some(0)));
+        assert!(may_discard(5, Some(5)));
+        assert!(!may_discard(5, Some(6)));
+    }
+
+    #[test]
+    fn only_a_name_fresh_part_would_give_is_a_part_name() {
+        let tag = "0123456789abcdef";
+        assert!(is_part_name(&format!("/srv/a{PART}-{tag}"), "/srv/a"));
+        for bad in [
+            "/srv/a".to_owned(),
+            format!("/srv/b{PART}-{tag}"),
+            format!("/srv/a{PART}-{}", &tag[1..]),
+            format!("/srv/a{PART}-{tag}/../b"),
+            format!("/srv/a{PART}-0123456789abcdeg"),
+            format!("/srv/a{PART}{tag}"),
+        ] {
+            assert!(!is_part_name(&bad, "/srv/a"), "{bad}");
+        }
+    }
 
     #[test]
     fn records_round_trip_any_path() {

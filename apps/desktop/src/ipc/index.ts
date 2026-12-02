@@ -61,7 +61,9 @@ export {
   type EntryView,
   type FilesClient,
   type Listing,
+  type ResumeSpec,
   type SftpHandle,
+  type TransferAck,
   type TransferView,
   tauriFiles,
 } from "./files.ts";
