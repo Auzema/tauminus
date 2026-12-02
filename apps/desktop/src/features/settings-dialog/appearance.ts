@@ -96,8 +96,11 @@ export function applyAppearance(
   setAttr(root, "data-density", appearance.density === "default" ? null : appearance.density);
   const reduced = appearance.motion === "reduce" || (appearance.motion === "system" && osReduced);
   setAttr(root, "data-motion", reduced ? "reduced" : null);
-  if (appearance.uiFont === "Geist") root.style.removeProperty("--tm-font-ui");
-  else root.style.setProperty("--tm-font-ui", fontStack(appearance.uiFont));
+  // `--font-sans` is what the stylesheet's body and utility rules read; `--tm-font-ui` is the token.
+  for (const name of ["--tm-font-ui", "--font-sans"]) {
+    if (appearance.uiFont === "Geist") root.style.removeProperty(name);
+    else root.style.setProperty(name, fontStack(appearance.uiFont));
+  }
 }
 
 function setAttr(root: HTMLElement, name: string, value: string | null): void {

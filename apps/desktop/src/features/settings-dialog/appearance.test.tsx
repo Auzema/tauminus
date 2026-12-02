@@ -31,6 +31,7 @@ afterEach(() => {
   root.classList.remove("light", "dark");
   for (const a of ["data-ui-size", "data-density", "data-motion"]) root.removeAttribute(a);
   root.style.removeProperty("--tm-font-ui");
+  root.style.removeProperty("--font-sans");
 });
 
 describe("applyAppearance", () => {
@@ -152,5 +153,20 @@ describe("the dialog and the root element", () => {
     await expect
       .element(screen.getByText("Not installed on this device. Showing Geist."))
       .toBeVisible();
+  });
+});
+
+describe("the stylesheet's font rules", () => {
+  it("body and buttons take the chosen interface font", async () => {
+    await import("@/app/styles.css");
+    const button = document.createElement("button");
+    button.textContent = "x";
+    document.body.append(button);
+    applyAppearance(root, { ...BASE, uiFont: "IBM Plex Sans" }, false);
+    expect(getComputedStyle(document.body).fontFamily).toContain("IBM Plex Sans");
+    expect(getComputedStyle(button).fontFamily).toContain("IBM Plex Sans");
+    applyAppearance(root, BASE, false);
+    expect(getComputedStyle(document.body).fontFamily).not.toContain("IBM Plex Sans");
+    button.remove();
   });
 });

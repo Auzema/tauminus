@@ -219,7 +219,7 @@ test.describe("on a touch screen", () => {
   });
 });
 
-test("switches the theme from the palette, terminal included", async ({ page }) => {
+test("switches the theme in Settings, terminal included", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("tauminus.theme", "system"));
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");
@@ -234,17 +234,18 @@ test("switches the theme from the palette, terminal included", async ({ page }) 
     });
   await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
 
-  const cycle = async () => {
-    await page.getByRole("button", { name: "Search commands" }).click();
-    const input = page.getByPlaceholder("Type a command");
-    await input.fill("Switch theme");
-    await input.press("Enter");
+  const choose = async (theme: "Light" | "Dark") => {
+    await page.keyboard.press("Control+,");
+    await page.getByRole("button", { name: "Theme" }).click();
+    await page.getByRole("option", { name: theme }).click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   };
-  await cycle();
+  await choose("Light");
   await expect(page.locator("html")).toHaveClass(/\blight\b/u);
   await expect.poll(terminalBackground).toBe("rgb(255, 255, 255)");
 
-  await cycle();
+  await choose("Dark");
   await expect(page.locator("html")).toHaveClass(/\bdark\b/u);
   await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
 });

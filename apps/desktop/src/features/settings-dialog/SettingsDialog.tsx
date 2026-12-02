@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
 import {
@@ -21,6 +21,7 @@ import {
 import { CATALOG, type Entry, GROUPS, type GroupId } from "./catalog.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
 import { SettingRow } from "./SettingRow.tsx";
+import { runSettled } from "./write.ts";
 import "./settings-dialog.css";
 
 export interface HostChoice {
@@ -53,6 +54,31 @@ interface Pend {
 }
 
 const pendKey = (host: string | undefined, id: string) => `${host ?? ""}\u0000${id}`;
+
+/** The value of `id` in `list`, or `undefined`. */
+function stored(list: readonly SettingView[], id: string): SettingValue | undefined {
+  const view = list.find((v) => v.id === id);
+  return view ? settingFromSpec(view.value) : undefined;
+}
+
+/** The list with the unconfirmed instant edits laid over it, so a late answer never undoes one. */
+function lay(
+  edits: ReadonlyMap<string, { value: SettingValue }>,
+  list: SettingView[],
+  host: string | undefined,
+): SettingView[] {
+  return list.map((v) => {
+    const edit = edits.get(pendKey(host, v.id));
+    return edit ? shown(v, edit.value, host) : v;
+  });
+}
+
+/** `view` showing `value` as an edit of its scope would leave it. */
+function shown(view: SettingView, value: SettingValue, host: string | undefined): SettingView {
+  const source: SettingView["source"] =
+    host !== undefined ? "host" : view.device ? "device" : "app";
+  return Object.assign({}, view, { value: settingToSpec(value), source });
+}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -103,37 +129,22 @@ export function SettingsDialog({
     if (initialHost) setHostId(initialHost);
   }
 
-  const read = useCallback(
-    (forHost: string | undefined, live: () => boolean) => {
-      client.list(forHost).then(
-        (list) => {
-          if (live()) setLoaded({ host: forHost, list });
-        },
-        (error: unknown) => {
-          if (live()) setFailed({ host: forHost, why: message(error) });
-        },
-      );
-    },
-    [client],
-  );
+  // What handlers need to read without waiting for a render: the list on
+  // screen, the instant edits not yet confirmed, the write queue and the
+  // number of the newest read.
+  const live = useRef<{ host: string | undefined; list: SettingView[] } | undefined>(undefined);
+  const inflight = useRef(new Map<string, { value: SettingValue; host: string | undefined }>());
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const newest = useRef<object | undefined>(undefined);
+  const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => {
-    let live = true;
-    read(hostId, () => live);
-    return () => {
-      live = false;
-    };
-  }, [read, hostId]);
-
-  const host = hostId === undefined ? undefined : hosts.find((h) => h.id === hostId);
-  const hostScope = host && hostId !== undefined ? { id: hostId, name: host.name } : undefined;
-  const byId = useMemo(() => new Map((views ?? []).map((v) => [v.id, v])), [views]);
-
-  /** Whether the entry can take a value in this scope. */
-  const scopable = (entry: Entry): boolean => {
-    if (hostId === undefined) return true;
-    return byId.get(entry.id)?.host === true;
+  const setList = (next: { host: string | undefined; list: SettingView[] }) => {
+    live.current = next;
+    setLoaded(next);
   };
+
+  const withInflight = (list: SettingView[], forHost: string | undefined) =>
+    lay(inflight.current, list, forHost);
 
   const showAppearance = useCallback(
     (list: readonly SettingView[]) =>
@@ -145,15 +156,63 @@ export function SettingsDialog({
     [root],
   );
 
-  /** Takes a list the store answered with, when it is for the scope on screen. */
-  const commit = useCallback(
-    (list: SettingView[], forHost: string | undefined) => {
-      setLoaded((prev) => (prev?.host === forHost ? { host: forHost, list } : prev));
-      if (forHost === undefined) showAppearance(list);
-      onChange?.(list, forHost);
-    },
-    [onChange, showAppearance],
-  );
+  /** Takes a list the store answered with. A scope that is not on screen only reports it. */
+  const accept = (list: SettingView[], forHost: string | undefined) => {
+    if (live.current?.host === forHost) {
+      const next = withInflight(list, forHost);
+      setList({ host: forHost, list: next });
+      if (forHost === undefined) showAppearance(next);
+    }
+    onChange?.(list, forHost);
+  };
+
+  /** Runs `job` after every job queued before it, whether those worked or not. */
+  const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
+    const next = chain.current.then(job, job);
+    chain.current = next.catch(() => undefined);
+    return next;
+  };
+
+  /** One write or reset through the queue, settled when the store answers Busy, then taken in. */
+  const send = (forHost: string | undefined, op: () => Promise<SettingView[]>) =>
+    enqueue(async () => {
+      const list = await runSettled(client, forHost, op);
+      accept(list, forHost);
+      return list;
+    });
+
+  // A read of a scope, again after Try again. Only the newest read counts, so
+  // a late answer, a retry left behind or a read of the scope the person left
+  // is dropped.
+  useEffect(() => {
+    const mine = { host: hostId, attempt };
+    newest.current = mine;
+    client.list(hostId).then(
+      (list) => {
+        if (newest.current !== mine) return;
+        setFailed(undefined);
+        const next = lay(inflight.current, list, hostId);
+        live.current = { host: hostId, list: next };
+        setLoaded({ host: hostId, list: next });
+      },
+      (error: unknown) => {
+        if (newest.current === mine) setFailed({ host: hostId, why: message(error) });
+      },
+    );
+    return () => {
+      newest.current = undefined;
+    };
+  }, [client, hostId, attempt, inflight, live, newest]);
+
+  const host = hostId === undefined ? undefined : hosts.find((h) => h.id === hostId);
+  const hostScope = host && hostId !== undefined ? { id: hostId, name: host.name } : undefined;
+  const byId = useMemo(() => new Map((views ?? []).map((v) => [v.id, v])), [views]);
+
+  /** Whether the entry can take a value in this scope. */
+  const scopable = (entry: Entry): boolean => {
+    if (hostId === undefined) return true;
+    return byId.get(entry.id)?.host === true;
+  };
 
   const fail = (key: string, error: unknown) =>
     setErrors((e) => ({ ...e, [key]: `Not saved. ${message(error)}` }));
@@ -182,26 +241,47 @@ export function SettingsDialog({
       else setPending((p) => ({ ...p, [key]: { host: hostId, id: entry.id, value } }));
       return;
     }
-    // Instant: preview at once, and roll back when the store refuses.
-    const before = views;
-    const source: SettingView["source"] =
-      hostId !== undefined ? "host" : view.device ? "device" : "app";
-    if (before) {
-      const next = before.map((v) =>
-        v.id === view.id ? Object.assign({}, v, { value: settingToSpec(value), source }) : v,
-      );
-      setLoaded({ host: hostId, list: next });
-      if (hostId === undefined) showAppearance(next);
-    }
+    // Instant: preview at once. The write waits its turn; when it fails only
+    // this setting goes back, never the others changed meanwhile.
     const forHost = hostId;
-    write(entry.id, value, forHost).then(
-      (list) => commit(list, forHost),
+    const edit = { value, host: forHost };
+    inflight.current.set(key, edit);
+    const cur = live.current;
+    if (cur && cur.host === forHost) {
+      const next = withInflight(cur.list, forHost);
+      setList({ host: forHost, list: next });
+      if (forHost === undefined) showAppearance(next);
+    }
+    const settle = () => {
+      if (inflight.current.get(key) === edit) inflight.current.delete(key);
+    };
+    send(forHost, () => write(entry.id, value, forHost)).then(
+      (list) => {
+        settle();
+        if (stored(list, entry.id) === value) return;
+        // Busy, and the store did not take it in the end.
+        const back = withInflight(list, forHost);
+        if (live.current?.host === forHost) setList({ host: forHost, list: back });
+        if (forHost === undefined) showAppearance(back);
+        fail(key, new Error("the store was busy and did not take the change"));
+      },
       (error: unknown) => {
-        if (before) {
-          setLoaded((prev) => (prev?.host === forHost ? { host: forHost, list: before } : prev));
-          if (forHost === undefined) showAppearance(before);
-        }
+        settle();
         fail(key, error);
+        // Ask what the store holds for this scope; fall back to the value before the edit.
+        client.list(forHost).then(
+          (list) => accept(list, forHost),
+          () => {
+            const here = live.current;
+            if (!here || here.host !== forHost) return;
+            const back = withInflight(
+              here.list.map((v) => (v.id === view.id ? view : v)),
+              forHost,
+            );
+            setList({ host: forHost, list: back });
+            if (forHost === undefined) showAppearance(back);
+          },
+        );
       },
     );
   };
@@ -212,8 +292,7 @@ export function SettingsDialog({
     const key = pendKey(hostId, entry.id);
     clearError(key);
     const forHost = hostId;
-    client.override(forHost, entry.id, settingFromSpec(view.value)).then(
-      (list) => commit(list, forHost),
+    send(forHost, () => client.override(forHost, entry.id, settingFromSpec(view.value))).catch(
       (error: unknown) => fail(key, error),
     );
   };
@@ -224,9 +303,8 @@ export function SettingsDialog({
     clearError(key);
     dropPending(key);
     const forHost = hostId;
-    client.clearOverride(forHost, entry.id).then(
-      (list) => commit(list, forHost),
-      (error: unknown) => fail(key, error),
+    send(forHost, () => client.clearOverride(forHost, entry.id)).catch((error: unknown) =>
+      fail(key, error),
     );
   };
 
@@ -258,42 +336,52 @@ export function SettingsDialog({
   const applyAll = async () => {
     setApplying(true);
     setStatus("");
-    const unsaved: Record<string, Pend> = {};
+    // The batch is the drafts as they are now. A draft staged while it runs is
+    // not part of it and stays; so does one whose save failed.
+    const batch = Object.entries(pending);
     const notes = new Set<string>();
-    let done = 0;
-    /* oxlint-disable no-await-in-loop */
-    for (const [key, p] of Object.entries(pending)) {
-      try {
-        const list = await write(p.id, p.value, p.host);
-        commit(list, p.host);
-        done += 1;
-        const view = list.find((v) => v.id === p.id);
-        if (view?.apply === "restart") notes.add("restart Tauminus");
-        if (view?.apply === "reconnect") notes.add("reconnect");
-        if (view?.apply === "newSessions") notes.add("open a new session");
-      } catch (error) {
-        unsaved[key] = p;
-        fail(key, error);
+    const results = await Promise.all(
+      batch.map(async ([key, p]) => {
+        try {
+          const list = await send(p.host, () => write(p.id, p.value, p.host));
+          if (stored(list, p.id) !== p.value) {
+            throw new Error("the store was busy and did not take the change");
+          }
+          const view = list.find((v) => v.id === p.id);
+          if (view?.apply === "restart") notes.add("restart Tauminus");
+          if (view?.apply === "reconnect") notes.add("reconnect");
+          if (view?.apply === "newSessions") notes.add("open a new session");
+          return { key, p, ok: true };
+        } catch (error) {
+          fail(key, error);
+          return { key, p, ok: false };
+        }
+      }),
+    );
+    const saved = results.filter((r) => r.ok);
+    setPending((now) => {
+      const next = { ...now };
+      for (const { key, p } of saved) {
+        // Only the draft the batch consumed: a newer value for the same setting stays.
+        if (next[key]?.value === p.value) delete next[key];
       }
-    }
-    /* oxlint-enable no-await-in-loop */
-    setPending(unsaved);
+      return next;
+    });
     setApplying(false);
-    const left = Object.keys(unsaved).length;
+    const left = results.length - saved.length;
     const after = notes.size > 0 ? ` Takes effect after you ${[...notes].join(" and ")}.` : "";
     setStatus(
       left > 0
-        ? `Applied ${done} of ${done + left} settings. ${left} could not be saved.`
-        : `Applied ${done} ${done === 1 ? "setting" : "settings"}.${after}`,
+        ? `Applied ${saved.length} of ${results.length} settings. ${left} could not be saved.`
+        : `Applied ${saved.length} ${saved.length === 1 ? "setting" : "settings"}.${after}`,
     );
   };
 
   const resetGroup = (g: GroupId) => {
     const forHost = hostId;
     setAsking(false);
-    client.resetGroup(g, forHost).then(
-      (list) => {
-        commit(list, forHost);
+    send(forHost, () => client.resetGroup(g, forHost)).then(
+      () => {
         setPending((p) =>
           Object.fromEntries(
             Object.entries(p).filter(
@@ -355,7 +443,7 @@ export function SettingsDialog({
             size="sm"
             onClick={() => {
               setFailed(undefined);
-              read(hostId, () => true);
+              setAttempt((n) => n + 1);
             }}
           >
             Try again

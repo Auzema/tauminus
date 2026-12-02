@@ -1,0 +1,259 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { afterEach, describe, expect, it } from "vitest";
+import { render } from "vitest-browser-react";
+
+import "@/design/tokens.css";
+import "@/design/primitives.css";
+import { BUILTIN_DEFINITIONS, type FakeDefinition, fakeSettings } from "@/ipc/fake-settings.ts";
+import { SessionCommandError, type SettingsClient, settingFromSpec } from "@/ipc/index.ts";
+
+import { CATALOG, type Entry } from "./catalog.ts";
+import { SettingsDialog } from "./SettingsDialog.tsx";
+
+const HOSTS = [
+  { id: "h1", name: "dev-box" },
+  { id: "h2", name: "db-1" },
+];
+const SCROLLBACK: FakeDefinition = {
+  id: "terminal.scrollback",
+  group: "terminal",
+  kind: { type: "int", min: 1000, max: 100000 },
+  default: 10000,
+  apply: "apply",
+  host: true,
+  device: false,
+};
+const ENTRY: Entry = {
+  id: "terminal.scrollback",
+  group: "terminal",
+  label: "Scrollback lines",
+  description: "Lines kept per pane.",
+};
+const DEFS = [...BUILTIN_DEFINITIONS, SCROLLBACK];
+const root = document.documentElement;
+
+afterEach(() => {
+  root.classList.remove("light", "dark");
+  for (const a of ["data-ui-size", "data-density", "data-motion"]) root.removeAttribute(a);
+});
+
+/** A promise settled by the test. */
+function gate<T = void>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function value(client: SettingsClient, id: string, host?: string) {
+  const view = (await client.list(host)).find((v) => v.id === id);
+  return view ? settingFromSpec(view.value) : undefined;
+}
+
+describe("Apply while saving", () => {
+  it("keeps a draft staged during the save and writes only the batch", async () => {
+    const real = fakeSettings(undefined, DEFS);
+    const first = gate();
+    const client: SettingsClient = {
+      ...real,
+      set: async (id, v) => {
+        if (id === "terminal.scrollback" && v === 20000) await first.promise;
+        return real.set(id, v);
+      },
+    };
+    const screen = await render(
+      <SettingsDialog
+        client={client}
+        hosts={HOSTS}
+        group="terminal"
+        catalog={[...CATALOG, ENTRY]}
+        onClose={() => undefined}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Scrollback lines" });
+    await box.fill("20000");
+    await screen.getByRole("button", { name: "Apply" }).click();
+    await box.fill("30000");
+    first.resolve();
+    await expect.poll(() => value(real, "terminal.scrollback")).toBe(20000);
+    await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+    await expect.element(box).toHaveValue("30000");
+    await expect.element(screen.getByText("1 change not applied")).toBeVisible();
+    await screen.getByRole("button", { name: "Apply" }).click();
+    await expect.poll(() => value(real, "terminal.scrollback")).toBe(30000);
+    await expect.element(screen.getByText("Not applied yet")).not.toBeInTheDocument();
+  });
+});
+
+describe("overlapping instant writes", () => {
+  it("a refused Theme goes back alone and leaves the saved density in the preview", async () => {
+    const real = fakeSettings();
+    const held = gate();
+    const client: SettingsClient = {
+      ...real,
+      set: async (id, v) => {
+        if (id === "appearance.theme") await held.promise;
+        return real.set(id, v);
+      },
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await screen.getByRole("button", { name: "Theme" }).click();
+    await screen.getByRole("option", { name: "Dark" }).click();
+    await screen.getByRole("button", { name: "Density" }).click();
+    await screen.getByRole("option", { name: "Compact" }).click();
+    expect(root.classList.contains("dark")).toBe(true);
+    expect(root.getAttribute("data-density")).toBe("compact");
+    held.reject(new Error("the file is read only"));
+    await expect.element(screen.getByText("Not saved. the file is read only")).toBeVisible();
+    await expect.poll(() => value(real, "appearance.density")).toBe("compact");
+    expect(await value(real, "appearance.theme")).toBe("system");
+    expect(root.classList.contains("dark")).toBe(false);
+    expect(root.getAttribute("data-density")).toBe("compact");
+  });
+
+  it("a slow answer does not undo a newer edit", async () => {
+    const real = fakeSettings();
+    const held = gate();
+    const client: SettingsClient = {
+      ...real,
+      set: async (id, v) => {
+        if (id === "appearance.theme") await held.promise;
+        return real.set(id, v);
+      },
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await screen.getByRole("button", { name: "Theme" }).click();
+    await screen.getByRole("option", { name: "Dark" }).click();
+    await screen.getByRole("button", { name: "Interface text size" }).click();
+    await screen.getByRole("option", { name: "Large" }).click();
+    held.resolve();
+    await expect.poll(() => value(real, "appearance.uiSize")).toBe("large");
+    expect(root.getAttribute("data-ui-size")).toBe("large");
+    expect(root.classList.contains("dark")).toBe(true);
+  });
+});
+
+const busy = () => new SessionCommandError({ code: "busy", message: "the store is busy" });
+
+describe("a store that answers Busy", () => {
+  it("follows a late commit: the dialog and the preview end on the committed value", async () => {
+    const real = fakeSettings();
+    let asked = 0;
+    const client: SettingsClient = {
+      ...real,
+      set: async (id, v) => {
+        await real.set(id, v);
+        throw busy();
+      },
+      settled: async () => {
+        asked += 1;
+        return { pending: asked < 2, settings: await real.list() };
+      },
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await screen.getByRole("button", { name: "Theme" }).click();
+    await screen.getByRole("option", { name: "Dark" }).click();
+    await expect.poll(() => asked).toBeGreaterThanOrEqual(2);
+    await expect.element(screen.getByRole("button", { name: "Theme" })).toHaveTextContent("Dark");
+    expect(root.classList.contains("dark")).toBe(true);
+    expect(document.body.textContent).not.toContain("Not saved");
+  });
+
+  it("goes back and says so when the store never took the change", async () => {
+    const real = fakeSettings();
+    const client: SettingsClient = {
+      ...real,
+      set: () => Promise.reject(busy()),
+      settled: async () => ({ pending: false, settings: await real.list() }),
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await screen.getByRole("button", { name: "Theme" }).click();
+    await screen.getByRole("option", { name: "Dark" }).click();
+    await expect
+      .element(screen.getByText("Not saved. the store was busy and did not take the change"))
+      .toBeVisible();
+    expect(root.classList.contains("dark")).toBe(false);
+  });
+
+  it("Apply waits for the settlement too", async () => {
+    const real = fakeSettings();
+    const client: SettingsClient = {
+      ...real,
+      set: async (id, v) => {
+        await real.set(id, v);
+        throw busy();
+      },
+      settled: async () => ({ pending: false, settings: await real.list() }),
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} group="workspace" onClose={() => undefined} />,
+    );
+    await screen.getByRole("button", { name: "On launch" }).click();
+    await screen.getByRole("option", { name: "New local terminal" }).click();
+    await screen.getByRole("button", { name: "Apply" }).click();
+    await expect.element(screen.getByText(/^Applied 1 setting/)).toBeVisible();
+    await expect.element(screen.getByText("Not applied yet")).not.toBeInTheDocument();
+  });
+});
+
+describe("Try again", () => {
+  it("a retry left behind by a scope change does not bring Loading back", async () => {
+    const real = fakeSettings(undefined, DEFS);
+    const retry = gate<Awaited<ReturnType<SettingsClient["list"]>>>();
+    let h1Reads = 0;
+    const client: SettingsClient = {
+      ...real,
+      list: (host) => {
+        if (host !== "h1") return real.list(host);
+        h1Reads += 1;
+        return h1Reads === 1 ? Promise.reject(new Error("no answer")) : retry.promise;
+      },
+    };
+    const screen = await render(
+      <SettingsDialog
+        client={client}
+        hosts={HOSTS}
+        group="terminal"
+        host="h1"
+        catalog={[...CATALOG, ENTRY]}
+        onClose={() => undefined}
+      />,
+    );
+    await expect.element(screen.getByText("Could not read the settings. no answer")).toBeVisible();
+    await screen.getByRole("button", { name: "Try again" }).click();
+    await screen.getByRole("button", { name: "Settings scope" }).click();
+    await screen.getByRole("option", { name: "Host: db-1" }).click();
+    await expect.element(screen.getByText("Scrollback lines")).toBeVisible();
+    retry.resolve(await real.list("h1"));
+    await new Promise((r) => setTimeout(r, 50));
+    await expect.element(screen.getByText("Scrollback lines")).toBeVisible();
+    await expect.element(screen.getByText("Loading settings")).not.toBeInTheDocument();
+  });
+
+  it("Try again reads the scope again and shows it", async () => {
+    const real = fakeSettings();
+    let reads = 0;
+    const client: SettingsClient = {
+      ...real,
+      list: (host) => (reads++ === 0 ? Promise.reject(new Error("no answer")) : real.list(host)),
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await screen.getByRole("button", { name: "Try again" }).click();
+    await expect.element(screen.getByText("Interface font")).toBeVisible();
+  });
+});

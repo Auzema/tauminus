@@ -24,6 +24,7 @@ afterEach(() => {
   root.classList.remove("light", "dark");
   for (const a of ["data-ui-size", "data-density", "data-motion"]) root.removeAttribute(a);
   root.style.removeProperty("--tm-font-ui");
+  root.style.removeProperty("--font-sans");
 });
 
 /** A host-scopable setting, so Host scope has something to list. */
