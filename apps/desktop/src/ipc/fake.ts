@@ -17,6 +17,12 @@ import {
   type TopologyView,
 } from "./sessions.ts";
 
+declare global {
+  interface Window {
+    tauminusSentToHost?: string[];
+  }
+}
+
 const encoder = new TextEncoder();
 const PROMPT = "$ ";
 
@@ -131,6 +137,9 @@ class FakeShell implements TerminalSession {
   }
 
   async write(data: string): Promise<void> {
+    // What the host received, for e2e tests: `window.tauminusSentToHost`.
+    window.tauminusSentToHost ??= [];
+    window.tauminusSentToHost.push(data);
     for (const char of data) {
       if (this.#ended) return;
       if (char === "\r" && this.#secret) {

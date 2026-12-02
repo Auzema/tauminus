@@ -1532,8 +1532,8 @@ describe("files the host sends", () => {
     expect(bar.getBoundingClientRect().top).toBeGreaterThanOrEqual(
       grid.getBoundingClientRect().bottom - 1,
     );
-    // Nothing went to the backend or the host, and a click as it appears
-    // is not an answer.
+    // Nothing went to the backend or the host. An answer before the offer
+    // has settled (SETTLE ms) is ignored, so this call is a no-op.
     controller.answerZmodem(true);
     expect(client.choose).not.toHaveBeenCalled();
     expect(client.receive).not.toHaveBeenCalled();

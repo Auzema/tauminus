@@ -76,8 +76,12 @@ test("the accept bar sits in the pane, outside the terminal grid, and the host h
   }
   // Keys typed while it asks, and a click on Receive before it settles,
   // reach nothing: the fake host would have printed the file's progress.
+  const received = () => page.evaluate(() => (window.tauminusSentToHost ?? []).join(""));
+  const before = await received();
   await page.keyboard.type("zzz");
   await page.waitForTimeout(100);
+  // Not one byte of it went to the session.
+  expect(await received()).toBe(before);
   await expect(banner(page)).toContainText("wants to send files");
   await expect(screen(page)).not.toContainText("zzz");
   await expect(banner(page)).not.toContainText("Received");
