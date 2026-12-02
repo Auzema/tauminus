@@ -24,6 +24,7 @@ import { TabBar } from "@/features/workspace/TabBar.tsx";
 import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
 
 import { CommandPalette } from "./CommandPalette.tsx";
+import { layerOpen } from "@/design/focus.ts";
 import { Icon } from "./icons.tsx";
 import { NARROW, useMediaQuery } from "./media.ts";
 import type { HostView } from "@/ipc/index.ts";
@@ -173,7 +174,8 @@ export function App({ shell }: { shell: AppShell }) {
         state.snippetToFill !== undefined ||
         state.snippetHosts !== undefined ||
         state.files !== undefined;
-      if (!event.defaultPrevented && !modal) {
+      // A dialog, sheet, menu or listbox from the design primitives owns the keyboard.
+      if (!event.defaultPrevented && !modal && !layerOpen()) {
         shell.handleKey(event);
       }
     };

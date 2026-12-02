@@ -88,16 +88,43 @@ density and size. A palette change that fails them does not ship.
 Utilities override these classes, because Tailwind's utilities layer comes
 after the components layer.
 
+## Primitives
+
+`apps/desktop/src/design` holds the components new screens use, styled by
+`design/primitives.css` (classes `tm-*`, in the `components` layer). Import
+them from `@/design/index.ts`; icons come from `@/design/icons.tsx`, the only
+file that imports the icon package (`@phosphor-icons/react`, regular weight,
+16 px), enforced by oxlint and `primitives-rules.test.ts`.
+
+| Primitive | Behaviour |
+|---|---|
+| `Dialog` | Sizes `sm` 440, `md` 540, `lg` 900, `palette` 600. Focus goes to `data-autofocus` (or a child that took it with `autoFocus`), then the first field, then the primary button. Tab wraps and closing returns focus to the opener, or to the main landmark when the opener is gone. With `dirty`, Escape and Close ask Keep editing or Discard inside the same dialog, and so does a press on the scrim, which exists only above 640 px of width and 560 px of height (below that the dialog is full screen). Further presses outside leave the question open. With `destructive`, focus lands on Cancel and Enter is ignored for 300 ms after the dialog opens. A `description` is linked with `aria-describedby`. Under 640 px of width or 560 px of height it is full screen. Only the innermost layer takes Tab and Escape, also when focus fell to the page body, and an input method that is composing keeps its keys. While a layer is open, global shortcuts do not run (`layerOpen()` in `design/focus.ts`). |
+| `Sheet` | Edge panel over a scrim with the same focus rules. Not a dialog: a `Dialog` goes full screen on a small window. |
+| `Select` | App-drawn listbox. Up and Down wrap, Home and End jump, Enter and Space pick, Escape closes without a change, letters type ahead, disabled options are skipped. |
+| `Menu`, `useMenu` | Right-click opens at the pointer; Shift+F10, the Menu key and a button open under the row. Arrows wrap. An unavailable item stays, shows its reason next to its hint, and the same button toggles the menu. A menu with no available item takes focus itself so Escape still closes it. |
+| `TooltipLayer` | One per window, driven by `data-tip`, `data-reason`, `data-kbd` and the `aria-label` of an icon button. 350 ms on hover, at once on keyboard focus. Appends the reason of an unavailable control. The pointer can move onto the tooltip (150 ms grace) and Escape dismisses it and goes no further, so the first Escape in a dialog hides the tip and the second closes the dialog. |
+| `Button`, `IconButton` | `busy` shows the busy mark beside the unchanged text. `disabled` with a `reason` keeps the control (also `Select`, `Switch`, `Checkbox`, `Radio`) focusable with `aria-disabled`; the reason is the tooltip text and the control's `aria-describedby`, and stays out of its accessible name. `IconButton` requires `label`. |
+| `Field`, `TextInput`, `Textarea`, `Switch`, `Checkbox`, `Radio`, `RadioGroup`, `Pill`, `ToastProvider` | Label, hint and error wired by id; `role="switch"`; native checkbox and radio; status always in text; `role="status"` and `role="alert"` toasts. |
+
+On a coarse pointer the primitives use `--tm-touch-target` (40 px) for buttons, icon buttons, fields, selects, menu and option rows and choice rows, give the switch a 40 px hit area, and set field text to `--tm-touch-field-text` (16 px).
+
+Menu and Select placement is O(1): they read the anchor and popup sizes once and
+clamp the box 8 px inside the window (`design/position.ts`).
+
+The old classes below stay until the screens that use them move over.
+
 ## Layout rules
 
 - The phone layout applies when the window is under 760 px wide, or under
   500 px high on a coarse pointer (a phone in landscape). The stylesheet still
   switches at 640 px today; the phone layout issue (plan id `M10-02`) moves it
   to this rule.
-- Dialogs go full screen under 640 px of container width or 560 px of height.
-  Until then, under 640 px the host list is a drawer over the terminal, and
-  `modal` and `overlay > panel` become bottom sheets. Write dialogs once; the
-  stylesheet adapts them.
+- Dialogs go full screen under 640 px of container width or 560 px of height,
+  with the Close button at the top. The `Dialog` primitive does this in
+  `primitives.css`. Until the screens move to it, the old `modal` and
+  `overlay > panel` classes keep their bottom-sheet layout under 640 px, and the
+  host list is a drawer over the terminal. Write dialogs once; the stylesheet
+  adapts them. `Sheet` is the separate primitive for a real edge panel.
 - On a coarse pointer, buttons, icon buttons, and fields grow to 40 px.
 - Hover-only actions also show on `pointer-coarse`, since touch has no hover.
 - No `backdrop-filter` and no `filter`. On Linux the webview often composites
