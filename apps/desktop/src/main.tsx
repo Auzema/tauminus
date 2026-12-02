@@ -48,10 +48,8 @@ if (!root) {
 
 // The old `tauminus.*` keys move into the backend's settings store before the
 // shell reads them; the shell then reads and writes them through `storage`.
-const storage = await openSettingsStorage(
-  safeLocalStorage(),
-  await settingsClient(safeLocalStorage()),
-);
+const settingsStore = await settingsClient(safeLocalStorage());
+const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.
 const shell = new AppShell({
@@ -82,7 +80,11 @@ const shell = new AppShell({
   // build may pin one to compare them.
   renderer: import.meta.env.MODE === "e2e" ? "dom" : rendererOverride(),
   updates: await updatesClient(safeLocalStorage()),
+  settings: settingsStore,
 });
+// The theme and the other appearance settings apply before the first paint.
+await shell.settings.load();
+// Restore last workspace needs the saved workspaces of M4-11; until then both launch modes open a terminal.
 shell.workspace.newTab();
 void shell.hosts.load();
 void shell.snippets?.load();

@@ -53,13 +53,14 @@ import type {
   FiredView,
   TextClipboard,
   VaultClient,
+  SettingsClient,
 } from "@/ipc/index.ts";
 import { SessionCommandError } from "@/ipc/index.ts";
 
 import type { FrameMode } from "./frame.ts";
 import { CommandRegistry, registerCommands } from "./commands.ts";
 import { LegacyBridge } from "./legacy-bridge.ts";
-import { type ThemePreference, applyTheme, loadTheme, saveTheme } from "./theme.ts";
+import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 
 const KEYMAP_STORAGE_KEY = "tauminus.keymap";
 /** How long keys typed after a broadcast line wait for a prompt to show. */
@@ -78,7 +79,6 @@ interface ShellState {
   frameMode: FrameMode;
   /** Whether the narrow window's sidebar sheet is open. Never saved. */
   navSheet: boolean;
-  theme: ThemePreference;
 }
 
 /**
@@ -109,6 +109,8 @@ export class AppShell {
   /** Lines capture rules kept. */
   readonly captures = new CapturesStore();
   readonly updates: UpdatesStore | undefined;
+  /** The Settings dialog's controller, and the settings the shell reads. */
+  readonly settings: SettingsHub;
   readonly #sends = new SendLimiter();
   readonly #notices = new SendLimiter(5000, Number.POSITIVE_INFINITY, false);
   /** As the backend limits system notifications, so most calls are not made. */
@@ -194,10 +196,11 @@ export class AppShell {
     renderer?: RendererPreference;
     /** New versions; none never looks. */
     updates?: UpdatesClient;
+    /** The settings store; without it Settings is unavailable and the appearance stays as it is. */
+    settings?: SettingsClient;
   }) {
     this.platform = detectPlatform(options.userAgent);
     this.#storage = options.storage;
-    this.#root = options.root;
     this.#clipboard = options.clipboard;
     this.#history = options.history;
     const { keymap, problems } = buildKeymap(
@@ -246,8 +249,10 @@ export class AppShell {
       sidebarOpen: readFlag(options.storage, SIDEBAR_STORAGE_KEY, true),
       frameMode: "wide",
       navSheet: false,
-      theme: loadTheme(options.storage),
     };
+    this.settings = new SettingsHub(options.settings, options.root, () =>
+      this.workspace.forEachTerminal((terminal) => terminal.refreshTheme()),
+    );
     this.legacy = new LegacyBridge(() => this.focusActivePane());
     this.legacy.whenClosed("sync", () => {
       this.#afterReview = undefined;
@@ -262,7 +267,6 @@ export class AppShell {
     this.legacy.whenOpened("triggers", () => {
       if (!this.triggers?.getSnapshot().loaded) void this.triggers?.load();
     });
-    applyTheme(options.root, this.#state.theme);
     // Under "system" the OS can switch light and dark at any time; the
     // terminals re-read their colors then, as they do for a chosen theme.
     const scheme = options.root.ownerDocument.defaultView?.matchMedia?.(
@@ -270,7 +274,7 @@ export class AppShell {
     );
     if (scheme) {
       const onScheme = () => {
-        if (this.#state.theme === "system") {
+        if (this.settings.theme === "system") {
           this.workspace.forEachTerminal((terminal) => terminal.refreshTheme());
         }
       };
@@ -353,7 +357,6 @@ export class AppShell {
   }
 
   readonly #storage: Storage | undefined;
-  readonly #root: HTMLElement;
   #stopScheme: (() => void) | undefined;
   readonly #clipboard: TextClipboard | undefined;
   readonly #history: HistoryClient | undefined;
@@ -1256,13 +1259,6 @@ export class AppShell {
     const opened = this.workspace.newTab(spec);
     if (opened) this.focusActivePane();
     return opened;
-  }
-
-  setTheme(theme: ThemePreference): void {
-    applyTheme(this.#root, theme);
-    saveTheme(this.#storage, theme);
-    this.#set({ ...this.#state, theme });
-    this.workspace.forEachTerminal((terminal) => terminal.refreshTheme());
   }
 
   dispose(): void {

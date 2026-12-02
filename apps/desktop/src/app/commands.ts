@@ -7,7 +7,6 @@ import type { ImportKind, TmuxClient } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
 import type { LegacyDialog } from "./legacy-bridge.ts";
-import { nextTheme } from "./theme.ts";
 import type { AppShell } from "./shell.ts";
 
 /** Where the palette lists a command. Legacy dialogs sit under "Host tools" until M9-12. */
@@ -104,7 +103,7 @@ const missing = (have: unknown, what: string) =>
 export function registerCommands(shell: AppShell): void {
   const { commands: registry, workspace: w, legacy } = shell;
   const add = (
-    id: Action | "app.startScreen" | "app.settings" | "app.quit",
+    id: Action | "app.startScreen" | "app.quit",
     label: string,
     group: CommandGroup,
     keywords: readonly string[],
@@ -132,13 +131,6 @@ export function registerCommands(shell: AppShell): void {
   add("palette.open", "Show all commands", "App", ["search", "find"], () =>
     shell.setPaletteOpen(true),
   );
-  add(
-    "theme.cycle",
-    "Switch theme (system, light, dark)",
-    "App",
-    ["dark", "light", "appearance"],
-    () => shell.setTheme(nextTheme(shell.getState().theme)),
-  );
   add("hosts.toggle", "Show or hide saved hosts", "Hosts", ["sidebar", "panel"], () =>
     shell.toggleSidebar(),
   );
@@ -154,9 +146,9 @@ export function registerCommands(shell: AppShell): void {
     "app.settings",
     "Settings",
     "App",
-    ["preferences", "options"],
-    () => {},
-    () => "The Settings dialog arrives with M2-16",
+    ["preferences", "options", "theme", "appearance"],
+    () => shell.settings.open(),
+    () => (shell.settings.available ? undefined : "Settings are not available in this window"),
   );
   add(
     "app.quit",

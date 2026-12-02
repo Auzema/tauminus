@@ -105,11 +105,11 @@ test("runs commands from the palette", async ({ page }) => {
   await expect(panes(page)).toHaveCount(2);
 });
 
-test("switches theme from the palette and remembers it", async ({ page }) => {
+test("switches theme in Settings and remembers it", async ({ page }) => {
   const html = page.locator("html");
-  await page.keyboard.press("Control+Shift+P");
-  await page.keyboard.type("switch theme");
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+,");
+  await page.getByRole("button", { name: "Theme" }).click();
+  await page.getByRole("option", { name: "Light" }).click();
   await expect(html).toHaveClass(/light/);
   await page.reload();
   await expect(html).toHaveClass(/light/);
