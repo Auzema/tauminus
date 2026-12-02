@@ -2139,3 +2139,68 @@ fn a_phase_three_restart_shows_the_notice_only_after_the_flush() {
     assert!(matches!(error, StateError::Quarantine(_)), "{error:?}");
     assert!(open(&dir).notice.is_some());
 }
+
+#[test]
+fn start_empty_after_a_failed_post_move_flush_lists_every_archived_file() {
+    let dir = Dir::new("reset-after-moves");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    fs::write(dir.0.join("state.db-wal"), b"wal bytes").unwrap();
+    // Phase 1 moves the database and the WAL, then the flush after the
+    // moves fails: the record still lists nothing.
+    fail_flush_number(3);
+    assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+    clear_flush_hook();
+    assert!(!dir.db().exists());
+    assert!(dir.0.join(format!("state.db.broken-{STAMP}")).exists());
+
+    // Start empty: its resume fails at its first flush and the marker is
+    // archived. The notice must still name the files already moved.
+    fail_flush_number(1);
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    clear_flush_hook();
+    let notice = opened.notice.expect("the notice is pending");
+    for name in [
+        format!("state.db.broken-{STAMP}"),
+        format!("state.db.broken-{STAMP}-wal"),
+        format!("state.db.quarantine.broken-{STAMP}"),
+    ] {
+        assert!(
+            notice.files.contains(&name),
+            "{name} missing from {notice:?}"
+        );
+    }
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}"))).unwrap(),
+        garbage()
+    );
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
+        b"wal bytes"
+    );
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+}
+
+#[test]
+fn start_empty_with_nothing_moved_yet_moves_the_files_and_lists_them() {
+    let dir = Dir::new("reset-before-moves");
+    fs::create_dir_all(&dir.0).unwrap();
+    fs::write(dir.db(), garbage()).unwrap();
+    fs::write(dir.0.join("state.db-wal"), b"wal bytes").unwrap();
+    fail_flush_number(1); // the marker is written, nothing moved
+    assert!(matches!(open_err(&dir), StateError::Quarantine(_)));
+    clear_flush_hook();
+    assert!(dir.db().exists());
+
+    fail_flush_number(1); // the resume inside start_empty fails before any move
+    let opened = SqliteStateStore::start_empty(&dir.0, NOW).unwrap();
+    clear_flush_hook();
+    let notice = opened.notice.unwrap();
+    assert_eq!(notice.files.len(), 3, "{notice:?}");
+    assert_eq!(
+        fs::read(dir.0.join(format!("state.db.broken-{STAMP}-wal"))).unwrap(),
+        b"wal bytes",
+        "the files at their original names were moved, not left unreferenced"
+    );
+    assert_eq!(futures_block(opened.store.workspaces()).unwrap().len(), 0);
+}

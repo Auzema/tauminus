@@ -578,6 +578,19 @@ pub(super) fn finish_renames(dir: &Path, mut record: Record) -> Result<Record, S
     Ok(record)
 }
 
+/// Full paths of the files already archived under `stamp`: the targets that
+/// exist now. A record that is discarded or archived must carry these
+/// forward, or moves it had made but not yet written down would go
+/// unlisted in the notice.
+pub(super) fn archived_paths(dir: &Path, stamp: &str) -> Vec<String> {
+    SUFFIXES
+        .iter()
+        .map(|suffix| target(dir, stamp, suffix))
+        .filter(|path| lexists(path))
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
 /// Phase 3: the fresh database is committed.
 pub(super) fn notice_pending(dir: &Path, mut record: Record) -> Result<Record, StateError> {
     record.phase = Phase::NoticePending;
