@@ -131,6 +131,9 @@ export function useModalFocus(
       // Focus that fell to the body (its element was removed) still belongs to the top layer.
       const loose = target === document.body || target === document.documentElement;
       if (!inside && !loose) return;
+      // A native dialog opened from inside this layer owns its own keys.
+      const nested = target instanceof Element ? target.closest("dialog") : null;
+      if (nested && nested !== root && root.contains(nested)) return;
       if (e.key === "Enter" && destructive && performance.now() - mounted < ENTER_GUARD_MS) {
         e.preventDefault();
         e.stopPropagation();

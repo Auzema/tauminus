@@ -10,7 +10,7 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 
-import { App } from "./App.tsx";
+import { Root } from "./Root.tsx";
 import { AppShell } from "./shell.ts";
 
 const shells: AppShell[] = [];
@@ -34,13 +34,18 @@ function shell(): AppShell {
 }
 
 const chord = () =>
-  new KeyboardEvent("keydown", { key: "t", ctrlKey: true, bubbles: true, cancelable: true });
+  new KeyboardEvent("keydown", {
+    key: "t",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
 
 describe("global shortcuts and the design layers", () => {
   it("reach the shell when no layer is open", async () => {
     const app = shell();
     const handled = vi.spyOn(app, "handleKey");
-    await render(<App shell={app} />);
+    await render(<Root shell={app} />);
     document.body.dispatchEvent(chord());
     expect(handled).toHaveBeenCalled();
   });
@@ -50,7 +55,7 @@ describe("global shortcuts and the design layers", () => {
     const handled = vi.spyOn(app, "handleKey");
     await render(
       <>
-        <App shell={app} />
+        <Root shell={app} />
         <Dialog title="Rename" onClose={() => undefined}>
           <input aria-label="Name" />
         </Dialog>
