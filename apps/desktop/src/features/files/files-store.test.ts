@@ -304,6 +304,52 @@ describe("the queue from the store", () => {
     }
   });
 
+  it("with no history kept a completed transfer still refreshes the destination, then its row goes", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ steps: 4, historyKeep: 0 });
+      // The transfer finishes between two reads; the next read delivers it.
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+      // The view was given the Completed row, and that is what it refreshed on.
+      expect(kinds(store)).toEqual(["completed"]);
+      // The setting applies from the next read on.
+      await vi.advanceTimersByTimeAsync(3000);
+      await store.clearHistory();
+      expect(store.getSnapshot().transfers).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("with no history kept a failed row keeps its cause and Retry through many polls", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeFiles({ failOnce: ["app.log"], historyKeep: 0 });
+      const store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(1500);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      expect(kinds(store)).toEqual(["failed"]);
+      // Every read the queue gets from now on is a delivery.
+      for (let i = 0; i < 5; i += 1) {
+        // oxlint-disable-next-line no-await-in-loop -- reads follow one another
+        const rows = await client.transfers();
+        expect(rows.map((r) => r.status)).toEqual([
+          { kind: "failed", reason: "the connection closed" },
+        ]);
+      }
+      await store.retry(id);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+      expect(kinds(store).length).toBeLessThanOrEqual(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels a group", async () => {
     vi.useFakeTimers();
     try {

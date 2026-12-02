@@ -1134,8 +1134,13 @@ async fn a_row_pruned_during_a_discard_frees_its_target() {
         history_keep: 0,
         ..TransferLimits::default()
     });
-    assert_eq!(files.transfers(), Vec::new());
+    // A row being cleaned is not pruned, so its warning can still arrive.
+    assert!(files.transfers().iter().any(|t| t.cleaning));
     pending(&fake, 1).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Read once after the cleaning, then it goes: nothing keeps it.
+    assert_eq!(files.transfers().len(), 1);
+    assert_eq!(files.transfers(), Vec::new());
     *fake.delay.lock().unwrap() = Duration::ZERO;
     queue_again(&files, id, "big").await;
 }
@@ -1993,4 +1998,103 @@ async fn a_discard_never_goes_through_a_browse_session_of_another_login() {
         after, before,
         "the new server was not asked to remove the old one's file"
     );
+}
+
+#[tokio::test]
+async fn with_no_history_kept_a_completed_row_is_delivered_once_then_pruned() {
+    let (_, files) = files();
+    files.set_limits(TransferLimits {
+        history_keep: 0,
+        ..TransferLimits::default()
+    });
+    let id = open(&files).await;
+    let transfer = download(&files, id, "a");
+    // Wait without reading, so the outcome is not delivered by the wait.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let first = files.transfers();
+    assert_eq!(first.len(), 1, "the outcome reaches a reader");
+    assert_eq!(first[0].id, transfer);
+    assert_eq!(first[0].status, TransferStatus::Completed);
+    assert_eq!(files.transfers(), Vec::new(), "then the setting applies");
+}
+
+#[tokio::test]
+async fn a_row_that_finishes_between_reads_is_not_pruned_by_another_finish() {
+    let (_, files) = files();
+    files.set_limits(TransferLimits {
+        history_keep: 0,
+        ..TransferLimits::default()
+    });
+    let id = open(&files).await;
+    let a = download(&files, id, "a");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // No read yet. Another transfer finishes and prunes.
+    let b = download(&files, id, "b");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let ids: Vec<u64> = files.transfers().iter().map(|t| t.id).collect();
+    assert_eq!(ids, vec![a, b]);
+}
+
+#[tokio::test]
+async fn a_failed_row_keeps_its_cause_and_retry_through_polls_with_no_history_kept() {
+    let (connector, files) = files();
+    files.set_limits(TransferLimits {
+        history_keep: 0,
+        ..TransferLimits::default()
+    });
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.status == TransferStatus::Failed).await;
+    for _ in 0..5 {
+        let rows = files.transfers();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].cause.as_deref().unwrap().contains("boom"));
+        assert!(matches!(rows[0].resume, Some(Start::Resume { .. })));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    files.retry(transfer).unwrap();
+    // Wait without reading, so the outcome is first delivered below.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let rows = files.transfers();
+    assert_eq!(rows.len(), 1, "delivered once");
+    assert_eq!(rows[0].status, TransferStatus::Completed);
+    assert_eq!(files.transfers(), Vec::new());
+}
+
+#[tokio::test]
+async fn failed_rows_are_capped_so_the_list_cannot_grow_without_bound() {
+    let (connector, files) = files();
+    files.set_limits(TransferLimits {
+        history_keep: 0,
+        ..TransferLimits::default()
+    });
+    files.set_limits(TransferLimits {
+        concurrent: 8,
+        history_keep: 0,
+    });
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.drops.store(usize::MAX / 2, Ordering::SeqCst);
+    // Every transfer fails fast as its connection keeps dropping.
+    for round in 0..(MAX_QUEUED + 20) {
+        let transfer = loop {
+            match files.download(id, &format!("/srv/f{round}"), Path::new("/tmp/into"), true) {
+                Err(FilesError::TooManyTransfers) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                other => break other.unwrap(),
+            }
+        };
+        let _ = transfer;
+        if round % 100 == 99 {
+            settle(&files).await;
+        }
+    }
+    settle(&files).await;
+    let rows = files.transfers();
+    assert!(rows.len() <= MAX_QUEUED, "{} rows", rows.len());
+    assert!(rows.iter().all(|t| t.status == TransferStatus::Failed));
 }

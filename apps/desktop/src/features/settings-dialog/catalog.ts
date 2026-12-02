@@ -137,7 +137,7 @@ export const CATALOG: readonly Entry[] = [
     group: "files",
     label: "Transfers kept in history",
     description:
-      "How many finished transfers the queue lists, from 0 to 200. Clearing the history removes rows and never a transferred file.",
+      "How many finished transfers the queue keeps listed once you have seen them, from 0 to 200. A failed transfer stays with its cause and Retry until you retry, cancel or clear it, up to 1000. Clearing the history removes rows and never a transferred file.",
     keywords: "queue finished clear",
     unit: "transfers",
   },
