@@ -46,6 +46,7 @@ export interface OpenView {
 /** A change, as a load replays it. */
 type Change =
   | { readonly kind: "set"; readonly key: NodeKey; readonly open: boolean }
+  | { readonly kind: "reveal"; readonly keys: readonly NodeKey[] }
   | { readonly kind: "reset"; readonly hostsOpen: boolean; readonly projectsOpen: boolean };
 
 export class TreeState {
@@ -114,6 +115,8 @@ export class TreeState {
         this.#hostsOpen = change.hostsOpen;
         this.#projectsOpen = change.projectsOpen;
         this.#flipped = new Set();
+      } else if (change.kind === "reveal") {
+        this.#openAll(change.keys);
       } else if (this.isOpen(change.key) !== change.open) {
         this.#flip(change.key, change.open);
       }
@@ -156,24 +159,44 @@ export class TreeState {
    */
   reveal(host: string | null, project: string | undefined, tabId?: string): void {
     const wanted = project === undefined ? [hostKey(host)] : [hostKey(host), projectKey(project)];
-    for (const key of wanted) this.#journal?.push({ kind: "set", key, open: true });
-    const keys = wanted.filter((key) => !this.isOpen(key));
-    for (const key of keys) this.#flip(key, true);
-    if (keys.length > 0) this.#commit();
+    this.#journal?.push({ kind: "reveal", keys: wanted });
+    if (this.#openAll(wanted)) this.#commit();
     // A copy: a listener's render may unsubscribe and subscribe again, and a
     // Set walk would reach the new entry and call it once more, forever.
     if (tabId !== undefined)
       for (const listener of Array.from(this.#revealListeners)) listener(tabId);
   }
 
-  #flip(key: NodeKey, open: boolean): void {
+  /**
+   * Opens every key and keeps each one open through the cap: a key open by
+   * a flip becomes the newest flip, so opening the others evicts none of
+   * them. Returns whether the flipped set changed. O(keys).
+   */
+  #openAll(keys: readonly NodeKey[]): boolean {
+    let changed = false;
+    for (const key of keys) {
+      if (this.isOpen(key) && this.#flipped.has(key)) {
+        this.#flipped.delete(key);
+        this.#flipped.add(key);
+        changed = true;
+      }
+    }
+    for (const key of keys) {
+      if (this.isOpen(key)) continue;
+      this.#flip(key, true, keys);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /** Flips `key`; past the cap the oldest flip not in `keep` goes back to its default. */
+  #flip(key: NodeKey, open: boolean, keep: readonly NodeKey[] = []): void {
     const fallback = key.startsWith("h:") ? this.#hostsOpen : this.#projectsOpen;
     this.#flipped.delete(key);
     if (open !== fallback) this.#flipped.add(key);
-    // The oldest flip goes back to its default.
     for (const oldest of this.#flipped) {
       if (this.#flipped.size <= MAX_FLIPPED) break;
-      this.#flipped.delete(oldest);
+      if (!keep.includes(oldest)) this.#flipped.delete(oldest);
     }
   }
 

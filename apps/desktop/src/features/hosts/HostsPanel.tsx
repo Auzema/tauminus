@@ -199,13 +199,22 @@ export function HostsPanel({
   ];
 
   const sidebarMenu = useMenu();
+  const groups = state.view.groups.toSorted((a, b) => a.name.localeCompare(b.name));
   const sidebarEntries: MenuEntry[] = [
     ...(onOpenVault ? [{ label: "Vault", run: onOpenVault }] : []),
     ...(onOpenSync ? [{ label: "Sync", run: onOpenSync }] : []),
     { label: "New group", run: () => setEditing({ kind: "group", group: undefined }) },
+    // The tree shows no groups, so every group is edited, or deleted, from
+    // here, also one that holds no host. O(G log G).
+    ...(groups.length > 0 ? ["sep" as const] : []),
+    ...groups.map((group) => ({
+      label: `Edit group ${group.name}`,
+      run: () => setEditing({ kind: "group", group }),
+    })),
   ];
 
-  const best = matches[0];
+  // O(H log H), once per Enter.
+  const bestMatch = (text: string) => searchHosts(saved, text, store.groupName)[0]?.host;
   const empty = state.status === "ready" && saved.length === 0 && state.view.groups.length === 0;
 
   return (
@@ -248,7 +257,10 @@ export function HostsPanel({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && query.trim() && best) {
+            // The best match of what the box holds now: the list may still
+            // show an older query, as the search's update is deferred.
+            const best = e.key === "Enter" && query.trim() ? bestMatch(query) : undefined;
+            if (best) {
               // The connect can open a prompt that takes focus before this
               // key's default action runs; without this, Enter would land on
               // the prompt's focused button.
@@ -318,8 +330,7 @@ export function HostsPanel({
           onDone();
         }}
         onActivateTab={(tabId) => {
-          shell.workspace.activateTab(tabId);
-          shell.focusActivePane();
+          shell.showTab(tabId);
           onDone();
         }}
         onNewTerminal={newTerminal}

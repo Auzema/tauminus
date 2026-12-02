@@ -18,6 +18,11 @@
 // it scrolls out of the virtual slice, and when it vanishes, as a collapse
 // hides it, its nearest shown ancestor takes over.
 //
+// The tree selects one row at most (aria-selected): the selected project,
+// which Enter or a click on a project sets. The tab the workspace shows is
+// marked current (aria-current="page"), as it stays shown while its
+// project is selected or another project is picked.
+//
 // A tab outside a listed project shows under its host in a place row (No
 // project or Missing project), so no tab drops out of the tree (rule S6).
 
@@ -365,6 +370,7 @@ export function HostTree({
             row={row}
             description={row.host.gone && note(`${noteId}-gone`, row.host.gone)}
             localOs={localOs}
+            addProject={addProject}
             menu={hostMenu}
             onToggle={() => tree.toggle(row.key)}
           />,
@@ -510,7 +516,10 @@ interface ItemProps extends RowProps {
   onActivate?: () => void;
   disabledReason?: string;
   expanded?: boolean;
+  /** The tree's one selection: the selected project. */
   selected?: boolean;
+  /** The tab the workspace shows, which the selection does not move. */
+  current?: boolean;
   className?: string;
   menu?: MenuTrigger;
   children: ReactNode;
@@ -535,6 +544,7 @@ function Item({
   disabledReason,
   expanded,
   selected,
+  current,
   className,
   menu,
   children,
@@ -551,6 +561,7 @@ function Item({
       aria-describedby={describedBy(description || undefined, disabledReason && reasonId)}
       aria-expanded={expanded}
       aria-selected={selected}
+      aria-current={current ? "page" : undefined}
       aria-disabled={disabledReason ? true : undefined}
       data-reason={disabledReason}
       tabIndex={focusable ? 0 : -1}
@@ -576,7 +587,7 @@ function Item({
       className={cx(
         "group relative flex shrink-0 cursor-default items-center gap-2 rounded-md pr-1 outline-none select-none",
         "hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-border",
-        selected && "bg-select",
+        (selected || current) && "bg-select",
         disabledReason && "text-faint",
         HEIGHT[row.level],
         "pointer-coarse:h-[44px]",
@@ -665,6 +676,7 @@ function HostRow({
   row,
   description,
   localOs,
+  addProject,
   menu,
   onToggle,
   ...rest
@@ -672,6 +684,8 @@ function HostRow({
   row: Extract<Row, { kind: "host" }>;
   description: string | false | undefined;
   localOs: LocalOs;
+  /** Whether the row offers Add project; off while the projects are not in. */
+  addProject: boolean;
   menu: (host: HostNode) => readonly MenuEntry[];
   onToggle: () => void;
 }) {
@@ -713,14 +727,16 @@ function HostRow({
       )}
       {!gone && (
         <RowActions>
-          <IconButton
-            size="sm"
-            tabIndex={-1}
-            label={`Add project on ${label}`}
-            icon={<Plus />}
-            disabled
-            reason={NO_ADD_PROJECT}
-          />
+          {addProject && (
+            <IconButton
+              size="sm"
+              tabIndex={-1}
+              label={`Add project on ${label}`}
+              icon={<Plus />}
+              disabled
+              reason={NO_ADD_PROJECT}
+            />
+          )}
           <IconButton
             size="sm"
             tabIndex={-1}
@@ -832,7 +848,7 @@ function TabRow({
       {...rest}
       row={row}
       label={label}
-      selected={active}
+      current={active}
       onActivate={onActivate}
       className="text-[13px] text-muted"
     >

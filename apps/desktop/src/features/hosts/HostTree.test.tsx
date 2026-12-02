@@ -218,13 +218,19 @@ describe("HostTree", () => {
     expect(names()).not.toContain("title t2");
   });
 
-  it("marks the selected project and the active tab", async () => {
+  it("selects one project and marks the active tab current, not selected", async () => {
     const tree = new TreeState();
     tree.setOpen(projectKey("home"), true);
+    tree.setOpen(projectKey("api"), true);
     await show({ tree });
     await expect.element(item("Home")).toHaveAttribute("aria-selected", "true");
     await expect.element(item("api")).toHaveAttribute("aria-selected", "false");
-    await expect.element(item("title t1")).toHaveAttribute("aria-selected", "true");
+    // A single-selection tree has one selected row; the shown tab is current.
+    expect(page.getByRole("treeitem", { selected: true }).elements()).toHaveLength(1);
+    const active = item("title t1");
+    await expect.element(active).toHaveAttribute("aria-current", "page");
+    await expect.element(active).not.toHaveAttribute("aria-selected");
+    await expect.element(item("title t2")).not.toHaveAttribute("aria-current");
   });
 
   it("offers Add project on a host without projects and New terminal in an empty project", async () => {

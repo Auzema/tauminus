@@ -165,6 +165,40 @@ describe("TreeState", () => {
     expect(again.isOpen(projectKey("p2"))).toBe(true);
   });
 
+  it("keeps a revealed host open when the cap drops the oldest flip", async () => {
+    const layout = fakeLayout();
+    const tree = new TreeState(layout);
+    tree.collapseAll();
+    // web, the active tab's host, is the oldest of a full set of open hosts.
+    tree.toggle(hostKey("web"));
+    for (let i = 1; i < MAX_FLIPPED; i++) tree.toggle(hostKey(`h${i}`));
+    tree.reveal("web", "api", "t1");
+    expect(tree.isOpen(hostKey("web"))).toBe(true);
+    expect(tree.isOpen(projectKey("api"))).toBe(true);
+    expect(tree.isOpen(hostKey("h1"))).toBe(false);
+    await tree.settled();
+    const saved = await layout.openBranches();
+    expect(saved.flipped).toHaveLength(MAX_FLIPPED);
+    expect(saved.flipped.slice(-2)).toEqual([
+      { kind: "host", id: "web" },
+      { kind: "project", id: "api" },
+    ]);
+  });
+
+  it("keeps a revealed host open through the cap when the reveal replays after a load", async () => {
+    const layout = fakeLayout();
+    const flipped: OpenBranchesSpec["flipped"] = [{ kind: "host", id: "web" }];
+    for (let i = 1; i < MAX_FLIPPED; i++) flipped.push({ kind: "host", id: `h${i}` });
+    await layout.saveOpenBranches({ hostsOpen: false, projectsOpen: false, flipped });
+    const tree = new TreeState(layout);
+    const loading = tree.load();
+    tree.reveal("web", "api");
+    await loading;
+    expect(tree.isOpen(hostKey("web"))).toBe(true);
+    expect(tree.isOpen(projectKey("api"))).toBe(true);
+    expect(tree.isOpen(hostKey("h1"))).toBe(false);
+  });
+
   it("reveals only the host of a tab outside a listed project", async () => {
     const layout = fakeLayout();
     const tree = new TreeState(layout);

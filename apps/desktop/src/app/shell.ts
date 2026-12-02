@@ -1347,11 +1347,24 @@ export class AppShell {
     const last = this.#lastTab.get(placeKey(project.host, project.id));
     const tab = mine.find((t) => t.id === last) ?? mine[0];
     if (tab) {
-      this.workspace.activateTab(tab.id);
-      this.focusActivePane();
+      this.showTab(tab.id);
       return;
     }
     this.#set({ ...this.#state, pickedProject: project.id });
+  }
+
+  /**
+   * Shows a tab the user chose and focuses its pane. A picked project gives
+   * way, also when the tab was active already and the workspace sees no
+   * change.
+   */
+  showTab(tabId: string): void {
+    this.workspace.activateTab(tabId);
+    if (this.workspace.activeTab?.id !== tabId) return;
+    if (this.#state.pickedProject !== undefined) {
+      this.#set({ ...this.#state, pickedProject: undefined });
+    }
+    this.focusActivePane();
   }
 
   /**

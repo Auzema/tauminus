@@ -43,6 +43,8 @@ interface Options {
   list?: ProjectsClient["list"];
   /** Wraps the sessions, such as to count the closes. */
   sessions?: (client: SessionClient) => SessionClient;
+  /** Saves alpha too, which sorts before web. */
+  alpha?: boolean;
 }
 
 /** This computer with Home and one tab, and host web with project api. */
@@ -55,6 +57,7 @@ async function setup(options: Options = {}): Promise<Setup> {
   });
   const [saved] = await hosts.list().then((list) => list.hosts);
   if (!saved) throw new Error("no host");
+  if (options.alpha) await hosts.saveHost({ label: "alpha", address: "alpha.test", tags: [] });
   const projects = fakeProjects({
     home: "/home/me",
     folders: [
@@ -81,7 +84,7 @@ async function setup(options: Options = {}): Promise<Setup> {
   await app.hosts.load();
   if (options.tabs !== false) await app.restoreWorkspace(fakeWorkspace());
   await Promise.all([app.projects.load(), app.tree.load()]);
-  const web = app.hosts.getSnapshot().view.hosts[0];
+  const web = app.hosts.getSnapshot().view.hosts.find((host) => host.label === "web");
   if (!web) throw new Error("no host");
   return { app, layout, api, web };
 }
@@ -134,7 +137,7 @@ describe("HostsPanel", () => {
     await expect.element(item("api")).toHaveAttribute("aria-expanded", "true");
     await expect.element(item("This computer")).toHaveAttribute("aria-expanded", "false");
     const row = page.getByRole("treeitem").last();
-    await expect.element(row).toHaveAttribute("aria-selected", "true");
+    await expect.element(row).toHaveAttribute("aria-current", "page");
   });
 
   it("says why Reveal active tab is unavailable with no tab open", async () => {
@@ -180,6 +183,26 @@ describe("HostsPanel", () => {
     expect(app.workspace.activeTab?.id).toBe(apiTab);
   });
 
+  it("drops a picked empty project for the project of the tab already shown", async () => {
+    const { app, api } = await setup();
+    await show(app);
+    const home = app.workspace.activeTab?.id;
+    await item("api").click();
+    expect(app.getState().pickedProject).toBe(api.id);
+    // Home holds the active tab; selecting it changes no tab but ends the pick.
+    await item("Home").click();
+    expect(app.workspace.activeTab?.id).toBe(home);
+    expect(app.getState().pickedProject).toBeUndefined();
+    await expect.element(item("Home")).toHaveAttribute("aria-selected", "true");
+    await expect.element(item("api")).toHaveAttribute("aria-selected", "false");
+    // The same holds for a click on the shown tab's own row.
+    await item("api").click();
+    await page.getByRole("button", { name: "Show tabs in Home" }).click();
+    await item("Terminal").click();
+    expect(app.getState().pickedProject).toBeUndefined();
+    await expect.element(item("Home")).toHaveAttribute("aria-selected", "true");
+  });
+
   it("selects Home over a connection the tree lists under its saved host", async () => {
     const { app, web } = await setup();
     const home = app.workspace.activeTab?.id;
@@ -216,6 +239,51 @@ describe("HostsPanel", () => {
     await expect.poll(names).toEqual(["This computer", "Home", "web", "api"]);
   });
 
+  it("connects on Enter the match of what the search holds, before the list narrows", async () => {
+    const { app, web } = await setup({ alpha: true });
+    const connected: HostView[] = [];
+    await show(app, connected);
+    const search = page.getByRole("searchbox", { name: "Search hosts" }).element();
+    if (!(search instanceof HTMLInputElement)) throw new Error("no search box");
+    /** Types `text` and presses Enter before the deferred search renders. */
+    const typeAndEnter = async (text: string) => {
+      search.focus();
+      // The prototype's setter, so React sees the change as typing.
+      Reflect.set(HTMLInputElement.prototype, "value", text, search);
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      // The urgent render runs in a microtask; the deferred one waits for a task.
+      await Promise.resolve();
+      expect(names()).toContain("alpha");
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    };
+    await typeAndEnter("web");
+    expect(connected.map((h) => h.label)).toEqual(["web"]);
+    expect(connected[0]?.id).toBe(web.id);
+    // Nothing matches: Enter connects nothing, not the first host by name.
+    await typeAndEnter("zzz");
+    expect(connected.map((h) => h.label)).toEqual(["web"]);
+    await expect.element(page.getByText("No host matches.")).toBeVisible();
+  });
+
+  it("edits and deletes a group that holds no host from the sidebar menu", async () => {
+    const { app } = await setup();
+    await app.hosts.saveGroup({ name: "staging", parent: null, settings: {} });
+    await show(app);
+    // The tree has no group heading, and no host leads to the group.
+    expect(names()).not.toContain("staging");
+    await page.getByRole("button", { name: "More sidebar actions" }).click();
+    await page.getByRole("menuitem", { name: "Edit group staging" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toHaveValue("staging");
+    await page.getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("button", { name: "Confirm delete" }).click();
+    await expect.poll(() => app.hosts.getSnapshot().view.groups).toEqual([]);
+    await page.getByRole("button", { name: "More sidebar actions" }).click();
+    await expect.element(page.getByRole("menuitem", { name: "New group" })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Edit group staging" }))
+      .not.toBeInTheDocument();
+  });
+
   it("connects and edits a host from its menu", async () => {
     const { app, web } = await setup();
     const connected: HostView[] = [];
@@ -240,6 +308,11 @@ describe("HostsPanel", () => {
       .element(page.getByRole("alert"))
       .toHaveTextContent("Projects are unavailable: state.db is locked");
     expect(names()).not.toContain("Add project");
+    // No host row offers it either, also with its buttons shown.
+    await item("web").first().hover();
+    await expect
+      .element(page.getByRole("button", { name: "Add project on web" }))
+      .not.toBeInTheDocument();
     // The tab stays in reach under its host, with why.
     const missing = item(PLACE_LABEL.missing);
     await expect.element(missing).toHaveAccessibleDescription(/state\.db is locked/u);
@@ -252,6 +325,9 @@ describe("HostsPanel", () => {
     await page.getByRole("button", { name: "Retry" }).click();
     await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
     expect(app.projects.getSnapshot().status).toBe("ready");
+    await expect
+      .element(page.getByRole("button", { name: "Add project on web" }))
+      .toBeInTheDocument();
   });
 
   it("shows a connection to a saved host under that host, with its prod tag", async () => {
@@ -272,7 +348,7 @@ describe("HostsPanel", () => {
       expect.any(String),
     ]);
     const row = page.getByRole("treeitem").last();
-    await expect.element(row).toHaveAttribute("aria-selected", "true");
+    await expect.element(row).toHaveAttribute("aria-current", "page");
     await expect.element(item("web").getByText("prod", { exact: true })).toBeVisible();
     // Home is not the selected project: the active tab is not in it.
     await expect.element(item("Home")).toHaveAttribute("aria-selected", "false");

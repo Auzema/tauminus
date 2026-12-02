@@ -211,7 +211,7 @@ test.describe("saved hosts", () => {
     const tab = tree
       .getByRole("treeitem", { name: "db", exact: true })
       .and(page.locator('[aria-level="3"]'));
-    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(tab).toHaveAttribute("aria-current", "page");
     await expect(frame(page).host("db").getByText("prod", { exact: true })).toBeVisible();
 
     await page.keyboard.type("rm -rf /srv");
@@ -374,7 +374,7 @@ test.describe("host tree", () => {
     await tree(page).getByRole("treeitem", { name: "New terminal", exact: true }).click();
     await expect(frame(page).tabsInList).toHaveCount(tabs + 1);
     await frame(page).ready();
-    const tab = tree(page).locator('[aria-level="3"][aria-selected="true"]');
+    const tab = tree(page).locator('[aria-level="3"][aria-current="page"]');
     await expect(tab).toHaveCount(1);
     await expect(tree(page).getByRole("treeitem", { name: "New terminal" })).toHaveCount(0);
   });
@@ -396,7 +396,7 @@ test.describe("host tree", () => {
     await hostActions(page, "Reveal active tab");
     // Exactly This computer and Home open, with the active tab in view.
     expect(await expanded(page)).toEqual(["This computer", "Home"]);
-    const active = tree(page).locator('[aria-level="3"][aria-selected="true"]');
+    const active = tree(page).locator('[aria-level="3"][aria-current="page"]');
     await expect(active).toBeInViewport();
 
     await page.reload();
