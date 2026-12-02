@@ -86,6 +86,25 @@ describe("AppShell workspaces", () => {
     });
   });
 
+  it("keeps a renamed tab's name and the tab order across a restart", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.restoreWorkspace(store);
+    const first = app.workspace.getSnapshot().tabs[0]!.id;
+    app.workspace.newTab(HOME_TERMINAL);
+    const second = app.workspace.activeTab!.id;
+    app.workspace.renameTab(second, "  build  ");
+    app.workspace.moveTabTo(second, first);
+    await settle();
+    // Only a name the user gave is kept; the other tab is named by its shell.
+    expect(store.saved?.tabs.map((t) => t.title)).toEqual(["build", ""]);
+
+    const fresh = shell();
+    await fresh.restoreWorkspace(store);
+    const tabs = fresh.workspace.getSnapshot().tabs;
+    expect(tabs.map((t) => t.name)).toEqual(["build", undefined]);
+  });
+
   it("shows a pane whose host is gone in an error state, never as a local shell", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "db", address: "prompt.test" });

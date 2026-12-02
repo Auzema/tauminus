@@ -171,10 +171,11 @@ export function registerCommands(shell: AppShell): void {
     "Close tab",
     "Tabs",
     [],
-    refocus(() => {
+    // Asks first when that ends what runs in the tab; the answer refocuses.
+    () => {
       const tab = w.activeTab;
-      if (tab) w.closeTab(tab.id);
-    }),
+      if (tab) shell.requestCloseTab(tab.id);
+    },
     needTab,
   );
   add(

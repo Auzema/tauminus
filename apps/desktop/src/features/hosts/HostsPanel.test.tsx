@@ -168,7 +168,9 @@ describe("HostsPanel", () => {
     const home = app.workspace.activeTab?.id;
     await item("api").click();
     expect(app.getState().pickedProject).toBe(api.id);
-    expect(app.workspace.activeTab?.id).toBe(home);
+    // Its strip is empty: no other project's tab stays shown.
+    expect(app.workspace.activeTab).toBeUndefined();
+    expect(app.workspace.getSnapshot().tabs.map((t) => t.id)).toContain(home);
     await expect.element(item("api")).toHaveAttribute("aria-selected", "true");
     await expect.element(item("Home")).toHaveAttribute("aria-selected", "false");
     // A New terminal opens in the project, on its host.
@@ -222,7 +224,8 @@ describe("HostsPanel", () => {
     expect(app.workspace.activeTab).toMatchObject({ host: null, project: "home" });
     await show(app);
     await item("Home").click();
-    expect(app.workspace.activeTab?.id).toBe(ssh);
+    expect(app.workspace.activeTab).toBeUndefined();
+    expect(app.workspace.getSnapshot().tabs.map((t) => t.id)).toEqual([ssh]);
     expect(app.getState().pickedProject).toBe("home");
     await expect.element(item("Home")).toHaveAttribute("aria-selected", "true");
   });

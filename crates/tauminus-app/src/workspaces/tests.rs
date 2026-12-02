@@ -767,6 +767,8 @@ async fn three_legacy_workspaces_import_once_and_the_key_may_go() {
     let dev = &rig.state.workspaces().await.unwrap()[0];
     let tabs = rig.state.tabs(dev.id.clone()).await.unwrap();
     assert_eq!(tabs.len(), 2);
+    // No tab was renamed before: each is named by what runs in it.
+    assert!(tabs.iter().all(|tab| tab.title.is_empty()), "{tabs:?}");
     // A saved host's tab was opened outside a project: Home on This
     // computer, its pane still the host's.
     assert_eq!(tabs[1].host_id, None);

@@ -5,14 +5,15 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { Button } from "@/design/Button.tsx";
 import { type MenuEntry } from "@/design/Menu.tsx";
-import { Power, Settings, StartScreen } from "@/design/icons.tsx";
+import { Power, Settings, StartScreen, TerminalMark } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
-import { TabBar } from "@/features/workspace/TabBar.tsx";
+import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
+import { TabStrip } from "@/features/workspace/TabStrip.tsx";
 import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
 import type { HostView } from "@/ipc/index.ts";
 
@@ -38,7 +39,12 @@ export function Root({ shell }: { shell: AppShell }) {
   const active = tabs.find((tab) => tab.id === activeTabId);
   // The compiler caches a call on `workspace` that no hook reads, so the focused pane is read through the store.
   const focusedSpec = useSyncExternalStore(workspace.subscribe, () => workspace.focusedSpec());
-  const { sidebarOpen, navSheet } = useSyncExternalStore(shell.subscribe, shell.getState);
+  const { sidebarOpen, navSheet, maximized, pickedProject } = useSyncExternalStore(
+    shell.subscribe,
+    shell.getState,
+  );
+  const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
+  const picked = projects.projects.find((p) => p.id === pickedProject);
   // Typing and clicking keep an open vault from locking. Capture phase: the
   // terminal handles its keys before they would bubble here.
   useEffect(() => {
@@ -110,22 +116,17 @@ export function Root({ shell }: { shell: AppShell }) {
         banner={shell.updates && <UpdateBanner store={shell.updates} />}
         sidebar={<HostSidebar shell={shell} />}
       >
-        <div className="flex h-full min-h-0 flex-col">
-          {/* The old tab bar stays above the work area until M2-09. */}
-          <TabBar
-            workspace={workspace}
-            tabs={tabs}
-            activeTabId={activeTabId}
-            newTabHint={`New tab (${chord("tab.new")})`}
-            onNewTab={() => void shell.newLocalTerminal()}
-          />
-          <div className="min-h-0 flex-1">
+        {/* The work area never scrolls sideways; only the tab strip does. */}
+        <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+          <TabStrip shell={shell} />
+          <div data-work-area className="min-h-0 min-w-0 flex-1 overflow-hidden">
             {active ? (
               <PaneTree
                 key={active.id}
                 workspace={workspace}
                 broadcast={shell.broadcast}
                 tab={active}
+                maximized={maximized === active.id}
                 onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
                 {...(shell.sync
                   ? {
@@ -134,6 +135,8 @@ export function Root({ shell }: { shell: AppShell }) {
                     }
                   : {})}
               />
+            ) : picked ? (
+              <ProjectEmpty name={picked.name} onOpen={() => void shell.newTabHere()} />
             ) : (
               <EmptyState shell={shell} chord={chord} />
             )}
@@ -149,6 +152,7 @@ export function Root({ shell }: { shell: AppShell }) {
           shortcut={false}
         />
       ) : null}
+      <TabDialogs shell={shell} />
       <CommandPalette shell={shell} />
       <LegacyDialogs shell={shell} />
       <TooltipLayer />
@@ -226,6 +230,18 @@ function appEntry(shell: AppShell, id: string, icon: React.ReactNode): MenuEntry
     icon,
     ...(reason === undefined ? { run: () => shell.commands.run(id) } : { reason }),
   };
+}
+
+/** A project picked in the host tree that has no open tab. */
+function ProjectEmpty({ name, onOpen }: { name: string; onOpen: () => void }) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+      <p className="font-semibold">No open tabs in {name}.</p>
+      <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
+        Open terminal
+      </Button>
+    </div>
+  );
 }
 
 /** What the window shows with every tab closed: the ways to start. */

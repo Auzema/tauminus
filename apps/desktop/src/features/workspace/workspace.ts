@@ -49,6 +49,56 @@ export interface Tab extends Placement {
   readonly id: string;
   readonly root: LayoutNode;
   readonly focused: PaneId;
+  /** The name the user gave the tab. Absent, the tab takes its focused pane's title. */
+  readonly name?: string;
+  /** The tab that was active when this one opened: the one shown again when it closes. */
+  readonly opener?: string;
+}
+
+/** Tabs a strip shows together: the same host and project. O(1). */
+export function placeGroup(tab: Placement): string {
+  return `${tab.host === null ? "local" : `host:${tab.host}`}\u0000${tab.project}`;
+}
+
+/** UTF-8 bytes a tab name keeps: the store's bound for a tab title. */
+export const MAX_TAB_NAME_BYTES = 1024;
+
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const UTF8 = new TextEncoder();
+
+/**
+ * A name as a tab keeps it: trimmed, cut at a character boundary to at most
+ * `MAX_TAB_NAME_BYTES` bytes of UTF-8. O(n).
+ */
+export function tabName(name: string): string {
+  let kept = "";
+  let bytes = 0;
+  for (const { segment } of GRAPHEMES.segment(name.trim())) {
+    bytes += UTF8.encode(segment).length;
+    if (bytes > MAX_TAB_NAME_BYTES) break;
+    kept += segment;
+  }
+  return kept.trim();
+}
+
+/** `tab` with `name`, or with none when it is blank. O(1). */
+function withName(tab: Tab, name: string): Tab {
+  const next: Tab = {
+    id: tab.id,
+    host: tab.host,
+    project: tab.project,
+    kind: tab.kind,
+    root: tab.root,
+    focused: tab.focused,
+    ...(tab.opener === undefined ? {} : { opener: tab.opener }),
+  };
+  return name ? { ...next, name } : next;
+}
+
+/** What a new tab starts with besides its placement. */
+export interface TabOptions {
+  /** A name the user gave it, such as one kept in `state.db`. */
+  readonly name?: string | undefined;
 }
 
 /** Whether a tab or pane opened, and why not when it did not. */
@@ -100,6 +150,8 @@ const ALL_FULL: Opened = {
  */
 export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   readonly #create: (paneId: PaneId, spec: S | undefined) => T;
+  /** Which strip a tab shows in; tabs of one group cycle, move and close among themselves. */
+  readonly #group: (tab: Tab) => string;
   readonly #terminals = new Map<
     PaneId,
     { terminal: T; spec: S | undefined; unsubscribe: () => void }
@@ -111,8 +163,27 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   #nextId = 1;
   #disposed = false;
 
-  constructor(create: (paneId: PaneId, spec: S | undefined) => T) {
+  /**
+   * `group` names the strip a tab shows in; by default its host and
+   * project. It is read at the time of each call, so it may look at panes.
+   */
+  constructor(
+    create: (paneId: PaneId, spec: S | undefined) => T,
+    group: (tab: Tab) => string = placeGroup,
+  ) {
     this.#create = create;
+    this.#group = group;
+  }
+
+  /** The strip `tab` shows in. O(1) plus the group function's cost. */
+  groupKey(tab: Tab): string {
+    return this.#group(tab);
+  }
+
+  /** The tabs shown together with `tab`, in strip order. O(t). */
+  groupOf(tab: Tab): Tab[] {
+    const key = this.#group(tab);
+    return this.#snapshot.tabs.filter((t) => this.#group(t) === key);
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -150,11 +221,11 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
    * Opens a tab placed at `placement` with one pane and makes it active.
    * At the pane limit it opens nothing and says why.
    */
-  newTab(placement: Placement, spec?: S): Opened {
+  newTab(placement: Placement, spec?: S, options?: TabOptions): Opened {
     if (this.#disposed) return CLOSED;
     if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);
-    this.#add(placement, pane(paneId), paneId);
+    this.#add(placement, pane(paneId), paneId, options);
     return OPENED;
   }
 
@@ -162,7 +233,11 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
    * Opens `template` as a new active tab placed at `placement`. When it
    * holds no pane or would pass a pane limit, it opens nothing and says why.
    */
-  openTemplate(template: Template<S | undefined>, placement: Placement): Opened {
+  openTemplate(
+    template: Template<S | undefined>,
+    placement: Placement,
+    options?: TabOptions,
+  ): Opened {
     const count = templatePanes(template);
     if (this.#disposed) return CLOSED;
     if (count === 0) return EMPTY;
@@ -175,7 +250,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     );
     const [first] = root ? paneIds(root) : [];
     if (!root || !first) return EMPTY;
-    this.#add(placement, root, first);
+    this.#add(placement, root, first, options);
     return OPENED;
   }
 
@@ -186,21 +261,45 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     );
   }
 
-  /** Closes a tab and disposes its terminals. The next tab, or the previous one, becomes active. */
+  /**
+   * Closes a tab and disposes its terminals. When it was active, the tab it
+   * was opened from becomes active if it is in the same group, else the
+   * last tab of the group; a group left empty leaves no tab active. O(t).
+   */
   closeTab(tabId: string): void {
     const { tabs, activeTabId } = this.#snapshot;
-    const index = tabs.findIndex((tab) => tab.id === tabId);
-    const tab = tabs[index];
+    const tab = this.#byId.get(tabId);
     if (!tab) {
       return;
     }
+    const group = this.groupOf(tab).filter((t) => t.id !== tabId);
     const remaining = tabs.filter((t) => t.id !== tabId);
+    const opener = group.find((t) => t.id === tab.opener);
     const nextActive =
-      activeTabId === tabId ? (remaining[index] ?? remaining[index - 1])?.id : activeTabId;
+      activeTabId === tabId ? (opener ?? group[group.length - 1])?.id : activeTabId;
     this.#update({ tabs: remaining, activeTabId: nextActive });
     for (const paneId of paneIds(tab.root)) {
       this.#disposePane(paneId);
     }
+  }
+
+  /** Shows no tab, as when a project with no tab of its own is picked. */
+  deactivate(): void {
+    if (this.#snapshot.activeTabId !== undefined) {
+      this.#update({ ...this.#snapshot, activeTabId: undefined });
+    }
+  }
+
+  /**
+   * Gives a tab a name, trimmed and cut to `MAX_TAB_NAME_BYTES`. A
+   * blank name gives the tab back its pane's title. O(t).
+   */
+  renameTab(tabId: string, name: string): void {
+    const tab = this.#byId.get(tabId);
+    if (!tab) return;
+    const given = tabName(name);
+    if ((tab.name ?? "") === given) return;
+    this.#replaceTab(withName(tab, given));
   }
 
   activateTab(tabId: string): void {
@@ -209,16 +308,17 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     }
   }
 
-  /** Activates the tab `delta` places away, wrapping around. */
+  /** Activates the tab `delta` places away in the active tab's group, wrapping around. O(t). */
   cycleTab(delta: number): void {
-    const { tabs, activeTabId } = this.#snapshot;
-    if (tabs.length === 0) return;
-    const index = tabs.findIndex((tab) => tab.id === activeTabId);
+    const active = this.activeTab;
+    if (!active) return;
+    const tabs = this.groupOf(active);
+    const index = tabs.findIndex((tab) => tab.id === active.id);
     const next = tabs[(((index + delta) % tabs.length) + tabs.length) % tabs.length];
     if (next) this.activateTab(next.id);
   }
 
-  /** Moves a tab to position `to`, clamped to the tab list. */
+  /** Moves a tab to position `to` of the whole tab list, clamped to it. */
   moveTab(tabId: string, to: number): void {
     const tabs = [...this.#snapshot.tabs];
     const from = tabs.findIndex((tab) => tab.id === tabId);
@@ -231,11 +331,27 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     this.#update({ ...this.#snapshot, tabs });
   }
 
-  /** Moves the active tab `delta` places. */
+  /**
+   * Moves a tab to where `targetId` is, as a drop on that tab: after it when
+   * moving right, before it when moving left. Only within one group. O(t).
+   */
+  moveTabTo(tabId: string, targetId: string): void {
+    const tab = this.#byId.get(tabId);
+    const target = this.#byId.get(targetId);
+    if (!tab || !target || tab === target) return;
+    if (this.#group(tab) !== this.#group(target)) return;
+    this.moveTab(tabId, this.#snapshot.tabs.indexOf(target));
+  }
+
+  /** Moves the active tab `delta` places among the tabs of its group. O(t). */
   moveActiveTab(delta: number): void {
-    const { tabs, activeTabId } = this.#snapshot;
-    const index = tabs.findIndex((tab) => tab.id === activeTabId);
-    if (index >= 0 && activeTabId) this.moveTab(activeTabId, index + delta);
+    const active = this.activeTab;
+    if (!active) return;
+    const tabs = this.groupOf(active);
+    const index = tabs.findIndex((tab) => tab.id === active.id);
+    const to = Math.max(0, Math.min(tabs.length - 1, index + Math.trunc(delta)));
+    const target = tabs[to];
+    if (target) this.moveTabTo(active.id, target.id);
   }
 
   /**
@@ -335,7 +451,9 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return paneId;
   }
 
-  #add(placement: Placement, root: LayoutNode, focused: PaneId): void {
+  #add(placement: Placement, root: LayoutNode, focused: PaneId, options?: TabOptions): void {
+    const name = tabName(options?.name ?? "");
+    const opener = this.#snapshot.activeTabId;
     const tab: Tab = {
       id: this.#id("tab"),
       host: placement.host,
@@ -343,6 +461,8 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
       kind: placement.kind,
       root,
       focused,
+      ...(name ? { name } : {}),
+      ...(opener === undefined ? {} : { opener }),
     };
     this.#update({ tabs: [...this.#snapshot.tabs, tab], activeTabId: tab.id });
   }

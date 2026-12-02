@@ -1460,6 +1460,10 @@ export type S3Input = {
 
 export type SavedTabSpec = {
 	id: string,
+	/**
+	 *  The name the user gave the tab; empty while it is named by what
+	 *  runs in it.
+	 */
 	title: string,
 	/**  The saved host the tab belongs to; `null` for This computer. */
 	hostId: string | null,

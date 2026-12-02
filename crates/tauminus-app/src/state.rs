@@ -148,6 +148,7 @@ pub struct TabRecord {
     pub project_id: Option<String>,
     pub kind: Option<String>,
     pub folder: Option<String>,
+    /// The name the user gave the tab; empty while it has none.
     pub title: String,
     pub session_id: Option<String>,
 }

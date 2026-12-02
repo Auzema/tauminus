@@ -321,10 +321,14 @@ export function HostsPanel({
         activeTab={activeTabId}
         selectedProject={pickedProject ?? active?.project ?? undefined}
         localOs={shell.localOs}
-        titleOf={(tabId) => {
-          const tab = tabs.find((t) => t.id === tabId);
-          return tab ? shell.workspace.terminal(tab.focused) : undefined;
-        }}
+        // The names the strip shows, repeats numbered the same way.
+        titleOf={(tabId) => ({
+          subscribe: shell.tabNames.subscribe,
+          get title() {
+            return shell.tabNames.nameOf(tabId);
+          },
+          defaultTitle: "Terminal",
+        })}
         onSelectProject={(project) => {
           shell.selectProject(project);
           onDone();

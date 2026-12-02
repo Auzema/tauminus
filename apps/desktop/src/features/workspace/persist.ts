@@ -74,15 +74,15 @@ function isTmuxWindow(root: LayoutNode, specOf: (pane: PaneId) => SessionSpec | 
 export function workspaceSpecOf(
   snapshot: WorkspaceSnapshot,
   specOf: (pane: PaneId) => SessionSpec | undefined,
-  titleOf: (pane: PaneId) => string,
 ): WorkspaceSpec {
   const tabs = snapshot.tabs.filter((tab) => !isTmuxWindow(tab.root, specOf));
   return {
     tabs: tabs.map((tab) => {
       return {
         id: tab.id,
-        // A typed-in connection's title is its endpoint: not kept either.
-        title: specOf(tab.focused)?.kind === "ssh" ? NOT_SAVED_LABEL : titleOf(tab.focused),
+        // Only a name the user gave is kept. A tab without one is named by
+        // what runs in it, which for a typed-in connection is its endpoint.
+        title: tab.name ?? "",
         hostId: tab.host,
         projectId: tab.project,
         kind: tab.kind,
