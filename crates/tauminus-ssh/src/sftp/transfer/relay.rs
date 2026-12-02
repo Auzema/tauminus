@@ -10,7 +10,7 @@
 //! written on this machine.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
@@ -66,12 +66,15 @@ impl RemoteRead for Reader {
     fn read(&self, offset: u64, len: u32) -> BoxFuture<'_, Result<Vec<u8>, SftpError>> {
         Box::pin(async move {
             let want = len as usize;
-            let mut out = Vec::with_capacity(want);
+            let mut out: Vec<u8> = Vec::new();
             while out.len() < want {
                 let rest = u32::try_from(want - out.len()).unwrap_or(len);
                 let at = offset + out.len() as u64;
                 match self.sftp.raw.read(self.handle.as_str(), at, rest).await {
+                    // The usual reply covers the request: no second copy.
+                    Ok(more) if out.is_empty() && more.data.len() == want => return Ok(more.data),
                     Ok(more) if !more.data.is_empty() && more.data.len() <= rest as usize => {
+                        out.reserve_exact(want - out.len());
                         out.extend_from_slice(&more.data);
                     }
                     // The file is shorter than it was when the copy began.
@@ -86,6 +89,21 @@ impl RemoteRead for Reader {
                 }
             }
             Ok(out)
+        })
+    }
+
+    fn fstat(&self) -> BoxFuture<'_, Result<RemoteEntry, SftpError>> {
+        Box::pin(async move {
+            let attrs = self
+                .sftp
+                .raw
+                .fstat(self.handle.as_str())
+                .await
+                .map_err(server_error)?
+                .attrs;
+            let mut entry = crate::sftp::entry(self.entry.name.clone(), &attrs);
+            entry.kind = self.entry.kind;
+            Ok(entry)
         })
     }
 
@@ -115,6 +133,8 @@ struct Writer {
     offset: AtomicU64,
     /// The prefix known whole, absolute.
     acked: AtomicU64,
+    /// [`RemoteWrite::finish`] ran: nothing is left to keep or remove.
+    ended: AtomicBool,
 }
 
 /// Opens the destination of `job`: the part file its record names when it
@@ -181,6 +201,7 @@ pub(in crate::sftp) async fn open_write(
         }),
         offset: AtomicU64::new(offset),
         acked: AtomicU64::new(offset),
+        ended: AtomicBool::new(false),
     }))
 }
 
@@ -292,6 +313,7 @@ impl RemoteWrite for Writer {
 
     fn finish(&self, meta: CopyMeta) -> BoxFuture<'_, Result<(), SftpError>> {
         Box::pin(async move {
+            self.ended.store(true, Ordering::Relaxed);
             let (part, handle) = {
                 let slot = self.slot();
                 (slot.part.clone(), slot.handle.clone())
@@ -350,6 +372,9 @@ impl RemoteWrite for Writer {
 
     fn abort(&self, keep: bool) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            if self.ended.load(Ordering::Relaxed) {
+                return;
+            }
             let (part, handle) = {
                 let slot = self.slot();
                 (slot.part.clone(), slot.handle.clone())

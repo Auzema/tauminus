@@ -21,11 +21,25 @@
 //! buffers move. Time is O(n / c) requests, bound by the slower link.
 //! Memory is O([`BUDGET`]) whatever n is: at most [`MAX_REQUESTS`] reads and
 //! as many writes are in flight, and together they hold at most the budget.
+//! The budget counts the logical bytes of file data. Resident memory is a
+//! small multiple of it: the allocator rounds buffers up, and the
+//! transport holds packets of its own while a request is in flight.
+//!
+//! Limits, as for uploads: a checkpoint records the SFTP write
+//! acknowledgement and no `fsync@openssh.com` is sent, so a crash of the
+//! destination can lose data inside the acknowledged prefix beyond what
+//! the tail check reads back. A source edited in place with the same size
+//! within the same second as its opening time cannot be told from the
+//! file that was opened (SFTP gives times in seconds).
+//!
+//! Once the bytes are all written, `finish` is not cancellable: it is a
+//! few requests that set the mode and time and rename, and a cancel that
+//! arrives meanwhile is seen after it, with the file fully in place.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use tauminus_domain::tail_start;
+use tauminus_domain::{remote_join, tail_start};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinHandle;
 
@@ -64,8 +78,32 @@ pub async fn copy(
     to: &dyn SftpPort,
     job: &HostCopy,
     progress: watch::Sender<TransferProgress>,
-    mut cancel: watch::Receiver<()>,
+    cancel: watch::Receiver<()>,
 ) -> Result<u64, SftpError> {
+    copy_within(
+        from,
+        to,
+        job,
+        progress,
+        cancel,
+        Arc::new(Semaphore::new(BUDGET)),
+    )
+    .await
+}
+
+/// [`copy`] with the byte budget given, so a test can see that every byte
+/// of it comes back however the copy ends.
+async fn copy_within(
+    from: &dyn SftpPort,
+    to: &dyn SftpPort,
+    job: &HostCopy,
+    progress: watch::Sender<TransferProgress>,
+    mut cancel: watch::Receiver<()>,
+    budget: Arc<Semaphore>,
+) -> Result<u64, SftpError> {
+    if job.from_host == job.to_host && same_file(from, to, job).await {
+        return Err(SftpError::Exists(job.to.clone()));
+    }
     let reader = from.open_read(&job.from).await?;
     let entry = reader.entry().clone();
     let writer = match to.open_write(job, &entry).await {
@@ -76,9 +114,10 @@ pub async fn copy(
         }
     };
     let outcome = tokio::select! {
-        outcome = run(&reader, &writer, &progress) => outcome,
+        outcome = run(&reader, &writer, &progress, &budget) => outcome,
         _ = cancel.changed() => Err(SftpError::Cancelled),
     };
+    // Not cancellable: see the module notes.
     let outcome = match outcome {
         Ok(moved) => finish(from, &*reader, &*writer, &job.from)
             .await
@@ -92,6 +131,24 @@ pub async fn copy(
     outcome
 }
 
+/// Whether the destination of `job` is its source on one saved host, as the
+/// server resolves the paths (links and `..` included). A destination that
+/// does not exist yet is its folder's real path and its name.
+async fn same_file(from: &dyn SftpPort, to: &dyn SftpPort, job: &HostCopy) -> bool {
+    let Ok(source) = from.canonicalize(&job.from).await else {
+        return false;
+    };
+    let (folder, name) = match job.to.rsplit_once('/') {
+        Some(("", name)) => ("/", name),
+        Some(split) => split,
+        None => (".", job.to.as_str()),
+    };
+    let Ok(folder) = to.canonicalize(folder).await else {
+        return false;
+    };
+    remote_join(&folder, name) == source
+}
+
 /// The source must be the file that was copied, and the destination takes
 /// the metadata both ends can keep.
 async fn finish(
@@ -101,9 +158,13 @@ async fn finish(
     path: &str,
 ) -> Result<(), SftpError> {
     let entry = reader.entry();
-    let after = from.stat(path).await?;
-    if after.size != entry.size || after.modified != entry.modified {
-        return Err(SftpError::Changed);
+    // By path, a file replaced by another; by handle, the open file edited.
+    let named = from.stat(path).await?;
+    let open = reader.fstat().await?;
+    for after in [&named, &open] {
+        if after.size != entry.size || after.modified != entry.modified {
+            return Err(SftpError::Changed);
+        }
     }
     writer
         .finish(CopyMeta {
@@ -118,6 +179,7 @@ async fn run(
     reader: &Arc<dyn RemoteRead>,
     writer: &Arc<dyn RemoteWrite>,
     progress: &watch::Sender<TransferProgress>,
+    budget: &Arc<Semaphore>,
 ) -> Result<u64, SftpError> {
     let size = reader.entry().size;
     let mut offset = writer.offset();
@@ -137,7 +199,7 @@ async fn run(
         total: size,
         resumed_from: offset,
     });
-    pipe(reader, writer, offset, size, progress).await
+    pipe(reader, writer, offset, size, progress, budget).await
 }
 
 /// One read that came back: where, its bytes, and the budget it holds.
@@ -160,9 +222,10 @@ async fn pipe(
     offset: u64,
     size: u64,
     progress: &watch::Sender<TransferProgress>,
+    budget: &Arc<Semaphore>,
 ) -> Result<u64, SftpError> {
-    let chunk = u64::from(reader.chunk().min(writer.chunk()).max(1));
-    let budget = Arc::new(Semaphore::new(BUDGET));
+    // A chunk over the budget could never take its length from it.
+    let chunk = u64::from(reader.chunk().min(writer.chunk()).max(1)).min(BUDGET as u64);
     let mut asking: VecDeque<Read> = VecDeque::new();
     let mut waiting: VecDeque<Chunk> = VecDeque::new();
     let mut sending: VecDeque<Write> = VecDeque::new();
@@ -173,7 +236,7 @@ async fn pipe(
         while next < size && asking.len() < MAX_REQUESTS {
             let len = (size - next).min(chunk);
             let Ok(held) =
-                Arc::clone(&budget).try_acquire_many_owned(u32::try_from(len).unwrap_or(u32::MAX))
+                Arc::clone(budget).try_acquire_many_owned(u32::try_from(len).unwrap_or(u32::MAX))
             else {
                 // The writes in flight give it back.
                 break;
@@ -204,6 +267,10 @@ async fn pipe(
             })));
         }
         if asking.is_empty() && waiting.is_empty() && sending.is_empty() {
+            // Every byte of the file is written, or this is no copy.
+            if done != size {
+                return Err(SftpError::Changed);
+            }
             return Ok(done - offset);
         }
         tokio::select! {

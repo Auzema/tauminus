@@ -283,6 +283,12 @@ pub(crate) struct Store {
     /// Sessions ended by [`crate::ports::RemoteRead::close`].
     pub(crate) closed_reads: AtomicUsize,
     pub(crate) checkpoints: AtomicUsize,
+    /// Paths the fake server resolves to another (links), for `canonicalize`.
+    pub(crate) resolves: Mutex<std::collections::BTreeMap<String, String>>,
+    /// Targets whose record of a partial copy is on disk.
+    pub(crate) records: Mutex<std::collections::BTreeSet<String>>,
+    /// How long `finish` takes.
+    pub(crate) finish_delay: Mutex<Duration>,
     /// How many partial copies were dropped for a mismatch.
     pub(crate) restarts: AtomicUsize,
     /// Mode and time each finished copy was given.
@@ -334,6 +340,21 @@ impl crate::ports::RemoteRead for FakeReader {
             Ok(data[from..to].to_vec())
         })
     }
+    fn fstat(&self) -> BoxFuture<'_, Result<crate::ports::RemoteEntry, crate::ports::SftpError>> {
+        let found = self
+            .store
+            .files
+            .lock()
+            .unwrap()
+            .get(&self.entry.name)
+            .cloned();
+        let mut entry = self.entry.clone();
+        if let Some(file) = found {
+            entry.size = file.data.len() as u64;
+            entry.modified = file.modified;
+        }
+        Box::pin(async move { Ok(entry) })
+    }
     fn close(&self) -> BoxFuture<'_, ()> {
         self.store.closed_reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {})
@@ -344,6 +365,7 @@ struct FakeWriter {
     store: Arc<Store>,
     job: crate::ports::HostCopy,
     offset: AtomicU64,
+    ended: AtomicBool,
 }
 
 impl crate::ports::RemoteWrite for FakeWriter {
@@ -417,9 +439,19 @@ impl crate::ports::RemoteWrite for FakeWriter {
         &self,
         meta: crate::ports::CopyMeta,
     ) -> BoxFuture<'_, Result<(), crate::ports::SftpError>> {
+        self.ended.store(true, Ordering::SeqCst);
+        let delay = *self.store.finish_delay.lock().unwrap();
         Box::pin(async move {
-            let part = self.store.parts.lock().unwrap().remove(&self.job.to);
+            tokio::time::sleep(delay).await;
             let mut files = self.store.files.lock().unwrap();
+            if !self.job.overwrite && files.contains_key(&self.job.to) {
+                // A file appeared there meanwhile: the part and its record go.
+                self.store.parts.lock().unwrap().remove(&self.job.to);
+                self.store.records.lock().unwrap().remove(&self.job.to);
+                return Err(crate::ports::SftpError::Exists(self.job.to.clone()));
+            }
+            let part = self.store.parts.lock().unwrap().remove(&self.job.to);
+            self.store.records.lock().unwrap().remove(&self.job.to);
             let existing = files.get(&self.job.to).and_then(|f| f.mode);
             files.insert(
                 self.job.to.clone(),
@@ -438,8 +470,18 @@ impl crate::ports::RemoteWrite for FakeWriter {
         })
     }
     fn abort(&self, keep: bool) -> BoxFuture<'_, ()> {
-        if !keep {
+        if self.ended.load(Ordering::SeqCst) {
+            return Box::pin(async {});
+        }
+        if keep {
+            self.store
+                .records
+                .lock()
+                .unwrap()
+                .insert(self.job.to.clone());
+        } else {
             self.store.parts.lock().unwrap().remove(&self.job.to);
+            self.store.records.lock().unwrap().remove(&self.job.to);
         }
         Box::pin(async {})
     }
@@ -607,14 +649,16 @@ impl crate::ports::SftpPort for FakeSftp {
                 store,
                 job: job.clone(),
                 offset: AtomicU64::new(offset),
+                ended: AtomicBool::new(false),
             }) as Arc<dyn crate::ports::RemoteWrite>)
         })
     }
     fn canonicalize<'a>(
         &'a self,
-        _path: &'a str,
+        path: &'a str,
     ) -> BoxFuture<'a, Result<String, crate::ports::SftpError>> {
-        Box::pin(async { Ok("/home/ops".to_owned()) })
+        let resolved = self.store.resolves.lock().unwrap().get(path).cloned();
+        Box::pin(async move { Ok(resolved.unwrap_or_else(|| "/home/ops".to_owned())) })
     }
     fn mkdir<'a>(&'a self, _path: &'a str) -> BoxFuture<'a, Result<(), crate::ports::SftpError>> {
         Box::pin(async { Ok(()) })

@@ -152,8 +152,9 @@ pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start,
             Ok(plan(recorded.as_ref(), &now, private_file_len(&part).await))
         }
         TransferJob::Copy(job) => {
-            // Against its own record: what the source is now is checked
-            // when the copy starts.
+            // Against its own record: the source is not at hand on this
+            // session, so a source that changed since is only found when the
+            // copy starts and turns the resume into a fresh start.
             let record = job.state.join(record_name(&job.to_host, &job.to));
             let recorded = if job.resume {
                 read_record(&record)

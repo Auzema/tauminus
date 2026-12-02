@@ -974,6 +974,21 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn a_copy_onto_its_own_source_is_refused_and_the_source_is_not_replaced() {
+        use std::os::unix::fs::MetadataExt;
+        let Some(a) = setup().await else { return };
+        write_pattern(&a.scratch.path("source"), 2 * MIB).await;
+        let inode = std::fs::metadata(a.scratch.path("source")).unwrap().ino();
+        let mut same = job(&a, &a, "source", "source");
+        same.to_host = same.from_host.clone();
+        let result = copy(&*a.sftp, &*a.sftp, &same, progress().0, never()).await;
+        assert!(matches!(result, Err(SftpError::Exists(_))), "{result:?}");
+        let after = std::fs::metadata(a.scratch.path("source")).unwrap();
+        assert_eq!(after.ino(), inode, "the source file was not replaced");
+        assert_eq!(after.len(), 2 * MIB as u64);
+    }
+
+    #[tokio::test]
     async fn a_discard_removes_the_part_file_on_the_destination() {
         let (Some(a), Some(b)) = (setup().await, setup().await) else {
             return;

@@ -64,6 +64,8 @@ pub enum FilesError {
     Name(String, tauminus_domain::SftpNameError),
     #[error("{0} is already being downloaded")]
     Busy(String),
+    #[error("{0} is the file being copied: choose another folder or another host")]
+    SameFile(String),
     #[error("no such transfer")]
     NoTransfer,
     #[error("{0}")]
@@ -465,6 +467,12 @@ impl Files {
         let (from_host, from_login, from_prompter) = self.session_parts(source)?;
         let (host, login, prompter) = self.session_parts(destination)?;
         let to = remote_join(into, &name);
+        // The target is `into/name`, so a folder that holds the source
+        // gives the source itself. Compared by path on the same saved host;
+        // the copy compares what the server resolves before it starts.
+        if from_host == host && lexical(from) == lexical(&to) {
+            return Err(FilesError::SameFile(to));
+        }
         let key = format!("{host}/{to}");
         let job = HostCopy {
             from: from.to_owned(),
@@ -670,6 +678,27 @@ impl Files {
             if state.writing.contains_key(&key) {
                 return Err(FilesError::Busy(key));
             }
+            // A copy reads its source until it ends: nothing writes there
+            // meanwhile, and a copy does not start from a file being written.
+            if let TransferJob::Copy(job) = &target.job {
+                let source = format!("{}/{}", job.from_host, lexical(&job.from));
+                if state.writing.contains_key(&source) {
+                    return Err(FilesError::Busy(source));
+                }
+            }
+            if state
+                .writing
+                .values()
+                .filter_map(|holder| state.items.get(holder))
+                .any(|item| match &item.target.job {
+                    TransferJob::Copy(job) => {
+                        format!("{}/{}", job.from_host, lexical(&job.from)) == key
+                    }
+                    _ => false,
+                })
+            {
+                return Err(FilesError::Busy(key));
+            }
             let id = state.machine.add()?;
             state.writing.insert(key.clone(), id);
             // A new transfer of the file resumes or replaces what a
@@ -700,6 +729,27 @@ impl Files {
         pump(&self.inner);
         Ok(id)
     }
+}
+
+/// `path` with repeated and trailing separators, `.` and `..` folded, as an
+/// absolute or relative remote path. Links are not followed.
+fn lexical(path: &str) -> String {
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    format!("{}{}", if absolute { "/" } else { "" }, parts.join("/"))
 }
 
 /// A target as `writing` keys it. On macOS and Windows, file names ignore

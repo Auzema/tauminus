@@ -210,7 +210,7 @@ impl From<FilesError> for CommandError {
             FilesError::TooManySessions | FilesError::TooManyTransfers | FilesError::Busy(_) => {
                 ErrorCode::LimitReached
             }
-            FilesError::Name(..) => ErrorCode::InvalidArgument,
+            FilesError::Name(..) | FilesError::SameFile(_) => ErrorCode::InvalidArgument,
             FilesError::Sftp(SftpError::Cancelled) => ErrorCode::Cancelled,
             FilesError::Sftp(SftpError::Closed) => ErrorCode::ConnectFailed,
             FilesError::Sftp(SftpError::Exists(_) | SftpError::TooLarge(_)) => {

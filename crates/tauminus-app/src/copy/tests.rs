@@ -282,3 +282,156 @@ async fn a_source_without_a_time_never_resumes() {
     );
     assert_eq!(stored(&w, "/out/a.bin").data, pattern(size));
 }
+
+/// Aborted tasks drop their permits at their next poll, a moment after the
+/// copy returned.
+async fn all_back(budget: &Semaphore) {
+    for _ in 0..200 {
+        if budget.available_permits() == BUDGET {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(budget.available_permits(), BUDGET);
+}
+
+fn budget() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(BUDGET))
+}
+
+#[tokio::test]
+async fn a_chunk_over_the_budget_is_cut_to_it_and_the_copy_is_whole() {
+    let size = 20 * MIB;
+    let w = world(pattern(size), Some(9), Some(0o644));
+    w.src.store.chunk.store(16 * MIB, Ordering::SeqCst);
+    w.dst.store.chunk.store(16 * MIB, Ordering::SeqCst);
+    let moved = run(&w, &job("/srv/a.bin", "/out/a.bin")).await.unwrap();
+    assert_eq!(moved, size as u64);
+    let meter = Arc::clone(&w.src.store.meter.lock().unwrap());
+    assert!(meter.peak.load(Ordering::SeqCst) <= BUDGET);
+    assert_eq!(stored(&w, "/out/a.bin").data, pattern(size));
+}
+
+#[tokio::test]
+async fn a_chunk_that_does_not_divide_the_budget_still_stays_within_it() {
+    let size = 30_000_000;
+    let w = world(pattern(size), Some(9), Some(0o644));
+    w.src.store.chunk.store(100_003, Ordering::SeqCst);
+    w.dst.store.chunk.store(100_003, Ordering::SeqCst);
+    *w.dst.store.write_delay.lock().unwrap() = Duration::from_millis(2);
+    run(&w, &job("/srv/a.bin", "/out/a.bin")).await.unwrap();
+    let meter = Arc::clone(&w.src.store.meter.lock().unwrap());
+    let peak = meter.peak.load(Ordering::SeqCst);
+    assert!(peak <= BUDGET, "{peak}");
+    assert!(peak > BUDGET - 2 * 100_003, "the budget is used: {peak}");
+    assert_eq!(stored(&w, "/out/a.bin").data, pattern(size));
+}
+
+#[tokio::test]
+async fn every_byte_of_the_budget_comes_back_after_a_cancel_and_after_an_error() {
+    // Cancelled while reads and writes are in flight.
+    let w = world(pattern(24 * MIB), Some(9), Some(0o644));
+    *w.dst.store.write_delay.lock().unwrap() = Duration::from_millis(40);
+    let held = budget();
+    let (stop, cancel) = watch::channel(());
+    let copy_job = job("/srv/a.bin", "/out/a.bin");
+    let stopper = async {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        drop(stop);
+    };
+    let (result, ()) = tokio::join!(
+        copy_within(
+            &w.src,
+            &w.dst,
+            &copy_job,
+            channel().0,
+            cancel,
+            Arc::clone(&held)
+        ),
+        stopper
+    );
+    assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
+    all_back(&held).await;
+    // A write that fails.
+    let w = world(pattern(24 * MIB), Some(9), Some(0o644));
+    *w.dst.store.cut_at.lock().unwrap() = Some(4 * MIB as u64);
+    let held = budget();
+    let result = copy_within(
+        &w.src,
+        &w.dst,
+        &copy_job,
+        channel().0,
+        never(),
+        Arc::clone(&held),
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::Closed)), "{result:?}");
+    all_back(&held).await;
+}
+
+#[tokio::test]
+async fn a_target_that_appears_during_a_copy_fails_it_and_leaves_no_record() {
+    let w = world(pattern(2 * MIB), Some(9), Some(0o644));
+    *w.dst.store.write_delay.lock().unwrap() = Duration::from_millis(30);
+    let mut refusing = job("/srv/a.bin", "/out/a.bin");
+    refusing.overwrite = false;
+    let appear = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        w.dst.store.files.lock().unwrap().insert(
+            "/out/a.bin".into(),
+            FakeFile {
+                data: b"theirs".to_vec(),
+                ..FakeFile::default()
+            },
+        );
+    };
+    let (result, ()) = tokio::join!(run(&w, &refusing), appear);
+    assert!(matches!(result, Err(SftpError::Exists(_))), "{result:?}");
+    assert_eq!(stored(&w, "/out/a.bin").data, b"theirs");
+    assert!(w.dst.store.parts.lock().unwrap().is_empty());
+    assert!(
+        w.dst.store.records.lock().unwrap().is_empty(),
+        "no record is saved after the part file went"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_during_finish_is_seen_after_it_with_the_file_in_place() {
+    let w = world(pattern(MIB), Some(9), Some(0o600));
+    *w.dst.store.finish_delay.lock().unwrap() = Duration::from_millis(150);
+    let (stop, cancel) = watch::channel(());
+    let copy_job = job("/srv/a.bin", "/out/a.bin");
+    let stopper = async {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        drop(stop);
+    };
+    let (result, ()) = tokio::join!(
+        copy(&w.src, &w.dst, &copy_job, channel().0, cancel),
+        stopper
+    );
+    assert_eq!(result.unwrap(), MIB as u64, "complete, not half cancelled");
+    assert_eq!(stored(&w, "/out/a.bin").data, pattern(MIB));
+    assert!(w.dst.store.parts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_source_that_grew_during_the_copy_is_not_a_complete_copy() {
+    let w = world(pattern(2 * MIB), Some(42), Some(0o644));
+    *w.dst.store.write_delay.lock().unwrap() = Duration::from_millis(100);
+    let grow = async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        w.src
+            .store
+            .files
+            .lock()
+            .unwrap()
+            .get_mut("/srv/a.bin")
+            .unwrap()
+            .data
+            .push(1);
+    };
+    let copy_job = job("/srv/a.bin", "/out/a.bin");
+    let (result, ()) = tokio::join!(run(&w, &copy_job), grow);
+    assert!(matches!(result, Err(SftpError::Changed)), "{result:?}");
+    assert!(!w.dst.store.files.lock().unwrap().contains_key("/out/a.bin"));
+}

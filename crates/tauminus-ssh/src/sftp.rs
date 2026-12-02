@@ -151,7 +151,7 @@ pub(crate) fn kind(attrs: &FileAttributes) -> EntryKind {
     }
 }
 
-fn entry(name: String, attrs: &FileAttributes) -> RemoteEntry {
+pub(crate) fn entry(name: String, attrs: &FileAttributes) -> RemoteEntry {
     RemoteEntry {
         name,
         kind: kind(attrs),

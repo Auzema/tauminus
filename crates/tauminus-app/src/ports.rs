@@ -1045,6 +1045,8 @@ pub trait RemoteRead: Send + Sync + 'static {
     /// Exactly `len` bytes at `offset`. A file that ends sooner changed
     /// while it was copied: [`SftpError::Changed`].
     fn read(&self, offset: u64, len: u32) -> BoxFuture<'_, Result<Vec<u8>, SftpError>>;
+    /// The open file as the server describes it now.
+    fn fstat(&self) -> BoxFuture<'_, Result<RemoteEntry, SftpError>>;
     fn close(&self) -> BoxFuture<'_, ()>;
 }
 
@@ -1075,7 +1077,8 @@ pub trait RemoteWrite: Send + Sync + 'static {
     /// Saves the acknowledged prefix, so a crash loses little. Called every
     /// 32 MiB.
     fn checkpoint(&self) -> BoxFuture<'_, ()>;
-    /// Sets mode and time, closes the file and puts it in place.
+    /// Sets mode and time, closes the file and puts it in place. It ends the
+    /// copy: a later [`RemoteWrite::abort`] does nothing.
     fn finish(&self, meta: CopyMeta) -> BoxFuture<'_, Result<(), SftpError>>;
     /// Closes the file. `keep` leaves the partial copy and its record for a
     /// resume; otherwise both go.

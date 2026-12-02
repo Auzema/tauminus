@@ -1210,6 +1210,97 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn a_copy_onto_its_own_source_is_refused_before_a_byte_is_read() {
+        let (connector, files) = files();
+        let id = open(&files).await;
+        let second = open(&files).await;
+        let fake = sftp(&connector);
+        fake.store.files.lock().unwrap().insert(
+            "/srv/f".into(),
+            FakeFile {
+                data: vec![1; 100],
+                modified: Some(1),
+                mode: Some(0o644),
+            },
+        );
+        for (from, to, into, overwrite) in [
+            (id, id, "/srv", false),
+            (id, id, "/srv", true),
+            (id, second, "/srv/", true),
+            (id, id, "/srv/./", true),
+            (id, id, "/srv/x/..", true),
+            (id, id, "//srv", true),
+        ] {
+            let result = files.copy(from, "/srv/f", to, into, overwrite, "/tmp/s".into());
+            assert!(
+                matches!(result, Err(FilesError::SameFile(_))),
+                "{into}: {result:?}"
+            );
+        }
+        assert!(fake.store.reads.lock().unwrap().is_empty());
+        assert_eq!(files.transfers(), Vec::new());
+        // Another folder of the same host is fine.
+        files
+            .copy(id, "/srv/f", second, "/srv/other", true, "/tmp/s".into())
+            .unwrap();
+        let states = settle(&files).await;
+        assert_eq!(states[0].status, TransferStatus::Completed, "{states:?}");
+    }
+
+    #[tokio::test]
+    async fn a_destination_the_server_resolves_to_the_source_fails_before_a_byte_is_read() {
+        let (connector, files) = files();
+        let id = open(&files).await;
+        let fake = sftp(&connector);
+        fake.store.files.lock().unwrap().insert(
+            "/srv/f".into(),
+            FakeFile {
+                data: vec![1; 100],
+                modified: Some(1),
+                mode: Some(0o644),
+            },
+        );
+        // /link is a link to /srv, and /srv/f is /data/f for the server.
+        {
+            let mut resolves = fake.store.resolves.lock().unwrap();
+            resolves.insert("/srv/f".into(), "/data/f".into());
+            resolves.insert("/link".into(), "/data".into());
+        }
+        files
+            .copy(id, "/srv/f", id, "/link", true, "/tmp/s".into())
+            .unwrap();
+        let states = settle(&files).await;
+        assert_eq!(states[0].status, TransferStatus::Failed, "{states:?}");
+        assert!(fake.store.reads.lock().unwrap().is_empty());
+        assert_eq!(
+            fake.store.files.lock().unwrap().len(),
+            1,
+            "nothing was written"
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_writes_to_the_source_of_a_running_copy_and_no_copy_starts_from_a_file_being_written()
+     {
+        let size = 4 * 1024 * 1024;
+        let (connector, files, from, to) = two_hosts(size).await;
+        let dst = side(&connector, 1);
+        *dst.sftp.store.write_delay.lock().unwrap() = Duration::from_millis(60);
+        files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        let upload = files.upload(from, Path::new("/tmp/a.bin"), "/srv", true, "/tmp/s".into());
+        assert!(matches!(upload, Err(FilesError::Busy(_))), "{upload:?}");
+        settle(&files).await;
+        // Now an upload holds the file: a copy of it waits for it to end.
+        let held = files.upload(from, Path::new("/tmp/a.bin"), "/srv", true, "/tmp/s".into());
+        assert!(held.is_ok(), "{held:?}");
+        let copy = files.copy(from, "/srv/a.bin", to, "/out2", false, "/tmp/s".into());
+        assert!(matches!(copy, Err(FilesError::Busy(_))), "{copy:?}");
+        settle(&files).await;
+    }
+
+    #[tokio::test]
     async fn two_copies_to_one_target_are_not_queued_together() {
         let (_, files, from, to) = two_hosts(10).await;
         files
