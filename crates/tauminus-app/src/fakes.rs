@@ -426,7 +426,7 @@ impl SshConnection for FakeConnection {
             }
             let previews = Arc::clone(&self.previews);
             let gate = Arc::clone(&self.preview_gate);
-            let hold = Arc::clone(&self.preview_hold);
+            let pinned = Arc::clone(&self.preview_hold);
             let starter = crate::preview::PreviewStarter::new(move |read_only| {
                 let mut previews = previews.lock().unwrap();
                 let port = 41_000 + u16::try_from(previews.len()).unwrap();
@@ -438,7 +438,7 @@ impl SshConnection for FakeConnection {
                     read_only,
                     stopped,
                     status: Arc::new(status_tx),
-                    finished: Mutex::new(hold.load(Ordering::Relaxed).then_some(finished_tx)),
+                    finished: Mutex::new(pinned.load(Ordering::Relaxed).then_some(finished_tx)),
                 });
                 let listener = crate::preview::PreviewListener::new(port, status, stop, finished);
                 let gate = gate.lock().unwrap().clone();

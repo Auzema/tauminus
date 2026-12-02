@@ -549,7 +549,7 @@ impl Previews {
             .filter(|(_, s)| !s.closing)
             .map(|(_, s)| (s.id, s.project.clone(), s.host.clone(), s.rule.clone()))
             .collect();
-        views.sort_by(|a, b| a.0.cmp(&b.0));
+        views.sort_by_key(|view| view.0);
         views
     }
 
