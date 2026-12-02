@@ -360,11 +360,12 @@ impl Writer {
     /// written the original stays aside, with the record as it is; a file
     /// that cannot be deleted keeps the record, and the next copy of this
     /// target deletes it.
-    async fn finish_swap(&self, old: &str) {
+    async fn finish_swap(&self, old: &str) -> Result<(), SftpError> {
         let proof = write_swap(
             &self.swap_path(),
             &Swap {
                 state: SwapState::Published,
+                identity: None,
                 login: self.job.to_login.clone(),
                 target: self.job.to.clone(),
                 aside: old.to_owned(),
@@ -372,9 +373,17 @@ impl Writer {
         )
         .await;
         if let Err(error) = proof {
-            tracing::warn!(%old, ?error, "the copy was published but not recorded as such");
             self.forget().await;
-            return;
+            // The data is in place; only the record of it is not. Say so,
+            // and where the rest is, so nothing is transferred again.
+            return Err(SftpError::Server(format!(
+                "the copy is in place at {to}, and no new transfer is needed. Its record \
+                 could not be saved ({error}), so the file it replaced was kept as {old}. \
+                 Free space or fix {record}, then copy or cancel this transfer again to \
+                 settle it",
+                to = self.job.to,
+                record = self.swap_path().display()
+            )));
         }
         match self.sftp.raw.remove(old).await {
             Ok(_) => self.clear_swap().await,
@@ -384,6 +393,7 @@ impl Writer {
             }
         }
         self.forget().await;
+        Ok(())
     }
 
     /// The mode of the file moved aside, which the copy is judged by: its
@@ -591,6 +601,22 @@ impl RemoteWrite for Writer {
             // under its `.tauminus-old-` name.
             let mut aside = None;
             let mut judged_by = None;
+            // What the part will be at the target, if the aside file has
+            // the mode the lookup just showed.
+            let predicted = meta
+                .modified
+                .and_then(|t| u32::try_from(t).ok())
+                .map(|modified| {
+                    let looked = current
+                        .as_ref()
+                        .filter(|a| !a.is_symlink())
+                        .and_then(|a| a.permissions);
+                    Identity {
+                        size: self.now.size,
+                        modified,
+                        mode: copy_mode(meta.mode, looked),
+                    }
+                });
             if self.job.overwrite && current.is_some() {
                 if current.as_ref().is_some_and(FileAttributes::is_dir) {
                     return Err(SftpError::Server(format!(
@@ -611,6 +637,7 @@ impl RemoteWrite for Writer {
                     &self.swap_path(),
                     &Swap {
                         state: SwapState::Moved,
+                        identity: predicted,
                         login: self.job.to_login.clone(),
                         target: self.job.to.clone(),
                         aside: name.clone(),
@@ -641,10 +668,7 @@ impl RemoteWrite for Writer {
                     self.forget().await;
                     Ok(())
                 }
-                (Ok(()), Some(old)) => {
-                    self.finish_swap(&old).await;
-                    Ok(())
-                }
+                (Ok(()), Some(old)) => self.finish_swap(&old).await,
                 (Err(SftpError::Exists(_)), None) if !self.job.overwrite => {
                     self.conflict(&part, &handle).await
                 }
@@ -725,22 +749,52 @@ enum SwapState {
 /// never taken for an absent file.
 struct Swap {
     state: SwapState,
+    /// What the part file will be at the target: written before the target
+    /// moves, so a copy published but not recorded as such can be told from
+    /// a foreign file.
+    identity: Option<Identity>,
     /// The destination's login fingerprint: a swap of another is not ours.
     login: String,
     target: String,
     aside: String,
 }
 
-const SWAP_VERSION: &str = "tauminus-swap 2";
+const SWAP_VERSION: &str = "tauminus-swap 3";
+
+/// Size, time and mode of the file a swap publishes. A file at the target
+/// with exactly these is the one this swap published (a different file of
+/// the same size is told apart by its time and mode).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    size: u64,
+    /// Seconds since the epoch, as set on the part file.
+    modified: u32,
+    mode: u32,
+}
+
+impl Identity {
+    /// Whether `attrs`, as a server reports a file, are this identity.
+    fn is(&self, attrs: &FileAttributes) -> bool {
+        attrs
+            .permissions
+            .is_some_and(|p| p & 0o170_000 == 0o100_000 && p & 0o7777 == self.mode)
+            && attrs.size == Some(self.size)
+            && attrs.mtime == Some(self.modified)
+    }
+}
 
 async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
     let hex = |text: &str| data_encoding::HEXLOWER.encode(text.as_bytes());
     let text = format!(
-        "{SWAP_VERSION}\n{}\n{}\n{}\n{}\n",
+        "{SWAP_VERSION}\n{}\n{}\n{}\n{}\n{}\n",
         match swap.state {
             SwapState::Moved => "moved",
             SwapState::Published => "published",
         },
+        swap.identity.map_or_else(
+            || "-".to_owned(),
+            |i| format!("{} {} {}", i.size, i.modified, i.mode)
+        ),
         hex(&swap.login),
         hex(&swap.target),
         hex(&swap.aside),
@@ -796,6 +850,25 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
         Some("published") => SwapState::Published,
         _ => return Err(bad_swap(path, "has no known state")),
     };
+    let identity = match lines.next() {
+        Some("-") => None,
+        Some(text) => {
+            let numbers: Vec<&str> = text.split(' ').collect();
+            let [size, modified, mode] = numbers[..] else {
+                return Err(bad_swap(path, "has a damaged identity"));
+            };
+            let parsed = (size.parse(), modified.parse(), mode.parse());
+            let (Ok(size), Ok(modified), Ok(mode)) = parsed else {
+                return Err(bad_swap(path, "has a damaged identity"));
+            };
+            Some(Identity {
+                size,
+                modified,
+                mode,
+            })
+        }
+        None => return Err(bad_swap(path, "is damaged")),
+    };
     let mut field = || {
         let bytes = data_encoding::HEXLOWER
             .decode(lines.next()?.as_bytes())
@@ -810,6 +883,7 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
     }
     Ok(Some(Swap {
         state,
+        identity,
         login,
         target,
         aside,
@@ -882,9 +956,28 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
                 done().await;
                 Ok(())
             }
-            // Nothing proves the target is ours: the original is never
-            // deleted on a guess.
-            SwapState::Moved => Err(kept_aside(&swap)),
+            // The publish may have succeeded with the record of it lost: a
+            // target that is exactly what the swap was to publish (size,
+            // time and mode of a regular file) is that file. Anything else
+            // is not proven ours, and the original is never deleted on a
+            // guess.
+            SwapState::Moved => {
+                let ours = match (&target, swap.identity) {
+                    (Some(attrs), Some(identity)) => identity.is(attrs),
+                    _ => false,
+                };
+                if !ours {
+                    return Err(kept_aside(&swap));
+                }
+                match sftp.raw.remove(swap.aside.as_str()).await {
+                    Ok(_) => {}
+                    Err(error) if is_absent(&error) => {}
+                    Err(error) => return Err(server_error(error)),
+                }
+                tracing::info!(aside = %swap.aside, "settled a replacement whose record was lost");
+                done().await;
+                Ok(())
+            }
         },
         // Nothing aside: the swap was settled, or never moved anything.
         (_, false) => {
