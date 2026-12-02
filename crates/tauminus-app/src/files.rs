@@ -195,6 +195,9 @@ struct Item {
     key: String,
     /// A worker has started it at least once, so part files may exist.
     ran: bool,
+    /// When it last took its target, counted across items. A row whose
+    /// target a later item took has no say over the part files any more.
+    taken: u64,
     /// The last session its worker had, kept to discard part files. It may
     /// be dead: a download's part files are local.
     last: Option<Arc<dyn SftpPort>>,
@@ -221,6 +224,8 @@ struct State {
     /// Items with a `leftover` note, so a new transfer of their file finds
     /// them without scanning every row.
     left: HashSet<u64>,
+    /// Counts how many times a target was taken, for [`Item::taken`].
+    take_seq: u64,
     /// Counts the sessions left idle, so each has its own expiry.
     idle_seq: u64,
     /// Hosts whose login was refused or cancelled, with the error.
@@ -375,6 +380,7 @@ impl Files {
             overwrite,
             resume: true,
             max: None,
+            owner: 0,
         };
         self.queue(
             id,
@@ -420,6 +426,7 @@ impl Files {
             overwrite,
             state,
             resume: true,
+            owner: 0,
         };
         self.queue(
             id,
@@ -482,6 +489,7 @@ impl Files {
             overwrite,
             state,
             resume: true,
+            owner: 0,
         };
         self.queue(
             destination,
@@ -701,6 +709,16 @@ impl Files {
             }
             let id = state.machine.add()?;
             state.writing.insert(key.clone(), id);
+            state.take_seq += 1;
+            let taken = state.take_seq;
+            // The part file is recorded as this item's, so a discard for an
+            // older row of the same file leaves it alone.
+            let mut target = target;
+            match &mut target.job {
+                TransferJob::Download(job) => job.owner = id,
+                TransferJob::Upload(job) => job.owner = id,
+                TransferJob::Copy(job) => job.owner = id,
+            }
             // A new transfer of the file resumes or replaces what a
             // cancelled one could not remove.
             supersede(&mut state, &key, id);
@@ -721,6 +739,7 @@ impl Files {
                     leftover: None,
                     key,
                     ran: false,
+                    taken,
                     last: None,
                 },
             );
@@ -774,6 +793,11 @@ fn claim(state: &mut State, id: u64) -> Result<bool, FilesError> {
         Some(_) => Err(FilesError::Busy(key)),
         None => {
             state.writing.insert(key, id);
+            state.take_seq += 1;
+            let taken = state.take_seq;
+            if let Some(item) = state.items.get_mut(&id) {
+                item.taken = taken;
+            }
             Ok(true)
         }
     }
@@ -854,6 +878,16 @@ fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
     let taken = (item.target.clone(), item.last.clone());
     set_leftover(state, id, None);
     let held = state.writing.get(&key) == Some(&id);
+    let mine = state.items.get(&id).map_or(0, |i| i.taken);
+    let superseded = state
+        .items
+        .iter()
+        .any(|(other, item)| *other != id && item.key == key && item.taken > mine);
+    if !held && superseded {
+        // A later job took this file: its part file is not this row's to
+        // remove, and the row just goes.
+        return None;
+    }
     if !ran {
         if held {
             state.writing.remove(&key);

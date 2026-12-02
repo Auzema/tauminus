@@ -20,8 +20,8 @@ use tauminus_app::ports::{
 use tauminus_domain::{Source, Start, copy_mode, plan};
 
 use super::{
-    PartRecord, fresh_part, is_part_name, open_resumable, read_part_record, read_record,
-    read_remote, record_name, remove_if_file, resumable, with_suffix,
+    PartRecord, fresh_part, is_part_name, open_resumable, owner_path, read_part_record,
+    read_record, read_remote, record_name, remove_if_file, resumable, with_suffix, write_owner,
 };
 use crate::sftp::{Sftp, base_name, is_eof, server_error};
 
@@ -175,6 +175,8 @@ pub(in crate::sftp) async fn open_write(
         _ => None,
     };
     let (part, handle, offset, owner) = if let Some(kept) = kept {
+        // A resumed part file is now this run's to discard.
+        write_owner(&record, job.owner).await?;
         kept
     } else {
         if let Some((_, (old, _, _))) = &recorded
@@ -182,7 +184,7 @@ pub(in crate::sftp) async fn open_write(
         {
             let _ = sftp.raw.remove(old.as_str()).await;
         }
-        fresh_part(&sftp, &job.to, &record, &part_record, &now).await?
+        fresh_part(&sftp, (&job.to, job.owner), &record, &part_record, &now).await?
     };
     let existing_mode = existing
         .filter(|e| !e.is_symlink())
@@ -230,6 +232,17 @@ impl Writer {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The copy is over, in place or removed: no part file or record is
+    /// left to keep, and an abort has nothing to do. A copy that fails
+    /// before this point keeps its part file for [`RemoteWrite::abort`]
+    /// to keep or remove.
+    async fn forget(&self) {
+        let _ = remove_if_file(&self.record).await;
+        let _ = remove_if_file(&self.part_record).await;
+        let _ = remove_if_file(&owner_path(&self.record)).await;
+        self.ended.store(true, Ordering::Relaxed);
+    }
+
     async fn save(&self) -> std::io::Result<()> {
         let (part, owner) = {
             let slot = self.slot();
@@ -272,7 +285,7 @@ impl RemoteWrite for Writer {
             }
             let (part, handle, _, owner) = fresh_part(
                 &self.sftp,
-                &self.job.to,
+                (&self.job.to, self.job.owner),
                 &self.record,
                 &self.part_record,
                 &self.now,
@@ -313,7 +326,6 @@ impl RemoteWrite for Writer {
 
     fn finish(&self, meta: CopyMeta) -> BoxFuture<'_, Result<(), SftpError>> {
         Box::pin(async move {
-            self.ended.store(true, Ordering::Relaxed);
             let (part, handle) = {
                 let slot = self.slot();
                 (slot.part.clone(), slot.handle.clone())
@@ -360,12 +372,10 @@ impl RemoteWrite for Writer {
                 // A file appeared there meanwhile: SFTP 3's rename does not
                 // replace it, and neither does this.
                 let _ = self.sftp.raw.remove(part.as_str()).await;
-                let _ = remove_if_file(&self.record).await;
-                let _ = remove_if_file(&self.part_record).await;
+                self.forget().await;
                 return Err(SftpError::Exists(self.job.to.clone()));
             }
-            let _ = remove_if_file(&self.record).await;
-            let _ = remove_if_file(&self.part_record).await;
+            self.forget().await;
             Ok(())
         })
     }
@@ -388,8 +398,7 @@ impl RemoteWrite for Writer {
                 if is_part_name(&part, &self.job.to) {
                     let _ = self.sftp.raw.remove(part.as_str()).await;
                 }
-                let _ = remove_if_file(&self.record).await;
-                let _ = remove_if_file(&self.part_record).await;
+                self.forget().await;
             }
         })
     }

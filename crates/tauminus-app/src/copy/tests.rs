@@ -37,6 +37,7 @@ fn job(from: &str, to: &str) -> HostCopy {
         overwrite: true,
         state: "/state".into(),
         resume: true,
+        owner: 0,
     }
 }
 
