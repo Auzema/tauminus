@@ -170,6 +170,21 @@ impl HostPath {
         }
     }
 
+    /// How many names lie below the root: 0 for `/`, `C:\` and
+    /// `\\server\share`. Of two paths that contain a third, the deeper is
+    /// the nearer. O(length).
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        let below = match self.family {
+            OsFamily::Posix => self.text.as_str(),
+            OsFamily::Windows => &self.text[self.root_len().min(self.text.len())..],
+        };
+        below
+            .split(self.separator())
+            .filter(|s| !s.is_empty())
+            .count()
+    }
+
     /// Whether this path is `root` or lies under it, compared on directory
     /// boundaries: `/srv/app2` is not within `/srv/app`. O(length).
     #[must_use]
