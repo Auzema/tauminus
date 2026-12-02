@@ -414,6 +414,10 @@ export function SettingsDialog({
   const resetGroup = (g: GroupId) => {
     const forHost = hostId;
     setAsking(false);
+    // The drafts this reset is meant to clear are the ones there when it was asked for.
+    const meant = Object.entries(pending).filter(
+      ([, v]) => v.host === forHost && catalog.some((e) => e.id === v.id && e.group === g),
+    );
     send(forHost, () => client.resetGroup(g, forHost)).then(
       (list) => {
         if (!resetApplied(list, g, forHost)) {
@@ -421,14 +425,12 @@ export function SettingsDialog({
           setStatus(`Could not reset ${groupLabel(g)}. The store was busy and did not apply it.`);
           return;
         }
-        setPending((p) =>
-          Object.fromEntries(
-            Object.entries(p).filter(
-              ([, v]) =>
-                !(v.host === forHost && catalog.some((e) => e.id === v.id && e.group === g)),
-            ),
-          ),
-        );
+        setPending((now) => {
+          const next = { ...now };
+          // A draft staged or changed while the reset was saving stays.
+          for (const [key, v] of meant) if (next[key]?.value === v.value) delete next[key];
+          return next;
+        });
         setStatus(
           forHost === undefined
             ? `${groupLabel(g)} reset to defaults. Host overrides kept.`

@@ -460,3 +460,51 @@ describe("Discard", () => {
     await expect.element(screen.getByText("Not applied yet")).not.toBeInTheDocument();
   });
 });
+
+async function openWithReset(resetGate: { promise: Promise<void> }) {
+  const real = fakeSettings();
+  await real.set("workspace.railLabels", false);
+  const client: SettingsClient = {
+    ...real,
+    resetGroup: async (g, h) => {
+      await resetGate.promise;
+      return real.resetGroup(g, h);
+    },
+  };
+  return render(
+    <SettingsDialog client={client} hosts={HOSTS} group="workspace" onClose={() => undefined} />,
+  );
+}
+
+describe("drafts and Reset group", () => {
+  it("keeps a draft staged while the reset is saving", async () => {
+    const held = gate();
+    const screen = await openWithReset(held);
+    await screen.getByRole("button", { name: "Reset group" }).click();
+    await screen.getByRole("button", { name: "Reset", exact: true }).click();
+    await screen.getByRole("button", { name: "On launch" }).click();
+    await screen.getByRole("option", { name: "New local terminal" }).click();
+    await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+    held.resolve();
+    await expect
+      .element(screen.getByText("Workspace & navigation reset to defaults. Host overrides kept."))
+      .toBeVisible();
+    await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+    await expect.element(screen.getByText("1 change not applied", { exact: false })).toBeVisible();
+  });
+
+  it("clears a draft staged before the click", async () => {
+    const held = gate();
+    const screen = await openWithReset(held);
+    await screen.getByRole("button", { name: "On launch" }).click();
+    await screen.getByRole("option", { name: "New local terminal" }).click();
+    await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+    await screen.getByRole("button", { name: "Reset group" }).click();
+    await screen.getByRole("button", { name: "Reset", exact: true }).click();
+    held.resolve();
+    await expect
+      .element(screen.getByText("Workspace & navigation reset to defaults. Host overrides kept."))
+      .toBeVisible();
+    await expect.element(screen.getByText("Not applied yet")).not.toBeInTheDocument();
+  });
+});
