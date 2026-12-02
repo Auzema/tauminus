@@ -15,6 +15,11 @@ export class PalettePage {
     return this.page.getByPlaceholder("Type a command");
   }
 
+  /** Every command the palette lists, one option each. */
+  get options(): Locator {
+    return this.page.getByRole("option");
+  }
+
   /** Opens the palette with its shortcut. */
   async open(): Promise<void> {
     await this.page.keyboard.press("Control+Shift+P");

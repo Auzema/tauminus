@@ -763,3 +763,55 @@ fn settings_commands_run_against_the_managed_state() {
         json!({"bool": false})
     );
 }
+
+/// First launch in an empty config directory, through the real composition
+/// root and the real adapters. Nothing is faked: `state.db` is a SQLite file,
+/// the other two are the JSON stores' files. ADR 0042 keeps the ADR 0005
+/// pattern for `settings.json` and `projects.json`: a missing file reads as an
+/// empty document and the file is written with the first change. So only
+/// `state.db` exists after launch; each JSON file exists after its first write.
+#[test]
+fn state_db_exists_after_launch_and_each_json_file_after_its_first_write() {
+    let (app, dir) = app("first-launch");
+    let config = dir.0.join("config");
+    assert!(config.join("state.db").is_file(), "state.db after open");
+
+    // Nothing written yet: the stores read a missing file as empty.
+    assert!(!config.join("settings.json").exists());
+    assert!(!config.join("projects.json").exists());
+
+    // The user's first change writes settings.json.
+    call(
+        &app,
+        "settings_set",
+        json!({"id": "appearance.theme", "value": {"text": "light"}}),
+    )
+    .unwrap();
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(config.join("settings.json")).unwrap()).unwrap();
+    assert!(settings.is_object(), "settings.json parses: {settings}");
+    assert!(
+        settings.to_string().contains("light"),
+        "settings.json holds the change: {settings}"
+    );
+
+    // The first project writes projects.json.
+    let work = dir.0.join("home/work");
+    std::fs::create_dir_all(&work).unwrap();
+    call(
+        &app,
+        "project_add",
+        json!({"input": {"host": null, "path": work.to_str().unwrap(), "name": "Work"}}),
+    )
+    .unwrap();
+    let projects: Value =
+        serde_json::from_slice(&std::fs::read(config.join("projects.json")).unwrap()).unwrap();
+    assert!(
+        projects.to_string().contains("Work"),
+        "projects.json holds the project: {projects}"
+    );
+
+    // state.db is a SQLite database, not an empty placeholder.
+    let head = std::fs::read(config.join("state.db")).unwrap();
+    assert!(head.starts_with(b"SQLite format 3\0"), "state.db header");
+}
