@@ -174,6 +174,8 @@ pub(crate) struct FakeConnection {
     /// One per forward started; closed once its handle drops.
     pub(crate) stops: Mutex<Vec<watch::Receiver<()>>>,
     pub(crate) sftp: Arc<FakeSftp>,
+    /// SFTP sessions opened on this connection.
+    pub(crate) sftp_opens: AtomicUsize,
     pub(crate) busy: Arc<Mutex<HashSet<u16>>>,
     pub(crate) fault: Arc<Mutex<Option<Fault>>>,
     pub(crate) fault_once: Arc<Mutex<Option<Fault>>>,
@@ -211,6 +213,9 @@ pub(crate) struct FakeSftp {
     pub(crate) cut: AtomicUsize,
     /// The server gives no modification time: nothing can resume.
     pub(crate) restart: AtomicBool,
+    /// How long a plan and a discard take, for tests that cancel meanwhile.
+    pub(crate) plan_delay: Mutex<Duration>,
+    pub(crate) discard_delay: Mutex<Duration>,
     pub(crate) plans: Mutex<Vec<crate::ports::TransferJob>>,
     pub(crate) discards: Mutex<Vec<crate::ports::TransferJob>>,
 }
@@ -362,7 +367,9 @@ impl crate::ports::SftpPort for FakeSftp {
         };
         let part = *self.part.lock().unwrap();
         let total = self.total();
+        let delay = *self.plan_delay.lock().unwrap();
         Box::pin(async move {
+            tokio::time::sleep(delay).await;
             Ok(match part {
                 Some(offset)
                     if resume
@@ -380,9 +387,13 @@ impl crate::ports::SftpPort for FakeSftp {
         &'a self,
         job: &'a crate::ports::TransferJob,
     ) -> BoxFuture<'a, Result<(), crate::ports::SftpError>> {
-        self.discards.lock().unwrap().push(job.clone());
-        *self.part.lock().unwrap() = None;
-        Box::pin(async { Ok(()) })
+        let delay = *self.discard_delay.lock().unwrap();
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            self.discards.lock().unwrap().push(job.clone());
+            *self.part.lock().unwrap() = None;
+            Ok(())
+        })
     }
 }
 
@@ -505,6 +516,7 @@ impl SshConnection for FakeConnection {
     }
 
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn crate::ports::SftpPort>, ConnectError>> {
+        self.sftp_opens.fetch_add(1, Ordering::SeqCst);
         let sftp = Arc::clone(&self.sftp) as Arc<dyn crate::ports::SftpPort>;
         Box::pin(async move { Ok(sftp) })
     }

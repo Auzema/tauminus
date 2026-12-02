@@ -148,6 +148,11 @@ struct Item {
     key: String,
     /// `key` is in `writing`.
     holding: bool,
+    /// A worker has started it at least once, so part files may exist.
+    ran: bool,
+    /// The last session its worker had, kept to discard part files. It may
+    /// be dead: a download's part files are local.
+    last: Option<Arc<dyn SftpPort>>,
 }
 
 #[derive(Default)]
@@ -162,6 +167,10 @@ struct State {
     writing: HashSet<String>,
     /// Hosts whose login was refused or cancelled, with the error.
     refused: HashMap<HostId, String>,
+    /// Sessions a worker left for the next transfer of the host, for
+    /// [`IDLE_AFTER`]. A transfer starting takes one instead of opening
+    /// another, so a folder of small files pays the open once per slot.
+    idle: HashMap<HostId, Vec<Arc<dyn SftpPort>>>,
     /// One login at a time per host, so a refusal is seen by the workers
     /// that waited behind it.
     gates: HashMap<HostId, Arc<tokio::sync::Mutex<()>>>,
@@ -214,6 +223,10 @@ impl Files {
     /// once; a lowered one stops nothing and holds the next item back until
     /// fewer than that run. A smaller history drops the oldest rows.
     pub fn set_limits(&self, limits: TransferLimits) {
+        let limits = TransferLimits {
+            concurrent: limits.concurrent.clamp(1, 8),
+            history_keep: limits.history_keep.min(tauminus_domain::DEFAULT_HISTORY),
+        };
         {
             let mut state = self.inner.lock();
             state.limits = limits;
@@ -433,8 +446,12 @@ impl Files {
     /// Cancels each of `transfers`, a group, and returns how many were
     /// still cancellable.
     pub fn cancel_many(&self, transfers: &[u64]) -> usize {
+        // A group is at most the items there can be.
+        let mut seen = HashSet::new();
         transfers
             .iter()
+            .take(2 * MAX_QUEUED)
+            .filter(|id| seen.insert(**id))
             .filter(|id| cancel_one(&self.inner, **id))
             .count()
     }
@@ -546,6 +563,8 @@ impl Files {
                     note: None,
                     key,
                     holding: true,
+                    ran: false,
+                    last: None,
                 },
             );
             id
@@ -611,7 +630,7 @@ fn signal(state: &mut State, id: u64) {
 
 /// Cancels one item. A running one stops and discards on its way out; one
 /// that holds no worker is Cancelled at once and its part files go in the
-/// background.
+/// background, with its target kept busy until they are gone.
 fn cancel_one(inner: &Arc<Inner>, id: u64) -> bool {
     let discard = {
         let mut state = inner.lock();
@@ -624,21 +643,47 @@ fn cancel_one(inner: &Arc<Inner>, id: u64) -> bool {
                 None
             }
             TransferEffect::Discard => {
-                release(&mut state, id);
+                let job = take_for_discard(&mut state, id);
                 prune(&mut state);
-                state.items.get_mut(&id).map(|i| {
-                    i.note = None;
-                    i.target.clone()
-                })
+                job
             }
             TransferEffect::None => None,
         }
     };
-    if let Some(target) = discard {
+    if let Some((target, key, hint)) = discard {
         let inner = Arc::clone(inner);
-        tokio::spawn(async move { discard_target(&inner, &target, None).await });
+        tokio::spawn(async move {
+            discard_target(&inner, &target, hint.as_ref()).await;
+            inner.lock().writing.remove(&key);
+        });
     }
     true
+}
+
+/// A job to discard, the target key to free after, and the last session.
+type Discard = (Target, String, Option<Arc<dyn SftpPort>>);
+
+/// What a cancelled item without a worker needs to remove its part files:
+/// its job, the target it keeps busy until then, and its last session.
+/// `None` when there is nothing of its own to remove: it never ran, or
+/// another transfer uses the same files now.
+fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
+    let item = state.items.get_mut(&id)?;
+    item.note = None;
+    let (ran, held) = (item.ran, item.holding);
+    let key = item.key.clone();
+    let taken = (item.target.clone(), item.last.clone());
+    if held {
+        // The discard task frees the key when it is done.
+        item.holding = false;
+        if !ran {
+            state.writing.remove(&key);
+            return None;
+        }
+    } else if !ran || !state.writing.insert(key.clone()) {
+        return None;
+    }
+    Some((taken.0, key, taken.1))
 }
 
 /// Starts queued items while fewer than the limit run.
@@ -668,6 +713,7 @@ fn pump(inner: &Arc<Inner>) {
             };
             item.stop = Some(stop);
             item.note = None;
+            item.ran = true;
             runs.push(Run {
                 id,
                 target,
@@ -678,7 +724,14 @@ fn pump(inner: &Arc<Inner>) {
     }
     for run in runs {
         let inner = Arc::clone(inner);
-        tokio::spawn(work(inner, run));
+        let id = run.id;
+        let worker = tokio::spawn(work(Arc::clone(&inner), run));
+        // A worker that panics would keep its slot for good.
+        tokio::spawn(async move {
+            if worker.await.is_err() {
+                rescue(&inner, id);
+            }
+        });
     }
 }
 
@@ -717,46 +770,113 @@ async fn work(inner: Arc<Inner>, run: Run) {
             }
         }
     };
-    let (kind, finished_ok) = {
-        let state = inner.lock();
+    let finished_ok = {
         let progress = *run.progress.borrow();
-        (
-            state.machine.stop_of(run.id),
-            progress.done >= progress.total,
-        )
+        progress.done >= progress.total
     };
-    let outcome = match ended {
+    let mut outcome = match ended {
         Ended::Ran(Ok(_)) if finished_ok => TransferOutcome::Done,
         Ended::Ran(Ok(_)) => TransferOutcome::Failed("the file arrived incomplete".to_owned()),
         Ended::Ran(Err(SftpError::Cancelled)) => TransferOutcome::Stopped,
-        // A stop was asked and something else went wrong meanwhile: the
-        // user wanted it stopped.
-        Ended::Ran(Err(_)) if kind.is_some() => TransferOutcome::Stopped,
         Ended::Ran(Err(error)) => TransferOutcome::Failed(error.to_string()),
         Ended::Failed(cause) | Ended::Refused(cause) => TransferOutcome::Failed(cause),
     };
-    let mut resume = None;
-    if matches!(outcome, TransferOutcome::Stopped) && kind == Some(TransferStop::Cancel) {
-        discard_target(&inner, &run.target, last.as_ref()).await;
-    } else if !matches!(outcome, TransferOutcome::Done)
-        && let Some(session) = &last
-    {
-        resume = session.resume_plan(&run.target.job).await.ok();
-    }
-    {
+    // What a resume would do, asked while the session is at hand, unless
+    // the item is on its way to be cancelled and has no use for it.
+    let cancelling = inner.lock().machine.stop_of(run.id) == Some(TransferStop::Cancel);
+    let plan = match &last {
+        Some(session) if !cancelling && !matches!(outcome, TransferOutcome::Done) => {
+            session.resume_plan(&run.target.job).await.ok()
+        }
+        _ => None,
+    };
+    // The stop is read where the move is made, so a cancel that arrives
+    // while this runs is seen. A stop was asked and something else went
+    // wrong meanwhile: the user wanted it stopped.
+    let status = {
         let mut state = inner.lock();
-        let ended_as = state.machine.finish(run.id, outcome);
+        if matches!(outcome, TransferOutcome::Failed(_)) && state.machine.stop_of(run.id).is_some()
+        {
+            outcome = TransferOutcome::Stopped;
+        }
+        let status = state.machine.finish(run.id, outcome);
         if let Some(item) = state.items.get_mut(&run.id) {
             item.stop = None;
             item.note = None;
-            item.resume = resume;
+            item.resume = plan;
+            item.last.clone_from(&last);
         }
-        if ended_as.is_ok_and(|s| s != TransferStatus::Paused) {
+        status.ok()
+    };
+    // A session that ended cleanly serves the next transfer of the host.
+    if let Some(session) = sftp {
+        keep_idle(&inner, &run.target.host, session);
+    }
+    // The slot is free. A cancelled item still holds its target while its
+    // part files go.
+    if status == Some(TransferStatus::Cancelled) {
+        discard_target(&inner, &run.target, last.as_ref()).await;
+    }
+    {
+        let mut state = inner.lock();
+        if status.is_some_and(|s| s != TransferStatus::Paused) {
             release(&mut state, run.id);
         }
         prune(&mut state);
     }
     pump(&inner);
+}
+
+/// Frees the slot and fails the item of a worker that panicked.
+fn rescue(inner: &Arc<Inner>, id: u64) {
+    {
+        let mut state = inner.lock();
+        let outcome = TransferOutcome::Failed("the transfer stopped unexpectedly".to_owned());
+        if state.machine.finish(id, outcome).is_ok() {
+            if let Some(item) = state.items.get_mut(&id) {
+                item.stop = None;
+            }
+            release(&mut state, id);
+        }
+        prune(&mut state);
+    }
+    pump(inner);
+}
+
+/// How long a session waits for the next transfer of its host.
+#[cfg(not(test))]
+const IDLE_AFTER: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const IDLE_AFTER: Duration = Duration::from_millis(200);
+
+/// Leaves `session` for the next transfer of `host`, at most 8 per host,
+/// and closes it by dropping it after [`IDLE_AFTER`].
+fn keep_idle(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
+    {
+        let mut state = inner.lock();
+        let pool = state.idle.entry(host.clone()).or_default();
+        if pool.len() >= 8 {
+            return;
+        }
+        pool.push(Arc::clone(&session));
+    }
+    let inner = Arc::clone(inner);
+    let host = host.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(IDLE_AFTER).await;
+        let mut state = inner.lock();
+        if let Some(pool) = state.idle.get_mut(&host) {
+            pool.retain(|s| !Arc::ptr_eq(s, &session));
+            if pool.is_empty() {
+                state.idle.remove(&host);
+            }
+        }
+    });
+}
+
+/// An idle session of `host`, if one waits.
+fn take_idle(inner: &Inner, host: &HostId) -> Option<Arc<dyn SftpPort>> {
+    inner.lock().idle.get_mut(host)?.pop()
 }
 
 /// How often a running transfer's byte count is sampled for its speed.
@@ -784,7 +904,15 @@ async fn attempt(
 ) -> Ended {
     let mut cancelled = run.cancel.clone();
     let mut why = SftpError::Closed.to_string();
-    for wait in RETRY_AFTER.iter().map(Some).chain([None]) {
+    // A session another transfer left may have died since: it costs no try.
+    let mut pooled = false;
+    if let Some(session) = take_idle(inner, &run.target.host) {
+        *sftp = Some(Arc::clone(&session));
+        *last = Some(session);
+        pooled = true;
+    }
+    let mut waits = RETRY_AFTER.iter();
+    loop {
         let verdict = inner.lock().refused.get(&run.target.host).cloned();
         if let Some(cause) = verdict {
             return Ended::Refused(cause);
@@ -828,11 +956,16 @@ async fn attempt(
                 Err(SftpError::Closed) => {
                     *sftp = None;
                     why = SftpError::Closed.to_string();
+                    if pooled {
+                        pooled = false;
+                        continue;
+                    }
                 }
                 other => return Ended::Ran(other),
             }
         }
-        let Some(wait) = wait else { break };
+        pooled = false;
+        let Some(wait) = waits.next() else { break };
         set_note(
             inner,
             run.id,
@@ -917,12 +1050,13 @@ fn refuse(inner: &Arc<Inner>, host: &HostId, cause: &str) {
             release(&mut state, id);
         }
     }
-    prune(&mut state);
 }
 
 /// Removes the part files of a transfer that will not run again, through
-/// `hint` or a session of its own. What cannot be reached stays for the
-/// next transfer of the same file to resume or replace.
+/// `hint`, a browse session of the host, or a connection that is live now.
+/// It never logs in or asks: a cancel must not start a prompt, and what
+/// cannot be reached stays for the next transfer of the same file to
+/// resume or replace.
 async fn discard_target(inner: &Arc<Inner>, target: &Target, hint: Option<&Arc<dyn SftpPort>>) {
     if let Some(session) = hint
         && !matches!(session.discard(&target.job).await, Err(SftpError::Closed))
@@ -940,7 +1074,9 @@ async fn discard_target(inner: &Arc<Inner>, target: &Target, hint: Option<&Arc<d
     {
         return;
     }
-    if let Ok(session) = open_session(inner, target).await {
+    if let Some(connection) = inner.connections.live(&target.login)
+        && let Ok(session) = connection.open_sftp().await
+    {
         let _ = session.discard(&target.job).await;
     }
 }

@@ -160,6 +160,12 @@ impl Connections {
         Ok(connection)
     }
 
+    /// The live connection for `login`, if there is one. It never logs in
+    /// and never asks the user anything.
+    pub fn live(&self, login: &Login) -> Option<Arc<dyn SshConnection>> {
+        self.find(login)
+    }
+
     /// Keeps `connection` for reuse; the newest one for a host wins.
     fn offer(&self, login: &Login, connection: &Arc<dyn SshConnection>) {
         self.lock().insert(
