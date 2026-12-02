@@ -511,6 +511,11 @@ impl HeadGate {
         matches!(self.state, State::Head)
     }
 
+    /// True while the head of a request is partly held.
+    pub fn head_pending(&self) -> bool {
+        matches!(self.state, State::Head) && !self.held.is_empty()
+    }
+
     /// True between two requests: a head collecting with nothing held after
     /// at least one request.
     pub fn between_requests(&self) -> bool {

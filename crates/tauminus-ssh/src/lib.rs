@@ -19,6 +19,7 @@ mod host_keys;
 pub mod known_hosts;
 mod pipe;
 mod ports;
+mod preview;
 mod rejected;
 mod sftp;
 mod sk;
@@ -48,6 +49,7 @@ pub use auth::AgentSource;
 pub use config::OpenSshConfig;
 pub use host_keys::HostKeyStore;
 pub use ports::OsPorts;
+pub use preview::start_local_preview;
 
 use crate::connection::{Alarm, Connection};
 use crate::known_hosts::KnownHosts;

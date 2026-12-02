@@ -156,6 +156,156 @@ pub(crate) enum PipeError {
     /// The server closed the channel; not a failure, but it ends both ways.
     #[error("the channel closed")]
     Closed,
+    /// A preview's head rules ended the connection.
+    #[error("the request was refused")]
+    Refused(tauminus_domain::Stop),
+    /// The service answered a plain request with TLS.
+    #[error("the service answered with TLS")]
+    Tls,
+}
+
+/// The far end's side of a pipe that is read: SSH channel messages, or a
+/// TCP stream's bytes as the same messages.
+pub(crate) trait RemoteRead: Send {
+    fn wait(&mut self) -> impl Future<Output = Option<ChannelMsg>> + Send;
+}
+
+/// The far end's side of a pipe that is written.
+pub(crate) trait RemoteWrite: Send {
+    fn data(&mut self, bytes: bytes::Bytes) -> impl Future<Output = Result<(), PipeError>> + Send;
+    fn eof(&mut self) -> impl Future<Output = Result<(), PipeError>> + Send;
+    fn close(&mut self) -> impl Future<Output = ()> + Send;
+}
+
+impl RemoteRead for russh::ChannelReadHalf {
+    async fn wait(&mut self) -> Option<ChannelMsg> {
+        russh::ChannelReadHalf::wait(self).await
+    }
+}
+
+impl RemoteWrite for russh::ChannelWriteHalf<Msg> {
+    async fn data(&mut self, bytes: bytes::Bytes) -> Result<(), PipeError> {
+        Ok(self.data_bytes(bytes).await?)
+    }
+
+    async fn eof(&mut self) -> Result<(), PipeError> {
+        Ok(russh::ChannelWriteHalf::eof(self).await?)
+    }
+
+    async fn close(&mut self) {
+        let _ = russh::ChannelWriteHalf::close(self).await;
+    }
+}
+
+/// A TCP stream read as channel messages: data, then EOF, then close.
+pub(crate) struct TcpRead {
+    half: tokio::net::tcp::OwnedReadHalf,
+    state: u8,
+}
+
+/// A TCP stream written as a channel is.
+pub(crate) struct TcpWrite(tokio::net::tcp::OwnedWriteHalf);
+
+/// Splits a TCP stream into the two halves of a [`RemoteRead`] and
+/// [`RemoteWrite`].
+pub(crate) fn tcp_halves(stream: TcpStream) -> (TcpRead, TcpWrite) {
+    let (read, write) = stream.into_split();
+    (
+        TcpRead {
+            half: read,
+            state: 0,
+        },
+        TcpWrite(write),
+    )
+}
+
+impl RemoteRead for TcpRead {
+    async fn wait(&mut self) -> Option<ChannelMsg> {
+        match self.state {
+            0 => {
+                let mut buffer = bytes::BytesMut::with_capacity(CHUNK);
+                match self.half.read_buf(&mut buffer).await {
+                    Ok(n) if n > 0 => Some(ChannelMsg::Data {
+                        data: buffer.freeze(),
+                    }),
+                    _ => {
+                        self.state = 1;
+                        Some(ChannelMsg::Eof)
+                    }
+                }
+            }
+            1 => {
+                self.state = 2;
+                Some(ChannelMsg::Close)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl RemoteWrite for TcpWrite {
+    async fn data(&mut self, bytes: bytes::Bytes) -> Result<(), PipeError> {
+        Ok(self.0.write_all(&bytes).await?)
+    }
+
+    async fn eof(&mut self) -> Result<(), PipeError> {
+        Ok(self.0.shutdown().await?)
+    }
+
+    async fn close(&mut self) {
+        let _ = self.0.shutdown().await;
+    }
+}
+
+/// How long a preview connection may go without a complete request head.
+pub(crate) const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a preview connection may sit between requests with no bytes
+/// in either direction.
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// When a connection last moved bytes in either direction, in milliseconds
+/// since it started.
+pub(crate) struct Activity {
+    started: tokio::time::Instant,
+    last: AtomicU64,
+}
+
+impl Activity {
+    pub(crate) fn new() -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last.fetch_max(ms, Ordering::Relaxed);
+    }
+
+    fn last(&self) -> tokio::time::Instant {
+        self.started + Duration::from_millis(self.last.load(Ordering::Relaxed))
+    }
+}
+
+/// What a preview connection adds to a pipe (ADR 0046): the head rules on
+/// what the page sends, a look at the first reply, and the limits on a
+/// peer that sends nothing.
+pub(crate) struct Hooks {
+    pub(crate) gate: Arc<Mutex<tauminus_domain::HeadGate>>,
+    /// Bytes the gate already passed, to send before anything else.
+    pub(crate) initial: Vec<bytes::Bytes>,
+    /// What ended the connection in the same read that held the first
+    /// head: refused once `initial` is sent.
+    pub(crate) pending: Option<tauminus_domain::Stop>,
+    pub(crate) status: Arc<watch::Sender<tauminus_app::PreviewStatus>>,
+    pub(crate) activity: Arc<Activity>,
+}
+
+impl Hooks {
+    fn gate(&self) -> std::sync::MutexGuard<'_, tauminus_domain::HeadGate> {
+        self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Runs until both sides have finished, either side fails, or `stop`
@@ -164,42 +314,51 @@ pub(crate) enum PipeError {
 /// for falling behind gets a reset, not a FIN, so it cannot take the bytes
 /// it got for the whole stream.
 pub(crate) async fn pipe(
-    mut peer: TcpStream,
+    peer: TcpStream,
     channel: Channel<Msg>,
     ledger: Arc<Ledger>,
-    mut stop: watch::Receiver<()>,
+    stop: watch::Receiver<()>,
 ) -> Result<(), PipeError> {
-    let result = run(&mut peer, channel, &ledger, &mut stop).await;
+    let (from_server, to_server) = channel.split();
+    pipe_with(peer, from_server, to_server, ledger, stop, None).await
+}
+
+/// [`pipe`] over any far end, with the preview hooks when given.
+pub(crate) async fn pipe_with<R: RemoteRead, W: RemoteWrite>(
+    mut peer: TcpStream,
+    from_server: R,
+    to_server: W,
+    ledger: Arc<Ledger>,
+    mut stop: watch::Receiver<()>,
+    hooks: Option<Hooks>,
+) -> Result<(), PipeError> {
+    let result = run(
+        &mut peer,
+        from_server,
+        to_server,
+        &ledger,
+        &mut stop,
+        hooks.as_ref(),
+    )
+    .await;
     if result.as_ref().is_err_and(PipeError::reset_peer) {
         let _ = peer.set_zero_linger();
     }
     result
 }
 
-async fn run(
+async fn run<R: RemoteRead, W: RemoteWrite>(
     peer: &mut TcpStream,
-    channel: Channel<Msg>,
+    mut from_server: R,
+    mut to_server: W,
     ledger: &Ledger,
     stop: &mut watch::Receiver<()>,
+    hooks: Option<&Hooks>,
 ) -> Result<(), PipeError> {
     let member = ledger.join();
     let me = &member.holder;
     let (mut from_peer, mut to_peer) = peer.split();
-    let (mut from_server, to_server) = channel.split();
-    let up = async {
-        // Read straight into owned bytes that russh slices into packets
-        // without copying them again.
-        let mut buffer = bytes::BytesMut::with_capacity(CHUNK);
-        loop {
-            buffer.reserve(CHUNK);
-            let read = from_peer.read_buf(&mut buffer).await?;
-            if read == 0 {
-                to_server.eof().await?;
-                return Ok::<_, PipeError>(());
-            }
-            to_server.data_bytes(buffer.split().freeze()).await?;
-        }
-    };
+    let up = up_loop(&mut from_peer, &mut to_server, hooks);
     // One task reads the channel and writes the peer, picking whichever is
     // ready: no hand-off between tasks per packet. Unbiased, so neither
     // side starves the other.
@@ -225,6 +384,13 @@ async fn run(
                     // Empty data carries nothing; a second EOF means nothing.
                     Some(ChannelMsg::Data { data }) if data.is_empty() => {}
                     Some(ChannelMsg::Data { data }) => {
+                        if let Some(hooks) = hooks {
+                            hooks.activity.touch();
+                            if hooks.gate().upstream(&data) == tauminus_domain::Reply::Tls {
+                                return Err(PipeError::Tls);
+                            }
+                            hooks.status.send_if_modified(|s| s.failure.take().is_some());
+                        }
                         let cost = data.len().max(MESSAGE_COST);
                         if me.buffered.fetch_add(cost, Ordering::Relaxed) + cost > MAX_BUFFERED {
                             return Err(PipeError::Behind);
@@ -269,10 +435,145 @@ async fn run(
         _ = stop.changed() => Ok(()),
         () = me.evict.notified() => Err(PipeError::Evicted),
     };
-    let _ = to_server.close().await;
+    to_server.close().await;
     match result {
         Err(PipeError::Closed) => Ok(()),
         other => other,
+    }
+}
+
+/// The page's bytes to the far end, through the head rules when there are
+/// any.
+async fn up_loop<W: RemoteWrite>(
+    from_peer: &mut tokio::net::tcp::ReadHalf<'_>,
+    to_server: &mut W,
+    hooks: Option<&Hooks>,
+) -> Result<(), PipeError> {
+    if let Some(hooks) = hooks {
+        for first in &hooks.initial {
+            to_server.data(first.clone()).await?;
+        }
+        if let Some(stop) = &hooks.pending {
+            return refused(hooks, to_server, stop.clone()).await;
+        }
+    }
+    // The head limit runs from the first byte of a head, or from the
+    // start of the connection while nothing was sent.
+    let mut head_since = tokio::time::Instant::now();
+    // Read straight into owned bytes that russh slices into packets
+    // without copying them again.
+    let mut buffer = bytes::BytesMut::with_capacity(CHUNK);
+    loop {
+        buffer.reserve(CHUNK);
+        // A head that starts with these bytes starts its clock.
+        let fresh = hooks.is_some_and(|h| !h.gate().head_pending());
+        let read = match hooks.and_then(|h| limit(h, head_since)) {
+            None => from_peer.read_buf(&mut buffer).await?,
+            Some((deadline, class)) => {
+                let Ok(read) =
+                    tokio::time::timeout_at(deadline, from_peer.read_buf(&mut buffer)).await
+                else {
+                    // The other direction may have moved bytes since.
+                    if class == Limit::Idle
+                        && hooks.is_some_and(|h| {
+                            h.activity.last() + IDLE_TIMEOUT > tokio::time::Instant::now()
+                        })
+                    {
+                        continue;
+                    }
+                    let stop = timed_out();
+                    count_refusal(&hooks.expect("limits come from hooks").status, &stop);
+                    return Err(PipeError::Refused(stop));
+                };
+                read?
+            }
+        };
+        if read == 0 {
+            to_server.eof().await?;
+            return Ok(());
+        }
+        let Some(hooks) = hooks else {
+            to_server.data(buffer.split().freeze()).await?;
+            continue;
+        };
+        hooks.activity.touch();
+        let bytes = buffer.split().freeze();
+        let fed = hooks.gate().feed(&bytes);
+        for piece in fed.send {
+            let piece = match piece {
+                tauminus_domain::Piece::Held(held) => bytes::Bytes::from(held),
+                tauminus_domain::Piece::Input(range) => bytes.slice(range),
+            };
+            to_server.data(piece).await?;
+        }
+        if let Some(stop) = fed.stop {
+            return refused(hooks, to_server, stop).await;
+        }
+        if fresh {
+            head_since = tokio::time::Instant::now();
+        }
+    }
+}
+
+/// How long the host may take to finish answering what it was sent before
+/// the page's next bytes were refused.
+const REFUSED_LINGER: Duration = Duration::from_secs(30);
+
+/// Counts a refusal in the preview's status.
+pub(crate) fn count_refusal(
+    status: &watch::Sender<tauminus_app::PreviewStatus>,
+    stop: &tauminus_domain::Stop,
+) {
+    status.send_modify(|s| {
+        if let Some(class) = stop.class {
+            s.refused[class.index()] += 1;
+        }
+        if let Some(host) = &stop.host {
+            s.last_host = Some(host.clone());
+        }
+    });
+}
+
+/// The page sent bytes the gate refuses, after earlier bytes went to the
+/// host. No reply is inserted, since the host may be answering the earlier
+/// request. The host gets EOF, so it finishes that answer and closes, and
+/// the connection ends with it, or after [`REFUSED_LINGER`].
+async fn refused<W: RemoteWrite>(
+    hooks: &Hooks,
+    to_server: &mut W,
+    stop: tauminus_domain::Stop,
+) -> Result<(), PipeError> {
+    count_refusal(&hooks.status, &stop);
+    to_server.eof().await?;
+    tokio::time::sleep(REFUSED_LINGER).await;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    Head,
+    Idle,
+}
+
+/// The time the next read from the page may take, if the gate limits it:
+/// 10 s from the first byte of a head, 120 s between requests. A body, an
+/// upgraded connection and an upgrade waiting for its answer have none.
+fn limit(hooks: &Hooks, head_since: tokio::time::Instant) -> Option<(tokio::time::Instant, Limit)> {
+    let gate = hooks.gate();
+    if !gate.collecting_head() {
+        None
+    } else if gate.between_requests() {
+        Some((hooks.activity.last() + IDLE_TIMEOUT, Limit::Idle))
+    } else {
+        Some((head_since + HEAD_TIMEOUT, Limit::Head))
+    }
+}
+
+fn timed_out() -> tauminus_domain::Stop {
+    tauminus_domain::Stop {
+        class: Some(tauminus_domain::RefusalClass::Timeout),
+        reply: None,
+        host: None,
     }
 }
 

@@ -247,6 +247,14 @@ pub(crate) async fn start(
         Forward::Local { to, .. } => Some(probe_for(Arc::clone(&rule.connection), to.clone())),
         _ => None,
     };
+    // A local rule can also open a preview listener beside its own.
+    let preview = match forward {
+        Forward::Local { to, .. } => Some(crate::preview::starter(
+            Arc::clone(&rule.connection),
+            to.clone(),
+        )),
+        _ => None,
+    };
     let port = match forward {
         Forward::Local { bind, to } => {
             let to = to.clone();
@@ -264,8 +272,12 @@ pub(crate) async fn start(
         Forward::Remote { bind, to } => remote(&rule, *bind, to.clone()).await?,
     };
     let handle = ForwardHandle::new(port, status, stop_tx, finished);
-    Ok(match probe {
+    let handle = match probe {
         Some(probe) => handle.with_probe(probe),
+        None => handle,
+    };
+    Ok(match preview {
+        Some(preview) => handle.with_preview(preview),
         None => handle,
     })
 }
@@ -299,7 +311,7 @@ const BIND_RETRY_EVERY: Duration = Duration::from_millis(50);
 /// A bind that failed, as the error the view acts on: a busy port, a
 /// missing permission, or something else. Never the server's refusal of a
 /// remote rule, which is `Denied`.
-fn bind_error(address: SocketAddr, source: std::io::Error) -> TunnelError {
+pub(crate) fn bind_error(address: SocketAddr, source: std::io::Error) -> TunnelError {
     use std::io::ErrorKind;
     // Windows reports a port another process holds exclusively as access
     // denied (WSAEACCES), so there it reads as a busy port.
@@ -369,7 +381,7 @@ where
 
 /// A listener on exactly `address`: an IPv6 one never takes IPv4 as well,
 /// so loopback's and every interface's two listeners do not collide.
-fn bind_one(address: SocketAddr) -> std::io::Result<TcpListener> {
+pub(crate) fn bind_one(address: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::from_std(bind_socket(address)?.into())
 }
 
