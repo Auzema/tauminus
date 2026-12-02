@@ -68,3 +68,16 @@ test("the interface font chosen in Settings reaches the page and its buttons", a
   ]);
   for (const family of families) expect(family).toContain("Segoe UI");
 });
+
+test("the sidebar footer opens Settings", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("tab").first()).toBeVisible();
+  await page
+    .getByRole("complementary", { name: "Hosts" })
+    .locator("xpath=..")
+    .getByRole("button", { name: "Settings" })
+    .click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(page.getByRole("searchbox", { name: "Search all settings" })).toBeFocused();
+});

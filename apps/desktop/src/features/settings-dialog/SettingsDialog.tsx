@@ -73,6 +73,13 @@ function lay(
   });
 }
 
+/** Whether a reset of group `g` left the scope as asked: defaults in App, no override in a host. */
+function resetApplied(list: readonly SettingView[], g: string, host: string | undefined): boolean {
+  return list
+    .filter((v) => v.group === g && (host === undefined || v.host))
+    .every((v) => (host === undefined ? v.source === "default" : v.source !== "host"));
+}
+
 /** `view` showing `value` as an edit of its scope would leave it. */
 function shown(view: SettingView, value: SettingValue, host: string | undefined): SettingView {
   const source: SettingView["source"] =
@@ -129,6 +136,14 @@ export function SettingsDialog({
     if (initialHost) setHostId(initialHost);
   }
 
+  // A host that is not saved (any more) cannot be a scope: fall back to App and say so.
+  const [gone, setGone] = useState<string>();
+  if (hostId !== undefined && !hosts.some((h) => h.id === hostId)) {
+    setGone(hostId);
+    setHostId(undefined);
+    setPending((p) => Object.fromEntries(Object.entries(p).filter(([, v]) => v.host !== hostId)));
+  }
+
   // What handlers need to read without waiting for a render: the list on
   // screen, the instant edits not yet confirmed, the write queue and the
   // number of the newest read.
@@ -136,6 +151,8 @@ export function SettingsDialog({
   const inflight = useRef(new Map<string, { value: SettingValue; host: string | undefined }>());
   const chain = useRef<Promise<unknown>>(Promise.resolve());
   const newest = useRef<object | undefined>(undefined);
+  /** The drafts an Apply is writing right now, by key: the value each will leave in the store. */
+  const saving = useRef(new Map<string, SettingValue>());
   const [attempt, setAttempt] = useState(0);
 
   const setList = (next: { host: string | undefined; list: SettingView[] }) => {
@@ -237,7 +254,12 @@ export function SettingsDialog({
     clearError(key);
     setStatus("");
     if (view.apply !== "now") {
-      if (value === settingFromSpec(view.value)) dropPending(key);
+      // Compared with what the store will hold: while an Apply writes a value, going back
+      // to the old one is a new change, not a return to nothing.
+      const baseline = saving.current.has(key)
+        ? saving.current.get(key)
+        : settingFromSpec(view.value);
+      if (value === baseline) dropPending(key);
       else setPending((p) => ({ ...p, [key]: { host: hostId, id: entry.id, value } }));
       return;
     }
@@ -269,7 +291,7 @@ export function SettingsDialog({
         settle();
         fail(key, error);
         // Ask what the store holds for this scope; fall back to the value before the edit.
-        client.list(forHost).then(
+        enqueue(() => client.list(forHost)).then(
           (list) => accept(list, forHost),
           () => {
             const here = live.current;
@@ -292,7 +314,12 @@ export function SettingsDialog({
     const key = pendKey(hostId, entry.id);
     clearError(key);
     const forHost = hostId;
-    send(forHost, () => client.override(forHost, entry.id, settingFromSpec(view.value))).catch(
+    send(forHost, () => client.override(forHost, entry.id, settingFromSpec(view.value))).then(
+      (list) => {
+        if (list.find((v) => v.id === entry.id)?.source !== "host") {
+          fail(key, new Error("the store was busy and did not take the change"));
+        }
+      },
       (error: unknown) => fail(key, error),
     );
   };
@@ -303,8 +330,13 @@ export function SettingsDialog({
     clearError(key);
     dropPending(key);
     const forHost = hostId;
-    send(forHost, () => client.clearOverride(forHost, entry.id)).catch((error: unknown) =>
-      fail(key, error),
+    send(forHost, () => client.clearOverride(forHost, entry.id)).then(
+      (list) => {
+        if (list.find((v) => v.id === entry.id)?.source === "host") {
+          fail(key, new Error("the store was busy and did not take the change"));
+        }
+      },
+      (error: unknown) => fail(key, error),
     );
   };
 
@@ -339,6 +371,7 @@ export function SettingsDialog({
     // The batch is the drafts as they are now. A draft staged while it runs is
     // not part of it and stays; so does one whose save failed.
     const batch = Object.entries(pending);
+    for (const [key, p] of batch) saving.current.set(key, p.value);
     const notes = new Set<string>();
     const results = await Promise.all(
       batch.map(async ([key, p]) => {
@@ -358,6 +391,7 @@ export function SettingsDialog({
         }
       }),
     );
+    for (const [key] of batch) saving.current.delete(key);
     const saved = results.filter((r) => r.ok);
     setPending((now) => {
       const next = { ...now };
@@ -381,7 +415,12 @@ export function SettingsDialog({
     const forHost = hostId;
     setAsking(false);
     send(forHost, () => client.resetGroup(g, forHost)).then(
-      () => {
+      (list) => {
+        if (!resetApplied(list, g, forHost)) {
+          // The store answered Busy and did not take it: report what it holds, keep the drafts.
+          setStatus(`Could not reset ${groupLabel(g)}. The store was busy and did not apply it.`);
+          return;
+        }
         setPending((p) =>
           Object.fromEntries(
             Object.entries(p).filter(
@@ -558,13 +597,28 @@ export function SettingsDialog({
         dirty || status ? (
           <>
             <output className="tm-set-foot">
-              {dirty
-                ? `${pendingList.length} ${pendingList.length === 1 ? "change" : "changes"} not applied${needs.length > 0 ? `. ${needs.join(", ")}` : ""}`
-                : status}
+              {status ? <span className="tm-set-status">{status}</span> : null}
+              {dirty ? (
+                <span>
+                  {`${pendingList.length} ${pendingList.length === 1 ? "change" : "changes"} not applied${needs.length > 0 ? `. ${needs.join(", ")}` : ""}`}
+                </span>
+              ) : null}
             </output>
             {dirty ? (
               <>
-                <Button disabled={applying} onClick={() => setPending({})}>
+                <Button
+                  disabled={applying}
+                  onClick={() => {
+                    // The messages belong to the drafts; they go with them.
+                    setErrors((e) => {
+                      const rest = { ...e };
+                      for (const key of Object.keys(pending)) delete rest[key];
+                      return rest;
+                    });
+                    setStatus("");
+                    setPending({});
+                  }}
+                >
                   Discard
                 </Button>
                 <Button variant="primary" busy={applying} onClick={() => void applyAll()}>
@@ -583,7 +637,10 @@ export function SettingsDialog({
             <Select
               aria-label="Settings scope"
               value={hostId ?? ""}
-              onChange={(v) => setHostId(v === "" ? undefined : v)}
+              onChange={(v) => {
+                setGone(undefined);
+                setHostId(v === "" ? undefined : v);
+              }}
               options={[
                 { value: "", label: "App: this computer and synced devices" },
                 ...hosts.map((h) => ({ value: h.id, label: `Host: ${h.name}` })),
@@ -630,6 +687,11 @@ export function SettingsDialog({
             <output className="tm-sr">
               {shownMatches.length}{" "}
               {shownMatches.length === 1 ? "setting matches" : "settings match"}
+            </output>
+          ) : null}
+          {gone ? (
+            <output className="tm-set-note">
+              The host you asked for is no longer saved. Showing App settings.
             </output>
           ) : null}
           {page()}

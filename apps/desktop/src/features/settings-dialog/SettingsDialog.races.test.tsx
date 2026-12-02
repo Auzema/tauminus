@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
 import "@/design/tokens.css";
@@ -255,5 +255,208 @@ describe("Try again", () => {
     );
     await screen.getByRole("button", { name: "Try again" }).click();
     await expect.element(screen.getByText("Interface font")).toBeVisible();
+  });
+});
+
+describe("returning to the previous value while Apply is saving", () => {
+  it("keeps the retyped old value as a new change", async () => {
+    const real = fakeSettings(undefined, DEFS);
+    const first = gate();
+    const client: SettingsClient = {
+      ...real,
+      set: async (id, v) => {
+        if (id === "terminal.scrollback" && v === 20000) await first.promise;
+        return real.set(id, v);
+      },
+    };
+    const screen = await render(
+      <SettingsDialog
+        client={client}
+        hosts={HOSTS}
+        group="terminal"
+        catalog={[...CATALOG, ENTRY]}
+        onClose={() => undefined}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Scrollback lines" });
+    await box.fill("20000");
+    await screen.getByRole("button", { name: "Apply" }).click();
+    await box.fill("10000");
+    await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+    first.resolve();
+    await expect.poll(() => value(real, "terminal.scrollback")).toBe(20000);
+    await expect.element(box).toHaveValue("10000");
+    await expect.element(screen.getByText("1 change not applied")).toBeVisible();
+    await screen.getByRole("button", { name: "Apply" }).click();
+    await expect.poll(() => value(real, "terminal.scrollback")).toBe(10000);
+  });
+});
+
+describe("a recovery read after a refused edit", () => {
+  it("does not undo a density saved while the read is paused", async () => {
+    const real = fakeSettings();
+    const held = gate();
+    const readGate = gate();
+    let pauseNext = false;
+    const client: SettingsClient = {
+      ...real,
+      set: async (id, v) => {
+        if (id === "appearance.theme") await held.promise;
+        return real.set(id, v);
+      },
+      list: async (host) => {
+        const old = await real.list(host);
+        if (pauseNext) {
+          pauseNext = false;
+          await readGate.promise;
+        }
+        return old;
+      },
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await expect.element(screen.getByText("Interface font")).toBeVisible();
+    await screen.getByRole("button", { name: "Theme" }).click();
+    await screen.getByRole("option", { name: "Dark" }).click();
+    pauseNext = true;
+    held.reject(new Error("the file is read only"));
+    await expect.element(screen.getByText("Not saved. the file is read only")).toBeVisible();
+    await screen.getByRole("button", { name: "Density" }).click();
+    await screen.getByRole("option", { name: "Compact" }).click();
+    readGate.resolve();
+    await expect.poll(() => value(real, "appearance.density")).toBe("compact");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(root.getAttribute("data-density")).toBe("compact");
+    expect(root.classList.contains("dark")).toBe(false);
+  });
+});
+
+const settledNothing = (real: SettingsClient): Pick<SettingsClient, "settled"> => ({
+  settled: async () => ({ pending: false, settings: await real.list() }),
+});
+
+describe("Busy that does not commit", () => {
+  it("a group reset reports what the store holds and keeps the drafts", async () => {
+    const real = fakeSettings();
+    await real.set("workspace.railLabels", false);
+    const client: SettingsClient = {
+      ...real,
+      ...settledNothing(real),
+      resetGroup: () => Promise.reject(busy()),
+    };
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} group="workspace" onClose={() => undefined} />,
+    );
+    await screen.getByRole("button", { name: "On launch" }).click();
+    await screen.getByRole("option", { name: "New local terminal" }).click();
+    await screen.getByRole("button", { name: "Reset group" }).click();
+    await screen.getByRole("button", { name: "Reset", exact: true }).click();
+    await expect
+      .element(
+        screen.getByText(
+          "Could not reset Workspace & navigation. The store was busy and did not apply it.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+    expect(await value(real, "workspace.railLabels")).toBe(false);
+  });
+
+  it("an override the store did not take shows an error row", async () => {
+    const real = fakeSettings(undefined, DEFS);
+    const client: SettingsClient = {
+      ...real,
+      ...settledNothing(real),
+      override: () => Promise.reject(busy()),
+    };
+    const screen = await render(
+      <SettingsDialog
+        client={client}
+        hosts={HOSTS}
+        group="terminal"
+        host="h1"
+        catalog={[...CATALOG, ENTRY]}
+        onClose={() => undefined}
+      />,
+    );
+    await screen.getByRole("button", { name: "Override for dev-box" }).click();
+    await expect
+      .element(screen.getByText("Not saved. the store was busy and did not take the change"))
+      .toBeVisible();
+    await expect.element(screen.getByText("Inherited from App", { exact: false })).toBeVisible();
+  });
+});
+
+describe("a host that is not saved", () => {
+  it("falls back to App and says so when opened on an unknown host", async () => {
+    const real = fakeSettings();
+    const override = vi.fn<SettingsClient["override"]>((h, id, v) => real.override(h, id, v));
+    const screen = await render(
+      <SettingsDialog
+        client={{ ...real, override }}
+        hosts={[HOSTS[0] ?? { id: "h1", name: "dev-box" }]}
+        host="gone"
+        onClose={() => undefined}
+      />,
+    );
+    await expect
+      .element(screen.getByText("The host you asked for is no longer saved. Showing App settings."))
+      .toBeVisible();
+    await expect
+      .poll(() => screen.getByRole("button", { name: "Settings scope" }).element().textContent)
+      .toContain("App:");
+    await expect.element(screen.getByText("Interface font")).toBeVisible();
+    await expect.element(screen.getByText("Overridden for")).not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Theme" }).click();
+    await screen.getByRole("option", { name: "Dark" }).click();
+    await expect.poll(() => value(real, "appearance.theme")).toBe("dark");
+    expect(override).not.toHaveBeenCalled();
+  });
+
+  it("falls back to App when the host is removed while the dialog is open", async () => {
+    const client = fakeSettings();
+    const screen = await render(
+      <SettingsDialog client={client} hosts={HOSTS} host="h1" onClose={() => undefined} />,
+    );
+    await expect
+      .element(screen.getByText("Host scope for dev-box.", { exact: false }))
+      .toBeVisible();
+    await screen.rerender(
+      <SettingsDialog client={client} hosts={[]} host="h1" onClose={() => undefined} />,
+    );
+    await expect
+      .element(screen.getByText("The host you asked for is no longer saved. Showing App settings."))
+      .toBeVisible();
+    await expect
+      .poll(() => screen.getByRole("button", { name: "Settings scope" }).element().textContent)
+      .toContain("App:");
+  });
+});
+
+describe("Discard", () => {
+  it("clears the drafts' failure messages and the could-not-be-saved status", async () => {
+    const real = fakeSettings(undefined, DEFS);
+    const client: SettingsClient = {
+      ...real,
+      set: (id, v) =>
+        id === "terminal.scrollback" ? Promise.reject(new Error("disk full")) : real.set(id, v),
+    };
+    const screen = await render(
+      <SettingsDialog
+        client={client}
+        hosts={HOSTS}
+        group="terminal"
+        catalog={[...CATALOG, ENTRY]}
+        onClose={() => undefined}
+      />,
+    );
+    await screen.getByRole("textbox", { name: "Scrollback lines" }).fill("20000");
+    await screen.getByRole("button", { name: "Apply" }).click();
+    await expect.element(screen.getByText("Not saved. disk full")).toBeVisible();
+    await screen.getByRole("button", { name: "Discard" }).click();
+    await expect.element(screen.getByText("Not saved. disk full")).not.toBeInTheDocument();
+    await expect.element(screen.getByText(/could not be saved/)).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Not applied yet")).not.toBeInTheDocument();
   });
 });

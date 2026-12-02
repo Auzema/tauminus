@@ -238,7 +238,10 @@
 }
 
 .tm-set-foot {
+  display: flex;
   flex: 1;
+  flex-wrap: wrap;
+  gap: 0 var(--tm-space-3);
   color: var(--tm-text2);
 }
 
