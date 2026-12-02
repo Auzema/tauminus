@@ -227,3 +227,39 @@ fn a_home_tab_on_a_saved_host_is_refused() {
     };
     assert_eq!(project.check_fields(), Ok(()));
 }
+
+/// The bounds in numbers, so a change to a constant shows here.
+#[test]
+fn seventeen_panes_in_a_tab_and_sixty_five_in_a_workspace_are_refused() {
+    let panes = |n: usize| split((0..n).map(|_| local()).collect());
+    assert!(panes(16).check().is_ok());
+    assert_eq!(
+        panes(17).check(),
+        Err(WorkspaceError::Limit {
+            what: "panes in a tab",
+            max: 16
+        })
+    );
+
+    // Four full tabs hold 64 panes; one more pane is over.
+    let doc = |extra: usize| {
+        let mut tabs: Vec<SavedTab> = (0..4)
+            .map(|i| tab(&format!("t{i}"), "home", panes(16)))
+            .collect();
+        if extra > 0 {
+            tabs.push(tab("t4", "home", panes(extra)));
+        }
+        WorkspaceDoc {
+            tabs,
+            ..WorkspaceDoc::default()
+        }
+    };
+    assert!(doc(0).check(MAX_PANES).is_ok());
+    assert_eq!(
+        doc(1).check(MAX_PANES),
+        Err(WorkspaceError::Limit {
+            what: "panes",
+            max: 64
+        })
+    );
+}

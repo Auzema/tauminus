@@ -245,7 +245,8 @@ impl Workspaces {
     /// A workspace over a bound or with a field that is not valid; nothing
     /// is kept then.
     pub fn save(&self, doc: WorkspaceDoc) -> Result<(), WorkspacesError> {
-        let set = self.set_of(doc.check(MAX_PANES)?);
+        let mut set = self.set_of(doc.check(MAX_PANES)?);
+        self.add_kept(&mut set);
         crate::state::check_set(&set)?;
         let start = {
             let mut saver = self.inner.saver();
@@ -303,10 +304,7 @@ impl Workspaces {
                         id: tab.id.clone(),
                         why,
                     });
-                    kept.push(KeptTab {
-                        record: tab,
-                        tree: text,
-                    });
+                    keep(&mut kept, tab, text);
                     continue;
                 }
             };
@@ -340,7 +338,7 @@ impl Workspaces {
                         id: tab.id,
                         why: why.to_string(),
                     });
-                    kept.push(KeptTab { record, tree: text });
+                    keep(&mut kept, record, text);
                 }
             }
         }
@@ -403,14 +401,12 @@ impl Workspaces {
         Ok(Some(report))
     }
 
-    /// The rows a save writes: the view's tabs, then the tabs the last load
-    /// left out. A kept tab whose id the view now uses for another tab gets
-    /// a free `kept-N` id. O(t + k) for t tabs and k kept ones, plus the
-    /// probes for free ids, at most k + t.
+    /// The rows of the view's tabs in the current workspace. O(t) for t
+    /// tabs. It reads nothing the last load kept, so an import may build
+    /// its workspaces with it.
     fn set_of(&self, doc: WorkspaceDoc) -> WorkspaceSet {
-        let kept = self.inner.kept().clone();
-        let mut tabs = Vec::with_capacity(doc.tabs.len() + kept.len());
-        let mut pane_trees = Vec::with_capacity(doc.tabs.len() + kept.len());
+        let mut tabs = Vec::with_capacity(doc.tabs.len());
+        let mut pane_trees = Vec::with_capacity(doc.tabs.len());
         for (position, tab) in doc.tabs.into_iter().enumerate() {
             pane_trees.push((tab.id.clone(), self.inner.codec.encode(&tab.tree)));
             tabs.push(TabRecord {
@@ -427,26 +423,6 @@ impl Workspaces {
                 title: tab.title,
                 session_id: None,
             });
-        }
-        let views: HashSet<String> = tabs.iter().map(|t| t.id.clone()).collect();
-        let mut used = views.clone();
-        used.extend(kept.iter().map(|k| k.record.id.clone()));
-        let mut next = 0_usize;
-        for KeptTab { mut record, tree } in kept {
-            if views.contains(&record.id) {
-                record.id = loop {
-                    next += 1;
-                    let id = format!("kept-{next}");
-                    if used.insert(id.clone()) {
-                        break id;
-                    }
-                };
-            }
-            record.position = u32::try_from(tabs.len()).unwrap_or(u32::MAX);
-            if let Some(tree) = tree {
-                pane_trees.push((record.id.clone(), tree));
-            }
-            tabs.push(record);
         }
         WorkspaceSet {
             workspace: WorkspaceRecord {
@@ -465,6 +441,34 @@ impl Workspaces {
                     tab_id: s.tab,
                 })
                 .collect(),
+        }
+    }
+
+    /// Appends the tabs the last load left out to a save of the current
+    /// workspace. A kept tab whose id the view now uses for another tab gets
+    /// a free `kept-N` id. O(t + k) for t tabs and k kept ones, plus the
+    /// probes for free ids, at most k + t.
+    fn add_kept(&self, set: &mut WorkspaceSet) {
+        let kept = self.inner.kept().clone();
+        let views: HashSet<String> = set.tabs.iter().map(|t| t.id.clone()).collect();
+        let mut used = views.clone();
+        used.extend(kept.iter().map(|k| k.record.id.clone()));
+        let mut next = 0_usize;
+        for KeptTab { mut record, tree } in kept {
+            if views.contains(&record.id) {
+                record.id = loop {
+                    next += 1;
+                    let id = format!("kept-{next}");
+                    if used.insert(id.clone()) {
+                        break id;
+                    }
+                };
+            }
+            record.position = u32::try_from(set.tabs.len()).unwrap_or(u32::MAX);
+            if let Some(tree) = tree {
+                set.pane_trees.push((record.id.clone(), tree));
+            }
+            set.tabs.push(record);
         }
     }
 
@@ -611,6 +615,24 @@ impl Workspaces {
         }
         report.delete_key = true;
         Ok(report)
+    }
+}
+
+/// Keeps a stored tab that did not load so a save writes it back, unless the
+/// store would refuse its row or its tree: written back, it would make every
+/// save fail. Such a tab is reported as failed and left out.
+fn keep(kept: &mut Vec<KeptTab>, record: TabRecord, tree: Option<String>) {
+    let tree_fits = tree
+        .as_deref()
+        .is_none_or(|t| crate::state::check_pane_tree(t).is_ok());
+    match record.check() {
+        Ok(()) if tree_fits => kept.push(KeptTab { record, tree }),
+        Ok(()) => {
+            tracing::warn!(tab = %record.id, "a saved tab's pane tree is not valid; it is left out");
+        }
+        Err(error) => {
+            tracing::warn!(tab = %record.id, %error, "a saved tab is not valid; it is left out");
+        }
     }
 }
 

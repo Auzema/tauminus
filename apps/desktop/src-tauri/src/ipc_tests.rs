@@ -895,3 +895,20 @@ fn home_opens_its_shell_in_the_home_folder() {
     let shell = shell_for(&app, "home").unwrap();
     assert_eq!(shell.cwd, Some(dir.0.join("home")));
 }
+
+#[test]
+fn a_local_project_opens_its_shell_in_its_folder() {
+    let (app, dir) = app("projectshell");
+    let work = dir.0.join("home/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let added = call(
+        &app,
+        "project_add",
+        json!({"input": {"host": null, "path": work.to_str().unwrap(), "name": "Work"}}),
+    )
+    .unwrap();
+    let id = added["added"]["id"].as_str().unwrap();
+    assert_ne!(id, "home");
+    let shell = shell_for(&app, id).unwrap();
+    assert_eq!(shell.cwd, Some(work));
+}

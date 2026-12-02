@@ -360,6 +360,129 @@ async fn a_save_after_a_load_keeps_the_tabs_that_did_not_load() {
     assert_eq!(again.failed_tabs[0].id, "kept-1");
 }
 
+/// Stores the current workspace as `good` (loads) beside `extra` rows,
+/// unchecked, each with the good tab's tree; then loads it.
+async fn load_with(rig: &Rig, extra: Vec<TabRecord>) -> LoadedWorkspace {
+    rig.workspaces
+        .save(WorkspaceDoc {
+            tabs: vec![tab("good", "alpha", local())],
+            ..WorkspaceDoc::default()
+        })
+        .unwrap();
+    rig.workspaces.flush().await.unwrap();
+    let tree = rig.state.pane_tree("good".into()).await.unwrap().unwrap();
+    for (position, row) in extra.into_iter().enumerate() {
+        let id = row.id.clone();
+        rig.state.put_tab_unchecked(TabRecord {
+            position: u32::try_from(position + 1).unwrap(),
+            ..row
+        });
+        rig.state.put_pane_tree(id, tree.clone()).await.unwrap();
+    }
+    rig.workspaces.load().await.unwrap()
+}
+
+/// A row of the current workspace without a kind: it does not load.
+fn no_kind(id: &str) -> TabRecord {
+    TabRecord {
+        id: id.into(),
+        workspace_id: CURRENT_WORKSPACE.into(),
+        position: 0,
+        host_id: None,
+        project_id: Some("alpha".into()),
+        kind: None,
+        folder: None,
+        title: format!("Tab {id}"),
+        session_id: None,
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_import_after_a_load_that_kept_a_tab_leaves_it_in_the_current_workspace() {
+    for count in [1, 3] {
+        let rig = rig().await;
+        let loaded = load_with(&rig, vec![no_kind("broken")]).await;
+        assert_eq!(loaded.failed_tabs.len(), 1);
+        let mut payload = three_workspaces();
+        payload.workspaces.truncate(count);
+        let report = rig
+            .workspaces
+            .import_legacy("raw-1", Ok(payload))
+            .await
+            .unwrap();
+        assert!(report.delete_key, "{count}: {report:?}");
+        assert_eq!(report.imported.len(), count);
+        let imported: Vec<WorkspaceRecord> = rig
+            .state
+            .workspaces()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|w| w.id != CURRENT_WORKSPACE)
+            .collect();
+        assert_eq!(imported.len(), count);
+        for (workspace, legacy) in imported.iter().zip(&three_workspaces().workspaces) {
+            let tabs = rig.state.tabs(workspace.id.clone()).await.unwrap();
+            assert_eq!(tabs.len(), legacy.tabs.len(), "{}", workspace.name);
+            assert!(
+                tabs.iter().all(|t| t.kind.as_deref() == Some("terminal")),
+                "no kept row inside {}",
+                workspace.name
+            );
+        }
+        // The current workspace still keeps it.
+        rig.workspaces
+            .save(WorkspaceDoc {
+                tabs: vec![tab("good", "alpha", local())],
+                ..WorkspaceDoc::default()
+            })
+            .unwrap();
+        rig.workspaces.flush().await.unwrap();
+        let ids: Vec<String> = rig
+            .state
+            .tabs(CURRENT_WORKSPACE.into())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, ["good", "broken"]);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_tab_whose_row_the_store_would_refuse_is_reported_and_left_out() {
+    let rig = rig().await;
+    let empty_kind = TabRecord {
+        kind: Some(String::new()),
+        ..no_kind("empty-kind")
+    };
+    let blank_project = TabRecord {
+        project_id: Some(" ".into()),
+        kind: Some("terminal".into()),
+        ..no_kind("blank-project")
+    };
+    assert!(empty_kind.check().is_err() && blank_project.check().is_err());
+    let loaded = load_with(&rig, vec![empty_kind, blank_project, no_kind("broken")]).await;
+    let failed: Vec<&str> = loaded.failed_tabs.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(failed, ["empty-kind", "blank-project", "broken"]);
+
+    rig.workspaces.save(loaded.doc.clone()).unwrap();
+    rig.workspaces.flush().await.unwrap();
+    let ids: Vec<String> = rig
+        .state
+        .tabs(CURRENT_WORKSPACE.into())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(ids, ["good", "broken"]);
+    let again = rig.workspaces.load().await.unwrap();
+    assert_eq!(again.failed_tabs.len(), 1);
+    assert_eq!(again.failed_tabs[0].id, "broken");
+}
+
 #[tokio::test]
 async fn a_pane_whose_host_is_gone_stays_that_host_and_is_reported() {
     let rig = rig().await;

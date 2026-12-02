@@ -71,6 +71,15 @@ async function show(app: AppShell) {
 
 const focusedSpec = (app: AppShell) => app.workspace.focusedSpec();
 
+/** A promise and the function that fulfils it. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: ((value: T) => void) | undefined;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve: (value) => resolve?.(value) };
+}
+
 async function settle(): Promise<void> {
   // Saves go out once per task.
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -136,6 +145,30 @@ describe("This computer and the Home project", () => {
     await vi.waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(5));
     expect(app.workspace.activeTab).toMatchObject(HOME_TERMINAL);
     expect(focusedSpec(app)).toEqual({ kind: "local", project: "home" });
+  });
+
+  it("a new local terminal opens in the tab that is active once the project list is in", async () => {
+    const projects = fakeProjects({
+      home: "/home/me",
+      folders: [HOME_FOLDER, { host: null, path: "/work/api" }, { host: null, path: "/work/web" }],
+    });
+    const api = (await projects.add({ path: "/work/api", name: "api" })).added.id;
+    const web = (await projects.add({ path: "/work/web", name: "web" })).added.id;
+    const app = shell(fakeHosts(), projects);
+    app.workspace.newTab({ host: null, project: web, kind: "terminal" });
+    const webTab = app.workspace.activeTab!.id;
+    app.workspace.newTab({ host: null, project: api, kind: "terminal" });
+
+    // The list answers only after another tab became active.
+    const listed = await projects.list();
+    const late = deferred<typeof listed>();
+    vi.spyOn(projects, "list").mockReturnValueOnce(late.promise);
+    const opening = app.newLocalTerminal();
+    app.workspace.activateTab(webTab);
+    late.resolve(listed);
+    await expect(opening).resolves.toEqual({ ok: true });
+    expect(app.workspace.activeTab).toMatchObject({ host: null, project: web });
+    expect(focusedSpec(app)).toEqual({ kind: "local", project: web });
   });
 
   it("a local shell the backend refuses shows the reason in its pane", async () => {

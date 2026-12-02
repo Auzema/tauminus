@@ -1324,19 +1324,28 @@ export class AppShell {
    * tab's project when that tab is on This computer and the project is
    * still in the list, else in Home. A list that cannot be read leaves the
    * choice to the backend, which refuses a project that is gone. At the
-   * pane limit it opens nothing and says why. Cost: one list read, O(P)
-   * for P projects, when the tab is in a project other than Home.
+   * pane limit it opens nothing and says why. The active tab is read again
+   * once the list is in, since another tab may be active by then. Cost: one
+   * list read, O(P) for P projects, when the tab is in a project other than
+   * Home.
    */
   async newLocalTerminal(): Promise<Opened> {
-    const active = this.workspace.activeTab;
-    let project = active?.host === null ? active.project : HOME_PROJECT;
+    const activeProject = (): string => {
+      const active = this.workspace.activeTab;
+      return active?.host === null ? active.project : HOME_PROJECT;
+    };
+    let project = activeProject();
     if (project !== HOME_PROJECT && this.#projects) {
-      const wanted = project;
       const listed = await this.#projects.list().then(
-        (projects) => projects.some((p) => p.id === wanted && p.host === null),
-        () => true,
+        (projects) => projects,
+        () => null,
       );
-      if (!listed) project = HOME_PROJECT;
+      project = activeProject();
+      const gone =
+        listed !== null &&
+        project !== HOME_PROJECT &&
+        !listed.some((p) => p.id === project && p.host === null);
+      if (gone) project = HOME_PROJECT;
     }
     const placement: Placement = { host: null, project, kind: "terminal" };
     return this.#opened(this.workspace.newTab(placement, { kind: "local", project }));
