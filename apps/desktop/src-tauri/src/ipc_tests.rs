@@ -761,3 +761,48 @@ fn settings_commands_run_against_the_managed_state() {
         json!({"bool": false})
     );
 }
+
+/// First launch in an empty config directory, through the real composition
+/// root and the real adapters. Nothing is faked: `state.db` is a SQLite file,
+/// the other two are the JSON stores' files.
+#[test]
+fn first_launch_creates_state_db_projects_and_settings_files() {
+    let (app, dir) = app("first-launch");
+    let config = dir.0.join("config");
+    assert!(config.join("state.db").is_file(), "state.db after open");
+
+    // The user's first change writes settings.json.
+    call(
+        &app,
+        "settings_set",
+        json!({"id": "appearance.theme", "value": {"text": "light"}}),
+    )
+    .unwrap();
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(config.join("settings.json")).unwrap()).unwrap();
+    assert!(settings.is_object(), "settings.json parses: {settings}");
+    assert!(
+        settings.to_string().contains("light"),
+        "settings.json holds the change: {settings}"
+    );
+
+    // The first project writes projects.json.
+    let work = dir.0.join("home/work");
+    std::fs::create_dir_all(&work).unwrap();
+    call(
+        &app,
+        "project_add",
+        json!({"input": {"host": null, "path": work.to_str().unwrap(), "name": "Work"}}),
+    )
+    .unwrap();
+    let projects: Value =
+        serde_json::from_slice(&std::fs::read(config.join("projects.json")).unwrap()).unwrap();
+    assert!(
+        projects.to_string().contains("Work"),
+        "projects.json holds the project: {projects}"
+    );
+
+    // state.db is a SQLite database, not an empty placeholder.
+    let head = std::fs::read(config.join("state.db")).unwrap();
+    assert!(head.starts_with(b"SQLite format 3\0"), "state.db header");
+}
