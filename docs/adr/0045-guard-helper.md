@@ -419,7 +419,10 @@ folder". The spool survives a reboot, which `XDG_RUNTIME_DIR` does not.
 - Record: one JSON line with the spool's epoch, a sequence number, the agent
   key, the host time in milliseconds, the reason code and the SHA-256 of the
   command in hex. No command text, working directory or pattern, so G4
-  holds. The values take at most 181 bytes (32, 16, 32, 13, 24 and 64), and
+  holds. The digest is `null` when the request carries no command, such as
+  a Monitor call denied with `bad-input`, and the agent key is `null` when
+  the request was cut off before it, as with `bad-request`. The desktop
+  records such a denial with the fields it has. The values take at most 181 bytes (32, 16, 32, 13, 24 and 64), and
   with one-letter field names a record is under 256 bytes. The digest lets
   the user match a denial with a command they know; for a short command it
   is no secret, because anyone can hash guesses.
