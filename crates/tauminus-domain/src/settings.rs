@@ -347,6 +347,15 @@ impl SettingsDoc {
 /// Ids that have a reader in the app.
 pub const READERS: &[&str] = &[
     "appearance.theme",
+    "appearance.uiFont",
+    "appearance.uiSize",
+    "appearance.density",
+    "appearance.motion",
+    "workspace.onLaunch",
+    "workspace.railLabels",
+    "workspace.agentsRegion",
+    "workspace.closeButton",
+    "workspace.minimizeButton",
     "input.keymap",
     "layout.sidebarOpen",
     "updates.auto",
@@ -368,6 +377,93 @@ pub const BUILTIN: &[Definition] = &[
         apply: ApplyMode::Now,
         host: false,
         device: false,
+    },
+    Definition {
+        id: "appearance.uiFont",
+        group: "appearance",
+        kind: Kind::Choice(&[
+            "Geist",
+            "IBM Plex Sans",
+            "Segoe UI",
+            "system-ui",
+            "Atkinson Hyperlegible",
+        ]),
+        default: DefaultValue::Text("Geist"),
+        apply: ApplyMode::Now,
+        host: false,
+        device: true,
+    },
+    Definition {
+        id: "appearance.uiSize",
+        group: "appearance",
+        kind: Kind::Choice(&["small", "default", "large"]),
+        default: DefaultValue::Text("default"),
+        apply: ApplyMode::Now,
+        host: false,
+        device: false,
+    },
+    Definition {
+        id: "appearance.density",
+        group: "appearance",
+        kind: Kind::Choice(&["compact", "default", "comfortable"]),
+        default: DefaultValue::Text("default"),
+        apply: ApplyMode::Now,
+        host: false,
+        device: false,
+    },
+    Definition {
+        id: "appearance.motion",
+        group: "appearance",
+        kind: Kind::Choice(&["system", "reduce", "full"]),
+        default: DefaultValue::Text("system"),
+        apply: ApplyMode::Now,
+        host: false,
+        device: false,
+    },
+    Definition {
+        id: "workspace.onLaunch",
+        group: "workspace",
+        kind: Kind::Choice(&["restore", "terminal"]),
+        default: DefaultValue::Text("restore"),
+        apply: ApplyMode::Restart,
+        host: false,
+        device: true,
+    },
+    Definition {
+        id: "workspace.railLabels",
+        group: "workspace",
+        kind: Kind::Bool,
+        default: DefaultValue::Bool(true),
+        apply: ApplyMode::Now,
+        host: false,
+        device: false,
+    },
+    Definition {
+        id: "workspace.agentsRegion",
+        group: "workspace",
+        kind: Kind::Bool,
+        default: DefaultValue::Bool(true),
+        apply: ApplyMode::Now,
+        host: false,
+        device: false,
+    },
+    Definition {
+        id: "workspace.closeButton",
+        group: "workspace",
+        kind: Kind::Choice(&["quit", "tray"]),
+        default: DefaultValue::Text("quit"),
+        apply: ApplyMode::Now,
+        host: false,
+        device: true,
+    },
+    Definition {
+        id: "workspace.minimizeButton",
+        group: "workspace",
+        kind: Kind::Choice(&["taskbar", "tray"]),
+        default: DefaultValue::Text("taskbar"),
+        apply: ApplyMode::Now,
+        host: false,
+        device: true,
     },
     Definition {
         id: "input.keymap",
@@ -498,6 +594,32 @@ mod tests {
         for (_, id) in LEGACY_KEYS {
             assert!(r.get(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn appearance_and_workspace_settings_have_readers_and_safe_defaults() {
+        let r = Registry::builtin();
+        for id in [
+            "appearance.uiFont",
+            "appearance.uiSize",
+            "appearance.density",
+            "appearance.motion",
+            "workspace.onLaunch",
+            "workspace.railLabels",
+            "workspace.agentsRegion",
+            "workspace.closeButton",
+            "workspace.minimizeButton",
+        ] {
+            let def = r.get(id).unwrap_or_else(|| panic!("{id}"));
+            assert!(READERS.contains(&id), "{id}");
+            assert!(!(def.host && def.device), "{id}");
+            assert!(def.kind.check(id, &def.default.value()).is_ok(), "{id}");
+        }
+        // The tray does not exist yet, so the defaults match what the window does today.
+        let close = r.get("workspace.closeButton").unwrap();
+        assert_eq!(close.default.value(), Value::Text("quit".into()));
+        let minimize = r.get("workspace.minimizeButton").unwrap();
+        assert_eq!(minimize.default.value(), Value::Text("taskbar".into()));
     }
 
     #[test]

@@ -34,7 +34,7 @@ export type Action =
   | "terminal.copy"
   | "terminal.paste"
   | "terminal.clear"
-  | "theme.cycle"
+  | "app.settings"
   | "ssh.connect"
   | "hosts.toggle"
   | "hosts.import"
@@ -84,7 +84,7 @@ export const ACTIONS: readonly Action[] = [
   "terminal.copy",
   "terminal.paste",
   "terminal.clear",
-  "theme.cycle",
+  "app.settings",
   "ssh.connect",
   "hosts.toggle",
   "hosts.import",
@@ -140,7 +140,7 @@ const OTHER: Bindings = {
   "terminal.copy": ["ctrl+shift+c"],
   "terminal.paste": ["ctrl+shift+v"],
   "terminal.clear": ["ctrl+shift+k"],
-  "theme.cycle": [],
+  "app.settings": ["ctrl+comma"],
   "ssh.connect": ["ctrl+shift+o"],
   "hosts.toggle": ["ctrl+shift+h"],
   "hosts.import": [],
@@ -193,7 +193,7 @@ const MAC: Bindings = {
   "terminal.copy": ["meta+c"],
   "terminal.paste": ["meta+v"],
   "terminal.clear": ["meta+k"],
-  "theme.cycle": [],
+  "app.settings": ["meta+comma"],
   "ssh.connect": ["meta+shift+o"],
   "hosts.toggle": ["meta+shift+h"],
   "hosts.import": [],
