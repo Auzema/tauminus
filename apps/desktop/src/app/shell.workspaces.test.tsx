@@ -8,6 +8,8 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeSync } from "@/ipc/fake-sync.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
+import type { WorkspacesClient } from "@/ipc/index.ts";
 
 import { AppShell } from "./shell.ts";
 
@@ -31,20 +33,22 @@ function shell(hosts = fakeHosts()): AppShell {
   return made;
 }
 
+async function settle(): Promise<void> {
+  // Saves go out once per task.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 describe("AppShell workspaces", () => {
-  it("keeps a proxied connection as a local shell, and opens a deleted host as one", async () => {
-    localStorage.removeItem("tauminus.workspaces");
+  it("restores the tabs it saved, and keeps no typed-in endpoint", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "db", address: "prompt.test" });
+    const store = fakeWorkspace();
     const app = shell(hosts);
-    await app.hosts.load();
+    await app.restoreWorkspace(store);
+    // Nothing kept: one local tab.
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
     const db = app.hosts.getSnapshot().view.hosts[0]!;
-    app.workspace.newTab({
-      kind: "host",
-      hostId: db.id,
-      label: db.label,
-      target: db.target!,
-    });
+    app.workspace.newTab({ kind: "host", hostId: db.id, label: db.label, target: db.target! });
     app.workspace.split("row", {
       kind: "ssh",
       target: {
@@ -52,50 +56,158 @@ describe("AppShell workspaces", () => {
         route: { kind: "proxyCommand", command: "nc %h %p" },
       },
     });
-    expect(app.saveWorkspace("ops")).toMatch(/me@inner.*local shell/u);
-    const [saved] = app.workspaces.getSnapshot();
-    expect(JSON.stringify(saved)).not.toContain("nc %h");
+    await settle();
+    const saved = JSON.stringify(store.saved);
+    expect(saved).not.toContain("nc %h");
+    expect(saved).not.toContain("inner");
 
-    await hosts.deleteHost(db.id);
-    await app.hosts.load();
-    await app.openWorkspace(saved!.id);
-    expect(app.hosts.getSnapshot().notice).toMatch(/ops: a deleted host opened as a local shell/u);
-    expect(app.workspace.focusedSpec()).toEqual({ kind: "local" });
+    const fresh = shell(hosts);
+    await fresh.restoreWorkspace(store);
+    const { tabs, activeTabId } = fresh.workspace.getSnapshot();
+    expect(tabs).toHaveLength(2);
+    expect(activeTabId).toBe(tabs[1]!.id);
+    expect(fresh.workspace.templates()[1]).toMatchObject({
+      kind: "split",
+      children: [
+        { spec: { kind: "host", hostId: db.id } },
+        {
+          spec: {
+            kind: "unavailable",
+            saved: { kind: "unavailable", reason: "connectionNotSaved" },
+          },
+        },
+      ],
+    });
   });
 
-  it("waits for the saved hosts before it opens one, and never guesses", async () => {
-    localStorage.removeItem("tauminus.workspaces");
+  it("shows a pane whose host is gone in an error state, never as a local shell", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "db", address: "prompt.test" });
+    const store = fakeWorkspace();
     const app = shell(hosts);
-    await app.hosts.load();
+    await app.restoreWorkspace(store);
     const db = app.hosts.getSnapshot().view.hosts[0]!;
-    app.workspace.newTab({
-      kind: "host",
-      hostId: db.id,
-      label: db.label,
-      target: db.target!,
-    });
-    app.saveWorkspace("ops");
-    const [saved] = app.workspaces.getSnapshot();
+    app.workspace.closeTab(app.workspace.getSnapshot().tabs[0]!.id);
+    app.workspace.newTab({ kind: "host", hostId: db.id, label: db.label, target: db.target! });
+    await settle();
 
-    // A new window, its host list not read yet.
+    await hosts.deleteHost(db.id);
     const fresh = shell(hosts);
-    expect(fresh.hosts.getSnapshot().status).toBe("loading");
-    await fresh.openWorkspace(saved!.id);
+    await fresh.restoreWorkspace(store);
     expect(fresh.workspace.focusedSpec()).toMatchObject({
-      kind: "host",
-      hostId: db.id,
+      kind: "unavailable",
+      saved: { kind: "host", hostId: db.id },
     });
+    expect(fresh.hosts.getSnapshot().notice).toMatch(/1 saved host is gone/u);
+    // Saving again keeps the host's pane as it was.
+    await settle();
+    expect(store.saved?.tabs[0]?.tree).toEqual({
+      kind: "pane",
+      launch: { kind: "host", hostId: db.id, transport: "ssh" },
+    });
+  });
 
-    // One whose list failed opens nothing.
-    const broken = shell({
-      ...hosts,
-      list: () => Promise.reject(new Error("disk")),
+  it("opens one terminal instead when the person chose that at launch", async () => {
+    const store = fakeWorkspace();
+    const first = shell();
+    await first.restoreWorkspace(store);
+    first.workspace.newTab();
+    await settle();
+    expect(store.saved?.tabs).toHaveLength(2);
+
+    const fresh = shell();
+    await fresh.restoreWorkspace(store, false);
+    expect(fresh.workspace.getSnapshot().tabs).toHaveLength(1);
+  });
+
+  it("opens a local tab when the backend is out of reach", async () => {
+    const app = shell();
+    await app.restoreWorkspace({
+      load: () => Promise.reject(new Error("state.db unavailable")),
+      save: () => Promise.reject(new Error("state.db unavailable")),
+      importLegacy: () => Promise.reject(new Error("state.db unavailable")),
+      onClose: () => Promise.reject(new Error("state.db unavailable")),
     });
-    await broken.openWorkspace(saved!.id);
-    expect(broken.workspace.getSnapshot().tabs).toHaveLength(0);
-    expect(broken.hosts.getSnapshot().notice).toMatch(/not opened/u);
+    expect(app.workspace.focusedSpec()).toBeUndefined();
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
+    expect(app.hosts.getSnapshot().notice).toMatch(/could not be restored/u);
+  });
+
+  it("saves nothing after a restore that left kept tabs behind", async () => {
+    const store = fakeWorkspace();
+    const first = shell();
+    await first.restoreWorkspace(store);
+    first.workspace.newTab();
+    await settle();
+    const kept = structuredClone(store.saved);
+    const saves = store.saves;
+
+    // The store refuses what it holds, or a tab does not read back.
+    const restoreWith = async (client: WorkspacesClient) => {
+      const fresh = shell();
+      await fresh.restoreWorkspace(client);
+      expect(fresh.workspace.getSnapshot().tabs.length).toBeGreaterThan(0);
+      fresh.workspace.newTab();
+      await settle();
+      expect(fresh.hosts.getSnapshot().notice).toMatch(/not saved/u);
+    };
+    await restoreWith({ ...store, load: () => Promise.reject(new Error("panes: at most 64")) });
+    await restoreWith({
+      ...store,
+      load: async () => ({ ...(await store.load()), unreadableTabs: [kept!.tabs[0]!.id] }),
+    });
+    expect(store.saves).toBe(saves);
+    expect(store.saved).toEqual(kept);
+  });
+
+  it("hands its last change to the backend before the window closes", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.restoreWorkspace(store);
+    await settle();
+    // Changed, then closed in the same turn: the close waits for the save.
+    app.workspace.newTab();
+    app.workspace.split("row");
+    await store.close();
+    expect(store.saved?.tabs).toHaveLength(2);
+    expect(store.saved?.tabs[1]?.tree.kind).toBe("split");
+  });
+
+  it("closes only after the changes made while its last save was on its way", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.restoreWorkspace(store);
+    await settle();
+    const releaseFirst = store.holdSaves();
+    app.workspace.newTab();
+    await settle();
+    // The close starts while that save is still with the backend, and the
+    // layout changes once more before it lands.
+    let closed = false;
+    const closing = store.close().then(() => {
+      closed = true;
+    });
+    const releaseSecond = store.holdSaves();
+    app.workspace.split("row");
+    releaseFirst();
+    await settle();
+    expect(closed).toBe(false);
+    releaseSecond();
+    await closing;
+    expect(store.saved?.tabs).toHaveLength(2);
+    expect(store.saved?.tabs[1]?.tree.kind).toBe("split");
+  });
+
+  it("does not save the tabs it closes when it goes away", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.restoreWorkspace(store);
+    await settle();
+    const saves = store.saves;
+    app.dispose();
+    await settle();
+    expect(store.saves).toBe(saves);
+    expect(store.saved?.tabs).toHaveLength(1);
   });
 });
 

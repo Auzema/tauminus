@@ -320,6 +320,7 @@ async function fakeSsh(
     | { kind: "mosh" }
     | { kind: "serial" }
     | { kind: "tmux" }
+    | { kind: "unavailable" }
   >,
   events: SessionEvents,
 ): Promise<string> {
@@ -427,6 +428,9 @@ export const fakeTmux: TmuxClient = {
 
 export const fakeSessions: SessionClient = {
   async open(spec, size, events) {
+    if (spec.kind === "unavailable") {
+      throw new SessionCommandError({ code: "not_found", message: spec.message });
+    }
     if (spec.kind === "tmux" && spec.control === undefined && events.tmux) {
       const tmux = events.tmux;
       tmuxTopologies.set(tmuxControls + 1, (event) => tmux.topology(event));

@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use super::{
     DeviceClass, InventoryCacheRecord, MAX_LAYOUT_BYTES, MAX_PANE_TREE_BYTES, MAX_RECENT_KINDS,
-    MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES, RecentRecord, SessionRecord, StateError,
-    StateStore, TabRecord, WorkspaceRecord,
+    MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, RecentRecord,
+    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet,
 };
 
 /// A store and whatever must outlive it (a temporary folder).
@@ -33,6 +33,9 @@ macro_rules! state_store_contract_tests {
             tabs_round_trip,
             replace_workspace_is_one_all_or_nothing_step,
             replace_workspace_respects_the_workspace_bound,
+            project_selections_round_trip,
+            a_selection_follows_its_tab,
+            import_workspaces_is_one_all_or_nothing_step,
             pane_trees_round_trip,
             layouts_round_trip,
             settings_round_trip,
@@ -81,6 +84,37 @@ fn tab(id: &str, workspace_id: &str, position: u32) -> TabRecord {
         folder: Some("/srv/app".into()),
         title: format!("Tab {id}"),
         session_id: None,
+    }
+}
+
+fn in_project(id: &str, workspace_id: &str, project: &str) -> TabRecord {
+    TabRecord {
+        project_id: Some(project.into()),
+        ..tab(id, workspace_id, 0)
+    }
+}
+
+fn select(project: &str, tab: &str) -> ProjectSelectionRecord {
+    ProjectSelectionRecord {
+        project_id: project.into(),
+        tab_id: tab.into(),
+    }
+}
+
+fn set(
+    workspace_id: &str,
+    tabs: Vec<TabRecord>,
+    selections: Vec<ProjectSelectionRecord>,
+) -> WorkspaceSet {
+    let pane_trees = tabs
+        .iter()
+        .map(|t| (t.id.clone(), format!("{{\"tab\":\"{}\"}}", t.id)))
+        .collect();
+    WorkspaceSet {
+        workspace: workspace(workspace_id, 0),
+        tabs,
+        pane_trees,
+        selections,
     }
 }
 
@@ -292,6 +326,262 @@ pub async fn replace_workspace_respects_the_workspace_bound(store: Arc<dyn State
         .await
         .unwrap();
     assert_eq!(store.tabs("w1".into()).await.unwrap().len(), 1);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn project_selections_round_trip(store: Arc<dyn StateStore>) {
+    let tabs = vec![
+        in_project("a1", "w1", "alpha"),
+        in_project("a2", "w1", "alpha"),
+        in_project("b1", "w1", "beta"),
+    ];
+    store
+        .save_workspace(set(
+            "w1",
+            tabs.clone(),
+            vec![select("beta", "b1"), select("alpha", "a2")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.project_selections("w1".into()).await.unwrap(),
+        [select("alpha", "a2"), select("beta", "b1")],
+        "in project id order"
+    );
+    assert_eq!(
+        store.pane_tree("a1".into()).await.unwrap().as_deref(),
+        Some("{\"tab\":\"a1\"}")
+    );
+
+    // A save replaces the selections with the tabs.
+    store
+        .save_workspace(set("w1", tabs.clone(), vec![select("alpha", "a1")]))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.project_selections("w1".into()).await.unwrap(),
+        [select("alpha", "a1")]
+    );
+    // replace_workspace keeps no selection.
+    store
+        .replace_workspace(workspace("w1", 0), tabs.clone(), vec![])
+        .await
+        .unwrap();
+    assert!(
+        store
+            .project_selections("w1".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // A selection names a tab of its project in the same set; a refusal
+    // writes nothing.
+    store
+        .save_workspace(set("w1", tabs.clone(), vec![select("alpha", "a1")]))
+        .await
+        .unwrap();
+    let refused = [
+        set("w1", tabs.clone(), vec![select("alpha", "b1")]),
+        set("w1", tabs.clone(), vec![select("alpha", "gone")]),
+        set(
+            "w1",
+            tabs.clone(),
+            vec![select("alpha", "a1"), select("alpha", "a2")],
+        ),
+        set(
+            "w1",
+            vec![tab("loose", "w1", 0)],
+            vec![select("project-1", "x")],
+        ),
+        set("w1", tabs.clone(), vec![select(" ", "a1")]),
+    ];
+    for refusal in refused {
+        let result = store.save_workspace(refusal).await;
+        assert!(result.is_err(), "{result:?}");
+    }
+    assert_eq!(
+        store.project_selections("w1".into()).await.unwrap(),
+        [select("alpha", "a1")]
+    );
+    assert_eq!(store.tabs("w1".into()).await.unwrap().len(), 3);
+    assert!(
+        store
+            .project_selections("none".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn a_selection_follows_its_tab(store: Arc<dyn StateStore>) {
+    let tabs = vec![
+        in_project("a1", "w1", "alpha"),
+        in_project("b1", "w1", "beta"),
+        in_project("c1", "w1", "gamma"),
+    ];
+    let all = vec![
+        select("alpha", "a1"),
+        select("beta", "b1"),
+        select("gamma", "c1"),
+    ];
+    store
+        .save_workspace(set("w1", tabs.clone(), all))
+        .await
+        .unwrap();
+    // A tab that keeps its project stays selected.
+    store
+        .put_tab(in_project("a1", "w1", "alpha"))
+        .await
+        .unwrap();
+    // A tab that moves to another project is no longer selected in its old one.
+    store
+        .put_tab(in_project("b1", "w1", "alpha"))
+        .await
+        .unwrap();
+    // A tab that goes takes its selection along.
+    assert!(store.delete_tab("c1".into()).await.unwrap());
+    assert_eq!(
+        store.project_selections("w1".into()).await.unwrap(),
+        [select("alpha", "a1")]
+    );
+    // A tab that moves to another workspace, in the same project, is no
+    // longer selected in the one it left.
+    store
+        .save_workspace(set("w2", vec![], vec![]))
+        .await
+        .unwrap();
+    store
+        .put_tab(in_project("a1", "w2", "alpha"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.project_selections("w1".into()).await.unwrap().len(),
+        0
+    );
+    store
+        .save_workspace(set(
+            "w1",
+            vec![in_project("a2", "w1", "alpha")],
+            vec![select("alpha", "a2")],
+        ))
+        .await
+        .unwrap();
+    // So does its workspace.
+    assert!(store.delete_workspace("w1".into()).await.unwrap());
+    assert!(
+        store
+            .project_selections("w1".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn import_workspaces_is_one_all_or_nothing_step(store: Arc<dyn StateStore>) {
+    store
+        .save_workspace(set("current", vec![tab("c1", "current", 0)], vec![]))
+        .await
+        .unwrap();
+    let marker = || ("_import.test".to_string(), "digest-1".to_string());
+    let imported = vec![
+        set(
+            "n1",
+            vec![in_project("n1-a", "n1", "alpha")],
+            vec![select("alpha", "n1-a")],
+        ),
+        set(
+            "n2",
+            vec![tab("n2-a", "n2", 0), tab("n2-b", "n2", 1)],
+            vec![],
+        ),
+    ];
+    store
+        .import_workspaces(imported.clone(), marker())
+        .await
+        .unwrap();
+    let ids: Vec<String> = store
+        .workspaces()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|w| w.id)
+        .collect();
+    assert_eq!(ids, ["current", "n1", "n2"]);
+    assert_eq!(store.tabs("n2".into()).await.unwrap().len(), 2);
+    assert_eq!(
+        store.project_selections("n1".into()).await.unwrap(),
+        [select("alpha", "n1-a")]
+    );
+    assert_eq!(
+        store
+            .setting("_import.test".into())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("digest-1")
+    );
+
+    // Every refusal leaves the store and the marker as they were.
+    let before = (
+        store.workspaces().await.unwrap(),
+        store.all_tabs().await.unwrap(),
+        store.setting("_import.test".into()).await.unwrap(),
+    );
+    let other_marker = || ("_import.other".to_string(), "digest-2".to_string());
+    // The marker is checked in the import's own transaction: a second import
+    // with it is refused even when its workspaces would fit.
+    let result = store
+        .import_workspaces(
+            vec![set("n9", vec![tab("n9-a", "n9", 0)], vec![])],
+            ("_import.test".to_string(), "digest-2".to_string()),
+        )
+        .await;
+    assert!(result.is_err(), "{result:?}");
+    let refused = [
+        // A workspace that exists already.
+        vec![
+            set("n9", vec![tab("n9-a", "n9", 0)], vec![]),
+            imported[0].clone(),
+        ],
+        // A tab id another workspace holds.
+        vec![set("n9", vec![tab("c1", "n9", 0)], vec![])],
+        // The same id twice in one import.
+        vec![
+            set("n9", vec![tab("n9-a", "n9", 0)], vec![]),
+            set("n9", vec![tab("n9-b", "n9", 0)], vec![]),
+        ],
+        // More tabs than the store holds.
+        vec![set(
+            "n9",
+            (0..MAX_TABS)
+                .map(|i| tab(&format!("m{i}"), "n9", 0))
+                .collect(),
+            vec![],
+        )],
+        // More workspaces than the store holds.
+        (0..MAX_WORKSPACES - 2)
+            .map(|i| set(&format!("x{i:02}"), vec![], vec![]))
+            .collect(),
+    ];
+    for sets in refused {
+        let result = store.import_workspaces(sets, other_marker()).await;
+        assert!(result.is_err(), "{result:?}");
+    }
+    assert_eq!(store.setting("_import.other".into()).await.unwrap(), None);
+    assert_eq!(
+        (
+            store.workspaces().await.unwrap(),
+            store.all_tabs().await.unwrap(),
+            store.setting("_import.test".into()).await.unwrap(),
+        ),
+        before
+    );
 }
 
 /// # Panics

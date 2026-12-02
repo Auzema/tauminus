@@ -9,6 +9,7 @@ import {
   type EndpointSpec,
   type ErrorCode,
   type GridSize,
+  type PaneLaunchSpec,
   type PromptKind,
   type PromptRequest,
   type RouteSpec,
@@ -60,7 +61,13 @@ export type SessionSpec =
       control?: number;
       window?: number;
       pane?: number;
-    };
+    }
+  /**
+   * A restored pane that opens nothing: its connection was typed in and
+   * not kept, its saved host is gone, or it did not read. Opening it fails
+   * with `message`; `saved` is what the workspace keeps for it.
+   */
+  | { kind: "unavailable"; label: string; message: string; saved: PaneLaunchSpec };
 
 /** What a tmux session shown as tabs tells the app that opened it. */
 export interface TmuxEvents {
@@ -187,6 +194,9 @@ export const tauriSessions: SessionClient = {
     const exit = new Channel<SessionExit>();
     exit.onmessage = (event) => events.onExit(event.exitCode, event.lost);
 
+    if (spec.kind === "unavailable") {
+      throw new SessionCommandError({ code: "not_found", message: spec.message });
+    }
     const prompts = () => promptChannel(events.onPrompt);
     let opening: CommandResult<number>;
     if (spec.kind === "tmux" && spec.control !== undefined && spec.pane !== undefined) {

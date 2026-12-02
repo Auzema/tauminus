@@ -53,7 +53,6 @@ export type Action =
   | "broadcast.toggle"
   | "broadcast.tab"
   | "broadcast.off"
-  | "workspaces.open"
   | "serial.open"
   | "recording.toggle"
   | "recordings.open"
@@ -103,7 +102,6 @@ export const ACTIONS: readonly Action[] = [
   "broadcast.toggle",
   "broadcast.tab",
   "broadcast.off",
-  "workspaces.open",
   "serial.open",
   "recording.toggle",
   "recordings.open",
@@ -159,7 +157,6 @@ const OTHER: Bindings = {
   "broadcast.toggle": [],
   "broadcast.tab": [],
   "broadcast.off": [],
-  "workspaces.open": [],
   "serial.open": [],
   "recording.toggle": [],
   "recordings.open": [],
@@ -212,7 +209,6 @@ const MAC: Bindings = {
   "broadcast.toggle": [],
   "broadcast.tab": [],
   "broadcast.off": [],
-  "workspaces.open": [],
   "serial.open": [],
   "recording.toggle": [],
   "recordings.open": [],

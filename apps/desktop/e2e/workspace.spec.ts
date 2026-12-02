@@ -115,6 +115,23 @@ test("switches theme in Settings and remembers it", async ({ page }) => {
   await expect(html).toHaveClass(/light/);
 });
 
+test("restores the open tabs and their splits after a reload", async ({ page }) => {
+  await page.keyboard.press("Control+Shift+P");
+  await page.keyboard.type("split pane right");
+  await page.keyboard.press("Enter");
+  await expect(panes(page)).toHaveCount(2);
+  await page.keyboard.press("Control+Shift+T");
+  await expect(tabs(page)).toHaveCount(2);
+  await tabs(page).nth(0).click();
+  await expect(tabs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+
+  await page.reload();
+  await expect(tabs(page)).toHaveCount(2);
+  await expect(tabs(page).nth(0)).toHaveAttribute("aria-selected", "true");
+  await expect(panes(page)).toHaveCount(2);
+  await expect(screenOf(focusedPane(page))).toContainText("$");
+});
+
 test("reorders tabs by dragging", async ({ page }) => {
   await typeIn(page, "title alpha");
   await page.keyboard.press("Control+Shift+T");

@@ -36,6 +36,7 @@ mod tmux;
 mod triggers;
 pub mod trust;
 pub mod vault;
+pub mod workspaces;
 
 pub use connections::{Connections, Login, LoginError};
 pub use files::{

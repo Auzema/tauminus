@@ -344,10 +344,14 @@ Limits: 16 panes per tab (`MAX_PANES_PER_TAB`) and 64 panes in total
 with code 0 closes itself; any other exit stays open so its message can be
 read.
 
-Saved workspaces sit in webview storage under `tauminus.workspaces`
-(`features/workspace/saved.ts`, [ADR 0013](adr/0013-workspaces-and-status-dots.md)).
-A saved tab stores the host's id and never an endpoint, a jump host or a proxy
-command, so a connection is always read from `hosts.json` when the tab opens.
+The open tabs are kept in `state.db` by the Workspaces use case
+(`crates/tauminus-app/src/workspaces.rs`, [ADR 0042](adr/0042-device-state.md)):
+the view sends the whole workspace on each change and the backend writes it at
+most twice a second. A pane stores how it was launched: a saved host's id, a
+serial port, a local shell. It never stores an endpoint, a jump host or a proxy
+command, so a connection is always read from `hosts.json` when the tab opens; a
+connection typed in by hand comes back as an unavailable pane. The workspaces
+saved in webview storage before are imported once as named workspaces.
 
 The rebuild changes the model, and none of it is in the code yet:
 

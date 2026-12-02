@@ -397,12 +397,6 @@ export function registerCommands(shell: AppShell): void {
   dialog("snippets.open", "Snippets", ["saved commands"], "snippets", () =>
     missing(shell.snippets, "Snippets"),
   );
-  dialog(
-    "workspaces.open",
-    "Workspaces: save or open a set of tabs",
-    ["layout", "session"],
-    "workspaces",
-  );
   dialog("serial.open", "Open a serial port", ["com", "tty"], "serial", () =>
     missing(shell.serial, "Serial"),
   );

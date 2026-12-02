@@ -26,12 +26,14 @@ mod triggers;
 mod trust;
 pub mod vault;
 mod vault_backend;
+mod workspaces;
 
 pub use history_backend::FileHistoryBackend;
 pub use keychain::OsKeychain;
 pub use recordings::FileRecordingStore;
 pub use settings::JsonSettingsStore;
 pub use vault_backend::{FileVaultBackend, KeyStore};
+pub use workspaces::{JsonPaneTrees, parse_legacy_workspaces};
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read as _, Write as _};

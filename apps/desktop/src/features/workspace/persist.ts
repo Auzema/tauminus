@@ -1,0 +1,218 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The open tabs as the backend keeps them (ADR 0042), and back. A pane is
+// kept by how it was launched: a saved host by id, a serial port by its
+// settings, a local shell. A connection typed in by hand is kept as an
+// unavailable pane with a fixed label: its endpoint, jump hosts and proxy
+// command are never written, so nothing read back can connect anywhere.
+
+import type {
+  LegacyImportView,
+  PaneLaunchSpec,
+  PaneTreeSpec,
+  SessionSpec,
+  WorkspaceSpec,
+  WorkspacesClient,
+} from "@/ipc/index.ts";
+
+import type { LayoutNode, PaneId, Template } from "./layout.ts";
+import type { WorkspaceSnapshot } from "./workspace.ts";
+
+/** What a pane opened over a typed-in connection is called once kept. */
+export const NOT_SAVED_LABEL = "SSH connection typed in by hand";
+
+/** How a pane was launched, as the backend keeps it. O(1). */
+export function launchOf(spec: SessionSpec | undefined): PaneLaunchSpec {
+  switch (spec?.kind) {
+    case undefined:
+    case "local":
+      return { kind: "local" };
+    case "host":
+      return { kind: "host", hostId: spec.hostId, transport: "ssh" };
+    case "telnet":
+      return { kind: "host", hostId: spec.hostId, transport: "telnet" };
+    case "mosh":
+      return { kind: "host", hostId: spec.hostId, transport: "mosh" };
+    case "tmux":
+      // A window of a session shown as tabs comes back with its first.
+      return spec.control === undefined
+        ? { kind: "host", hostId: spec.hostId, transport: "tmux" }
+        : { kind: "unavailable", label: spec.label, reason: "notRestorable" };
+    case "serial":
+      return { kind: "serial", port: spec.port };
+    case "ssh":
+      return { kind: "unavailable", label: NOT_SAVED_LABEL, reason: "connectionNotSaved" };
+    case "unavailable":
+      return spec.saved;
+    default:
+      return { kind: "local" };
+  }
+}
+
+function treeOf(root: LayoutNode, specOf: (pane: PaneId) => SessionSpec | undefined): PaneTreeSpec {
+  if (root.kind === "pane") return { kind: "pane", launch: launchOf(specOf(root.id)) };
+  return {
+    kind: "split",
+    direction: root.direction,
+    sizes: [...root.sizes],
+    children: root.children.map((child) => treeOf(child, specOf)),
+  };
+}
+
+function launchHost(launch: PaneLaunchSpec): string | undefined {
+  return launch.kind === "host" ? launch.hostId : undefined;
+}
+
+/** A tab that is one window of a tmux session shown as tabs. */
+function isTmuxWindow(root: LayoutNode, specOf: (pane: PaneId) => SessionSpec | undefined) {
+  if (root.kind !== "pane") return false;
+  const spec = specOf(root.id);
+  return spec?.kind === "tmux" && spec.control !== undefined;
+}
+
+/**
+ * The open tabs as the backend keeps them. Tabs belong to no project
+ * yet, so no project's selection is kept. O(P) for P panes.
+ */
+export function workspaceSpecOf(
+  snapshot: WorkspaceSnapshot,
+  specOf: (pane: PaneId) => SessionSpec | undefined,
+  titleOf: (pane: PaneId) => string,
+): WorkspaceSpec {
+  const tabs = snapshot.tabs.filter((tab) => !isTmuxWindow(tab.root, specOf));
+  return {
+    tabs: tabs.map((tab) => {
+      const tree = treeOf(tab.root, specOf);
+      const first = tree.kind === "pane" ? launchHost(tree.launch) : undefined;
+      return {
+        id: tab.id,
+        // A typed-in connection's title is its endpoint: not kept either.
+        title: specOf(tab.focused)?.kind === "ssh" ? NOT_SAVED_LABEL : titleOf(tab.focused),
+        hostId: first ?? null,
+        projectId: null,
+        folder: null,
+        tree,
+      };
+    }),
+    activeTab: tabs.some((t) => t.id === snapshot.activeTabId)
+      ? (snapshot.activeTabId ?? null)
+      : null,
+    selections: [],
+  };
+}
+
+/** A kept tab as a template to open, each pane through `open`. O(n). */
+export function templateOf(
+  tree: PaneTreeSpec,
+  open: (launch: PaneLaunchSpec) => SessionSpec,
+): Template<SessionSpec> {
+  if (tree.kind === "pane") return { kind: "pane", spec: open(tree.launch) };
+  return {
+    kind: "split",
+    direction: tree.direction,
+    // A share the backend could not keep comes back as `null`: an equal one.
+    sizes: tree.sizes.map((size) => size ?? 1),
+    children: tree.children.map((child) => templateOf(child, open)),
+  };
+}
+
+/**
+ * Saves at most once per task: a burst of changes in one turn of the event
+ * loop sends one copy, the last. Copies go one after another, so the
+ * backend never takes an older one after a newer; it spaces the writes.
+ */
+export class WorkspaceSaver {
+  readonly #client: WorkspacesClient;
+  readonly #current: () => WorkspaceSpec;
+  #queued = false;
+  #sending: Promise<void> = Promise.resolve();
+
+  constructor(client: WorkspacesClient, current: () => WorkspaceSpec) {
+    this.#client = client;
+    this.#current = current;
+  }
+
+  changed(): void {
+    if (this.#queued) return;
+    this.#queued = true;
+    queueMicrotask(() => {
+      if (this.#queued) this.#send();
+    });
+  }
+
+  /**
+   * Sends what is queued and resolves once the backend has every copy,
+   * including copies of changes made while it waited.
+   */
+  async drain(): Promise<void> {
+    if (this.#queued) this.#send();
+    const sending = this.#sending;
+    await sending;
+    if (this.#queued || sending !== this.#sending) await this.drain();
+  }
+
+  #send(): void {
+    this.#queued = false;
+    const workspace = this.#current();
+    this.#sending = this.#sending
+      .then(() => this.#client.save(workspace))
+      .catch((error: unknown) => {
+        console.warn("could not save the workspace", error);
+      });
+  }
+}
+
+/** The key the webview kept its saved workspaces under, before `state.db`. */
+const LEGACY_KEY = "tauminus.workspaces";
+
+/**
+ * Imports the old saved workspaces once. The key is removed only when the
+ * backend has stored and read back its exact text, and only if the text is
+ * still the same; otherwise it stays and the reason is returned. Returns
+ * what to tell the user, or undefined when there is nothing to tell.
+ */
+export async function importLegacyWorkspaces(
+  storage: Storage | undefined,
+  client: WorkspacesClient,
+): Promise<string | undefined> {
+  let raw: string | null = null;
+  try {
+    raw = storage?.getItem(LEGACY_KEY) ?? null;
+  } catch {
+    return undefined;
+  }
+  if (raw === null) return undefined;
+  let report: LegacyImportView;
+  try {
+    report = await client.importLegacy(raw);
+  } catch (error) {
+    return `Saved workspaces were not imported: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (report.deleteKey) {
+    try {
+      if (storage?.getItem(LEGACY_KEY) === raw) storage.removeItem(LEGACY_KEY);
+    } catch {
+      // The next start finds the same text and removes it then.
+    }
+  }
+  return legacyNotice(report);
+}
+
+/** What an import tells the user, or undefined when it did nothing to tell. */
+export function legacyNotice(report: LegacyImportView): string | undefined {
+  const notes: string[] = [];
+  if (report.imported.length > 0) {
+    const n = report.imported.length;
+    notes.push(`Imported ${n} saved workspace${n === 1 ? "" : "s"}: ${report.imported.join(", ")}`);
+  }
+  if (report.converted.length > 0) {
+    const endpoints = report.converted.map((c) => `${c.endpoint} (${c.workspace})`);
+    notes.push(
+      `connections typed in by hand are not kept; choose a saved host for ${endpoints.join(", ")}`,
+    );
+  }
+  for (const skip of report.skipped) notes.push(`${skip.workspace} was skipped: ${skip.why}`);
+  if (report.kept) notes.push(`Saved workspaces were not imported: ${report.kept}`);
+  return notes.length > 0 ? notes.join("; ") : undefined;
+}

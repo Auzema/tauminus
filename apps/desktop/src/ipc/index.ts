@@ -10,6 +10,7 @@ import type { PreviewClient } from "./preview.ts";
 import type { FakeRule } from "./fake-preview.ts";
 import type { SerialClient } from "./serial.ts";
 import type { ProjectsClient } from "./projects.ts";
+import type { WorkspacesClient } from "./workspaces.ts";
 import type { SnippetsClient } from "./snippets.ts";
 import type { TriggersClient } from "./triggers.ts";
 import type { HistoryClient } from "./history.ts";
@@ -116,6 +117,16 @@ export {
   errorField,
   tauriProjects,
 } from "./projects.ts";
+export {
+  type LegacyImportView,
+  type LoadedWorkspaceView,
+  type PaneLaunchSpec,
+  type PaneTreeSpec,
+  type SavedTabSpec,
+  type WorkspaceSpec,
+  type WorkspacesClient,
+  tauriWorkspaces,
+} from "./workspaces.ts";
 export {
   type SkippedView,
   type SnippetInput,
@@ -334,6 +345,17 @@ export async function projectsClient(): Promise<ProjectsClient> {
     return (await import("./fake-seed.ts")).fakeSeededProjects();
   }
   return (await import("./projects.ts")).tauriProjects;
+}
+
+/**
+ * The current workspace; the `e2e` build keeps it in session storage, so a
+ * reload restores the tabs.
+ */
+export async function workspacesClient(): Promise<WorkspacesClient> {
+  if (import.meta.env.MODE === "e2e") {
+    return (await import("./fake-workspace.ts")).fakeWorkspace({ storage: sessionStorage });
+  }
+  return (await import("./workspaces.ts")).tauriWorkspaces;
 }
 
 /**

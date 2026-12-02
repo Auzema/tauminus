@@ -1269,6 +1269,8 @@ export class TerminalController {
         return formatEndpoint(this.spec.target.destination);
       case "serial":
         return describePort(this.spec.port);
+      case "unavailable":
+        return this.spec.label;
       default:
         return "Terminal";
     }

@@ -148,6 +148,24 @@ pub struct TabRecord {
     pub session_id: Option<String>,
 }
 
+/// The tab selected in one project of a workspace. The tab belongs to that
+/// workspace and to that project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSelectionRecord {
+    pub project_id: String,
+    pub tab_id: String,
+}
+
+/// One workspace with everything it owns, written as one step: its row, its
+/// tabs, their pane trees by tab id, and the tab selected in each project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceSet {
+    pub workspace: WorkspaceRecord,
+    pub tabs: Vec<TabRecord>,
+    pub pane_trees: Vec<(String, String)>,
+    pub selections: Vec<ProjectSelectionRecord>,
+}
+
 /// The class a layout is stored for, so desktop sizes never reach a phone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DeviceClass {
@@ -221,15 +239,41 @@ pub trait StateStore: Send + Sync + 'static {
     /// list (ADR 0042).
     fn all_tabs(&self) -> BoxFuture<'_, Result<Vec<TabRecord>, StateError>>;
     /// Replaces one workspace in a single transaction: the workspace row, all
-    /// its tabs (the old ones are removed) and the pane trees given by tab id.
-    /// All or nothing. Every tab must carry `workspace.id`, tab ids must be
-    /// unique and not used by another workspace, and a tree must name one of
-    /// the tabs. A restore or a layout save is this one call, not one per tab.
+    /// its tabs (the old ones are removed), the pane trees given by tab id
+    /// and the tab selected in each project (the old selections are
+    /// removed). All or nothing. Every tab must carry `workspace.id`, tab ids
+    /// must be unique and not used by another workspace, a tree must name one
+    /// of the tabs, and a selection must name a tab of its project. A restore
+    /// or a layout save is this one call, not one per tab.
+    fn save_workspace(&self, set: WorkspaceSet) -> BoxFuture<'_, Result<(), StateError>>;
+    /// [`save_workspace`](Self::save_workspace) with no project selections.
     fn replace_workspace(
         &self,
         workspace: WorkspaceRecord,
         tabs: Vec<TabRecord>,
         pane_trees: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        self.save_workspace(WorkspaceSet {
+            workspace,
+            tabs,
+            pane_trees,
+            selections: Vec::new(),
+        })
+    }
+    /// The tab selected in each project of a workspace, in project id order.
+    fn project_selections(
+        &self,
+        workspace_id: String,
+    ) -> BoxFuture<'_, Result<Vec<ProjectSelectionRecord>, StateError>>;
+    /// Adds new workspaces and one device setting (an import's marker) in a
+    /// single transaction. All or nothing. The marker must not exist yet: it
+    /// is checked in the same transaction, so of two overlapping imports
+    /// only one commits. Each workspace id and tab id must be new, and the
+    /// bounds hold for the store as a whole afterwards.
+    fn import_workspaces(
+        &self,
+        sets: Vec<WorkspaceSet>,
+        marker: (String, String),
     ) -> BoxFuture<'_, Result<(), StateError>>;
     /// Removes a tab and its pane tree. True when it existed.
     fn delete_tab(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>>;
@@ -412,6 +456,85 @@ impl RecentRecord {
         }
         text("recent item", &self.item, MAX_PATH_BYTES)
     }
+}
+
+/// Checks what [`StateStore::save_workspace`] takes, before anything is
+/// written: [`check_replacement`], then that each project has at most one
+/// selection and that it names a tab of the set that belongs to the project.
+/// O(t + s).
+///
+/// # Errors
+/// The first problem found.
+pub fn check_set(set: &WorkspaceSet) -> Result<(), StateError> {
+    check_replacement(&set.workspace, &set.tabs, &set.pane_trees)?;
+    let project_of: std::collections::HashMap<&str, Option<&str>> = set
+        .tabs
+        .iter()
+        .map(|t| (t.id.as_str(), t.project_id.as_deref()))
+        .collect();
+    let mut projects = std::collections::HashSet::with_capacity(set.selections.len());
+    for selection in &set.selections {
+        id("project id", &selection.project_id)?;
+        id("tab id", &selection.tab_id)?;
+        if !projects.insert(selection.project_id.as_str()) {
+            return Err(StateError::Invalid {
+                what: "project selection",
+                why: "a project has two",
+            });
+        }
+        match project_of.get(selection.tab_id.as_str()) {
+            None => return Err(StateError::Missing("tab")),
+            Some(project) if *project != Some(selection.project_id.as_str()) => {
+                return Err(StateError::Invalid {
+                    what: "project selection",
+                    why: "its tab belongs to another project",
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Checks what [`StateStore::import_workspaces`] takes: each set, that no
+/// workspace or tab id appears twice across them, and the marker setting.
+/// O(total tabs + selections).
+///
+/// # Errors
+/// The first problem found.
+pub fn check_import(sets: &[WorkspaceSet], marker: &(String, String)) -> Result<(), StateError> {
+    if sets.len() > MAX_WORKSPACES {
+        return Err(StateError::Limit {
+            what: "workspaces",
+            max: MAX_WORKSPACES,
+        });
+    }
+    let mut workspaces = std::collections::HashSet::with_capacity(sets.len());
+    let mut tabs = std::collections::HashSet::new();
+    for set in sets {
+        check_set(set)?;
+        if !workspaces.insert(set.workspace.id.as_str()) {
+            return Err(StateError::Invalid {
+                what: "workspace id",
+                why: "it appears twice",
+            });
+        }
+        for tab in &set.tabs {
+            if !tabs.insert(tab.id.as_str()) {
+                return Err(StateError::Invalid {
+                    what: "tab id",
+                    why: "it appears twice",
+                });
+            }
+        }
+    }
+    if tabs.len() > MAX_TABS {
+        return Err(StateError::Limit {
+            what: "tabs",
+            max: MAX_TABS,
+        });
+    }
+    check_setting(&marker.0, &marker.1)
 }
 
 /// Checks what [`StateStore::replace_workspace`] takes, before anything is

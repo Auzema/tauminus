@@ -15,8 +15,8 @@ import type { ZmodemClient } from "@/ipc/zmodem.ts";
 import { formatEndpoint } from "@/features/ssh/destination.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
-import { type SavedSpec, SavedWorkspaces } from "@/features/workspace/saved.ts";
-import { type PaneId, type Template, paneIds } from "@/features/workspace/layout.ts";
+import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
+import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { Workspace } from "@/features/workspace/workspace.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
 import { VaultStore } from "@/features/vault/vault-store.ts";
@@ -37,6 +37,8 @@ import type {
   HostView,
   HostsClient,
   LinkOpener,
+  LoadedWorkspaceView,
+  PaneLaunchSpec,
   SessionClient,
   SessionSpec,
   RecordingsClient,
@@ -50,6 +52,7 @@ import type {
   TopologyView,
   TriggersClient,
   UpdatesClient,
+  WorkspacesClient,
   FiredView,
   TextClipboard,
   VaultClient,
@@ -117,8 +120,8 @@ export class AppShell {
   readonly #systemNotices = new SendLimiter(30_000, Number.POSITIVE_INFINITY, false);
   /** The panes that type together. */
   readonly broadcast = new Broadcast();
-  /** Sets of tabs saved to open again. */
-  readonly workspaces: SavedWorkspaces;
+  /** Stops saving the open tabs, once restoring started it. */
+  #stopSaving: (() => void) | undefined;
   /** Serial ports, when this window can reach them. */
   readonly serial: SerialClient | undefined;
   /** Session recordings, when this window keeps them. */
@@ -239,7 +242,6 @@ export class AppShell {
       this.#refreshHighlights();
     });
     this.updates = options.updates ? new UpdatesStore(options.updates, options.storage) : undefined;
-    this.workspaces = new SavedWorkspaces(options.storage);
     this.serial = options.serial;
     this.recordings = options.recordings;
     this.zmodem = options.zmodem ? new ZmodemHub(options.zmodem) : undefined;
@@ -1086,93 +1088,114 @@ export class AppShell {
   }
 
   /**
-   * Saves every tab, its layout and what each pane opens, under `name`. A
-   * typed-in connection through a proxy is kept as a local shell: a proxy
-   * command read back from storage would run whatever was written there.
-   * Returns what to tell the user, or undefined when it saved.
+   * Opens the tabs the backend kept, then saves the open tabs on every
+   * change. A pane of a saved host opens as the host is saved now; one
+   * whose host is gone, or that cannot be opened again, shows why and
+   * opens nothing, never a local shell in its place. With nothing kept, or
+   * the backend out of reach, one local tab opens. When the kept tabs did
+   * not all come back (the load failed, a tab did not read, or tabs did not
+   * fit), nothing is saved, so the store keeps them. With `restore` false
+   * (the person chose a new terminal at launch), only that tab opens.
    */
-  saveWorkspace(name: string): string | undefined {
-    const dropped: string[] = [];
-    const saved = (spec: SessionSpec | undefined): SavedSpec => {
-      const hostId = savedHostId(spec);
-      if (hostId) return { kind: "host", hostId };
-      if (spec?.kind === "serial") return { kind: "serial", port: spec.port };
-      if (spec?.kind === "ssh") {
-        if (spec.target.route.kind === "direct") {
-          return {
-            kind: "ssh",
-            destination: spec.target.destination,
-            jumps: spec.target.jumps ?? [],
-          };
-        }
-        dropped.push(formatEndpoint(spec.target.destination));
-      }
-      return { kind: "local" };
-    };
-    // A tmux session's other windows come back with its first.
-    const tabs = this.workspace
-      .templates()
-      .filter(
-        (t) => !(t.kind === "pane" && t.spec?.kind === "tmux" && t.spec.control !== undefined),
-      )
-      .map((t) => mapTemplate(t, saved));
-    if (!this.workspaces.save(name, tabs)) {
-      return "A workspace needs a name and a tab, and at most 50 are kept";
-    }
-    return dropped.length > 0
-      ? `Saved; ${dropped.join(", ")} went through a proxy and opens as a local shell`
-      : undefined;
-  }
-
-  /**
-   * Opens a saved workspace's tabs after the ones open now. A saved host
-   * opens as it is saved now; one deleted since opens a local shell, and
-   * the user is told.
-   */
-  async openWorkspace(id: string): Promise<void> {
-    const workspace = this.workspaces.find(id);
-    if (!workspace) return;
-    // An empty list while it loads would read every saved host as deleted,
-    // and open local shells where the user expects remote ones.
+  async restoreWorkspace(client: WorkspacesClient, restore = true): Promise<void> {
+    // An empty list while it loads would read every saved host as deleted.
     if (this.hosts.getSnapshot().status === "loading") await this.hosts.load();
-    if (this.hosts.getSnapshot().status !== "ready") {
-      this.hosts.notify(`${workspace.name}: not opened; the saved hosts could not be read`);
+    let loaded: LoadedWorkspaceView | undefined;
+    let failed: string | undefined;
+    try {
+      if (restore) loaded = await client.load();
+    } catch (error) {
+      failed = messageOf(error);
+    }
+    const ready = this.hosts.getSnapshot().status === "ready";
+    const hosts = this.hosts.getSnapshot().view.hosts;
+    const missing = new Set(loaded?.missingHosts ?? []);
+    const gone = new Set<string>();
+    const open = (launch: PaneLaunchSpec): SessionSpec => {
+      switch (launch.kind) {
+        case "local":
+          return { kind: "local" };
+        case "serial":
+          return { kind: "serial", port: launch.port };
+        case "unavailable":
+          return unavailablePane(
+            launch.label,
+            launch.reason === "connectionNotSaved"
+              ? "This pane was opened over a connection typed in by hand, which is not kept. Choose a saved host to open it."
+              : "This pane could not be opened again.",
+            launch,
+          );
+        default: {
+          if (!ready) {
+            return unavailablePane("Saved host", "The saved hosts could not be read.", launch);
+          }
+          const host = missing.has(launch.hostId)
+            ? undefined
+            : hosts.find((h) => h.id === launch.hostId);
+          if (!host) {
+            gone.add(launch.hostId);
+            return unavailablePane(
+              "Deleted host",
+              "The saved host this pane opened is gone.",
+              launch,
+            );
+          }
+          const spec = specFor(host);
+          return typeof spec === "string" ? unavailablePane(host.label, spec, launch) : spec;
+        }
+      }
+    };
+    let active: string | undefined;
+    let skipped = 0;
+    for (const tab of loaded?.workspace.tabs ?? []) {
+      if (this.workspace.openTemplate(templateOf(tab.tree, open))) {
+        if (tab.id === loaded?.workspace.activeTab) active = this.workspace.activeTab?.id;
+      } else {
+        skipped += 1;
+      }
+    }
+    if (active) this.workspace.activateTab(active);
+    if (this.workspace.getSnapshot().tabs.length === 0) this.workspace.newTab();
+    const notes = [
+      ...(gone.size > 0
+        ? [`${gone.size} saved host${gone.size === 1 ? " is" : "s are"} gone`]
+        : []),
+      ...((loaded?.unreadableTabs.length ?? 0) > 0
+        ? [`${loaded?.unreadableTabs.length} tabs could not be read`]
+        : []),
+      ...(skipped > 0 ? [`${skipped} tabs did not fit under the pane limit`] : []),
+    ];
+    this.#stopSaving?.();
+    this.#stopSaving = undefined;
+    // What did not come back is still in the store. Saving now would replace
+    // it, so this window keeps its changes to itself.
+    if (failed !== undefined || (loaded?.unreadableTabs.length ?? 0) > 0 || skipped > 0) {
+      const why =
+        failed === undefined
+          ? `Restored tabs: ${notes.join("; ")}`
+          : `The open tabs could not be restored: ${failed}`;
+      this.hosts.notify(
+        `${why}. Tabs in this window are not saved, so the kept ones stay as they are`,
+      );
       return;
     }
-    const hosts = this.hosts.getSnapshot().view.hosts;
-    const missing = new Set<string>();
-    const open = (spec: SavedSpec): SessionSpec => {
-      if (spec.kind === "serial") return { kind: "serial", port: spec.port };
-      if (spec.kind === "ssh") {
-        return {
-          kind: "ssh",
-          target: {
-            destination: spec.destination,
-            jumps: [...spec.jumps],
-            route: { kind: "direct" },
-          },
-        };
-      }
-      if (spec.kind === "host") {
-        const host = hosts.find((h) => h.id === spec.hostId);
-        const opened = host ? specFor(host) : undefined;
-        if (opened && typeof opened !== "string") return opened;
-        missing.add(host?.label ?? "a deleted host");
-      }
-      return { kind: "local" };
-    };
-    let opened = 0;
-    for (const tab of workspace.tabs) {
-      if (this.workspace.openTemplate(mapTemplate(tab, open))) opened += 1;
-    }
-    this.legacy.close("workspaces");
-    const notes = [
-      ...(missing.size > 0 ? [`${[...missing].join(", ")} opened as a local shell`] : []),
-      ...(opened < workspace.tabs.length
-        ? [`${workspace.tabs.length - opened} tabs did not fit under the pane limit`]
-        : []),
-    ];
-    if (notes.length > 0) this.hosts.notify(`${workspace.name}: ${notes.join("; ")}`);
+    if (notes.length > 0) this.hosts.notify(`Restored tabs: ${notes.join("; ")}`);
+    const saver = new WorkspaceSaver(client, () =>
+      workspaceSpecOf(
+        this.workspace.getSnapshot(),
+        (pane) => this.workspace.terminal(pane)?.spec,
+        (pane) => this.workspace.terminal(pane)?.defaultTitle ?? "Terminal",
+      ),
+    );
+    this.#stopSaving = this.workspace.subscribe(() => saver.changed());
+    saver.changed();
+    // A change still on its way when the window closes reaches the backend
+    // before its last write.
+    client
+      .onClose(() => saver.drain())
+      .catch((error: unknown) => {
+        console.warn("could not watch for the window closing", error);
+      });
   }
 
   /** The history client, when this window keeps one. */
@@ -1262,6 +1285,8 @@ export class AppShell {
   }
 
   dispose(): void {
+    // Closing the tabs below is not a change to keep.
+    this.#stopSaving?.();
     clearInterval(this.#recordingWatch);
     this.#stopScheme?.();
     this.workspace.dispose();
@@ -1365,14 +1390,9 @@ function savedHostId(spec: SessionSpec | undefined): string | undefined {
     : undefined;
 }
 
-/** A template with each pane's spec turned into another. O(n). */
-function mapTemplate<A, B>(template: Template<A>, map: (spec: A) => B): Template<B> {
-  return template.kind === "pane"
-    ? { kind: "pane", spec: map(template.spec) }
-    : {
-        ...template,
-        children: template.children.map((child) => mapTemplate(child, map)),
-      };
+/** A restored pane that opens nothing and says why. */
+function unavailablePane(label: string, message: string, saved: PaneLaunchSpec): SessionSpec {
+  return { kind: "unavailable", label, message, saved };
 }
 
 /** A promise and what settles it. */

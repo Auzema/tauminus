@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, it } from "vitest";
+
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
+import type { LegacyImportView, WorkspacesClient } from "@/ipc/index.ts";
+
+import { NOT_SAVED_LABEL, importLegacyWorkspaces, launchOf, legacyNotice } from "./persist.ts";
+
+const KEY = ["tauminus", "workspaces"].join(".");
+
+function memory(entries: Record<string, string> = {}): Storage {
+  const map = new Map(Object.entries(entries));
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key) => map.get(key) ?? null,
+    key: (index) => [...map.keys()][index] ?? null,
+    removeItem: (key) => void map.delete(key),
+    setItem: (key, value) => void map.set(key, value),
+  };
+}
+
+const THREE = JSON.stringify([
+  { id: "a", name: "Dev", tabs: [{ kind: "pane", spec: { kind: "local" } }] },
+  { id: "b", name: "Ops", tabs: [{ kind: "pane", spec: { kind: "host", hostId: "web" } }] },
+  {
+    id: "c",
+    name: "Typed",
+    tabs: [
+      {
+        kind: "pane",
+        spec: { kind: "ssh", destination: { user: "me", host: "db", port: 22 }, jumps: [] },
+      },
+    ],
+  },
+]);
+
+describe("launchOf", () => {
+  it("keeps a typed-in connection as a placeholder with no endpoint", () => {
+    const launch = launchOf({
+      kind: "ssh",
+      target: {
+        destination: { user: "me", host: "db", port: 22 },
+        jumps: [{ user: "", host: "bastion", port: 22 }],
+        route: { kind: "proxyCommand", command: "nc %h %p" },
+      },
+    });
+    expect(launch).toEqual({
+      kind: "unavailable",
+      label: NOT_SAVED_LABEL,
+      reason: "connectionNotSaved",
+    });
+  });
+
+  it("keeps a saved host by id with its transport", () => {
+    expect(launchOf({ kind: "mosh", hostId: "web", label: "web" })).toEqual({
+      kind: "host",
+      hostId: "web",
+      transport: "mosh",
+    });
+    expect(launchOf(undefined)).toEqual({ kind: "local" });
+  });
+});
+
+describe("importLegacyWorkspaces", () => {
+  it("imports three workspaces and removes the key", async () => {
+    const storage = memory({ [KEY]: THREE });
+    const notice = await importLegacyWorkspaces(storage, fakeWorkspace());
+    expect(notice).toMatch(/Imported 3 saved workspaces: Dev, Ops, Typed/u);
+    expect(storage.getItem(KEY)).toBeNull();
+  });
+
+  it("does nothing without the key", async () => {
+    let asked = 0;
+    const client: WorkspacesClient = {
+      ...fakeWorkspace(),
+      importLegacy: async (raw) => {
+        asked += 1;
+        return fakeWorkspace().importLegacy(raw);
+      },
+    };
+    expect(await importLegacyWorkspaces(memory(), client)).toBeUndefined();
+    expect(asked).toBe(0);
+  });
+
+  it("keeps the key when the backend says so, or fails", async () => {
+    const kept: LegacyImportView = {
+      deleteKey: false,
+      imported: [],
+      skipped: [],
+      converted: [],
+      kept: "the saved workspaces do not fit",
+    };
+    const storage = memory({ [KEY]: THREE });
+    const notice = await importLegacyWorkspaces(storage, {
+      ...fakeWorkspace(),
+      importLegacy: async () => kept,
+    });
+    expect(notice).toMatch(/do not fit/u);
+    expect(storage.getItem(KEY)).toBe(THREE);
+
+    const failed = await importLegacyWorkspaces(storage, {
+      ...fakeWorkspace(),
+      importLegacy: () => Promise.reject(new Error("state.db unavailable")),
+    });
+    expect(failed).toMatch(/not imported: state.db unavailable/u);
+    expect(storage.getItem(KEY)).toBe(THREE);
+  });
+
+  it("keeps a key whose text changed while the import ran", async () => {
+    const storage = memory({ [KEY]: THREE });
+    await importLegacyWorkspaces(storage, {
+      ...fakeWorkspace(),
+      importLegacy: async (raw) => {
+        storage.setItem(KEY, "[]");
+        return fakeWorkspace().importLegacy(raw);
+      },
+    });
+    expect(storage.getItem(KEY)).toBe("[]");
+  });
+
+  it("names the typed-in connections the user must choose a host for", () => {
+    expect(
+      legacyNotice({
+        deleteKey: true,
+        imported: ["Typed"],
+        skipped: [{ workspace: "Broken", why: "it has no tabs" }],
+        converted: [{ workspace: "Typed", endpoint: "me@db:22" }],
+        kept: null,
+      }),
+    ).toBe(
+      "Imported 1 saved workspace: Typed; connections typed in by hand are not kept; " +
+        "choose a saved host for me@db:22 (Typed); Broken was skipped: it has no tabs",
+    );
+  });
+});

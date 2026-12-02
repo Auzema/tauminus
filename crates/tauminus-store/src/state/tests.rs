@@ -2341,3 +2341,43 @@ fn a_recovery_record_with_too_many_paths_is_unreadable_and_start_empty_handles_i
             .contains(&format!("state.db.quarantine.broken-{STAMP}"))
     );
 }
+
+#[test]
+fn a_version_1_file_moves_to_version_2_with_its_workspaces() {
+    let dir = Dir::new("v1-to-v2");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        // A file a version 1 build left: its schema and nothing newer.
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..1]).unwrap();
+        assert_eq!(schema::version(&conn).unwrap(), 1);
+        conn.execute_batch(
+            "INSERT INTO workspaces (id, name, position, active_tab) VALUES ('w1', 'Main', 0, 't1');
+             INSERT INTO tabs (id, workspace_id, position, title) VALUES ('t1', 'w1', 0, 'Shell');
+             INSERT INTO pane_trees (tab_id, tree) VALUES ('t1', '{}');",
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let store = opened.store;
+    let workspaces = futures_block(store.workspaces()).unwrap();
+    assert_eq!(workspaces.len(), 1);
+    assert_eq!(workspaces[0].active_tab.as_deref(), Some("t1"));
+    assert_eq!(futures_block(store.tabs("w1".into())).unwrap().len(), 1);
+    assert_eq!(
+        futures_block(store.pane_tree("t1".into()))
+            .unwrap()
+            .as_deref(),
+        Some("{}")
+    );
+    assert_eq!(
+        futures_block(store.project_selections("w1".into()))
+            .unwrap()
+            .len(),
+        0
+    );
+    drop(store);
+    let conn = Connection::open(dir.db()).unwrap();
+    assert_eq!(schema::version(&conn).unwrap(), schema::latest());
+    assert_eq!(schema::latest(), 2);
+}
