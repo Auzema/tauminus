@@ -15,7 +15,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use support::*;
 use tauminus_app::ports::{
-    Download, EntryKind, SftpError, SftpPort, SshConnection, SshConnector, TransferProgress, Upload,
+    Download, EntryKind, SftpError, SftpPort, SshConnection, SshConnector, TransferJob,
+    TransferProgress, Upload,
 };
 use tauminus_domain::Route;
 use tauminus_ssh::{AgentSource, HostKeyStore, RusshConnector};
@@ -328,6 +329,86 @@ async fn an_interrupted_upload_resumes_where_it_stopped() {
         sha256(&setup.scratch.path("remote")).await,
         sha256(&setup.scratch.path("local")).await
     );
+}
+
+#[tokio::test]
+async fn the_plan_of_an_interrupted_download_says_resume_and_a_discard_removes_the_part() {
+    let Some(setup) = setup().await else { return };
+    write_pattern(&setup.scratch.path("remote"), 32 * MIB).await;
+    let job = download(&setup, "remote", "local");
+    let planned = TransferJob::Download(job.clone());
+    assert_eq!(
+        setup.sftp.resume_plan(&planned).await.unwrap(),
+        tauminus_domain::Start::Fresh
+    );
+    interrupted(8 * MIB as u64, |tx, cancel| {
+        setup.sftp.download(&job, tx, cancel)
+    })
+    .await;
+    let plan = setup.sftp.resume_plan(&planned).await.unwrap();
+    assert!(
+        matches!(plan, tauminus_domain::Start::Resume { offset } if offset >= 8 * MIB as u64),
+        "{plan:?}"
+    );
+    let mut again = job.clone();
+    again.resume = false;
+    assert_eq!(
+        setup
+            .sftp
+            .resume_plan(&TransferJob::Download(again))
+            .await
+            .unwrap(),
+        tauminus_domain::Start::Fresh
+    );
+    // A finished file at the destination stays when the part goes.
+    tokio::fs::write(setup.scratch.path("local"), b"finished")
+        .await
+        .unwrap();
+    setup.sftp.discard(&planned).await.unwrap();
+    assert!(!setup.scratch.path("local.tauminus-part").exists());
+    assert!(!setup.scratch.path("local.tauminus-part.info").exists());
+    assert_eq!(
+        tokio::fs::read(setup.scratch.path("local")).await.unwrap(),
+        b"finished"
+    );
+    setup.sftp.discard(&planned).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_plan_of_an_interrupted_upload_says_resume_and_a_discard_removes_the_part() {
+    let Some(setup) = setup().await else { return };
+    write_pattern(&setup.scratch.path("local"), 32 * MIB).await;
+    let job = upload(&setup, "local", "remote");
+    let planned = TransferJob::Upload(job.clone());
+    assert_eq!(
+        setup.sftp.resume_plan(&planned).await.unwrap(),
+        tauminus_domain::Start::Fresh
+    );
+    interrupted(8 * MIB as u64, |tx, cancel| {
+        setup.sftp.upload(&job, tx, cancel)
+    })
+    .await;
+    let plan = setup.sftp.resume_plan(&planned).await.unwrap();
+    assert!(
+        matches!(plan, tauminus_domain::Start::Resume { offset } if offset > 0),
+        "{plan:?}"
+    );
+    let parts = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tauminus-part-"))
+            .count()
+    };
+    assert_eq!(parts(&setup.scratch.0), 1);
+    setup.sftp.discard(&planned).await.unwrap();
+    assert_eq!(parts(&setup.scratch.0), 0, "the part on the server is gone");
+    assert_eq!(
+        setup.sftp.resume_plan(&planned).await.unwrap(),
+        tauminus_domain::Start::Fresh
+    );
+    assert!(!setup.scratch.path("remote").exists());
+    setup.sftp.discard(&planned).await.unwrap();
 }
 
 #[tokio::test]

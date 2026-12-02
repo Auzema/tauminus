@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use russh_sftp::client::error::Error as RawError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
-use tauminus_app::ports::{Download, EntryKind, SftpError, TransferProgress, Upload};
+use tauminus_app::ports::{Download, EntryKind, SftpError, TransferJob, TransferProgress, Upload};
 use tauminus_domain::{Source, Start, plan, tail_start};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
@@ -123,6 +123,79 @@ pub(super) async fn download(
     commit(&part, &job.local, job.overwrite).await?;
     let _ = tokio::fs::remove_file(&record).await;
     Ok(copied)
+}
+
+/// What [`download`] or [`upload`] would do for `job` now, without moving
+/// a byte. The tail comparison needs the file's bytes and runs at the
+/// start of the transfer.
+pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start, SftpError> {
+    match job {
+        TransferJob::Download(job) => {
+            let remote = sftp.stat_path(&job.remote).await?;
+            if remote.kind != EntryKind::File || !job.resume || remote.modified.is_none() {
+                return Ok(Start::Fresh);
+            }
+            let now = Source {
+                host: job.host.clone(),
+                path: job.remote.clone(),
+                size: remote.size,
+                modified: remote.modified.unwrap_or(0),
+            };
+            let part = with_suffix(&job.local, PART);
+            let recorded = read_record(&with_suffix(&part, ".info")).await;
+            Ok(plan(recorded.as_ref(), &now, private_file_len(&part).await))
+        }
+        TransferJob::Upload(job) => {
+            let local = tokio::fs::metadata(&job.local).await?;
+            let now = Source {
+                host: job.host.clone(),
+                path: format!("{}\n{}", job.remote, job.local.display()),
+                size: local.len(),
+                modified: modified_nanos(&local),
+            };
+            let record = job.state.join(record_name(&job.host, &job.remote));
+            let recorded = if job.resume {
+                read_record(&record)
+                    .await
+                    .zip(read_part_record(&with_suffix(&record, ".part")).await)
+            } else {
+                None
+            };
+            let Some((source, (part, acked, _owner))) = recorded else {
+                return Ok(Start::Fresh);
+            };
+            let Some(size) = resumable(sftp, &part).await else {
+                return Ok(Start::Fresh);
+            };
+            Ok(plan(Some(&source), &now, size.min(acked)))
+        }
+    }
+}
+
+/// Removes what a transfer of `job` left half done: the partial file and
+/// its record. A download's are beside the local file and an upload's are
+/// a partial file on the server, named by the record, and the record in the
+/// state folder. The finished file at the destination is never touched.
+pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpError> {
+    match job {
+        TransferJob::Download(job) => {
+            let part = with_suffix(&job.local, PART);
+            remove_if_file(&with_suffix(&part, ".info")).await?;
+            remove_if_file(&part).await?;
+        }
+        TransferJob::Upload(job) => {
+            let record = job.state.join(record_name(&job.host, &job.remote));
+            let part_record = with_suffix(&record, ".part");
+            if let Some((part, _, _)) = read_part_record(&part_record).await
+                && resumable(sftp, &part).await.is_some()
+            {
+                sftp.raw.remove(part.as_str()).await.map_err(server_error)?;
+            }
+            remove_if_file(&part_record).await?;
+            remove_if_file(&record).await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

@@ -1011,6 +1011,13 @@ pub struct Upload {
     pub resume: bool,
 }
 
+/// A transfer as the queue keeps it, to plan, run or discard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferJob {
+    Download(Download),
+    Upload(Upload),
+}
+
 /// Files on one server, over the SFTP subsystem of a connection.
 pub trait SftpPort: Send + Sync + 'static {
     /// At most 100 000 entries, without `.` and `..`.
@@ -1040,6 +1047,17 @@ pub trait SftpPort: Send + Sync + 'static {
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, SftpError>>;
+    /// What running `job` now would do, without moving a byte: continue
+    /// the partial copy it left (`Resume`) or start over (`Fresh`). The
+    /// check of the last bytes before the resume point runs when the
+    /// transfer starts, and may still turn a `Resume` into a fresh start.
+    fn resume_plan<'a>(
+        &'a self,
+        job: &'a TransferJob,
+    ) -> BoxFuture<'a, Result<tauminus_domain::Start, SftpError>>;
+    /// Removes the partial copy of `job` and its record, for a cancel.
+    /// Never touches a finished file. Nothing to remove is not an error.
+    fn discard<'a>(&'a self, job: &'a TransferJob) -> BoxFuture<'a, Result<(), SftpError>>;
 }
 
 /// Where a session's file transfers ask the user and keep files (ADRs

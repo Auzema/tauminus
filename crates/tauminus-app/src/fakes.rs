@@ -185,7 +185,11 @@ pub(crate) struct FakeConnection {
     pub(crate) listening: Mutex<Vec<(bool, Bind, watch::Receiver<()>)>>,
 }
 
-/// SFTP whose transfers take `delay` each and remember what ran.
+/// Bytes in the fake's file when a test sets none.
+const FAKE_SIZE: u64 = 10;
+
+/// SFTP whose transfers take `delay` each, move a file of `size` bytes one
+/// at a time, leave a partial copy when stopped, and remember what ran.
 #[derive(Default)]
 pub(crate) struct FakeSftp {
     pub(crate) delay: Mutex<Duration>,
@@ -195,11 +199,28 @@ pub(crate) struct FakeSftp {
     pub(crate) uploads: Mutex<Vec<crate::ports::Upload>>,
     /// Transfers that fail as a dropped connection would, before one works.
     pub(crate) drops: AtomicUsize,
+    /// Bytes in the file; [`FAKE_SIZE`] when 0.
+    pub(crate) size: AtomicU64,
+    /// Bytes of the partial copy a stopped transfer left, if any.
+    pub(crate) part: Mutex<Option<u64>>,
+    /// Fails the next transfer with this server error once `size / 2`
+    /// bytes are in place, leaving the partial copy.
+    pub(crate) fail: Mutex<Option<String>>,
+    pub(crate) plans: Mutex<Vec<crate::ports::TransferJob>>,
+    pub(crate) discards: Mutex<Vec<crate::ports::TransferJob>>,
 }
 
 impl FakeSftp {
+    fn total(&self) -> u64 {
+        match self.size.load(Ordering::SeqCst) {
+            0 => FAKE_SIZE,
+            n => n,
+        }
+    }
+
     async fn transfer(
         &self,
+        resume: bool,
         progress: watch::Sender<crate::ports::TransferProgress>,
         mut cancel: watch::Receiver<()>,
     ) -> Result<u64, crate::ports::SftpError> {
@@ -210,16 +231,42 @@ impl FakeSftp {
         if dropped {
             return Err(crate::ports::SftpError::Closed);
         }
+        let total = self.total();
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most_at_once.fetch_max(now, Ordering::SeqCst);
-        let delay = *self.delay.lock().unwrap();
-        let result = tokio::select! {
-            () = tokio::time::sleep(delay) => {
-                progress.send_modify(|p| { p.done = 10; p.total = 10; });
-                Ok(10)
-            }
-            _ = cancel.changed() => Err(crate::ports::SftpError::Cancelled),
+        let step = *self.delay.lock().unwrap() / u32::try_from(total).unwrap_or(1);
+        let from = if resume {
+            self.part.lock().unwrap().unwrap_or(0).min(total)
+        } else {
+            0
         };
+        let failing = self.fail.lock().unwrap().take();
+        progress.send_replace(crate::ports::TransferProgress {
+            done: from,
+            total,
+            resumed_from: from,
+        });
+        *self.part.lock().unwrap() = Some(from);
+        let mut result = Ok(total - from);
+        for at in from..total {
+            if failing.is_some() && at >= total / 2 {
+                result = Err(crate::ports::SftpError::Server(failing.clone().unwrap()));
+                break;
+            }
+            let stopped = tokio::select! {
+                () = tokio::time::sleep(step) => false,
+                _ = cancel.changed() => true,
+            };
+            if stopped {
+                result = Err(crate::ports::SftpError::Cancelled);
+                break;
+            }
+            progress.send_modify(|p| p.done = at + 1);
+            *self.part.lock().unwrap() = Some(at + 1);
+        }
+        if result.is_ok() {
+            *self.part.lock().unwrap() = None;
+        }
         self.running.fetch_sub(1, Ordering::SeqCst);
         result
     }
@@ -280,7 +327,7 @@ impl crate::ports::SftpPort for FakeSftp {
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, crate::ports::SftpError>> {
         self.downloads.lock().unwrap().push(job.clone());
-        Box::pin(self.transfer(progress, cancel))
+        Box::pin(self.transfer(job.resume, progress, cancel))
     }
     fn upload<'a>(
         &'a self,
@@ -289,7 +336,35 @@ impl crate::ports::SftpPort for FakeSftp {
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, crate::ports::SftpError>> {
         self.uploads.lock().unwrap().push(job.clone());
-        Box::pin(self.transfer(progress, cancel))
+        Box::pin(self.transfer(job.resume, progress, cancel))
+    }
+    fn resume_plan<'a>(
+        &'a self,
+        job: &'a crate::ports::TransferJob,
+    ) -> BoxFuture<'a, Result<tauminus_domain::Start, crate::ports::SftpError>> {
+        self.plans.lock().unwrap().push(job.clone());
+        let resume = match job {
+            crate::ports::TransferJob::Download(d) => d.resume,
+            crate::ports::TransferJob::Upload(u) => u.resume,
+        };
+        let part = *self.part.lock().unwrap();
+        let total = self.total();
+        Box::pin(async move {
+            Ok(match part {
+                Some(offset) if resume && offset > 0 && offset < total => {
+                    tauminus_domain::Start::Resume { offset }
+                }
+                _ => tauminus_domain::Start::Fresh,
+            })
+        })
+    }
+    fn discard<'a>(
+        &'a self,
+        job: &'a crate::ports::TransferJob,
+    ) -> BoxFuture<'a, Result<(), crate::ports::SftpError>> {
+        self.discards.lock().unwrap().push(job.clone());
+        *self.part.lock().unwrap() = None;
+        Box::pin(async { Ok(()) })
     }
 }
 
