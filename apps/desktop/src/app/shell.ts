@@ -17,7 +17,13 @@ import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
-import { Workspace } from "@/features/workspace/workspace.ts";
+import {
+  HOME_PROJECT,
+  HOME_TERMINAL,
+  type Opened,
+  type Placement,
+  Workspace,
+} from "@/features/workspace/workspace.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
 import { VaultStore } from "@/features/vault/vault-store.ts";
 import { SyncStore } from "@/features/sync/sync-store.ts";
@@ -433,7 +439,7 @@ export class AppShell {
   #tmuxEvents(paneId: PaneId, spec: { hostId: string; label: string }): TmuxEvents {
     let control: number | undefined;
     const tabFor = (window: TabWindowView, id: number) => {
-      this.workspace.newTab({
+      this.workspace.newTab(HOME_TERMINAL, {
         kind: "tmux",
         hostId: spec.hostId,
         label: `${spec.label}: ${window.name}`,
@@ -737,7 +743,7 @@ export class AppShell {
    */
   #openGrid(specs: readonly SessionSpec[]): PaneId[] {
     const [first, ...rest] = specs;
-    if (!first || !this.workspace.newTab(first)) return [];
+    if (!first || !this.workspace.newTab(HOME_TERMINAL, first).ok) return [];
     try {
       return this.#fillGrid(specs.length, rest);
     } finally {
@@ -758,7 +764,7 @@ export class AppShell {
     let next = 0;
     // The first row, left to right.
     for (let c = 1; c < columns && next < rest.length; c += 1) {
-      if (!this.workspace.split("row", rest[next])) return opened;
+      if (!this.workspace.split("row", rest[next]).ok) return opened;
       next += 1;
       const pane = focused();
       if (pane) {
@@ -770,7 +776,7 @@ export class AppShell {
     for (const top of heads) {
       this.workspace.focusPane(top);
       for (let r = 1; r < rows && next < rest.length; r += 1) {
-        if (!this.workspace.split("column", rest[next])) return opened;
+        if (!this.workspace.split("column", rest[next]).ok) return opened;
         next += 1;
         const pane = focused();
         if (pane) opened.push(pane);
@@ -1091,10 +1097,12 @@ export class AppShell {
    * Opens the tabs the backend kept, then saves the open tabs on every
    * change. A pane of a saved host opens as the host is saved now; one
    * whose host is gone, or that cannot be opened again, shows why and
-   * opens nothing, never a local shell in its place. With nothing kept, or
-   * the backend out of reach, one local tab opens. When the kept tabs did
-   * not all come back (the load failed, a tab did not read, or tabs did not
-   * fit), nothing is saved, so the store keeps them. With `restore` false
+   * opens nothing, never a local shell in its place. Each tab opens where it
+   * was placed; a local pane opens in its tab's project when the tab is on
+   * This computer, else in Home. With nothing kept, or the backend out of
+   * reach, one terminal tab opens in Home. When the kept tabs did not all
+   * come back (the load failed, a tab did not read or did not load, or tabs
+   * did not fit), nothing is saved, so the store keeps them. With `restore` false
    * (the person chose a new terminal at launch), only that tab opens.
    */
   async restoreWorkspace(client: WorkspacesClient, restore = true): Promise<void> {
@@ -1111,10 +1119,10 @@ export class AppShell {
     const hosts = this.hosts.getSnapshot().view.hosts;
     const missing = new Set(loaded?.missingHosts ?? []);
     const gone = new Set<string>();
-    const open = (launch: PaneLaunchSpec): SessionSpec => {
+    const open = (launch: PaneLaunchSpec, project: string): SessionSpec => {
       switch (launch.kind) {
         case "local":
-          return { kind: "local" };
+          return { kind: "local", project };
         case "serial":
           return { kind: "serial", port: launch.port };
         case "unavailable":
@@ -1148,14 +1156,20 @@ export class AppShell {
     let active: string | undefined;
     let skipped = 0;
     for (const tab of loaded?.workspace.tabs ?? []) {
-      if (this.workspace.openTemplate(templateOf(tab.tree, open))) {
+      const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
+      const project = tab.hostId === null ? tab.projectId : HOME_PROJECT;
+      const template = templateOf(tab.tree, (launch) => open(launch, project));
+      if (this.workspace.openTemplate(template, placement).ok) {
         if (tab.id === loaded?.workspace.activeTab) active = this.workspace.activeTab?.id;
       } else {
         skipped += 1;
       }
     }
     if (active) this.workspace.activateTab(active);
-    if (this.workspace.getSnapshot().tabs.length === 0) this.workspace.newTab();
+    if (this.workspace.getSnapshot().tabs.length === 0) {
+      this.workspace.newTab(HOME_TERMINAL, { kind: "local", project: HOME_PROJECT });
+    }
+    const failedTabs = loaded?.failedTabs ?? [];
     const notes = [
       ...(gone.size > 0
         ? [`${gone.size} saved host${gone.size === 1 ? " is" : "s are"} gone`]
@@ -1163,13 +1177,19 @@ export class AppShell {
       ...((loaded?.unreadableTabs.length ?? 0) > 0
         ? [`${loaded?.unreadableTabs.length} tabs could not be read`]
         : []),
+      ...failedTabs.map((tab) => `tab ${tab.id} did not load: ${tab.why}`),
       ...(skipped > 0 ? [`${skipped} tabs did not fit under the pane limit`] : []),
     ];
     this.#stopSaving?.();
     this.#stopSaving = undefined;
     // What did not come back is still in the store. Saving now would replace
     // it, so this window keeps its changes to itself.
-    if (failed !== undefined || (loaded?.unreadableTabs.length ?? 0) > 0 || skipped > 0) {
+    if (
+      failed !== undefined ||
+      (loaded?.unreadableTabs.length ?? 0) > 0 ||
+      failedTabs.length > 0 ||
+      skipped > 0
+    ) {
       const why =
         failed === undefined
           ? `Restored tabs: ${notes.join("; ")}`
@@ -1277,10 +1297,29 @@ export class AppShell {
     this.showSidebar(!(frameMode === "narrow" ? navSheet : sidebarOpen));
   }
 
-  /** Opens an SSH session in a new tab. Returns false at the pane limit. */
-  connect(spec: SessionSpec): boolean {
-    const opened = this.workspace.newTab(spec);
-    if (opened) this.focusActivePane();
+  /**
+   * Opens a session in a new tab in Home on This computer. At the pane
+   * limit it opens nothing and says why.
+   */
+  connect(spec: SessionSpec): Opened {
+    return this.#opened(this.workspace.newTab(HOME_TERMINAL, spec));
+  }
+
+  /**
+   * Opens a shell of This computer in a new terminal tab: in the active
+   * tab's project when that tab is on This computer, else in Home. At the
+   * pane limit it opens nothing and says why.
+   */
+  newLocalTerminal(): Opened {
+    const active = this.workspace.activeTab;
+    const project = active?.host === null ? active.project : HOME_PROJECT;
+    const placement: Placement = { host: null, project, kind: "terminal" };
+    return this.#opened(this.workspace.newTab(placement, { kind: "local", project }));
+  }
+
+  #opened(opened: Opened): Opened {
+    if (opened.ok) this.focusActivePane();
+    else this.hosts.notify(opened.reason);
     return opened;
   }
 

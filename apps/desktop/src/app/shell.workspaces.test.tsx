@@ -3,6 +3,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
@@ -48,7 +49,12 @@ describe("AppShell workspaces", () => {
     // Nothing kept: one local tab.
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
     const db = app.hosts.getSnapshot().view.hosts[0]!;
-    app.workspace.newTab({ kind: "host", hostId: db.id, label: db.label, target: db.target! });
+    app.workspace.newTab(HOME_TERMINAL, {
+      kind: "host",
+      hostId: db.id,
+      label: db.label,
+      target: db.target!,
+    });
     app.workspace.split("row", {
       kind: "ssh",
       target: {
@@ -88,7 +94,12 @@ describe("AppShell workspaces", () => {
     await app.restoreWorkspace(store);
     const db = app.hosts.getSnapshot().view.hosts[0]!;
     app.workspace.closeTab(app.workspace.getSnapshot().tabs[0]!.id);
-    app.workspace.newTab({ kind: "host", hostId: db.id, label: db.label, target: db.target! });
+    app.workspace.newTab(HOME_TERMINAL, {
+      kind: "host",
+      hostId: db.id,
+      label: db.label,
+      target: db.target!,
+    });
     await settle();
 
     await hosts.deleteHost(db.id);
@@ -111,7 +122,7 @@ describe("AppShell workspaces", () => {
     const store = fakeWorkspace();
     const first = shell();
     await first.restoreWorkspace(store);
-    first.workspace.newTab();
+    first.workspace.newTab(HOME_TERMINAL);
     await settle();
     expect(store.saved?.tabs).toHaveLength(2);
 
@@ -128,7 +139,7 @@ describe("AppShell workspaces", () => {
       importLegacy: () => Promise.reject(new Error("state.db unavailable")),
       onClose: () => Promise.reject(new Error("state.db unavailable")),
     });
-    expect(app.workspace.focusedSpec()).toBeUndefined();
+    expect(app.workspace.focusedSpec()).toEqual({ kind: "local", project: "home" });
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
     expect(app.hosts.getSnapshot().notice).toMatch(/could not be restored/u);
   });
@@ -137,7 +148,7 @@ describe("AppShell workspaces", () => {
     const store = fakeWorkspace();
     const first = shell();
     await first.restoreWorkspace(store);
-    first.workspace.newTab();
+    first.workspace.newTab(HOME_TERMINAL);
     await settle();
     const kept = structuredClone(store.saved);
     const saves = store.saves;
@@ -147,7 +158,7 @@ describe("AppShell workspaces", () => {
       const fresh = shell();
       await fresh.restoreWorkspace(client);
       expect(fresh.workspace.getSnapshot().tabs.length).toBeGreaterThan(0);
-      fresh.workspace.newTab();
+      fresh.workspace.newTab(HOME_TERMINAL);
       await settle();
       expect(fresh.hosts.getSnapshot().notice).toMatch(/not saved/u);
     };
@@ -166,7 +177,7 @@ describe("AppShell workspaces", () => {
     await app.restoreWorkspace(store);
     await settle();
     // Changed, then closed in the same turn: the close waits for the save.
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     app.workspace.split("row");
     await store.close();
     expect(store.saved?.tabs).toHaveLength(2);
@@ -179,7 +190,7 @@ describe("AppShell workspaces", () => {
     await app.restoreWorkspace(store);
     await settle();
     const releaseFirst = store.holdSaves();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     await settle();
     // The close starts while that save is still with the backend, and the
     // layout changes once more before it lands.

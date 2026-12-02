@@ -283,7 +283,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   };
   const find = (id: string): Stored => {
     if (id === "home") {
-      return fail("not_allowed", "the Home project cannot be renamed, moved, removed or reordered");
+      return fail("not_allowed", "the Home project cannot be renamed, moved or reordered");
     }
     return stored.find((p) => p.id === id) ?? fail("not_found", `no project ${id}`);
   };
@@ -397,6 +397,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       return list();
     },
     remove: async (id) => {
+      if (id === "home") fail("not_allowed", "Home holds This computer's shells");
       const project = find(id);
       stored = stored.filter((p) => p !== project);
       return list();

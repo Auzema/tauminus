@@ -3,16 +3,20 @@
 
 // The current workspace in memory for tests and the `e2e` build. It keeps
 // the backend's bounds (64 panes, 16 per tab, unique tab ids, a selection
-// names a tab of its own project) and holds what was saved last. The `e2e`
+// names a tab of its own project, a Home tab is on This computer) and holds
+// what was saved last. A kept tab without a project or a kind fails to load
+// with the reason, as in the backend. The `e2e`
 // build keeps it in session storage, so a reload restores the tabs as the
 // app does. The legacy import only counts what it is given: the real parser
 // and its tests live in the backend.
 
 import { SessionCommandError } from "./sessions.ts";
 import type {
+  FailedTabView,
   LegacyImportView,
   LoadedWorkspaceView,
   PaneTreeSpec,
+  SavedTabSpec,
   WorkspaceSpec,
   WorkspacesClient,
 } from "./workspaces.ts";
@@ -20,6 +24,7 @@ import type {
 const MAX_PANES = 64;
 const MAX_PANES_PER_TAB = 16;
 const KEY = "tauminus.e2e.workspace";
+const KINDS: ReadonlySet<unknown> = new Set(["terminal", "agent", "preview", "diff"]);
 
 export interface FakeWorkspaceOptions {
   /** Keeps the workspace across reloads; absent keeps it in memory only. */
@@ -65,6 +70,9 @@ function check(workspace: WorkspaceSpec): void {
   for (const tab of workspace.tabs) {
     if (ids.has(tab.id)) throw invalid("tab id: it is used twice");
     ids.add(tab.id);
+    if (tab.projectId === "home" && tab.hostId !== null) {
+      throw invalid("tab: the Home project is on This computer only");
+    }
     const count = panes(tab.tree);
     if (count > MAX_PANES_PER_TAB) {
       throw new SessionCommandError({ code: "limit_reached", message: "panes in a tab" });
@@ -82,6 +90,14 @@ function check(workspace: WorkspaceSpec): void {
     }
     projects.add(selection.projectId);
   }
+}
+
+/** Why a kept tab does not load, as the backend says it. */
+function failure(tab: Partial<SavedTabSpec>): string | undefined {
+  if (typeof tab.projectId !== "string") return "it has no project";
+  if (tab.kind === undefined || tab.kind === null) return "it has no kind";
+  if (!KINDS.has(tab.kind)) return `its kind ${JSON.stringify(tab.kind)} is not known`;
+  return undefined;
 }
 
 export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace {
@@ -123,6 +139,14 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
     },
     async load(): Promise<LoadedWorkspaceView> {
       const workspace = structuredClone(saved ?? { tabs: [], activeTab: null, selections: [] });
+      const failedTabs: FailedTabView[] = [];
+      workspace.tabs = workspace.tabs.filter((tab) => {
+        const why = failure(tab);
+        if (why !== undefined) failedTabs.push({ id: tab.id, why });
+        return why === undefined;
+      });
+      const failed = new Set(failedTabs.map((f) => f.id));
+      workspace.selections = (workspace.selections ?? []).filter((s) => !failed.has(s.tabId));
       const named = new Set<string>();
       for (const tab of workspace.tabs) hosts(tab.tree, named);
       const gone = new Set(options.missingHosts?.() ?? []);
@@ -130,6 +154,7 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
         workspace,
         missingHosts: [...named].filter((h) => gone.has(h)),
         unreadableTabs: [],
+        failedTabs,
       };
     },
     async save(workspace) {

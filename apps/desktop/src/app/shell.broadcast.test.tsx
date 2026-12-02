@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { paneIds, paneRects } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
@@ -47,7 +48,7 @@ async function show(app: AppShell) {
 describe("AppShell broadcast", () => {
   it("types into panes that run, in the same tab, and not into one still opening", async () => {
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     app.commands.run("pane.splitRight");
     const tab = app.workspace.activeTab!;
     const [left, right] = paneIds(tab.root);
@@ -64,7 +65,7 @@ describe("AppShell broadcast", () => {
     expect(typed).toHaveBeenCalledWith("ls");
 
     // A pane of another tab, though added, gets nothing from this one.
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     const other = app.workspace.activeTab!.focused;
     app.broadcast.toggle(other);
     const elsewhere = vi.spyOn(app.workspace.terminal(other)!, "type");
@@ -78,7 +79,7 @@ describe("AppShell broadcast", () => {
 
   it("keeps the keys a click or wheel makes in their pane", async () => {
     const app = shell();
-    app.workspace.newTab();
+    app.workspace.newTab(HOME_TERMINAL);
     app.commands.run("pane.splitRight");
     const [left, right] = paneIds(app.workspace.activeTab!.root);
     await show(app);
@@ -103,7 +104,7 @@ describe("AppShell broadcast", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const app = shell();
-      app.workspace.newTab();
+      app.workspace.newTab(HOME_TERMINAL);
       app.commands.run("pane.splitRight");
       const [left, right] = paneIds(app.workspace.activeTab!.root);
       await show(app);
@@ -147,7 +148,7 @@ describe("AppShell broadcast", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const app = shell();
-      app.workspace.newTab();
+      app.workspace.newTab(HOME_TERMINAL);
       app.commands.run("pane.splitRight");
       const [left, right] = paneIds(app.workspace.activeTab!.root);
       await show(app);

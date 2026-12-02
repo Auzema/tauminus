@@ -9,10 +9,12 @@ import { invoke as __TAURI_INVOKE, Channel } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	/**
-	 *  Opens a local shell. Output arrives on `on_output`, and `on_exit` fires once
-	 *  when the shell ends.
+	 *  Opens a local shell in the folder of `project`, a project of This
+	 *  computer (`home` for Home). A folder that is gone refuses the shell; it
+	 *  never opens somewhere else. Output arrives on `on_output`, and `on_exit`
+	 *  fires once when the shell ends.
 	 */
-	sessionOpen: (size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("session_open", { size, onOutput, onExit })),
+	sessionOpen: (project: string, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("session_open", { project, size, onOutput, onExit })),
 	/**  Sends text input: keystrokes, paste, or terminal replies. */
 	sessionWrite: (id: SessionHandle, data: string) => typedError<null, CommandError>(__TAURI_INVOKE("session_write", { id, data })),
 	/**
@@ -781,6 +783,11 @@ export type ExposedView = {
 	value: string,
 };
 
+export type FailedTabView = {
+	id: string,
+	why: string,
+};
+
 /**  What a pane may offer at a password prompt. */
 export type FillOfferView = {
 	/**  The identity's name; `null` while the vault is locked. */
@@ -1181,6 +1188,12 @@ export type LoadedWorkspaceView = {
 	missingHosts: string[],
 	/**  Tabs whose saved panes did not read; each holds one unavailable pane. */
 	unreadableTabs: string[],
+	/**
+	 *  Saved tabs that did not load, left out of `workspace`, each with the
+	 *  reason: a tab without a project or a kind, or with one that is not
+	 *  valid.
+	 */
+	failedTabs: FailedTabView[],
 };
 
 /**
@@ -1421,10 +1434,11 @@ export type S3Input = {
 export type SavedTabSpec = {
 	id: string,
 	title: string,
-	/**  The saved host the tab is about, if any. */
-	hostId?: string | null,
-	/**  The project the tab belongs to; absent for a tab of none. */
-	projectId?: string | null,
+	/**  The saved host the tab belongs to; `null` for This computer. */
+	hostId: string | null,
+	/**  The project the tab belongs to; `home` is This computer's Home. */
+	projectId: string,
+	kind: TabKindSpec,
 	folder?: string | null,
 	tree: PaneTreeSpec,
 };
@@ -1670,6 +1684,9 @@ export type SyncStatusView = {
 	running: boolean,
 	last: ReportView | null,
 };
+
+/**  What a tab shows. */
+export type TabKindSpec = "terminal" | "agent" | "preview" | "diff";
 
 export type TabWindowView = {
 	window: number,

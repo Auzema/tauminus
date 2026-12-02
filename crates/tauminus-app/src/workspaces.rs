@@ -14,7 +14,10 @@
 //! whose saved host is gone stays a pane of that host: the view shows it in
 //! an error state from [`LoadedWorkspace::missing_hosts`] and never opens a
 //! local shell in its place. A tab whose tree cannot be read becomes one
-//! placeholder pane and is listed, so the rest of the workspace loads.
+//! placeholder pane and is listed, so the rest of the workspace loads. A tab
+//! stored without a project or a kind, or with a host, project or kind that
+//! does not parse, does not load: it is listed with the reason in
+//! [`LoadedWorkspace::failed_tabs`].
 //!
 //! The import reads the old key's text once, commits every valid workspace
 //! and an import marker (the import's id, its time and a digest of that
@@ -23,6 +26,7 @@
 //! again deletes the key and adds nothing; different text was written after
 //! the import and stays where it is, reported.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,9 +34,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use tauminus_domain::workspace::{
     Direction, MAX_PANES, MAX_SPLIT_DEPTH, PaneLaunch, PaneTree, ProjectSelection, SavedTab,
-    Transport, UnavailableReason, WorkspaceDoc, WorkspaceError,
+    TabKind, Transport, UnavailableReason, WorkspaceDoc, WorkspaceError,
 };
-use tauminus_domain::{HostId, SerialSettings};
+use tauminus_domain::{HostId, HostRef, ProjectId, SerialSettings};
 use thiserror::Error;
 use tokio::sync::Mutex;
 
@@ -80,6 +84,15 @@ pub struct LoadedWorkspace {
     pub missing_hosts: Vec<String>,
     /// Tabs whose pane tree could not be read; each holds one placeholder.
     pub unreadable_tabs: Vec<String>,
+    /// Stored tabs left out of `doc`, each with the reason.
+    pub failed_tabs: Vec<FailedTab>,
+}
+
+/// A stored tab that did not load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedTab {
+    pub id: String,
+    pub why: String,
 }
 
 /// A pane as the webview's old saved workspaces held it.
@@ -265,8 +278,17 @@ impl Workspaces {
         };
         let tabs = state.tabs(CURRENT_WORKSPACE.to_owned()).await?;
         let mut unreadable_tabs = Vec::new();
+        let mut failed_tabs = Vec::new();
         let mut saved = Vec::with_capacity(tabs.len());
         for tab in tabs {
+            let (host, project, kind) = match placement(&tab) {
+                Ok(placement) => placement,
+                Err(why) => {
+                    tracing::warn!(tab = %tab.id, %why, "a saved tab did not load");
+                    failed_tabs.push(FailedTab { id: tab.id, why });
+                    continue;
+                }
+            };
             let text = state.pane_tree(tab.id.clone()).await?;
             let tree = text
                 .ok_or_else(|| "it has no pane tree".to_owned())
@@ -280,19 +302,30 @@ impl Workspaces {
                     reason: UnavailableReason::NotRestorable,
                 })
             });
-            saved.push(SavedTab {
+            let tab = SavedTab {
                 id: tab.id,
                 title: tab.title,
-                host: tab.host_id,
-                project: tab.project_id,
+                host,
+                project,
+                kind,
                 folder: tab.folder,
                 tree,
-            });
+            };
+            match tab.check_fields() {
+                Ok(()) => saved.push(tab),
+                Err(why) => failed_tabs.push(FailedTab {
+                    id: tab.id,
+                    why: why.to_string(),
+                }),
+            }
         }
+        // A selection goes with its tab when the tab did not load. O(s + f).
+        let failed: HashSet<&str> = failed_tabs.iter().map(|f| f.id.as_str()).collect();
         let selections = state
             .project_selections(CURRENT_WORKSPACE.to_owned())
             .await?
             .into_iter()
+            .filter(|s| !failed.contains(s.tab_id.as_str()))
             .map(|s| ProjectSelection {
                 project: s.project_id,
                 tab: s.tab_id,
@@ -309,6 +342,7 @@ impl Workspaces {
             doc,
             missing_hosts,
             unreadable_tabs,
+            failed_tabs,
         })
     }
 
@@ -352,8 +386,12 @@ impl Workspaces {
                 id: tab.id,
                 workspace_id: CURRENT_WORKSPACE.to_owned(),
                 position: u32::try_from(position).unwrap_or(u32::MAX),
-                host_id: tab.host,
-                project_id: tab.project,
+                host_id: match tab.host {
+                    HostRef::Local => None,
+                    HostRef::Saved(id) => Some(id.to_string()),
+                },
+                project_id: Some(tab.project.to_string()),
+                kind: Some(tab.kind.as_str().to_owned()),
                 folder: tab.folder,
                 title: tab.title,
                 session_id: None,
@@ -525,6 +563,25 @@ impl Workspaces {
     }
 }
 
+/// The host, project and kind a stored tab names, or why it names none.
+fn placement(tab: &TabRecord) -> Result<(HostRef, ProjectId, TabKind), String> {
+    let project = tab
+        .project_id
+        .as_deref()
+        .ok_or_else(|| "it has no project".to_owned())?;
+    let project = ProjectId::parse(project).map_err(|e| e.to_string())?;
+    let kind = tab
+        .kind
+        .as_deref()
+        .ok_or_else(|| "it has no kind".to_owned())?;
+    let kind = TabKind::parse(kind).ok_or_else(|| format!("its kind {kind:?} is not known"))?;
+    let host = match tab.host_id.as_deref() {
+        None => HostRef::Local,
+        Some(id) => HostRef::Saved(HostId::parse(id).map_err(|e| e.to_string())?),
+    };
+    Ok((host, project, kind))
+}
+
 /// What an import does when one ran before: the same text may go; other
 /// text stays.
 fn repeat_report(marker: &str, digest: &str) -> LegacyReport {
@@ -576,11 +633,14 @@ fn convert(
     for (index, tab) in legacy.tabs.iter().enumerate() {
         let tree = tree_of(tab, &mut endpoints, 0)?;
         let first = tree.launches().first().copied().cloned();
+        // These tabs were opened outside any project, so they belong to the
+        // Home project on This computer, as a tab opened so now does.
         tabs.push(SavedTab {
             id: format!("{workspace_id}-{index}"),
             title: title_of(first.as_ref()),
-            host: first.as_ref().and_then(PaneLaunch::host).map(str::to_owned),
-            project: None,
+            host: HostRef::Local,
+            project: ProjectId::home(),
+            kind: TabKind::Terminal,
             folder: None,
             tree,
         });

@@ -91,14 +91,24 @@ fn host(id: &str) -> PaneTree {
     })
 }
 
-fn tab(id: &str, project: Option<&str>, tree: PaneTree) -> SavedTab {
+fn tab(id: &str, project: &str, tree: PaneTree) -> SavedTab {
     SavedTab {
         id: id.into(),
         title: format!("Tab {id}"),
-        host: None,
-        project: project.map(Into::into),
+        host: HostRef::Local,
+        project: ProjectId::parse(project).unwrap(),
+        kind: TabKind::Terminal,
         folder: None,
         tree,
+    }
+}
+
+/// A tab of a project on the saved host `web`.
+fn on_web(id: &str, project: &str, kind: TabKind) -> SavedTab {
+    SavedTab {
+        host: HostRef::Saved(HostId::parse("web").unwrap()),
+        kind,
+        ..tab(id, project, host("web"))
     }
 }
 
@@ -126,8 +136,9 @@ async fn a_saved_workspace_loads_back_as_it_was() {
     );
     let doc = WorkspaceDoc {
         tabs: vec![
-            tab("t1", None, split(vec![local(), host("web")])),
-            tab("t2", Some("alpha"), local()),
+            tab("t1", "home", split(vec![local(), host("web")])),
+            tab("t2", "alpha", local()),
+            on_web("t3", "api", TabKind::Agent),
         ],
         active_tab: Some("t1".into()),
         selections: vec![select("alpha", "t2")],
@@ -144,11 +155,11 @@ async fn a_saved_workspace_loads_back_as_it_was() {
 async fn switching_projects_keeps_each_projects_tabs_and_selection() {
     let rig = rig().await;
     let tabs = vec![
-        tab("a1", Some("alpha"), local()),
-        tab("a2", Some("alpha"), host("web")),
-        tab("b1", Some("beta"), local()),
-        tab("b2", Some("beta"), local()),
-        tab("loose", None, local()),
+        tab("a1", "alpha", local()),
+        tab("a2", "alpha", host("web")),
+        tab("b1", "beta", local()),
+        tab("b2", "beta", local()),
+        tab("h1", "home", local()),
     ];
     // In alpha, a2 is selected; the view switches to beta and selects b2.
     let in_alpha = WorkspaceDoc {
@@ -169,7 +180,7 @@ async fn switching_projects_keeps_each_projects_tabs_and_selection() {
         loaded
             .tabs
             .iter()
-            .filter(|t| t.project.as_deref() == Some(project))
+            .filter(|t| t.project.as_str() == project)
             .map(|t| t.id.as_str())
             .collect()
     };
@@ -192,12 +203,92 @@ async fn switching_projects_keeps_each_projects_tabs_and_selection() {
 }
 
 #[tokio::test]
+async fn a_stored_tab_without_a_host_project_or_kind_fails_to_load_with_an_error_entry() {
+    let rig = rig().await;
+    let doc = WorkspaceDoc {
+        tabs: vec![tab("good", "alpha", local())],
+        active_tab: Some("good".into()),
+        selections: vec![select("alpha", "good")],
+    };
+    rig.workspaces.save(doc.clone()).unwrap();
+    rig.workspaces.flush().await.unwrap();
+    let good = rig.state.tabs(CURRENT_WORKSPACE.into()).await.unwrap()[0].clone();
+    let tree = rig.state.pane_tree("good".into()).await.unwrap().unwrap();
+    let broken = [
+        ("no-project", None, Some("terminal"), None),
+        ("no-kind", Some("alpha"), None, None),
+        ("odd-kind", Some("alpha"), Some("settings"), None),
+        ("bad-project", Some("a b"), Some("terminal"), None),
+        (
+            "bad-host",
+            Some("alpha"),
+            Some("terminal"),
+            Some("not a host"),
+        ),
+        ("home-remote", Some("home"), Some("terminal"), Some("web")),
+    ];
+    let mut tabs = vec![good.clone()];
+    let mut trees = vec![("good".to_owned(), tree.clone())];
+    for (position, (id, project, kind, host)) in broken.iter().enumerate() {
+        tabs.push(TabRecord {
+            id: (*id).into(),
+            position: u32::try_from(position + 1).unwrap(),
+            host_id: host.map(Into::into),
+            project_id: project.map(Into::into),
+            kind: kind.map(Into::into),
+            ..good.clone()
+        });
+        trees.push(((*id).into(), tree.clone()));
+    }
+    rig.state
+        .save_workspace(WorkspaceSet {
+            workspace: WorkspaceRecord {
+                id: CURRENT_WORKSPACE.into(),
+                name: "Current".into(),
+                position: 0,
+                active_tab: Some("good".into()),
+            },
+            tabs,
+            pane_trees: trees,
+            selections: vec![ProjectSelectionRecord {
+                project_id: "alpha".into(),
+                tab_id: "no-kind".into(),
+            }],
+        })
+        .await
+        .unwrap();
+
+    let loaded = rig.workspaces.load().await.unwrap();
+    assert_eq!(loaded.doc.tabs, doc.tabs, "the good tab loads");
+    assert!(
+        loaded.doc.selections.is_empty(),
+        "a failed tab's selection goes with it"
+    );
+    let failed: Vec<(&str, &str)> = loaded
+        .failed_tabs
+        .iter()
+        .map(|f| (f.id.as_str(), f.why.as_str()))
+        .collect();
+    assert_eq!(failed.len(), broken.len());
+    assert_eq!(failed[0], ("no-project", "it has no project"));
+    assert_eq!(failed[1], ("no-kind", "it has no kind"));
+    assert_eq!(
+        failed[2],
+        ("odd-kind", "its kind \"settings\" is not known")
+    );
+    assert_eq!(failed[3].0, "bad-project");
+    assert_eq!(failed[4].0, "bad-host");
+    assert_eq!(failed[5].0, "home-remote");
+    assert!(failed.iter().all(|(_, why)| !why.is_empty()));
+}
+
+#[tokio::test]
 async fn a_pane_whose_host_is_gone_stays_that_host_and_is_reported() {
     let rig = rig().await;
     let doc = WorkspaceDoc {
         tabs: vec![tab(
             "t1",
-            None,
+            "home",
             split(vec![host("web"), host("gone"), host("gone")]),
         )],
         ..WorkspaceDoc::default()
@@ -213,7 +304,7 @@ async fn a_pane_whose_host_is_gone_stays_that_host_and_is_reported() {
 async fn a_tab_that_cannot_be_read_becomes_one_placeholder() {
     let rig = rig().await;
     let doc = WorkspaceDoc {
-        tabs: vec![tab("t1", None, local()), tab("t2", None, host("web"))],
+        tabs: vec![tab("t1", "home", local()), tab("t2", "home", host("web"))],
         ..WorkspaceDoc::default()
     };
     rig.workspaces.save(doc).unwrap();
@@ -240,7 +331,7 @@ async fn a_burst_of_changes_writes_at_most_twice_a_second() {
     let started = tokio::time::Instant::now();
     for i in 0..100 {
         let doc = WorkspaceDoc {
-            tabs: vec![tab("t1", None, local())],
+            tabs: vec![tab("t1", "home", local())],
             active_tab: Some("t1".into()),
             selections: vec![],
         };
@@ -275,7 +366,7 @@ async fn flush_writes_what_is_pending_at_once() {
     let rig = rig().await;
     rig.workspaces
         .save(WorkspaceDoc {
-            tabs: vec![tab("t1", None, local())],
+            tabs: vec![tab("t1", "home", local())],
             ..WorkspaceDoc::default()
         })
         .unwrap();
@@ -294,7 +385,7 @@ async fn a_workspace_over_a_bound_is_refused_at_once() {
         .map(|i| {
             tab(
                 &format!("t{i}"),
-                None,
+                "home",
                 split((0..MAX_PANES / 4).map(|_| local()).collect()),
             )
         })
@@ -401,7 +492,12 @@ async fn three_legacy_workspaces_import_once_and_the_key_may_go() {
     let dev = &rig.state.workspaces().await.unwrap()[0];
     let tabs = rig.state.tabs(dev.id.clone()).await.unwrap();
     assert_eq!(tabs.len(), 2);
-    assert_eq!(tabs[1].host_id.as_deref(), Some("web"));
+    // A saved host's tab was opened outside a project: Home on This
+    // computer, its pane still the host's.
+    assert_eq!(tabs[1].host_id, None);
+    assert_eq!(tabs[1].project_id.as_deref(), Some("home"));
+    let tree = rig.state.pane_tree(tabs[1].id.clone()).await.unwrap();
+    assert!(tree.is_some());
 }
 
 #[tokio::test]
@@ -448,7 +544,10 @@ async fn an_all_ssh_legacy_workspace_keeps_its_shape_with_placeholders() {
     };
     let mut trees = Vec::new();
     for tab in &tabs {
-        assert_eq!(tab.host_id, None, "no host and no local shell");
+        // Opened outside a project: Home on This computer, as a terminal.
+        assert_eq!(tab.host_id, None);
+        assert_eq!(tab.project_id.as_deref(), Some("home"));
+        assert_eq!(tab.kind.as_deref(), Some("terminal"));
         let text = rig.state.pane_tree(tab.id.clone()).await.unwrap().unwrap();
         trees.push(codec.decode(&text).unwrap());
     }
@@ -562,7 +661,7 @@ async fn an_import_leaves_room_for_the_open_tabs() {
         let rig = rig().await;
         let current = WorkspaceDoc {
             tabs: (0..MAX_PANES)
-                .map(|i| tab(&format!("t{i}"), None, local()))
+                .map(|i| tab(&format!("t{i}"), "home", local()))
                 .collect(),
             ..WorkspaceDoc::default()
         };

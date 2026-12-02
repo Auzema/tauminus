@@ -14,16 +14,17 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use tauminus_app::workspaces::{LegacyReport, LoadedWorkspace, Workspaces, WorkspacesError};
 use tauminus_domain::workspace::{
-    Direction, PaneLaunch, PaneTree, ProjectSelection, SavedTab, Transport, UnavailableReason,
-    WorkspaceDoc, WorkspaceError,
+    Direction, PaneLaunch, PaneTree, ProjectSelection, SavedTab, TabKind, Transport,
+    UnavailableReason, WorkspaceDoc, WorkspaceError,
 };
-use tauminus_domain::{Parity, SerialFlow, StopBits};
+use tauminus_domain::{HostId, HostRef, Parity, ProjectId, SerialFlow, StopBits};
 
 use tauri::State;
 use tauri::ipc::Channel;
 use tokio::sync::Notify;
 
 use crate::ipc::{CommandError, ErrorCode};
+use crate::projects::invalid;
 use crate::serial::{FlowSpec, ParitySpec, SerialSpec};
 
 /// The workspaces, or why `state.db` could not be opened.
@@ -79,6 +80,16 @@ impl CloseGate {
 pub(crate) enum SplitDirectionSpec {
     Row,
     Column,
+}
+
+/// What a tab shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TabKindSpec {
+    Terminal,
+    Agent,
+    Preview,
+    Diff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -144,12 +155,11 @@ pub(crate) enum PaneTreeSpec {
 pub(crate) struct SavedTabSpec {
     pub(crate) id: String,
     pub(crate) title: String,
-    /// The saved host the tab is about, if any.
-    #[serde(default)]
+    /// The saved host the tab belongs to; `null` for This computer.
     pub(crate) host_id: Option<String>,
-    /// The project the tab belongs to; absent for a tab of none.
-    #[serde(default)]
-    pub(crate) project_id: Option<String>,
+    /// The project the tab belongs to; `home` is This computer's Home.
+    pub(crate) project_id: String,
+    pub(crate) kind: TabKindSpec,
     #[serde(default)]
     pub(crate) folder: Option<String>,
     pub(crate) tree: PaneTreeSpec,
@@ -184,6 +194,17 @@ pub(crate) struct LoadedWorkspaceView {
     pub(crate) missing_hosts: Vec<String>,
     /// Tabs whose saved panes did not read; each holds one unavailable pane.
     pub(crate) unreadable_tabs: Vec<String>,
+    /// Saved tabs that did not load, left out of `workspace`, each with the
+    /// reason: a tab without a project or a kind, or with one that is not
+    /// valid.
+    pub(crate) failed_tabs: Vec<FailedTabView>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FailedTabView {
+    pub(crate) id: String,
+    pub(crate) why: String,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -282,8 +303,17 @@ fn doc_of(spec: WorkspaceSpec) -> Result<WorkspaceDoc, CommandError> {
             Ok(SavedTab {
                 id: tab.id,
                 title: tab.title,
-                host: tab.host_id,
-                project: tab.project_id,
+                host: match tab.host_id {
+                    None => HostRef::Local,
+                    Some(id) => HostRef::Saved(HostId::parse(&id).map_err(invalid)?),
+                },
+                project: ProjectId::parse(&tab.project_id).map_err(invalid)?,
+                kind: match tab.kind {
+                    TabKindSpec::Terminal => TabKind::Terminal,
+                    TabKindSpec::Agent => TabKind::Agent,
+                    TabKindSpec::Preview => TabKind::Preview,
+                    TabKindSpec::Diff => TabKind::Diff,
+                },
                 folder: tab.folder,
                 tree: tree_of(tab.tree)?,
             })
@@ -375,8 +405,17 @@ fn workspace_spec(doc: WorkspaceDoc) -> WorkspaceSpec {
             .map(|tab| SavedTabSpec {
                 id: tab.id,
                 title: tab.title,
-                host_id: tab.host,
-                project_id: tab.project,
+                host_id: match tab.host {
+                    HostRef::Local => None,
+                    HostRef::Saved(id) => Some(id.to_string()),
+                },
+                project_id: tab.project.to_string(),
+                kind: match tab.kind {
+                    TabKind::Terminal => TabKindSpec::Terminal,
+                    TabKind::Agent => TabKindSpec::Agent,
+                    TabKind::Preview => TabKindSpec::Preview,
+                    TabKind::Diff => TabKindSpec::Diff,
+                },
                 folder: tab.folder,
                 tree: tree_spec(tab.tree),
             })
@@ -398,6 +437,14 @@ fn loaded_view(loaded: LoadedWorkspace) -> LoadedWorkspaceView {
         workspace: workspace_spec(loaded.doc),
         missing_hosts: loaded.missing_hosts,
         unreadable_tabs: loaded.unreadable_tabs,
+        failed_tabs: loaded
+            .failed_tabs
+            .into_iter()
+            .map(|f| FailedTabView {
+                id: f.id,
+                why: f.why,
+            })
+            .collect(),
     }
 }
 
@@ -521,7 +568,8 @@ mod tests {
     fn a_workspace_crosses_ipc_and_back() {
         let json = r#"{
           "tabs": [{
-            "id": "t1", "title": "api", "projectId": "alpha",
+            "id": "t1", "title": "api", "hostId": "web", "projectId": "alpha",
+            "kind": "agent",
             "tree": {"kind": "split", "direction": "row", "sizes": [1, 1], "children": [
               {"kind": "pane", "launch": {"kind": "host", "hostId": "web", "transport": "ssh"}},
               {"kind": "pane", "launch": {"kind": "unavailable", "label": "x",
@@ -535,7 +583,39 @@ mod tests {
         let doc = doc_of(spec).unwrap();
         let back = workspace_spec(doc.clone());
         assert_eq!(doc_of(back).unwrap(), doc);
-        assert_eq!(doc.tabs[0].project.as_deref(), Some("alpha"));
+        assert_eq!(doc.tabs[0].project.as_str(), "alpha");
+        assert_eq!(
+            doc.tabs[0].host,
+            HostRef::Saved(HostId::parse("web").unwrap())
+        );
+        assert_eq!(doc.tabs[0].kind, TabKind::Agent);
+    }
+
+    #[test]
+    fn a_tab_without_a_project_or_kind_or_with_a_bad_host_is_refused() {
+        let tab = |fields: &str| {
+            format!(
+                r#"{{"tabs": [{{"id": "t1", "title": "x", {fields}
+                  "tree": {{"kind": "pane", "launch": {{"kind": "local"}}}}}}]}}"#
+            )
+        };
+        let parse = |json: String| serde_json::from_str::<WorkspaceSpec>(&json);
+        let local = parse(tab(
+            r#""hostId": null, "projectId": "home", "kind": "terminal","#,
+        ));
+        assert_eq!(doc_of(local.unwrap()).unwrap().tabs[0].host, HostRef::Local);
+        assert!(parse(tab(r#""hostId": null, "kind": "terminal","#)).is_err());
+        assert!(parse(tab(r#""hostId": null, "projectId": "home","#)).is_err());
+        assert!(
+            parse(tab(
+                r#""hostId": null, "projectId": "home", "kind": "settings","#
+            ))
+            .is_err()
+        );
+        let bad_host = parse(tab(
+            r#""hostId": "a b", "projectId": "p", "kind": "terminal","#,
+        ));
+        assert!(doc_of(bad_host.unwrap()).is_err());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::HostId;
 
 fn local() -> PaneTree {
     PaneTree::Pane(PaneLaunch::Local { folder: None })
@@ -22,12 +23,13 @@ fn split(children: Vec<PaneTree>) -> PaneTree {
     }
 }
 
-fn tab(id: &str, project: Option<&str>, tree: PaneTree) -> SavedTab {
+fn tab(id: &str, project: &str, tree: PaneTree) -> SavedTab {
     SavedTab {
         id: id.into(),
         title: format!("Tab {id}"),
-        host: None,
-        project: project.map(Into::into),
+        host: HostRef::Local,
+        project: ProjectId::parse(project).unwrap(),
+        kind: TabKind::Terminal,
         folder: None,
         tree,
     }
@@ -113,7 +115,7 @@ fn an_empty_split_and_oversized_fields_are_refused() {
 #[test]
 fn a_workspace_counts_panes_across_its_tabs() {
     let tabs = (0..5)
-        .map(|i| tab(&format!("t{i}"), None, split(vec![local(), local()])))
+        .map(|i| tab(&format!("t{i}"), "home", split(vec![local(), local()])))
         .collect();
     let doc = WorkspaceDoc {
         tabs,
@@ -132,7 +134,7 @@ fn a_workspace_counts_panes_across_its_tabs() {
 #[test]
 fn tab_ids_are_unique() {
     let doc = WorkspaceDoc {
-        tabs: vec![tab("t", None, local()), tab("t", None, local())],
+        tabs: vec![tab("t", "home", local()), tab("t", "home", local())],
         ..WorkspaceDoc::default()
     };
     assert!(doc.check(MAX_PANES).is_err());
@@ -140,11 +142,7 @@ fn tab_ids_are_unique() {
 
 #[test]
 fn a_selection_names_a_tab_of_its_own_project() {
-    let tabs = vec![
-        tab("a1", Some("alpha"), local()),
-        tab("b1", Some("beta"), local()),
-        tab("loose", None, local()),
-    ];
+    let tabs = vec![tab("a1", "alpha", local()), tab("b1", "beta", local())];
     let with = |project: &str, tab: &str| WorkspaceDoc {
         tabs: tabs.clone(),
         active_tab: None,
@@ -157,10 +155,6 @@ fn a_selection_names_a_tab_of_its_own_project() {
     assert!(
         with("alpha", "b1").check(MAX_PANES).is_err(),
         "another project's tab"
-    );
-    assert!(
-        with("alpha", "loose").check(MAX_PANES).is_err(),
-        "a tab without a project"
     );
     assert!(
         with("alpha", "gone").check(MAX_PANES).is_err(),
@@ -187,10 +181,55 @@ fn a_selection_names_a_tab_of_its_own_project() {
 fn hosts_lists_each_saved_host_once() {
     let doc = WorkspaceDoc {
         tabs: vec![
-            tab("t1", None, split(vec![host("h1"), host("h2")])),
-            tab("t2", None, split(vec![host("h1"), local()])),
+            tab("t1", "home", split(vec![host("h1"), host("h2")])),
+            tab("t2", "home", split(vec![host("h1"), local()])),
         ],
         ..WorkspaceDoc::default()
     };
     assert_eq!(doc.hosts(), ["h1", "h2"]);
+}
+
+#[test]
+fn every_tab_kind_round_trips_through_its_stored_name() {
+    for kind in [
+        TabKind::Terminal,
+        TabKind::Agent,
+        TabKind::Preview,
+        TabKind::Diff,
+    ] {
+        assert_eq!(TabKind::parse(kind.as_str()), Some(kind));
+    }
+    assert_eq!(TabKind::parse("settings"), None);
+    assert_eq!(TabKind::parse(""), None);
+}
+
+#[test]
+fn a_home_tab_on_a_saved_host_is_refused() {
+    let on_local = tab("t", "home", local());
+    assert_eq!(on_local.check_fields(), Ok(()));
+    let on_saved = SavedTab {
+        host: HostRef::Saved(HostId::parse("h1").unwrap()),
+        ..on_local.clone()
+    };
+    assert!(matches!(
+        on_saved.check_fields(),
+        Err(WorkspaceError::Invalid { what: "tab", .. })
+    ));
+    let doc = WorkspaceDoc {
+        tabs: vec![on_saved],
+        ..WorkspaceDoc::default()
+    };
+    assert!(doc.check(MAX_PANES).is_err());
+    // A project of a saved host is fine there.
+    let project = SavedTab {
+        host: HostRef::Saved(HostId::parse("h1").unwrap()),
+        ..tab("p", "api", local())
+    };
+    assert_eq!(project.check_fields(), Ok(()));
+}
+
+#[test]
+fn the_pane_caps_stay_sixteen_per_tab_and_sixty_four_in_all() {
+    assert_eq!(MAX_PANES_PER_TAB, 16);
+    assert_eq!(MAX_PANES, 64);
 }
