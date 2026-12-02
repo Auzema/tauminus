@@ -436,3 +436,33 @@ async fn a_source_that_grew_during_the_copy_is_not_a_complete_copy() {
     assert!(matches!(result, Err(SftpError::Changed)), "{result:?}");
     assert!(!w.dst.store.files.lock().unwrap().contains_key("/out/a.bin"));
 }
+
+#[tokio::test]
+async fn an_open_file_that_changed_is_found_by_its_handle_when_its_path_looks_the_same() {
+    let w = world(pattern(MIB), Some(42), Some(0o644));
+    // The path still says 42; the open file says it was written since.
+    *w.src.store.fstat_modified.lock().unwrap() = Some(Some(43));
+    let result = run(&w, &job("/srv/a.bin", "/out/a.bin")).await;
+    assert!(matches!(result, Err(SftpError::Changed)), "{result:?}");
+    assert!(!w.dst.store.files.lock().unwrap().contains_key("/out/a.bin"));
+}
+
+fn one_host(job: &mut HostCopy) {
+    job.to_host = job.from_host.clone();
+}
+
+#[tokio::test]
+async fn a_copy_that_cannot_check_it_is_not_onto_itself_fails_when_it_would_replace() {
+    let w = world(pattern(1000), Some(7), Some(0o644));
+    w.src.store.canon_fails.store(true, Ordering::SeqCst);
+    let mut replacing = job("/srv/a.bin", "/out/a.bin");
+    one_host(&mut replacing);
+    let result = run(&w, &replacing).await;
+    assert!(matches!(result, Err(SftpError::Server(_))), "{result:?}");
+    assert!(w.src.store.reads.lock().unwrap().is_empty());
+    // Without replacing, an existing target is refused on its own.
+    let mut keeping = replacing.clone();
+    keeping.overwrite = false;
+    run(&w, &keeping).await.unwrap();
+    assert_eq!(stored(&w, "/out/a.bin").data, pattern(1000));
+}

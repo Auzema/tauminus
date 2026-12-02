@@ -1223,6 +1223,55 @@ mod host_to_host {
         assert_eq!(after.len(), 2 * MIB as u64);
     }
 
+    /// Part files named for copies on `dir`.
+    fn part_files(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tauminus-part-"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_copy_whose_finish_fails_leaves_no_part_file_when_it_cannot_resume() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 3 * MIB).await;
+        // The target is a folder: the bytes arrive, the rename cannot.
+        std::fs::create_dir(b.scratch.path("target")).unwrap();
+        let mut copy_job = job(&a, &b, "source", "target");
+        copy_job.resume = false;
+        let result = copy(&*a.sftp, &*b.sftp, &copy_job, progress().0, never()).await;
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(part_files(&b.scratch.0), 0, "no orphan part file");
+        assert!(b.scratch.path("target").is_dir());
+        assert_eq!(
+            std::fs::read_dir(a.scratch.path("state")).unwrap().count(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn an_older_owner_cannot_discard_the_part_file_a_newer_one_took() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 32 * MIB).await;
+        let mut newer = job(&a, &b, "source", "target");
+        newer.owner = 7;
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &newer, tx, cancel)
+        })
+        .await;
+        let mut older = newer.clone();
+        older.owner = 5;
+        b.sftp.discard(&TransferJob::Copy(older)).await.unwrap();
+        assert_eq!(part_files(&b.scratch.0), 1, "the newer owner's file stays");
+        b.sftp.discard(&TransferJob::Copy(newer)).await.unwrap();
+        assert_eq!(part_files(&b.scratch.0), 0);
+    }
+
     #[tokio::test]
     async fn a_discard_removes_the_part_file_on_the_destination() {
         let (Some(a), Some(b)) = (setup().await, setup().await) else {

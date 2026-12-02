@@ -101,8 +101,20 @@ async fn copy_within(
     mut cancel: watch::Receiver<()>,
     budget: Arc<Semaphore>,
 ) -> Result<u64, SftpError> {
-    if job.from_host == job.to_host && same_file(from, to, job).await {
-        return Err(SftpError::Exists(job.to.clone()));
+    if job.from_host == job.to_host {
+        match same_file(from, to, job).await {
+            Some(true) => return Err(SftpError::Exists(job.to.clone())),
+            Some(false) => {}
+            // Replacing is what a copy onto itself would ruin, and nothing
+            // else protects it: fail closed. Without replacing, an
+            // existing target is refused when the copy opens it.
+            None if job.overwrite => {
+                return Err(SftpError::Server(
+                    "could not check that the destination is a different file".into(),
+                ));
+            }
+            None => {}
+        }
     }
     let reader = from.open_read(&job.from).await?;
     let entry = reader.entry().clone();
@@ -133,20 +145,17 @@ async fn copy_within(
 
 /// Whether the destination of `job` is its source on one saved host, as the
 /// server resolves the paths (links and `..` included). A destination that
-/// does not exist yet is its folder's real path and its name.
-async fn same_file(from: &dyn SftpPort, to: &dyn SftpPort, job: &HostCopy) -> bool {
-    let Ok(source) = from.canonicalize(&job.from).await else {
-        return false;
-    };
+/// does not exist yet is its folder's real path and its name. `None` when
+/// a path could not be resolved.
+async fn same_file(from: &dyn SftpPort, to: &dyn SftpPort, job: &HostCopy) -> Option<bool> {
+    let source = from.canonicalize(&job.from).await.ok()?;
     let (folder, name) = match job.to.rsplit_once('/') {
         Some(("", name)) => ("/", name),
         Some(split) => split,
         None => (".", job.to.as_str()),
     };
-    let Ok(folder) = to.canonicalize(folder).await else {
-        return false;
-    };
-    remote_join(&folder, name) == source
+    let folder = to.canonicalize(folder).await.ok()?;
+    Some(remote_join(&folder, name) == source)
 }
 
 /// The source must be the file that was copied, and the destination takes
@@ -267,10 +276,6 @@ async fn pipe(
             })));
         }
         if asking.is_empty() && waiting.is_empty() && sending.is_empty() {
-            // Every byte of the file is written, or this is no copy.
-            if done != size {
-                return Err(SftpError::Changed);
-            }
             return Ok(done - offset);
         }
         tokio::select! {

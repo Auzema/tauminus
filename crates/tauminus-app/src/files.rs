@@ -418,7 +418,7 @@ impl Files {
         let (host, login, prompter) = self.session_parts(id)?;
         let remote = remote_join(into, &name);
         // By host, not session: two sessions to one host share the file.
-        let key = format!("{host}/{remote}");
+        let key = remote_key(&host, &remote);
         let job = Upload {
             local: local.to_owned(),
             remote: remote.clone(),
@@ -480,7 +480,7 @@ impl Files {
         if from_host == host && lexical(from) == lexical(&to) {
             return Err(FilesError::SameFile(to));
         }
-        let key = format!("{host}/{to}");
+        let key = remote_key(&host, &to);
         let job = HostCopy {
             from: from.to_owned(),
             from_host: from_host.to_string(),
@@ -563,6 +563,20 @@ impl Files {
                 })
                 .ok_or(FilesError::NoTransfer)?;
             let took = claim(&mut state, transfer)?;
+            // The target and source of other transfers may have changed
+            // hands since this one stopped.
+            let target = state
+                .items
+                .get(&transfer)
+                .map(|i| (i.target.clone(), i.key.clone()));
+            if let Some((target, key)) = target
+                && let Err(error) = check_source(&state, Some(transfer), &target, &key)
+            {
+                if took {
+                    release(&mut state, transfer);
+                }
+                return Err(error);
+            }
             if let Err(error) = step(&mut state.machine, transfer) {
                 if took {
                     release(&mut state, transfer);
@@ -686,27 +700,7 @@ impl Files {
             if state.writing.contains_key(&key) {
                 return Err(FilesError::Busy(key));
             }
-            // A copy reads its source until it ends: nothing writes there
-            // meanwhile, and a copy does not start from a file being written.
-            if let TransferJob::Copy(job) = &target.job {
-                let source = format!("{}/{}", job.from_host, lexical(&job.from));
-                if state.writing.contains_key(&source) {
-                    return Err(FilesError::Busy(source));
-                }
-            }
-            if state
-                .writing
-                .values()
-                .filter_map(|holder| state.items.get(holder))
-                .any(|item| match &item.target.job {
-                    TransferJob::Copy(job) => {
-                        format!("{}/{}", job.from_host, lexical(&job.from)) == key
-                    }
-                    _ => false,
-                })
-            {
-                return Err(FilesError::Busy(key));
-            }
+            check_source(&state, None, &target, &key)?;
             let id = state.machine.add()?;
             state.writing.insert(key.clone(), id);
             state.take_seq += 1;
@@ -748,6 +742,44 @@ impl Files {
         pump(&self.inner);
         Ok(id)
     }
+}
+
+/// The key `writing` holds for `path` on `host`, the same for every
+/// spelling of one file (`/srv//f`, `/srv/./f`, `/x/../srv/f`). Not
+/// normalized: letter case on hosts whose file names ignore it, and
+/// backslashes and drive letters on Windows hosts.
+fn remote_key(host: &impl std::fmt::Display, path: &str) -> String {
+    format!("{host}/{}", lexical(path))
+}
+
+/// A copy reads its source until it ends: nothing writes there meanwhile,
+/// and a copy does not start from a file being written. `me` is the item
+/// being checked again (a retry or a resume), when it is not new.
+fn check_source(
+    state: &State,
+    me: Option<u64>,
+    target: &Target,
+    key: &str,
+) -> Result<(), FilesError> {
+    if let TransferJob::Copy(job) = &target.job {
+        let source = remote_key(&job.from_host, &job.from);
+        if state.writing.contains_key(&source) {
+            return Err(FilesError::Busy(source));
+        }
+    }
+    let reads_it = state
+        .writing
+        .values()
+        .filter(|holder| Some(**holder) != me)
+        .filter_map(|holder| state.items.get(holder))
+        .any(|item| match &item.target.job {
+            TransferJob::Copy(job) => remote_key(&job.from_host, &job.from) == key,
+            _ => false,
+        });
+    if reads_it {
+        return Err(FilesError::Busy(key.to_owned()));
+    }
+    Ok(())
 }
 
 /// `path` with repeated and trailing separators, `.` and `..` folded, as an

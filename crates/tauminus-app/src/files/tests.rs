@@ -1301,6 +1301,94 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn a_retry_of_a_failed_copy_is_refused_while_an_upload_writes_its_source() {
+        let (connector, files, from, to) = two_hosts(1000).await;
+        let (src, dst) = (side(&connector, 0), side(&connector, 1));
+        // The target exists, so the copy fails and frees its key.
+        dst.sftp.store.files.lock().unwrap().insert(
+            "/out/a.bin".into(),
+            FakeFile {
+                data: b"mine".to_vec(),
+                ..FakeFile::default()
+            },
+        );
+        let copy = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, copy, |t| t.status == TransferStatus::Failed).await;
+        // An upload to the source starts, and stays live.
+        *src.sftp.delay.lock().unwrap() = Duration::from_millis(600);
+        let upload = files
+            .upload(from, Path::new("/tmp/a.bin"), "/srv", true, "/tmp/s".into())
+            .unwrap();
+        until(&files, upload, |t| t.status == TransferStatus::Transferring).await;
+        let retry = files.retry(copy);
+        assert!(matches!(retry, Err(FilesError::Busy(_))), "{retry:?}");
+        // A refused retry changes nothing: the row is still Failed.
+        assert_eq!(get(&files, copy).status, TransferStatus::Failed);
+        until(&files, upload, |t| t.status == TransferStatus::Completed).await;
+        files.retry(copy).unwrap();
+        settle(&files).await;
+    }
+
+    #[tokio::test]
+    async fn a_retry_of_a_failed_upload_is_refused_while_a_copy_reads_its_target() {
+        let (connector, files, from, to) = two_hosts(4 * 1024 * 1024).await;
+        let (src, dst) = (side(&connector, 0), side(&connector, 1));
+        src.sftp.size.store(10, Ordering::SeqCst);
+        *src.sftp.fail.lock().unwrap() = Some("boom".into());
+        let upload = files
+            .upload(from, Path::new("/tmp/a.bin"), "/srv", true, "/tmp/s".into())
+            .unwrap();
+        until(&files, upload, |t| t.status == TransferStatus::Failed).await;
+        *dst.sftp.store.write_delay.lock().unwrap() = Duration::from_millis(80);
+        let copy = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, copy, |t| t.status == TransferStatus::Transferring).await;
+        let retry = files.retry(upload);
+        assert!(matches!(retry, Err(FilesError::Busy(_))), "{retry:?}");
+        files.cancel(copy);
+        settle(&files).await;
+    }
+
+    #[tokio::test]
+    async fn every_spelling_of_one_file_collides() {
+        let size = 4 * 1024 * 1024;
+        let (connector, files, from, to) = two_hosts(size).await;
+        let dst = side(&connector, 1);
+        *dst.sftp.store.write_delay.lock().unwrap() = Duration::from_millis(80);
+        let copy = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        // Uploads onto the source of the running copy, spelled four ways.
+        for into in ["/srv", "/srv/.", "/srv//", "/x/../srv", "//srv/"] {
+            let upload = files.upload(from, Path::new("/tmp/a.bin"), into, true, "/tmp/s".into());
+            assert!(
+                matches!(upload, Err(FilesError::Busy(_))),
+                "{into}: {upload:?}"
+            );
+        }
+        files.cancel(copy);
+        settle(&files).await;
+        // Between two uploads to one target.
+        let (connector, files) = self::files();
+        let id = open(&files).await;
+        *sftp(&connector).delay.lock().unwrap() = Duration::from_millis(300);
+        files
+            .upload(id, Path::new("/tmp/a.bin"), "/srv", true, "/tmp/s".into())
+            .unwrap();
+        for into in ["/srv/.", "/srv//", "/x/../srv", "/srv/"] {
+            let again = files.upload(id, Path::new("/tmp/a.bin"), into, true, "/tmp/s".into());
+            assert!(
+                matches!(again, Err(FilesError::Busy(_))),
+                "{into}: {again:?}"
+            );
+        }
+        settle(&files).await;
+    }
+
+    #[tokio::test]
     async fn two_copies_to_one_target_are_not_queued_together() {
         let (_, files, from, to) = two_hosts(10).await;
         files
