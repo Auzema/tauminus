@@ -30,7 +30,9 @@
 //!
 //! - add, pause, cancel, finish, [`Machine::start_next`]: O(1) amortized.
 //!   The order is a FIFO of ids. An id that left the Queued state stays in
-//!   it and is skipped when popped, so no event scans the queue.
+//!   it and is skipped when popped, so no event scans the queue. When the
+//!   FIFO passes `2 * MAX_LIVE` ids it is compacted in O(len), which at
+//!   most one push in `MAX_LIVE` triggers.
 //! - resume and retry: O(1) when the id is still in the FIFO, else O(q) to
 //!   put it back at its place by sequence number.
 //! - listing: O(n log n) for n items, sorted by sequence number.
@@ -290,7 +292,35 @@ impl Machine {
             },
         );
         self.order.push_back(id);
+        self.compact();
         Ok(id)
+    }
+
+    /// Drops stale ids from the FIFO and stale records from the history
+    /// once either has grown past a few times what can be live, so
+    /// cancelling items behind a long transfer cannot grow them without
+    /// bound. O(len), and at least `MAX_LIVE` pushes apart.
+    fn compact(&mut self) {
+        if self.order.len() > 2 * MAX_LIVE {
+            let items = &mut self.items;
+            self.order.retain(|id| match items.get_mut(id) {
+                Some(entry) if entry.status == TransferStatus::Queued => true,
+                Some(entry) => {
+                    // It left the FIFO: a resume puts it back by its place.
+                    entry.in_order = false;
+                    false
+                }
+                None => false,
+            });
+        }
+        if self.history.len() > 4 * MAX_LIVE {
+            let items = &self.items;
+            self.history.retain(|(id, at)| {
+                items
+                    .get(id)
+                    .is_some_and(|e| e.status.is_finished() && e.finished_at == *at)
+            });
+        }
     }
 
     /// Starts the first Queued item when fewer than `limit` run, and
@@ -429,6 +459,7 @@ impl Machine {
             let at = self.order.partition_point(|other| *other < id);
             self.order.insert(at, id);
         }
+        self.compact();
         Ok(())
     }
 
@@ -491,6 +522,7 @@ impl Machine {
             self.history.push_back((id, self.clock));
             self.finished += 1;
         }
+        self.compact();
     }
 
     /// Notes progress for the speed. O(1) amortized.

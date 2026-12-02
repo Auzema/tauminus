@@ -288,6 +288,31 @@ fn scheduling_touches_each_id_a_constant_number_of_times() {
     assert_eq!(started, MAX_LIVE);
 }
 
+#[test]
+fn cancelling_items_behind_a_long_transfer_does_not_grow_the_fifo_or_history() {
+    let mut m = Machine::new();
+    let running = m.add().unwrap();
+    assert_eq!(m.start_next(1), Some(running));
+    for _ in 0..6_000 {
+        let id = m.add().unwrap();
+        m.cancel(id).unwrap();
+        m.prune_history(10);
+    }
+    assert!(m.order.len() <= 2 * MAX_LIVE + 1, "{}", m.order.len());
+    assert!(m.history.len() <= 4 * MAX_LIVE + 1, "{}", m.history.len());
+    // A paused item whose id was compacted away goes back at its place.
+    let (mut m, ids) = machine(3);
+    assert_eq!(m.start_next(1), Some(ids[0]));
+    m.pause(ids[1]).unwrap();
+    for _ in 0..5_000 {
+        let id = m.add().unwrap();
+        m.cancel(id).unwrap();
+    }
+    assert!(!m.queued().contains(&ids[1]));
+    m.resume(ids[1]).unwrap();
+    assert_eq!(&m.queued()[..2], &[ids[1], ids[2]]);
+}
+
 fn feed(meter: &mut Meter, from_ms: u64, to_ms: u64, rate: u64, base: u64) {
     let mut t = from_ms;
     while t <= to_ms {
