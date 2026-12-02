@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionSpec } from "@/ipc/index.ts";
 
-import { closeImpact } from "./close-tab.ts";
+import { closeImpact, isLive } from "./close-tab.ts";
 
 const local: SessionSpec = { kind: "local", project: "home" };
 const tmux: SessionSpec = { kind: "tmux", hostId: "h", label: "web" };
@@ -50,6 +50,34 @@ describe("closeImpact", () => {
     ]);
   });
 
+  it("says what closing one pane does in a pane's words", () => {
+    const serial: SessionSpec = {
+      kind: "serial",
+      port: {
+        path: "/dev/ttyUSB0",
+        baud: 115200,
+        dataBits: 8,
+        parity: "none",
+        stopBits: 1,
+        flow: "none",
+      },
+    };
+    expect(
+      closeImpact(
+        [
+          { spec: local, live: true },
+          { spec: tmux, live: true },
+          { spec: serial, live: true },
+        ],
+        "pane",
+      ).lines,
+    ).toEqual([
+      "This is a local shell. Closing the pane ends its process.",
+      "This pane shows a tmux session. Closing the pane detaches it; the session keeps running.",
+      "This is a serial port. Closing the pane closes the port.",
+    ]);
+  });
+
   it("asks nothing for a pane that opens nothing", () => {
     const unavailable: SessionSpec = {
       kind: "unavailable",
@@ -58,5 +86,12 @@ describe("closeImpact", () => {
       saved: { kind: "local" },
     };
     expect(closeImpact([{ spec: unavailable, live: true }]).ask).toBe(false);
+  });
+});
+
+describe("isLive", () => {
+  it("counts every status but exited and failed, so a reconnecting session asks", () => {
+    expect(["starting", "running", "reconnecting"].map(isLive)).toEqual([true, true, true]);
+    expect(["exited", "failed", undefined].map(isLive)).toEqual([false, false, false]);
   });
 });

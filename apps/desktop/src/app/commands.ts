@@ -238,7 +238,8 @@ export function registerCommands(shell: AppShell): void {
     "Close pane",
     "Panes",
     [],
-    refocus(() => w.closePane()),
+    // Asks first when that ends what runs in the pane; the answer refocuses.
+    () => shell.requestClosePane(),
     needTab,
   );
   for (const [id, label, side] of [

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The dialogs a tab opens: the question before closing it, and its Session
-// info. Both follow the shell's state, so a key, the menu, the strip's
-// buttons and a middle click open the same ones.
+// The dialogs a tab opens: the question before closing it or one of its
+// panes, and its Session info. Both follow the shell's state, so a key, the
+// menu, the strip's buttons and a middle click open the same ones.
 
 import { useSyncExternalStore } from "react";
 
@@ -19,6 +19,8 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
   const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   const closingTab = closing && tabs.find((t) => t.id === closing.tabId);
+  const closingPane =
+    closing?.paneId === undefined ? undefined : shell.workspace.terminal(closing.paneId);
   const infoTab = sessionInfo === undefined ? undefined : tabs.find((t) => t.id === sessionInfo);
   return (
     <>
@@ -26,7 +28,11 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
         <Dialog
           size="sm"
           destructive
-          title={`Close ${names.get(closingTab.id) || "Terminal"}?`}
+          title={
+            closing.paneId === undefined
+              ? `Close ${names.get(closingTab.id) || "Terminal"}?`
+              : `Close the ${paneLabel(closingPane)} pane?`
+          }
           description={shell.placeLabel(closingTab)}
           onClose={() => shell.answerCloseTab(false)}
           footer={
@@ -36,7 +42,11 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
                 variant={closing.impact.ends ? "danger" : "primary"}
                 onClick={() => shell.answerCloseTab(true)}
               >
-                {closing.impact.ends ? "End process" : "Close tab"}
+                {closing.impact.ends
+                  ? "End process"
+                  : closing.paneId === undefined
+                    ? "Close tab"
+                    : "Close pane"}
               </Button>
             </>
           }
@@ -83,7 +93,7 @@ function PaneInfo({
     (listener) => terminal?.subscribe(listener) ?? (() => {}),
     () => terminal?.getStatus(),
   );
-  const label = terminal ? terminal.title || terminal.defaultTitle : "Terminal";
+  const label = paneLabel(terminal);
   return (
     <>
       <dt className="text-muted">Pane {number}</dt>
@@ -92,6 +102,11 @@ function PaneInfo({
       </dd>
     </>
   );
+}
+
+/** What a pane is called: its title, else what runs in it. O(1). */
+function paneLabel(terminal: TerminalController | undefined): string {
+  return terminal ? terminal.title || terminal.defaultTitle : "Terminal";
 }
 
 /** A pane's state in words. O(1). */

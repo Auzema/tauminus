@@ -2381,7 +2381,7 @@ fn a_version_1_file_moves_to_version_2_with_its_workspaces() {
     drop(store);
     let conn = Connection::open(dir.db()).unwrap();
     assert_eq!(schema::version(&conn).unwrap(), schema::latest());
-    assert_eq!(schema::latest(), 3);
+    assert_eq!(schema::latest(), 4);
 }
 
 #[test]
@@ -2432,7 +2432,46 @@ fn a_version_2_file_without_tabs_moves_to_version_3() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, schema::latest());
+}
+
+#[test]
+fn a_version_3_file_forgets_the_titles_it_saved_as_no_tab_was_renamed() {
+    let dir = Dir::new("v3-to-v4");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        // As a version 3 build saved them: each title the label of what ran
+        // in the tab's focused pane, never a name the user gave.
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..3]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces (id, name, position) VALUES ('w1', 'Main', 0);
+             INSERT INTO tabs (id, workspace_id, position, host_id, project_id, kind, title)
+                 VALUES ('local', 'w1', 0, NULL, 'home', 'terminal', 'Terminal'),
+                        ('host', 'w1', 1, 'h1', 'api', 'terminal', 'web (old label)'),
+                        ('typed', 'w1', 2, NULL, 'home', 'terminal',
+                            'SSH connection typed in by hand'),
+                        ('saved', 'w1', 3, NULL, 'home', 'terminal', 'Saved host');",
+        )
+        .unwrap();
+    }
+    let store = open(&dir).store;
+    let tabs = futures_block(store.tabs("w1".into())).unwrap();
+    assert_eq!(
+        tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        ["local", "host", "typed", "saved"]
+    );
+    assert!(tabs.iter().all(|tab| tab.title.is_empty()), "{tabs:?}");
+    drop(store);
+
+    // Once: a name given after the step stays across a reopen.
+    let conn = Connection::open(dir.db()).unwrap();
+    conn.execute("UPDATE tabs SET title = 'build' WHERE id = 'local'", [])
+        .unwrap();
+    drop(conn);
+    let store = open(&dir).store;
+    let tabs = futures_block(store.tabs("w1".into())).unwrap();
+    assert_eq!(tabs[0].title, "build");
 }
 
 #[test]

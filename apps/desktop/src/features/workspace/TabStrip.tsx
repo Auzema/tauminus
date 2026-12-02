@@ -277,12 +277,13 @@ function TabItem({
         ? { run: showFirst(() => shell.commands.run("pane.close")) }
         : { reason: ONE_PANE_CLOSE }),
     },
-    { label: "Share session", icon: <Share />, reason: NO_RELAY },
+    { label: "Share session…", icon: <Share />, reason: NO_RELAY },
     { label: "Session info", icon: <Info />, run: () => shell.showSessionInfo(tab.id) },
     { label: "Rename tab", icon: <Pencil />, hint: "F2", run: onRename },
     "sep",
     {
-      label: "Close tab",
+      // It asks first when that ends what runs in the tab.
+      label: "Close tab…",
       icon: <Close />,
       ...withHint(chord("tab.close")),
       run: () => shell.requestCloseTab(tab.id),

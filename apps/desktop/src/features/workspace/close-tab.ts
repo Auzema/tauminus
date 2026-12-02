@@ -10,8 +10,20 @@ import type { SessionSpec } from "@/ipc/index.ts";
 /** One pane as the close question sees it. */
 export interface ClosingPane {
   readonly spec: SessionSpec | undefined;
-  /** Whether a session runs or is starting in it. */
+  /** Whether a session runs, starts or reconnects in it. */
   readonly live: boolean;
+}
+
+/** What the question closes: a whole tab, or one pane of it. */
+export type Closing = "tab" | "pane";
+
+/**
+ * Whether a pane in `status` still holds a session the close would end or
+ * detach: every status but exited and failed, so a connection that is
+ * reconnecting counts. O(1).
+ */
+export function isLive(status: string | undefined): boolean {
+  return status !== undefined && status !== "exited" && status !== "failed";
 }
 
 /** What closing a tab would do. */
@@ -25,11 +37,14 @@ export interface CloseImpact {
 }
 
 /** What closing does to one live pane, and whether its process ends. O(1). */
-function effectOf(spec: SessionSpec | undefined): { line: string; ends: boolean } | undefined {
+function effectOf(
+  spec: SessionSpec | undefined,
+  what: Closing,
+): { line: string; ends: boolean } | undefined {
   switch (spec?.kind) {
     case undefined:
     case "local":
-      return { line: "This is a local shell. Closing the tab ends its process.", ends: true };
+      return { line: `This is a local shell. Closing the ${what} ends its process.`, ends: true };
     case "ssh":
     case "host":
       return {
@@ -44,10 +59,10 @@ function effectOf(spec: SessionSpec | undefined): { line: string; ends: boolean 
         ends: true,
       };
     case "serial":
-      return { line: "This is a serial port. Closing the tab closes the port.", ends: true };
+      return { line: `This is a serial port. Closing the ${what} closes the port.`, ends: true };
     case "tmux":
       return {
-        line: "This tab shows a tmux session. Closing the tab detaches it; the session keeps running.",
+        line: `This ${what} shows a tmux session. Closing the ${what} detaches it; the session keeps running.`,
         ends: false,
       };
     case "unavailable":
@@ -57,14 +72,15 @@ function effectOf(spec: SessionSpec | undefined): { line: string; ends: boolean 
 }
 
 /**
- * What closing a tab with `panes` does. A tab whose sessions all ended or
- * never opened closes without a question. O(p) for p panes.
+ * What closing a tab, or one pane with `what` set to "pane", does to
+ * `panes`. Sessions that all ended or never opened close without a
+ * question. O(p) for p panes.
  */
-export function closeImpact(panes: readonly ClosingPane[]): CloseImpact {
+export function closeImpact(panes: readonly ClosingPane[], what: Closing = "tab"): CloseImpact {
   const lines: string[] = [];
   let ends = false;
   for (const pane of panes) {
-    const effect = pane.live ? effectOf(pane.spec) : undefined;
+    const effect = pane.live ? effectOf(pane.spec, what) : undefined;
     if (!effect) continue;
     ends ||= effect.ends;
     if (!lines.includes(effect.line)) lines.push(effect.line);

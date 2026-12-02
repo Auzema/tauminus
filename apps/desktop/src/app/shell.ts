@@ -16,7 +16,7 @@ import { formatEndpoint } from "@/features/ssh/destination.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
-import { type CloseImpact, closeImpact } from "@/features/workspace/close-tab.ts";
+import { type CloseImpact, closeImpact, isLive } from "@/features/workspace/close-tab.ts";
 import { TabNames } from "@/features/workspace/tab-names.ts";
 import { type Direction, type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import {
@@ -101,8 +101,19 @@ interface ShellState {
    * the active tab's project is the selected one. Never saved.
    */
   pickedProject: string | undefined;
-  /** The tab whose close waits for the user's answer, with what it would end. */
-  closing: { readonly tabId: string; readonly impact: CloseImpact } | undefined;
+  /**
+   * The saved host whose tabs with no project all closed, so its strip
+   * stays empty and New tab connects to it. `label` is the host's name as
+   * its panes knew it. Never saved.
+   */
+  pickedHost: { readonly id: string; readonly label: string | undefined } | undefined;
+  /**
+   * The tab, or the one pane of it, whose close waits for the user's
+   * answer, with what it would end.
+   */
+  closing:
+    | { readonly tabId: string; readonly paneId?: PaneId; readonly impact: CloseImpact }
+    | undefined;
   /** The tab whose focused pane fills the work area; its layout is kept. */
   maximized: string | undefined;
   /** The tab whose Session info shows. */
@@ -309,6 +320,7 @@ export class AppShell {
       frameMode: "wide",
       navSheet: false,
       pickedProject: undefined,
+      pickedHost: undefined,
       closing: undefined,
       maximized: undefined,
       sessionInfo: undefined,
@@ -425,7 +437,8 @@ export class AppShell {
     // The tab each project showed last, and a picked project gives way to
     // the active tab once another tab becomes active. Closing the last tab
     // of a project leaves that project picked, so its strip stays empty
-    // instead of showing another project's tabs. O(1) per change.
+    // instead of showing another project's tabs; closing the last tab a
+    // host lists with no project leaves that host picked. O(1) per change.
     let activeSeen: string | undefined;
     let placeSeen: TabPlace | undefined;
     this.workspace.subscribe(() => {
@@ -442,19 +455,28 @@ export class AppShell {
         this.#lastTab.set(placeKey(place.host, place.project), active.id);
       }
       const picked = active === undefined ? (left?.project ?? undefined) : undefined;
-      if (this.#state.pickedProject !== picked) {
-        this.#set({ ...this.#state, pickedProject: picked });
+      const host =
+        active === undefined && left?.project === null && left.host !== null
+          ? { id: left.host, label: left.hostLabel }
+          : undefined;
+      if (this.#state.pickedProject !== picked || this.#state.pickedHost?.id !== host?.id) {
+        this.#set({ ...this.#state, pickedProject: picked, pickedHost: host });
       }
     });
-    // A maximised pane, a close question or Session info ends with its tab;
-    // a maximised tab left with one pane shows it as it is. O(t) per change.
+    // A maximised pane, a close question or Session info ends with its tab,
+    // and a pane's close question with its pane; a maximised tab left with
+    // one pane shows it as it is. O(t + p) per change.
     this.workspace.subscribe(() => {
       const { closing, maximized, sessionInfo } = this.#state;
       const tabOf = (id: string | undefined) =>
         id === undefined ? undefined : this.workspace.getSnapshot().tabs.find((t) => t.id === id);
       const max = tabOf(maximized);
+      const asked = closing && tabOf(closing.tabId);
       const next = {
-        closing: closing && tabOf(closing.tabId) ? closing : undefined,
+        closing:
+          asked && (closing.paneId === undefined || paneIds(asked.root).includes(closing.paneId))
+            ? closing
+            : undefined,
         maximized: max && max.root.kind === "split" ? maximized : undefined,
         sessionInfo: tabOf(sessionInfo) ? sessionInfo : undefined,
       };
@@ -1396,7 +1418,7 @@ export class AppShell {
     // Its strip is empty, so no tab of another project stays shown, or
     // takes the keys meant for the shown one.
     this.workspace.deactivate();
-    this.#set({ ...this.#state, pickedProject: project.id });
+    this.#set({ ...this.#state, pickedProject: project.id, pickedHost: undefined });
   }
 
   /**
@@ -1439,13 +1461,7 @@ export class AppShell {
   requestCloseTab(tabId: string): void {
     const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
     if (!tab) return;
-    const impact = closeImpact(
-      paneIds(tab.root).map((id) => {
-        const terminal = this.workspace.terminal(id);
-        const status = terminal?.getStatus().kind;
-        return { spec: terminal?.spec, live: status === "running" || status === "starting" };
-      }),
-    );
+    const impact = closeImpact(paneIds(tab.root).map((id) => this.#closingPane(id)));
     if (!impact.ask) {
       this.workspace.closeTab(tabId);
       this.focusActivePane();
@@ -1454,12 +1470,41 @@ export class AppShell {
     this.#set({ ...this.#state, closing: { tabId, impact } });
   }
 
-  /** Answers the close question: `close` ends the tab, else it stays. */
+  /**
+   * Closes the focused pane of the active tab, first asking as Close tab
+   * does when that ends or detaches what runs in it. The last pane closes
+   * its tab, so that question is Close tab's. O(p).
+   */
+  requestClosePane(): void {
+    const tab = this.workspace.activeTab;
+    if (!tab) return;
+    if (tab.root.kind === "pane") {
+      this.requestCloseTab(tab.id);
+      return;
+    }
+    const paneId = tab.focused;
+    const impact = closeImpact([this.#closingPane(paneId)], "pane");
+    if (!impact.ask) {
+      this.workspace.closePane(paneId);
+      this.focusActivePane();
+      return;
+    }
+    this.#set({ ...this.#state, closing: { tabId: tab.id, paneId, impact } });
+  }
+
+  /** One pane as the close question sees it. O(1). */
+  #closingPane(paneId: PaneId): { spec: SessionSpec | undefined; live: boolean } {
+    const terminal = this.workspace.terminal(paneId);
+    return { spec: terminal?.spec, live: isLive(terminal?.getStatus().kind) };
+  }
+
+  /** Answers the close question: `close` ends the tab or pane, else it stays. */
   answerCloseTab(close: boolean): void {
     const closing = this.#state.closing;
     if (!closing) return;
     this.#set({ ...this.#state, closing: undefined });
-    if (close) this.workspace.closeTab(closing.tabId);
+    if (close && closing.paneId !== undefined) this.workspace.closePane(closing.paneId);
+    else if (close) this.workspace.closeTab(closing.tabId);
     this.focusActivePane();
   }
 
@@ -1506,17 +1551,24 @@ export class AppShell {
 
   /**
    * New tab in the strip's place: a terminal in the shown project, a new
-   * connection for a host's tabs listed with no project, else a local
-   * terminal. Says why when it cannot open one. O(H + P).
+   * connection for a host's tabs listed with no project, also once the last
+   * of them closed, else a local terminal. Says why when it cannot open
+   * one. O(H + P).
    */
   async newTabHere(): Promise<Opened> {
     const active = this.workspace.activeTab;
-    const picked = this.#state.pickedProject;
+    const { pickedProject: picked, pickedHost } = this.#state;
     const projects = this.projects.getSnapshot().projects;
     const shown = projects.find((p) => p.id === picked);
     const place: TabPlace | undefined = active
       ? this.tabPlace(active)
-      : shown && { host: shown.host, project: shown.id };
+      : shown
+        ? { host: shown.host, project: shown.id }
+        : pickedHost && {
+            host: pickedHost.id,
+            project: null,
+            ...(pickedHost.label === undefined ? {} : { hostLabel: pickedHost.label }),
+          };
     const project =
       place?.project === null
         ? undefined

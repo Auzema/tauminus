@@ -14,11 +14,16 @@ export interface TitledTerminal extends PaneTerminal {
   readonly defaultTitle: string;
 }
 
+/** A number the strip put after a name, which a repeat does not count again. */
+const NUMBERED = / \(\d+\)$/u;
+
 /**
  * `names` with each repeat numbered from 2 in order: "pwsh", "pwsh (2)".
- * A number already taken by another name, such as a tab the user named
- * "pwsh (2)", is skipped. O(n) expected for n names: each base's counter
- * only moves forward, so the skips over all bases add up to at most n.
+ * A repeat is numbered from its name without such a number, so a second
+ * "pwsh (2)" becomes "pwsh (3)". A number already taken by another name,
+ * such as a tab the user named "pwsh (2)", is skipped. O(n) expected for n
+ * names: each base's counter only moves forward, so the skips over all
+ * bases add up to at most n.
  */
 export function dedupeNames(names: readonly string[]): string[] {
   const taken = new Set(names);
@@ -29,13 +34,14 @@ export function dedupeNames(names: readonly string[]): string[] {
       seen.add(name);
       return name;
     }
-    let n = next.get(name) ?? 2;
-    let numbered = `${name} (${n})`;
+    const base = name.replace(NUMBERED, "");
+    let n = next.get(base) ?? 2;
+    let numbered = `${base} (${n})`;
     while (taken.has(numbered) || seen.has(numbered)) {
       n += 1;
-      numbered = `${name} (${n})`;
+      numbered = `${base} (${n})`;
     }
-    next.set(name, n + 1);
+    next.set(base, n + 1);
     seen.add(numbered);
     return numbered;
   });

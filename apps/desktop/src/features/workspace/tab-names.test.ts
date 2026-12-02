@@ -64,6 +64,13 @@ describe("dedupeNames", () => {
     expect(dedupeNames(["a", "a", "a (2)"])).toEqual(["a", "a (3)", "a (2)"]);
   });
 
+  it("numbers a repeat of a numbered name from its base, as the reference does", () => {
+    expect(dedupeNames(["pwsh (2)", "pwsh (2)"])).toEqual(["pwsh (2)", "pwsh (3)"]);
+    expect(dedupeNames(["pwsh", "pwsh (2)", "pwsh (2)"])).toEqual(["pwsh", "pwsh (2)", "pwsh (3)"]);
+    // Only a trailing " (n)" is a number the strip put there.
+    expect(dedupeNames(["v(2)", "v(2)"])).toEqual(["v(2)", "v(2) (2)"]);
+  });
+
   it("keeps every name unique for many repeats in linear steps", () => {
     const names = dedupeNames(Array.from({ length: 2000 }, () => "pwsh"));
     expect(new Set(names).size).toBe(2000);

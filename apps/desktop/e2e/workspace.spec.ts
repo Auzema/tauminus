@@ -88,7 +88,13 @@ test("an ended pane stays ended when a neighbour closes", async ({ page }) => {
   const ended = await frame(page).focusedPaneId();
   await page.keyboard.press("Control+Shift+D");
   await expect(panes(page)).toHaveCount(2);
+  // The new pane's shell runs, so closing it asks first.
   await page.keyboard.press("Control+Shift+X");
+  const asked = page.getByRole("dialog", { name: /^Close the .+ pane\?$/u });
+  await expect(
+    asked.getByText("This is a local shell. Closing the pane ends its process."),
+  ).toBeVisible();
+  await asked.getByRole("button", { name: "End process" }).click();
   await expect(panes(page)).toHaveCount(1);
   // The remount must not start a new shell under the old screen.
   const screen = frame(page).screenOf(frame(page).pane(ended));
@@ -236,10 +242,10 @@ test("opens the tab menu from the keyboard, with Share session disabled and why"
   await expect(menu.getByRole("menuitem")).toHaveText([
     /Maximise pane/u,
     /Close pane/u,
-    /Share session/u,
+    /Share session…/u,
     /Session info/u,
     /Rename tab/u,
-    /Close tab/u,
+    /Close tab…/u,
   ]);
   const share = menu.getByRole("menuitem", { name: /Share session/u });
   await expect(share).toHaveAttribute("aria-disabled", "true");

@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 const V1: &str = "
 CREATE TABLE workspaces (
@@ -101,6 +101,15 @@ ALTER TABLE tabs ADD COLUMN kind TEXT;
 UPDATE tabs SET kind = 'terminal', project_id = 'home', host_id = NULL
     WHERE project_id IS NULL;
 UPDATE tabs SET kind = 'terminal' WHERE kind IS NULL;
+";
+
+/// A tab's title is now the name the user gave it, empty while it has none.
+/// Before this step no tab could be renamed: every title was the label of
+/// what ran in the tab when it was saved ("Terminal", a host's label then, a
+/// serial port, "Saved host"), so none is a name the user gave. Kept, such a
+/// label would pin the tab's name and hide the titles its programs set.
+const V4: &str = "
+UPDATE tabs SET title = '';
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and

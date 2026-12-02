@@ -39,7 +39,7 @@ export function Root({ shell }: { shell: AppShell }) {
   const active = tabs.find((tab) => tab.id === activeTabId);
   // The compiler caches a call on `workspace` that no hook reads, so the focused pane is read through the store.
   const focusedSpec = useSyncExternalStore(workspace.subscribe, () => workspace.focusedSpec());
-  const { sidebarOpen, navSheet, maximized, pickedProject } = useSyncExternalStore(
+  const { sidebarOpen, navSheet, maximized, pickedProject, pickedHost } = useSyncExternalStore(
     shell.subscribe,
     shell.getState,
   );
@@ -136,7 +136,19 @@ export function Root({ shell }: { shell: AppShell }) {
                   : {})}
               />
             ) : picked ? (
-              <ProjectEmpty name={picked.name} onOpen={() => void shell.newTabHere()} />
+              <ProjectEmpty
+                message={`No open tabs in ${picked.name}.`}
+                onOpen={() => void shell.newTabHere()}
+              />
+            ) : pickedHost ? (
+              <ProjectEmpty
+                message={`No open tabs on ${
+                  hostSnapshot.view.hosts.find((h) => h.id === pickedHost.id)?.label ??
+                  pickedHost.label ??
+                  "Saved host"
+                }.`}
+                onOpen={() => void shell.newTabHere()}
+              />
             ) : (
               <EmptyState shell={shell} chord={chord} />
             )}
@@ -232,11 +244,11 @@ function appEntry(shell: AppShell, id: string, icon: React.ReactNode): MenuEntry
   };
 }
 
-/** A project picked in the host tree that has no open tab. */
-function ProjectEmpty({ name, onOpen }: { name: string; onOpen: () => void }) {
+/** A project picked in the host tree, or a host's tabs with no project, with no open tab. */
+function ProjectEmpty({ message, onOpen }: { message: string; onOpen: () => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-      <p className="font-semibold">No open tabs in {name}.</p>
+      <p className="font-semibold">{message}</p>
       <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
         Open terminal
       </Button>
