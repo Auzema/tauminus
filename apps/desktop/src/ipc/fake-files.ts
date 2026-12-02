@@ -81,9 +81,9 @@ export interface FakeFilesOptions {
   /** The warning a cancelled transfer that had moved bytes gets once its cleanup ends, as when its part file could not be removed. */
   readonly leftoverOnCancel?: string;
   /**
-   * Finished rows kept after a reader has been given them, as `files.historyKeep`
-   * sets it; 200 by default. A row is always given once first, and a Failed
-   * row stays until retried, cancelled or cleared, as the backend does.
+   * Finished rows kept after the view acknowledged them, as `files.historyKeep`
+   * sets it; 200 by default. A row stays until acknowledged, and a Failed row
+   * until retried, cancelled or cleared, as the backend does.
    */
   readonly historyKeep?: number;
 }
@@ -137,7 +137,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
   ]);
   /** In queue order: ids only grow. */
   const jobs = new Map<number, Job>();
-  /** Finished rows a read has returned. */
+  /** Finished rows the view acknowledged. */
   const delivered = new Set<number>();
   const historyKeep = options.historyKeep ?? 200;
   let next = 1;
@@ -370,23 +370,22 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       if (!sessions.has(from)) return Promise.reject(new Error("no such file session"));
       return settled(() => start(to, "copy", remote, path, remote, into, overwrite));
     },
-    transfers: () => {
-      const rows = [...jobs.values()].map((j) => j.view);
-      const before = new Set(delivered);
-      for (const job of jobs.values()) {
-        if (["completed", "cancelled"].includes(kind(job)) && !job.view.cleaning) {
-          delivered.add(job.view.id);
+    // A read alone delivers nothing: a finished row stays until acknowledged.
+    transfers: () => Promise.resolve([...jobs.values()].map((j) => j.view)),
+    ackTransfers: (ids) => {
+      for (const id of ids) {
+        const job = jobs.get(id);
+        if (job && ["completed", "cancelled"].includes(kind(job)) && !job.view.cleaning) {
+          delivered.add(id);
         }
       }
-      // What an earlier read returned may go, beyond what the setting keeps.
-      const goneOrder = [...jobs.values()].filter(
-        (j) =>
-          before.has(j.view.id) && ["completed", "cancelled"].includes(kind(j)) && !j.view.cleaning,
-      );
-      for (const job of goneOrder.slice(0, Math.max(0, goneOrder.length - historyKeep))) {
+      // What was acknowledged may go, beyond what the setting keeps.
+      const gone = [...jobs.values()].filter((j) => delivered.has(j.view.id));
+      for (const job of gone.slice(0, Math.max(0, gone.length - historyKeep))) {
         jobs.delete(job.view.id);
+        delivered.delete(job.view.id);
       }
-      return Promise.resolve(rows);
+      return Promise.resolve();
     },
     cancel: (transfer) => Promise.resolve(cancel(transfer)),
     cancelGroup: (group) => Promise.resolve(group.filter((id) => cancel(id)).length),

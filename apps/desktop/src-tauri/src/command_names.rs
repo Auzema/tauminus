@@ -97,6 +97,7 @@ const COMMANDS: &[&str] = &[
     "transfer_resume",
     "transfer_retry",
     "transfers_clear_history",
+    "transfers_ack",
     "file_drops",
     "guard_check",
     "open_link",

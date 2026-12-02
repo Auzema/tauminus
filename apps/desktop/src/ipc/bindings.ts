@@ -348,6 +348,11 @@ export const commands = {
 	transferRetry: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_retry", { id })),
 	/**  Removes the finished rows from the list. No file is touched. */
 	transfersClearHistory: () => __TAURI_INVOKE<number>("transfers_clear_history"),
+	/**
+	 *  The view handled these finished transfers: they may be dropped from the
+	 *  list as the history setting says. Unknown or unfinished ids are ignored.
+	 */
+	transfersAck: (ids: number[]) => __TAURI_INVOKE<void>("transfers_ack", { ids }),
 	/**  Sends each later drop of files on the window to `on_drop`. */
 	fileDrops: (onDrop: Channel<DroppedFiles>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
 	/**

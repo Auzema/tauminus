@@ -670,11 +670,11 @@ impl Files {
     }
 
     /// Every transfer waiting, running, paused, or finished lately, oldest
-    /// first. O(n log n). A finished row is returned at least once before
-    /// the history setting may drop it; a Failed row stays until it is
-    /// retried, cancelled or cleared.
+    /// first. O(n log n). A finished row is returned until the view
+    /// acknowledges it ([`Files::acknowledge`]); a Failed row stays until it
+    /// is retried, cancelled or cleared.
     pub fn transfers(&self) -> Vec<TransferState> {
-        let mut state = self.inner.lock();
+        let state = self.inner.lock();
         let rows: Vec<TransferState> = state
             .machine
             .list()
@@ -712,12 +712,22 @@ impl Files {
                 })
             })
             .collect();
-        // Every finished row is in `rows`, so the view has its outcome (a
-        // Completed row to refresh a listing, a Failed one with its cause).
-        // It may be pruned from the next prune on, whatever `historyKeep` is.
-        state.machine.deliver();
-        prune(&mut state);
         rows
+    }
+
+    /// The view handled the outcome of each finished transfer in `ids`: it
+    /// applied what [`Files::transfers`] returned and is still showing it.
+    /// Those rows may now go, as the history setting says. Until then a
+    /// finished row stays, so a view that closed with a read in flight, or
+    /// that never asked, leaves its outcome for the next one. Ids that are
+    /// unknown, not finished or already acknowledged are ignored. Unread rows
+    /// are bounded like Failed ones, the oldest going first.
+    pub fn acknowledge(&self, ids: &[u64]) {
+        let mut state = self.inner.lock();
+        state
+            .machine
+            .acknowledge(&ids[..ids.len().min(2 * MAX_QUEUED)]);
+        prune(&mut state);
     }
 
     fn session_parts(&self, id: u64) -> Result<(HostId, Login, Arc<dyn Prompter>), FilesError> {

@@ -79,6 +79,17 @@ async fn until(files: &Files, id: u64, ready: impl Fn(&TransferState) -> bool) -
     .unwrap_or_else(|_| panic!("transfer {id} ready: {:?}", files.transfers()))
 }
 
+/// Acknowledges every finished row listed, as a view that handled them.
+fn ack_all(files: &Files) {
+    let ids: Vec<u64> = files
+        .transfers()
+        .iter()
+        .filter(|t| t.status.is_finished())
+        .map(|t| t.id)
+        .collect();
+    files.acknowledge(&ids);
+}
+
 fn get(files: &Files, id: u64) -> TransferState {
     files
         .transfers()
@@ -603,6 +614,7 @@ async fn the_history_setting_keeps_the_newest_finished_rows() {
     for n in 0..5 {
         let transfer = download(&files, id, &format!("f{n}"));
         until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+        ack_all(&files);
     }
     files.set_limits(TransferLimits {
         history_keep: 2,
@@ -612,6 +624,7 @@ async fn the_history_setting_keeps_the_newest_finished_rows() {
     assert_eq!(names, ["f3", "f4"]);
     let next = download(&files, id, "f5");
     until(&files, next, |t| t.status == TransferStatus::Completed).await;
+    ack_all(&files);
     assert_eq!(
         files.transfers().len(),
         2,
@@ -1389,7 +1402,7 @@ mod host_to_host {
     }
 
     #[tokio::test]
-    async fn a_copy_row_with_no_history_kept_is_delivered_once_and_a_failed_one_stays() {
+    async fn a_copy_row_with_no_history_kept_is_acknowledged_once_and_a_failed_one_stays() {
         let (connector, files, from, to) = two_hosts(2000).await;
         files.set_limits(TransferLimits {
             history_keep: 0,
@@ -1423,8 +1436,10 @@ mod host_to_host {
         files.retry(failing).unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         let rows = files.transfers();
-        assert_eq!(rows.len(), 1, "the success is delivered once");
+        assert_eq!(rows.len(), 1, "the success stays until it is acknowledged");
         assert_eq!(rows[0].status, TransferStatus::Completed);
+        assert_eq!(files.transfers(), rows, "a read alone gives it away");
+        files.acknowledge(&[failing]);
         assert_eq!(files.transfers(), Vec::new(), "then the setting applies");
     }
 
@@ -1707,8 +1722,9 @@ async fn a_row_pruned_during_a_discard_frees_its_target() {
     assert!(files.transfers().iter().any(|t| t.cleaning));
     pending(&fake, 1).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    // Read once after the cleaning, then it goes: nothing keeps it.
+    // Read after the cleaning, and acknowledged: then it goes.
     assert_eq!(files.transfers().len(), 1);
+    ack_all(&files);
     assert_eq!(files.transfers(), Vec::new());
     *fake.delay.lock().unwrap() = Duration::ZERO;
     queue_again(&files, id, "big").await;
@@ -2677,7 +2693,7 @@ async fn a_copy_matches_each_side_to_its_own_login_after_an_edited_source_and_de
 }
 
 #[tokio::test]
-async fn with_no_history_kept_a_completed_row_is_delivered_once_then_pruned() {
+async fn with_no_history_kept_a_completed_row_stays_until_the_view_acknowledges_it() {
     let (_, files) = files();
     files.set_limits(TransferLimits {
         history_keep: 0,
@@ -2685,13 +2701,21 @@ async fn with_no_history_kept_a_completed_row_is_delivered_once_then_pruned() {
     });
     let id = open(&files).await;
     let transfer = download(&files, id, "a");
-    // Wait without reading, so the outcome is not delivered by the wait.
     tokio::time::sleep(Duration::from_millis(100)).await;
+    // A reader that closed before handling the result leaves it for the next.
     let first = files.transfers();
-    assert_eq!(first.len(), 1, "the outcome reaches a reader");
+    assert_eq!(first.len(), 1);
     assert_eq!(first[0].id, transfer);
     assert_eq!(first[0].status, TransferStatus::Completed);
-    assert_eq!(files.transfers(), Vec::new(), "then the setting applies");
+    let second = files.transfers();
+    assert_eq!(second, first, "a read alone gives it away");
+    // An acknowledgement for another id, or an unknown one, changes nothing.
+    files.acknowledge(&[transfer + 100, 0]);
+    assert_eq!(files.transfers().len(), 1);
+    // The live view handled it: the setting applies.
+    files.acknowledge(&[transfer, transfer]);
+    assert_eq!(files.transfers(), Vec::new());
+    files.acknowledge(&[transfer]);
 }
 
 #[tokio::test]
@@ -2735,8 +2759,10 @@ async fn a_failed_row_keeps_its_cause_and_retry_through_polls_with_no_history_ke
     // Wait without reading, so the outcome is first delivered below.
     tokio::time::sleep(Duration::from_millis(100)).await;
     let rows = files.transfers();
-    assert_eq!(rows.len(), 1, "delivered once");
+    assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, TransferStatus::Completed);
+    assert_eq!(files.transfers().len(), 1, "still there until acknowledged");
+    files.acknowledge(&[transfer]);
     assert_eq!(files.transfers(), Vec::new());
 }
 

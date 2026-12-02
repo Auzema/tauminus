@@ -600,7 +600,7 @@ impl Machine {
     /// Drops the oldest finished items past `keep` and returns their ids.
     /// Three kinds stay however many there are, because the view must see
     /// their outcome: an item no reader has been given since it finished
-    /// (see [`Machine::deliver`]), a Failed item, whose cause and Retry the
+    /// (see [`Machine::acknowledge`]), a Failed item, whose cause and Retry the
     /// user still needs until it is retried, cancelled or cleared, and an
     /// item named in `held`. Together they are capped at [`MAX_LIVE`], the
     /// oldest going first. O(h) for h records in the history, at most
@@ -609,12 +609,15 @@ impl Machine {
         self.drop_finished_beyond(keep, false, held)
     }
 
-    /// Records that a reader was given every finished item as it is now, so
-    /// each may be pruned by the next [`Machine::prune_history`]. O(f) for f
-    /// finished items.
-    pub fn deliver(&mut self) {
-        for entry in self.items.values_mut() {
-            if entry.status.is_finished() {
+    /// Records that the view handled the outcome of each finished item in
+    /// `ids`, so the next [`Machine::prune_history`] may drop it. Ids that
+    /// are unknown, not finished, or already acknowledged are ignored, so a
+    /// repeated or stale acknowledgement is harmless. O(k) for k ids.
+    pub fn acknowledge(&mut self, ids: &[u64]) {
+        for id in ids {
+            if let Some(entry) = self.items.get_mut(id)
+                && entry.status.is_finished()
+            {
                 entry.seen = true;
             }
         }

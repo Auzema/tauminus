@@ -100,6 +100,8 @@ export class FilesStore {
   #readAgain = false;
   /** Counts calls to watch, so a read that began before one never stops the timer. */
   #watched = 0;
+  /** Finished outcomes this store acknowledged, as `id:state`. */
+  readonly #acked = new Set<string>();
   /** When reading began only for a cleanup, in ms; `undefined` while none runs. */
   #cleaningSince: number | undefined;
   /** When each side was last listed again because a transfer landed. */
@@ -144,6 +146,10 @@ export class FilesStore {
       this.#session = handle.id;
       this.#set({ ...this.#state, status: "open" });
       await Promise.all([this.goLocal(home), this.goRemote(handle.home)]);
+      // The queue lives in the backend: show what an earlier view left in it,
+      // and keep reading while any of it runs.
+      this.#watch();
+      await this.#readTransfers();
     } catch (error) {
       if (error instanceof SessionCommandError && error.code === "vault_locked") {
         this.#unlock(() => void this.open());
@@ -378,6 +384,9 @@ export class FilesStore {
   async #readTransfersOnce(): Promise<void> {
     const watched = this.#watched;
     const all = await this.#client.transfers();
+    // A store closed while this read was in flight handles nothing and
+    // acknowledges nothing, so the outcome stays for the next view.
+    if (this.#state.status === "closed") return;
     const before = new Map(this.#state.transfers.map((t) => [t.id, t.status.kind]));
     const landed = new Set<"local" | "remote">();
     for (const t of all) {
@@ -403,6 +412,27 @@ export class FilesStore {
       this.#stopWatching();
     }
     for (const side of landed) this.#reloadSoon(side);
+    this.#acknowledge(all);
+  }
+
+  /**
+   * Tells the backend this view handled the finished rows of a read: state
+   * is set and the listings are being refreshed. Each outcome is sent once,
+   * and never by a store that has been closed since.
+   */
+  #acknowledge(rows: readonly TransferView[]): void {
+    if (this.#state.status === "closed") return;
+    const fresh = rows.filter(
+      (t) =>
+        ["completed", "failed", "cancelled"].includes(t.status.kind) &&
+        !this.#acked.has(`${t.id}:${t.status.kind}`),
+    );
+    if (fresh.length === 0) return;
+    for (const t of fresh) this.#acked.add(`${t.id}:${t.status.kind}`);
+    void this.#client.ackTransfers(fresh.map((t) => t.id)).catch(() => {
+      // Not acknowledged: the row stays listed, which is harmless.
+      for (const t of fresh) this.#acked.delete(`${t.id}:${t.status.kind}`);
+    });
   }
 
   /**

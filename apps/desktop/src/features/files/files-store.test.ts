@@ -350,6 +350,85 @@ describe("the queue from the store", () => {
     }
   });
 
+  it("a store closed while a read is in flight acknowledges nothing, and a reopened one sees the outcome", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakeFiles({ steps: 4, historyKeep: 0 });
+      let release: (() => void) | undefined;
+      let hold = false;
+      const acked: number[][] = [];
+      const client = {
+        ...inner,
+        transfers: async () => {
+          const rows = await inner.transfers();
+          if (hold) {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+          return rows;
+        },
+        ackTransfers: (ids: readonly number[]) => {
+          acked.push([...ids]);
+          return inner.ackTransfers(ids);
+        },
+      };
+      const first = new FilesStore(client, "db", () => {});
+      await first.open();
+      first.select("remote", "app.log");
+      await first.download();
+      // The transfer completes. The next poll is held while the view closes.
+      hold = true;
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(release).toBeDefined();
+      first.close();
+      hold = false;
+      release?.();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(acked).toEqual([]);
+      // A reopened view reads the same row and refreshes the destination.
+      const second = new FilesStore(client, "db", () => {});
+      await second.open();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(kinds(second)).toEqual(["completed"]);
+      expect(second.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+      expect(acked).toHaveLength(1);
+      // Handled, so the setting applies: a later read finds nothing.
+      expect(await inner.transfers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the live store acknowledges a finished outcome once, after applying it", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakeFiles({ steps: 4 });
+      const seen: { ids: number[]; shown: string[] }[] = [];
+      let store: FilesStore | undefined;
+      const client = {
+        ...inner,
+        ackTransfers: (ids: readonly number[]) => {
+          seen.push({
+            ids: [...ids],
+            shown: store?.getSnapshot().transfers.map((t) => t.status.kind) ?? [],
+          });
+          return inner.ackTransfers(ids);
+        },
+      };
+      store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(5000);
+      // Acknowledged once, with the state already showing the outcome.
+      expect(seen).toEqual([{ ids: [expect.any(Number)], shown: ["completed"] }]);
+      expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("cancels a group", async () => {
     vi.useFakeTimers();
     try {
