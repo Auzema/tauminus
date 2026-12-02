@@ -169,7 +169,8 @@ A raw OSC 7501 written in a tmux pane did not reach the attached client with
 `allow-passthrough` off or on. The `ESC P tmux;` wrapped form passed with
 `allow-passthrough` on only. Control mode carried it in `%output`. This turns
 item 7 of [ADR 0044](0044-runtimes-and-herdr.md#unverified-and-what-each-item-blocks)
-into a fact for tmux 3.4: path B has hooks only.
+into a fact for tmux 3.4: no OSC report reaches the app on path B, so path B
+takes status from hooks and the process only.
 
 Codex `notify` is dropped as evidence. Its `agent-turn-complete` came
 mid-turn, before tool calls and while an approval waited, and twice in one turn
@@ -186,8 +187,9 @@ plain PTY that answered the OSC 7501 query, 5 inside tmux 3.4. Each set held
 plain answers, a tool call, an accepted permission and a denied one.
 
 The chain RTT over the exec channel was p50 0.373 ms and p95 0.458 ms
-(N 200, min 0.272, max 0.649). These numbers are loopback. Over a WAN each
-event adds the chain RTT on top.
+(N 200, min 0.272, max 0.649). These numbers are loopback. The reader
+streams over an open channel, so an event makes one trip from the host to
+the desktop. The delay of that trip over a WAN was not measured.
 
 Delay runs from the hook's first timestamp to the line read from the exec
 channel on the desktop side. It leaves out the CLI's time to start the hook,
@@ -259,15 +261,29 @@ checkpoints: ready, 1 s after submit, turn end, after each answer, and exit.
   check. A line over it is not written, and the reader sees a gap.
 - Hook contract: the status hook always exits 0 and writes nothing to stdout
   or stderr, so it never blocks or decides a tool call. The guard hook of
-  ADR 0038 is a separate command. Each lock wait is bounded at 1 s; on timeout
-  the hook exits 0 without writing. Locks use the `flock(2)` system call,
+  ADR 0038 is a separate command. Each lock wait is bounded at 1 s. What a
+  timeout leaves behind is set out in the order of a write below. Locks use the `flock(2)` system call,
   which Linux and macOS both have, and never the `flock(1)` tool. The hook's
   language is chosen in `M5-04`.
 - Order of a write: take an exclusive lock on `agents/seq/<agent>`, increment
   the number, take a shared lock on `agents/journal.lock`, open `events.jsonl`
-  with `O_WRONLY|O_APPEND|O_CREAT` and mode 0600, write the line once, close,
-  and release both locks. If the journal lock times out the number is spent,
-  and the reader sees a gap. A line of at most 4 KiB written once with
+  with `O_WRONLY|O_APPEND` and no `O_CREAT`, write the line once, close, and
+  release both locks. A missing `events.jsonl` is created only as set out in
+  the rotation rules below, so a journal file never lacks its header.
+- A lost write is always a skipped number:
+  - If the journal lock times out, the number is spent, and the reader sees a
+    gap at the next line of that agent.
+  - If the sequence lock times out, the hook has no number yet. It creates
+    `agents/seq/<agent>.lost` with `O_CREAT`, which needs no lock, and exits.
+    The next hook of that agent that holds the sequence lock and finds the
+    marker adds 2 instead of 1 and removes the marker, so the reader sees a
+    gap at that line.
+  - A lost event is therefore found at the next event of the same agent, and
+    not before. Until then the status shows the last evidence. A lost `Stop`
+    keeps Working on screen until the next hook event or the end of the
+    process, and nothing in the journal can tell the reader sooner. This is a
+    known limit of hook evidence.
+- A line of at most 4 KiB written once with
   `O_APPEND` did not tear: 16 writers of 2000 lines of 4096 bytes left 0 torn
   lines on overlayfs and on tmpfs.
 - Order on read: the reader drops a line whose number is not above the last
@@ -279,12 +295,23 @@ checkpoints: ready, 1 s after submit, turn end, after each answer, and exit.
   at 1. The device stores its position per host as (generation, byte offset).
 - Rotation: when the file is over 8 MiB, on connect or while tailing, the
   reader takes `journal.lock` exclusive (bounded at 1 s, retried at the next
-  check), writes `events.jsonl.new` with mode 0600 holding the header of the
-  next generation, `fsync`s it, renames `events.jsonl` to `events.jsonl.1`
-  (replacing an older one), renames the new file to `events.jsonl`, and
-  releases the lock. No line is copied. A hook opens the file only after it
-  holds the shared lock, so each line lands in the file that is current while
-  it writes.
+  check), writes `events.jsonl.new` with `O_TRUNC`, mode 0600, holding the
+  header of the next generation, `fsync`s it, renames `events.jsonl` to
+  `events.jsonl.1` (replacing an older one), renames the new file to
+  `events.jsonl`, and releases the lock. No line is copied. A hook opens the
+  file only after it holds the shared lock, so each line lands in the file
+  that is current while it writes.
+- A missing `events.jsonl` means a first write on the host or a rotation cut
+  between its two renames. The hook that finds it missing, and the reader on
+  connect, repair it the same way: release the shared lock, take
+  `journal.lock` exclusive (bounded at 1 s), and look again. If the file is
+  still missing and `events.jsonl.new` holds a header, the cut rotation is
+  finished by renaming it to `events.jsonl`. Otherwise a new file is made by
+  the rotation steps, with generation one above the header of
+  `events.jsonl.1`, or 1 when there is none. The hook then takes the shared
+  lock again and writes. A `.new` file left by a rotation cut before its first
+  rename sits beside a current `events.jsonl` and is overwritten by the next
+  rotation. A repair that times out loses the line as above.
 - Reading after a rotation: a stored generation equal to the current header
   continues at its offset. One below reads `events.jsonl.1` from the offset to
   its end, then the current file from its start. Any other value, a missing
@@ -294,9 +321,13 @@ checkpoints: ready, 1 s after submit, turn end, after each answer, and exit.
   their next event. These two files are the full state on the host; nothing
   else holds it. Several devices keep their own positions, and a device loses
   lines only when two rotations pass while it is away.
-- Sequence files: the hook deletes `agents/seq/<agent>` after it writes the
-  `SessionEnd` line. Rotation deletes sequence files older than the header of
-  `events.jsonl.1`, which covers agents that died without `SessionEnd`.
+- Sequence files: a live agent's number never restarts, so nothing deletes
+  `agents/seq/<agent>` by age. The hook deletes it, and any `.lost` marker,
+  after it writes the `SessionEnd` line. For an agent that ended without
+  `SessionEnd`, the device that launched it deletes them once it has evidence
+  that the agent's process ended (the pane is dead or the session is gone,
+  ADR 0044). A key is random per launch and never reused, so a file left
+  behind is a few bytes on disk and never feeds a number to a new agent.
 - The spike checked a rename with `tail -F`: it followed the new file over the
   chain. Rotation under concurrent hooks, the read after a rotation and two
   devices on one host are tests of `M5-04`.
@@ -308,9 +339,11 @@ layers that Codex would otherwise hold for review, and those hooks run outside
 the guard.
 
 - On a guarded host (ADR 0038) Tauminus never passes the flag. Codex there
-  gets status from OSC 7501 outside tmux, from screen rules and from the
-  process; inside tmux on path B, from screen rules and the process. Its guard
-  stays the approval policy of ADR 0038.
+  gets status from OSC 7501, screen rules and the process outside tmux and on
+  path A of ADR 0044, and from the process only on path B, where the terminal
+  gives no evidence. On path B its activity is therefore Unknown while it
+  runs, and Explain status says why. Its guard stays the approval policy of
+  ADR 0038.
 - On another host the flag is passed only after the user's yes for that host
   and project folder. The question lists the hook files of the user and
   project layers with a digest of each. A changed digest or a new file asks
@@ -362,7 +395,8 @@ and sign-in were not seen, so they show only when a source sends them.
 
 - Claude Code inside tmux control mode reports only if its query is answered.
   Whether the desktop can answer a pane's query through control mode was not
-  tested. Until it is, Claude Code in tmux has hooks and screen rules.
+  tested. Until it is, Claude Code in tmux has hooks, screen rules and the
+  process on path A, and hooks and the process on path B (ADR 0044).
 - The delay of a hook on a host where the journal sits on NFS or another
   remote file system was not measured beyond the poll bound above.
 - Claude Code: whether a hook fires on Esc while working, and whether the idle

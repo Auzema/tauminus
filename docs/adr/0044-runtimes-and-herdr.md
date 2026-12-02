@@ -180,9 +180,9 @@ The choice is made at attach time from the inventory, per session:
 - **Path B, plain attach in a PTY**: any window with more than one pane, a
   character set other than UTF-8, or tmux below 3.2. tmux draws its own panes
   and status line into one terminal, and the tab keeps tmux's layout. Status
-  comes from hooks only, because the bytes are tmux's redraw of the screen, and
-  Explain status says so. That tmux does not forward OSC 7501 in a redraw is
-  assumed here and is checked by the spike `M5-01`.
+  comes from hooks and the process only, because the bytes are tmux's redraw
+  of the screen: no OSC report passes (item 7, settled) and no screen rule
+  runs on them. Explain status says so.
 
 The path is chosen again at every attach, so a session that gained a split
 since the last attach opens through path B and nothing in the stored tab
@@ -481,8 +481,9 @@ shows no kind when no source gives one.
    claims outside the range above.
 7. **Whether tmux forwards OSC 7501 in a redraw** (path B). Blocks the claim
    "hooks only" on path B from assumption to fact. `M5-01`. Settled
-   2026-12-02 for tmux 3.4: nothing passes on a plain attach, so path B has
-   hooks only.
+   2026-12-02 for tmux 3.4: nothing passes on a plain attach. Path B takes no
+   evidence from the terminal, so its sources are hooks and the process
+   (ADR 0037, amended).
 8. **tmux below 3.4.** The inventory formats were run on 3.4 only. Blocks the
    claim that path B and the inventory work on 3.0 and 3.1, which are outside
    the supported range for control mode already.

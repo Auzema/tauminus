@@ -329,7 +329,7 @@ Cost: O(1) per event per host. Memory: one small record per host. Limit: status 
 - Inventory: `tmux list-sessions`, `list-windows` and `list-panes` with fixed format strings, run through `HostExec`. Output is bounded at 8 MiB and 20 000 lines.
 - Create: `tmux new-session -d` with a generated name, the project folder as start directory and `TAUMINUS_SESSION` in the environment.
 - Attach path A, control mode: used when every window of the session has one pane. The existing parser (`tmux_control.rs`) gives raw pane bytes, so OSC status reports and screen rules read the agent's own output. Needs tmux 3.2 or newer.
-- Attach path B, plain attach in a PTY: used when a window has several panes or control mode is unavailable. tmux draws its own panes. Status then comes from hooks only, and Explain status says so.
+- Attach path B, plain attach in a PTY: used when a window has several panes or control mode is unavailable. tmux draws its own panes. Status then comes from hooks and the process only (no OSC report and no screen rule), and Explain status says so.
 - Reconnect always uses `attach-session` by verified `SessionKey`. `new-session -A` runs only on an explicit open.
 - Tabs: one tab per session. One window shows as one pane. Two to four windows show as panes of the tab. More than four show one window with a window bar.
 - Herdr: an adapter that lists spaces and sessions through the Herdr command on the host and attaches through its client command in a PTY. ADR 0044 records the licence and protocol check first.
