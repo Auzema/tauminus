@@ -5545,6 +5545,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "glob",
  "nix 0.28.0",
  "open",
  "serde",

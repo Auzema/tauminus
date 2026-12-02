@@ -21,6 +21,8 @@ use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
 
+use crate::preview::PreviewStarter;
+
 pub use crate::vault::Credentials;
 
 /// Messages from the use case to a terminal stream, applied in order.
@@ -335,6 +337,7 @@ pub struct ForwardHandle {
     stop: watch::Sender<()>,
     finished: watch::Receiver<()>,
     probe: Option<ServiceProbe>,
+    preview: Option<PreviewStarter>,
 }
 
 impl ForwardHandle {
@@ -354,6 +357,7 @@ impl ForwardHandle {
             stop,
             finished,
             probe: None,
+            preview: None,
         }
     }
 
@@ -368,6 +372,18 @@ impl ForwardHandle {
 
     pub fn probe(&self) -> Option<ServiceProbe> {
         self.probe.clone()
+    }
+
+    /// Adds the way to open a preview listener for the rule's destination
+    /// over its connection, for a local rule (ADR 0046).
+    #[must_use]
+    pub fn with_preview(mut self, preview: PreviewStarter) -> Self {
+        self.preview = Some(preview);
+        self
+    }
+
+    pub fn preview(&self) -> Option<PreviewStarter> {
+        self.preview.clone()
     }
 
     /// Stops the forward and waits, at most `limit`, until its port is
@@ -995,6 +1011,10 @@ pub struct Download {
     pub resume: bool,
     /// Refuse a file larger than this.
     pub max: Option<u64>,
+    /// Who owns the partial copy. A run records it beside the part file, and
+    /// a discard leaves a part file that another owner took over since.
+    /// 0 means no owner: it discards whatever the record names.
+    pub owner: u64,
 }
 
 /// A file to copy to the server. It is written beside `remote` under a
@@ -1009,6 +1029,15 @@ pub struct Upload {
     pub state: std::path::PathBuf,
     /// Continue a partial upload of the same file; off, it starts over.
     pub resume: bool,
+    /// Who owns the partial upload; see [`Download::owner`].
+    pub owner: u64,
+}
+
+/// A transfer as the queue keeps it, to plan, run or discard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransferJob {
+    Download(Download),
+    Upload(Upload),
 }
 
 /// Files on one server, over the SFTP subsystem of a connection.
@@ -1040,6 +1069,17 @@ pub trait SftpPort: Send + Sync + 'static {
         progress: watch::Sender<TransferProgress>,
         cancel: watch::Receiver<()>,
     ) -> BoxFuture<'a, Result<u64, SftpError>>;
+    /// What running `job` now would do, without moving a byte: continue
+    /// the partial copy it left (`Resume`) or start over (`Fresh`). The
+    /// check of the last bytes before the resume point runs when the
+    /// transfer starts, and may still turn a `Resume` into a fresh start.
+    fn resume_plan<'a>(
+        &'a self,
+        job: &'a TransferJob,
+    ) -> BoxFuture<'a, Result<tauminus_domain::Start, SftpError>>;
+    /// Removes the partial copy of `job` and its record, for a cancel.
+    /// Never touches a finished file. Nothing to remove is not an error.
+    fn discard<'a>(&'a self, job: &'a TransferJob) -> BoxFuture<'a, Result<(), SftpError>>;
 }
 
 /// Where a session's file transfers ask the user and keep files (ADRs

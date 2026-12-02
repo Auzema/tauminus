@@ -307,6 +307,38 @@ export const commands = {
 	/**  Every rule that ran or failed since the app started. */
 	forwardsStatus: () => __TAURI_INVOKE<ForwardState[]>("forwards_status"),
 	/**
+	 *  Whether the preview is available on this platform. The tab shows the
+	 *  reason instead of a view when it is not.
+	 */
+	previewAvailable: () => __TAURI_INVOKE<PreviewAvailability>("preview_available"),
+	/**
+	 *  Opens the preview of a running local rule over the tab's area. The tab
+	 *  passes the project, the rule and where to draw; the host, the
+	 *  destination and the address come from the app. Fails with `notAllowed`
+	 *  and the text "Tunnel not running" when the rule is not Active, and with
+	 *  `needsConfirmation` for a prod host until `confirm_prod` is set.
+	 *  `on_event` hears about blocked navigations and failed loads.
+	 */
+	previewOpen: (project: string, rule: string, bounds: PreviewBounds, confirmProd: boolean, allowWrites: boolean, onEvent: Channel<PreviewEventSpec>) => typedError<PreviewOpenedSpec, CommandError>(__TAURI_INVOKE("preview_open", { project, rule, bounds, confirmProd, allowWrites, onEvent })),
+	/**
+	 *  Loads a path of the preview, or an address whose origin is the
+	 *  preview's or the rule's destination, which becomes a path. Any other
+	 *  address is refused with "outside this preview" and reported to the tab.
+	 */
+	previewNavigate: (id: string, address: string) => typedError<null, CommandError>(__TAURI_INVOKE("preview_navigate", { id, address })),
+	/**  Reloads the page. Its cookies stay. */
+	previewReload: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("preview_reload", { id })),
+	/**
+	 *  Moves the view with its tab, in logical pixels of the main window. The
+	 *  backend clamps it to the window.
+	 */
+	previewPlace: (id: string, bounds: PreviewBounds) => typedError<null, CommandError>(__TAURI_INVOKE("preview_place", { id, bounds })),
+	/**
+	 *  Closes the view and its listener. The tunnel keeps running and no
+	 *  command runs on the host. False when no such view was open.
+	 */
+	previewClose: (id: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("preview_close", { id })),
+	/**
 	 *  Opens SFTP to a saved host, on the connection its forwards share, with
 	 *  any question on `on_prompt`.
 	 */
@@ -325,8 +357,30 @@ export const commands = {
 	/**  Copies a local file into a remote folder under its name. */
 	transferUpload: (id: number, local: string, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_upload", { id, local, into, overwrite })),
 	transfersStatus: () => __TAURI_INVOKE<TransferView[]>("transfers_status"),
-	/**  Stops a transfer; a later one of the same file resumes it. */
+	/**
+	 *  Stops a transfer for good and removes its part files. False when it
+	 *  had ended already.
+	 */
 	transferCancel: (id: number) => __TAURI_INVOKE<boolean>("transfer_cancel", { id }),
+	/**
+	 *  Cancels each transfer of a group. Returns how many were still running
+	 *  or waiting.
+	 */
+	transferCancelGroup: (ids: number[]) => __TAURI_INVOKE<number>("transfer_cancel_group", { ids }),
+	/**  Stops a transfer and keeps its part file, or holds a waiting one back. */
+	transferPause: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_pause", { id })),
+	/**  Puts a paused transfer back in the queue at its old place. */
+	transferResume: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resume", { id })),
+	/**  Queues a failed transfer again. */
+	transferRetry: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_retry", { id })),
+	/**  Removes the finished rows from the list. No file is touched. */
+	transfersClearHistory: () => __TAURI_INVOKE<number>("transfers_clear_history"),
+	/**
+	 *  The view handled these finished transfers: they may be dropped from the
+	 *  list as the history setting says. A row that is being cleaned or changed
+	 *  since its revision, and an unknown or unfinished id, are ignored.
+	 */
+	transfersAck: (acks: AckSpec[]) => __TAURI_INVOKE<void>("transfers_ack", { acks }),
 	/**  Sends each later drop of files on the window to `on_drop`. */
 	fileDrops: (onDrop: Channel<DroppedFiles>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
 	/**
@@ -449,6 +503,15 @@ export const commands = {
 };
 
 /* Types */
+/**
+ *  A transfer outcome the view handled: the row and the revision of it that
+ *  the view applied.
+ */
+export type AckSpec = {
+	id: number,
+	revision: number,
+};
+
 /**  What a rule does when it matches. */
 export type ActionSpec = 
 /**  Colours the match where it shows. */
@@ -670,7 +733,17 @@ export type ErrorCode = "invalid_argument" | "not_found" | "limit_reached" | "la
 /**  This account may not listen at the tunnel's address. */
 "bind_denied" | 
 /**  The server refused to listen for a remote rule. */
-"server_refused" | "internal";
+"server_refused" | 
+/**
+ *  The person must confirm first, such as before a preview of a prod
+ *  host. Ask, then call again with the confirmation set.
+ */
+"needs_confirmation" | 
+/**
+ *  The preview is off on this platform until its engine's isolation
+ *  checks were run. The message says so.
+ */
+"unsupported_platform" | "internal";
 
 export type ExitFilterSpec = "any" | "success" | "failure";
 
@@ -1073,6 +1146,47 @@ export type PresenceSpec = {
 	unavailable: string | null,
 };
 
+/**  Whether the preview can be opened here, and if not why. */
+export type PreviewAvailability = {
+	available: boolean,
+	reason: string | null,
+};
+
+export type PreviewBounds = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+};
+
+/**  What the tab hears from the view. */
+export type PreviewEventSpec = 
+/**
+ *  A navigation, popup or download the view refused. `url` is cleaned
+ *  and cut to 200 bytes.
+ */
+{ kind: "blocked"; url: string } | 
+/**  A load failed, by class. */
+{ kind: "failed"; class: PreviewFailureClass; message: string };
+
+export type PreviewFailureClass = "tunnelNotRunning" | "dnsError" | "tlsError" | "serviceNotResponding" | 
+/**
+ *  Refused over SSH with the cause not known: DNS cannot be told from
+ *  a stopped service.
+ */
+"remoteUnknown";
+
+/**  An open preview, as the tab needs it. */
+export type PreviewOpenedSpec = {
+	/**
+	 *  Names this open, to pass to the other commands. Opaque, and never
+	 *  the id of a later open. The webview's label stays in the backend.
+	 */
+	id: string,
+	/**  `http://127.0.0.1:<port>`, the only origin the view loads. */
+	origin: string,
+};
+
 export type ProblemKind = "missing" | "notADirectory" | "unreadable" | "unreachable";
 
 /**  Why a project's folder cannot be used now. */
@@ -1174,6 +1288,13 @@ export type ReportView = {
 	repairs: string[],
 	notices: string[],
 };
+
+/**  What a resume of a paused or failed transfer would do. */
+export type ResumeSpec = 
+/**  Continue the part file from this byte. */
+{ kind: "from"; offset: number | null } | 
+/**  It must transfer again from the start. */
+{ kind: "again" };
 
 export type ReviewView = {
 	/**  A host's id, or `identity:<id>` for a vault identity. */
@@ -1490,17 +1611,39 @@ export type TransferProtocolView = "zmodem" |
 /**  trzsz (ADR 0031). */
 "trzsz";
 
-export type TransferStatusSpec = { kind: "waiting" } | { kind: "running" } | { kind: "done" } | { kind: "cancelled" } | { kind: "failed"; reason: string };
+export type TransferStatusSpec = { kind: "queued" } | { kind: "transferring" } | { kind: "paused" } | { kind: "completed" } | { kind: "cancelled" } | 
+/**  With the cause, for the row and its tooltip. */
+{ kind: "failed"; reason: string };
 
 export type TransferView = {
 	id: number,
 	session: number,
 	direction: DirectionSpec,
 	name: string,
+	/**  Where the bytes come from, and where they go. */
+	source: string,
+	destination: string,
 	done: number | null,
 	total: number | null,
 	resumedFrom: number | null,
 	status: TransferStatusSpec,
+	/**  What a Transferring item waits for, such as the connection. */
+	note: string | null,
+	/**  A pause or cancel was asked and the transfer has not stopped yet. */
+	stopping: boolean,
+	resume: ResumeSpec | null,
+	/**  Bytes a second and seconds left, once 3 s of data exist. */
+	speed: number | null,
+	secondsLeft: number | null,
+	/**  On a Cancelled row: why its part file was not removed. */
+	leftover: string | null,
+	/**  Its part files are being removed: `leftover` is final once false. */
+	cleaning: boolean,
+	/**
+	 *  Moves on with every change of the row: an acknowledgement names the
+	 *  one the view handled.
+	 */
+	revision: number,
 };
 
 export type TriggerSetInput = {

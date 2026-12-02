@@ -29,7 +29,7 @@ export interface FilesState {
   readonly error: string | undefined;
   readonly local: Side;
   readonly remote: Side;
-  /** This session's transfers, oldest first. */
+  /** Every transfer in the queue, oldest first. It lives in the backend, so it outlives this view. */
   readonly transfers: readonly TransferView[];
   /** Replace a file of the same name at the destination. */
   readonly overwrite: boolean;
@@ -79,9 +79,12 @@ export function modeText(mode: number | null | undefined): string {
   return text;
 }
 
+/** Longest the store reads on for a cleanup alone. The backend ends one in seconds. */
+const CLEANING_LIMIT_MS = 120_000;
+
 /**
  * One file session with a host, outside React: both folders, what is
- * selected in each, and this session's transfers, read once a second
+ * selected in each, and the transfers in the queue, read once a second
  * while any run. A finished transfer refreshes the side it landed on.
  */
 export class FilesStore {
@@ -97,6 +100,10 @@ export class FilesStore {
   #readAgain = false;
   /** Counts calls to watch, so a read that began before one never stops the timer. */
   #watched = 0;
+  /** The latest revision acknowledged for each transfer in the snapshot. */
+  readonly #acked = new Map<number, number>();
+  /** When reading began only for a cleanup, in ms; `undefined` while none runs. */
+  #cleaningSince: number | undefined;
   /** When each side was last listed again because a transfer landed. */
   readonly #landed = { local: 0, remote: 0 };
   readonly #pendingReload = { local: false, remote: false };
@@ -139,6 +146,10 @@ export class FilesStore {
       this.#session = handle.id;
       this.#set({ ...this.#state, status: "open" });
       await Promise.all([this.goLocal(home), this.goRemote(handle.home)]);
+      // The queue lives in the backend: show what an earlier view left in it,
+      // and keep reading while any of it runs.
+      this.#watch();
+      await this.#readTransfers();
     } catch (error) {
       if (error instanceof SessionCommandError && error.code === "vault_locked") {
         this.#unlock(() => void this.open());
@@ -237,8 +248,51 @@ export class FilesStore {
     }
   }
 
-  cancel(transfer: number): Promise<boolean> {
-    return this.#client.cancel(transfer);
+  /** Cancels one transfer and reads the queue, so an idle row shows Cancelled at once. */
+  async cancel(transfer: number): Promise<boolean> {
+    const changed = await this.#client.cancel(transfer);
+    await this.#afterAction();
+    return changed;
+  }
+
+  /** Cancels a group, such as every transfer still active, and reads the queue again. */
+  async cancelGroup(transfers: readonly number[]): Promise<void> {
+    await this.#client.cancelGroup(transfers);
+    await this.#afterAction();
+  }
+
+  async pause(transfer: number): Promise<void> {
+    await this.#act(() => this.#client.pause(transfer));
+  }
+
+  async resume(transfer: number): Promise<void> {
+    await this.#act(() => this.#client.resume(transfer));
+  }
+
+  async retry(transfer: number): Promise<void> {
+    await this.#act(() => this.#client.retry(transfer));
+  }
+
+  /** Removes the finished rows. Files that were transferred stay. */
+  async clearHistory(): Promise<void> {
+    await this.#client.clearHistory();
+    await this.#readTransfers();
+  }
+
+  /** Runs a queue action, shows why it was refused, and reads the queue. */
+  async #act(action: () => Promise<void>): Promise<void> {
+    try {
+      await action();
+      this.#set({ ...this.#state, notice: undefined });
+    } catch (error) {
+      this.#set({ ...this.#state, notice: messageOf(error) });
+    }
+    await this.#afterAction();
+  }
+
+  async #afterAction(): Promise<void> {
+    this.#watch();
+    await this.#readTransfers();
   }
 
   async #queue(
@@ -296,7 +350,7 @@ export class FilesStore {
     }
   }
 
-  /** Reads transfers once a second until none of this session's run. */
+  /** Reads transfers once a second until none is queued or running. */
   #watch(): void {
     this.#watched += 1;
     if (this.#timer !== undefined) return;
@@ -320,31 +374,86 @@ export class FilesStore {
       do {
         this.#readAgain = false;
         // oxlint-disable-next-line no-await-in-loop -- a read asked for during one runs after it
-        await this.#readTransfersOnce(session);
+        await this.#readTransfersOnce();
       } while (this.#readAgain && this.#session === session);
     } finally {
       this.#reading = false;
     }
   }
 
-  async #readTransfersOnce(session: number): Promise<void> {
+  async #readTransfersOnce(): Promise<void> {
     const watched = this.#watched;
     const all = await this.#client.transfers();
-    const mine = all.filter((t) => t.session === session);
+    // A store closed while this read was in flight handles nothing and
+    // acknowledges nothing, so the outcome stays for the next view.
+    if (this.#state.status === "closed") return;
     const before = new Map(this.#state.transfers.map((t) => [t.id, t.status.kind]));
     const landed = new Set<"local" | "remote">();
-    for (const t of mine) {
+    for (const t of all) {
       const was = before.get(t.id);
-      if (t.status.kind === "done" && was !== "done") {
+      // A row first seen as completed counts only for this session: older
+      // rows of the queue landed before this view existed.
+      const mine = was !== undefined || t.session === this.#session;
+      if (t.status.kind === "completed" && was !== "completed" && mine) {
         landed.add(t.direction === "download" ? "local" : "remote");
       }
     }
-    this.#set({ ...this.#state, transfers: mine });
-    const busy = mine.some((t) => t.status.kind === "running" || t.status.kind === "waiting");
-    if (!busy && watched === this.#watched) {
+    this.#set({ ...this.#state, transfers: all });
+    const active = all.some((t) => t.status.kind === "queued" || t.status.kind === "transferring");
+    // A cancelled row whose part files are still being removed gets its
+    // warning later, so reading goes on until none is, for at most
+    // `CLEANING_LIMIT_MS` so a stuck cleanup cannot poll forever.
+    const cleaning = all.some((t) => t.cleaning);
+    if (!cleaning) this.#cleaningSince = undefined;
+    else this.#cleaningSince ??= Date.now();
+    const cleaningLeft =
+      cleaning && Date.now() - (this.#cleaningSince ?? Date.now()) < CLEANING_LIMIT_MS;
+    if (!active && !cleaningLeft && watched === this.#watched) {
       this.#stopWatching();
     }
     for (const side of landed) this.#reloadSoon(side);
+    this.#acknowledge(all);
+  }
+
+  /**
+   * Tells the backend this view handled the finished rows of a read: state
+   * is set and the listings are being refreshed. Each outcome is sent once,
+   * and never by a store that has been closed since.
+   */
+  #acknowledge(rows: readonly TransferView[]): void {
+    if (this.#state.status === "closed") return;
+    // A transfer that left the snapshot (cleared, pruned) needs no entry.
+    const present = new Set(rows.map((t) => t.id));
+    for (const id of this.#acked.keys()) if (!present.has(id)) this.#acked.delete(id);
+    // A Cancelled row is final only once its cleanup ended: acknowledging it
+    // earlier could let a stale acknowledgement meet the warning. Only the
+    // newest revision of a row is acknowledged, and only once, so the final
+    // one is too, and a late snapshot of an older one is not.
+    const fresh = rows.filter(
+      (t) =>
+        ["completed", "failed", "cancelled"].includes(t.status.kind) &&
+        !t.cleaning &&
+        t.revision > (this.#acked.get(t.id) ?? -1),
+    );
+    if (fresh.length === 0) return;
+    const before = new Map(fresh.map((t) => [t.id, this.#acked.get(t.id)]));
+    for (const t of fresh) this.#acked.set(t.id, t.revision);
+    void this.#client
+      .ackTransfers(fresh.map((t) => ({ id: t.id, revision: t.revision })))
+      .catch(() => {
+        // Not acknowledged: the row stays listed, which is harmless. Try again.
+        for (const t of fresh) {
+          const was = before.get(t.id);
+          if (this.#acked.get(t.id) !== t.revision) continue;
+          if (was === undefined) this.#acked.delete(t.id);
+          else this.#acked.set(t.id, was);
+        }
+      });
+  }
+
+  /** The latest revision acknowledged for each transfer, for tests. */
+  acknowledgedTransfers(): ReadonlyMap<number, number> {
+    return new Map(this.#acked);
   }
 
   /**

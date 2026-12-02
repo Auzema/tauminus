@@ -17,6 +17,7 @@ mod mosh;
 mod output;
 mod password_prompt;
 mod placement;
+mod preview;
 mod project;
 mod recording;
 mod runtime;
@@ -30,6 +31,7 @@ mod ssh;
 mod telnet;
 mod terminal;
 mod tmux_control;
+mod transfer;
 mod trigger;
 pub mod trzsz;
 mod zmodem;
@@ -58,6 +60,12 @@ pub use mosh::{MOSH_SERVER_SCRIPT, MoshConnect, MoshError, MoshKey};
 pub use output::{OutputBatcher, ReadyBatches};
 pub use password_prompt::{PROMPT_TAIL, PasswordPrompt, last_line, password_prompt};
 pub use placement::{DiscoveredSession, Placement, UnassignedReason, Window, place};
+pub use preview::{
+    Body, Feed, HeadGate, HeadInfo, HeadPolicy, HeadVerdict, MAX_CHUNK_LINE, MAX_HEAD,
+    MAX_PATH as MAX_PREVIEW_PATH, NavigationError, Piece, PreviewFailure, REMOTE_UNKNOWN_TEXT,
+    Refusal, RefusalClass, Reply, Stop, address_path, allow_navigation, check_path, judge_head,
+    preview_origin, reply_for, report_url,
+};
 pub use project::{
     HOME_ID, HostPath, HostRef, MAX_PATH, MAX_PROJECTS, MAX_PROJECTS_PER_HOST, OsFamily, PathError,
     Project, ProjectError, ProjectId, ProjectList, ProjectOrigin, default_name,
@@ -92,6 +100,13 @@ pub use terminal::{TerminalSize, TerminalSizeError};
 pub use tmux_control::{
     Command as TmuxCommand, ControlError, ControlEvent, ControlParser, MAX_CONTROL_LINE,
     MAX_REPLY_LINES, PaneCursor, PaneId, TmuxVersion, WindowId, WindowInfo, layout_panes,
+};
+pub use transfer::{
+    DEFAULT_CONCURRENT, DEFAULT_HISTORY, Effect as TransferEffect, Limits as TransferLimits,
+    MAX_LIVE as MAX_LIVE_TRANSFERS, Machine as TransferMachine, Meter as TransferMeter,
+    Outcome as TransferOutcome, SAMPLE_GAP_MS, SPEED_AFTER_MS, SPEED_WINDOW_MS,
+    Snapshot as TransferSnapshot, StopKind as TransferStop, TransferStatus,
+    TransitionError as TransferTransitionError,
 };
 pub use trigger::{
     Action, Colour, Fired, Highlight, Hit, MAX_APPLIED_RULES, MAX_APPLIED_SETS, MAX_FIRED,

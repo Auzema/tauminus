@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { fakeFiles } from "@/ipc/fake-files.ts";
+import type { TransferAck, TransferView } from "@/ipc/index.ts";
 
 import { FilesStore, joinPath, modeText, parseMode, sorted } from "./files-store.ts";
 
@@ -33,7 +34,7 @@ describe("FilesStore", () => {
       expect(store.getSnapshot().transfers[0]?.name).toBe("app.log");
       await vi.advanceTimersByTimeAsync(2000);
       const { transfers, local } = store.getSnapshot();
-      expect(transfers[0]?.status.kind).toBe("done");
+      expect(transfers[0]?.status.kind).toBe("completed");
       expect(local.entries.map((e) => e.name)).toContain("app.log");
     } finally {
       vi.useRealTimers();
@@ -94,7 +95,11 @@ describe("watching transfers", () => {
         // Holds the first read that finds everything finished.
         transfers: async () => {
           const now = await inner.transfers();
-          if (hold === undefined && now.length > 0 && now.every((t) => t.status.kind === "done")) {
+          if (
+            hold === undefined &&
+            now.length > 0 &&
+            now.every((t) => t.status.kind === "completed")
+          ) {
             await new Promise<void>((resolve) => {
               hold = resolve;
             });
@@ -117,9 +122,487 @@ describe("watching transfers", () => {
       await vi.advanceTimersByTimeAsync(5000);
       const names = store.getSnapshot().transfers.map((t) => [t.name, t.status.kind]);
       expect(names).toEqual([
-        ["app.log", "done"],
-        ["run.sh", "done"],
+        ["app.log", "completed"],
+        ["run.sh", "completed"],
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+async function queued(options: Parameters<typeof fakeFiles>[0]) {
+  const store = new FilesStore(fakeFiles(options), "db", () => {});
+  await store.open();
+  store.select("remote", "app.log");
+  await store.download();
+  return store;
+}
+
+const kinds = (store: FilesStore) => store.getSnapshot().transfers.map((t) => t.status.kind);
+
+describe("the queue from the store", () => {
+  it("pauses, resumes and clears, and the transfers outlive the view", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ steps: 4 });
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.pause(id);
+      expect(kinds(store)).toEqual(["paused"]);
+      expect(store.getSnapshot().transfers[0]?.resume).toEqual({ kind: "from", offset: 2_500_000 });
+      await store.resume(id);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(kinds(store)).toEqual(["completed"]);
+      await store.clearHistory();
+      expect(store.getSnapshot().transfers).toEqual([]);
+      // The file stays in the local folder.
+      expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failure and says why a move was refused", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ failOnce: ["app.log"] });
+      await vi.advanceTimersByTimeAsync(1500);
+      const [failed] = store.getSnapshot().transfers;
+      expect(failed?.status).toEqual({ kind: "failed", reason: "the connection closed" });
+      await store.resume(failed?.id ?? 0);
+      expect(store.getSnapshot().notice).toMatch(/cannot resume/);
+      await store.retry(failed?.id ?? 0);
+      expect(store.getSnapshot().notice).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(kinds(store)).toEqual(["completed"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancelling an idle paused row shows Cancelled with no polling tick", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ steps: 4 });
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.pause(id);
+      // Nothing is active now: polling has stopped. No tick is advanced from here.
+      expect(kinds(store)).toEqual(["paused"]);
+      expect(await store.cancel(id)).toBe(true);
+      expect(kinds(store)).toEqual(["cancelled"]);
+      expect(await store.cancel(id)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancelling an idle failed row shows Cancelled with no polling tick", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ failOnce: ["app.log"] });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(kinds(store)).toEqual(["failed"]);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.cancel(id);
+      expect(kinds(store)).toEqual(["cancelled"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps reading while a cancelled row is cleaned, shows the warning, then stops", async () => {
+    vi.useFakeTimers();
+    try {
+      const left =
+        "The part file was left on this computer; it is removed or resumed the next time this file is transferred";
+      const inner = fakeFiles({ steps: 4, leftoverOnCancel: left });
+      let reads = 0;
+      const client = {
+        ...inner,
+        transfers: () => {
+          reads += 1;
+          return inner.transfers();
+        },
+      };
+      const store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.pause(id);
+      await store.cancel(id);
+      // The first read after the cancel: Cancelled, cleaning, no warning yet.
+      const first = store.getSnapshot().transfers[0];
+      expect(first?.status.kind).toBe("cancelled");
+      expect([first?.cleaning, first?.leftover]).toEqual([true, null]);
+      // No other transfer is active, and the cleanup ends later.
+      await vi.advanceTimersByTimeAsync(1500);
+      const done = store.getSnapshot().transfers[0];
+      expect([done?.cleaning, done?.leftover]).toEqual([false, left]);
+      // Reading stopped once none was active and none cleaning.
+      const after = reads;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads).toBe(after);
+      expect(store.getSnapshot().transfers[0]?.leftover).toBe(left);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops reading for a cleanup that never ends after a bound", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakeFiles({ steps: 4 });
+      let reads = 0;
+      const client = {
+        ...inner,
+        transfers: async () => {
+          reads += 1;
+          const rows = await inner.transfers();
+          for (const row of rows) row.cleaning = row.status.kind === "cancelled";
+          return rows;
+        },
+      };
+      const store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.cancel(id);
+      await vi.advanceTimersByTimeAsync(130_000);
+      const stopped = reads;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(reads).toBe(stopped);
+      expect(stopped).toBeLessThan(140);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("every queue action reads the queue when nothing else is polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ steps: 4, failOnce: ["app.log"] });
+      await vi.advanceTimersByTimeAsync(1500);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      expect(kinds(store)).toEqual(["failed"]);
+      await store.retry(id);
+      expect(["queued", "transferring"]).toContain(kinds(store)[0]);
+      await store.pause(id);
+      expect(kinds(store)).toEqual(["paused"]);
+      await store.resume(id);
+      expect(["queued", "transferring"]).toContain(kinds(store)[0]);
+      await store.cancelGroup([id]);
+      expect(kinds(store)).toEqual(["cancelled"]);
+      await store.clearHistory();
+      expect(store.getSnapshot().transfers).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("with no history kept a completed transfer still refreshes the destination, then its row goes", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ steps: 4, historyKeep: 0 });
+      // The transfer finishes between two reads; the next read delivers it.
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+      // The view was given the Completed row, and that is what it refreshed on.
+      expect(kinds(store)).toEqual(["completed"]);
+      // The setting applies from the next read on.
+      await vi.advanceTimersByTimeAsync(3000);
+      await store.clearHistory();
+      expect(store.getSnapshot().transfers).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("with no history kept a failed row keeps its cause and Retry through many polls", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeFiles({ failOnce: ["app.log"], historyKeep: 0 });
+      const store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(1500);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      expect(kinds(store)).toEqual(["failed"]);
+      // Every read the queue gets from now on is a delivery.
+      for (let i = 0; i < 5; i += 1) {
+        // oxlint-disable-next-line no-await-in-loop -- reads follow one another
+        const rows = await client.transfers();
+        expect(rows.map((r) => r.status)).toEqual([
+          { kind: "failed", reason: "the connection closed" },
+        ]);
+      }
+      await store.retry(id);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+      expect(kinds(store).length).toBeLessThanOrEqual(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a store closed while a read is in flight acknowledges nothing, and a reopened one sees the outcome", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakeFiles({ steps: 4, historyKeep: 0 });
+      let release: (() => void) | undefined;
+      let hold = false;
+      const acked: number[][] = [];
+      const client = {
+        ...inner,
+        transfers: async () => {
+          const rows = await inner.transfers();
+          if (hold) {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+          return rows;
+        },
+        ackTransfers: (acks: readonly TransferAck[]) => {
+          acked.push(acks.map((a) => a.id));
+          return inner.ackTransfers(acks);
+        },
+      };
+      const first = new FilesStore(client, "db", () => {});
+      await first.open();
+      first.select("remote", "app.log");
+      await first.download();
+      // The transfer completes. The next poll is held while the view closes.
+      hold = true;
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(release).toBeDefined();
+      first.close();
+      hold = false;
+      release?.();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(acked).toEqual([]);
+      // A reopened view reads the same row and refreshes the destination.
+      const second = new FilesStore(client, "db", () => {});
+      await second.open();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(kinds(second)).toEqual(["completed"]);
+      expect(second.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+      expect(acked).toHaveLength(1);
+      // Handled, so the setting applies: a later read finds nothing.
+      expect(await inner.transfers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the live store acknowledges a finished outcome once, after applying it", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakeFiles({ steps: 4 });
+      const seen: { ids: number[]; shown: string[] }[] = [];
+      let store: FilesStore | undefined;
+      const client = {
+        ...inner,
+        ackTransfers: (acks: readonly TransferAck[]) => {
+          seen.push({
+            ids: acks.map((a) => a.id),
+            shown: store?.getSnapshot().transfers.map((t) => t.status.kind) ?? [],
+          });
+          return inner.ackTransfers(acks);
+        },
+      };
+      store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(5000);
+      // Acknowledged once, with the state already showing the outcome.
+      expect(seen).toEqual([{ ids: [expect.any(Number)], shown: ["completed"] }]);
+      expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("acknowledges a cancelled row only once its cleanup has ended, and the warning is read before the prune", async () => {
+    vi.useFakeTimers();
+    try {
+      const left = "The part file was left on this computer";
+      const inner = fakeFiles({ steps: 4, historyKeep: 0, leftoverOnCancel: left });
+      const acks: { id: number; revision: number; cleaning: boolean; leftover: string | null }[] =
+        [];
+      let store: FilesStore | undefined;
+      const client = {
+        ...inner,
+        ackTransfers: (sent: readonly TransferAck[]) => {
+          for (const a of sent) {
+            const row = store?.getSnapshot().transfers.find((t) => t.id === a.id);
+            acks.push({
+              ...a,
+              cleaning: row?.cleaning ?? false,
+              leftover: row?.leftover ?? null,
+            });
+          }
+          return inner.ackTransfers(sent);
+        },
+      };
+      store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.pause(id);
+      await store.cancel(id);
+      // Cancelled and cleaning: applied, and not acknowledged.
+      expect(store.getSnapshot().transfers[0]).toMatchObject({ cleaning: true, leftover: null });
+      expect(acks).toEqual([]);
+      // The cleanup publishes the warning; the next read applies the final row
+      // and acknowledges it once, with the warning already on screen.
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(store.getSnapshot().transfers[0]).toMatchObject({ cleaning: false, leftover: left });
+      const settled = acks.filter((a) => a.id === id);
+      expect(settled).toHaveLength(1);
+      expect(settled[0]).toMatchObject({ cleaning: false, leftover: left });
+      // Handled: the setting applies, and the warning was visible before it.
+      expect(await inner.transfers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a stale acknowledgement for the cleaning revision does not prune the warning", async () => {
+    vi.useFakeTimers();
+    try {
+      const left = "The part file was left on this computer";
+      const client = fakeFiles({ steps: 4, historyKeep: 0, leftoverOnCancel: left });
+      const { id: session } = await client.open("db", () => Promise.resolve({ kind: "cancel" }));
+      const id = await client.download(session, "/home/ops/app.log", "/home/me", true);
+      await vi.advanceTimersByTimeAsync(200);
+      await client.pause(id);
+      await client.cancel(id);
+      const cleaning = (await client.transfers())[0];
+      expect(cleaning?.cleaning).toBe(true);
+      // Acknowledged while cleaning: nothing happens.
+      await client.ackTransfers([{ id, revision: cleaning?.revision ?? -1 }]);
+      await vi.advanceTimersByTimeAsync(1500);
+      // The same acknowledgement arrives late, after the warning.
+      await client.ackTransfers([{ id, revision: cleaning?.revision ?? -1 }]);
+      const rows = await client.transfers();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.leftover).toBe(left);
+      // The final revision's acknowledgement prunes it.
+      await client.ackTransfers([{ id, revision: rows[0]?.revision ?? -1 }]);
+      expect(await client.transfers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one acknowledged revision per transfer, however often a retry fails again", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ failAlways: ["app.log"], steps: 4 });
+      await vi.advanceTimersByTimeAsync(1500);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      expect(kinds(store)).toEqual(["failed"]);
+      let last = store.acknowledgedTransfers().get(id) ?? -1;
+      expect(last).toBeGreaterThanOrEqual(0);
+      for (let n = 0; n < 6; n += 1) {
+        // oxlint-disable-next-line no-await-in-loop -- each retry fails before the next
+        await store.retry(id);
+        // oxlint-disable-next-line no-await-in-loop -- as above
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(kinds(store)).toEqual(["failed"]);
+        const acked = store.acknowledgedTransfers();
+        expect([...acked.keys()]).toEqual([id]);
+        expect(acked.get(id) ?? -1).toBeGreaterThan(last);
+        last = acked.get(id) ?? -1;
+      }
+      // Clearing the row drops the entry.
+      await store.clearHistory();
+      expect(store.getSnapshot().transfers).toEqual([]);
+      expect(store.acknowledgedTransfers().size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a late snapshot with an older revision is not acknowledged again", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakeFiles({ steps: 4 });
+      const sent: number[][] = [];
+      let stale = false;
+      let old: TransferView[] = [];
+      const client = {
+        ...inner,
+        transfers: async () => {
+          const rows = await inner.transfers();
+          if (!stale) {
+            old = rows.map((r) => ({ ...r, revision: r.revision - 1 }));
+            return rows;
+          }
+          return old;
+        },
+        ackTransfers: (acks: readonly TransferAck[]) => {
+          sent.push(acks.map((a) => a.revision));
+          return inner.ackTransfers(acks);
+        },
+      };
+      const store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(sent).toHaveLength(1);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      expect(store.acknowledgedTransfers().get(id)).toBe(sent[0]?.[0]);
+      // A read answered late with an older snapshot of the same row.
+      stale = true;
+      await store.cancelGroup([]);
+      expect(sent).toHaveLength(1);
+      expect(store.acknowledgedTransfers().get(id)).toBe(sent[0]?.[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a group", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ concurrent: 1 });
+      await store.goRemote("/home/ops/deploy");
+      store.select("remote", "run.sh");
+      await store.download();
+      const ids = store.getSnapshot().transfers.map((t) => t.id);
+      await store.cancelGroup(ids);
+      expect(kinds(store)).toEqual(["cancelled", "cancelled"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists the queue of an earlier session too", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeFiles({ steps: 8 });
+      const first = new FilesStore(client, "db", () => {});
+      await first.open();
+      first.select("remote", "app.log");
+      await first.download();
+      first.close();
+      const second = new FilesStore(client, "db", () => {});
+      await second.open();
+      await second.refresh();
+      await second.pause(first.getSnapshot().transfers[0]?.id ?? 0);
+      expect(second.getSnapshot().transfers.map((t) => t.name)).toEqual(["app.log"]);
     } finally {
       vi.useRealTimers();
     }

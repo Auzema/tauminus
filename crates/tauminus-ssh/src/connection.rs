@@ -31,6 +31,13 @@ pub(crate) struct Connection {
     pub(crate) routes: Arc<Routes>,
     /// Bytes forwarded connections may hold for their peers; see `pipe`.
     pub(crate) ledger: Arc<crate::pipe::Ledger>,
+    /// Upstream opens in flight for every preview listener on this
+    /// connection, so a replacement listener meets the opens its
+    /// predecessor left outstanding.
+    pub(crate) preview_opens: Arc<tokio::sync::Semaphore>,
+    /// Service probes in flight on this connection, a budget of their own
+    /// so a probe cannot starve a preview's opens or the other way round.
+    pub(crate) probe_opens: Arc<tokio::sync::Semaphore>,
     /// Whether the last hop serves agent channels for a shell that asks.
     forward_agent: bool,
     runtime: tokio::runtime::Handle,
@@ -64,6 +71,10 @@ impl Connection {
             closed,
             routes,
             ledger: Arc::new(ledger),
+            preview_opens: Arc::new(tokio::sync::Semaphore::new(
+                crate::preview::MAX_PENDING_OPENS,
+            )),
+            probe_opens: Arc::new(tokio::sync::Semaphore::new(crate::preview::MAX_PROBES)),
             forward_agent,
             runtime: tokio::runtime::Handle::current(),
             peer,
