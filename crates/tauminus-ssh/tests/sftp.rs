@@ -2440,6 +2440,66 @@ mod host_to_host {
         );
     }
 
+    /// Whether a swap record in the state folder holds a proof: the part
+    /// file is final and the next step is the rename that publishes it.
+    fn swap_has_proof(state: &Path) -> bool {
+        std::fs::read_dir(state)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "swap"))
+            .any(|e| {
+                std::fs::read_to_string(e.path())
+                    .ok()
+                    .and_then(|text| text.lines().nth(2).map(|l| l != "-"))
+                    .unwrap_or(false)
+            })
+    }
+
+    /// Replaces a 0600 `target` on `b` with a copy whose record of the
+    /// publish cannot be saved: the state folder turns read-only once the
+    /// proof is recorded, before the rename. Returns the error, the file
+    /// kept aside and the swap record, with the folder writable again.
+    async fn published_unrecorded(
+        a: &Setup,
+        b: &Setup,
+    ) -> Option<(String, std::path::PathBuf, std::path::PathBuf)> {
+        use std::os::unix::fs::PermissionsExt;
+        let state = a.scratch.path("state");
+        let copy_job = job(a, b, "source", "target");
+        for _ in 0..30 {
+            std::fs::write(b.scratch.path("target"), b"original").unwrap();
+            std::fs::set_permissions(
+                b.scratch.path("target"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+            let side = state.clone();
+            let watcher = tokio::spawn(async move {
+                loop {
+                    if swap_has_proof(&side) {
+                        std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o500))
+                            .unwrap();
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            });
+            let result = copy(&*a.sftp, &*b.sftp, &copy_job, progress().0, never()).await;
+            watcher.abort();
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let Err(SftpError::Server(why)) = result else {
+                // The folder turned read-only too late: try again.
+                continue;
+            };
+            let aside = aside_files(&b.scratch.0);
+            let record = swap_files(a);
+            assert_eq!((aside.len(), record.len()), (1, 1), "{why}");
+            return Some((why, aside[0].clone(), record[0].clone()));
+        }
+        None
+    }
+
     #[tokio::test]
     async fn a_published_copy_whose_record_cannot_be_saved_says_so_and_settles_later() {
         use std::os::unix::fs::PermissionsExt;
@@ -2452,75 +2512,36 @@ mod host_to_host {
             std::fs::Permissions::from_mode(0o644),
         )
         .unwrap();
-        let state = a.scratch.path("state");
-        let copy_job = job(&a, &b, "source", "target");
-        let mut settled_once = false;
-        for _ in 0..30 {
-            std::fs::write(b.scratch.path("target"), b"original").unwrap();
-            std::fs::set_permissions(
-                b.scratch.path("target"),
-                std::fs::Permissions::from_mode(0o600),
-            )
+        let Some((why, aside, record)) = published_unrecorded(&a, &b).await else {
+            panic!("the folder never turned read-only in time");
+        };
+        assert!(why.contains("no new transfer is needed"), "{why}");
+        assert!(why.contains(".tauminus-old-"), "names the original: {why}");
+        assert!(why.contains(".swap"), "names the record: {why}");
+        assert!(why.contains("copy or cancel this transfer again"), "{why}");
+        // The data is in place, and the original is kept.
+        assert_eq!(
+            sha256(&b.scratch.path("target")).await,
+            sha256(&a.scratch.path("source")).await
+        );
+        assert_eq!(std::fs::read(&aside).unwrap(), b"original");
+        // With the folder writable again, a discard settles it: the file at
+        // the target is the one the swap published, bytes and attributes.
+        b.sftp
+            .discard(&TransferJob::Copy(job(&a, &b, "source", "target")))
+            .await
             .unwrap();
-            // The state folder turns read-only once the original is aside:
-            // the swap record was written before, and the record of the
-            // publish cannot be.
-            let (dir, side) = (b.scratch.0.clone(), state.clone());
-            let watcher = tokio::spawn(async move {
-                loop {
-                    let aside = std::fs::read_dir(&dir)
-                        .unwrap()
-                        .flatten()
-                        .any(|e| e.file_name().to_string_lossy().contains(".tauminus-old-"));
-                    if aside {
-                        std::fs::set_permissions(&side, std::fs::Permissions::from_mode(0o500))
-                            .unwrap();
-                        return;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            });
-            let result = copy(&*a.sftp, &*b.sftp, &copy_job, progress().0, never()).await;
-            watcher.abort();
-            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let Err(SftpError::Server(why)) = &result else {
-                // The folder turned read-only too late: try again.
-                continue;
-            };
-            settled_once = true;
-            assert!(why.contains("no new transfer is needed"), "{why}");
-            assert!(why.contains(".tauminus-old-"), "names the original: {why}");
-            assert!(why.contains(".swap"), "names the record: {why}");
-            // The data is in place, and the original is kept.
-            assert_eq!(
-                sha256(&b.scratch.path("target")).await,
-                sha256(&a.scratch.path("source")).await
-            );
-            let aside = aside_files(&b.scratch.0);
-            assert_eq!(aside.len(), 1);
-            assert_eq!(std::fs::read(&aside[0]).unwrap(), b"original");
-            // With the folder writable again, a discard settles it: the
-            // copy at the target is recognised as the one the swap made.
-            b.sftp
-                .discard(&TransferJob::Copy(copy_job.clone()))
-                .await
-                .unwrap();
-            assert_eq!(aside_files(&b.scratch.0), Vec::<std::path::PathBuf>::new());
-            assert_eq!(swap_files(&a), Vec::<std::path::PathBuf>::new());
-            assert_eq!(
-                sha256(&b.scratch.path("target")).await,
-                sha256(&a.scratch.path("source")).await,
-                "no new transfer was needed"
-            );
-            break;
-        }
-        assert!(settled_once, "the folder never turned read-only in time");
+        assert!(!aside.exists(), "the old file went");
+        assert!(!record.exists(), "the record was cleared");
+        assert_eq!(
+            sha256(&b.scratch.path("target")).await,
+            sha256(&a.scratch.path("source")).await,
+            "no new transfer was needed"
+        );
     }
 
-    /// Sets the mode and time of `path`.
-    fn set_attrs(path: &Path, mode: u32, modified: std::time::SystemTime) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    /// Sets the time of `path`.
+    fn set_time(path: &Path, modified: std::time::SystemTime) {
         std::fs::File::options()
             .write(true)
             .open(path)
@@ -2529,93 +2550,94 @@ mod host_to_host {
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn a_different_file_with_every_attribute_of_the_copy_never_gets_the_original_deleted() {
-        let (Some(a), Some(b)) = (setup().await, setup().await) else {
-            return;
-        };
-        write_pattern(&a.scratch.path("source"), MIB).await;
-        let Some((aside, record)) = cut_to_aside(&a, &b).await else {
-            panic!("no delay cut the swap between its two renames");
-        };
-        assert!(
-            std::fs::read_to_string(&record)
-                .unwrap()
-                .lines()
-                .nth(1)
-                .is_some_and(|state| state == "moved"),
-            "the record says moved"
-        );
-        // Another file at the target with the size, time and mode the copy
-        // would have: the source's bytes with one flipped, 0600 (the
-        // original's mode), the source's time.
-        let source_time = std::fs::metadata(a.scratch.path("source"))
-            .unwrap()
-            .modified()
-            .unwrap();
-        let mut other = std::fs::read(a.scratch.path("source")).unwrap();
-        other[MIB / 2] ^= 0xff;
-        let target = b.scratch.path("target");
-        std::fs::write(&target, &other).unwrap();
-        set_attrs(&target, 0o600, source_time);
-        let copy_job = job(&a, &b, "source", "target");
+    /// A retry and a discard both keep the original and the record, and
+    /// say why.
+    async fn both_keep_the_original(a: &Setup, b: &Setup, aside: &Path, record: &Path, what: &str) {
+        let copy_job = job(a, b, "source", "target");
+        let target = std::fs::read(b.scratch.path("target")).unwrap();
         let retry = copy(&*a.sftp, &*b.sftp, &copy_job, progress().0, never()).await;
-        let Err(SftpError::Server(why)) = &retry else {
-            panic!("{retry:?}");
-        };
-        assert!(why.contains("cannot prove"), "{why}");
-        assert!(why.contains(".tauminus-old-"), "names the original: {why}");
+        assert!(
+            matches!(&retry, Err(SftpError::Server(why)) if why.contains("cannot prove")),
+            "{what}: retry {retry:?}"
+        );
+        assert_eq!(std::fs::read(aside).unwrap(), b"original", "{what}: retry");
+        assert!(record.exists(), "{what}: retry keeps the record");
         let discarded = b.sftp.discard(&TransferJob::Copy(copy_job)).await;
         assert!(
             matches!(&discarded, Err(SftpError::Server(why)) if why.contains("cannot prove")),
-            "{discarded:?}"
+            "{what}: discard {discarded:?}"
         );
         assert_eq!(
-            std::fs::read(&aside).unwrap(),
+            std::fs::read(aside).unwrap(),
             b"original",
-            "the original is intact"
+            "{what}: discard"
         );
+        assert!(record.exists(), "{what}: discard keeps the record");
         assert_eq!(
-            std::fs::read(&target).unwrap(),
-            other,
-            "the other file is untouched"
+            std::fs::read(b.scratch.path("target")).unwrap(),
+            target,
+            "{what}: the target is untouched"
         );
-        assert!(record.exists(), "the record stays");
     }
 
     #[tokio::test]
-    async fn a_target_that_holds_the_copied_bytes_settles_the_lost_publish() {
+    async fn the_published_bytes_with_a_wider_mode_never_get_the_original_deleted() {
+        use std::os::unix::fs::PermissionsExt;
         let (Some(a), Some(b)) = (setup().await, setup().await) else {
             return;
         };
         write_pattern(&a.scratch.path("source"), MIB).await;
-        let Some((aside, record)) = cut_to_aside(&a, &b).await else {
-            panic!("no delay cut the swap between its two renames");
+        let Some((_, aside, record)) = published_unrecorded(&a, &b).await else {
+            panic!("the folder never turned read-only in time");
         };
-        // The bytes the copy publishes, as the rename that lost its record
-        // would have left them. Content is the proof, so the time and mode
-        // are not looked at.
+        // The bytes of the copy, every other attribute too, but 0640 where
+        // the copy was 0600.
         let target = b.scratch.path("target");
-        std::fs::copy(a.scratch.path("source"), &target).unwrap();
-        set_attrs(&target, 0o640, std::time::SystemTime::UNIX_EPOCH);
-        b.sftp
-            .discard(&TransferJob::Copy(job(&a, &b, "source", "target")))
-            .await
-            .unwrap();
-        assert!(!aside.exists(), "the old file went");
-        assert!(!record.exists(), "the record was cleared");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o600, "the copy kept the original's mode");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        both_keep_the_original(&a, &b, &aside, &record, "0640").await;
+    }
+
+    #[tokio::test]
+    async fn the_published_bytes_with_another_time_never_get_the_original_deleted() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), MIB).await;
+        let Some((_, aside, record)) = published_unrecorded(&a, &b).await else {
+            panic!("the folder never turned read-only in time");
+        };
+        let target = b.scratch.path("target");
+        let time = std::fs::metadata(&target).unwrap().modified().unwrap();
+        set_time(&target, time + Duration::from_secs(60));
+        both_keep_the_original(&a, &b, &aside, &record, "mtime + 60 s").await;
+    }
+
+    #[tokio::test]
+    async fn other_bytes_with_every_attribute_of_the_copy_never_get_the_original_deleted() {
+        use std::io::{Seek, SeekFrom, Write};
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), MIB).await;
+        let Some((_, aside, record)) = published_unrecorded(&a, &b).await else {
+            panic!("the folder never turned read-only in time");
+        };
+        // One byte flipped in place: same size, mode, owner; the time put back.
+        let target = b.scratch.path("target");
+        let time = std::fs::metadata(&target).unwrap().modified().unwrap();
+        let byte = std::fs::read(&target).unwrap()[MIB / 2];
+        let mut file = std::fs::File::options().write(true).open(&target).unwrap();
+        file.seek(SeekFrom::Start((MIB / 2) as u64)).unwrap();
+        file.write_all(&[byte ^ 0xff]).unwrap();
+        drop(file);
+        set_time(&target, time);
         assert_eq!(
-            sha256(&target).await,
-            sha256(&a.scratch.path("source")).await,
-            "the target is left as it was"
+            std::fs::metadata(&target).unwrap().modified().unwrap(),
+            time
         );
-        // Settled once: nothing is left for a second settle to do.
-        b.sftp
-            .discard(&TransferJob::Copy(job(&a, &b, "source", "target")))
-            .await
-            .unwrap();
-        assert_eq!(aside_files(&b.scratch.0), Vec::<std::path::PathBuf>::new());
-        assert_eq!(swap_files(&a), Vec::<std::path::PathBuf>::new());
+        both_keep_the_original(&a, &b, &aside, &record, "one byte flipped").await;
     }
 
     #[tokio::test]

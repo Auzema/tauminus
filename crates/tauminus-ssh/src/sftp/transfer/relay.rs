@@ -354,12 +354,8 @@ impl Writer {
 
     /// The digest of the whole part file, when every byte of it was fed
     /// from offset 0 in this run.
-    fn proof(&self) -> Option<Proof> {
-        let digest = self.hashing().digest(self.now.size)?;
-        Some(Proof {
-            size: self.now.size,
-            digest,
-        })
+    fn digest(&self) -> Option<[u8; 32]> {
+        self.hashing().digest(self.now.size)
     }
 
     /// The copy is over, in place or removed: no part file or record is
@@ -376,16 +372,18 @@ impl Writer {
     /// Fails unless the open part file has no more access than `mode`,
     /// special bits included. The file's own report is the only proof: no
     /// report means no copy, and the part file stays for a resume.
-    async fn verify_mode(&self, handle: &str, mode: u32) -> Result<(), SftpError> {
-        let actual = match self.sftp.raw.fstat(handle).await {
-            Ok(reply) => reply.attrs.permissions,
+    /// Returns the file's attributes as the server reports them.
+    async fn verify_mode(&self, handle: &str, mode: u32) -> Result<FileAttributes, SftpError> {
+        let attrs = match self.sftp.raw.fstat(handle).await {
+            Ok(reply) => reply.attrs,
             // A lost link is not a refusal: the queue tries again.
             Err(error) => match server_error(error) {
                 SftpError::Closed => return Err(SftpError::Closed),
-                _ => None,
+                _ => FileAttributes::empty(),
             },
         };
-        check_mode(actual, mode)
+        check_mode(attrs.permissions, mode)?;
+        Ok(attrs)
     }
 
     /// Removes the part file and then its records. The records stay when
@@ -493,16 +491,58 @@ impl Writer {
         }
     }
 
-    /// Sets and verifies the part file's mode and time, closes it, and
-    /// moves it to the target with a rename that fails if anything is
-    /// there: [`SftpError::Exists`] then.
+    /// Sets the part file's mode and time, records the proof of it when it
+    /// replaces a file moved aside as `old`, and moves it to the target.
+    /// Returns the outcome and the proof recorded.
     async fn publish(
         &self,
         part: &str,
         handle: &str,
         mode: u32,
         meta: &CopyMeta,
-    ) -> Result<(), SftpError> {
+        old: Option<&str>,
+    ) -> (Result<(), SftpError>, Option<Proof>) {
+        let attrs = match self.prepare(handle, mode, meta).await {
+            Ok(attrs) => attrs,
+            Err(error) => return (Err(error), None),
+        };
+        let Some(old) = old else {
+            return (self.place(part, handle).await, None);
+        };
+        // The part file is final: its bytes, and its type, mode, owner,
+        // time and size as the server reports them. The record says so
+        // before the rename that publishes it, so a publish whose next
+        // record is lost can be told from any other file. One that cannot
+        // be written stops the copy, and the original goes back.
+        let proof = self
+            .digest()
+            .and_then(|digest| Proof::of(&attrs, digest))
+            .filter(|p| p.size == self.now.size);
+        let recorded = write_swap(
+            &self.swap_path(),
+            &Swap {
+                state: SwapState::Moved,
+                proof,
+                login: self.job.to_login.clone(),
+                target: self.job.to.clone(),
+                aside: old.to_owned(),
+            },
+        )
+        .await;
+        if let Err(error) = recorded {
+            return (Err(error), None);
+        }
+        (self.place(part, handle).await, proof)
+    }
+
+    /// Sets and verifies the open part file's mode and time. Returns its
+    /// attributes as the server then reports them.
+    async fn prepare(
+        &self,
+        handle: &str,
+        mode: u32,
+        meta: &CopyMeta,
+    ) -> Result<FileAttributes, SftpError> {
         // Mode and time are set on the handle, so nothing at a path is
         // followed. A server may refuse the time (the copy goes on without
         // it) or both (the part file stays as private as it was made). The
@@ -522,7 +562,12 @@ impl Writer {
             };
             let _ = self.sftp.raw.fsetstat(handle, only_mode).await;
         }
-        self.verify_mode(handle, mode).await?;
+        self.verify_mode(handle, mode).await
+    }
+
+    /// Closes the part file and moves it to the target with a rename that
+    /// fails if anything is there: [`SftpError::Exists`] then.
+    async fn place(&self, part: &str, handle: &str) -> Result<(), SftpError> {
         self.sftp.raw.close(handle).await.map_err(server_error)?;
         if let Err(error) = self.sftp.raw.rename(part, self.job.to.as_str()).await {
             // The target is in the way only when it can be seen there. Any
@@ -669,9 +714,6 @@ impl RemoteWrite for Writer {
             // under its `.tauminus-old-` name.
             let mut aside = None;
             let mut judged_by = None;
-            // The content the part will put at the target, so a publish
-            // whose record is lost can be told from a foreign file.
-            let proof = self.proof();
             if self.job.overwrite && current.is_some() {
                 if current.as_ref().is_some_and(FileAttributes::is_dir) {
                     return Err(SftpError::Server(format!(
@@ -692,7 +734,9 @@ impl RemoteWrite for Writer {
                     &self.swap_path(),
                     &Swap {
                         state: SwapState::Moved,
-                        proof,
+                        // Written again with the proof once the part file
+                        // has its final mode and time.
+                        proof: None,
                         login: self.job.to_login.clone(),
                         target: self.job.to.clone(),
                         aside: name.clone(),
@@ -717,7 +761,9 @@ impl RemoteWrite for Writer {
                 }
             }
             let mode = copy_mode(meta.mode, judged_by);
-            let published = self.publish(&part, &handle, mode, &meta).await;
+            let (published, proof) = self
+                .publish(&part, &handle, mode, &meta, aside.as_deref())
+                .await;
             match (published, aside) {
                 (Ok(()), None) => {
                     self.forget().await;
@@ -804,10 +850,12 @@ enum SwapState {
 /// never taken for an absent file.
 struct Swap {
     state: SwapState,
-    /// The size and digest of what the part file puts at the target,
-    /// written before the target moves, so a copy published but not
-    /// recorded as such can be told from a foreign file. `None` when the
-    /// part file's bytes are not all known (a continued part file).
+    /// The finished part file's digest and attributes, written after its
+    /// mode and time are set and before the rename that publishes it, so a
+    /// copy published but not recorded as such can be told from any other
+    /// file. `None` before that point, and when the part file's bytes are
+    /// not all known (a continued part file) or the server left out an
+    /// attribute.
     proof: Option<Proof>,
     /// The destination's login fingerprint: a swap of another is not ours.
     login: String,
@@ -815,16 +863,79 @@ struct Swap {
     aside: String,
 }
 
-const SWAP_VERSION: &str = "tauminus-swap 4";
+const SWAP_VERSION: &str = "tauminus-swap 5";
 
-/// The content a swap publishes: its size and SHA-256. A file at the
-/// target with the same bytes is exactly what the copy would have made.
-/// Attributes are never proof: another file can have the same size, time
-/// and mode.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The file a swap publishes: its bytes (SHA-256) and the attributes the
+/// server reported for the finished part file. A target is taken for it
+/// only when both match: equal bytes with a wider mode, another owner or
+/// another time are not the copy, and neither are equal attributes with
+/// other bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Proof {
     size: u64,
     digest: [u8; 32],
+    /// Permission bits, special bits included (`& 0o7777`).
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    mtime: u32,
+}
+
+impl Proof {
+    /// The proof of a regular file with `attrs` and `digest`, or `None`
+    /// when the server left out any attribute it is judged by.
+    fn of(attrs: &FileAttributes, digest: [u8; 32]) -> Option<Self> {
+        let permissions = attrs.permissions?;
+        (permissions & 0o170_000 == 0o100_000).then_some(())?;
+        Some(Self {
+            size: attrs.size?,
+            digest,
+            mode: permissions & 0o7777,
+            uid: attrs.uid?,
+            gid: attrs.gid?,
+            mtime: attrs.mtime?,
+        })
+    }
+
+    /// Whether `attrs` (from `lstat`) are a regular file with every
+    /// attribute of this proof. Nothing is read.
+    fn matches(&self, attrs: &FileAttributes) -> bool {
+        attrs
+            .permissions
+            .is_some_and(|p| p & 0o170_000 == 0o100_000 && p & 0o7777 == self.mode)
+            && attrs.size == Some(self.size)
+            && attrs.uid == Some(self.uid)
+            && attrs.gid == Some(self.gid)
+            && attrs.mtime == Some(self.mtime)
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "{} {} {} {} {} {}",
+            self.size,
+            data_encoding::HEXLOWER.encode(&self.digest),
+            self.mode,
+            self.uid,
+            self.gid,
+            self.mtime
+        )
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let [size, digest, mode, uid, gid, mtime] = fields[..] else {
+            return None;
+        };
+        let digest = data_encoding::HEXLOWER.decode(digest.as_bytes()).ok()?;
+        Some(Self {
+            size: size.parse().ok()?,
+            digest: digest.try_into().ok()?,
+            mode: mode.parse().ok()?,
+            uid: uid.parse().ok()?,
+            gid: gid.parse().ok()?,
+            mtime: mtime.parse().ok()?,
+        })
+    }
 }
 
 async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
@@ -835,10 +946,7 @@ async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
             SwapState::Moved => "moved",
             SwapState::Published => "published",
         },
-        swap.proof.map_or_else(
-            || "-".to_owned(),
-            |p| format!("{} {}", p.size, data_encoding::HEXLOWER.encode(&p.digest))
-        ),
+        swap.proof.map_or_else(|| "-".to_owned(), |p| p.line()),
         hex(&swap.login),
         hex(&swap.target),
         hex(&swap.aside),
@@ -897,16 +1005,8 @@ async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
     let proof = match lines.next() {
         Some("-") => None,
         Some(text) => {
-            let parsed = text.split_once(' ').and_then(|(size, digest)| {
-                let size = size.parse().ok()?;
-                let digest = data_encoding::HEXLOWER.decode(digest.as_bytes()).ok()?;
-                Some(Proof {
-                    size,
-                    digest: digest.try_into().ok()?,
-                })
-            });
-            let Some(proof) = parsed else {
-                return Err(bad_swap(path, "has a damaged digest"));
+            let Some(proof) = Proof::parse(text) else {
+                return Err(bad_swap(path, "has a damaged proof"));
             };
             Some(proof)
         }
@@ -1000,10 +1100,11 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
                 Ok(())
             }
             // The publish may have succeeded with the record of it lost: a
-            // target whose bytes are the ones the swap was to publish is
-            // what the copy makes, and deleting the original then is what a
-            // finished copy does. Anything else is not proven ours, and the
-            // original is never deleted on a guess.
+            // target with the bytes and every attribute of the finished
+            // part file is that file, and deleting the original then is
+            // what a finished copy does. Anything else (the same bytes with
+            // a wider mode included) is not proven ours, and the original
+            // is never deleted on a guess.
             SwapState::Moved => {
                 let ours = match (&target, swap.proof) {
                     (Some(attrs), Some(proof)) => holds(sftp, &swap.target, attrs, proof).await?,
@@ -1030,9 +1131,9 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
     }
 }
 
-/// Whether the file at `path` holds exactly the bytes of `proof`: a
-/// regular file of that size (the cheap filter, nothing is read
-/// otherwise) whose SHA-256 is the recorded one. A lost link is
+/// Whether the file at `path` is the one `proof` describes: a regular
+/// file, not a link, with its mode, owner, group, time and size (the
+/// cheap filter, nothing is read otherwise) and its SHA-256. A lost link is
 /// [`SftpError::Closed`], so the queue tries again; any other failure to
 /// read it is a no, and the original stays.
 ///
@@ -1046,7 +1147,7 @@ async fn holds(
     attrs: &FileAttributes,
     proof: Proof,
 ) -> Result<bool, SftpError> {
-    if !attrs.is_regular() || attrs.is_symlink() || attrs.size != Some(proof.size) {
+    if attrs.is_symlink() || !proof.matches(attrs) {
         return Ok(false);
     }
     let handle = match sftp
@@ -1238,6 +1339,93 @@ mod tests {
         restarted.feed(0, b"abcdef");
         assert_eq!(restarted.digest(6), Some(whole));
         assert_eq!(Hashing::from(0).digest(0), Some(Sha256::digest(b"").into()));
+    }
+
+    fn file(mode: u32) -> FileAttributes {
+        FileAttributes {
+            size: Some(6),
+            uid: Some(1000),
+            gid: Some(1001),
+            permissions: Some(0o100_000 | mode),
+            mtime: Some(42),
+            ..FileAttributes::default()
+        }
+    }
+
+    #[test]
+    fn a_proof_needs_every_attribute_and_matches_only_all_of_them() {
+        let digest = [7; 32];
+        let proof = Proof::of(&file(0o600), digest).unwrap();
+        assert_eq!(Proof::parse(&proof.line()), Some(proof));
+        assert!(proof.matches(&file(0o600)));
+        let differs: [(&str, FileAttributes); 6] = [
+            ("mode", file(0o640)),
+            ("setuid", file(0o4600)),
+            (
+                "size",
+                FileAttributes {
+                    size: Some(7),
+                    ..file(0o600)
+                },
+            ),
+            (
+                "uid",
+                FileAttributes {
+                    uid: Some(0),
+                    ..file(0o600)
+                },
+            ),
+            (
+                "gid",
+                FileAttributes {
+                    gid: Some(0),
+                    ..file(0o600)
+                },
+            ),
+            (
+                "mtime",
+                FileAttributes {
+                    mtime: Some(43),
+                    ..file(0o600)
+                },
+            ),
+        ];
+        for (what, attrs) in differs {
+            assert!(!proof.matches(&attrs), "{what}");
+        }
+        let link = FileAttributes {
+            permissions: Some(0o120_600),
+            ..file(0o600)
+        };
+        assert!(!proof.matches(&link), "a link");
+        assert_eq!(Proof::of(&link, digest), None, "only a regular file");
+        let missing: [FileAttributes; 5] = [
+            FileAttributes {
+                size: None,
+                ..file(0o600)
+            },
+            FileAttributes {
+                uid: None,
+                ..file(0o600)
+            },
+            FileAttributes {
+                gid: None,
+                ..file(0o600)
+            },
+            FileAttributes {
+                mtime: None,
+                ..file(0o600)
+            },
+            FileAttributes {
+                permissions: None,
+                ..file(0o600)
+            },
+        ];
+        for attrs in missing {
+            assert_eq!(Proof::of(&attrs, digest), None);
+            assert!(!proof.matches(&attrs));
+        }
+        assert_eq!(Proof::parse("6 07 384 1000 1001"), None, "a field short");
     }
 
     #[test]
