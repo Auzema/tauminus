@@ -300,6 +300,9 @@ pub(crate) struct Hooks {
     pub(crate) pending: Option<tauminus_domain::Stop>,
     pub(crate) status: Arc<watch::Sender<tauminus_app::PreviewStatus>>,
     pub(crate) activity: Arc<Activity>,
+    /// How long the host may keep answering after the page's bytes were
+    /// refused: [`REFUSED_LINGER`].
+    pub(crate) linger: Duration,
 }
 
 impl Hooks {
@@ -517,7 +520,7 @@ async fn up_loop<W: RemoteWrite>(
 
 /// How long the host may take to finish answering what it was sent before
 /// the page's next bytes were refused.
-const REFUSED_LINGER: Duration = Duration::from_secs(30);
+pub(crate) const REFUSED_LINGER: Duration = Duration::from_secs(30);
 
 /// Counts a refusal in the preview's status.
 pub(crate) fn count_refusal(
@@ -537,7 +540,7 @@ pub(crate) fn count_refusal(
 /// The page sent bytes the gate refuses, after earlier bytes went to the
 /// host. No reply is inserted, since the host may be answering the earlier
 /// request. The host gets EOF, so it finishes that answer and closes, and
-/// the connection ends with it, or after [`REFUSED_LINGER`].
+/// the connection ends with it, or after `Hooks::linger`.
 async fn refused<W: RemoteWrite>(
     hooks: &Hooks,
     to_server: &mut W,
@@ -545,8 +548,10 @@ async fn refused<W: RemoteWrite>(
 ) -> Result<(), PipeError> {
     count_refusal(&hooks.status, &stop);
     to_server.eof().await?;
-    tokio::time::sleep(REFUSED_LINGER).await;
-    Ok(())
+    tokio::time::sleep(hooks.linger).await;
+    // Ends the combined relay, which would otherwise wait on a host that
+    // never answers or closes.
+    Err(PipeError::Refused(stop))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

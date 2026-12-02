@@ -32,7 +32,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tracing::debug;
 
 use crate::connection::Connection;
-use crate::pipe::{Activity, HEAD_TIMEOUT, Hooks, Ledger, pipe_with, tcp_halves};
+use crate::pipe::{Activity, HEAD_TIMEOUT, Hooks, Ledger, REFUSED_LINGER, pipe_with, tcp_halves};
 use crate::tunnel::{bind_error, bind_one};
 
 /// Connections one preview carries at once (a tunnel allows 256).
@@ -45,6 +45,18 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) enum Remote {
     Channel(russh::Channel<russh::client::Msg>),
     Tcp(TcpStream),
+}
+
+impl Remote {
+    /// Ends a connection nobody will use.
+    async fn close(self) {
+        match self {
+            Self::Channel(channel) => {
+                let _ = channel.close().await;
+            }
+            Self::Tcp(stream) => drop(stream),
+        }
+    }
 }
 
 /// Where a preview's bytes go. The destination comes from the rule, never
@@ -178,6 +190,7 @@ struct Shared {
     upstream: Arc<dyn Upstream>,
     port: u16,
     read_only: bool,
+    linger: Duration,
     ledger: Arc<Ledger>,
     slots: Arc<Semaphore>,
     status: Arc<watch::Sender<PreviewStatus>>,
@@ -237,6 +250,17 @@ fn start(
     closed: watch::Receiver<bool>,
     read_only: bool,
 ) -> Result<PreviewListener, TunnelError> {
+    start_with(upstream, ledger, closed, read_only, REFUSED_LINGER)
+}
+
+/// [`start`] with the time the host may keep answering after refused bytes.
+fn start_with(
+    upstream: Arc<dyn Upstream>,
+    ledger: Arc<Ledger>,
+    closed: watch::Receiver<bool>,
+    read_only: bool,
+    linger: Duration,
+) -> Result<PreviewListener, TunnelError> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let listener = bind_one(address).map_err(|source| bind_error(address, source))?;
     let port = listener
@@ -250,6 +274,7 @@ fn start(
         upstream,
         port,
         read_only,
+        linger,
         ledger,
         slots: Arc::new(Semaphore::new(MAX_OPEN)),
         status: Arc::new(status_tx),
@@ -275,7 +300,12 @@ async fn accept_loop(shared: Arc<Shared>, listener: tokio::net::TcpListener) {
         };
         match accepted {
             Ok((socket, peer)) => {
-                tokio::spawn(serve(Arc::clone(&shared), socket, peer));
+                // The slot is taken here, before a task exists, so sockets
+                // waiting to be scheduled cannot pass the cap. At the limit
+                // the socket closes at once.
+                if let Some(slot) = shared.take_slot() {
+                    tokio::spawn(serve(Arc::clone(&shared), socket, peer, slot));
+                }
             }
             Err(error) => {
                 debug!(%error, "a preview accept failed");
@@ -283,6 +313,24 @@ async fn accept_loop(shared: Arc<Shared>, listener: tokio::net::TcpListener) {
             }
         }
     }
+}
+
+/// Opens the upstream on a task of its own and waits for it. If the wait is
+/// cancelled, the task still runs the open to its end and closes what it
+/// opened, so a channel the server confirms after we gave up is not left
+/// behind. `None` when the task panicked.
+async fn open_owned(
+    upstream: Arc<dyn Upstream>,
+    peer: SocketAddr,
+) -> Option<Result<Remote, PreviewFailure>> {
+    let (done, answer) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let opened = upstream.open(peer).await;
+        if let Err(Ok(remote)) = done.send(opened) {
+            remote.close().await;
+        }
+    });
+    answer.await.ok()
 }
 
 /// What reading the first head of a connection came to.
@@ -334,11 +382,7 @@ async fn first_head(socket: &mut TcpStream, gate: &Mutex<HeadGate>) -> First {
     }
 }
 
-async fn serve(shared: Arc<Shared>, mut socket: TcpStream, peer: SocketAddr) {
-    // At the limit the socket closes at once.
-    let Some(_slot) = shared.take_slot() else {
-        return;
-    };
+async fn serve(shared: Arc<Shared>, mut socket: TcpStream, peer: SocketAddr, _slot: Slot) {
     let _ = socket.set_nodelay(true);
     let gate = Arc::new(Mutex::new(HeadGate::new(HeadPolicy {
         port: shared.port,
@@ -366,9 +410,10 @@ async fn serve(shared: Arc<Shared>, mut socket: TcpStream, peer: SocketAddr) {
     };
     // Only now does the host hear of this connection.
     let opened = tokio::select! {
-        opened = shared.upstream.open(peer) => opened,
+        opened = open_owned(Arc::clone(&shared.upstream), peer) => opened,
         () = shared.ended() => return,
     };
+    let Some(opened) = opened else { return };
     let remote = match opened {
         Ok(remote) => remote,
         Err(failure) => {
@@ -383,6 +428,7 @@ async fn serve(shared: Arc<Shared>, mut socket: TcpStream, peer: SocketAddr) {
         pending,
         status: Arc::clone(&shared.status),
         activity: Arc::new(Activity::new()),
+        linger: shared.linger,
     };
     let ledger = Arc::clone(&shared.ledger);
     let stop = shared.stop.clone();

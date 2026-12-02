@@ -24,6 +24,8 @@ enum Mode {
     /// Answers with the first bytes of a TLS alert, as a TLS-only server
     /// does to a plain request.
     Tls,
+    /// Reads and never answers or closes.
+    Quiet,
 }
 
 struct Host {
@@ -61,6 +63,7 @@ async fn host(mode: Mode) -> Host {
                     seen.lock().unwrap().extend_from_slice(&buffer[..n]);
                     let reply: &[u8] = match mode {
                         Mode::Tls => b"\x15\x03\x01\x00\x02\x02\x28",
+                        Mode::Quiet => continue,
                         Mode::WebSocket if !upgraded => {
                             upgraded = true;
                             b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
@@ -483,4 +486,117 @@ async fn a_local_preview_reaches_loopback_destinations_only() {
     let mut reply = vec![0; OK.len()];
     socket.read_exact(&mut reply).await.unwrap();
     assert_eq!(reply, OK);
+}
+
+fn lingering(host: &Host, linger: Duration) -> Preview {
+    let (closed, closed_rx) = watch::channel(false);
+    let ledger = Arc::new(Ledger::new(crate::pipe::BUDGET, crate::pipe::STALL));
+    let upstream = Arc::new(TcpUpstream {
+        host: "127.0.0.1".into(),
+        port: host.port,
+    });
+    let listener = start_with(upstream, ledger, closed_rx, false, linger).unwrap();
+    Preview { listener, closed }
+}
+
+#[tokio::test]
+async fn a_refused_request_does_not_leave_the_relay_waiting_on_a_quiet_host() {
+    let host = host(Mode::Quiet).await;
+    let preview = lingering(&host, Duration::from_millis(200));
+    let mut socket = preview.connect().await;
+    let mut both = preview.get("/a");
+    both.extend_from_slice(b"GET /b HTTP/1.1\r\nHost: internal.example\r\n\r\n");
+    socket.write_all(&both).await.unwrap();
+    // The host never answers and never closes: the drain deadline ends it.
+    let started = tokio::time::Instant::now();
+    assert_eq!(Preview::read_all(&mut socket).await, b"");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(preview.listener.status().refused(RefusalClass::Host), 1);
+    settle().await;
+    assert_eq!(preview.listener.status().open, 0);
+}
+
+#[tokio::test]
+async fn sockets_past_the_cap_are_closed_even_when_they_arrive_in_a_burst() {
+    let host = host(Mode::Http).await;
+    let preview = preview(&host, false);
+    let mut sockets = Vec::new();
+    for _ in 0..(MAX_OPEN * 3) {
+        sockets.push(preview.connect().await);
+    }
+    settle().await;
+    assert_eq!(
+        preview.listener.status().open,
+        MAX_OPEN,
+        "never more than the cap"
+    );
+    let mut closed = 0;
+    for socket in &mut sockets {
+        let mut byte = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_millis(20), socket.read(&mut byte)).await;
+        if matches!(read, Ok(Ok(0) | Err(_))) {
+            closed += 1;
+        }
+    }
+    assert_eq!(closed, MAX_OPEN * 2, "the rest were closed at accept");
+}
+
+/// An upstream that connects at once, then takes a while to say so, and
+/// counts the opens that ran to their end.
+struct SlowUpstream {
+    to: u16,
+    finished: Arc<AtomicUsize>,
+}
+
+impl Upstream for SlowUpstream {
+    fn open(&self, _peer: SocketAddr) -> BoxFuture<'_, Result<Remote, PreviewFailure>> {
+        Box::pin(async move {
+            let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, self.to))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            self.finished.fetch_add(1, Ordering::SeqCst);
+            Ok(Remote::Tcp(stream))
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_open_the_connection_gave_up_on_still_runs_to_its_end_and_is_closed() {
+    let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let finished = Arc::new(AtomicUsize::new(0));
+    let (closed, closed_rx) = watch::channel(false);
+    let upstream = Arc::new(SlowUpstream {
+        to: service.local_addr().unwrap().port(),
+        finished: Arc::clone(&finished),
+    });
+    let ledger = Arc::new(Ledger::new(crate::pipe::BUDGET, crate::pipe::STALL));
+    let listener = start(upstream, ledger, closed_rx, false).unwrap();
+    let port = listener.port();
+    let mut page = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    page.write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let (mut accepted, _) = service.accept().await.unwrap();
+    // The preview closes while the open is in flight.
+    drop(listener);
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(3), accepted.read_to_end(&mut rest)).await;
+    assert!(
+        read.is_ok(),
+        "what the open made was closed, not left behind"
+    );
+    assert_eq!(rest, b"", "and no byte reached it");
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        1,
+        "the open ran to its end"
+    );
+    drop(closed);
 }
