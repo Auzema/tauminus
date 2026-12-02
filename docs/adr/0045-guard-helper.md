@@ -23,8 +23,9 @@ mechanism. This ADR sets the processes, socket, wire messages, deadlines,
 limits, failures, packaging and updates.
 
 Two inputs come from [ADR 0037](0037-agent-status-from-events.md) as amended
-by the `M5-01` spike in pull request #274, section "One journal per host" and
-section "Codex hooks and the trust flag":
+on 2026-12-02 by the `M5-01` spike, sections
+[One journal per host](0037-agent-status-from-events.md#one-journal-per-host)
+and [Codex hooks and the trust flag](0037-agent-status-from-events.md#codex-hooks-and-the-trust-flag):
 
 - Each agent launch gets a key in `TAUMINUS_AGENT`, 32 lower-case hex digits, set in the
   environment of the agent's command only. `TAUMINUS_SESSION`
@@ -166,7 +167,10 @@ missing field, a wrong field type and invalid UTF-8.
 | Desktop and broker (exec channel stdio) | 1 MiB | The receiver ends the link. A broker denies every held call and exits. A desktop closes the channel, which ends the broker. |
 | Check and broker (socket) | 512 KiB | The receiver denies the call and closes the connection. |
 
-Field limits, in bytes of UTF-8 before JSON escaping:
+Every writer emits raw UTF-8 JSON. It escapes only `"`, `\` and the control
+characters U+0000 to U+001F, and never writes a `\u` escape for any other
+character. A reader refuses a `\u` escape outside that set as a protocol
+error. Field limits, in bytes of UTF-8 before JSON escaping:
 
 | Field | Limit | Why |
 |---|---|---|
@@ -175,12 +179,21 @@ Field limits, in bytes of UTF-8 before JSON escaping:
 | `agent`, `session` | exactly 32 lower-case hex digits | The desktop generates them in that form (ADR 0037, ADR 0044). Any other character, upper case included, is refused. |
 | `name` (agent name) | 64 | shown in the dialog |
 | `reason` | 512 | one line the agent prints |
-| `allow`, `deny` | 401 patterns in all, each at most 256 characters with no control character | The pattern rules of ADR 0006. `Policy::check` flags every line unread when a host gathers more than 400 patterns, so the desktop sends at most 401 and patterns past that change no verdict. |
-| `findings` | 64 entries, each a rule id and at most 200 characters | `MAX_FINDINGS` and `MAX_SHOWN` of ADR 0006 |
+| `allow`, `deny` | 401 patterns in all, each at most 256 characters (at most 1024 bytes) with no control character | The pattern rules of ADR 0006. `Policy::check` flags every line unread when a host gathers more than 400 patterns, so the desktop sends at most 401 and patterns past that change no verdict. |
+| `findings` | 64 entries, each a rule id of at most 32 bytes and a text of at most 200 characters (at most 800 bytes) | `MAX_FINDINGS` and `MAX_SHOWN` of ADR 0006 |
 
-JSON escaping grows a byte to at most 6 bytes (`\u00XX`), so a `check`
-request with both limits full stays under 410 KiB and fits 512 KiB. A
-`policy` frame with 401 full patterns stays under 620 KiB and fits 1 MiB.
+`MAX_PATTERN` and `MAX_SHOWN` count characters (`chars()`), and a character
+is at most 4 bytes of UTF-8. Escaping grows a control character to 6 bytes
+(`\u00XX`) and `"` or `\` to 2 bytes; every other character keeps its UTF-8
+length. The worst cases, field names and punctuation included:
+
+- `check`: a 64 KiB command of control characters (384 KiB) and a 4 KiB
+  `cwd` of them (24 KiB). Under 410 KiB, which fits 512 KiB.
+- `policy`: 401 patterns of 256 four-byte characters, 1024 bytes each, or of
+  256 escaped `"`, 512 bytes each. Under 410 KiB, which fits 1 MiB.
+- `held` and `call`: the `check` worst case plus 64 findings of 200 control
+  characters (1200 bytes and a rule id each, under 80 KiB). Under 500 KiB,
+  which fits 1 MiB.
 
 Numbers on the wire are unsigned integers below 2^53, so a JSON reader of
 any language reads them exactly.
@@ -211,7 +224,7 @@ reconnects."
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `hello` | `protocol`, `version`, `os`, `arch`, `socket`, `helper` | The helper's protocol, version, target, bound socket path, and the inode, mtime and SHA-256 of its own binary. The desktop closes the channel when `protocol` or `version` differs from the helper it bundles. |
+| `hello` | `protocol`, `version`, `os`, `arch`, `socket`, `spool`, `helper` | The helper's protocol, version, target, the absolute paths of the bound socket and of the spool, and the inode, mtime and SHA-256 of its own binary. The desktop closes the channel when `protocol` or `version` differs from the helper it bundles. |
 | `applied` | `revision` | The snapshot now holds this revision. |
 | `registered`, `register-refused` | `agent`, and `reason` for a refusal | Answer to `register`. |
 | `heartbeat` | `seq` | Answer to the desktop's heartbeat. |
@@ -252,10 +265,19 @@ shell command and working directory from it. For Claude Code these are
 prints nothing to allow. It prints one line with the reason to stderr and
 exits 2 to deny.
 
+The launch registers the check for the CLI's shell tool only. For Claude
+Code that is the `PreToolUse` matcher `Bash`. A file edit, a read, a search or
+any other tool never runs the check, so it never meets `bad-input`. Those
+tools stay under the CLI's own supervised approval (ADR 0038).
+
 Claude Code blocks a tool call on exit 2 (ADR 0037 spike). Per its hook
 documentation, any other non-zero exit is a non-blocking error and the call
 goes on. The launch therefore registers the hook as the shell line
-`'<install path>' check --socket '<socket>' --spool '<spool>' || exit 2`. A
+`'<install path>' check --socket '<socket>' --spool '<spool>' || exit 2`.
+Each of the three paths is absolute: `~` inside single quotes does not
+expand. The desktop takes the install path from SFTP `realpath` at install
+and the socket and spool paths from the broker's `hello`. A `'` in a path is
+written as `'\''`. A
 missing binary (exit 127), a binary that cannot run (126) and a check killed
 by a signal (128 plus the signal) all become exit 2. `M6-06` tests each of
 the three. Allow prints nothing, so the CLI's own supervised approval still
@@ -293,6 +315,14 @@ folder rule of "The socket and its folder". It survives a reboot, which
 
 - The broker holds one snapshot: `Policy` and its revision. Before the first
   `policy` frame it denies every check with `policy-unavailable`.
+- The broker checks the agent key, the session token and the policy before
+  it queues a request, so an unknown key costs no evaluation.
+- Each agent key has at most 4 requests queued or being evaluated. A 5th is
+  denied at once with `agent-busy`. The queue serves agent keys round robin,
+  so one agent delays another agent's call by at most 4 evaluations (0.4 s
+  at the budget below). Several agents that flood together can still push a
+  call past 3 s, and that call is denied with `check-timeout`. This is
+  accepted, since it fails closed.
 - Evaluations run one at a time on one worker thread. `Policy::check` costs
   O(n·d) for n bytes and depth d ≤ 8 under the budget of ADR 0006 (8 × 64 KiB
   lexed, 64 Mi comparisons). ADR 0006 measured its slowest adversarial line
@@ -301,6 +331,9 @@ folder rule of "The socket and its folder". It survives a reboot, which
 - Each verdict is tagged with the revision of the snapshot it used. When a
   `policy` frame arrives before the verdict is sent, the broker evaluates the
   command again against the new snapshot, inside the same 3 s deadline.
+- A verdict with `incomplete` set is denied with `incomplete`. The command
+  ends inside a quote, a heredoc or a continued line, so the shell would read
+  part of it as something else.
 - A verdict with no finding allows at once, with no round trip to the desktop.
   The broker then sends the `call` record.
 - A verdict with a finding, an unread part or an opaque part becomes a held
@@ -373,6 +406,7 @@ The evaluation deadline equals the 3 s after which the pane marks a check
 |---|---|---|
 | Open check connections per broker | 32, held ones included | The 33rd is closed at accept; the check denies `broker-full`. |
 | Held calls per broker | 16 | denied `too-many-held` |
+| Requests queued or evaluated per agent key | 4 | denied `agent-busy` |
 | Registered agents per broker | 256 | `register-refused`; the launch is refused |
 | Outbound queue to the desktop | 64 frames and 4 MiB | broker exits `queue-full` |
 | Hook input on stdin | 1 MiB | denied `bad-input` |
@@ -412,6 +446,8 @@ as a sealed denial event at the next broker start.
 | No `policy` frame received yet | broker | `policy-unavailable` | the agent's output; a `call` record |
 | Evaluation over 3 s, or the evaluation panics | broker | `check-timeout` or `check-failed` | the agent's output; a `call` record |
 | A held call would be the 17th | broker | `too-many-held` | the agent's output; a `call` record |
+| The agent already has 4 requests queued or evaluated | broker | `agent-busy` | the agent's output; a `call` record |
+| The command is incomplete (open quote, heredoc or continued line) | broker | `incomplete` | the agent's output; a `call` record |
 | A new `policy` frame, or an answer with another revision, while held | broker | `policy-changed` | the dialog closes with "policy changed"; the agent's output |
 | No answer in 300 s | broker | `no-answer` | the dialog closes with "no answer in 5 minutes"; the agent's output |
 | The user denies | broker | `denied-by-user` | the agent's output |
@@ -548,7 +584,7 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
 - Plan 3.6 puts one socket at a fixed path. This ADR names the socket per
   device and saved host and passes it with `--socket`, so two devices on one
   account each keep their own broker.
-- Codex. The amended ADR 0037 (pull request #274) says Codex on a guarded
+- Codex. The amended ADR 0037 says Codex on a guarded
   host runs no hook and "Its guard stays the approval policy of ADR 0038".
   The approval policy alone asks the user in the terminal and never runs
   `Policy`, so 27-R4 fails. This ADR supersedes that sentence: Codex is

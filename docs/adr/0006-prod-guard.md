@@ -153,8 +153,21 @@ command an agent's tool call would run ([ADR 0045](0045-guard-helper.md)).
 | `prod` tag, guard set **Off** | no check runs | nothing |
 
 The host's name is the name of the saved host as the host list shows it. A
-held agent call follows the same table. Its dialog has Deny focused where a
-pane's has Cancel ([ADR 0045](0045-guard-helper.md), `M6-10`).
+held agent call follows the same table, with these exceptions
+([ADR 0045](0045-guard-helper.md), `M6-10`):
+
+- Its dialog has Deny focused where a pane's has Cancel.
+- Its dialog shows the command with control and bidirectional characters
+  made visible, as the pane's dialog does.
+- A command over 64 KiB is denied with `too-long` before it is checked. A
+  pane flags such a line `unreadable` and asks.
+- A verdict with `incomplete` set is denied with `incomplete`. A pane keeps
+  an incomplete line and checks it again with the next line.
+- The row for a paste of more than one line does not apply. An agent's
+  command is checked whole, as a script, and with no finding it runs.
+- The pane's own findings `edit-and-run`, `comment-and-run`,
+  `control-characters` and `unchecked` come from the pane and do not arise
+  for an agent. A failed agent check denies (below).
 
 ### A failed pane check asks; a failed agent check denies
 
