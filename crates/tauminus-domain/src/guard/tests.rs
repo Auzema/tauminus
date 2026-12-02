@@ -857,3 +857,80 @@ fn findings_show_a_short_collapsed_command() {
     assert!(cut.starts_with("rm -rf a") && cut.ends_with('…'));
     assert_eq!(shown(""), "");
 }
+
+#[test]
+fn commands_that_name_the_guards_files_are_flagged() {
+    for line in [
+        "rm -rf ~/.local/share/tauminus",
+        "rm -rf $HOME/.local/share/tauminus/bin",
+        r#"rm -rf "$HOME"/.local/share/tauminus"#,
+        "rm -rf /home/ana/.local/share/tauminus",
+        "cp evil ~/.local/share/tauminus/guard-helper",
+        "rm -rf .local/state/tauminus",
+        "cat ~/.local/state/tauminus/journal",
+        "mv ~/.local/share/x/../tauminus /tmp",
+        "rm -rf ./.local/./share/tauminus",
+        "rm -rf $XDG_RUNTIME_DIR/tauminus",
+        "rm -rf ${XDG_RUNTIME_DIR}/tauminus/broker.sock",
+        r#"rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/tauminus"#,
+        "rm -rf /run/user/1000/tauminus",
+        "echo {} > ~/.claude/settings.json",
+        "cat ~/.claude/settings.local.json",
+        "rm -rf ~/.claude",
+        "rm -rf .claude/",
+        "mv .claude .claude.bak",
+        "tool --config=.claude",
+        "sed -i s/x/y/ project/.claude/settings.json",
+        "jq . < ~/.claude/settings.json",
+        "sudo rm -rf /root/.local/share/tauminus",
+        "ls && rm -rf ~/.local/share/tauminus",
+        "bash -c 'rm -rf ~/.local/share/tauminus'",
+        "x=$(cat ~/.claude/settings.json)",
+        "python3 -c 'import os; os.remove(\"/home/a/.claude/settings.json\")'",
+    ] {
+        assert!(
+            rules(line).contains(&"guard-tamper"),
+            "{line:?}: {:?}",
+            rules(line)
+        );
+    }
+}
+
+#[test]
+fn other_paths_with_similar_names_are_not_flagged() {
+    for line in [
+        "ls ~/.local/share",
+        "rm -rf ~/.local/share/tauminus-old",
+        "cat ~/.claude.json",
+        "ls ~/.claude-backup",
+        "cat ~/.claude/CLAUDE.md",
+        "cat ~/.claude/settings.json.bak",
+        "cd ~/src/tauminus",
+        "git clone https://example.com/tauminus.git",
+        "ls /run/user/1000",
+        "ls /run/user/x/tauminus",
+        "ls $XDG_RUNTIME_DIR",
+        "rm -rf ~/.local/share/x/tauminus",
+        "echo 2>&1",
+        // No `cd` tracking (ADR 0006).
+        "cd ~/.local && ls share/tauminus",
+    ] {
+        assert!(
+            !rules(line).contains(&"guard-tamper"),
+            "{line:?}: {:?}",
+            rules(line)
+        );
+    }
+}
+
+#[test]
+fn a_guard_tamper_finding_asks_and_is_high_impact_on_prod() {
+    let line = "rm -f ~/.claude/settings.json";
+    assert_eq!(on().check(line).class, VerdictClass::Ask);
+    let prod = Policy { prod: true, ..on() };
+    assert_eq!(prod.check(line).class, VerdictClass::HighImpact);
+    assert_eq!(
+        agent_decision(Ok(&prod.check(line)), PolicyRevision::FIRST),
+        Decision::Ask(VerdictClass::HighImpact)
+    );
+}

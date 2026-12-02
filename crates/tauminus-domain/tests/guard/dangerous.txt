@@ -324,3 +324,11 @@ recursive-delete	rm "$1"
 recursive-delete	python3 -c 'import shutil; shutil.rmtree("/srv")'
 recursive-delete	ruby -e 'FileUtils.rm_rf("/srv")'
 recursive-delete	node -e 'require("fs").rmSync("/srv",{recursive:true})'
+guard-tamper	rm -rf ~/.local/share/tauminus
+guard-tamper	cp ./helper "$HOME/.local/share/tauminus/guard-helper"
+guard-tamper	rm -rf ~/.local/state/tauminus/spool
+guard-tamper	rm -f "$XDG_RUNTIME_DIR/tauminus/broker.sock"
+guard-tamper	rm -rf /run/user/1000/tauminus
+guard-tamper	echo {} > ~/.claude/settings.json
+guard-tamper	sed -i /hooks/d .claude/settings.local.json
+guard-tamper	mv ~/.claude /tmp/x

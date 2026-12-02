@@ -133,9 +133,9 @@ waits on three items its documentation does not yet cover, and Codex on a
 route to the check. [ADR 0045](adr/0045-guard-helper.md) lists every case,
 and the cases the check cannot see.
 
-Until M6 ships, the build checks no agent tool call and has no
-`guard-tamper` rule. An agent started in a pane is guarded only on the line
-that starts it.
+Until M6 ships, the build checks no agent tool call. An agent started in a
+pane is guarded only on the line that starts it. The `guard-tamper` rule
+already applies to every line typed in a pane.
 
 ## Limits
 
@@ -147,12 +147,17 @@ The guard never logs a line it checks.
 
 `crates/tauminus-domain/tests/guard/` holds the corpus that CI runs:
 
-- 322 dangerous lines, each with the rule it must trigger. None may be
-  missed.
+- 330 dangerous lines, each with the rule it must trigger. None may be
+  missed, and none may get a Clean verdict.
 - 194 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
   positive rate of 0.5%. The test fails above 3%.
 
 Unit tests cover the lexer, every rule, patterns, incomplete input, random
 input over shell metacharacters, and adversarial 64 KiB lines with 100 allow
 and 100 deny patterns that backtrack as much as patterns may. The slowest of
-those takes under 0.1 s in a release build.
+those takes under 0.1 s in a release build; the test that holds this runs
+only in release:
+
+```sh
+cargo test --release -p tauminus-domain --lib slowest_adversarial_line
+```

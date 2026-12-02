@@ -85,6 +85,9 @@ pub enum Rule {
     OpenPermissions,
     /// Text piped or fed into a shell, which runs whatever it says.
     PipeToShell,
+    /// Names the guard helper's folders or an agent's settings, which a
+    /// command could use to remove the guard (ADR 0006, ADR 0045 case c).
+    GuardTamper,
     /// The command's name, or a script it runs, is only known when the
     /// shell expands it: `$X`, `$(...)`, a glob, history.
     Opaque,
@@ -109,6 +112,7 @@ impl Rule {
             Self::DiskWrite => "disk-write",
             Self::OpenPermissions => "open-permissions",
             Self::PipeToShell => "pipe-to-shell",
+            Self::GuardTamper => "guard-tamper",
             Self::Opaque => "opaque",
             Self::Unreadable => "unreadable",
             Self::Denied => "denied",
@@ -129,6 +133,7 @@ impl Rule {
             Self::DiskWrite => "writes to a disk device",
             Self::OpenPermissions => "changes permissions or owners recursively from /",
             Self::PipeToShell => "runs piped text as a script",
+            Self::GuardTamper => "touches the command guard's files or an agent's settings",
             Self::Opaque => "runs a command whose name is only known when the shell expands it",
             Self::Unreadable => "is too long or too nested to check",
             Self::Denied => "matches a deny pattern",
@@ -746,6 +751,10 @@ impl Analysis<'_> {
 
     fn redirects(&mut self, command: &Command) {
         for redirect in &command.redirects {
+            // A read counts as a write: the rule cannot tell them apart.
+            if redirect.kind != RedirectKind::Dup && names_guard_files(&redirect.target.text) {
+                self.flag(Rule::GuardTamper, &format!("> {}", redirect.target.text));
+            }
             if redirect.kind != RedirectKind::Write {
                 continue;
             }
@@ -772,6 +781,11 @@ impl Analysis<'_> {
         let joined = join(&words[start..]);
         for rule in sql::scan(&joined) {
             self.flag(rule, &joined);
+        }
+        // Any word may name the guard's files, whatever command it is given
+        // to. O(L) over the words' L characters.
+        if words[start..].iter().any(|w| names_guard_files(&w.text)) {
+            self.flag_command(Rule::GuardTamper, &words[start..]);
         }
         if let Some(effective) = effective {
             let word = &words[effective];
@@ -1423,6 +1437,76 @@ fn normalize_path(path: &str) -> String {
     } else {
         joined
     }
+}
+
+/// Whether `text`, a word after quote removal, names a place a command
+/// could use to remove the guard (ADR 0006, "The `guard-tamper` rule"):
+///
+/// - `.local/share/tauminus` and `.local/state/tauminus`;
+/// - `XDG_RUNTIME_DIR` then `/tauminus`, and `/run/user/<digits>/tauminus`;
+/// - `.claude/settings.json`, `.claude/settings.local.json`, and a path
+///   whose last part is `.claude`.
+///
+/// `.` and `..` parts are resolved first. A name counts anywhere in the
+/// word, so `~/`, `$HOME/`, `--dir=` and absolute paths all match; it must
+/// end at a `/` or at the end of the word, so `tauminus-old` does not.
+/// O(L) for a word of L bytes: a fixed number of substring searches.
+fn names_guard_files(text: &str) -> bool {
+    /// Where a name may start: the word's start or after a separator.
+    fn starts_part(text: &str, at: usize) -> bool {
+        at == 0 || matches!(text.as_bytes()[at - 1], b'/' | b'=' | b':')
+    }
+    /// Where a name may end: the word's end or a `/`.
+    fn ends_part(text: &str, at: usize) -> bool {
+        text.as_bytes().get(at).is_none_or(|&c| c == b'/')
+    }
+    /// Whether `name` occurs in `text` as whole parts.
+    fn has(text: &str, name: &str) -> bool {
+        text.match_indices(name)
+            .any(|(at, _)| starts_part(text, at) && ends_part(text, at + name.len()))
+    }
+    if !text.contains("tauminus") && !text.contains(".claude") {
+        return false;
+    }
+    let path = normalize_path(text);
+    let path = path.as_str();
+    if has(path, ".local/share/tauminus")
+        || has(path, ".local/state/tauminus")
+        || has(path, ".claude/settings.json")
+        || has(path, ".claude/settings.local.json")
+    {
+        return true;
+    }
+    if path.rsplit('/').next().is_some_and(|last| {
+        last == ".claude"
+            || last
+                .strip_suffix(".claude")
+                .is_some_and(|head| head.ends_with(['=', ':']))
+    }) {
+        return true;
+    }
+    // `$XDG_RUNTIME_DIR/tauminus`, `${XDG_RUNTIME_DIR}/tauminus` and
+    // `${XDG_RUNTIME_DIR:-/tmp}/tauminus`: the expansion keeps its text.
+    let runtime = path.match_indices("XDG_RUNTIME_DIR").any(|(at, name)| {
+        let rest = &path[at + name.len()..];
+        let rest = if rest.starts_with('/') {
+            rest
+        } else {
+            rest.find('}').map_or("", |close| &rest[close + 1..])
+        };
+        rest.strip_prefix("/tauminus")
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+    });
+    // `/run/user/1000/tauminus`.
+    let run_user = path.match_indices("/run/user/").any(|(at, name)| {
+        let rest = &path[at + name.len()..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0
+            && rest[digits..]
+                .strip_prefix("/tauminus")
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+    });
+    runtime || run_user
 }
 
 /// Words the shell reads before the command name: reserved words such as
