@@ -232,11 +232,12 @@ type IdleSession = (Arc<dyn SftpPort>, u64, Login);
 /// another endpoint, route or identity.
 fn login_fingerprint(login: &Login) -> String {
     use sha2::{Digest, Sha256};
+    use std::fmt::Write;
     let digest = Sha256::new()
         .chain_update(format!("{:?}\n{:?}", login.target, login.identity).as_bytes())
         .finalize();
     digest.iter().take(16).fold(String::new(), |mut out, byte| {
-        out.push_str(&format!("{byte:02x}"));
+        let _ = write!(out, "{byte:02x}");
         out
     })
 }
