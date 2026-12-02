@@ -79,9 +79,6 @@ export function modeText(mode: number | null | undefined): string {
   return text;
 }
 
-/** The key an outcome is acknowledged under: the row, its state and its revision. */
-const keyOf = (t: TransferView) => `${t.id}:${t.status.kind}:${t.revision}`;
-
 /** Longest the store reads on for a cleanup alone. The backend ends one in seconds. */
 const CLEANING_LIMIT_MS = 120_000;
 
@@ -103,8 +100,8 @@ export class FilesStore {
   #readAgain = false;
   /** Counts calls to watch, so a read that began before one never stops the timer. */
   #watched = 0;
-  /** Finished outcomes this store acknowledged, as `id:state:revision`. */
-  readonly #acked = new Set<string>();
+  /** The latest revision acknowledged for each transfer in the snapshot. */
+  readonly #acked = new Map<number, number>();
   /** When reading began only for a cleanup, in ms; `undefined` while none runs. */
   #cleaningSince: number | undefined;
   /** When each side was last listed again because a transfer landed. */
@@ -425,23 +422,38 @@ export class FilesStore {
    */
   #acknowledge(rows: readonly TransferView[]): void {
     if (this.#state.status === "closed") return;
+    // A transfer that left the snapshot (cleared, pruned) needs no entry.
+    const present = new Set(rows.map((t) => t.id));
+    for (const id of this.#acked.keys()) if (!present.has(id)) this.#acked.delete(id);
     // A Cancelled row is final only once its cleanup ended: acknowledging it
-    // earlier could let a stale acknowledgement meet the warning. Each
-    // revision of a row is acknowledged once, so the final one is too.
+    // earlier could let a stale acknowledgement meet the warning. Only the
+    // newest revision of a row is acknowledged, and only once, so the final
+    // one is too, and a late snapshot of an older one is not.
     const fresh = rows.filter(
       (t) =>
         ["completed", "failed", "cancelled"].includes(t.status.kind) &&
         !t.cleaning &&
-        !this.#acked.has(keyOf(t)),
+        t.revision > (this.#acked.get(t.id) ?? -1),
     );
     if (fresh.length === 0) return;
-    for (const t of fresh) this.#acked.add(keyOf(t));
+    const before = new Map(fresh.map((t) => [t.id, this.#acked.get(t.id)]));
+    for (const t of fresh) this.#acked.set(t.id, t.revision);
     void this.#client
       .ackTransfers(fresh.map((t) => ({ id: t.id, revision: t.revision })))
       .catch(() => {
-        // Not acknowledged: the row stays listed, which is harmless.
-        for (const t of fresh) this.#acked.delete(keyOf(t));
+        // Not acknowledged: the row stays listed, which is harmless. Try again.
+        for (const t of fresh) {
+          const was = before.get(t.id);
+          if (this.#acked.get(t.id) !== t.revision) continue;
+          if (was === undefined) this.#acked.delete(t.id);
+          else this.#acked.set(t.id, was);
+        }
       });
+  }
+
+  /** The latest revision acknowledged for each transfer, for tests. */
+  acknowledgedTransfers(): ReadonlyMap<number, number> {
+    return new Map(this.#acked);
   }
 
   /**

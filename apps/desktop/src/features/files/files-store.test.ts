@@ -4,7 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { fakeFiles } from "@/ipc/fake-files.ts";
-import type { TransferAck } from "@/ipc/index.ts";
+import type { TransferAck, TransferView } from "@/ipc/index.ts";
 
 import { FilesStore, joinPath, modeText, parseMode, sorted } from "./files-store.ts";
 
@@ -500,6 +500,75 @@ describe("the queue from the store", () => {
       // The final revision's acknowledgement prunes it.
       await client.ackTransfers([{ id, revision: rows[0]?.revision ?? -1 }]);
       expect(await client.transfers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one acknowledged revision per transfer, however often a retry fails again", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ failAlways: ["app.log"], steps: 4 });
+      await vi.advanceTimersByTimeAsync(1500);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      expect(kinds(store)).toEqual(["failed"]);
+      let last = store.acknowledgedTransfers().get(id) ?? -1;
+      expect(last).toBeGreaterThanOrEqual(0);
+      for (let n = 0; n < 6; n += 1) {
+        // oxlint-disable-next-line no-await-in-loop -- each retry fails before the next
+        await store.retry(id);
+        // oxlint-disable-next-line no-await-in-loop -- as above
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(kinds(store)).toEqual(["failed"]);
+        const acked = store.acknowledgedTransfers();
+        expect([...acked.keys()]).toEqual([id]);
+        expect(acked.get(id) ?? -1).toBeGreaterThan(last);
+        last = acked.get(id) ?? -1;
+      }
+      // Clearing the row drops the entry.
+      await store.clearHistory();
+      expect(store.getSnapshot().transfers).toEqual([]);
+      expect(store.acknowledgedTransfers().size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a late snapshot with an older revision is not acknowledged again", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = fakeFiles({ steps: 4 });
+      const sent: number[][] = [];
+      let stale = false;
+      let old: TransferView[] = [];
+      const client = {
+        ...inner,
+        transfers: async () => {
+          const rows = await inner.transfers();
+          if (!stale) {
+            old = rows.map((r) => ({ ...r, revision: r.revision - 1 }));
+            return rows;
+          }
+          return old;
+        },
+        ackTransfers: (acks: readonly TransferAck[]) => {
+          sent.push(acks.map((a) => a.revision));
+          return inner.ackTransfers(acks);
+        },
+      };
+      const store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(sent).toHaveLength(1);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      expect(store.acknowledgedTransfers().get(id)).toBe(sent[0]?.[0]);
+      // A read answered late with an older snapshot of the same row.
+      stale = true;
+      await store.cancelGroup([]);
+      expect(sent).toHaveLength(1);
+      expect(store.acknowledgedTransfers().get(id)).toBe(sent[0]?.[0]);
     } finally {
       vi.useRealTimers();
     }

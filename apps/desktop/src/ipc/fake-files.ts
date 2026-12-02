@@ -78,6 +78,8 @@ export interface FakeFilesOptions {
   readonly steps?: number;
   /** Names of files whose first transfer fails half way; a retry goes through. */
   readonly failOnce?: readonly string[];
+  /** Names of files whose every transfer fails half way, a retry included. */
+  readonly failAlways?: readonly string[];
   /** The warning a cancelled transfer that had moved bytes gets once its cleanup ends, as when its part file could not be removed. */
   readonly leftoverOnCancel?: string;
   /**
@@ -169,7 +171,8 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
   const advance = (job: Job) => {
     const total = job.source.size;
     job.step += 1;
-    if (failing.has(job.view.name) && job.step >= Math.ceil(steps / 2)) {
+    const always = options.failAlways?.includes(job.view.name) === true;
+    if ((always || failing.has(job.view.name)) && job.step >= Math.ceil(steps / 2)) {
       failing.delete(job.view.name);
       set(job, {
         status: { kind: "failed", reason: "the connection closed" },
