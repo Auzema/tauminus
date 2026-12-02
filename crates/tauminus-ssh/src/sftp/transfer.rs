@@ -249,6 +249,9 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
             .await?;
         }
         TransferJob::Copy(job) => {
+            // A swap cut short leaves the original under another name:
+            // it is put back first, or its loss is reported.
+            relay::reconcile_swap(sftp, job).await?;
             discard_remote(
                 sftp,
                 state_record(&job.state, copy_record_name(&job.to_host, &job.to)),

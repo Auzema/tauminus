@@ -17,12 +17,13 @@ use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use tauminus_app::ports::{
     BoxFuture, CopyMeta, EntryKind, HostCopy, RemoteEntry, RemoteRead, RemoteWrite, SftpError,
 };
-use tauminus_domain::{Source, Start, copy_mode, plan};
+use tauminus_domain::{Source, Start, copy_mode, plan, remote_join, remote_parent};
 
 use super::{
-    OpenGuard, PartRecord, Recorded, copy_hosts, copy_record_name, fresh_part, is_part_name,
-    may_discard, open_resumable, owner_path, read_owner, read_part_record, read_record,
-    read_remote, remove_if_file, remove_part, resumable, with_suffix, write_owner,
+    OpenGuard, PartRecord, Recorded, copy_hosts, copy_record_name, create_private, fresh_part,
+    is_part_name, may_discard, open_private, open_resumable, owner_path, private_file_len,
+    read_owner, read_part_record, read_record, read_remote, remove_if_file, remove_part, resumable,
+    with_suffix, write_owner,
 };
 use crate::sftp::{Sftp, base_name, is_eof, server_error};
 
@@ -157,6 +158,10 @@ pub(in crate::sftp) async fn open_write(
     job: &HostCopy,
     source: &RemoteEntry,
 ) -> Result<Arc<dyn RemoteWrite>, SftpError> {
+    tokio::fs::create_dir_all(&job.state).await?;
+    // A swap an earlier try left half done is settled before the target is
+    // looked at: its path may be empty only because the file is aside.
+    reconcile_swap(&sftp, job).await?;
     // `lstat`: a link at the target is replaced by the file, never written
     // through. Only a confirmed absence is an absent target.
     let existing = target_state(
@@ -172,7 +177,6 @@ pub(in crate::sftp) async fn open_write(
         size: source.size,
         modified: source.modified.unwrap_or(0),
     };
-    tokio::fs::create_dir_all(&job.state).await?;
     let record = job.state.join(copy_record_name(&job.to_host, &job.to));
     let part_record = with_suffix(&record, ".part");
     let recorded = read_record(&record)
@@ -343,6 +347,14 @@ impl Writer {
         Ok(())
     }
 
+    fn swap_path(&self) -> PathBuf {
+        with_suffix(&self.record, ".swap")
+    }
+
+    async fn clear_swap(&self) {
+        let _ = remove_if_file(&self.swap_path()).await;
+    }
+
     /// The mode of the file moved aside, which the copy is judged by: its
     /// permissions, or nothing for a link (replaced, not followed). A file
     /// whose permissions are not reported is put back, and the copy fails.
@@ -361,7 +373,10 @@ impl Writer {
     /// file when it could not be put back.
     async fn restore(&self, old: &str, error: SftpError) -> SftpError {
         match self.sftp.raw.rename(old, self.job.to.as_str()).await {
-            Ok(_) => error,
+            Ok(_) => {
+                self.clear_swap().await;
+                error
+            }
             Err(back) => {
                 if matches!(error, SftpError::Closed) {
                     return error;
@@ -557,7 +572,20 @@ impl RemoteWrite for Writer {
                     true,
                     rename_refuses_existing(&self.sftp, &self.job.to).await?,
                 )?;
-                let name = format!("{}{OLD}-{:016x}", self.job.to, tag());
+                let name = aside_name(&self.job.to);
+                // The swap is written down before the target moves: a
+                // reply that is lost after the server did it must not leave
+                // the original with nothing that names it.
+                write_swap(
+                    &self.swap_path(),
+                    &Swap {
+                        login: self.job.to_login.clone(),
+                        target: self.job.to.clone(),
+                        aside: name.clone(),
+                        part: part.clone(),
+                    },
+                )
+                .await?;
                 match self
                     .sftp
                     .raw
@@ -568,8 +596,10 @@ impl RemoteWrite for Writer {
                         judged_by = self.judge_aside(&name).await?;
                         aside = Some(name);
                     }
-                    // Gone meanwhile: nothing to replace.
-                    Err(error) if is_absent(&error) => {}
+                    // Gone meanwhile: nothing was moved.
+                    Err(error) if is_absent(&error) => self.clear_swap().await,
+                    // Maybe done, maybe not: the record stays for the next
+                    // try to settle.
                     Err(error) => return Err(server_error(error)),
                 }
             }
@@ -581,9 +611,15 @@ impl RemoteWrite for Writer {
                     Ok(())
                 }
                 (Ok(()), Some(old)) => {
-                    // Best effort: the copy is in place.
-                    if let Err(error) = self.sftp.raw.remove(old.as_str()).await {
-                        tracing::warn!(%old, ?error, "the file a copy replaced could not be removed");
+                    // The copy is in place. The file it replaced goes; one
+                    // that cannot be removed keeps the record, and the next
+                    // copy of this target removes it.
+                    match self.sftp.raw.remove(old.as_str()).await {
+                        Ok(_) => self.clear_swap().await,
+                        Err(error) if is_absent(&error) => self.clear_swap().await,
+                        Err(error) => {
+                            tracing::warn!(%old, ?error, "the file a copy replaced could not be removed");
+                        }
                     }
                     self.forget().await;
                     Ok(())
@@ -635,6 +671,161 @@ impl RemoteWrite for Writer {
 /// Name part of a file a copy moved aside while it replaces it.
 const OLD: &str = ".tauminus-old";
 
+/// Longest file name SFTP servers take.
+const MAX_NAME: usize = 255;
+
+/// Where a file that a copy replaces is kept while it runs: its own name
+/// and a tag, or, when that would be too long a name, a short one in the
+/// same folder.
+fn aside_name(target: &str) -> String {
+    let tag = tag();
+    let (folder, base) = target.rsplit_once('/').unwrap_or((".", target));
+    let suffix = format!("{OLD}-{tag:016x}");
+    if base.len() + suffix.len() > MAX_NAME {
+        let folder = if folder.is_empty() { "/" } else { folder };
+        return remote_join(folder, &suffix);
+    }
+    format!("{target}{suffix}")
+}
+
+/// A swap in progress, kept in the state folder so one that a lost
+/// connection cut short is settled on the next try, and the original is
+/// never taken for an absent file.
+struct Swap {
+    /// The destination's login fingerprint: a swap of another is not ours.
+    login: String,
+    target: String,
+    aside: String,
+    /// The part file being published: once it is gone the target is the
+    /// copy.
+    part: String,
+}
+
+async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
+    let hex = |text: &str| data_encoding::HEXLOWER.encode(text.as_bytes());
+    let text = format!(
+        "tauminus-swap 1\n{}\n{}\n{}\n{}\n",
+        hex(&swap.login),
+        hex(&swap.target),
+        hex(&swap.aside),
+        hex(&swap.part)
+    );
+    let next = with_suffix(path, ".next");
+    remove_if_file(&next).await?;
+    let mut file = create_private(&next).await?;
+    tokio::io::AsyncWriteExt::write_all(&mut file, text.as_bytes()).await?;
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(&next, path).await?;
+    Ok(())
+}
+
+async fn read_swap(path: &Path) -> Option<Swap> {
+    use tokio::io::AsyncReadExt;
+    if private_file_len(path).await > 64 * 1024 {
+        return None;
+    }
+    let mut file = open_private(path).await.ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).await.ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != "tauminus-swap 1" {
+        return None;
+    }
+    let mut next = || {
+        let bytes = data_encoding::HEXLOWER
+            .decode(lines.next()?.as_bytes())
+            .ok()?;
+        String::from_utf8(bytes).ok()
+    };
+    Some(Swap {
+        login: next()?,
+        target: next()?,
+        aside: next()?,
+        part: next()?,
+    })
+}
+
+/// The swap record of the target of `job`.
+fn swap_record(job: &HostCopy) -> PathBuf {
+    with_suffix(
+        &job.state.join(copy_record_name(&job.to_host, &job.to)),
+        ".swap",
+    )
+}
+
+/// Settles a swap an earlier try left in the state folder, before anything
+/// looks at the target. The file moved aside goes back when the target is
+/// empty, so the next try judges the original and never an absent path. When
+/// the part file is gone and the target is there, the swap completed and
+/// only the aside file is left to delete. A file at the target that the
+/// copy did not publish is never replaced: the error names where the
+/// original is. Lookups that fail keep the record (and a lost link is
+/// [`SftpError::Closed`], so the queue tries again).
+pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), SftpError> {
+    let path = swap_record(job);
+    let Some(swap) = read_swap(&path).await else {
+        return Ok(());
+    };
+    // Another destination login's, or a name that is not an aside name,
+    // is not ours to act on.
+    if swap.target != job.to || swap.login != job.to_login || !swap.aside.contains(OLD) {
+        return Ok(());
+    }
+    let look = |name: String| async move {
+        target_state(sftp.raw.lstat(name.as_str()).await.map(|a| a.attrs), false)
+    };
+    let target = look(swap.target.clone()).await?;
+    let aside = look(swap.aside.clone()).await?;
+    let done = || async {
+        let _ = remove_if_file(&path).await;
+    };
+    match (target.is_some(), aside.is_some()) {
+        (false, true) => {
+            match sftp
+                .raw
+                .rename(swap.aside.as_str(), swap.target.as_str())
+                .await
+            {
+                Ok(_) => done().await,
+                Err(error) => {
+                    // Something took the target meanwhile: it is not ours.
+                    if look(swap.target.clone()).await?.is_some() {
+                        return Err(kept_aside(&swap));
+                    }
+                    return Err(server_error(error));
+                }
+            }
+            Ok(())
+        }
+        (true, true) => {
+            if look(swap.part.clone()).await?.is_some() {
+                return Err(kept_aside(&swap));
+            }
+            match sftp.raw.remove(swap.aside.as_str()).await {
+                Ok(_) => {}
+                Err(error) if is_absent(&error) => {}
+                Err(error) => return Err(server_error(error)),
+            }
+            done().await;
+            Ok(())
+        }
+        // Nothing aside: the swap was settled, or never moved anything.
+        (_, false) => {
+            done().await;
+            Ok(())
+        }
+    }
+}
+
+fn kept_aside(swap: &Swap) -> SftpError {
+    SftpError::Server(format!(
+        "a file is at {} that this copy did not make; the file it was to replace \
+         is kept as {}",
+        swap.target, swap.aside
+    ))
+}
+
 fn tag() -> u64 {
     use rand::RngExt;
     rand::rng().random()
@@ -666,10 +857,13 @@ fn plan_publish(
 /// Whether this server's `rename` fails when its destination exists, tried
 /// on two new files beside the target and removed again.
 async fn rename_refuses_existing(sftp: &Sftp, target: &str) -> Result<bool, SftpError> {
-    let tag = tag();
+    // Short names in the target's folder, not derived from its name: a
+    // long file name leaves no room to add to it.
+    let tag = tag() as u32;
+    let folder = remote_parent(target).unwrap_or(".");
     let (a, b) = (
-        format!("{target}.tauminus-probe-{tag:016x}-a"),
-        format!("{target}.tauminus-probe-{tag:016x}-b"),
+        remote_join(folder, &format!(".tmp-{tag:08x}")),
+        remote_join(folder, &format!(".tmp-{tag:08x}b")),
     );
     let mut made = Vec::new();
     let mut outcome = Ok(false);
