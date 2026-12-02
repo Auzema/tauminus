@@ -123,10 +123,8 @@ export function fakePreview(
       throw new SessionCommandError({ code: "not_found", message: `no preview ${id}` });
     return found;
   };
-  const freeId = () => {
-    for (let n = 1; n <= MAX_PREVIEWS; n += 1) if (!open.has(`preview-${n}`)) return `preview-${n}`;
-    return undefined;
-  };
+  // Ids only grow, so a closed preview's id is never its successor's.
+  let last = 0;
 
   return {
     views: () => [...open.values()],
@@ -151,11 +149,13 @@ export function fakePreview(
       if ([...open.values()].some((v) => v.project === input.project)) {
         return fail("limit_reached", "this project already has a preview open");
       }
-      const id = freeId();
-      if (id === undefined)
+      if (open.size >= MAX_PREVIEWS) {
         return fail("limit_reached", `at most ${MAX_PREVIEWS} previews can be open`);
+      }
       if (rule.prod) confirmed = confirmed.add(rule.destination);
-      const port = 41_000 + Number(id.slice("preview-".length));
+      last += 1;
+      const id = String(last);
+      const port = 41_000 + last;
       const origin = `http://127.0.0.1:${port}`;
       open.set(id, {
         id,

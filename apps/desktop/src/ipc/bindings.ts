@@ -1142,7 +1142,10 @@ export type PreviewFailureClass = "tunnelNotRunning" | "dnsError" | "tlsError" |
 
 /**  An open preview, as the tab needs it. */
 export type PreviewOpenedSpec = {
-	/**  The view's label, `preview-<n>`, to pass to the other commands. */
+	/**
+	 *  Names this open, to pass to the other commands. Opaque, and never
+	 *  the id of a later open. The webview's label stays in the backend.
+	 */
 	id: string,
 	/**  `http://127.0.0.1:<port>`, the only origin the view loads. */
 	origin: string,

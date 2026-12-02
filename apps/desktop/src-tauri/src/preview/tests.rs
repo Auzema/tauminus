@@ -251,15 +251,20 @@ fn a_preview_webview_can_call_no_command_and_no_plugin_while_the_main_webview_ca
     // The positive control: the same call from the main webview works.
     assert!(invoke(&main, "hosts_list", json!({}), local_origin()).is_ok());
     assert_eq!(
-        invoke(
-            &main,
-            "preview_close",
-            json!({"id": "preview-9"}),
-            local_origin()
-        ),
+        invoke(&main, "preview_close", json!({"id": "9"}), local_origin()),
         Ok(json!(false)),
         "the preview commands are reachable from the main webview"
     );
+
+    // A webview label is not an id: the label stays private.
+    let by_label = invoke(
+        &main,
+        "preview_close",
+        json!({"id": "preview-1"}),
+        local_origin(),
+    )
+    .unwrap_err();
+    assert_eq!(by_label["code"], "invalid_argument");
 
     let mut names: Vec<&str> = COMMANDS.to_vec();
     names.extend([

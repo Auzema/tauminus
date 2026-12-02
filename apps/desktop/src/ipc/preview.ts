@@ -49,7 +49,7 @@ export interface PreviewClient {
    */
   availability(): Promise<PreviewAvailability>;
   /**
-   * Opens the view and returns its id and origin. Fails with `not_allowed`
+   * Opens the view and returns its id and origin. The id names this open only, is opaque, and is never the id of a later open: every other call presents it, and a stale one fails with `not_found`. Fails with `not_allowed`
    * and the text "Tunnel not running" when the rule is not Active,
    * `needs_confirmation` for a prod host before `confirmProd`,
    * `limit_reached` past 8 views or a second view of the project, and

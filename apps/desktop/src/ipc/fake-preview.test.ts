@@ -34,7 +34,7 @@ describe("the fake preview", () => {
   it("opens a running local rule on a loopback origin of its own", async () => {
     const { client, open } = setup({ web });
     const opened = await open("p1");
-    expect(opened).toEqual({ id: "preview-1", origin: "http://127.0.0.1:41001" });
+    expect(opened).toEqual({ id: "1", origin: "http://127.0.0.1:41001" });
     expect(client.views()).toHaveLength(1);
   });
 
@@ -73,10 +73,11 @@ describe("the fake preview", () => {
       code: "limit_reached",
       message: expect.stringContaining("8"),
     });
-    expect(await world.close("preview-3")).toBe(true);
-    expect((await open("p9")).id).toBe("preview-3");
-    expect(await world.close("preview-3")).toBe(true);
-    expect(await world.close("preview-3")).toBe(false);
+    expect(await world.close("3")).toBe(true);
+    // A freed slot is reused, an id is not.
+    expect((await open("p9")).id).toBe("9");
+    expect(await world.close("9")).toBe(true);
+    expect(await world.close("9")).toBe(false);
   });
 
   it("a prod host asks first and then passes reads only until writes are allowed", async () => {
@@ -84,7 +85,7 @@ describe("the fake preview", () => {
     await expect(open("p1")).rejects.toMatchObject({ code: "needs_confirmation" });
     await open("p1", "web", { confirmProd: true });
     expect(client.views()[0]?.readOnly).toBe(true);
-    await client.close("preview-1");
+    await client.close("1");
     await open("p1", "web", { confirmProd: true, allowWrites: true });
     expect(client.views()[0]?.readOnly).toBe(false);
   });
@@ -156,6 +157,22 @@ describe("the fake preview", () => {
     await client.reload(id);
     await client.place(id, { x: 0, y: 0, width: 10, height: 10 });
     expect(client.views()[0]).toMatchObject({ reloads: 1, bounds: { width: 10 } });
+  });
+});
+
+describe("a stale id", () => {
+  it("is refused and never touches the preview that replaced it", async () => {
+    const { client, open } = setup({ web });
+    const old = await open("p1");
+    expect(await client.close(old.id)).toBe(true);
+    const fresh = await open("p1");
+    expect(fresh.id).not.toBe(old.id);
+    await expect(client.navigate(old.id, "/x")).rejects.toMatchObject({ code: "not_found" });
+    await expect(client.reload(old.id)).rejects.toMatchObject({ code: "not_found" });
+    await expect(client.place(old.id, bounds)).rejects.toMatchObject({ code: "not_found" });
+    expect(await client.close(old.id)).toBe(false);
+    expect(client.views()).toHaveLength(1);
+    expect(client.views()[0]).toMatchObject({ id: fresh.id, path: "/", reloads: 0 });
   });
 });
 

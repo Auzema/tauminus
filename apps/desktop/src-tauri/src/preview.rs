@@ -429,7 +429,8 @@ impl From<PreviewEvent> for PreviewEventSpec {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PreviewOpenedSpec {
-    /// The view's label, `preview-<n>`, to pass to the other commands.
+    /// Names this open, to pass to the other commands. Opaque, and never
+    /// the id of a later open. The webview's label stays in the backend.
     pub(crate) id: String,
     /// `http://127.0.0.1:<port>`, the only origin the view loads.
     pub(crate) origin: String,
@@ -450,6 +451,11 @@ impl From<PreviewError> for CommandError {
         };
         Self::new(code, message)
     }
+}
+
+/// The id a command was given, as the use case names it.
+fn parse_id(id: &str) -> Result<tauminus_app::PreviewId, CommandError> {
+    id.parse().map_err(|_| invalid("not a preview id"))
 }
 
 fn invalid(error: impl std::fmt::Display) -> CommandError {
@@ -559,7 +565,7 @@ pub(crate) async fn preview_open(
         })
         .await?;
     Ok(PreviewOpenedSpec {
-        id: opened.label,
+        id: opened.id.to_string(),
         origin: opened.origin,
     })
 }
@@ -578,7 +584,7 @@ pub(crate) fn preview_navigate(
     id: String,
     address: String,
 ) -> Result<(), CommandError> {
-    Ok(previews.navigate(&id, &address)?)
+    Ok(previews.navigate(parse_id(&id)?, &address)?)
 }
 
 /// Reloads the page. Its cookies stay.
@@ -592,7 +598,7 @@ pub(crate) fn preview_reload(
     previews: State<'_, Arc<Previews>>,
     id: String,
 ) -> Result<(), CommandError> {
-    Ok(previews.reload(&id)?)
+    Ok(previews.reload(parse_id(&id)?)?)
 }
 
 /// Moves the view with its tab, in logical pixels of the main window. The
@@ -608,7 +614,7 @@ pub(crate) fn preview_place(
     id: String,
     bounds: PreviewBounds,
 ) -> Result<(), CommandError> {
-    Ok(previews.place(&id, bounds.into())?)
+    Ok(previews.place(parse_id(&id)?, bounds.into())?)
 }
 
 /// Closes the view and its listener. The tunnel keeps running and no
@@ -619,7 +625,7 @@ pub(crate) async fn preview_close(
     previews: State<'_, Arc<Previews>>,
     id: String,
 ) -> Result<bool, CommandError> {
-    Ok(previews.close(&id).await)
+    Ok(previews.close(parse_id(&id)?).await)
 }
 
 #[cfg(test)]
