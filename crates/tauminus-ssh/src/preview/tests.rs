@@ -501,6 +501,7 @@ fn lingering(host: &Host, linger: Duration) -> Preview {
         closed_rx,
         false,
         Arc::new(Semaphore::new(MAX_PENDING_OPENS)),
+        None,
         Tuning {
             linger,
             ..Tuning::default()
@@ -669,7 +670,7 @@ fn stubbed_on(to: Option<u16>, tuning: Tuning, opens: Arc<Semaphore>) -> (Previe
     let (closed, closed_rx) = watch::channel(false);
     let ledger = Arc::new(Ledger::new(crate::pipe::BUDGET, crate::pipe::STALL));
     let upstream: Arc<dyn Upstream> = Arc::clone(&stub) as Arc<dyn Upstream>;
-    let listener = start_with(upstream, ledger, closed_rx, false, opens, tuning).unwrap();
+    let listener = start_with(upstream, ledger, closed_rx, false, opens, None, tuning).unwrap();
     (Preview { listener, closed }, stub)
 }
 
@@ -956,4 +957,79 @@ async fn a_late_probe_channel_is_closed_and_its_permit_comes_back() {
     .await
     .expect("closed, and the permit is back");
     assert_eq!(closes.load(Ordering::SeqCst), 1);
+}
+
+fn tied_to(host: &Host, rule: watch::Receiver<()>) -> Result<Preview, TunnelError> {
+    let (closed, closed_rx) = watch::channel(false);
+    let upstream = Arc::new(TcpUpstream {
+        host: "127.0.0.1".into(),
+        port: host.port,
+    });
+    let ledger = Arc::new(Ledger::new(crate::pipe::BUDGET, crate::pipe::STALL));
+    let listener = start_with(
+        upstream,
+        ledger,
+        closed_rx,
+        false,
+        Arc::new(Semaphore::new(MAX_PENDING_OPENS)),
+        Some(rule),
+        Tuning::default(),
+    )?;
+    Ok(Preview { listener, closed })
+}
+
+#[tokio::test]
+async fn stopping_the_rule_ends_the_preview_and_its_connections_while_the_connection_stays() {
+    let host = host(Mode::Http).await;
+    let (rule_tx, rule_rx) = watch::channel(());
+    let preview = tied_to(&host, rule_rx).unwrap();
+    let port = preview.listener.port();
+    let mut socket = preview.connect().await;
+    socket.write_all(&preview.get("/")).await.unwrap();
+    let mut reply = vec![0; OK.len()];
+    socket.read_exact(&mut reply).await.unwrap();
+    assert_eq!(reply, OK);
+    // Stop or Apply drops the rule instance's handle; the SSH connection
+    // (`preview.closed` here) stays open.
+    drop(rule_tx);
+    assert_eq!(
+        Preview::read_all(&mut socket).await,
+        b"",
+        "the connection ended"
+    );
+    settle().await;
+    assert!(!*preview.closed.borrow(), "the connection was never closed");
+    assert!(
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_err()
+    );
+    let status = preview.listener.status();
+    assert!(
+        status.ended,
+        "a terminal state for the app to retire the view"
+    );
+    assert_eq!(status.failure, Some(PreviewFailure::TunnelNotRunning));
+}
+
+#[tokio::test]
+async fn a_preview_cannot_start_on_a_rule_instance_that_already_stopped() {
+    let host = host(Mode::Http).await;
+    let (rule_tx, rule_rx) = watch::channel(());
+    drop(rule_tx);
+    let refused = tied_to(&host, rule_rx).err().expect("refused");
+    assert!(matches!(refused, TunnelError::Closed), "{refused}");
+    // A live instance starts, and a second one beside it is independent.
+    let (live_tx, live_rx) = watch::channel(());
+    let preview = tied_to(&host, live_rx).unwrap();
+    let (other_tx, other_rx) = watch::channel(());
+    let other = tied_to(&host, other_rx).unwrap();
+    drop(other_tx);
+    settle().await;
+    assert!(other.listener.status().ended);
+    assert!(
+        !preview.listener.status().ended,
+        "the other instance is untouched"
+    );
+    drop(live_tx);
 }

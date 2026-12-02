@@ -314,6 +314,54 @@ impl crate::ports::SftpPort for FakeSftp {
 }
 
 impl FakeConnection {
+    /// The way to open a preview listener for a rule instance whose stop
+    /// signal is `rule_stop`: as the adapter does, it is refused once the
+    /// instance stopped, and the listener ends, with a terminal state, when
+    /// the instance stops.
+    fn preview_starter(&self, rule_stop: watch::Receiver<()>) -> crate::preview::PreviewStarter {
+        let previews = Arc::clone(&self.previews);
+        let gate = Arc::clone(&self.preview_gate);
+        let pinned = Arc::clone(&self.preview_hold);
+        crate::preview::PreviewStarter::new(move |read_only| {
+            // As the adapter: a preview belongs to its rule instance.
+            if rule_stop.has_changed().is_err() {
+                return Box::pin(async { Err(TunnelError::Closed) });
+            }
+            let mut previews = previews.lock().unwrap();
+            let port = 41_000 + u16::try_from(previews.len()).unwrap();
+            let (status_tx, status) = watch::channel(crate::preview::PreviewStatus::default());
+            let (stop, stopped) = watch::channel(());
+            let (finished_tx, finished) = watch::channel(());
+            let status_tx = Arc::new(status_tx);
+            let mut rule = rule_stop.clone();
+            let ended = Arc::clone(&status_tx);
+            tokio::spawn(async move {
+                while rule.changed().await.is_ok() {}
+                ended.send_modify(|s| {
+                    s.failure = Some(tauminus_domain::PreviewFailure::TunnelNotRunning);
+                    s.ended = true;
+                });
+            });
+            previews.push(FakePreview {
+                port,
+                read_only,
+                stopped,
+                status: Arc::clone(&status_tx),
+                finished: Mutex::new(pinned.load(Ordering::Relaxed).then_some(finished_tx)),
+            });
+            let listener = crate::preview::PreviewListener::new(port, status, stop, finished);
+            let gate = gate.lock().unwrap().clone();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
+                Ok(listener)
+            })
+        })
+    }
+}
+
+impl FakeConnection {
     /// Forwards whose handle is still held.
     pub(crate) fn live_forwards(&self) -> usize {
         self.stops
@@ -408,6 +456,7 @@ impl SshConnection for FakeConnection {
                 },
                 stopped.clone(),
             ));
+            let rule_stop = stopped.clone();
             self.stops.lock().unwrap().push(stopped);
             let (_, finished) = watch::channel(());
             let service = Arc::clone(&self.service);
@@ -424,31 +473,7 @@ impl SshConnection for FakeConnection {
             if forward.kind() != tauminus_domain::ForwardKind::Local {
                 return Ok(handle);
             }
-            let previews = Arc::clone(&self.previews);
-            let gate = Arc::clone(&self.preview_gate);
-            let pinned = Arc::clone(&self.preview_hold);
-            let starter = crate::preview::PreviewStarter::new(move |read_only| {
-                let mut previews = previews.lock().unwrap();
-                let port = 41_000 + u16::try_from(previews.len()).unwrap();
-                let (status_tx, status) = watch::channel(crate::preview::PreviewStatus::default());
-                let (stop, stopped) = watch::channel(());
-                let (finished_tx, finished) = watch::channel(());
-                previews.push(FakePreview {
-                    port,
-                    read_only,
-                    stopped,
-                    status: Arc::new(status_tx),
-                    finished: Mutex::new(pinned.load(Ordering::Relaxed).then_some(finished_tx)),
-                });
-                let listener = crate::preview::PreviewListener::new(port, status, stop, finished);
-                let gate = gate.lock().unwrap().clone();
-                Box::pin(async move {
-                    if let Some(gate) = gate {
-                        gate.notified().await;
-                    }
-                    Ok(listener)
-                })
-            });
+            let starter = self.preview_starter(rule_stop);
             Ok(handle.with_preview(starter))
         })
     }

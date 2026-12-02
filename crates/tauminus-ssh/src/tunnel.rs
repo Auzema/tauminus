@@ -252,6 +252,7 @@ pub(crate) async fn start(
         Forward::Local { to, .. } => Some(crate::preview::starter(
             Arc::clone(&rule.connection),
             to.clone(),
+            rule.stop.clone(),
         )),
         _ => None,
     };

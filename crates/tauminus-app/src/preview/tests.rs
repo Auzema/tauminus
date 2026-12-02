@@ -1035,3 +1035,77 @@ async fn a_probe_that_never_answers_delays_neither_the_failure_nor_the_retiremen
         "it was asked"
     );
 }
+
+async fn retired(rig: &Rig, was: usize) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while rig.previews.list().len() >= was {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the view was retired");
+}
+
+#[tokio::test]
+async fn stopping_the_rule_retires_its_preview_while_the_connection_stays_open() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let stopped = rig.connection().previews.lock().unwrap()[0].stopped.clone();
+    assert!(
+        rig.forwards
+            .stop(&rig.login.host, &ForwardId::parse("web").unwrap())
+    );
+    retired(&rig, 1).await;
+    assert!(rig.host.calls().contains(&"close preview-1".to_owned()));
+    assert!(stopped.has_changed().is_err(), "its listener closed");
+    assert!(
+        crate::ports::SshConnection::is_open(&*rig.connection()),
+        "the shared connection stays open"
+    );
+    assert!(
+        rig.events
+            .lock()
+            .unwrap()
+            .contains(&PreviewEvent::Failed(PreviewFailure::TunnelNotRunning))
+    );
+    // The rule is gone, so there is nothing to preview.
+    let error = rig
+        .previews
+        .open(rig.request("p1", "web"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PreviewError::TunnelNotRunning), "{error}");
+}
+
+#[tokio::test]
+async fn apply_replacing_the_rule_retires_the_old_preview_and_a_new_one_works() {
+    let rig = rig();
+    let rule = local("web");
+    rig.start(&rule).await;
+    let old = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let ticket = rig.forwards.ticket(&rig.login.host, &rule.id);
+    rig.forwards
+        .apply(&rig.login, &rule, ticket, prompter())
+        .await
+        .unwrap();
+    retired(&rig, 1).await;
+    assert!(!rig.previews.close(old.id).await, "the old one is gone");
+    let new = rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    assert_ne!(new.id, old.id);
+    assert_eq!(rig.previews.list().len(), 1);
+    // The new preview is on the new rule instance's listener.
+    assert_eq!(rig.connection().previews.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_start_against_an_instance_that_already_stopped_is_refused() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    let id = ForwardId::parse("web").unwrap();
+    let source = rig.forwards.preview_source(&rig.login.host, &id).unwrap();
+    rig.forwards.stop(&rig.login.host, &id);
+    let error = source.starter.start(false).await.unwrap_err();
+    assert!(matches!(error, TunnelError::Closed), "{error}");
+    assert!(rig.connection().previews.lock().unwrap().is_empty());
+}

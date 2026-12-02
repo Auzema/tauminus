@@ -160,18 +160,27 @@ impl Upstream for TcpUpstream {
 }
 
 /// The way to open a preview listener for a local rule's destination, over
-/// the rule's own connection.
-pub(crate) fn starter(connection: Arc<Connection>, to: Destination) -> PreviewStarter {
+/// the rule's own connection. `rule_stop` is the stop signal of this rule
+/// instance, the one its tunnel listener watches: the preview ends with it,
+/// so a rule that is stopped, replaced by Apply or removed takes its previews
+/// with it while the shared connection stays open. A start on an instance
+/// that is already stopped is refused.
+pub(crate) fn starter(
+    connection: Arc<Connection>,
+    to: Destination,
+    rule_stop: watch::Receiver<()>,
+) -> PreviewStarter {
     let closed = connection.closed_watch();
     let ledger = Arc::clone(&connection.ledger);
     let opens = Arc::clone(&connection.preview_opens);
     let upstream: Arc<dyn Upstream> = Arc::new(SshUpstream { connection, to });
     PreviewStarter::new(move |read_only| {
-        let (upstream, ledger, closed, opens) = (
+        let (upstream, ledger, closed, opens, rule_stop) = (
             Arc::clone(&upstream),
             Arc::clone(&ledger),
             closed.clone(),
             Arc::clone(&opens),
+            rule_stop.clone(),
         );
         Box::pin(async move {
             start_with(
@@ -180,6 +189,7 @@ pub(crate) fn starter(connection: Arc<Connection>, to: Destination) -> PreviewSt
                 closed,
                 read_only,
                 opens,
+                Some(rule_stop),
                 Tuning::default(),
             )
         })
@@ -221,6 +231,7 @@ pub async fn start_local_preview(
         closed,
         read_only,
         Arc::new(Semaphore::new(MAX_PENDING_OPENS)),
+        None,
         Tuning::default(),
     )?;
     tokio::spawn({
@@ -314,27 +325,41 @@ fn start(
         closed,
         read_only,
         opens,
+        None,
         Tuning::default(),
     )
 }
 
 /// Binds and serves. `opens` is the budget of upstream opens in flight, one
-/// per SSH connection and so shared by every listener on it.
+/// per SSH connection and so shared by every listener on it. `rule_stop` is
+/// the stop signal of the rule instance the preview belongs to, when there
+/// is one.
 fn start_with(
     upstream: Arc<dyn Upstream>,
     ledger: Arc<Ledger>,
     closed: watch::Receiver<bool>,
     read_only: bool,
     opens: Arc<Semaphore>,
+    rule_stop: Option<watch::Receiver<()>>,
     tuning: Tuning,
 ) -> Result<PreviewListener, TunnelError> {
+    // A rule instance that already stopped has nothing to preview.
+    if rule_stop
+        .as_ref()
+        .is_some_and(|stop| stop.has_changed().is_err())
+    {
+        return Err(TunnelError::Closed);
+    }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let listener = bind_one(address).map_err(|source| bind_error(address, source))?;
     let port = listener
         .local_addr()
         .map_err(|source| bind_error(address, source))?
         .port();
-    let (stop_tx, stop) = watch::channel(());
+    // What the listener and its connections watch. It closes when the
+    // handle is dropped or the rule instance stops, whichever is first.
+    let (stop_tx, handle_stop) = watch::channel(());
+    let (inner_tx, stop) = watch::channel(());
     let (status_tx, status) = watch::channel(PreviewStatus::default());
     let (finished_tx, finished) = watch::channel(());
     let shared = Arc::new(Shared {
@@ -351,8 +376,40 @@ fn start_with(
         closed,
         _finished: Arc::new(finished_tx),
     });
+    tokio::spawn(follow_stops(
+        Arc::clone(&shared),
+        handle_stop,
+        rule_stop,
+        inner_tx,
+    ));
     tokio::spawn(accept_loop(shared, listener));
     Ok(PreviewListener::new(port, status, stop_tx, finished))
+}
+
+/// Ends the listener and every connection when its handle is dropped or its
+/// rule instance stops. The rule ending is a terminal state the app retires
+/// the view on, whatever opens are outstanding.
+async fn follow_stops(
+    shared: Arc<Shared>,
+    mut handle_stop: watch::Receiver<()>,
+    rule_stop: Option<watch::Receiver<()>>,
+    inner: watch::Sender<()>,
+) {
+    let rule_ended = async {
+        match rule_stop {
+            // The sender is only ever dropped, never sent on.
+            Some(mut rule) => while rule.changed().await.is_ok() {},
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        _ = handle_stop.changed() => {}
+        () = rule_ended => {
+            shared.failed(PreviewFailure::TunnelNotRunning);
+            shared.status.send_modify(|s| s.ended = true);
+        }
+    }
+    drop(inner);
 }
 
 async fn accept_loop(shared: Arc<Shared>, listener: tokio::net::TcpListener) {
