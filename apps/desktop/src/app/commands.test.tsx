@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ACTIONS } from "@/features/keymap/keymap.ts";
+import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+
+import { CommandRegistry } from "./commands.ts";
+import { AppShell } from "./shell.ts";
+
+const shells: AppShell[] = [];
+afterEach(() => {
+  for (const made of shells.splice(0)) made.dispose();
+});
+
+/** A shell with no optional backend: sync, history, files and the rest are absent. */
+function bare(): AppShell {
+  const made = new AppShell({
+    sessions: fakeSessions,
+    hosts: fakeHosts(),
+    vault: fakeVault(),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  shells.push(made);
+  return made;
+}
+
+const stub = (id: string, available?: () => string | undefined, run = () => {}) => ({
+  id,
+  label: id,
+  keywords: [],
+  group: "App" as const,
+  ...(available ? { available } : {}),
+  run,
+});
+
+describe("CommandRegistry", () => {
+  it("runs an available command", () => {
+    const registry = new CommandRegistry();
+    const run = vi.fn<() => void>();
+    registry.register(stub("a", undefined, run));
+    expect(registry.run("a")).toEqual({ status: "ran" });
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("returns the reason of an unavailable command and does not run it", () => {
+    const registry = new CommandRegistry();
+    const run = vi.fn<() => void>();
+    registry.register(stub("a", () => "Connect a host first", run));
+    expect(registry.run("a")).toEqual({
+      status: "unavailable",
+      reason: "Connect a host first",
+    });
+    expect(registry.unavailableReason("a")).toBe("Connect a host first");
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("reads availability again on every run", () => {
+    const registry = new CommandRegistry();
+    let reason: string | undefined = "not yet";
+    const run = vi.fn<() => void>();
+    registry.register(stub("a", () => reason, run));
+    registry.run("a");
+    reason = undefined;
+    registry.run("a");
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("reports an unknown id, and refuses a second command under one id", () => {
+    const registry = new CommandRegistry();
+    expect(registry.run("nope")).toEqual({ status: "unknown" });
+    registry.register(stub("a"));
+    expect(() => registry.register(stub("a"))).toThrow(/registered twice/u);
+  });
+
+  it("logs a failing async handler and still reports ran", async () => {
+    const registry = new CommandRegistry();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    registry.register({
+      ...stub("a"),
+      run: () => Promise.reject(new Error("boom")),
+    });
+    expect(registry.run("a")).toEqual({ status: "ran" });
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    warn.mockRestore();
+  });
+});
+
+describe("the shell's commands", () => {
+  it("registers every former keymap action under its own id", () => {
+    const app = bare();
+    const missing = ACTIONS.filter((action) => !app.commands.has(action));
+    expect(missing).toEqual([]);
+    expect(ACTIONS).toHaveLength(48);
+  });
+
+  it("gives every command a label, and lists the legacy dialogs under Host tools", () => {
+    const app = bare();
+    for (const command of app.commands.list()) expect(command.label.length).toBeGreaterThan(0);
+    const hostTools = app.commands
+      .list()
+      .filter((c) => c.group === "Host tools")
+      .map((c) => c.id);
+    expect(hostTools).toEqual(
+      expect.arrayContaining([
+        "ssh.connect",
+        "vault.open",
+        "sync.open",
+        "history.open",
+        "forwards.open",
+        "files.open",
+        "snippets.open",
+        "workspaces.open",
+        "serial.open",
+        "recordings.open",
+        "triggers.open",
+        "captures.open",
+      ]),
+    );
+  });
+
+  it("opens a legacy dialog through the bridge", () => {
+    const app = bare();
+    expect(app.commands.run("workspaces.open")).toEqual({ status: "ran" });
+    expect(app.legacy.isOpen("workspaces")).toBe(true);
+    expect(app.legacy.anyOpen()).toBe(true);
+    app.legacy.close("workspaces");
+    expect(app.legacy.anyOpen()).toBe(false);
+  });
+
+  it("does not open a dialog whose backend this window lacks, and says why", () => {
+    const app = bare();
+    expect(app.commands.run("sync.open")).toEqual({
+      status: "unavailable",
+      reason: "Sync is not available in this window",
+    });
+    expect(app.legacy.isOpen("sync")).toBe(false);
+    expect(app.commands.run("serial.open").status).toBe("unavailable");
+    expect(app.legacy.isOpen("serial")).toBe(false);
+  });
+
+  it("does not act on a tab that is not there", () => {
+    const app = bare();
+    expect(app.commands.run("tab.close")).toEqual({
+      status: "unavailable",
+      reason: "No tab is open",
+    });
+    expect(app.commands.run("pane.splitRight").status).toBe("unavailable");
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(0);
+    expect(app.commands.run("tab.new")).toEqual({ status: "ran" });
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
+    expect(app.commands.run("pane.splitRight")).toEqual({ status: "ran" });
+  });
+
+  it("says why a file view needs a saved host", () => {
+    const app = bare();
+    app.commands.run("tab.new");
+    expect(app.commands.unavailableReason("files.open")).toMatch(/not available/u);
+  });
+
+  it("tells the app menu's three entries apart: start screen and settings wait, with reasons", () => {
+    const app = bare();
+    expect(app.commands.run("app.startScreen")).toEqual({
+      status: "unavailable",
+      reason: expect.stringContaining("M2-15"),
+    });
+    expect(app.commands.get("app.settings")?.label).toBe("Settings");
+    expect(app.commands.get("app.quit")?.label).toBe("Quit Tauminus");
+  });
+
+  it("shows the reason for a key that cannot run, and keeps the key's default off", () => {
+    const app = bare();
+    const event = new KeyboardEvent("keydown", {
+      key: "w",
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(app.handleKey(event)).toBe(true);
+    expect(event.defaultPrevented).toBe(true);
+    expect(app.hosts.getSnapshot().notice).toBe("No tab is open");
+  });
+});

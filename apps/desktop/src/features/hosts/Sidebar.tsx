@@ -217,6 +217,7 @@ export function Sidebar({
         />
         <input
           type="search"
+          data-autofocus
           aria-label="Search hosts"
           placeholder="Search name, address, tag"
           value={query}

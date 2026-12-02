@@ -1,0 +1,249 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useEffect, useSyncExternalStore } from "react";
+
+import { type MenuEntry } from "@/design/Menu.tsx";
+import { Power, Settings, StartScreen } from "@/design/icons.tsx";
+import { layerOpen } from "@/design/focus.ts";
+import { TooltipLayer } from "@/design/Tooltip.tsx";
+import { Sidebar } from "@/features/hosts/Sidebar.tsx";
+import { displayChord } from "@/features/keymap/keymap.ts";
+import { PaneTree } from "@/features/workspace/PaneTree.tsx";
+import { TabBar } from "@/features/workspace/TabBar.tsx";
+import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
+import type { HostView } from "@/ipc/index.ts";
+
+import { CommandPalette } from "./CommandPalette.tsx";
+import { Frame, useFrame } from "./Frame.tsx";
+import { statusHostOf } from "./frame.ts";
+import { Icon } from "./icons.tsx";
+import { LegacyDialogs } from "./LegacyDialogs.tsx";
+import type { AppShell } from "./shell.ts";
+
+/** The reason the Inspector's toggle is off until the Inspector exists. */
+const NO_INSPECTOR = "The Inspector arrives with M7-03";
+
+/**
+ * The window's content: the frame, its sidebar, the tab bar and panes in the
+ * work area, the palette and the old dialogs. The shell and every terminal
+ * live outside React, so mounting this twice, as StrictMode does, opens and
+ * closes no session.
+ */
+export function Root({ shell }: { shell: AppShell }) {
+  const { workspace } = shell;
+  const { tabs, activeTabId } = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
+  const active = tabs.find((tab) => tab.id === activeTabId);
+  // The compiler caches a call on `workspace` that no hook reads, so the focused pane is read through the store.
+  const focusedSpec = useSyncExternalStore(workspace.subscribe, () => workspace.focusedSpec());
+  const { sidebarOpen } = useSyncExternalStore(shell.subscribe, shell.getState);
+  // Typing and clicking keep an open vault from locking. Capture phase: the
+  // terminal handles its keys before they would bubble here.
+  useEffect(() => {
+    const onActivity = () => shell.vault.activity();
+    // The vault may have locked itself while the window was in the background.
+    const onFocus = () => {
+      shell.vault.refresh().catch((error: unknown) => console.warn("vault status failed", error));
+    };
+    onFocus();
+    window.addEventListener("keydown", onActivity, true);
+    window.addEventListener("pointerdown", onActivity, true);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("keydown", onActivity, true);
+      window.removeEventListener("pointerdown", onActivity, true);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [shell]);
+
+  // Shortcuts that arrive while focus is outside a terminal, such as on the tab bar.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const modal = shell.getState().paletteOpen || shell.legacy.anyOpen();
+      // A dialog, sheet, menu or listbox from the design primitives owns the keyboard.
+      if (!event.defaultPrevented && !modal && !layerOpen()) {
+        shell.handleKey(event);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shell]);
+
+  const chord = (action: Parameters<typeof shell.keymap.chords>[0]) => {
+    const first = shell.keymap.chords(action)[0];
+    return first ? displayChord(first, shell.platform) : "";
+  };
+
+  // Built each render: an entry's availability is read when it is built.
+  const menu: MenuEntry[] = [
+    appEntry(shell, "app.startScreen", <StartScreen />),
+    appEntry(shell, "app.settings", <Settings />),
+    "sep",
+    appEntry(shell, "app.quit", <Power />),
+  ];
+
+  return (
+    <>
+      <Frame
+        status={statusHostOf(focusedSpec)}
+        sidebarOpen={sidebarOpen}
+        onSidebarOpenChange={(open) => shell.setSidebarOpen(open)}
+        menu={menu}
+        onSearch={() => shell.setPaletteOpen(true)}
+        onDismiss={() => shell.focusActivePane()}
+        inspectorReason={NO_INSPECTOR}
+        shortcuts={{
+          sidebar: chord("hosts.toggle"),
+          palette: chord("palette.open"),
+        }}
+        banner={shell.updates && <UpdateBanner store={shell.updates} />}
+        sidebar={<HostSidebar shell={shell} />}
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          {/* The old tab bar stays above the work area until M2-09. */}
+          <TabBar
+            workspace={workspace}
+            tabs={tabs}
+            activeTabId={activeTabId}
+            newTabHint={`New tab (${chord("tab.new")})`}
+          />
+          <div className="min-h-0 flex-1">
+            {active ? (
+              <PaneTree
+                key={active.id}
+                workspace={workspace}
+                broadcast={shell.broadcast}
+                tab={active}
+                onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
+                {...(shell.sync
+                  ? {
+                      onReview: (retry: () => void, host: string | undefined) =>
+                        shell.reviewSyncThen(retry, host),
+                    }
+                  : {})}
+              />
+            ) : (
+              <EmptyState shell={shell} chord={chord} />
+            )}
+          </div>
+        </div>
+      </Frame>
+      <CommandPalette shell={shell} />
+      <LegacyDialogs shell={shell} />
+      <TooltipLayer />
+    </>
+  );
+}
+
+const noSubscribe = (): (() => void) => () => {};
+
+/** The saved hosts, in the frame's sidebar slot. */
+function HostSidebar({ shell }: { shell: AppShell }) {
+  const { dismiss } = useFrame();
+  const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
+  const snippets = useSyncExternalStore(
+    shell.snippets?.subscribe ?? noSubscribe,
+    // Only a loaded library: an empty one would show every startup snippet as deleted.
+    () => {
+      const state = shell.snippets?.getSnapshot();
+      return state?.loaded ? state.snippets : undefined;
+    },
+  );
+  const highlightSets = useSyncExternalStore(
+    shell.triggers?.subscribe ?? noSubscribe,
+    // Only a loaded library: an empty one would show every set as deleted.
+    () => {
+      const state = shell.triggers?.getSnapshot();
+      return state?.loaded ? state.sets : undefined;
+    },
+  );
+  return (
+    <Sidebar
+      store={shell.hosts}
+      onConnect={(host: HostView) => {
+        shell.connectHost(host);
+        // A sheet covers the terminal, so connecting puts it away.
+        dismiss();
+      }}
+      onOpenVault={() => shell.legacy.open("vault")}
+      {...(shell.sync ? { onOpenSync: () => shell.legacy.open("sync") } : {})}
+      {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
+      identities={vault.identities}
+      snippets={snippets}
+      highlightSets={highlightSets}
+      className="min-h-0 w-full flex-1 border-r"
+    />
+  );
+}
+
+/** An app menu entry for a registered command: it runs it, or shows why it cannot. */
+function appEntry(shell: AppShell, id: string, icon: React.ReactNode): MenuEntry {
+  const command = shell.commands.get(id);
+  if (!command) throw new Error(`command ${id} is not registered`);
+  // Read when the menu opens: the menu is built per render, availability is not cached.
+  const reason = shell.commands.unavailableReason(id);
+  return {
+    label: command.label,
+    icon,
+    ...(reason === undefined ? { run: () => shell.commands.run(id) } : { reason }),
+  };
+}
+
+/** What the window shows with every tab closed: the ways to start. */
+function EmptyState({
+  shell,
+  chord,
+}: {
+  shell: AppShell;
+  chord: (action: "tab.new" | "ssh.connect" | "palette.open") => string;
+}) {
+  const rows = [
+    {
+      label: "New tab",
+      icon: "terminal",
+      hint: chord("tab.new"),
+      run: "tab.new",
+    },
+    {
+      label: "Connect to host",
+      icon: "plug",
+      hint: chord("ssh.connect"),
+      run: "ssh.connect",
+    },
+    {
+      label: "All commands",
+      icon: "command",
+      hint: chord("palette.open"),
+      run: "palette.open",
+    },
+  ] as const;
+  return (
+    <div className="flex h-full flex-col items-center justify-center p-6">
+      <div className="w-full max-w-sm">
+        <div className="mb-5 flex items-center gap-3">
+          <span className="flex size-10 items-center justify-center rounded-xl border border-line-strong bg-surface-2 font-mono text-lg font-semibold text-accent">
+            τ
+          </span>
+          <div>
+            <p className="font-semibold">No open terminals.</p>
+            <p className="text-[13px] text-muted">Open a shell here or on a saved host.</p>
+          </div>
+        </div>
+        <div className="flex flex-col gap-1">
+          {rows.map((row) => (
+            <button
+              key={row.label}
+              type="button"
+              onClick={() => shell.commands.run(row.run)}
+              className="group flex h-11 items-center gap-3 rounded-lg border border-line bg-surface-1 px-3 text-left text-[13px] font-medium transition-colors hover:border-line-strong hover:bg-surface-2"
+            >
+              <Icon name={row.icon} className="size-4 text-muted group-hover:text-accent" />
+              <span className="flex-1">{row.label}</span>
+              {row.hint && <kbd className="kbd">{row.hint}</kbd>}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

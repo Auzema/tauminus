@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import {
-  type Action,
   type Keymap,
   type Platform,
   buildKeymap,
@@ -32,7 +31,6 @@ import type { FiredBatch, TriggerSource } from "@/features/terminal/trigger-watc
 import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { HighlightSource } from "@/features/terminal/highlighter.ts";
 import type {
-  ImportKind,
   FilesClient,
   ForwardsClient,
   HistoryClient,
@@ -44,7 +42,6 @@ import type {
   RecordingsClient,
   SerialClient,
   SerialSpec,
-  SnippetView,
   SnippetsClient,
   SyncClient,
   TabWindowView,
@@ -59,7 +56,9 @@ import type {
 } from "@/ipc/index.ts";
 import { SessionCommandError } from "@/ipc/index.ts";
 
-import { type ThemePreference, applyTheme, loadTheme, nextTheme, saveTheme } from "./theme.ts";
+import { CommandRegistry, registerCommands } from "./commands.ts";
+import { LegacyBridge } from "./legacy-bridge.ts";
+import { type ThemePreference, applyTheme, loadTheme, saveTheme } from "./theme.ts";
 
 const KEYMAP_STORAGE_KEY = "tauminus.keymap";
 /** How long keys typed after a broadcast line wait for a prompt to show. */
@@ -71,98 +70,22 @@ const NOTICE_CHARS = 160;
 const ENDS_SECRET = /[\r\n\u0003\u0004]/u;
 const SIDEBAR_STORAGE_KEY = "tauminus.sidebar";
 
-export const ACTION_LABELS: Record<Action, string> = {
-  "palette.open": "Show all commands",
-  "tab.new": "New tab",
-  "tab.close": "Close tab",
-  "tab.next": "Next tab",
-  "tab.previous": "Previous tab",
-  "tab.moveLeft": "Move tab left",
-  "tab.moveRight": "Move tab right",
-  "pane.splitRight": "Split pane right",
-  "pane.splitDown": "Split pane down",
-  "pane.close": "Close pane",
-  "pane.focusLeft": "Focus pane on the left",
-  "pane.focusRight": "Focus pane on the right",
-  "pane.focusUp": "Focus pane above",
-  "pane.focusDown": "Focus pane below",
-  "terminal.copy": "Copy selection",
-  "terminal.paste": "Paste",
-  "terminal.clear": "Clear scrollback",
-  "theme.cycle": "Switch theme (system, light, dark)",
-  "ssh.connect": "Connect to SSH host",
-  "hosts.toggle": "Show or hide saved hosts",
-  "hosts.import": "Import hosts from ~/.ssh/config",
-  "hosts.importPutty": "Import hosts from PuTTY on this computer",
-  "hosts.importPuttyExport": "Import hosts from a PuTTY .reg export",
-  "hosts.importMobaXterm": "Import hosts from MobaXterm",
-  "hosts.importSecureCrt": "Import hosts from SecureCRT",
-  "hosts.importCsv": "Import hosts from a CSV file",
-  "vault.open": "Open the vault",
-  "vault.lock": "Lock the vault",
-  "sync.open": "Sync hosts and snippets with other devices",
-  "history.open": "Search the command history",
-  "forwards.open": "Port forwarding",
-  "files.open": "Files on this host (SFTP)",
-  "snippets.open": "Snippets",
-  "broadcast.toggle": "Broadcast input: add or remove this pane",
-  "broadcast.tab": "Broadcast input to every pane in this tab",
-  "broadcast.off": "Stop broadcasting input",
-  "workspaces.open": "Workspaces: save or open a set of tabs",
-  "serial.open": "Open a serial port",
-  "recording.toggle": "Record this pane, or stop recording it",
-  "recordings.open": "Recordings: play back recorded sessions",
-  "triggers.open": "Highlight sets and triggers",
-  "captures.open": "Captured lines: what trigger rules kept",
-  "terminal.fillPassword": "Type this host's password at its prompt",
-  "terminal.complete": "Complete the command being typed",
-  "tmux.newWindow": "New tmux window",
-  "tmux.detach": "Detach from tmux, leaving its windows running",
-  "updates.check": "Check for updates",
-  "updates.auto": "Check for updates at start: turn on or off",
-};
-
 interface ShellState {
   paletteOpen: boolean;
-  connectOpen: boolean;
-  vaultOpen: boolean;
-  syncOpen: boolean;
-  historyOpen: boolean;
-  forwardsOpen: boolean;
-  snippetsOpen: boolean;
-  workspacesOpen: boolean;
-  serialOpen: boolean;
-  recordingsOpen: boolean;
-  triggersOpen: boolean;
-  capturesOpen: boolean;
-  /**
-   * A snippet waiting for its placeholders to be filled in, and the saved
-   * hosts to run it on, if it runs on hosts rather than the focused pane.
-   */
-  snippetToFill: { snippet: SnippetView; hosts: readonly string[] | undefined } | undefined;
-  /** A snippet waiting for the hosts to run it on. */
-  snippetHosts: SnippetView | undefined;
-  /** The host whose files are open, if any. */
-  files: { host: HostView; store: FilesStore } | undefined;
   sidebarOpen: boolean;
   theme: ThemePreference;
 }
 
-/** The palette's import commands, and the source each reads. */
-const IMPORT_ACTIONS = {
-  "hosts.importPutty": "putty",
-  "hosts.importPuttyExport": "puttyExport",
-  "hosts.importMobaXterm": "mobaXterm",
-  "hosts.importSecureCrt": "secureCrt",
-  "hosts.importCsv": "csv",
-} as const satisfies Record<string, ImportKind>;
-
 /**
- * The app outside React: the workspace, the keymap, and UI state that
- * shortcuts change. One `run` dispatches every action, whether it came from a
- * key, the palette, or a button.
+ * The app outside React: the workspace and its terminals, the stores, the
+ * keymap, and UI state that shortcuts change. Every action, whether from a
+ * key, the palette, the menu or a button, runs through `commands`.
  */
 export class AppShell {
+  /** Every command, keyed by id; see `commands.ts`. */
+  readonly commands = new CommandRegistry();
+  /** The old dialogs, until M9-12. */
+  readonly legacy: LegacyBridge;
   readonly workspace: Workspace<TerminalController, SessionSpec>;
   readonly hosts: HostsStore;
   readonly vault: VaultStore;
@@ -195,7 +118,8 @@ export class AppShell {
   readonly recordings: RecordingsClient | undefined;
   /** Files hosts send with `sz`, for every pane. */
   readonly zmodem: ZmodemHub | undefined;
-  readonly #tmuxClient: TmuxClient | undefined;
+  /** tmux control sessions, when this window can reach them. */
+  readonly tmux: TmuxClient | undefined;
   /** tmux sessions shown as tabs: each control client's host, and the pane showing each window. */
   readonly #tmux = new Map<
     number,
@@ -204,7 +128,11 @@ export class AppShell {
   /** Settles once a host pane's session is up and its startup snippets typed. */
   readonly #ready = new WeakMap<
     TerminalController,
-    { promise: Promise<boolean>; done: (ran: boolean) => void; settled: boolean }
+    {
+      promise: Promise<boolean>;
+      done: (ran: boolean) => void;
+      settled: boolean;
+    }
   >();
   /** When each kind of skipped-input notice was last shown, so each shows at most every 2 s. */
   readonly #heldBackAt = new Map<string, number>();
@@ -222,7 +150,12 @@ export class AppShell {
    */
   readonly #held = new Map<
     PaneId,
-    { keys: string[]; timer: ReturnType<typeof setTimeout>; secret: boolean; stop: () => void }
+    {
+      keys: string[];
+      timer: ReturnType<typeof setTimeout>;
+      secret: boolean;
+      stop: () => void;
+    }
   >();
   /** False from each start of a host pane's session until its startup snippets are typed. */
   readonly #startupTyped = new WeakMap<TerminalController, boolean>();
@@ -302,26 +235,26 @@ export class AppShell {
     this.serial = options.serial;
     this.recordings = options.recordings;
     this.zmodem = options.zmodem ? new ZmodemHub(options.zmodem) : undefined;
-    this.#tmuxClient = options.tmux;
+    this.tmux = options.tmux;
     this.#state = {
       paletteOpen: false,
-      connectOpen: false,
-      vaultOpen: false,
-      syncOpen: false,
-      historyOpen: false,
-      forwardsOpen: false,
-      snippetsOpen: false,
-      workspacesOpen: false,
-      serialOpen: false,
-      recordingsOpen: false,
-      triggersOpen: false,
-      capturesOpen: false,
-      snippetToFill: undefined,
-      snippetHosts: undefined,
-      files: undefined,
       sidebarOpen: readFlag(options.storage, SIDEBAR_STORAGE_KEY, true),
       theme: loadTheme(options.storage),
     };
+    this.legacy = new LegacyBridge(() => this.focusActivePane());
+    this.legacy.whenClosed("sync", () => {
+      this.#afterReview = undefined;
+    });
+    this.legacy.whenClosed("vault", () => {
+      this.#afterUnlock = undefined;
+    });
+    // Loaded at start and kept current by each change; a failed load retries.
+    this.legacy.whenOpened("snippets", () => {
+      if (!this.snippets?.getSnapshot().loaded) void this.snippets?.load();
+    });
+    this.legacy.whenOpened("triggers", () => {
+      if (!this.triggers?.getSnapshot().loaded) void this.triggers?.load();
+    });
     applyTheme(options.root, this.#state.theme);
     // Under "system" the OS can switch light and dark at any time; the
     // terminals re-read their colors then, as they do for a chosen theme.
@@ -409,6 +342,7 @@ export class AppShell {
       }
       for (const pane of this.#secret.keys()) if (!open.has(pane)) this.#secret.delete(pane);
     });
+    registerCommands(this);
   }
 
   readonly #storage: Storage | undefined;
@@ -431,36 +365,23 @@ export class AppShell {
       return false;
     }
     event.preventDefault();
-    this.run(action);
+    const result = this.commands.run(action);
+    if (result.status === "unavailable") this.hosts.notify(result.reason);
     return true;
   }
 
   setPaletteOpen(open: boolean): void {
     if (this.#state.paletteOpen !== open) {
       this.#set({ ...this.#state, paletteOpen: open });
-      if (!open) this.#focusActivePane();
+      if (!open) this.focusActivePane();
     }
-  }
-
-  setConnectOpen(open: boolean): void {
-    if (this.#state.connectOpen !== open) {
-      this.#set({ ...this.#state, connectOpen: open });
-      if (!open) this.#focusActivePane();
-    }
-  }
-
-  setSyncOpen(open: boolean): void {
-    if (this.#state.syncOpen === open) return;
-    if (!open) this.#afterReview = undefined;
-    this.#set({ ...this.#state, syncOpen: open });
-    if (!open) this.#focusActivePane();
   }
 
   /** Shows the hosts other devices changed, then runs `retry` once the
    * user accepts `host`, or any host when it is not known. */
   reviewSyncThen(retry: () => void, host?: string): void {
     this.#afterReview = { retry, host };
-    this.setSyncOpen(true);
+    this.legacy.open("sync");
   }
 
   /** The sync dialog accepted `hosts`: run what waited for one of them. */
@@ -468,41 +389,28 @@ export class AppShell {
     const after = this.#afterReview;
     if (!after || hosts.length === 0) return;
     if (after.host !== undefined && !hosts.includes(after.host)) return;
-    this.setSyncOpen(false);
+    this.legacy.close("sync");
     after.retry();
-  }
-
-  setHistoryOpen(open: boolean): void {
-    if (this.#state.historyOpen === open) return;
-    this.#set({ ...this.#state, historyOpen: open });
-    if (!open) this.#focusActivePane();
   }
 
   /** Opens the files of a saved host, closing any others first. */
   openFiles(host: HostView): void {
     if (!this.files) return;
-    this.#state.files?.store.close();
+    this.legacy.getState().files?.store.close();
     const store = new FilesStore(this.files, host.id, (retry) => this.unlockVaultThen(retry));
-    this.#set({ ...this.#state, files: { host, store } });
+    this.legacy.change({ files: { host, store } });
     void store.open();
   }
 
   closeFiles(): void {
-    this.#state.files?.store.close();
-    this.#set({ ...this.#state, files: undefined });
-    this.#focusActivePane();
-  }
-
-  setForwardsOpen(open: boolean): void {
-    if (this.#state.forwardsOpen === open) return;
-    this.#set({ ...this.#state, forwardsOpen: open });
-    if (!open) this.#focusActivePane();
+    this.legacy.getState().files?.store.close();
+    this.legacy.change({ files: undefined });
   }
 
   /** Starts or stops a saved rule, with the forwarding list open to show it. */
   toggleForward(hostId: string, ruleId: string): void {
     if (!this.forwards) return;
-    this.setForwardsOpen(true);
+    this.legacy.open("forwards");
     void this.forwards.toggle(hostId, ruleId);
   }
 
@@ -567,7 +475,7 @@ export class AppShell {
   }
 
   /** The control client the focused pane shows a window of, if any. */
-  #focusedTmux(): number | undefined {
+  focusedTmux(): number | undefined {
     const pane = this.workspace.activeTab?.focused;
     if (!pane) return undefined;
     const spec = this.workspace.focusedSpec();
@@ -579,26 +487,21 @@ export class AppShell {
     return undefined;
   }
 
+  /** The saved host the focused pane opened over SSH or Mosh, if any. */
+  focusedHost(): HostView | undefined {
+    const spec = this.workspace.focusedSpec();
+    return spec?.kind === "host" || spec?.kind === "mosh"
+      ? this.hosts.getSnapshot().view.hosts.find((h) => h.id === spec.hostId)
+      : undefined;
+  }
+
   /** The focused pane types its host's password, after an unlock if need be. */
-  #fillPassword(): void {
-    const controller = this.#activeController();
+  fillPassword(): void {
+    const controller = this.activeController();
     if (!controller) return;
     void controller.fillPassword().then((outcome) => {
       if (outcome === "locked") this.unlockVaultThen(() => void controller.fillPassword());
     });
-  }
-
-  setCapturesOpen(open: boolean): void {
-    if (this.#state.capturesOpen === open) return;
-    this.#set({ ...this.#state, capturesOpen: open });
-    if (!open) this.#focusActivePane();
-  }
-
-  setTriggersOpen(open: boolean): void {
-    if (this.#state.triggersOpen === open) return;
-    if (open && !this.triggers?.getSnapshot().loaded) void this.triggers?.load();
-    this.#set({ ...this.#state, triggersOpen: open });
-    if (!open) this.#focusActivePane();
   }
 
   /**
@@ -689,14 +592,6 @@ export class AppShell {
     this.workspace.forEachTerminal((controller) => controller.refreshHighlights());
   }
 
-  setSnippetsOpen(open: boolean): void {
-    if (this.#state.snippetsOpen === open) return;
-    // Loaded at start and kept current by each change; a failed load retries.
-    if (open && !this.snippets?.getSnapshot().loaded) void this.snippets?.load();
-    this.#set({ ...this.#state, snippetsOpen: open });
-    if (!open) this.#focusActivePane();
-  }
-
   /**
    * Runs a snippet in the focused pane, or on `hosts` when given, asking
    * first for its placeholders.
@@ -704,12 +599,17 @@ export class AppShell {
   chooseSnippet(id: string, hosts?: readonly string[]): void {
     const snippet = this.snippets?.find(id);
     if (!snippet) return;
-    const closed = { ...this.#state, snippetsOpen: false, snippetHosts: undefined };
+    // The form opened next focuses itself; the pane must not take the keyboard first.
+    const closed = {
+      close: ["snippets"],
+      snippetHosts: undefined,
+      refocus: false,
+    } as const;
     if (snippet.variables.length > 0) {
-      this.#set({ ...closed, snippetToFill: { snippet, hosts } });
+      this.legacy.change({ ...closed, snippetToFill: { snippet, hosts } });
       return;
     }
-    this.#set(closed);
+    this.legacy.change(closed);
     void this.runSnippet(id, {}, hosts);
   }
 
@@ -717,19 +617,21 @@ export class AppShell {
   chooseSnippetHosts(id: string): void {
     const snippet = this.snippets?.find(id);
     if (!snippet) return;
-    this.#set({ ...this.#state, snippetsOpen: false, snippetHosts: snippet });
+    this.legacy.change({
+      close: ["snippets"],
+      snippetHosts: snippet,
+      refocus: false,
+    });
   }
 
   closeSnippetHosts(): void {
-    if (this.#state.snippetHosts === undefined) return;
-    this.#set({ ...this.#state, snippetHosts: undefined });
-    this.#focusActivePane();
+    if (this.legacy.getState().snippetHosts === undefined) return;
+    this.legacy.change({ snippetHosts: undefined });
   }
 
   closeSnippetForm(): void {
-    if (this.#state.snippetToFill === undefined) return;
-    this.#set({ ...this.#state, snippetToFill: undefined });
-    this.#focusActivePane();
+    if (this.legacy.getState().snippetToFill === undefined) return;
+    this.legacy.change({ snippetToFill: undefined });
   }
 
   /**
@@ -742,7 +644,7 @@ export class AppShell {
     hosts?: readonly string[],
   ): Promise<void> {
     const snippets = this.snippets;
-    const controller = this.#activeController();
+    const controller = this.activeController();
     this.closeSnippetForm();
     if (!snippets) return;
     if (hosts) {
@@ -758,7 +660,7 @@ export class AppShell {
     } catch (error) {
       this.hosts.notify(`Snippet: ${error instanceof Error ? error.message : String(error)}`);
     }
-    this.#focusActivePane();
+    this.focusActivePane();
   }
 
   /**
@@ -814,7 +716,7 @@ export class AppShell {
           this.hosts.notify(`${controller.defaultTitle}: did not connect; the snippet did not run`);
       });
     }
-    this.#focusActivePane();
+    this.focusActivePane();
   }
 
   /**
@@ -1088,12 +990,6 @@ export class AppShell {
     });
   }
 
-  setRecordingsOpen(open: boolean): void {
-    if (this.#state.recordingsOpen === open || (open && !this.recordings)) return;
-    this.#set({ ...this.#state, recordingsOpen: open });
-    if (!open) this.#focusActivePane();
-  }
-
   /**
    * Starts recording the focused pane, from what it shows now, or stops.
    * The very first recording makes the vault's recordings key, so a locked
@@ -1173,22 +1069,10 @@ export class AppShell {
     }, 3000);
   }
 
-  setSerialOpen(open: boolean): void {
-    if (this.#state.serialOpen === open || (open && !this.serial)) return;
-    this.#set({ ...this.#state, serialOpen: open });
-    if (!open) this.#focusActivePane();
-  }
-
   /** Opens a serial port in a new tab. */
   openSerial(port: SerialSpec): void {
-    this.setSerialOpen(false);
+    this.legacy.close("serial");
     this.connect({ kind: "serial", port });
-  }
-
-  setWorkspacesOpen(open: boolean): void {
-    if (this.#state.workspacesOpen === open) return;
-    this.#set({ ...this.#state, workspacesOpen: open });
-    if (!open) this.#focusActivePane();
   }
 
   /**
@@ -1271,7 +1155,7 @@ export class AppShell {
     for (const tab of workspace.tabs) {
       if (this.workspace.openTemplate(mapTemplate(tab, open))) opened += 1;
     }
-    this.setWorkspacesOpen(false);
+    this.legacy.close("workspaces");
     const notes = [
       ...(missing.size > 0 ? [`${[...missing].join(", ")} opened as a local shell`] : []),
       ...(opened < workspace.tabs.length
@@ -1289,15 +1173,8 @@ export class AppShell {
   /** Types `text` into the focused terminal without running it. */
   insertText(text: string): void {
     // Bracketed paste: a shell takes it as text, not as keys to run.
-    this.#activeController()?.terminal.paste(text);
-    this.#focusActivePane();
-  }
-
-  setVaultOpen(open: boolean): void {
-    if (this.#state.vaultOpen === open) return;
-    if (!open) this.#afterUnlock = undefined;
-    this.#set({ ...this.#state, vaultOpen: open });
-    if (!open) this.#focusActivePane();
+    this.activeController()?.terminal.paste(text);
+    this.focusActivePane();
   }
 
   /** Opens the vault, then runs `retry` once it is unlocked. Retries at
@@ -1305,7 +1182,7 @@ export class AppShell {
   unlockVaultThen(retry: () => void): void {
     void this.vault.retryOrAsk(retry, () => {
       this.#afterUnlock = retry;
-      this.setVaultOpen(true);
+      this.legacy.open("vault");
     });
   }
 
@@ -1313,7 +1190,7 @@ export class AppShell {
   vaultUnlocked(): void {
     const retry = this.#afterUnlock;
     if (!retry) return;
-    this.setVaultOpen(false);
+    this.legacy.close("vault");
     retry();
   }
 
@@ -1341,195 +1218,8 @@ export class AppShell {
   /** Opens an SSH session in a new tab. Returns false at the pane limit. */
   connect(spec: SessionSpec): boolean {
     const opened = this.workspace.newTab(spec);
-    if (opened) this.#focusActivePane();
+    if (opened) this.focusActivePane();
     return opened;
-  }
-
-  run(action: Action): void {
-    const w = this.workspace;
-    switch (action) {
-      case "palette.open":
-        this.setPaletteOpen(true);
-        return;
-      case "ssh.connect":
-        this.setConnectOpen(true);
-        return;
-      case "hosts.toggle":
-        this.setSidebarOpen(!this.#state.sidebarOpen);
-        return;
-      case "vault.open":
-        this.setVaultOpen(true);
-        return;
-      case "sync.open":
-        this.setSyncOpen(true);
-        return;
-      case "history.open":
-        this.setHistoryOpen(true);
-        return;
-      case "forwards.open":
-        this.setForwardsOpen(true);
-        return;
-      case "snippets.open":
-        this.setSnippetsOpen(true);
-        return;
-      case "broadcast.toggle": {
-        const pane = this.workspace.activeTab?.focused;
-        if (pane) this.broadcast.toggle(pane);
-        break;
-      }
-      case "broadcast.tab": {
-        const tab = this.workspace.activeTab;
-        if (tab) this.broadcast.set(paneIds(tab.root));
-        break;
-      }
-      case "workspaces.open":
-        this.setWorkspacesOpen(true);
-        return;
-      case "serial.open":
-        this.setSerialOpen(true);
-        return;
-      case "recording.toggle":
-        void this.toggleRecording();
-        return;
-      case "recordings.open":
-        this.setRecordingsOpen(true);
-        return;
-      case "triggers.open":
-        this.setTriggersOpen(true);
-        return;
-      case "captures.open":
-        this.setCapturesOpen(true);
-        return;
-      case "terminal.fillPassword":
-        this.#fillPassword();
-        return;
-      case "updates.check":
-        void this.updates?.check();
-        return;
-      case "updates.auto": {
-        const updates = this.updates;
-        if (!updates) return;
-        const auto = !updates.getSnapshot().auto;
-        updates.setAuto(auto);
-        this.hosts.notify(
-          auto
-            ? "Tauminus looks for a new version when it starts, once a day."
-            : "Tauminus no longer looks for a new version when it starts.",
-        );
-        return;
-      }
-      case "terminal.complete":
-        void this.#activeController()?.complete();
-        return;
-      case "broadcast.off":
-        this.broadcast.clear();
-        break;
-      case "files.open": {
-        const spec = this.workspace.focusedSpec();
-        const host =
-          spec?.kind === "host" || spec?.kind === "mosh"
-            ? this.hosts.getSnapshot().view.hosts.find((h) => h.id === spec.hostId)
-            : undefined;
-        if (host) this.openFiles(host);
-        else if (spec?.kind === "telnet") this.hosts.notify("Telnet carries no files");
-        else this.hosts.notify("Open files from a saved host: its ▤ button in the sidebar");
-        return;
-      }
-      case "vault.lock":
-        this.vault.lock().catch((error: unknown) => console.warn("lock failed", error));
-        return;
-      case "hosts.import":
-        this.setSidebarOpen(true);
-        this.hosts
-          .importConfig()
-          .catch((error: unknown) => this.hosts.notify(`Import failed: ${String(error)}`));
-        return;
-      case "hosts.importPutty":
-      case "hosts.importPuttyExport":
-      case "hosts.importMobaXterm":
-      case "hosts.importSecureCrt":
-      case "hosts.importCsv":
-        this.setSidebarOpen(true);
-        this.hosts
-          .importFrom(IMPORT_ACTIONS[action])
-          .catch((error: unknown) => this.hosts.notify(`Import failed: ${messageOf(error)}`));
-        return;
-      case "tab.new":
-        w.newTab();
-        break;
-      case "tab.close": {
-        const tab = w.activeTab;
-        if (tab) w.closeTab(tab.id);
-        break;
-      }
-      case "tab.next":
-        w.cycleTab(1);
-        break;
-      case "tab.previous":
-        w.cycleTab(-1);
-        break;
-      case "tab.moveLeft":
-        w.moveActiveTab(-1);
-        break;
-      case "tab.moveRight":
-        w.moveActiveTab(1);
-        break;
-      case "pane.splitRight":
-      case "pane.splitDown":
-        // A tmux tab shows one pane of its window; a split would show it twice.
-        if (w.focusedSpec()?.kind === "tmux") {
-          this.hosts.notify("A tmux tab shows one window: open another with New tmux window");
-          break;
-        }
-        w.split(action === "pane.splitRight" ? "row" : "column");
-        break;
-      case "tmux.newWindow": {
-        const control = this.#focusedTmux();
-        if (control !== undefined) {
-          this.#tmuxClient
-            ?.newWindow(control)
-            .catch((error: unknown) => this.hosts.notify(`tmux: ${messageOf(error)}`));
-        }
-        return;
-      }
-      case "tmux.detach": {
-        const control = this.#focusedTmux();
-        if (control !== undefined) {
-          this.#tmuxClient
-            ?.detach(control)
-            .catch((error: unknown) => this.hosts.notify(`tmux: ${messageOf(error)}`));
-        }
-        return;
-      }
-      case "pane.close":
-        w.closePane();
-        break;
-      case "pane.focusLeft":
-        w.focusNeighbor("left");
-        return;
-      case "pane.focusRight":
-        w.focusNeighbor("right");
-        return;
-      case "pane.focusUp":
-        w.focusNeighbor("up");
-        return;
-      case "pane.focusDown":
-        w.focusNeighbor("down");
-        return;
-      case "terminal.copy":
-        this.#copy();
-        return;
-      case "terminal.paste":
-        this.#paste();
-        return;
-      case "terminal.clear":
-        this.#activeController()?.terminal.clear();
-        return;
-      case "theme.cycle":
-        this.setTheme(nextTheme(this.#state.theme));
-        return;
-    }
-    this.#focusActivePane();
   }
 
   setTheme(theme: ThemePreference): void {
@@ -1546,14 +1236,14 @@ export class AppShell {
     this.#listeners.clear();
   }
 
-  #activeController(): TerminalController | undefined {
+  activeController(): TerminalController | undefined {
     const tab = this.workspace.activeTab;
     return tab ? this.workspace.terminal(tab.focused) : undefined;
   }
 
-  #focusActivePane(): void {
+  focusActivePane(): void {
     // Wait a frame: a split or new tab mounts its view first.
-    requestAnimationFrame(() => this.#activeController()?.focus());
+    requestAnimationFrame(() => this.activeController()?.focus());
   }
 
   /** Where one terminal's commands go: the saved host's id, or none. */
@@ -1587,8 +1277,8 @@ export class AppShell {
     this.#clipboard?.writeText(text).catch((error: unknown) => console.warn("copy failed", error));
   }
 
-  #copy(): void {
-    const selection = this.#activeController()?.terminal.getSelection();
+  copySelection(): void {
+    const selection = this.activeController()?.terminal.getSelection();
     if (selection) {
       this.#clipboard
         ?.writeText(selection)
@@ -1596,8 +1286,8 @@ export class AppShell {
     }
   }
 
-  #paste(): void {
-    const controller = this.#activeController();
+  pasteClipboard(): void {
+    const controller = this.activeController();
     this.#clipboard
       ?.readText()
       // `paste` applies bracketed paste mode, so a shell does not run pasted lines.
@@ -1625,7 +1315,12 @@ function specFor(host: HostView): SessionSpec | string {
   }
   if (!host.target) return host.problem ?? "cannot connect";
   if (host.tmuxTabs) return { kind: "tmux", hostId: host.id, label: host.label };
-  return { kind: "host", hostId: host.id, label: host.label, target: host.target };
+  return {
+    kind: "host",
+    hostId: host.id,
+    label: host.label,
+    target: host.target,
+  };
 }
 
 /** The saved host a pane opened, whatever its protocol. */
@@ -1642,7 +1337,10 @@ function savedHostId(spec: SessionSpec | undefined): string | undefined {
 function mapTemplate<A, B>(template: Template<A>, map: (spec: A) => B): Template<B> {
   return template.kind === "pane"
     ? { kind: "pane", spec: map(template.spec) }
-    : { ...template, children: template.children.map((child) => mapTemplate(child, map)) };
+    : {
+        ...template,
+        children: template.children.map((child) => mapTemplate(child, map)),
+      };
 }
 
 /** A promise and what settles it. */

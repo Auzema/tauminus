@@ -1,0 +1,233 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import {
+  type ReactNode,
+  createContext,
+  use,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
+import { Button, IconButton } from "@/design/Button.tsx";
+import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
+import { PanelLeft, PanelRight, Search, TerminalMark } from "@/design/icons.tsx";
+import { Sheet } from "@/design/Sheet.tsx";
+
+import {
+  type FrameMode,
+  INSPECTOR_WIDTH,
+  SIDEBAR_WIDTH,
+  type StatusHost,
+  frameMode,
+  statusText,
+} from "./frame.ts";
+
+/** What the frame tells what sits in its sidebar slot. */
+export interface FrameApi {
+  mode: FrameMode;
+  /** Closes the sidebar sheet of a narrow window, so the work area shows. A no-op when docked. */
+  dismiss: () => void;
+}
+
+const FrameContext = createContext<FrameApi>({ mode: "wide", dismiss: () => {} });
+
+/** The frame around the caller: its layout mode, and a way to put its sheet away. */
+export function useFrame(): FrameApi {
+  return use(FrameContext);
+}
+
+export interface FrameProps {
+  /** The sidebar's content. It reads `useFrame()` to put a narrow window's sheet away. */
+  sidebar: ReactNode;
+  /** The Inspector's content. Absent until the Inspector exists; its toggle then says why it is off. */
+  inspector?: ReactNode;
+  inspectorReason?: string;
+  /** The work area. */
+  children: ReactNode;
+  /** Shown between the header and the body, such as the update banner. */
+  banner?: ReactNode;
+  status: StatusHost;
+  /** Whether the user wants the sidebar docked. A narrow window shows a sheet instead and leaves this alone. */
+  sidebarOpen: boolean;
+  onSidebarOpenChange: (open: boolean) => void;
+  /** The app menu's entries. An entry with no `run` is unavailable and shows its reason. */
+  menu: readonly MenuEntry[];
+  onSearch: () => void;
+  /** A sheet went away: hand the keyboard back to the work area. */
+  onDismiss?: () => void;
+  shortcuts?: { sidebar?: string; palette?: string };
+}
+
+/**
+ * The window: a header, a body with a sidebar, the work area and an
+ * Inspector, and a status bar. The body's own width decides the mode (see
+ * `frameMode`): what does not fit beside the work area becomes a sheet over
+ * it. The OS draws the window controls. O(1) per render.
+ */
+export function Frame({
+  sidebar,
+  inspector,
+  inspectorReason,
+  children,
+  banner,
+  status,
+  sidebarOpen,
+  onSidebarOpenChange,
+  menu,
+  onSearch,
+  onDismiss,
+  shortcuts,
+}: FrameProps) {
+  const body = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(1280);
+  useLayoutEffect(() => {
+    const node = body.current;
+    if (!node) return undefined;
+    const measure = () => {
+      if (node.clientWidth > 0) setWidth(node.clientWidth);
+    };
+    const watch = new ResizeObserver(measure);
+    watch.observe(node);
+    measure();
+    return () => watch.disconnect();
+  }, []);
+  const mode = frameMode(width);
+
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [navSheet, setNavSheet] = useState(false);
+  const [inspectorSheet, setInspectorSheet] = useState(false);
+  // A sheet that no longer applies is closed, so growing the window never
+  // leaves a scrim behind or brings the sheet back later.
+  const navSheetOpen = navSheet && mode === "narrow";
+  const inspectorSheetOpen = inspectorSheet && mode !== "wide";
+  const navDocked = mode !== "narrow" && sidebarOpen;
+  const inspectorDocked = mode === "wide" && inspectorOpen && inspector !== undefined;
+  const dismiss = useCallback(() => {
+    setNavSheet(false);
+    onDismiss?.();
+  }, [onDismiss]);
+  const closeInspectorSheet = useCallback(() => {
+    setInspectorSheet(false);
+    onDismiss?.();
+  }, [onDismiss]);
+
+  const navShown = mode === "narrow" ? navSheetOpen : navDocked;
+  const inspectorShown =
+    inspector !== undefined && (mode === "wide" ? inspectorOpen : inspectorSheetOpen);
+
+  const api = useMemo(() => ({ mode, dismiss }), [mode, dismiss]);
+
+  return (
+    <FrameContext value={api}>
+      <div
+        data-frame-mode={mode}
+        className="flex h-dvh min-h-0 flex-col bg-background pt-[env(safe-area-inset-top)] text-foreground"
+      >
+        <header className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-background px-1.5">
+          <IconButton
+            label={navShown ? "Hide sidebar" : "Show sidebar"}
+            icon={<PanelLeft />}
+            pressed={navShown}
+            {...(shortcuts?.sidebar ? { kbd: shortcuts.sidebar } : {})}
+            onClick={() =>
+              mode === "narrow" ? setNavSheet(!navSheet) : onSidebarOpenChange(!sidebarOpen)
+            }
+          />
+          <AppMenu entries={menu} />
+          <div className="min-w-0 flex-1" aria-hidden="true" />
+          {mode === "narrow" ? (
+            <IconButton label="Search commands" icon={<Search />} onClick={onSearch} />
+          ) : (
+            <Button
+              size="sm"
+              icon={<Search />}
+              aria-label="Search commands"
+              {...(shortcuts?.palette ? { kbd: shortcuts.palette } : {})}
+              onClick={onSearch}
+            >
+              Search commands
+            </Button>
+          )}
+          <IconButton
+            label={inspectorShown ? "Hide Inspector" : "Show Inspector"}
+            icon={<PanelRight />}
+            pressed={inspectorShown}
+            disabled={inspector === undefined}
+            {...(inspectorReason ? { reason: inspectorReason } : {})}
+            onClick={() =>
+              mode === "wide"
+                ? setInspectorOpen(!inspectorOpen)
+                : setInspectorSheet(!inspectorSheet)
+            }
+          />
+        </header>
+        {banner}
+        <div ref={body} className="flex min-h-0 flex-1">
+          {navDocked && (
+            <div className="flex min-h-0 shrink-0" style={{ width: SIDEBAR_WIDTH }}>
+              {sidebar}
+            </div>
+          )}
+          <main className="min-w-0 flex-1 bg-terminal">{children}</main>
+          {inspectorDocked && (
+            <div
+              className="min-h-0 shrink-0 border-l border-line"
+              style={{ width: INSPECTOR_WIDTH }}
+            >
+              {inspector}
+            </div>
+          )}
+        </div>
+        <footer
+          aria-label="Status bar"
+          className="flex h-6 shrink-0 items-center gap-3 border-t border-line bg-background px-3 text-[12px] text-muted"
+        >
+          <span className="truncate">{statusText(status)}</span>
+        </footer>
+        {navSheetOpen && (
+          <Sheet label="Sidebar" onClose={dismiss}>
+            {/* The sheet's Close button sits in the top corner; the content starts below it. */}
+            <div className="flex h-full min-h-0 flex-col pt-10">{sidebar}</div>
+          </Sheet>
+        )}
+        {inspectorSheetOpen && inspector !== undefined && (
+          <Sheet side="right" label="Inspector" onClose={closeInspectorSheet}>
+            <div className="flex h-full min-h-0 flex-col pt-10">{inspector}</div>
+          </Sheet>
+        )}
+      </div>
+    </FrameContext>
+  );
+}
+
+/** The app name with its menu: Open start screen, Settings, Quit. */
+function AppMenu({ entries }: { entries: readonly MenuEntry[] }) {
+  const menu = useMenu();
+  return (
+    <>
+      <button
+        type="button"
+        {...menu.buttonProps}
+        data-tip="App menu"
+        className="tm-btn tm-btn-ghost tm-btn-sm gap-1.5 font-semibold"
+      >
+        <TerminalMark />
+        tauminus
+      </button>
+      {menu.at && (
+        <Menu
+          x={menu.at.x}
+          y={menu.at.y}
+          label="App menu"
+          items={entries}
+          onClose={menu.close}
+          opener={menu.at.opener}
+        />
+      )}
+    </>
+  );
+}

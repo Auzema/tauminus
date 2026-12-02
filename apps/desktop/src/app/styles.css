@@ -463,20 +463,17 @@
   min-height: 0;
 }
 
-.drawer {
-  animation: drawer-in var(--tm-dur) var(--tm-ease);
-}
-
-@keyframes drawer-in {
-  from {
-    transform: translateX(-24px);
-    opacity: 0;
-  }
+[cmdk-group-heading] {
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--tm-dim);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .panel,
-  .drawer {
+  .panel {
     animation: none;
   }
 }

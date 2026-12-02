@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { StrictMode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+import { setTheme, resetTheme } from "@/design/test-support.tsx";
+import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeSnippets } from "@/ipc/fake-snippets.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import type { SessionClient, TerminalSession } from "@/ipc/index.ts";
+
+import { Root } from "./Root.tsx";
+import { AppShell } from "./shell.ts";
+
+const bar = () => document.querySelector('footer[aria-label="Status bar"]')?.textContent;
+
+const shells: AppShell[] = [];
+afterEach(() => {
+  for (const made of shells.splice(0)) made.dispose();
+  resetTheme();
+});
+
+function shell(sessions: SessionClient = fakeSessions, hosts = fakeHosts()): AppShell {
+  const made = new AppShell({
+    sessions,
+    hosts,
+    vault: fakeVault(),
+    snippets: fakeSnippets(() => []),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  shells.push(made);
+  return made;
+}
+
+describe("Root", () => {
+  it("opens no session twice and closes none when StrictMode mounts it again", async () => {
+    setTheme("light");
+    const opened: TerminalSession[] = [];
+    const closes: ReturnType<typeof vi.spyOn>[] = [];
+    const sessions: SessionClient = {
+      async open(spec, size, events) {
+        const session = await fakeSessions.open(spec, size, events);
+        opened.push(session);
+        closes.push(vi.spyOn(session, "close"));
+        return session;
+      },
+    };
+    const app = shell(sessions);
+    app.workspace.newTab();
+    const view = await render(
+      <StrictMode>
+        <Root shell={app} />
+      </StrictMode>,
+    );
+    const terminal = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("running"));
+    expect(opened).toHaveLength(1);
+
+    // A remount of the whole root: the terminal and its session stay.
+    await view.rerender(
+      <StrictMode>
+        <Root key="again" shell={app} />
+      </StrictMode>,
+    );
+    await view.unmount();
+    await render(
+      <StrictMode>
+        <Root shell={app} />
+      </StrictMode>,
+    );
+    expect(app.workspace.terminal(app.workspace.activeTab!.focused)).toBe(terminal);
+    expect(terminal.getStatus().kind).toBe("running");
+    expect(opened).toHaveLength(1);
+    for (const close of closes) expect(close).not.toHaveBeenCalled();
+  });
+
+  it("shows the frame with one local shell and the status Local shell", async () => {
+    const app = shell();
+    app.workspace.newTab();
+    const view = await render(<Root shell={app} />);
+    await expect.element(view.getByRole("banner")).toBeVisible();
+    await expect.element(view.getByRole("button", { name: "Search commands" })).toBeVisible();
+    await expect.element(view.getByRole("tablist", { name: "Terminal tabs" })).toBeVisible();
+    await expect
+      .element(view.getByRole("contentinfo", { name: "Status bar" }).first())
+      .toHaveTextContent("Local shell");
+  });
+
+  it("shows the name of the selected host in the status bar", async () => {
+    const hosts = fakeHosts();
+    await hosts.saveHost({
+      label: "db-prod",
+      address: "prompt.test",
+      protocol: "telnet",
+    });
+    const app = shell(fakeSessions, hosts);
+    await app.hosts.load();
+    app.connectHost(app.hosts.getSnapshot().view.hosts[0]!);
+    const view = await render(<Root shell={app} />);
+    await expect
+      .element(view.getByRole("contentinfo", { name: "Status bar" }))
+      .toHaveTextContent("db-prod");
+    await expect
+      .element(view.getByRole("contentinfo", { name: "Status bar" }))
+      .not.toHaveTextContent("Local shell");
+    // Back to a local tab.
+    app.commands.run("tab.new");
+    await vi.waitFor(() => expect(bar()).toBe("Local shell"));
+  });
+
+  it("lists Open start screen with its reason, Settings and Quit in the app menu", async () => {
+    const app = shell();
+    app.workspace.newTab();
+    const view = await render(<Root shell={app} />);
+    await userEvent.click(view.getByRole("button", { name: "tauminus" }));
+    const menu = view.getByRole("menu", { name: "App menu" });
+    const items = menu.getByRole("menuitem");
+    await expect.element(items.nth(0)).toBeVisible();
+    const text = (n: number) => items.nth(n).element().textContent;
+    expect(text(0)).toContain("Open start screen");
+    await expect.element(items.nth(0)).toHaveAttribute("aria-disabled", "true");
+    expect(text(0)).toContain("M2-15");
+    expect(text(1)).toContain("Settings");
+    expect(text(2)).toContain("Quit");
+  });
+
+  it("opens the palette from the header and lists the legacy dialogs under Host tools", async () => {
+    const app = shell();
+    app.workspace.newTab();
+    const view = await render(<Root shell={app} />);
+    await userEvent.click(view.getByRole("button", { name: "Search commands" }));
+    await expect.element(view.getByRole("dialog", { name: "Command palette" })).toBeVisible();
+    await expect.element(view.getByText("Host tools", { exact: true })).toBeVisible();
+    await expect.element(view.getByRole("option", { name: /Open the vault/u })).toBeVisible();
+    // A command that cannot run shows its reason and is skipped.
+    const sync = view.getByRole("option", { name: /Sync hosts and snippets/u });
+    await expect.element(sync).toBeVisible();
+    expect(sync.element().textContent).toContain("not available in this window");
+  });
+});

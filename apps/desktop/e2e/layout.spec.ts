@@ -7,7 +7,7 @@
 import { type Page, expect, test } from "@playwright/test";
 
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Hosts" });
-const hostsButton = (page: Page) => page.getByRole("button", { name: "Hosts", exact: true });
+const hostsButton = (page: Page) => page.getByRole("button", { name: /^(Show|Hide) sidebar$/u });
 const focusedScreen = (page: Page) =>
   page.locator('section[data-pane-id][data-focused="true"] .xterm-rows');
 
@@ -75,7 +75,10 @@ test.describe("on a phone", () => {
     expect(box?.width).toBeLessThanOrEqual(PHONE.width - 48);
     await noSideScroll(page);
 
-    await page.getByRole("button", { name: "Close hosts" }).click();
+    await page
+      .getByRole("dialog", { name: "Sidebar" })
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
     await expect(sidebar(page)).toHaveCount(0);
   });
 
@@ -107,8 +110,12 @@ test.describe("on a phone", () => {
     await expect(editor).toHaveCount(0);
     await expect(sidebar(page)).toBeVisible();
 
-    await page.keyboard.press("Escape");
-    await expect(sidebar(page)).toHaveCount(0);
+    // The button focus came back to shows its tooltip, and the first Escape
+    // hides that; the next one closes the drawer.
+    await expect(async () => {
+      await page.keyboard.press("Escape");
+      await expect(sidebar(page)).toHaveCount(0, { timeout: 500 });
+    }).toPass();
 
     await hostsButton(page).click();
     await sidebar(page)
@@ -193,9 +200,9 @@ test.describe("on a touch screen", () => {
     await expect(focusedScreen(page)).toContainText("$");
     await importConfig(page);
     const names = [
-      "Hosts",
+      "Hide sidebar",
       "New tab",
-      "All commands",
+      "Search commands",
       "Edit prompt",
       "Files on prompt",
       "Edit group SSH config",
@@ -211,7 +218,7 @@ test.describe("on a touch screen", () => {
   });
 });
 
-test("switches the theme from the tab bar, terminal included", async ({ page }) => {
+test("switches the theme from the palette, terminal included", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("tauminus.theme", "system"));
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");
@@ -226,12 +233,17 @@ test("switches the theme from the tab bar, terminal included", async ({ page }) 
     });
   await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
 
-  await page.getByRole("button", { name: "Theme: system" }).click();
+  const cycle = async () => {
+    await page.getByRole("button", { name: "Search commands" }).click();
+    const input = page.getByPlaceholder("Type a command");
+    await input.fill("Switch theme");
+    await input.press("Enter");
+  };
+  await cycle();
   await expect(page.locator("html")).toHaveClass(/\blight\b/u);
-  await expect(page.getByRole("button", { name: "Theme: light" })).toBeVisible();
   await expect.poll(terminalBackground).toBe("rgb(255, 255, 255)");
 
-  await page.getByRole("button", { name: "Theme: light" }).click();
+  await cycle();
   await expect(page.locator("html")).toHaveClass(/\bdark\b/u);
   await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
 });

@@ -9,8 +9,8 @@ import { parseDestination, parseJumps } from "./destination.ts";
 
 /** Quick connect: a destination as `ssh` takes it, and optional jump hosts. */
 export function ConnectDialog({ shell }: { shell: AppShell }) {
-  const { connectOpen } = useSyncExternalStore(shell.subscribe, shell.getState);
-  if (!connectOpen) return null;
+  const { open } = useSyncExternalStore(shell.legacy.subscribe, shell.legacy.getState);
+  if (!open.has("connect")) return null;
   return <ConnectForm shell={shell} />;
 }
 
@@ -43,7 +43,7 @@ function ConnectForm({ shell }: { shell: AppShell }) {
       setError(`Jump host: ${hops.error}`);
       return;
     }
-    shell.setConnectOpen(false);
+    shell.legacy.close("connect");
     const target = {
       destination: parsed.value,
       jumps: hops.value,
@@ -58,7 +58,7 @@ function ConnectForm({ shell }: { shell: AppShell }) {
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      onClose={() => shell.setConnectOpen(false)}
+      onClose={() => shell.legacy.close("connect")}
       className="panel modal w-[min(520px,90vw)] p-0"
     >
       <form onSubmit={submit} className="p-4">
@@ -107,7 +107,7 @@ function ConnectForm({ shell }: { shell: AppShell }) {
           ~/.ssh/known_hosts.
         </p>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={() => shell.setConnectOpen(false)} className="btn">
+          <button type="button" onClick={() => shell.legacy.close("connect")} className="btn">
             Cancel
           </button>
           <button type="submit" className="btn btn-primary">

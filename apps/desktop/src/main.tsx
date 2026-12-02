@@ -4,7 +4,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
-import { App } from "@/app/App.tsx";
+import { Root } from "@/app/Root.tsx";
 import { openSettingsStorage } from "@/app/settings-storage.ts";
 import { AppShell } from "@/app/shell.ts";
 import {
@@ -96,7 +96,7 @@ if (import.meta.env.VITE_TAUMINUS_BENCH === "1") {
 
 createRoot(root).render(
   <StrictMode>
-    <App shell={shell} />
+    <Root shell={shell} />
   </StrictMode>,
 );
 
