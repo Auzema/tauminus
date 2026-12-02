@@ -94,6 +94,7 @@
     "allow-transfer-resume",
     "allow-transfer-retry",
     "allow-transfers-clear-history",
+    "allow-transfers-ack",
     "allow-file-drops",
     "allow-guard-check",
     "allow-open-link",

@@ -146,6 +146,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         files::transfer_resume,
         files::transfer_retry,
         files::transfers_clear_history,
+        files::transfers_ack,
         drops::file_drops,
         hosts::guard_check,
         links::open_link,

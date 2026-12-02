@@ -552,6 +552,19 @@ pub(crate) fn transfer_retry(files: State<'_, Arc<Files>>, id: u32) -> Result<()
     Ok(files.retry(u64::from(id))?)
 }
 
+/// The view handled these finished transfers: they may be dropped from the
+/// list as the history setting says. Unknown or unfinished ids are ignored.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn transfers_ack(files: State<'_, Arc<Files>>, ids: Vec<u32>) {
+    let ids: Vec<u64> = ids.into_iter().map(u64::from).collect();
+    files.acknowledge(&ids);
+}
+
 /// Removes the finished rows from the list. No file is touched.
 #[tauri::command]
 #[specta::specta]

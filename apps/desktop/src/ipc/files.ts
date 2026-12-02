@@ -40,6 +40,13 @@ export interface FilesClient {
   retry(transfer: number): Promise<void>;
   /** Removes the finished rows from the list. No file is touched. */
   clearHistory(): Promise<number>;
+  /**
+   * Says the view handled the outcome of these finished transfers, so the
+   * history setting may drop them. Until then a finished row stays listed:
+   * a view that closes before it handles a read leaves the outcome for the
+   * next one. Unknown or unfinished ids are ignored.
+   */
+  ackTransfers(transfers: readonly number[]): Promise<void>;
   /** Calls `onDrop` with each later drop of files on the window. */
   onDrop(onDrop: (files: DroppedFiles) => void): Promise<void>;
 }
@@ -76,6 +83,7 @@ export const tauriFiles: FilesClient = {
   resume: (transfer) => unwrap(commands.transferResume(transfer)).then(() => {}),
   retry: (transfer) => unwrap(commands.transferRetry(transfer)).then(() => {}),
   clearHistory: () => commands.transfersClearHistory(),
+  ackTransfers: (transfers) => commands.transfersAck([...transfers]),
   onDrop: (onDrop) => {
     const drops = new Channel<DroppedFiles>();
     drops.onmessage = onDrop;
