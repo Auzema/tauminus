@@ -173,6 +173,7 @@ fn download(setup: &Setup, remote: &str, local: &str) -> Download {
         overwrite: true,
         resume: true,
         max: None,
+        owner: 0,
     }
 }
 
@@ -184,6 +185,7 @@ fn upload(setup: &Setup, local: &str, remote: &str) -> Upload {
         overwrite: true,
         state: setup.scratch.path("state"),
         resume: true,
+        owner: 0,
     }
 }
 
@@ -456,6 +458,238 @@ async fn an_upload_discard_leaves_the_part_file_of_another_local_file_alone() {
     assert_eq!(parts(&setup.scratch.0), 1, "the other file's part stays");
     setup.sftp.discard(&TransferJob::Upload(job)).await.unwrap();
     assert_eq!(parts(&setup.scratch.0), 0);
+}
+
+#[tokio::test]
+async fn a_discard_by_an_older_owner_leaves_the_part_file_a_newer_run_resumed() {
+    let Some(setup) = setup().await else { return };
+    let size = 64 * MIB;
+    write_pattern(&setup.scratch.path("remote"), size).await;
+    // The same source to the same file, twice. Both are cut short.
+    let mut first = download(&setup, "remote", "local");
+    first.owner = 1;
+    interrupted(8 * MIB as u64, |tx, cancel| {
+        setup.sftp.download(&first, tx, cancel)
+    })
+    .await;
+    let mut second = first.clone();
+    second.owner = 2;
+    interrupted(16 * MIB as u64, |tx, cancel| {
+        setup.sftp.download(&second, tx, cancel)
+    })
+    .await;
+    // The first job's row is cancelled: its part file is no longer its own.
+    setup
+        .sftp
+        .discard(&TransferJob::Download(first.clone()))
+        .await
+        .unwrap();
+    assert!(setup.scratch.path("local.tauminus-part").exists());
+    assert!(setup.scratch.path("local.tauminus-part.info").exists());
+    // The second one resumes from there, and the bytes are the source's.
+    let (tx, rx) = progress();
+    let moved = setup.sftp.download(&second, tx, never()).await.unwrap();
+    let resumed = rx.borrow().resumed_from;
+    assert!(resumed >= 16 * MIB as u64, "resumed from {resumed}");
+    assert_eq!(moved + resumed, size as u64);
+    assert_eq!(
+        sha256(&setup.scratch.path("local")).await,
+        sha256(&setup.scratch.path("remote")).await
+    );
+    assert!(
+        !setup
+            .scratch
+            .path("local.tauminus-part.info.owner")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn the_current_owner_discards_its_download_part_file() {
+    let Some(setup) = setup().await else { return };
+    write_pattern(&setup.scratch.path("remote"), 32 * MIB).await;
+    let mut job = download(&setup, "remote", "local");
+    job.owner = 7;
+    interrupted(8 * MIB as u64, |tx, cancel| {
+        setup.sftp.download(&job, tx, cancel)
+    })
+    .await;
+    assert!(
+        setup
+            .scratch
+            .path("local.tauminus-part.info.owner")
+            .exists()
+    );
+    setup
+        .sftp
+        .discard(&TransferJob::Download(job))
+        .await
+        .unwrap();
+    for name in [
+        "local.tauminus-part",
+        "local.tauminus-part.info",
+        "local.tauminus-part.info.owner",
+    ] {
+        assert!(!setup.scratch.path(name).exists(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_discard_by_an_older_owner_leaves_the_part_file_a_newer_upload_resumed() {
+    let Some(setup) = setup().await else { return };
+    let size = 64 * MIB;
+    write_pattern(&setup.scratch.path("local"), size).await;
+    let mut first = upload(&setup, "local", "remote");
+    first.owner = 1;
+    interrupted(8 * MIB as u64, |tx, cancel| {
+        setup.sftp.upload(&first, tx, cancel)
+    })
+    .await;
+    let mut second = first.clone();
+    second.owner = 2;
+    interrupted(16 * MIB as u64, |tx, cancel| {
+        setup.sftp.upload(&second, tx, cancel)
+    })
+    .await;
+    let parts = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tauminus-part-"))
+            .count()
+    };
+    setup
+        .sftp
+        .discard(&TransferJob::Upload(first.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        parts(&setup.scratch.0),
+        1,
+        "the newer run's part file stays"
+    );
+    let (tx, rx) = progress();
+    let moved = setup.sftp.upload(&second, tx, never()).await.unwrap();
+    let resumed = rx.borrow().resumed_from;
+    assert!(resumed >= 8 * MIB as u64, "resumed from {resumed}");
+    assert_eq!(moved + resumed, size as u64);
+    assert_eq!(
+        sha256(&setup.scratch.path("remote")).await,
+        sha256(&setup.scratch.path("local")).await
+    );
+}
+
+/// The queue over the real adapter and a real sshd: `Files` with the SSH
+/// connector, as the app builds it.
+fn queue_over_sshd(setup: &Setup) -> (tauminus_app::Files, tauminus_app::Login) {
+    let store = HostKeyStore::new(
+        vec![setup.scratch.path("known_hosts")],
+        setup.scratch.path("tauminus_known_hosts"),
+    );
+    let connector = RusshConnector::new(store, Some(setup.scratch.0.clone()), AgentSource::None);
+    let connections = Arc::new(tauminus_app::Connections::new(Arc::new(connector)));
+    let login = tauminus_app::Login {
+        host: tauminus_domain::HostId::parse("test").unwrap(),
+        target: setup.target.clone(),
+        identity: None,
+        credentials: Arc::default(),
+    };
+    (tauminus_app::Files::new(connections), login)
+}
+
+async fn until_row(
+    files: &tauminus_app::Files,
+    id: u64,
+    ready: impl Fn(&tauminus_app::TransferState) -> bool,
+) -> tauminus_app::TransferState {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Some(row) = files.transfers().into_iter().find(|t| t.id == id)
+                && ready(&row)
+            {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("row {id} ready: {:?}", files.transfers()))
+}
+
+#[tokio::test]
+async fn a_download_paused_and_resumed_through_the_queue_matches_its_source() {
+    use tauminus_app::TransferStatus;
+    let Some(setup) = setup().await else { return };
+    let size = 128 * MIB;
+    write_pattern(&setup.scratch.path("remote"), size).await;
+    std::fs::create_dir_all(setup.scratch.path("dl")).unwrap();
+    let (files, login) = queue_over_sshd(&setup);
+    let session = files
+        .open(&login, ScriptedPrompter::new(vec![]))
+        .await
+        .unwrap();
+    let id = files
+        .download(
+            session,
+            &setup.remote("remote"),
+            &setup.scratch.path("dl"),
+            true,
+        )
+        .unwrap();
+    until_row(&files, id, |t| t.progress.done >= 8 * MIB as u64).await;
+    files.pause(id).unwrap();
+    let paused = until_row(&files, id, |t| {
+        t.status == TransferStatus::Paused && t.resume.is_some()
+    })
+    .await;
+    assert!(
+        matches!(paused.resume, Some(tauminus_domain::Start::Resume { offset }) if offset > 0),
+        "{paused:?}"
+    );
+    assert!(
+        setup.scratch.path("dl/remote.tauminus-part").exists(),
+        "the part file stays"
+    );
+    files.resume(id).unwrap();
+    let done = until_row(&files, id, |t| t.status == TransferStatus::Completed).await;
+    assert!(
+        done.progress.resumed_from > 0,
+        "continued, not restarted: {done:?}"
+    );
+    assert_eq!(done.progress.done, size as u64);
+    assert_eq!(
+        sha256(&setup.scratch.path("dl/remote")).await,
+        sha256(&setup.scratch.path("remote")).await,
+        "the resumed file is the source, byte for byte"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_upload_through_the_queue_removes_its_part_files() {
+    use tauminus_app::TransferStatus;
+    let Some(setup) = setup().await else { return };
+    write_pattern(&setup.scratch.path("local"), 128 * MIB).await;
+    std::fs::create_dir_all(setup.scratch.path("out")).unwrap();
+    let (files, login) = queue_over_sshd(&setup);
+    let session = files
+        .open(&login, ScriptedPrompter::new(vec![]))
+        .await
+        .unwrap();
+    let id = files
+        .upload(
+            session,
+            &setup.scratch.path("local"),
+            &setup.remote("out"),
+            true,
+            setup.scratch.path("state"),
+        )
+        .unwrap();
+    until_row(&files, id, |t| t.progress.done >= 8 * MIB as u64).await;
+    files.cancel(id);
+    until_row(&files, id, |t| t.status == TransferStatus::Cancelled).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let leftovers = std::fs::read_dir(setup.scratch.path("out")).map_or(0, Iterator::count);
+    assert_eq!(leftovers, 0);
 }
 
 #[tokio::test]

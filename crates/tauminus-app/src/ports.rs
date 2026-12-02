@@ -995,6 +995,10 @@ pub struct Download {
     pub resume: bool,
     /// Refuse a file larger than this.
     pub max: Option<u64>,
+    /// Who owns the partial copy. A run records it beside the part file, and
+    /// a discard leaves a part file that another owner took over since.
+    /// 0 means no owner: it discards whatever the record names.
+    pub owner: u64,
 }
 
 /// A file to copy to the server. It is written beside `remote` under a
@@ -1009,6 +1013,8 @@ pub struct Upload {
     pub state: std::path::PathBuf,
     /// Continue a partial upload of the same file; off, it starts over.
     pub resume: bool,
+    /// Who owns the partial upload; see [`Download::owner`].
+    pub owner: u64,
 }
 
 /// A transfer as the queue keeps it, to plan, run or discard.

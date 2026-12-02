@@ -1620,3 +1620,107 @@ async fn a_session_left_idle_again_is_not_evicted_by_its_earlier_stay() {
         "gone after its own expiry"
     );
 }
+
+#[tokio::test]
+async fn cancelling_an_older_failed_download_leaves_the_newer_jobs_part_file_for_its_retry() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    // The same source to the same destination twice, and both fail.
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let a = files
+        .download(id, "/srv/x.bin", Path::new("/tmp/into"), true)
+        .unwrap();
+    until(&files, a, |t| t.status == TransferStatus::Failed).await;
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let b = files
+        .download(id, "/srv/x.bin", Path::new("/tmp/into"), true)
+        .unwrap();
+    until(&files, b, |t| t.status == TransferStatus::Failed).await;
+    let part = *fake.part.lock().unwrap();
+    assert!(part.is_some());
+    assert!(files.cancel(a));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        fake.discard_calls.load(Ordering::SeqCst),
+        0,
+        "no discard ran"
+    );
+    assert_eq!(
+        *fake.part.lock().unwrap(),
+        part,
+        "the newer part file stays"
+    );
+    assert_eq!(get(&files, a).status, TransferStatus::Cancelled);
+    assert_eq!(get(&files, a).leftover, None);
+    files.retry(b).unwrap();
+    let done = until(&files, b, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(Some(done.progress.resumed_from), part, "the retry resumed");
+}
+
+#[tokio::test]
+async fn cancelling_an_older_failed_upload_leaves_the_newer_jobs_part_file_for_its_retry() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let a = files
+        .upload(id, Path::new("/tmp/x"), "/srv", true, "/tmp/s".into())
+        .unwrap();
+    until(&files, a, |t| t.status == TransferStatus::Failed).await;
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let b = files
+        .upload(id, Path::new("/tmp/x"), "/srv", true, "/tmp/s".into())
+        .unwrap();
+    until(&files, b, |t| t.status == TransferStatus::Failed).await;
+    let part = *fake.part.lock().unwrap();
+    assert!(files.cancel(a));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fake.discard_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*fake.part.lock().unwrap(), part);
+    files.retry(b).unwrap();
+    let done = until(&files, b, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(Some(done.progress.resumed_from), part);
+}
+
+#[tokio::test]
+async fn a_job_retried_after_a_newer_one_is_the_one_with_a_say() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let a = download(&files, id, "x");
+    until(&files, a, |t| t.status == TransferStatus::Failed).await;
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let b = download(&files, id, "x");
+    until(&files, b, |t| t.status == TransferStatus::Failed).await;
+    // A takes the file again; now B is the older claim.
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    files.retry(a).unwrap();
+    until(&files, a, |t| t.status == TransferStatus::Failed).await;
+    let part = *fake.part.lock().unwrap();
+    assert!(files.cancel(b));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fake.discard_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*fake.part.lock().unwrap(), part);
+    // The newest claim does remove it.
+    assert!(files.cancel(a));
+    pending(&fake, 1).await;
+}
+
+#[tokio::test]
+async fn each_job_carries_its_own_owner_token_to_the_adapter() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let a = download(&files, id, "a");
+    let b = files
+        .upload(id, Path::new("/tmp/f"), "/srv", true, "/tmp/s".into())
+        .unwrap();
+    settle(&files).await;
+    let fake = sftp(&connector);
+    assert_eq!(fake.downloads.lock().unwrap()[0].owner, a);
+    assert_eq!(fake.uploads.lock().unwrap()[0].owner, b);
+}

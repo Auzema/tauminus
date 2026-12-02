@@ -73,6 +73,8 @@ pub(super) async fn download(
     let (mut file, offset) = match start {
         Start::Resume { offset } => {
             let mut file = open_private(&part).await?;
+            // A resumed part file is now this run's to discard.
+            write_owner(&record, job.owner).await?;
             file.set_len(offset).await?;
             file.seek(std::io::SeekFrom::Start(offset)).await?;
             (file, offset)
@@ -82,6 +84,7 @@ pub(super) async fn download(
             remove_if_file(&record).await?;
             let file = create_private(&part).await?;
             write_record(&record, &now).await?;
+            write_owner(&record, job.owner).await?;
             (file, 0)
         }
     };
@@ -122,6 +125,7 @@ pub(super) async fn download(
     drop(file);
     commit(&part, &job.local, job.overwrite).await?;
     let _ = tokio::fs::remove_file(&record).await;
+    let _ = tokio::fs::remove_file(owner_path(&record)).await;
     Ok(copied)
 }
 
@@ -196,9 +200,11 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
             if read_record(&record)
                 .await
                 .is_some_and(|source| download_is_for(&source, job))
+                && may_discard(job.owner, read_owner(&record).await)
             {
                 remove_if_file(&part).await?;
                 remove_if_file(&record).await?;
+                remove_if_file(&owner_path(&record)).await?;
             }
         }
         TransferJob::Upload(job) => {
@@ -207,6 +213,7 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
             if read_record(&record)
                 .await
                 .is_some_and(|source| !upload_is_for(&source, job))
+                || !may_discard(job.owner, read_owner(&record).await)
             {
                 return Ok(());
             }
@@ -220,9 +227,49 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
             }
             remove_if_file(&part_record).await?;
             remove_if_file(&record).await?;
+            remove_if_file(&owner_path(&record)).await?;
         }
     }
     Ok(())
+}
+
+/// The file beside a record that names who owns the part file.
+fn owner_path(record: &Path) -> PathBuf {
+    with_suffix(record, ".owner")
+}
+
+/// Records `owner` beside `record`, replacing an earlier one. Nothing is
+/// written for owner 0.
+async fn write_owner(record: &Path, owner: u64) -> Result<(), SftpError> {
+    if owner == 0 {
+        return Ok(());
+    }
+    let path = owner_path(record);
+    let next = with_suffix(&path, ".next");
+    remove_if_file(&next).await?;
+    let mut file = create_private(&next).await?;
+    file.write_all(format!("{owner}\n").as_bytes()).await?;
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(&next, &path).await?;
+    Ok(())
+}
+
+async fn read_owner(record: &Path) -> Option<u64> {
+    let path = owner_path(record);
+    if private_file_len(&path).await > 64 {
+        return None;
+    }
+    let mut file = open_private(&path).await.ok()?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).await.ok()?;
+    text.trim().parse().ok()
+}
+
+/// Whether a job of `owner` may remove a part file recorded for
+/// `recorded`: unless both are known and differ.
+fn may_discard(owner: u64, recorded: Option<u64>) -> bool {
+    owner == 0 || recorded.is_none_or(|r| r == 0 || r == owner)
 }
 
 /// Whether `source`, the record beside a partial download, was made for
@@ -608,6 +655,7 @@ pub(super) async fn upload(
     }
     let _ = tokio::fs::remove_file(&record).await;
     let _ = tokio::fs::remove_file(&part_record).await;
+    let _ = tokio::fs::remove_file(owner_path(&record)).await;
     Ok(copied)
 }
 
@@ -634,6 +682,7 @@ async fn prepare_part(
             && here == there
             && let Some(handle) = open_resumable(sftp, part, offset, *owner).await
         {
+            write_owner(record, job.owner).await?;
             return Ok((part.clone(), handle, offset, *owner));
         }
     }
@@ -755,6 +804,7 @@ async fn fresh_part(
         .ok()
         .and_then(|a| a.attrs.uid);
     write_record(record, now).await?;
+    write_owner(record, job.owner).await?;
     let acked = AtomicU64::new(0);
     PartRecord {
         path: part_record,
@@ -1087,6 +1137,7 @@ mod tests {
             overwrite: true,
             resume: true,
             max: None,
+            owner: 0,
         };
         assert!(download_is_for(&source("db", "/a/x.txt"), &down));
         assert!(!download_is_for(&source("db", "/b/x.txt"), &down));
@@ -1098,6 +1149,7 @@ mod tests {
             overwrite: true,
             state: "/state".into(),
             resume: true,
+            owner: 0,
         };
         let path = "/srv/x.txt\n/home/me/x.txt";
         assert!(upload_is_for(&source("db", path), &up));
@@ -1106,6 +1158,15 @@ mod tests {
             &up
         ));
         assert!(!upload_is_for(&source("web", path), &up));
+    }
+
+    #[test]
+    fn a_part_file_of_another_owner_is_not_discarded() {
+        assert!(may_discard(0, Some(5)), "no owner asks for everything");
+        assert!(may_discard(5, None), "an old record names no owner");
+        assert!(may_discard(5, Some(0)));
+        assert!(may_discard(5, Some(5)));
+        assert!(!may_discard(5, Some(6)));
     }
 
     #[test]
