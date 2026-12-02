@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACTIONS } from "@/features/keymap/keymap.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 
 import { CommandRegistry } from "./commands.ts";
@@ -17,8 +18,9 @@ afterEach(() => {
 });
 
 /** A shell with no optional backend: sync, history, files and the rest are absent. */
-function bare(): AppShell {
+function bare(settings = false): AppShell {
   const made = new AppShell({
+    ...(settings ? { settings: fakeSettings() } : {}),
     sessions: fakeSessions,
     hosts: fakeHosts(),
     vault: fakeVault(),
@@ -176,6 +178,54 @@ describe("the shell's commands", () => {
     });
     expect(app.commands.get("app.settings")?.label).toBe("Settings");
     expect(app.commands.get("app.quit")?.label).toBe("Quit Tauminus");
+  });
+
+  it("Settings opens the dialog through the registry and Ctrl+comma, and says why it cannot without a store", () => {
+    const without = bare();
+    expect(without.commands.run("app.settings")).toEqual({
+      status: "unavailable",
+      reason: "Settings are not available in this window",
+    });
+    const app = bare(true);
+    expect(app.commands.unavailableReason("app.settings")).toBeUndefined();
+    expect(app.commands.run("app.settings")).toEqual({ status: "ran" });
+    expect(app.settings.controller.request).toEqual({});
+    app.settings.controller.close();
+    const key = new KeyboardEvent("keydown", {
+      key: ",",
+      code: "Comma",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(app.handleKey(key)).toBe(true);
+    expect(key.defaultPrevented).toBe(true);
+    expect(app.settings.controller.request).toEqual({});
+  });
+
+  it("applies the stored appearance at start and keeps no theme command", async () => {
+    const client = fakeSettings();
+    await client.set("appearance.theme", "dark");
+    await client.set("appearance.density", "compact");
+    const root = document.documentElement;
+    const app = new AppShell({
+      sessions: fakeSessions,
+      hosts: fakeHosts(),
+      vault: fakeVault(),
+      userAgent: "test",
+      storage: localStorage,
+      root,
+      clipboard: undefined,
+      settings: client,
+    });
+    shells.push(app);
+    await app.settings.load();
+    expect(root.classList.contains("dark")).toBe(true);
+    expect(root.getAttribute("data-density")).toBe("compact");
+    expect(app.settings.theme).toBe("dark");
+    expect(app.commands.get("theme.cycle")).toBeUndefined();
+    root.classList.remove("dark");
+    root.removeAttribute("data-density");
   });
 
   it("shows the reason for a key that cannot run, and keeps the key's default off", () => {

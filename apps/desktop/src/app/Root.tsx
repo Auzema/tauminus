@@ -1,14 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 
+import { Button } from "@/design/Button.tsx";
 import { type MenuEntry } from "@/design/Menu.tsx";
 import { Power, Settings, StartScreen } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { Sidebar } from "@/features/hosts/Sidebar.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
+import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { TabBar } from "@/features/workspace/TabBar.tsx";
 import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
@@ -68,6 +70,12 @@ export function Root({ shell }: { shell: AppShell }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [shell]);
+
+  const hostSnapshot = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
+  const settingsHosts = useMemo(
+    () => hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label })),
+    [hostSnapshot.view.hosts],
+  );
 
   const chord = (action: Parameters<typeof shell.keymap.chords>[0]) => {
     const first = shell.keymap.chords(action)[0];
@@ -131,6 +139,15 @@ export function Root({ shell }: { shell: AppShell }) {
           </div>
         </div>
       </Frame>
+      {shell.settings.client ? (
+        <SettingsMount
+          controller={shell.settings.controller}
+          client={shell.settings.client}
+          hosts={settingsHosts}
+          onChange={(views, host) => shell.settings.take(views, host)}
+          shortcut={false}
+        />
+      ) : null}
       <CommandPalette shell={shell} />
       <LegacyDialogs shell={shell} />
       <TooltipLayer />
@@ -160,22 +177,42 @@ function HostSidebar({ shell }: { shell: AppShell }) {
       return state?.loaded ? state.sets : undefined;
     },
   );
+  const reason = shell.commands.unavailableReason("app.settings");
+  const settingsChord = shell.keymap.chords("app.settings")[0];
   return (
-    <Sidebar
-      store={shell.hosts}
-      onConnect={(host: HostView) => {
-        shell.connectHost(host);
-        // A sheet covers the terminal, so connecting puts it away.
-        dismiss();
-      }}
-      onOpenVault={() => shell.legacy.open("vault")}
-      {...(shell.sync ? { onOpenSync: () => shell.legacy.open("sync") } : {})}
-      {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
-      identities={vault.identities}
-      snippets={snippets}
-      highlightSets={highlightSets}
-      className="min-h-0 w-full flex-1 border-r"
-    />
+    <div className="flex min-h-0 w-full flex-1 flex-col">
+      <Sidebar
+        store={shell.hosts}
+        onConnect={(host: HostView) => {
+          shell.connectHost(host);
+          // A sheet covers the terminal, so connecting puts it away.
+          dismiss();
+        }}
+        onOpenVault={() => shell.legacy.open("vault")}
+        {...(shell.sync ? { onOpenSync: () => shell.legacy.open("sync") } : {})}
+        {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
+        identities={vault.identities}
+        snippets={snippets}
+        highlightSets={highlightSets}
+        className="min-h-0 w-full flex-1 border-r"
+      />
+      <div className="flex shrink-0 border-t border-r border-line p-1.5">
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<Settings />}
+          {...(reason ? { disabled: true, reason } : {})}
+          {...(settingsChord ? { kbd: displayChord(settingsChord, shell.platform) } : {})}
+          onClick={() => {
+            shell.commands.run("app.settings");
+            // A sheet covers the dialog's opener, so opening Settings puts it away.
+            dismiss();
+          }}
+        >
+          Settings
+        </Button>
+      </div>
+    </div>
   );
 }
 
