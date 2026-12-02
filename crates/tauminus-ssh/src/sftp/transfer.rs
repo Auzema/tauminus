@@ -172,6 +172,16 @@ pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start,
     }
 }
 
+/// Whether `part` is a name [`fresh_part`] gives a partial upload of
+/// `remote`: the target, the part marker, a dash and 16 hex digits. A
+/// record that names anything else is not trusted to delete a file.
+fn is_part_name(part: &str, remote: &str) -> bool {
+    part.strip_prefix(remote)
+        .and_then(|rest| rest.strip_prefix(PART))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|tag| tag.len() == 16 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Removes what a transfer of `job` left half done: the partial file and
 /// its record. A download's are beside the local file and an upload's are
 /// a partial file on the server, named by the record, and the record in the
@@ -180,13 +190,18 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
     match job {
         TransferJob::Download(job) => {
             let part = with_suffix(&job.local, PART);
-            remove_if_file(&with_suffix(&part, ".info")).await?;
-            remove_if_file(&part).await?;
+            let record = with_suffix(&part, ".info");
+            // A file of that name that has no record of ours is not ours.
+            if read_record(&record).await.is_some() {
+                remove_if_file(&part).await?;
+            }
+            remove_if_file(&record).await?;
         }
         TransferJob::Upload(job) => {
             let record = job.state.join(record_name(&job.host, &job.remote));
             let part_record = with_suffix(&record, ".part");
             if let Some((part, _, _)) = read_part_record(&part_record).await
+                && is_part_name(&part, &job.remote)
                 && resumable(sftp, &part).await.is_some()
             {
                 sftp.raw.remove(part.as_str()).await.map_err(server_error)?;
@@ -1014,6 +1029,22 @@ async fn remove_if_file(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_name_fresh_part_would_give_is_a_part_name() {
+        let tag = "0123456789abcdef";
+        assert!(is_part_name(&format!("/srv/a{PART}-{tag}"), "/srv/a"));
+        for bad in [
+            "/srv/a".to_owned(),
+            format!("/srv/b{PART}-{tag}"),
+            format!("/srv/a{PART}-{}", &tag[1..]),
+            format!("/srv/a{PART}-{tag}/../b"),
+            format!("/srv/a{PART}-0123456789abcdeg"),
+            format!("/srv/a{PART}{tag}"),
+        ] {
+            assert!(!is_part_name(&bad, "/srv/a"), "{bad}");
+        }
+    }
 
     #[test]
     fn records_round_trip_any_path() {
