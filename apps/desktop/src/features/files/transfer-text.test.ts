@@ -34,6 +34,7 @@ function view(patch: Partial<TransferView> = {}): TransferView {
     secondsLeft: null,
     leftover: null,
     cleaning: false,
+    revision: 0,
     ...patch,
   };
 }

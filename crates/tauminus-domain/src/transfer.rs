@@ -226,6 +226,10 @@ struct Entry {
     finished_at: u64,
     /// A reader has been given this finished item since it finished.
     seen: bool,
+    /// Changes whenever anything a reader shows of the item may have: a
+    /// state change, the start or end of a cleanup, a note. A stale
+    /// acknowledgement names an older one and does nothing.
+    revision: u64,
     meter: Meter,
 }
 
@@ -239,6 +243,8 @@ pub struct Snapshot {
     /// A pause or a cancel was asked and the worker has not ended yet.
     pub stopping: bool,
     pub speed: Option<u64>,
+    /// See [`Machine::acknowledge`].
+    pub revision: u64,
 }
 
 /// The queue. Ids are handed out in order and stand for the item's place.
@@ -291,6 +297,7 @@ impl Machine {
                 stop: None,
                 finished_at: 0,
                 seen: true,
+                revision: 0,
                 meter: Meter::default(),
             },
         );
@@ -342,6 +349,7 @@ impl Machine {
             if entry.status != TransferStatus::Queued {
                 continue;
             }
+            entry.revision += 1;
             entry.status = TransferStatus::Transferring;
             entry.slot = true;
             entry.stop = None;
@@ -353,8 +361,11 @@ impl Machine {
         None
     }
 
+    /// The item, for a change: its revision moves on.
     fn entry(&mut self, id: u64) -> Result<&mut Entry, TransitionError> {
-        self.items.get_mut(&id).ok_or(TransitionError::Unknown)
+        let entry = self.items.get_mut(&id).ok_or(TransitionError::Unknown)?;
+        entry.revision += 1;
+        Ok(entry)
     }
 
     /// Pauses an item. A Queued one is Paused at once; a Transferring one
@@ -524,6 +535,7 @@ impl Machine {
         if let Some(entry) = self.items.get_mut(&id) {
             entry.finished_at = self.clock;
             entry.seen = false;
+            entry.revision += 1;
             self.history.push_back((id, self.clock));
             self.finished += 1;
         }
@@ -566,6 +578,7 @@ impl Machine {
             cause: e.cause.clone(),
             stopping: e.stop.is_some(),
             speed: e.meter.speed(),
+            revision: e.revision,
         })
     }
 
@@ -609,27 +622,34 @@ impl Machine {
         self.drop_finished_beyond(keep, false, held)
     }
 
-    /// Records that the view handled the outcome of each finished item in
-    /// `ids`, so the next [`Machine::prune_history`] may drop it. Ids that
-    /// are unknown, not finished, or already acknowledged are ignored, so a
-    /// repeated or stale acknowledgement is harmless. O(k) for k ids.
-    pub fn acknowledge(&mut self, ids: &[u64]) {
-        for id in ids {
+    /// Records that the view handled the outcome of each finished item named
+    /// by `(id, revision)`, so the next [`Machine::prune_history`] may drop
+    /// it. An acknowledgement counts only for the revision the view was
+    /// given: if the item changed since (a cleanup began or ended, a note
+    /// was set, it moved to another state), the view has not handled what it
+    /// is now, and the acknowledgement does nothing. Ids that are unknown or
+    /// not finished are ignored too, and repeats are harmless. O(k) for k
+    /// pairs.
+    pub fn acknowledge(&mut self, acks: &[(u64, u64)]) {
+        for (id, revision) in acks {
             if let Some(entry) = self.items.get_mut(id)
                 && entry.status.is_finished()
+                && entry.revision == *revision
             {
                 entry.seen = true;
             }
         }
     }
 
-    /// Makes a finished item count as unseen again, as when something about
-    /// it changed after the last read. O(1).
-    pub fn undeliver(&mut self, id: u64) {
-        if let Some(entry) = self.items.get_mut(&id)
-            && entry.status.is_finished()
-        {
-            entry.seen = false;
+    /// Notes that something a reader shows of a finished or running item
+    /// changed (a cleanup began or ended, a note was set): its revision
+    /// moves on and a finished item counts as unread again. O(1).
+    pub fn touch(&mut self, id: u64) {
+        if let Some(entry) = self.items.get_mut(&id) {
+            entry.revision += 1;
+            if entry.status.is_finished() {
+                entry.seen = false;
+            }
         }
     }
 

@@ -150,7 +150,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
 
   const kind = (job: Job) => job.view.status.kind;
   const set = (job: Job, patch: Partial<TransferView>) => {
-    job.view = { ...job.view, ...patch };
+    job.view = { ...job.view, ...patch, revision: job.view.revision + 1 };
   };
 
   /** Starts queued jobs, oldest first, while fewer than the limit run. */
@@ -252,6 +252,7 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       secondsLeft: null,
       leftover: null,
       cleaning: false,
+      revision: 0,
     };
     jobs.set(transfer, { view, source, to, target, step: 0, since: 0, doneAtStart: 0 });
     run();
@@ -367,10 +368,16 @@ export function fakeFiles(options: FakeFilesOptions = {}): FilesClient {
       settled(() => start(id, "upload", local, path, remote, into, overwrite)),
     // A read alone delivers nothing: a finished row stays until acknowledged.
     transfers: () => Promise.resolve([...jobs.values()].map((j) => j.view)),
-    ackTransfers: (ids) => {
-      for (const id of ids) {
+    ackTransfers: (acks) => {
+      for (const { id, revision } of acks) {
         const job = jobs.get(id);
-        if (job && ["completed", "cancelled"].includes(kind(job)) && !job.view.cleaning) {
+        // A row still being cleaned, or changed since the revision, is not handled yet.
+        if (
+          job &&
+          ["completed", "cancelled"].includes(kind(job)) &&
+          !job.view.cleaning &&
+          job.view.revision === revision
+        ) {
           delivered.add(id);
         }
       }

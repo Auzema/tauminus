@@ -81,13 +81,13 @@ async fn until(files: &Files, id: u64, ready: impl Fn(&TransferState) -> bool) -
 
 /// Acknowledges every finished row listed, as a view that handled them.
 fn ack_all(files: &Files) {
-    let ids: Vec<u64> = files
+    let acks: Vec<(u64, u64)> = files
         .transfers()
         .iter()
         .filter(|t| t.status.is_finished())
-        .map(|t| t.id)
+        .map(|t| (t.id, t.revision))
         .collect();
-    files.acknowledge(&ids);
+    files.acknowledge(&acks);
 }
 
 fn get(files: &Files, id: u64) -> TransferState {
@@ -2031,13 +2031,15 @@ async fn with_no_history_kept_a_completed_row_stays_until_the_view_acknowledges_
     assert_eq!(first[0].status, TransferStatus::Completed);
     let second = files.transfers();
     assert_eq!(second, first, "a read alone gives it away");
-    // An acknowledgement for another id, or an unknown one, changes nothing.
-    files.acknowledge(&[transfer + 100, 0]);
+    let revision = first[0].revision;
+    // An acknowledgement for another id, an unknown one, or another revision
+    // changes nothing.
+    files.acknowledge(&[(transfer + 100, revision), (0, 0), (transfer, revision + 1)]);
     assert_eq!(files.transfers().len(), 1);
     // The live view handled it: the setting applies.
-    files.acknowledge(&[transfer, transfer]);
+    files.acknowledge(&[(transfer, revision), (transfer, revision)]);
     assert_eq!(files.transfers(), Vec::new());
-    files.acknowledge(&[transfer]);
+    files.acknowledge(&[(transfer, revision)]);
 }
 
 #[tokio::test]
@@ -2084,7 +2086,7 @@ async fn a_failed_row_keeps_its_cause_and_retry_through_polls_with_no_history_ke
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].status, TransferStatus::Completed);
     assert_eq!(files.transfers().len(), 1, "still there until acknowledged");
-    files.acknowledge(&[transfer]);
+    files.acknowledge(&[(transfer, rows[0].revision)]);
     assert_eq!(files.transfers(), Vec::new());
 }
 
@@ -2121,4 +2123,61 @@ async fn failed_rows_are_capped_so_the_list_cannot_grow_without_bound() {
     let rows = files.transfers();
     assert!(rows.len() <= MAX_QUEUED, "{} rows", rows.len());
     assert!(rows.iter().all(|t| t.status == TransferStatus::Failed));
+}
+
+#[tokio::test]
+async fn an_acknowledgement_for_a_row_still_being_cleaned_does_nothing() {
+    let (connector, files) = files();
+    files.set_limits(TransferLimits {
+        history_keep: 0,
+        ..TransferLimits::default()
+    });
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.progress.done >= 1).await;
+    files.pause(transfer).unwrap();
+    until(&files, transfer, |t| t.status == TransferStatus::Paused).await;
+    *fake.discard_delay.lock().unwrap() = Duration::from_millis(150);
+    *fake.discard_error.lock().unwrap() = Some("permission denied".into());
+    assert!(files.cancel(transfer));
+    let cleaning = get(&files, transfer);
+    assert!(cleaning.cleaning && cleaning.status == TransferStatus::Cancelled);
+    // The view acknowledges the Cancelled row it applied, while it is cleaned.
+    files.acknowledge(&[(transfer, cleaning.revision)]);
+    // The warning is published: the row is the final one, and was not pruned.
+    let done = until(&files, transfer, |t| t.leftover.is_some() && !t.cleaning).await;
+    assert!(done.leftover.unwrap().contains("permission denied"));
+    // The stale acknowledgement arriving now names an older revision.
+    files.acknowledge(&[(transfer, cleaning.revision)]);
+    let after = get(&files, transfer);
+    assert!(after.leftover.is_some(), "still there to be read");
+    assert_ne!(after.revision, cleaning.revision);
+    // The acknowledgement of the final revision prunes it.
+    files.acknowledge(&[(transfer, after.revision)]);
+    assert_eq!(files.transfers(), Vec::new());
+}
+
+#[tokio::test]
+async fn a_row_that_changes_after_it_was_read_cannot_be_pruned_by_the_old_read() {
+    let (connector, files) = files();
+    files.set_limits(TransferLimits {
+        history_keep: 0,
+        ..TransferLimits::default()
+    });
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let transfer = download(&files, id, "big");
+    let failed = until(&files, transfer, |t| t.status == TransferStatus::Failed).await;
+    // Retried and completed since the view read the failure.
+    files.retry(transfer).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    files.acknowledge(&[(transfer, failed.revision)]);
+    let rows = files.transfers();
+    assert_eq!(rows.len(), 1, "the new outcome is still unread");
+    assert_eq!(rows[0].status, TransferStatus::Completed);
 }

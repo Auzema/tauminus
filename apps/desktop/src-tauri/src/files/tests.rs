@@ -94,6 +94,7 @@ fn state(status: TransferStatus) -> TransferState {
         seconds_left: None,
         leftover: None,
         cleaning: false,
+        revision: 7,
     }
 }
 
@@ -173,4 +174,12 @@ fn a_row_being_cleaned_says_so() {
     assert_eq!(view["cleaning"], true);
     let idle = serde_json::to_value(TransferView::from(state(TransferStatus::Cancelled))).unwrap();
     assert_eq!(idle["cleaning"], false);
+}
+
+#[test]
+fn the_revision_reaches_the_view_and_an_ack_names_one() {
+    let view = serde_json::to_value(TransferView::from(state(TransferStatus::Completed))).unwrap();
+    assert_eq!(view["revision"], 7);
+    let ack: AckSpec = serde_json::from_str(r#"{"id":3,"revision":7}"#).unwrap();
+    assert_eq!((ack.id, ack.revision), (3, 7));
 }

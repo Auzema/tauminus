@@ -121,6 +121,9 @@ pub struct TransferState {
     /// waits for a session to the host is not running, and its `leftover`
     /// note says so.
     pub cleaning: bool,
+    /// Moves on with every change of what the row shows. An acknowledgement
+    /// names the one the view handled.
+    pub revision: u64,
 }
 
 struct Session {
@@ -569,24 +572,32 @@ impl Files {
                     seconds_left,
                     leftover: item.leftover.clone(),
                     cleaning: state.cleaning.contains(&shown.id),
+                    revision: shown.revision,
                 })
             })
             .collect();
         rows
     }
 
-    /// The view handled the outcome of each finished transfer in `ids`: it
-    /// applied what [`Files::transfers`] returned and is still showing it.
-    /// Those rows may now go, as the history setting says. Until then a
-    /// finished row stays, so a view that closed with a read in flight, or
-    /// that never asked, leaves its outcome for the next one. Ids that are
-    /// unknown, not finished or already acknowledged are ignored. Unread rows
-    /// are bounded like Failed ones, the oldest going first.
-    pub fn acknowledge(&self, ids: &[u64]) {
+    /// The view handled the outcome of each finished transfer named by
+    /// `(id, revision)`: it applied the row as [`Files::transfers`] gave it
+    /// and is still showing it. Those rows may now go, as the history
+    /// setting says. Until then a finished row stays, so a view that closed
+    /// with a read in flight, or that never asked, leaves its outcome for the
+    /// next one. An acknowledgement of a row that is still being cleaned, or
+    /// that changed since the revision named (a cleanup ended, a note was
+    /// set), does nothing, and neither does one for an unknown, unfinished or
+    /// already acknowledged row. Unread rows are bounded like Failed ones,
+    /// the oldest going first.
+    pub fn acknowledge(&self, acks: &[(u64, u64)]) {
         let mut state = self.inner.lock();
-        state
-            .machine
-            .acknowledge(&ids[..ids.len().min(2 * MAX_QUEUED)]);
+        let acks: Vec<(u64, u64)> = acks
+            .iter()
+            .take(2 * MAX_QUEUED)
+            .filter(|(id, _)| !state.cleaning.contains(id))
+            .copied()
+            .collect();
+        state.machine.acknowledge(&acks);
         prune(&mut state);
     }
 
@@ -798,6 +809,7 @@ fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
     // being cleaned from the moment the cancel answers.
     state.writing.insert(key.clone(), id);
     state.cleaning.insert(id);
+    state.machine.touch(id);
     Some((taken.0, key, taken.1))
 }
 
@@ -834,6 +846,7 @@ fn set_leftover(state: &mut State, id: u64, note: Option<String>) {
     if let Some(item) = state.items.get_mut(&id) {
         item.leftover = note;
     }
+    state.machine.touch(id);
 }
 
 /// A new transfer `new` of `key` takes over what earlier rows of the same
@@ -889,7 +902,9 @@ impl Drop for KeyGuard {
     fn drop(&mut self) {
         let mut state = self.inner.lock();
         release_key(&mut state, &self.key, self.id);
-        state.cleaning.remove(&self.id);
+        if state.cleaning.remove(&self.id) {
+            state.machine.touch(self.id);
+        }
     }
 }
 
@@ -929,7 +944,7 @@ async fn discard_and_report(
     set_leftover(&mut state, id, leftover);
     state.cleaning.remove(&id);
     // The final note is news to the reader, whatever it saw while cleaning.
-    state.machine.undeliver(id);
+    state.machine.touch(id);
 }
 
 /// Tries again the discards that waited for a session to `host`, on
@@ -972,6 +987,7 @@ async fn retry_one(inner: Arc<Inner>, session: Arc<dyn SftpPort>, id: u64) {
         }
         state.writing.insert(pending.key.clone(), id);
         state.cleaning.insert(id);
+        state.machine.touch(id);
         pending
     };
     let _held = KeyGuard::new(&inner, &pending.key, id);
@@ -987,7 +1003,7 @@ async fn retry_one(inner: Arc<Inner>, session: Arc<dyn SftpPort>, id: u64) {
         Err(error) => set_leftover(&mut state, id, Some(cause_note(error))),
     }
     state.cleaning.remove(&id);
-    state.machine.undeliver(id);
+    state.machine.touch(id);
 }
 
 /// The error a refused login gave, if the target is that login. A verdict

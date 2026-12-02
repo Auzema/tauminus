@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { fakeFiles } from "@/ipc/fake-files.ts";
+import type { TransferAck } from "@/ipc/index.ts";
 
 import { FilesStore, joinPath, modeText, parseMode, sorted } from "./files-store.ts";
 
@@ -368,9 +369,9 @@ describe("the queue from the store", () => {
           }
           return rows;
         },
-        ackTransfers: (ids: readonly number[]) => {
-          acked.push([...ids]);
-          return inner.ackTransfers(ids);
+        ackTransfers: (acks: readonly TransferAck[]) => {
+          acked.push(acks.map((a) => a.id));
+          return inner.ackTransfers(acks);
         },
       };
       const first = new FilesStore(client, "db", () => {});
@@ -408,12 +409,12 @@ describe("the queue from the store", () => {
       let store: FilesStore | undefined;
       const client = {
         ...inner,
-        ackTransfers: (ids: readonly number[]) => {
+        ackTransfers: (acks: readonly TransferAck[]) => {
           seen.push({
-            ids: [...ids],
+            ids: acks.map((a) => a.id),
             shown: store?.getSnapshot().transfers.map((t) => t.status.kind) ?? [],
           });
-          return inner.ackTransfers(ids);
+          return inner.ackTransfers(acks);
         },
       };
       store = new FilesStore(client, "db", () => {});
@@ -424,6 +425,81 @@ describe("the queue from the store", () => {
       // Acknowledged once, with the state already showing the outcome.
       expect(seen).toEqual([{ ids: [expect.any(Number)], shown: ["completed"] }]);
       expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("acknowledges a cancelled row only once its cleanup has ended, and the warning is read before the prune", async () => {
+    vi.useFakeTimers();
+    try {
+      const left = "The part file was left on this computer";
+      const inner = fakeFiles({ steps: 4, historyKeep: 0, leftoverOnCancel: left });
+      const acks: { id: number; revision: number; cleaning: boolean; leftover: string | null }[] =
+        [];
+      let store: FilesStore | undefined;
+      const client = {
+        ...inner,
+        ackTransfers: (sent: readonly TransferAck[]) => {
+          for (const a of sent) {
+            const row = store?.getSnapshot().transfers.find((t) => t.id === a.id);
+            acks.push({
+              ...a,
+              cleaning: row?.cleaning ?? false,
+              leftover: row?.leftover ?? null,
+            });
+          }
+          return inner.ackTransfers(sent);
+        },
+      };
+      store = new FilesStore(client, "db", () => {});
+      await store.open();
+      store.select("remote", "app.log");
+      await store.download();
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.pause(id);
+      await store.cancel(id);
+      // Cancelled and cleaning: applied, and not acknowledged.
+      expect(store.getSnapshot().transfers[0]).toMatchObject({ cleaning: true, leftover: null });
+      expect(acks).toEqual([]);
+      // The cleanup publishes the warning; the next read applies the final row
+      // and acknowledges it once, with the warning already on screen.
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(store.getSnapshot().transfers[0]).toMatchObject({ cleaning: false, leftover: left });
+      const settled = acks.filter((a) => a.id === id);
+      expect(settled).toHaveLength(1);
+      expect(settled[0]).toMatchObject({ cleaning: false, leftover: left });
+      // Handled: the setting applies, and the warning was visible before it.
+      expect(await inner.transfers()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a stale acknowledgement for the cleaning revision does not prune the warning", async () => {
+    vi.useFakeTimers();
+    try {
+      const left = "The part file was left on this computer";
+      const client = fakeFiles({ steps: 4, historyKeep: 0, leftoverOnCancel: left });
+      const { id: session } = await client.open("db", () => Promise.resolve({ kind: "cancel" }));
+      const id = await client.download(session, "/home/ops/app.log", "/home/me", true);
+      await vi.advanceTimersByTimeAsync(200);
+      await client.pause(id);
+      await client.cancel(id);
+      const cleaning = (await client.transfers())[0];
+      expect(cleaning?.cleaning).toBe(true);
+      // Acknowledged while cleaning: nothing happens.
+      await client.ackTransfers([{ id, revision: cleaning?.revision ?? -1 }]);
+      await vi.advanceTimersByTimeAsync(1500);
+      // The same acknowledgement arrives late, after the warning.
+      await client.ackTransfers([{ id, revision: cleaning?.revision ?? -1 }]);
+      const rows = await client.transfers();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.leftover).toBe(left);
+      // The final revision's acknowledgement prunes it.
+      await client.ackTransfers([{ id, revision: rows[0]?.revision ?? -1 }]);
+      expect(await client.transfers()).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
