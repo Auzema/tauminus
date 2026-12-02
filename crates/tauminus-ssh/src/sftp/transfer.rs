@@ -26,6 +26,10 @@ use tokio::sync::watch;
 
 use super::{InFlight, Sftp, is_eof, server_error};
 
+mod relay;
+
+pub(super) use relay::{open_read, open_write};
+
 const PART: &str = ".tauminus-part";
 const RECORD_VERSION: &str = "tauminus-part 1";
 
@@ -145,6 +149,28 @@ pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start,
             let recorded = read_record(&with_suffix(&part, ".info")).await;
             Ok(plan(recorded.as_ref(), &now, private_file_len(&part).await))
         }
+        TransferJob::Copy(job) => {
+            // Against its own record: what the source is now is checked
+            // when the copy starts.
+            let record = job.state.join(record_name(&job.to_host, &job.to));
+            let recorded = if job.resume {
+                read_record(&record)
+                    .await
+                    .zip(read_part_record(&with_suffix(&record, ".part")).await)
+            } else {
+                None
+            };
+            let Some((source, (part, acked, _owner))) = recorded else {
+                return Ok(Start::Fresh);
+            };
+            if !is_part_name(&part, &job.to) {
+                return Ok(Start::Fresh);
+            }
+            let Some(size) = resumable(sftp, &part).await else {
+                return Ok(Start::Fresh);
+            };
+            Ok(plan(Some(&source), &source, size.min(acked)))
+        }
         TransferJob::Upload(job) => {
             let local = tokio::fs::metadata(&job.local).await?;
             let now = Source {
@@ -198,18 +224,33 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
             remove_if_file(&record).await?;
         }
         TransferJob::Upload(job) => {
-            let record = job.state.join(record_name(&job.host, &job.remote));
-            let part_record = with_suffix(&record, ".part");
-            if let Some((part, _, _)) = read_part_record(&part_record).await
-                && is_part_name(&part, &job.remote)
-                && resumable(sftp, &part).await.is_some()
-            {
-                sftp.raw.remove(part.as_str()).await.map_err(server_error)?;
-            }
-            remove_if_file(&part_record).await?;
-            remove_if_file(&record).await?;
+            discard_remote(sftp, &job.state, &job.host, &job.remote).await?;
+        }
+        TransferJob::Copy(job) => {
+            discard_remote(sftp, &job.state, &job.to_host, &job.to).await?;
         }
     }
+    Ok(())
+}
+
+/// Removes the partial file on the server that a record names, and the
+/// records.
+async fn discard_remote(
+    sftp: &Sftp,
+    state: &Path,
+    host: &str,
+    remote: &str,
+) -> Result<(), SftpError> {
+    let record = state.join(record_name(host, remote));
+    let part_record = with_suffix(&record, ".part");
+    if let Some((part, _, _)) = read_part_record(&part_record).await
+        && is_part_name(&part, remote)
+        && resumable(sftp, &part).await.is_some()
+    {
+        sftp.raw.remove(part.as_str()).await.map_err(server_error)?;
+    }
+    remove_if_file(&part_record).await?;
+    remove_if_file(&record).await?;
     Ok(())
 }
 
@@ -598,7 +639,7 @@ async fn prepare_part(
     if let Some((_, (old, _, _))) = &recorded {
         let _ = sftp.raw.remove(old.as_str()).await;
     }
-    fresh_part(sftp, job, record, part_record, now).await
+    fresh_part(sftp, &job.remote, record, part_record, now).await
 }
 
 /// Sets the finished file's permissions on its handle, so nothing at the
@@ -682,14 +723,14 @@ async fn open_resumable(
 /// a link planted there is refused, and its records.
 async fn fresh_part(
     sftp: &Sftp,
-    job: &Upload,
+    remote: &str,
     record: &Path,
     part_record: &Path,
     now: &Source,
 ) -> Result<(String, String, u64, Option<u32>), SftpError> {
     use rand::RngExt;
     let tag: u64 = rand::rng().random();
-    let part = format!("{}{PART}-{tag:016x}", job.remote);
+    let part = format!("{remote}{PART}-{tag:016x}");
     remove_if_file(record).await?;
     remove_if_file(part_record).await?;
     let private = FileAttributes {

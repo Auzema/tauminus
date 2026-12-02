@@ -41,7 +41,8 @@ use tokio::sync::watch;
 
 use crate::connections::{Connections, Login};
 use crate::ports::{
-    ConnectError, Download, Prompter, SftpError, SftpPort, TransferJob, TransferProgress, Upload,
+    ConnectError, Download, HostCopy, Prompter, SftpError, SftpPort, TransferJob, TransferProgress,
+    Upload,
 };
 
 /// Most SFTP sessions open at once.
@@ -83,6 +84,8 @@ impl From<TransferTransitionError> for FilesError {
 pub enum Direction {
     Download,
     Upload,
+    /// From one host to another, through this machine.
+    Copy,
 }
 
 /// One transfer as the view lists it.
@@ -122,13 +125,39 @@ struct Session {
     prompter: Arc<dyn Prompter>,
 }
 
-/// What a transfer needs to reach its host on its own.
+/// What a transfer needs to reach a host on its own.
+#[derive(Clone)]
+struct Side {
+    host: HostId,
+    login: Login,
+    prompter: Arc<dyn Prompter>,
+}
+
+/// What a transfer needs to reach its host on its own. A host-to-host copy
+/// has the destination here and the source in `origin`.
 #[derive(Clone)]
 struct Target {
     host: HostId,
     login: Login,
     prompter: Arc<dyn Prompter>,
     job: TransferJob,
+    origin: Option<Side>,
+}
+
+impl Target {
+    /// The destination, as a side.
+    fn side(&self) -> Side {
+        Side {
+            host: self.host.clone(),
+            login: self.login.clone(),
+            prompter: Arc::clone(&self.prompter),
+        }
+    }
+
+    /// Whether the transfer reaches `host`, on either side.
+    fn uses(&self, host: &HostId) -> bool {
+        self.host == *host || self.origin.as_ref().is_some_and(|o| o.host == *host)
+    }
 }
 
 struct Item {
@@ -327,6 +356,7 @@ impl Files {
                 login,
                 prompter,
                 job: TransferJob::Download(job),
+                origin: None,
             },
         )
     }
@@ -371,6 +401,67 @@ impl Files {
                 login,
                 prompter,
                 job: TransferJob::Upload(job),
+                origin: None,
+            },
+        )
+    }
+
+    /// Queues the file `from` of the session `source` to be copied into the
+    /// folder `into` of the session `destination`, under its name. The
+    /// bytes stream through this machine and touch no file on it: `state`
+    /// keeps only the small record a resume needs. The two sessions may be
+    /// to one host or to two.
+    ///
+    /// # Errors
+    /// [`FilesError::NoSession`], [`FilesError::Name`], [`FilesError::Busy`]
+    /// or [`FilesError::TooManyTransfers`].
+    pub fn copy(
+        &self,
+        source: u64,
+        from: &str,
+        destination: u64,
+        into: &str,
+        overwrite: bool,
+        state: PathBuf,
+    ) -> Result<u64, FilesError> {
+        let base = from
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or(from);
+        let name = local_name(base, LocalOs::Unix)
+            .map_err(|e| FilesError::Name(base.to_owned(), e))?
+            .to_owned();
+        let (from_host, from_login, from_prompter) = self.session_parts(source)?;
+        let (host, login, prompter) = self.session_parts(destination)?;
+        let to = remote_join(into, &name);
+        let key = format!("{host}/{to}");
+        let job = HostCopy {
+            from: from.to_owned(),
+            from_host: from_host.to_string(),
+            to: to.clone(),
+            to_host: host.to_string(),
+            overwrite,
+            state,
+            resume: true,
+        };
+        self.queue(
+            destination,
+            Direction::Copy,
+            name,
+            format!("{from_host}:{from}"),
+            format!("{host}:{to}"),
+            key,
+            Target {
+                host,
+                login,
+                prompter,
+                job: TransferJob::Copy(job),
+                origin: Some(Side {
+                    host: from_host,
+                    login: from_login,
+                    prompter: from_prompter,
+                }),
             },
         )
     }
@@ -415,10 +506,15 @@ impl Files {
     ) -> Result<(), FilesError> {
         {
             let mut state = self.inner.lock();
-            let host = state
+            let (host, origin) = state
                 .items
                 .get(&transfer)
-                .map(|i| i.target.host.clone())
+                .map(|i| {
+                    (
+                        i.target.host.clone(),
+                        i.target.origin.as_ref().map(|o| o.host.clone()),
+                    )
+                })
                 .ok_or(FilesError::NoTransfer)?;
             let took = claim(&mut state, transfer)?;
             if let Err(error) = step(&mut state.machine, transfer) {
@@ -427,8 +523,11 @@ impl Files {
                 }
                 return Err(error.into());
             }
-            // A user action clears the verdict of the host.
+            // A user action clears the verdict of the hosts it reaches.
             state.refused.remove(&host);
+            if let Some(origin) = origin {
+                state.refused.remove(&origin);
+            }
             if let Some(item) = state.items.get_mut(&transfer) {
                 item.note = None;
             }
@@ -701,7 +800,8 @@ fn pump(inner: &Arc<Inner>) {
                 continue;
             };
             let target = item.target.clone();
-            if let Some(cause) = state.refused.get(&target.host).cloned() {
+            let refusal = refusal_of(&state, &target);
+            if let Some(cause) = refusal {
                 let _ = state.machine.finish(id, TransferOutcome::Failed(cause));
                 release(&mut state, id);
                 prune(&mut state);
@@ -755,8 +855,9 @@ enum Ended {
 async fn work(inner: Arc<Inner>, run: Run) {
     let mut sftp: Option<Arc<dyn SftpPort>> = None;
     let mut last: Option<Arc<dyn SftpPort>> = None;
+    let mut origin: Option<Arc<dyn SftpPort>> = None;
     let ended = {
-        let attempts = attempt(&inner, &run, &mut sftp, &mut last);
+        let attempts = attempt(&inner, &run, &mut sftp, &mut last, &mut origin);
         tokio::pin!(attempts);
         let mut tick = tokio::time::interval(SAMPLE_EVERY);
         loop {
@@ -901,9 +1002,12 @@ async fn attempt(
     run: &Run,
     sftp: &mut Option<Arc<dyn SftpPort>>,
     last: &mut Option<Arc<dyn SftpPort>>,
+    origin: &mut Option<Arc<dyn SftpPort>>,
 ) -> Ended {
     let mut cancelled = run.cancel.clone();
     let mut why = SftpError::Closed.to_string();
+    // Why the source side of a copy could not be opened, for `why`.
+    let mut later: Option<String> = None;
     // A session another transfer left may have died since: it costs no try.
     let mut pooled = false;
     if let Some(session) = take_idle(inner, &run.target.host) {
@@ -913,18 +1017,18 @@ async fn attempt(
     }
     let mut waits = RETRY_AFTER.iter();
     loop {
-        let verdict = inner.lock().refused.get(&run.target.host).cloned();
-        if let Some(cause) = verdict {
+        if let Some(cause) = verdict(inner, &run.target) {
             return Ended::Refused(cause);
         }
         set_note(inner, run.id, None);
         let session = if let Some(session) = sftp.clone() {
             Some(session)
         } else {
+            let side = run.target.side();
             let opened = tokio::select! {
                 biased;
                 _ = cancelled.changed() => return Ended::Ran(Err(SftpError::Cancelled)),
-                opened = open_session(inner, &run.target) => opened,
+                opened = open_side(inner, &side) => opened,
             };
             match opened {
                 Ok(session) => {
@@ -951,11 +1055,20 @@ async fn attempt(
                         .upload(job, run.progress.clone(), run.cancel.clone())
                         .await
                 }
+                TransferJob::Copy(job) => {
+                    match copy_job(inner, run, origin, &*session, job, &mut later).await {
+                        Ok(result) => result,
+                        Err(ended) => return ended,
+                    }
+                }
             };
             match result {
                 Err(SftpError::Closed) => {
                     *sftp = None;
-                    why = SftpError::Closed.to_string();
+                    *origin = None;
+                    why = later
+                        .take()
+                        .unwrap_or_else(|| SftpError::Closed.to_string());
                     if pooled {
                         pooled = false;
                         continue;
@@ -985,6 +1098,69 @@ async fn attempt(
     Ended::Failed(why)
 }
 
+/// The error of a refused login on either host of the transfer, if any.
+fn refusal_of(state: &State, target: &Target) -> Option<String> {
+    state
+        .refused
+        .get(&target.host)
+        .or_else(|| {
+            let from = target.origin.as_ref()?;
+            state.refused.get(&from.host)
+        })
+        .cloned()
+}
+
+fn verdict(inner: &Inner, target: &Target) -> Option<String> {
+    refusal_of(&inner.lock(), target)
+}
+
+/// Runs a host-to-host copy to `session`, the destination, opening the
+/// source side first. `Err` ends the worker: the login was refused, or the
+/// transfer was cancelled meanwhile. A source that cannot be reached for
+/// now is a closed connection, with its cause in `later`.
+async fn copy_job(
+    inner: &Arc<Inner>,
+    run: &Run,
+    origin: &mut Option<Arc<dyn SftpPort>>,
+    session: &dyn SftpPort,
+    job: &HostCopy,
+    later: &mut Option<String>,
+) -> Result<Result<u64, SftpError>, Ended> {
+    // The source gets a session of its own, so a copy holds one per side
+    // whatever the hosts are.
+    let from = if let Some(from) = origin.clone() {
+        from
+    } else if let Some(side) = &run.target.origin {
+        let mut cancelled = run.cancel.clone();
+        let opened = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return Err(Ended::Ran(Err(SftpError::Cancelled))),
+            opened = open_side(inner, side) => opened,
+        };
+        match opened {
+            Ok(from) => {
+                *origin = Some(Arc::clone(&from));
+                from
+            }
+            Err(Opened::Refused(cause)) => return Err(Ended::Refused(cause)),
+            Err(Opened::Later(cause)) => {
+                *later = Some(cause);
+                return Ok(Err(SftpError::Closed));
+            }
+        }
+    } else {
+        return Ok(Err(SftpError::Closed));
+    };
+    Ok(crate::copy::copy(
+        &*from,
+        session,
+        job,
+        run.progress.clone(),
+        run.cancel.clone(),
+    )
+    .await)
+}
+
 fn set_note(inner: &Inner, id: u64, note: Option<String>) {
     if let Some(item) = inner.lock().items.get_mut(&id) {
         item.note = note;
@@ -1002,16 +1178,16 @@ enum Opened {
 /// An SFTP session of its own on the host's shared connection. One login
 /// at a time per host: a worker that waited behind a refusal finds the
 /// verdict instead of asking again.
-async fn open_session(inner: &Arc<Inner>, target: &Target) -> Result<Arc<dyn SftpPort>, Opened> {
-    let gate = Arc::clone(inner.lock().gates.entry(target.host.clone()).or_default());
+async fn open_side(inner: &Arc<Inner>, side: &Side) -> Result<Arc<dyn SftpPort>, Opened> {
+    let gate = Arc::clone(inner.lock().gates.entry(side.host.clone()).or_default());
     let connection = {
         let _one = gate.lock().await;
-        if let Some(cause) = inner.lock().refused.get(&target.host).cloned() {
+        if let Some(cause) = inner.lock().refused.get(&side.host).cloned() {
             return Err(Opened::Refused(cause));
         }
         match inner
             .connections
-            .acquire(&target.login, Arc::clone(&target.prompter))
+            .acquire(&side.login, Arc::clone(&side.prompter))
             .await
         {
             Ok(connection) => connection,
@@ -1023,7 +1199,7 @@ async fn open_session(inner: &Arc<Inner>, target: &Target) -> Result<Arc<dyn Sft
                 | ConnectError::HostKeyRejected { .. }),
             ) => {
                 let cause = error.to_string();
-                refuse(inner, &target.host, &cause);
+                refuse(inner, &side.host, &cause);
                 return Err(Opened::Refused(cause));
             }
             Err(error) => return Err(Opened::Later(error.to_string())),
@@ -1042,7 +1218,7 @@ fn refuse(inner: &Arc<Inner>, host: &HostId, cause: &str) {
     let waiting: Vec<u64> = state
         .items
         .iter()
-        .filter(|(_, item)| item.target.host == *host)
+        .filter(|(_, item)| item.target.uses(host))
         .map(|(id, _)| *id)
         .collect();
     for id in waiting {

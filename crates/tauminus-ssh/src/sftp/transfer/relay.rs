@@ -1,0 +1,371 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The two ends of a host-to-host copy: a reader on the source and the
+//! partial copy on the destination, as the app's copy loop drives them.
+//!
+//! The destination keeps the same part file and records an upload does (a
+//! `<target>.tauminus-part-<tag>` beside the target, a small record in the
+//! state folder), so a stopped copy resumes. Nothing of the file's data is
+//! written on this machine.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use tauminus_app::ports::{
+    BoxFuture, CopyMeta, EntryKind, HostCopy, RemoteEntry, RemoteRead, RemoteWrite, SftpError,
+};
+use tauminus_domain::{Source, Start, copy_mode, plan};
+
+use super::{
+    PartRecord, fresh_part, is_part_name, open_resumable, read_part_record, read_record,
+    read_remote, record_name, remove_if_file, resumable, with_suffix,
+};
+use crate::sftp::{Sftp, base_name, is_eof, server_error};
+
+/// Opens `path` for reading, as a regular file.
+pub(in crate::sftp) async fn open_read(
+    sftp: Sftp,
+    path: &str,
+) -> Result<Arc<dyn RemoteRead>, SftpError> {
+    let mut entry = sftp.stat_path(path).await?;
+    if entry.kind != EntryKind::File {
+        return Err(SftpError::Server(format!("{path} is not a file")));
+    }
+    base_name(path).clone_into(&mut entry.name);
+    let handle = sftp
+        .raw
+        .open(path, OpenFlags::READ, FileAttributes::default())
+        .await
+        .map_err(server_error)?
+        .handle;
+    Ok(Arc::new(Reader {
+        sftp,
+        handle,
+        entry,
+    }))
+}
+
+struct Reader {
+    sftp: Sftp,
+    handle: String,
+    entry: RemoteEntry,
+}
+
+impl RemoteRead for Reader {
+    fn entry(&self) -> &RemoteEntry {
+        &self.entry
+    }
+
+    fn chunk(&self) -> u32 {
+        self.sftp.read_len
+    }
+
+    fn read(&self, offset: u64, len: u32) -> BoxFuture<'_, Result<Vec<u8>, SftpError>> {
+        Box::pin(async move {
+            let want = len as usize;
+            let mut out = Vec::with_capacity(want);
+            while out.len() < want {
+                let rest = u32::try_from(want - out.len()).unwrap_or(len);
+                let at = offset + out.len() as u64;
+                match self.sftp.raw.read(self.handle.as_str(), at, rest).await {
+                    Ok(more) if !more.data.is_empty() && more.data.len() <= rest as usize => {
+                        out.extend_from_slice(&more.data);
+                    }
+                    // The file is shorter than it was when the copy began.
+                    Ok(more) if more.data.is_empty() => return Err(SftpError::Changed),
+                    Ok(_) => {
+                        return Err(SftpError::Server(
+                            "the server sent more than was asked".into(),
+                        ));
+                    }
+                    Err(error) if is_eof(&error) => return Err(SftpError::Changed),
+                    Err(error) => return Err(server_error(error)),
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let _ = self.sftp.raw.close(self.handle.as_str()).await;
+        })
+    }
+}
+
+/// The open part file.
+struct Slot {
+    part: String,
+    handle: String,
+    owner: Option<u32>,
+}
+
+struct Writer {
+    sftp: Sftp,
+    job: HostCopy,
+    now: Source,
+    record: PathBuf,
+    part_record: PathBuf,
+    /// Permissions of the file this copy replaces, when there is one.
+    existing_mode: Option<u32>,
+    slot: Mutex<Slot>,
+    offset: AtomicU64,
+    /// The prefix known whole, absolute.
+    acked: AtomicU64,
+}
+
+/// Opens the destination of `job`: the part file its record names when it
+/// may continue, else a new one. Nothing is replaced until
+/// [`RemoteWrite::finish`].
+pub(in crate::sftp) async fn open_write(
+    sftp: Sftp,
+    job: &HostCopy,
+    source: &RemoteEntry,
+) -> Result<Arc<dyn RemoteWrite>, SftpError> {
+    // `lstat`: a link at the target is replaced by the file, never written
+    // through.
+    let existing = sftp.raw.lstat(job.to.as_str()).await.ok().map(|a| a.attrs);
+    if !job.overwrite && existing.is_some() {
+        return Err(SftpError::Exists(job.to.clone()));
+    }
+    let now = Source {
+        host: format!("{}\n{}", job.from_host, job.to_host),
+        path: format!("{}\n{}", job.to, job.from),
+        size: source.size,
+        modified: source.modified.unwrap_or(0),
+    };
+    tokio::fs::create_dir_all(&job.state).await?;
+    let record = job.state.join(record_name(&job.to_host, &job.to));
+    let part_record = with_suffix(&record, ".part");
+    // Without a time from the source, a changed file cannot be told apart.
+    let recorded = if job.resume && source.modified.is_some() {
+        read_record(&record)
+            .await
+            .zip(read_part_record(&part_record).await)
+    } else {
+        None
+    };
+    let kept = match &recorded {
+        Some((recorded, (part, acked, owner))) if is_part_name(part, &job.to) => {
+            continue_part(&sftp, recorded, &now, part, *acked, *owner).await
+        }
+        _ => None,
+    };
+    let (part, handle, offset, owner) = if let Some(kept) = kept {
+        kept
+    } else {
+        if let Some((_, (old, _, _))) = &recorded
+            && is_part_name(old, &job.to)
+        {
+            let _ = sftp.raw.remove(old.as_str()).await;
+        }
+        fresh_part(&sftp, &job.to, &record, &part_record, &now).await?
+    };
+    let existing_mode = existing
+        .filter(|e| !e.is_symlink())
+        .and_then(|e| e.permissions);
+    Ok(Arc::new(Writer {
+        sftp,
+        job: job.clone(),
+        now,
+        record,
+        part_record,
+        existing_mode,
+        slot: Mutex::new(Slot {
+            part,
+            handle,
+            owner,
+        }),
+        offset: AtomicU64::new(offset),
+        acked: AtomicU64::new(offset),
+    }))
+}
+
+/// The part file of an earlier try, open to continue, when its record
+/// matches the source as it is now.
+async fn continue_part(
+    sftp: &Sftp,
+    recorded: &Source,
+    now: &Source,
+    part: &str,
+    acked: u64,
+    owner: Option<u32>,
+) -> Option<(String, String, u64, Option<u32>)> {
+    let size = resumable(sftp, part).await?;
+    // Writes may land out of order; only the prefix acknowledged in order
+    // is known whole.
+    let Start::Resume { offset } = plan(Some(recorded), now, size.min(acked)) else {
+        return None;
+    };
+    let handle = open_resumable(sftp, part, offset, owner).await?;
+    Some((part.to_owned(), handle, offset, owner))
+}
+
+impl Writer {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn save(&self) -> std::io::Result<()> {
+        let (part, owner) = {
+            let slot = self.slot();
+            (slot.part.clone(), slot.owner)
+        };
+        PartRecord {
+            path: &self.part_record,
+            part: &part,
+            acked: &self.acked,
+            uid: owner,
+        }
+        .save()
+        .await
+    }
+}
+
+impl RemoteWrite for Writer {
+    fn offset(&self) -> u64 {
+        self.offset.load(Ordering::Relaxed)
+    }
+
+    fn chunk(&self) -> u32 {
+        self.sftp.write_len
+    }
+
+    fn tail(&self, from: u64, to: u64) -> BoxFuture<'_, Option<Vec<u8>>> {
+        let part = self.slot().part.clone();
+        Box::pin(async move { read_remote(&self.sftp, &part, from, to).await })
+    }
+
+    fn restart(&self) -> BoxFuture<'_, Result<(), SftpError>> {
+        Box::pin(async move {
+            let (old, handle) = {
+                let slot = self.slot();
+                (slot.part.clone(), slot.handle.clone())
+            };
+            let _ = self.sftp.raw.close(handle.as_str()).await;
+            if is_part_name(&old, &self.job.to) {
+                let _ = self.sftp.raw.remove(old.as_str()).await;
+            }
+            let (part, handle, _, owner) = fresh_part(
+                &self.sftp,
+                &self.job.to,
+                &self.record,
+                &self.part_record,
+                &self.now,
+            )
+            .await?;
+            *self.slot() = Slot {
+                part,
+                handle,
+                owner,
+            };
+            self.offset.store(0, Ordering::Relaxed);
+            self.acked.store(0, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    fn write(&self, offset: u64, data: Vec<u8>) -> BoxFuture<'_, Result<(), SftpError>> {
+        let handle = self.slot().handle.clone();
+        Box::pin(async move {
+            self.sftp
+                .raw
+                .write(handle, offset, data)
+                .await
+                .map(drop)
+                .map_err(server_error)
+        })
+    }
+
+    fn acked(&self, upto: u64) {
+        self.acked.fetch_max(upto, Ordering::Relaxed);
+    }
+
+    fn checkpoint(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let _ = self.save().await;
+        })
+    }
+
+    fn finish(&self, meta: CopyMeta) -> BoxFuture<'_, Result<(), SftpError>> {
+        Box::pin(async move {
+            let (part, handle) = {
+                let slot = self.slot();
+                (slot.part.clone(), slot.handle.clone())
+            };
+            // Mode and time are set on the handle, so nothing at a path is
+            // followed. Some servers refuse them (AWS Transfer by default):
+            // the file is the point, and the part file was made private, so
+            // a refusal leaves it narrower, never wider.
+            let mode = copy_mode(meta.mode, self.existing_mode);
+            let time = meta.modified.and_then(|t| u32::try_from(t).ok());
+            let attrs = FileAttributes {
+                permissions: Some(mode),
+                atime: time,
+                mtime: time,
+                ..FileAttributes::default()
+            };
+            if self
+                .sftp
+                .raw
+                .fsetstat(handle.as_str(), attrs)
+                .await
+                .is_err()
+            {
+                let only_mode = FileAttributes {
+                    permissions: Some(mode),
+                    ..FileAttributes::default()
+                };
+                let _ = self.sftp.raw.fsetstat(handle.as_str(), only_mode).await;
+            }
+            self.sftp
+                .raw
+                .close(handle.as_str())
+                .await
+                .map_err(server_error)?;
+            if self.job.overwrite {
+                self.sftp.rename_over(&part, &self.job.to).await?;
+            } else if self
+                .sftp
+                .raw
+                .rename(part.as_str(), self.job.to.as_str())
+                .await
+                .is_err()
+            {
+                // A file appeared there meanwhile: SFTP 3's rename does not
+                // replace it, and neither does this.
+                let _ = self.sftp.raw.remove(part.as_str()).await;
+                let _ = remove_if_file(&self.record).await;
+                let _ = remove_if_file(&self.part_record).await;
+                return Err(SftpError::Exists(self.job.to.clone()));
+            }
+            let _ = remove_if_file(&self.record).await;
+            let _ = remove_if_file(&self.part_record).await;
+            Ok(())
+        })
+    }
+
+    fn abort(&self, keep: bool) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let (part, handle) = {
+                let slot = self.slot();
+                (slot.part.clone(), slot.handle.clone())
+            };
+            let _ = self.sftp.raw.close(handle.as_str()).await;
+            if keep {
+                // A resume starts where every byte before is known written.
+                let _ = self.save().await;
+            } else {
+                // Nothing will come back for it: leave no partial file.
+                if is_part_name(&part, &self.job.to) {
+                    let _ = self.sftp.raw.remove(part.as_str()).await;
+                }
+                let _ = remove_if_file(&self.record).await;
+                let _ = remove_if_file(&self.part_record).await;
+            }
+        })
+    }
+}

@@ -721,3 +721,233 @@ async fn two_downloads_to_one_file_never_finish_with_the_other_ones_bytes() {
         (Err(a), Err(b)) => panic!("both failed: {a} / {b}"),
     }
 }
+
+mod host_to_host {
+    //! A copy from one sshd to another through this machine. Both servers
+    //! run as the current user, so each "host" is a scratch folder.
+
+    use std::collections::BTreeSet;
+
+    use tauminus_app::copy::copy;
+    use tauminus_app::ports::HostCopy;
+
+    use super::*;
+
+    fn job(a: &Setup, b: &Setup, from: &str, to: &str) -> HostCopy {
+        HostCopy {
+            from: a.remote(from),
+            from_host: "a".into(),
+            to: b.remote(to),
+            to_host: "b".into(),
+            overwrite: true,
+            // A local folder for the small record a resume needs.
+            state: a.scratch.path("state"),
+            resume: true,
+        }
+    }
+
+    /// Names in the system's temp folder.
+    fn temp_names() -> BTreeSet<String> {
+        std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Every file of at least 1 MiB under `dir`, by path relative to it.
+    fn big_files(dir: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut stack = vec![dir.to_owned()];
+        while let Some(next) = stack.pop() {
+            for entry in std::fs::read_dir(next).unwrap().filter_map(Result::ok) {
+                let meta = entry.metadata().unwrap();
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                } else if meta.len() >= MIB as u64 {
+                    found.push(
+                        entry
+                            .path()
+                            .strip_prefix(dir)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[tokio::test]
+    async fn a_100_mb_copy_matches_by_checksum_and_leaves_no_file_in_the_temp_folder() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        let size = 100 * MIB;
+        write_pattern(&a.scratch.path("source"), size).await;
+        let before = temp_names();
+        let (tx, rx) = progress();
+        let moved = copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "target"),
+            tx,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved, size as u64);
+        assert_eq!(rx.borrow().done, size as u64);
+        assert_eq!(
+            sha256(&b.scratch.path("target")).await,
+            sha256(&a.scratch.path("source")).await
+        );
+        // No temporary file: nothing new in the temp folder but the scratch
+        // folders other tests made, and no file of the data's size on this
+        // machine beyond the source and the target themselves.
+        let new: Vec<String> = temp_names().difference(&before).cloned().collect();
+        assert!(
+            new.iter().all(|n| n.starts_with("tauminus-it-")),
+            "left in the temp folder: {new:?}"
+        );
+        assert_eq!(big_files(&a.scratch.0), ["source"]);
+        assert_eq!(big_files(&b.scratch.0), ["target"]);
+        // No part file or record is left on either server or here.
+        let leftovers = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().contains(".tauminus-part"))
+                .count()
+        };
+        assert_eq!(leftovers(&b.scratch.0), 0);
+        assert_eq!(
+            std::fs::read_dir(a.scratch.path("state")).unwrap().count(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn mtime_and_mode_arrive_and_a_0600_file_stays_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 3 * MIB).await;
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let when = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(a.scratch.path("source"))
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "target"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        let meta = std::fs::metadata(b.scratch.path("target")).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+        assert_eq!(meta.modified().unwrap(), when);
+        // Over a wider file already there, nothing gets wider than either.
+        std::fs::write(b.scratch.path("wide"), b"old").unwrap();
+        std::fs::set_permissions(
+            b.scratch.path("wide"),
+            std::fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "wide"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        let meta = std::fs::metadata(b.scratch.path("wide")).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o640);
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_copy_resumes_from_the_destination_part_file() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        let size = 64 * MIB;
+        write_pattern(&a.scratch.path("source"), size).await;
+        let copy_job = job(&a, &b, "source", "target");
+        interrupted(16 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &copy_job, tx, cancel)
+        })
+        .await;
+        assert!(
+            !b.scratch.path("target").exists(),
+            "not in place until whole"
+        );
+        let parts = std::fs::read_dir(&b.scratch.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tauminus-part-"))
+            .count();
+        assert_eq!(parts, 1, "the part file waits on the destination");
+        let planned = TransferJob::Copy(copy_job.clone());
+        let plan = b.sftp.resume_plan(&planned).await.unwrap();
+        assert!(
+            matches!(plan, tauminus_domain::Start::Resume { offset } if offset > 0),
+            "{plan:?}"
+        );
+        let (tx, rx) = progress();
+        let moved = copy(&*a.sftp, &*b.sftp, &copy_job, tx, never())
+            .await
+            .unwrap();
+        let resumed = rx.borrow().resumed_from;
+        assert!(resumed > 0, "resumed from {resumed}");
+        assert_eq!(moved + resumed, size as u64);
+        assert_eq!(
+            sha256(&b.scratch.path("target")).await,
+            sha256(&a.scratch.path("source")).await
+        );
+    }
+
+    #[tokio::test]
+    async fn a_discard_removes_the_part_file_on_the_destination() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 32 * MIB).await;
+        let copy_job = job(&a, &b, "source", "target");
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &copy_job, tx, cancel)
+        })
+        .await;
+        let planned = TransferJob::Copy(copy_job);
+        b.sftp.discard(&planned).await.unwrap();
+        let parts = std::fs::read_dir(&b.scratch.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tauminus-part-"))
+            .count();
+        assert_eq!(parts, 0);
+        assert_eq!(
+            b.sftp.resume_plan(&planned).await.unwrap(),
+            tauminus_domain::Start::Fresh
+        );
+    }
+}

@@ -987,3 +987,204 @@ async fn set_limits_never_stops_the_queue() {
     let transfer = download(&files, id, "a");
     until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
 }
+
+mod host_to_host {
+    use super::*;
+    use crate::fakes::FakeFile;
+
+    /// Two hosts, a browse session on each, and a file on the first.
+    async fn two_hosts(size: usize) -> (Arc<FakeConnector>, Files, u64, u64) {
+        let (connector, files) = files();
+        let from = open(&files).await;
+        let to = files
+            .open(&login("web", "web.internal"), prompter())
+            .await
+            .unwrap();
+        let data: Vec<u8> = (0..size).map(|i| u8::try_from(i % 251).unwrap()).collect();
+        connector.made.lock().unwrap()[0]
+            .sftp
+            .store
+            .files
+            .lock()
+            .unwrap()
+            .insert(
+                "/srv/a.bin".into(),
+                FakeFile {
+                    data,
+                    modified: Some(77),
+                    mode: Some(0o600),
+                },
+            );
+        (connector, files, from, to)
+    }
+
+    fn side(connector: &FakeConnector, n: usize) -> Arc<crate::fakes::FakeConnection> {
+        Arc::clone(&connector.made.lock().unwrap()[n])
+    }
+
+    #[tokio::test]
+    async fn a_copy_between_two_hosts_lands_with_its_mode_and_time() {
+        let (connector, files, from, to) = two_hosts(300_000).await;
+        files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/state".into())
+            .unwrap();
+        let states = settle(&files).await;
+        assert_eq!(states[0].status, TransferStatus::Completed, "{states:?}");
+        assert_eq!(states[0].direction, Direction::Copy);
+        assert_eq!(states[0].name, "a.bin");
+        assert_eq!(states[0].source, "db:/srv/a.bin");
+        assert_eq!(states[0].destination, "web:/out/a.bin");
+        assert_eq!(states[0].progress.done, 300_000);
+        let landed = side(&connector, 1).sftp.store.files.lock().unwrap()["/out/a.bin"].clone();
+        assert_eq!(landed.data.len(), 300_000);
+        assert_eq!(landed.mode, Some(0o600));
+        assert_eq!(landed.modified, Some(77));
+    }
+
+    #[tokio::test]
+    async fn a_copy_holds_one_session_per_side() {
+        let (connector, files, from, to) = two_hosts(1000).await;
+        files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/state".into())
+            .unwrap();
+        settle(&files).await;
+        // The browse session and the copy's own, on each host.
+        assert_eq!(side(&connector, 0).sftp_opens.load(Ordering::SeqCst), 2);
+        assert_eq!(side(&connector, 1).sftp_opens.load(Ordering::SeqCst), 2);
+        assert_eq!(connector.logins(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_copy_inside_one_host_works_the_same_way() {
+        let (connector, files) = files();
+        let id = open(&files).await;
+        let fake = sftp(&connector);
+        fake.store.files.lock().unwrap().insert(
+            "/srv/a.bin".into(),
+            FakeFile {
+                data: vec![7; 5000],
+                modified: Some(1),
+                mode: Some(0o644),
+            },
+        );
+        files
+            .copy(id, "/srv/a.bin", id, "/srv/copy", false, "/tmp/s".into())
+            .unwrap();
+        let states = settle(&files).await;
+        assert_eq!(states[0].status, TransferStatus::Completed, "{states:?}");
+        assert_eq!(
+            fake.store.files.lock().unwrap()["/srv/copy/a.bin"]
+                .data
+                .len(),
+            5000
+        );
+        // Browse, then one per side.
+        assert_eq!(side(&connector, 0).sftp_opens.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_name_that_would_leave_the_folder_is_refused_before_anything_runs() {
+        let (_, files, from, to) = two_hosts(10).await;
+        for path in ["/srv/..", "/srv/.", "/srv/a\nb"] {
+            let result = files.copy(from, path, to, "/out", false, "/tmp/s".into());
+            assert!(matches!(result, Err(FilesError::Name(..))), "{path:?}");
+        }
+        assert_eq!(files.transfers(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_pause_keeps_the_part_file_and_a_resume_continues_from_it() {
+        let size = 6 * 1024 * 1024;
+        let (connector, files, from, to) = two_hosts(size).await;
+        let (src, dst) = (side(&connector, 0), side(&connector, 1));
+        dst.sftp.size.store(size as u64, Ordering::SeqCst);
+        *dst.sftp.store.write_delay.lock().unwrap() = Duration::from_millis(40);
+        let id = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, id, |t| t.progress.done >= 512 * 1024).await;
+        files.pause(id).unwrap();
+        let paused = until(&files, id, |t| t.status == TransferStatus::Paused).await;
+        let acked = dst.sftp.store.parts.lock().unwrap()["/out/a.bin"].acked;
+        assert!(acked > 0 && acked < size as u64, "{acked}");
+        assert_eq!(paused.resume, Some(Start::Resume { offset: acked }));
+        *dst.sftp.store.write_delay.lock().unwrap() = Duration::ZERO;
+        files.resume(id).unwrap();
+        let done = until(&files, id, |t| t.status == TransferStatus::Completed).await;
+        assert_eq!(
+            done.progress.resumed_from, acked,
+            "continued, not restarted"
+        );
+        assert_eq!(
+            dst.sftp.store.files.lock().unwrap()["/out/a.bin"]
+                .data
+                .len(),
+            size
+        );
+        assert!(dst.sftp.store.parts.lock().unwrap().is_empty());
+        assert_eq!(src.sftp.store.closed_reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_removes_the_part_file_on_the_destination() {
+        let size = 6 * 1024 * 1024;
+        let (connector, files, from, to) = two_hosts(size).await;
+        let dst = side(&connector, 1);
+        dst.sftp.size.store(size as u64, Ordering::SeqCst);
+        *dst.sftp.store.write_delay.lock().unwrap() = Duration::from_millis(40);
+        let id = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        until(&files, id, |t| t.progress.done >= 512 * 1024).await;
+        files.pause(id).unwrap();
+        until(&files, id, |t| t.status == TransferStatus::Paused).await;
+        assert!(files.cancel(id));
+        until(&files, id, |t| t.status == TransferStatus::Cancelled).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !dst.sftp.store.parts.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the part file goes");
+        let discards = dst.sftp.discards.lock().unwrap().clone();
+        assert!(matches!(discards[0], TransferJob::Copy(_)));
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_on_the_source_fails_the_copy_and_a_retry_asks_again() {
+        let (connector, files, from, to) = two_hosts(1000).await;
+        side(&connector, 0).drop_link();
+        connector.refuse.store(true, Ordering::SeqCst);
+        let id = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        let failed = until(&files, id, |t| t.status == TransferStatus::Failed).await;
+        assert!(failed.cause.is_some());
+        connector.refuse.store(false, Ordering::SeqCst);
+        files.retry(id).unwrap();
+        // The retry cleared the verdict: it logged in to the source again
+        // (a new connection that has not the file) and asked for the file.
+        let again = until(&files, id, |t| {
+            t.status == TransferStatus::Failed && t.cause.as_deref() != Some("cancelled")
+        })
+        .await;
+        assert!(
+            again.cause.is_some_and(|c| c.contains("no /srv/a.bin")),
+            "{:?}",
+            files.transfers()
+        );
+        assert_eq!(connector.logins(), 3);
+    }
+
+    #[tokio::test]
+    async fn two_copies_to_one_target_are_not_queued_together() {
+        let (_, files, from, to) = two_hosts(10).await;
+        files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        let again = files.copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into());
+        assert!(matches!(again, Err(FilesError::Busy(_))), "{again:?}");
+        settle(&files).await;
+    }
+}
