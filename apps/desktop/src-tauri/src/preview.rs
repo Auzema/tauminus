@@ -92,6 +92,27 @@ pub(crate) fn clear_previews(root: &Path) {
     }
 }
 
+/// Removes a preview's data directory. The engine may still hold a file
+/// for a moment after its webview closed, so one more try follows a short
+/// wait, and a failure is logged.
+pub(crate) fn remove_data_dir(path: &Path) {
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    if std::fs::remove_dir_all(path).is_ok_and(|()| true)
+        || std::fs::metadata(path).is_err_and(|e| missing(&e))
+    {
+        return;
+    }
+    let path = path.to_owned();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if let Err(error) = std::fs::remove_dir_all(&path)
+            && !missing(&error)
+        {
+            tracing::warn!(%error, path = %path.display(), "could not remove a preview data directory");
+        }
+    });
+}
+
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -166,6 +187,8 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
             .get_window("main")
             .ok_or_else(|| PreviewHostError("the main window is gone".into()))?;
         let config = view_config(label, &self.root, &unique_name());
+        // The root too, so the leaf's name is not listable by others.
+        create_private_dir(&self.root).map_err(host_error)?;
         create_private_dir(&config.data_directory).map_err(host_error)?;
         let blocked = {
             let events = Arc::clone(&events);
@@ -273,7 +296,7 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
             tracing::warn!(%error, label, "could not close a preview view");
         }
         if let Some(view) = self.views().remove(label) {
-            let _ = std::fs::remove_dir_all(view.data);
+            remove_data_dir(&view.data);
         }
     }
 }

@@ -7,7 +7,7 @@
 //! real engine (cookies, redirects, popups) is the part these cannot show.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -26,22 +26,69 @@ fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The capability files as the runtime reads them.
-fn capabilities() -> Vec<(String, Value)> {
-    let mut files: Vec<_> = std::fs::read_dir(manifest_dir().join("capabilities"))
+/// Capabilities in one parsed file: a single object, a list, or an object
+/// with a `capabilities` list, as tauri-build accepts them.
+fn flatten(value: Value) -> Vec<Value> {
+    match value {
+        Value::Array(list) => list.into_iter().flat_map(flatten).collect(),
+        Value::Object(mut map) if map.contains_key("capabilities") => {
+            flatten(map.remove("capabilities").unwrap_or_default())
+        }
+        Value::Object(map) => vec![Value::Object(map)],
+        _ => Vec::new(),
+    }
+}
+
+/// Every capability under `dir`, subdirectories included. A file that is
+/// not JSON cannot be read here and fails the scan, so none hides.
+fn capabilities_in(dir: &Path, out: &mut Vec<(String, Value)>) {
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
         .expect("capabilities directory")
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|e| e == "json"))
         .collect();
-    files.sort();
-    files
-        .into_iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(&path).unwrap();
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            (name, serde_json::from_str(&text).expect("capability JSON"))
-        })
-        .collect()
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            capabilities_in(&path, out);
+            continue;
+        }
+        let name = path.display().to_string();
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("json") => {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("{name} is not valid capability JSON: {e}"));
+                out.extend(flatten(value).into_iter().map(|c| (name.clone(), c)));
+            }
+            Some("json5" | "toml") => {
+                panic!("{name}: this scan reads JSON only, so it cannot vouch for it")
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Inline capabilities of `tauri.conf.json` (`app.security.capabilities`).
+fn inline_capabilities(config: &Value, out: &mut Vec<(String, Value)>) {
+    if let Some(list) = config["app"]["security"]["capabilities"].as_array() {
+        // Strings only name a file capability.
+        for (i, entry) in list.iter().enumerate().filter(|(_, e)| e.is_object()) {
+            out.extend(
+                flatten(entry.clone())
+                    .into_iter()
+                    .map(|c| (format!("tauri.conf.json capability {i}"), c)),
+            );
+        }
+    }
+}
+
+/// The capabilities as the runtime reads them.
+fn capabilities() -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    capabilities_in(&manifest_dir().join("capabilities"), &mut out);
+    let config = std::fs::read_to_string(manifest_dir().join("tauri.conf.json")).unwrap();
+    inline_capabilities(&serde_json::from_str(&config).unwrap(), &mut out);
+    out
 }
 
 fn patterns(capability: &Value, key: &str) -> Vec<glob::Pattern> {
@@ -94,7 +141,7 @@ fn no_capability_matches_a_preview_webview_by_either_label() {
     // The control: a scan that matched nothing would pass anyway.
     let main = &files
         .iter()
-        .find(|(name, _)| name == "main.json")
+        .find(|(name, _)| name.ends_with("main.json"))
         .unwrap()
         .1;
     assert!(
@@ -320,12 +367,18 @@ fn a_data_directory_is_private_and_a_restart_removes_all_of_them() {
     let root = std::env::temp_dir().join(format!("tauminus-preview-dirs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let dir = root.join("preview-1-a");
+    create_private_dir(&root).unwrap();
     create_private_dir(&dir).unwrap();
     assert_eq!(
         std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
         0o700
     );
     create_private_dir(&root.join("preview-2-b")).unwrap();
+    assert_eq!(
+        std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+        0o700,
+        "the root is private too"
+    );
     clear_previews(&root);
     assert!(!root.exists());
     // Nothing to remove is not an error.
@@ -419,4 +472,74 @@ fn closing_the_host_view_frees_the_webview_and_its_data_directory() {
     );
     host.close("preview-2");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the scan reports for a capability in `value`'s shape, or `None`.
+fn caught(files: &[(String, Value)]) -> bool {
+    files.iter().any(|(_, c)| matches(c, "main", "preview-1"))
+}
+
+#[test]
+fn a_capability_for_preview_webviews_is_caught_in_every_shape() {
+    let bad = json!({"identifier": "x", "webviews": ["preview-*"], "permissions": []});
+    let dir = std::env::temp_dir().join(format!("tauminus-capscan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("nested/deeper")).unwrap();
+    let write = |path: &str, value: &Value| {
+        std::fs::write(dir.join(path), value.to_string()).unwrap();
+    };
+    write("single.json", &bad);
+    write("nested/list.json", &json!([bad.clone()]));
+    write(
+        "nested/deeper/wrapped.json",
+        &json!({"capabilities": [bad.clone()]}),
+    );
+    let mut found = Vec::new();
+    capabilities_in(&dir, &mut found);
+    assert_eq!(found.len(), 3);
+    assert_eq!(
+        found
+            .iter()
+            .filter(|(_, c)| matches(c, "main", "preview-1"))
+            .count(),
+        3
+    );
+    for (name, c) in &found {
+        assert!(caught(&[(name.clone(), c.clone())]), "{name}");
+    }
+    // Inline in tauri.conf.json, among named files.
+    let config = json!({"app": {"security": {"capabilities": ["main", bad.clone()]}}});
+    let mut inline = Vec::new();
+    inline_capabilities(&config, &mut inline);
+    assert_eq!(inline.len(), 1);
+    assert!(caught(&inline));
+    // A window-scoped capability is caught as well.
+    assert!(caught(
+        &flatten(json!({"identifier": "w", "windows": ["main"]}))
+            .into_iter()
+            .map(|c| ("w".into(), c))
+            .collect::<Vec<_>>()
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[should_panic(expected = "cannot vouch")]
+fn a_capability_file_the_scan_cannot_read_fails_it() {
+    let dir = std::env::temp_dir().join(format!("tauminus-capscan5-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hidden.json5"), "{}").unwrap();
+    capabilities_in(&dir, &mut Vec::new());
+}
+
+#[test]
+fn removing_a_data_directory_is_quiet_when_it_is_gone_and_removes_it_otherwise() {
+    let root = std::env::temp_dir().join(format!("tauminus-preview-rm-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    std::fs::write(root.join("a/b/f"), "x").unwrap();
+    remove_data_dir(&root.join("a"));
+    assert!(!root.join("a").exists());
+    remove_data_dir(&root.join("a"));
+    let _ = std::fs::remove_dir_all(root);
 }
