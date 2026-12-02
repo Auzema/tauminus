@@ -329,49 +329,15 @@ fn judge(head: &[u8], policy: HeadPolicy) -> Result<HeadInfo, Refusal> {
         }
     }
 
-    let [host] = hosts.as_slice() else {
-        return Err(Refusal::new(C::Host, 400));
-    };
-    if !policy.host_matches(host) {
-        let mut refusal = Refusal::new(C::Host, 421);
-        refusal.host = Some(keep_host(host));
-        return Err(refusal);
-    }
-    // A page of another preview, or of any other origin, reaches this
-    // listener at the right Host. Only this origin's own requests, and
-    // address-bar loads, pass.
-    let own_origin = format!("http://127.0.0.1:{}", policy.port);
-    let fetch_ok = fetch_sites
-        .iter()
-        .all(|v| v.eq_ignore_ascii_case(b"same-origin") || v.eq_ignore_ascii_case(b"none"));
-    let origin_ok = match origins.as_slice() {
-        [] => true,
-        [one] => one.eq_ignore_ascii_case(own_origin.as_bytes()),
-        _ => false,
-    };
-    if !fetch_ok || !origin_ok {
+    check_host(&hosts, policy)?;
+    if !same_origin(policy.port, &fetch_sites, &origins) {
         return Err(Refusal::new(C::CrossSite, 403));
     }
 
     let body = framing(&lengths, &encodings)?;
 
-    if policy.read_only {
-        let reads = matches!(method, b"GET" | b"HEAD" | b"OPTIONS");
-        // A body, a method override header or a `_method` query key turns a
-        // read into a write at a framework that honours them. A GET that
-        // changes state by itself is out of scope.
-        let query_override = target.iter().position(|b| *b == b'?').is_some_and(|q| {
-            target[q + 1..]
-                .split(|b| matches!(b, b'&' | b'#'))
-                .any(|pair| {
-                    pair.split(|b| *b == b'=')
-                        .next()
-                        .is_some_and(|k| k.eq_ignore_ascii_case(b"_method"))
-                })
-        });
-        if !reads || !upgrades.is_empty() || body != Body::None || overrides || query_override {
-            return Err(Refusal::new(C::ReadOnly, 405));
-        }
+    if policy.read_only && !is_plain_read(method, target, body, overrides, !upgrades.is_empty()) {
+        return Err(Refusal::new(C::ReadOnly, 405));
     }
     let upgrade = match upgrades.as_slice() {
         [] => false,
@@ -380,6 +346,57 @@ fn judge(head: &[u8], policy: HeadPolicy) -> Result<HeadInfo, Refusal> {
         _ => return Err(Refusal::new(C::Syntax, 400)),
     };
     Ok(HeadInfo { body, upgrade })
+}
+
+/// Exactly one Host header, naming this listener.
+fn check_host(hosts: &[&[u8]], policy: HeadPolicy) -> Result<(), Refusal> {
+    let [host] = hosts else {
+        return Err(Refusal::new(RefusalClass::Host, 400));
+    };
+    if !policy.host_matches(host) {
+        let mut refusal = Refusal::new(RefusalClass::Host, 421);
+        refusal.host = Some(keep_host(host));
+        return Err(refusal);
+    }
+    Ok(())
+}
+
+/// Whether the fetch metadata and `Origin` headers say the request comes
+/// from this listener's own origin or the address bar. A page of another
+/// preview, or of any other origin, reaches this listener at the right
+/// Host, so only `same-origin` and `none` pass, and an `Origin` must be
+/// exactly ours.
+fn same_origin(port: u16, fetch_sites: &[&[u8]], origins: &[&[u8]]) -> bool {
+    let own = preview_origin(port);
+    let fetch_ok = fetch_sites
+        .iter()
+        .all(|v| v.eq_ignore_ascii_case(b"same-origin") || v.eq_ignore_ascii_case(b"none"));
+    let origin_ok = match origins {
+        [] => true,
+        [one] => one.eq_ignore_ascii_case(own.as_bytes()),
+        _ => false,
+    };
+    fetch_ok && origin_ok
+}
+
+/// A bodiless `GET`, `HEAD` or `OPTIONS` with no upgrade, no method
+/// override header and no `_method` query key. A body, an override or
+/// `_method` turns a read into a write at a framework that honours them.
+fn is_plain_read(method: &[u8], target: &[u8], body: Body, overrides: bool, upgrade: bool) -> bool {
+    let query_override = target.iter().position(|b| *b == b'?').is_some_and(|q| {
+        target[q + 1..]
+            .split(|b| matches!(b, b'&' | b'#'))
+            .any(|pair| {
+                pair.split(|b| *b == b'=')
+                    .next()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(b"_method"))
+            })
+    });
+    matches!(method, b"GET" | b"HEAD" | b"OPTIONS")
+        && !upgrade
+        && body == Body::None
+        && !overrides
+        && !query_override
 }
 
 /// The body framing of a request, or why two parsers could disagree.
