@@ -764,12 +764,19 @@ fn settings_commands_run_against_the_managed_state() {
 
 /// First launch in an empty config directory, through the real composition
 /// root and the real adapters. Nothing is faked: `state.db` is a SQLite file,
-/// the other two are the JSON stores' files.
+/// the other two are the JSON stores' files. ADR 0042 keeps the ADR 0005
+/// pattern for `settings.json` and `projects.json`: a missing file reads as an
+/// empty document and the file is written with the first change. So only
+/// `state.db` exists after launch; each JSON file exists after its first write.
 #[test]
-fn first_launch_creates_state_db_projects_and_settings_files() {
+fn state_db_exists_after_launch_and_each_json_file_after_its_first_write() {
     let (app, dir) = app("first-launch");
     let config = dir.0.join("config");
     assert!(config.join("state.db").is_file(), "state.db after open");
+
+    // Nothing written yet: the stores read a missing file as empty.
+    assert!(!config.join("settings.json").exists());
+    assert!(!config.join("projects.json").exists());
 
     // The user's first change writes settings.json.
     call(
