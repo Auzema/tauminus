@@ -177,8 +177,24 @@ struct Item {
     last: Option<Arc<dyn SftpPort>>,
 }
 
-/// A session left idle, and the number of its stay.
-type IdleSession = (Arc<dyn SftpPort>, u64);
+/// A refused login: the login it was, and the error. A verdict belongs to that
+/// login, not to every later login to a host of the same id.
+struct Refusal {
+    login: Login,
+    cause: String,
+}
+
+/// A session left idle, the number of its stay, and the login it was opened
+/// with.
+type IdleSession = (Arc<dyn SftpPort>, u64, Login);
+
+/// Whether two logins reach the same server as the same account: the same
+/// resolved target (endpoint, jump hosts, proxy, authentication and host key
+/// policy) and identity. This is the comparison the shared connection pool
+/// makes, so a host edited since is a different login even with the same id.
+fn same_login(a: &Login, b: &Login) -> bool {
+    a.target == b.target && a.identity == b.identity
+}
 
 #[derive(Default)]
 struct State {
@@ -205,7 +221,7 @@ struct State {
     /// Counts the sessions left idle, so each has its own expiry.
     idle_seq: u64,
     /// Hosts whose login was refused or cancelled, with the error.
-    refused: HashMap<HostId, String>,
+    refused: Vec<Refusal>,
     /// Sessions a worker left for the next transfer of the host, for
     /// [`IDLE_AFTER`]. A transfer starting takes one instead of opening
     /// another, so a folder of small files pays the open once per slot.
@@ -294,7 +310,7 @@ impl Files {
             return Err(FilesError::TooManySessions);
         }
         // The user is logging in to this host again on purpose.
-        state.refused.remove(&login.host);
+        state.refused.retain(|r| r.login.host != login.host);
         let session = Arc::clone(&sftp);
         state.next_session += 1;
         let id = state.next_session;
@@ -308,7 +324,7 @@ impl Files {
             },
         );
         drop(state);
-        retry_discards(&self.inner, &login.host, session);
+        retry_discards(&self.inner, login, session);
         Ok(id)
     }
 
@@ -472,7 +488,7 @@ impl Files {
                 return Err(error.into());
             }
             // A user action clears the verdict of the host.
-            state.refused.remove(&host);
+            state.refused.retain(|r| r.login.host != host);
             if let Some(item) = state.items.get_mut(&transfer) {
                 item.note = None;
             }
@@ -895,12 +911,12 @@ async fn discard_and_report(
 /// times. Entries stay in the list until each is claimed, so a transfer of
 /// the file added meanwhile still supersedes them. A panic in one leaves
 /// the others to run.
-fn retry_discards(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
+fn retry_discards(inner: &Arc<Inner>, login: &Login, session: Arc<dyn SftpPort>) {
     let due: Vec<u64> = inner
         .lock()
         .pending
         .iter()
-        .filter(|p| p.target.host == *host)
+        .filter(|p| p.target.host == login.host && same_login(&p.target.login, login))
         .map(|p| p.id)
         .collect();
     if due.is_empty() {
@@ -947,6 +963,17 @@ async fn retry_one(inner: Arc<Inner>, session: Arc<dyn SftpPort>, id: u64) {
     state.cleaning.remove(&id);
 }
 
+/// The error a refused login gave, if the target is that login. A verdict
+/// belongs to the login it was given for: an edited host is another login
+/// and is not refused by it. Opening or retrying a host clears its verdicts.
+fn refusal_for(state: &State, target: &Target) -> Option<String> {
+    state
+        .refused
+        .iter()
+        .find(|r| r.login.host == target.host && same_login(&r.login, &target.login))
+        .map(|r| r.cause.clone())
+}
+
 /// Starts queued items while fewer than the limit run.
 fn pump(inner: &Arc<Inner>) {
     let mut runs = Vec::new();
@@ -962,7 +989,7 @@ fn pump(inner: &Arc<Inner>) {
                 continue;
             };
             let target = item.target.clone();
-            if let Some(cause) = state.refused.get(&target.host).cloned() {
+            if let Some(cause) = refusal_for(&state, &target) {
                 let _ = state.machine.finish(id, TransferOutcome::Failed(cause));
                 release(&mut state, id);
                 prune(&mut state);
@@ -1087,7 +1114,7 @@ async fn work(inner: Arc<Inner>, run: Run) {
     if let Some(session) = sftp
         && clean
     {
-        keep_idle(&inner, &run.target.host, session);
+        keep_idle(&inner, &run.target.login, session);
     }
     // The slot is free. A cancelled item still holds its target while its
     // part files go.
@@ -1131,7 +1158,8 @@ const IDLE_AFTER: Duration = Duration::from_millis(200);
 /// and closes it by dropping it after [`IDLE_AFTER`]. Each stay has its own
 /// number, so the expiry of an earlier stay never evicts a session that was
 /// taken and left again.
-fn keep_idle(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
+fn keep_idle(inner: &Arc<Inner>, login: &Login, session: Arc<dyn SftpPort>) {
+    let host = &login.host;
     let stay = {
         let mut state = inner.lock();
         state.idle_seq += 1;
@@ -1140,7 +1168,7 @@ fn keep_idle(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
         if pool.len() >= 8 {
             return;
         }
-        pool.push((session, stay));
+        pool.push((session, stay, login.clone()));
         stay
     };
     let inner = Arc::clone(inner);
@@ -1149,7 +1177,7 @@ fn keep_idle(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
         tokio::time::sleep(IDLE_AFTER).await;
         let mut state = inner.lock();
         if let Some(pool) = state.idle.get_mut(&host) {
-            pool.retain(|(_, n)| *n != stay);
+            pool.retain(|(_, n, _)| *n != stay);
             if pool.is_empty() {
                 state.idle.remove(&host);
             }
@@ -1157,14 +1185,19 @@ fn keep_idle(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
     });
 }
 
-/// An idle session of `host`, if one waits.
-fn take_idle(inner: &Inner, host: &HostId) -> Option<Arc<dyn SftpPort>> {
-    inner
-        .lock()
-        .idle
-        .get_mut(host)?
-        .pop()
-        .map(|(session, _)| session)
+/// An idle session opened with `login`, if one waits. Idle sessions of the
+/// same host id that were opened with another login (the host was edited
+/// since) are dropped, which closes them: they reach the old server or
+/// account.
+fn take_idle(inner: &Inner, login: &Login) -> Option<Arc<dyn SftpPort>> {
+    let mut state = inner.lock();
+    let pool = state.idle.get_mut(&login.host)?;
+    pool.retain(|(_, _, opened_with)| same_login(opened_with, login));
+    let taken = pool.pop().map(|(session, _, _)| session);
+    if pool.is_empty() {
+        state.idle.remove(&login.host);
+    }
+    taken
 }
 
 /// How often a running transfer's byte count is sampled for its speed.
@@ -1194,14 +1227,14 @@ async fn attempt(
     let mut why = SftpError::Closed.to_string();
     // A session another transfer left may have died since: it costs no try.
     let mut pooled = false;
-    if let Some(session) = take_idle(inner, &run.target.host) {
+    if let Some(session) = take_idle(inner, &run.target.login) {
         *sftp = Some(Arc::clone(&session));
         *last = Some(session);
         pooled = true;
     }
     let mut waits = RETRY_AFTER.iter();
     loop {
-        let verdict = inner.lock().refused.get(&run.target.host).cloned();
+        let verdict = refusal_for(&inner.lock(), &run.target);
         if let Some(cause) = verdict {
             return Ended::Refused(cause);
         }
@@ -1294,7 +1327,7 @@ async fn open_session(inner: &Arc<Inner>, target: &Target) -> Result<Arc<dyn Sft
     let gate = Arc::clone(inner.lock().gates.entry(target.host.clone()).or_default());
     let connection = {
         let _one = gate.lock().await;
-        if let Some(cause) = inner.lock().refused.get(&target.host).cloned() {
+        if let Some(cause) = refusal_for(&inner.lock(), target) {
             return Err(Opened::Refused(cause));
         }
         match inner
@@ -1311,7 +1344,7 @@ async fn open_session(inner: &Arc<Inner>, target: &Target) -> Result<Arc<dyn Sft
                 | ConnectError::HostKeyRejected { .. }),
             ) => {
                 let cause = error.to_string();
-                refuse(inner, &target.host, &cause);
+                refuse(inner, &target.login, &cause);
                 return Err(Opened::Refused(cause));
             }
             Err(error) => return Err(Opened::Later(error.to_string())),
@@ -1321,18 +1354,30 @@ async fn open_session(inner: &Arc<Inner>, target: &Target) -> Result<Arc<dyn Sft
         .open_sftp()
         .await
         .map_err(|error| Opened::Later(error.to_string()))?;
-    retry_discards(inner, &target.host, Arc::clone(&session));
+    retry_discards(inner, &target.login, Arc::clone(&session));
     Ok(session)
 }
 
-/// Records the refusal and fails every waiting item of the host, once.
-fn refuse(inner: &Arc<Inner>, host: &HostId, cause: &str) {
+/// Records the refusal and fails every waiting item of that login, once.
+/// Items of the same host id under another login (it was edited) are not
+/// touched.
+fn refuse(inner: &Arc<Inner>, login: &Login, cause: &str) {
     let mut state = inner.lock();
-    state.refused.insert(host.clone(), cause.to_owned());
+    state
+        .refused
+        .retain(|r| !(r.login.host == login.host && same_login(&r.login, login)));
+    // One verdict per login, a few at most: hosts are few.
+    if state.refused.len() >= 64 {
+        state.refused.remove(0);
+    }
+    state.refused.push(Refusal {
+        login: login.clone(),
+        cause: cause.to_owned(),
+    });
     let waiting: Vec<u64> = state
         .items
         .iter()
-        .filter(|(_, item)| item.target.host == *host)
+        .filter(|(_, item)| same_login(&item.target.login, login) && item.target.host == login.host)
         .map(|(id, _)| *id)
         .collect();
     for id in waiting {
@@ -1372,7 +1417,7 @@ async fn discard_target(
         .lock()
         .sessions
         .values()
-        .find(|s| s.host == target.host)
+        .find(|s| s.host == target.host && same_login(&s.login, &target.login))
         .map(|s| Arc::clone(&s.sftp));
     if let Some(session) = browse {
         match session.discard(&target.job).await {
