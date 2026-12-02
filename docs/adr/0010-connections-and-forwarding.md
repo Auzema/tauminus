@@ -442,13 +442,20 @@ rule differs from the running one.
   closes. A rule that is Starting refuses Apply until it is Active or Failed.
 - **Restart** is Apply for a rule with nothing pending, such as after a refusal
   from the server.
-- If the bind address and port are unchanged, Apply stops the rule, waits up to 2 s
-  for the old listener to let go (`RELEASE`), and starts it. A failed start leaves
-  the rule Failed with the cause.
-- If the bind or port changed, Apply starts the new listener first and stops the
-  old one after it is up. A failed start leaves the old rule running, with the
-  failure shown beside it. A rule with port 0 gets a new port each time, and the
-  row shows it.
+- Apply compares the old and the new bind (address and port). If the two
+  listeners can coexist, which is another port, or another specific address
+  on the same port (127.0.0.1 and 127.0.0.2), Apply starts the new listener
+  first and stops the old one after it is up. A failed start leaves the old
+  rule running, with the failure shown beside it. A rule with port 0 gets a new
+  port each time, and the row shows it.
+- If the two would collide, which is the same address and port, or a
+  wildcard (`0.0.0.0`, `::`) against an address of its family on the same
+  port, the old listener holds what the new one needs. Apply stops the rule,
+  waits up to 2 s for the old listener to let go (`RELEASE`), and starts it.
+  With an identical bind, a failed start leaves the rule Failed with the
+  cause. With a different bind, such as loopback to every interface, the
+  old tunnel is already closed, so Apply listens again for the old rule and
+  shows the failure beside it; if that fails too, the rule is Failed.
 - Deleting a running rule asks first and then stops it. A host edit that changes
   the address, port, user, jump chain or identity stops the host's running rules,
   as before.

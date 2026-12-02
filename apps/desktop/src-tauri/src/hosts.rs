@@ -18,7 +18,7 @@ use tauminus_domain::{
 use tauminus_ssh::OpenSshConfig;
 use tauri::State;
 
-use crate::forwards::{ForwardSpec, parse_rule, stale_rules};
+use crate::forwards::{ForwardSpec, parse_rule, removed_rules};
 use crate::ipc::{CommandError, ErrorCode};
 use crate::ssh::{AuthMethodSpec, RouteSpec, SshTargetSpec, local_user};
 
@@ -764,17 +764,21 @@ pub(crate) async fn host_save(
         })
         .await?;
     gate.hosts_edited(library, &before, &inventory).await;
-    // A running rule that was removed or changed stops, so nothing keeps
-    // listening the way the list no longer says.
+    // A running rule that was removed stops, so nothing keeps listening
+    // where the list no longer says. One that was only edited keeps running
+    // as it started until the user applies the change; a new name takes
+    // effect at once.
     let rules = |inventory: &Inventory| {
         inventory
             .host(&id)
             .map(|h| h.forwards.clone())
             .unwrap_or_default()
     };
-    for rule in stale_rules(&rules(&before), &rules(&inventory)) {
+    let saved = rules(&inventory);
+    for rule in removed_rules(&rules(&before), &saved) {
         forwards.stop(&id, &rule);
     }
+    forwards.renamed(&id, &saved);
     stop_moved(&forwards, &before, &inventory);
     Ok(view(&inventory))
 }

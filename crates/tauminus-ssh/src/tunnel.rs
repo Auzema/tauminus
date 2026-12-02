@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use russh::client::{ChannelOpenHandle, Msg};
 use russh::{Channel, ChannelOpenFailure};
-use tauminus_app::ports::{ForwardHandle, ForwardStatus, TunnelError};
+use tauminus_app::ports::{ForwardHandle, ForwardStatus, ServiceProbe, TunnelError};
 use tauminus_domain::{Bind, Destination, Forward};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
@@ -242,6 +242,11 @@ pub(crate) async fn start(
         handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
         _finished: Arc::new(finished_tx),
     };
+    // A local rule can ask its destination over its own connection.
+    let probe = match forward {
+        Forward::Local { to, .. } => Some(probe_for(Arc::clone(&rule.connection), to.clone())),
+        _ => None,
+    };
     let port = match forward {
         Forward::Local { bind, to } => {
             let to = to.clone();
@@ -258,14 +263,64 @@ pub(crate) async fn start(
         }
         Forward::Remote { bind, to } => remote(&rule, *bind, to.clone()).await?,
     };
-    Ok(ForwardHandle::new(port, status, stop_tx, finished))
+    let handle = ForwardHandle::new(port, status, stop_tx, finished);
+    Ok(match probe {
+        Some(probe) => handle.with_probe(probe),
+        None => handle,
+    })
+}
+
+/// One probe of a local rule's destination: a `direct-tcpip` channel,
+/// opened and closed at once, sending no byte. The use case bounds it
+/// with its own time limit, so none is set here.
+fn probe_for(connection: Arc<Connection>, to: Destination) -> ServiceProbe {
+    ServiceProbe::new(move || {
+        let connection = Arc::clone(&connection);
+        let to = to.clone();
+        Box::pin(async move {
+            let channel = connection
+                .last()
+                .channel_open_direct_tcpip(to.host.as_str(), u32::from(to.port()), "127.0.0.1", 0)
+                .await
+                .map_err(|error| error.to_string())?;
+            let _ = channel.close().await;
+            Ok(())
+        })
+    })
 }
 
 /// Tries for this long when a port is in use, which it is for a moment
 /// after the same rule stopped there, and retries port 0 when its second
-/// address collides.
+/// address collides. A port still in use after that is the user's to
+/// resolve, and reads as `PortInUse`.
 const BIND_RETRIES: u32 = 20;
 const BIND_RETRY_EVERY: Duration = Duration::from_millis(50);
+
+/// A bind that failed, as the error the view acts on: a busy port, a
+/// missing permission, or something else. Never the server's refusal of a
+/// remote rule, which is `Denied`.
+fn bind_error(address: SocketAddr, source: std::io::Error) -> TunnelError {
+    use std::io::ErrorKind;
+    // Windows reports a port another process holds exclusively as access
+    // denied (WSAEACCES), so there it reads as a busy port.
+    let busy = source.kind() == ErrorKind::AddrInUse
+        || (cfg!(windows) && source.kind() == ErrorKind::PermissionDenied);
+    if busy {
+        return TunnelError::PortInUse {
+            address: address.to_string(),
+            port: address.port(),
+        };
+    }
+    if source.kind() == ErrorKind::PermissionDenied {
+        return TunnelError::BindPermission {
+            address: address.to_string(),
+        };
+    }
+    TunnelError::Bind {
+        address: address.to_string(),
+        source,
+    }
+}
 
 async fn listen<F>(rule: &Rule, bind: Bind, serve: F) -> Result<u16, TunnelError>
 where
@@ -274,9 +329,7 @@ where
     let mut tries = 0;
     loop {
         match listen_once(rule, bind, serve.clone()) {
-            Err(TunnelError::Bind { source, .. })
-                if source.kind() == std::io::ErrorKind::AddrInUse && tries < BIND_RETRIES =>
-            {
+            Err(TunnelError::PortInUse { .. }) if tries < BIND_RETRIES => {
                 tries += 1;
                 tokio::time::sleep(BIND_RETRY_EVERY).await;
             }
@@ -293,12 +346,7 @@ fn listen_once<F>(rule: &Rule, bind: Bind, serve: F) -> Result<u16, TunnelError>
 where
     F: Fn(Rule, TcpStream, SocketAddr) + Clone + Send + 'static,
 {
-    let error = |address: SocketAddr| {
-        move |source| TunnelError::Bind {
-            address: address.to_string(),
-            source,
-        }
-    };
+    let error = |address: SocketAddr| move |source| bind_error(address, source);
     let mut addresses = bind.address.local_addresses().into_iter();
     let first = SocketAddr::new(addresses.next().expect("at least one address"), bind.port);
     let listener = bind_one(first).map_err(error(first))?;
@@ -322,6 +370,12 @@ where
 /// A listener on exactly `address`: an IPv6 one never takes IPv4 as well,
 /// so loopback's and every interface's two listeners do not collide.
 fn bind_one(address: SocketAddr) -> std::io::Result<TcpListener> {
+    TcpListener::from_std(bind_socket(address)?.into())
+}
+
+/// The listening socket under [`bind_one`], which a probe of whether a
+/// port is free binds and drops without a runtime.
+pub(crate) fn bind_socket(address: SocketAddr) -> std::io::Result<socket2::Socket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(
         Domain::for_address(address),
@@ -340,7 +394,7 @@ fn bind_one(address: SocketAddr) -> std::io::Result<TcpListener> {
     socket.set_nonblocking(true)?;
     socket.bind(&address.into())?;
     socket.listen(1024)?;
-    TcpListener::from_std(socket.into())
+    Ok(socket)
 }
 
 /// `SO_EXCLUSIVEADDRUSE`, which socket2 has no setter for: without it,
@@ -379,7 +433,7 @@ fn exclusive(socket: &socket2::Socket) -> std::io::Result<()> {
 }
 
 /// The error a machine without IPv6 gives for an IPv6 socket or address.
-fn no_ipv6(error: &std::io::Error) -> bool {
+pub(crate) fn no_ipv6(error: &std::io::Error) -> bool {
     use std::io::ErrorKind;
     if matches!(
         error.kind(),
@@ -623,7 +677,9 @@ async fn remote_one(
 
 #[cfg(test)]
 mod tests {
-    use super::pick;
+    use std::io::{Error, ErrorKind};
+
+    use super::{SocketAddr, TunnelError, bind_error, bind_socket, pick};
 
     #[test]
     fn an_exact_route_wins_over_a_pending_one() {
@@ -647,5 +703,62 @@ mod tests {
         assert_eq!(pick(&shared, "127.0.0.1", 9000), None, "ambiguous");
         assert_eq!(pick(&routes, "localhost", 7), None);
         assert_eq!(pick(&[], "localhost", 7), None);
+    }
+
+    fn at(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    #[test]
+    fn a_busy_port_and_a_missing_permission_are_different_errors() {
+        let busy = bind_error(at(8080), Error::from(ErrorKind::AddrInUse));
+        assert!(
+            matches!(busy, TunnelError::PortInUse { port: 8080, .. }),
+            "{busy}"
+        );
+        let other = bind_error(at(80), Error::from(ErrorKind::AddrNotAvailable));
+        assert!(matches!(other, TunnelError::Bind { .. }), "{other}");
+        let denied = bind_error(at(80), Error::from(ErrorKind::PermissionDenied));
+        if cfg!(windows) {
+            // Windows reports an exclusively held port this way.
+            assert!(matches!(denied, TunnelError::PortInUse { .. }), "{denied}");
+        } else {
+            assert!(
+                matches!(denied, TunnelError::BindPermission { .. }),
+                "{denied}"
+            );
+            assert_ne!(denied.to_string(), busy.to_string());
+        }
+    }
+
+    #[test]
+    fn binding_a_port_another_listener_holds_reads_as_in_use() {
+        let held = bind_socket(at(0)).unwrap();
+        let port = held
+            .local_addr()
+            .unwrap()
+            .as_socket()
+            .expect("an IP address")
+            .port();
+        let error = bind_socket(at(port)).unwrap_err();
+        let classified = bind_error(at(port), error);
+        assert!(
+            matches!(classified, TunnelError::PortInUse { port: p, .. } if p == port),
+            "{classified}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_privileged_port_without_the_right_reads_as_missing_permission() {
+        // Root, or a machine that lets anyone bind low ports, has no
+        // refusal to show.
+        let Err(error) = bind_socket(at(1)) else {
+            return;
+        };
+        if error.kind() == ErrorKind::PermissionDenied {
+            let classified = bind_error(at(1), error);
+            assert!(matches!(classified, TunnelError::BindPermission { .. }));
+        }
     }
 }

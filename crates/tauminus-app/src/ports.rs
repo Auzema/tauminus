@@ -13,7 +13,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use tauminus_domain::{Forward, LocalShell, SessionOptions, SshTarget, TerminalSize};
+use tauminus_domain::{
+    BindAddress, Destination, Forward, LocalShell, ProcessName, SessionOptions, SshTarget,
+    TerminalSize,
+};
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
@@ -298,6 +301,31 @@ pub struct ForwardStatus {
     pub ended: Option<String>,
 }
 
+/// One attempt to reach the service behind a local rule, over the rule's
+/// own connection: it opens a channel to the destination and closes it,
+/// sending no byte. The use case bounds it with a time limit.
+#[derive(Clone)]
+pub struct ServiceProbe(Arc<dyn Fn() -> BoxFuture<'static, Result<(), String>> + Send + Sync>);
+
+impl ServiceProbe {
+    pub fn new(
+        probe: impl Fn() -> BoxFuture<'static, Result<(), String>> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(probe))
+    }
+
+    /// Runs one attempt. `Err` carries why the service did not answer.
+    pub fn run(&self) -> BoxFuture<'static, Result<(), String>> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for ServiceProbe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServiceProbe")
+    }
+}
+
 /// A running forward. Dropping it stops the listener and closes every
 /// connection it carries.
 #[derive(Debug)]
@@ -306,6 +334,7 @@ pub struct ForwardHandle {
     status: watch::Receiver<ForwardStatus>,
     stop: watch::Sender<()>,
     finished: watch::Receiver<()>,
+    probe: Option<ServiceProbe>,
 }
 
 impl ForwardHandle {
@@ -324,7 +353,21 @@ impl ForwardHandle {
             status,
             stop,
             finished,
+            probe: None,
         }
+    }
+
+    /// Adds the way to ask whether the rule's destination answers, for a
+    /// local rule. Other kinds have none from the connection: a remote
+    /// rule is probed from this machine, a dynamic one has no destination.
+    #[must_use]
+    pub fn with_probe(mut self, probe: ServiceProbe) -> Self {
+        self.probe = Some(probe);
+        self
+    }
+
+    pub fn probe(&self) -> Option<ServiceProbe> {
+        self.probe.clone()
     }
 
     /// Stops the forward and waits, at most `limit`, until its port is
@@ -362,10 +405,54 @@ pub enum TunnelError {
         #[source]
         source: std::io::Error,
     },
+    /// Another listener holds the port, still after the adapter's retries.
+    #[error("port {port} on {address} is in use")]
+    PortInUse { address: String, port: u16 },
+    /// This account may not listen there, as on a port below 1024.
+    #[error("no permission to listen on {address}")]
+    BindPermission { address: String },
+    /// The server's refusal of a remote rule.
     #[error("the server refused to listen on {0}")]
     Denied(String),
     #[error("the connection is closed")]
     Closed,
+}
+
+/// What this machine's network stack and process table can tell about the
+/// ports a rule listens on, and the one connect a remote rule's probe makes.
+pub trait LocalPorts: Send + Sync {
+    /// The process that listens on `address` and `port` here, once per
+    /// conflict. A listener on another address of the same port is not an
+    /// owner, but a wildcard listener of the address's family is. `None`
+    /// when the OS does not say, as for a process of another user. The
+    /// adapter bounds the lookup at 2 s and cleans the name.
+    fn owner(&self, address: std::net::IpAddr, port: u16) -> BoxFuture<'_, Option<ProcessName>>;
+
+    /// Whether `port` can be bound on `address` now: a bind that is closed
+    /// at once. Not a reservation.
+    fn is_free(&self, address: BindAddress, port: u16) -> bool;
+
+    /// One TCP connect to `to` from this machine, closed at once with no
+    /// byte sent. The use case bounds it with a time limit.
+    fn connect<'a>(&'a self, to: &'a Destination) -> BoxFuture<'a, Result<(), String>>;
+}
+
+/// Wall-clock time, so a test controls what a state says it happened at.
+pub trait Clock: Send + Sync {
+    /// Unix milliseconds.
+    fn unix_ms(&self) -> u64;
+}
+
+/// The system clock.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn unix_ms(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
 }
 
 /// A session channel the server confirmed, with no command sent yet.

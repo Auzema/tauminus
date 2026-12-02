@@ -279,11 +279,31 @@ export const commands = {
 	hostConnect: (id: string, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("host_connect", { id, size, onOutput, onExit, onPrompt })),
 	/**
 	 *  Starts a saved rule, reusing a live connection to its host or logging
-	 *  in, with any question on `on_prompt`. Returns the port listening.
+	 *  in, with any question on `on_prompt`. Returns the port listening. A
+	 *  rule already running keeps running as it started, whatever was saved
+	 *  since: that takes `forward_apply`.
 	 */
 	forwardStart: (host: string, ruleId: string, onPrompt: Channel<PromptRequest>) => typedError<number, CommandError>(__TAURI_INVOKE("forward_start", { host, ruleId, onPrompt })),
 	/**  Stops a rule. False when it was not running. */
 	forwardStop: (host: string, ruleId: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("forward_stop", { host, ruleId })),
+	/**
+	 *  Applies the saved rule to a running tunnel, or restarts one with nothing
+	 *  pending. With a new bind address or port the new listener starts first
+	 *  and the old one stops after it is up; if it cannot start, the old one
+	 *  keeps running. Refused while the rule is starting.
+	 */
+	forwardApply: (host: string, ruleId: string, onPrompt: Channel<PromptRequest>) => typedError<number, CommandError>(__TAURI_INVOKE("forward_apply", { host, ruleId, onPrompt })),
+	/**
+	 *  Asks whether the rule's destination answers now (the Check button): one
+	 *  probe, at most once per 2 s per rule. Inside that, the answer held comes
+	 *  back. Fails when the tunnel is not running.
+	 */
+	forwardCheck: (host: string, ruleId: string) => typedError<ServiceSpec, CommandError>(__TAURI_INVOKE("forward_check", { host, ruleId })),
+	/**
+	 *  Saves a copy of a rule under a new id and the name `<name> copy`. It
+	 *  does not start with the host. Returns the copy.
+	 */
+	forwardDuplicate: (host: string, ruleId: string) => typedError<ForwardSpec, CommandError>(__TAURI_INVOKE("forward_duplicate", { host, ruleId })),
 	/**  Every rule that ran or failed since the app started. */
 	forwardsStatus: () => __TAURI_INVOKE<ForwardState[]>("forwards_status"),
 	/**
@@ -641,7 +661,16 @@ export type ErrorCode = "invalid_argument" | "not_found" | "limit_reached" | "la
  */
 "needs_review" | 
 /**  Something like it is running; try again when it ends. */
-"busy" | "internal";
+"busy" | 
+/**
+ *  A tunnel's port is held by another listener. The message names the
+ *  holder when the OS says, and a free port nearby.
+ */
+"port_in_use" | 
+/**  This account may not listen at the tunnel's address. */
+"bind_denied" | 
+/**  The server refused to listen for a remote rule. */
+"server_refused" | "internal";
 
 export type ExitFilterSpec = "any" | "success" | "failure";
 
@@ -680,7 +709,36 @@ export type FlowSpec = "none" |
 /**  RTS/CTS. */
 "hardware";
 
+/**  Why a rule is not running, or why its last Apply did not take. */
+export type ForwardFailure = {
+	kind: ForwardFailureKind,
+	message: string,
+	/**  The busy port, for `portInUse`. */
+	port: number | null,
+	/**
+	 *  Who holds it: a process name, or another rule of the app. Absent
+	 *  when the OS did not say, which the view shows as unknown.
+	 */
+	owner: string | null,
+	/**  A free port among the next 50. */
+	suggestion: number | null,
+};
+
+export type ForwardFailureKind = "portInUse" | "bindPermission" | "serverRefused" | "other";
+
 export type ForwardKindSpec = "local" | "remote" | "dynamic";
+
+export type ForwardPhase = "starting" | "active" | "failed";
+
+/**  A rule's kind, bind and destination as the view reads them. */
+export type ForwardShape = {
+	kind: ForwardKindSpec,
+	/**  `loopback`, `any`, or an IP address. */
+	bind: string,
+	port: number,
+	toHost: string | null,
+	toPort: number | null,
+};
 
 /**
  *  One rule as the host editor shows and saves it. `bind` is `loopback`,
@@ -698,6 +756,8 @@ export type ForwardSpec = {
 	toHost?: string | null,
 	toPort?: number | null,
 	autoStart?: boolean,
+	/**  The project the rule belongs to, if any. */
+	project?: string | null,
 };
 
 /**  A rule that ran or failed since the app started. */
@@ -714,6 +774,22 @@ export type ForwardState = {
 	resets: number,
 	/**  Why it stopped or could not start. */
 	ended: string | null,
+	phase: ForwardPhase,
+	/**
+	 *  A busy port, a missing permission, the server's refusal, or another
+	 *  cause; also why the last Apply left the old tunnel running.
+	 */
+	failure: ForwardFailure | null,
+	service: ServiceSpec,
+	/**
+	 *  The rule as it runs. The saved rule differs from it while an edit
+	 *  waits for Apply.
+	 */
+	running: ForwardShape | null,
+	/**  The listener takes connections from other machines. */
+	exposed: boolean,
+	/**  An Apply is under way. */
+	applying: boolean,
 };
 
 export type GitView = {
@@ -1184,6 +1260,20 @@ export type SerialSpec = {
 	stopBits: number,
 	flow: FlowSpec,
 	encoding?: EncodingSpec | null,
+};
+
+export type ServiceKind = "notChecked" | "notApplicable" | "answering" | "notResponding";
+
+/**
+ *  Whether the destination answered when last asked. A fact apart from the
+ *  tunnel: the tunnel can run while the service does not answer.
+ */
+export type ServiceSpec = {
+	state: ServiceKind,
+	/**  Milliseconds since the epoch, when it was asked. */
+	at: number | null,
+	/**  Why it did not answer. */
+	cause: string | null,
 };
 
 /**  Sent once when a session ends. */

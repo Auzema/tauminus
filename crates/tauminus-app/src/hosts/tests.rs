@@ -438,3 +438,122 @@ async fn a_full_host_list_makes_no_group_for_hosts_it_skips() {
     let names: Vec<&str> = inventory.groups().map(|g| g.name.as_str()).collect();
     assert!(!names.contains(&"B") && !names.contains(&"C"), "{names:?}");
 }
+
+fn pg_rule(id: &str) -> ForwardRule {
+    use tauminus_domain::{Bind, BindAddress, Destination, Forward};
+    ForwardRule {
+        id: ForwardId::parse(id).unwrap(),
+        label: Label::parse("pg").unwrap(),
+        forward: Forward::Local {
+            bind: Bind {
+                address: BindAddress::Loopback,
+                port: 5432,
+            },
+            to: Destination::new(HostName::parse("db.internal").unwrap(), 5432).unwrap(),
+        },
+        auto_start: true,
+        project: None,
+    }
+}
+
+#[tokio::test]
+async fn a_rule_is_duplicated_edited_and_deleted_with_its_host() {
+    let (store, book) = book().await;
+    let mut host = sample(&book, "db");
+    host.forwards = vec![pg_rule("pg")];
+    let id = host.id.clone();
+    book.edit(|inventory| inventory.put_host(host))
+        .await
+        .unwrap();
+
+    // Duplicate: a new id, a free name, and it does not start with the host.
+    let copy = book
+        .duplicate_forward(&id, &ForwardId::parse("pg").unwrap())
+        .await
+        .unwrap();
+    // Before and after are what the edit changed, for the sync review.
+    assert_eq!(copy.before.host(&id).unwrap().forwards.len(), 1);
+    assert_eq!(copy.after.host(&id).unwrap().forwards.len(), 2);
+    let copy = copy.rule;
+    assert_ne!(copy.id.as_str(), "pg");
+    assert_eq!(copy.label.as_str(), "pg copy");
+    assert!(!copy.auto_start);
+    let saved = store.saved.lock().unwrap().clone().unwrap();
+    assert_eq!(saved.host(&id).unwrap().forwards.len(), 2);
+
+    // Edit: the copy takes another port and a project.
+    let mut edited = copy.clone();
+    edited.forward = pg_rule("x").forward;
+    edited.project = Some(tauminus_domain::ProjectId::parse("web").unwrap());
+    let mut changed = book.snapshot().await.host(&id).unwrap().clone();
+    changed.forwards[1] = edited.clone();
+    book.edit(|inventory| inventory.put_host(changed))
+        .await
+        .unwrap();
+    assert_eq!(book.forward_rules(&id).await.unwrap()[1], edited);
+
+    // A second copy of the original finds the name taken.
+    let second = book
+        .duplicate_forward(&id, &ForwardId::parse("pg").unwrap())
+        .await
+        .unwrap()
+        .rule;
+    assert_eq!(second.label.as_str(), "pg copy 2");
+
+    // Delete: the rule goes with an edit of the host.
+    let mut changed = book.snapshot().await.host(&id).unwrap().clone();
+    changed.forwards.retain(|r| r.id != copy.id);
+    book.edit(|inventory| inventory.put_host(changed))
+        .await
+        .unwrap();
+    let rules = book.forward_rules(&id).await.unwrap();
+    assert_eq!(rules.len(), 2);
+    assert!(rules.iter().all(|r| r.id != copy.id));
+
+    // A rule or a host that is not there is an error and saves nothing.
+    let missing = book
+        .duplicate_forward(&id, &ForwardId::parse("nope").unwrap())
+        .await;
+    assert!(matches!(
+        missing,
+        Err(HostBookError::Hosts(HostsError::Forward(
+            ForwardError::NoSuchRule(_)
+        )))
+    ));
+    let ghost = book
+        .duplicate_forward(
+            &HostId::parse("ghost").unwrap(),
+            &ForwardId::parse("pg").unwrap(),
+        )
+        .await;
+    assert!(matches!(
+        ghost,
+        Err(HostBookError::Hosts(HostsError::NoSuchHost(_)))
+    ));
+}
+
+#[tokio::test]
+async fn duplicating_into_a_full_rule_list_is_refused() {
+    let (_, book) = book().await;
+    let mut host = sample(&book, "db");
+    host.forwards = (0..tauminus_domain::MAX_FORWARDS)
+        .map(|i| {
+            let mut rule = pg_rule(&format!("r{i}"));
+            rule.label = Label::parse(&format!("rule {i}")).unwrap();
+            rule
+        })
+        .collect();
+    let id = host.id.clone();
+    book.edit(|inventory| inventory.put_host(host))
+        .await
+        .unwrap();
+    let full = book
+        .duplicate_forward(&id, &ForwardId::parse("r0").unwrap())
+        .await;
+    assert!(matches!(
+        full,
+        Err(HostBookError::Hosts(HostsError::Forward(
+            ForwardError::TooMany
+        )))
+    ));
+}

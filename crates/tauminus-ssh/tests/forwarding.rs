@@ -604,3 +604,82 @@ async fn the_biggest_holder_out_of_budget_is_reset_itself() {
     let _stuck = stuck_client(handle.port()).await;
     wait_for_resets(&handle, 1).await;
 }
+
+#[tokio::test]
+async fn a_local_rule_probes_its_destination_over_its_own_connection() {
+    let Some(setup) = setup().await else { return };
+    let echo = echo_server().await;
+    let handle = setup
+        .connection
+        .start_forward(&Forward::Local {
+            bind: loopback(0),
+            to: to_loopback(echo),
+        })
+        .await
+        .unwrap();
+    let probe = handle.probe().expect("a local rule carries a probe");
+    assert_eq!(probe.run().await, Ok(()));
+    // It sends no byte and is not a connection the rule forwards.
+    assert_eq!(handle.status().total, 0);
+    assert_eq!(handle.status().open, 0);
+
+    // A destination nobody listens on does not answer.
+    let closed = {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let dead = setup
+        .connection
+        .start_forward(&Forward::Local {
+            bind: loopback(0),
+            to: to_loopback(closed),
+        })
+        .await
+        .unwrap();
+    let refused = dead.probe().unwrap().run().await;
+    assert!(refused.is_err(), "{refused:?}");
+
+    // Only a local rule has one from its connection.
+    let dynamic = setup
+        .connection
+        .start_forward(&Forward::Dynamic { bind: loopback(0) })
+        .await
+        .unwrap();
+    assert!(dynamic.probe().is_none());
+}
+
+#[tokio::test]
+async fn a_port_another_process_holds_is_reported_as_in_use_after_the_retries() {
+    use tauminus_app::ports::{LocalPorts, TunnelError};
+    let Some(setup) = setup().await else { return };
+    let held = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = held.local_addr().unwrap().port();
+    let started = Instant::now();
+    let error = setup
+        .connection
+        .start_forward(&Forward::Local {
+            bind: loopback(port),
+            to: to_loopback(port),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, TunnelError::PortInUse { port: p, .. } if p == port),
+        "{error}"
+    );
+    // 20 retries, 50 ms apart.
+    assert!(started.elapsed() >= Duration::from_millis(900));
+    // The real lookup names the holder, which is this process.
+    let owner = tauminus_ssh::OsPorts
+        .owner(Ipv4Addr::LOCALHOST.into(), port)
+        .await;
+    if cfg!(target_os = "linux") {
+        let own = std::fs::read_to_string("/proc/self/comm").unwrap();
+        assert_eq!(owner.unwrap().as_str(), own.trim_end());
+    }
+    // The next port that binds is one the real check calls free.
+    let free = tauminus_domain::suggest_port(port, |p| {
+        tauminus_ssh::OsPorts.is_free(BindAddress::Loopback, p)
+    });
+    assert!(free.is_none_or(|p| p > port && p <= port.saturating_add(50)));
+}

@@ -18,6 +18,7 @@ mod forward;
 mod host_keys;
 pub mod known_hosts;
 mod pipe;
+mod ports;
 mod rejected;
 mod sftp;
 mod sk;
@@ -46,6 +47,7 @@ use tokio::sync::{Notify, watch};
 pub use auth::AgentSource;
 pub use config::OpenSshConfig;
 pub use host_keys::HostKeyStore;
+pub use ports::OsPorts;
 
 use crate::connection::{Alarm, Connection};
 use crate::known_hosts::KnownHosts;

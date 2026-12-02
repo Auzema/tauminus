@@ -42,9 +42,11 @@ pub use files::{
     TransferStatus,
 };
 pub use fill::{Fill, FillError, Offer};
-pub use forwards::{Forwards, HostMark, RuleState, StartError, Ticket};
+pub use forwards::{
+    CheckError, Failure, Forwards, HostMark, Phase, RuleSource, RuleState, StartError, Ticket,
+};
 pub use host_access::{BookLogins, LoginSource, Routed, SshHosts};
-pub use hosts::{HostBook, HostBookError, IMPORT_GROUP, ImportReport, Reading};
+pub use hosts::{Duplicated, HostBook, HostBookError, IMPORT_GROUP, ImportReport, Reading};
 pub use local::LocalShells;
 pub use mosh::{MoshOpenError, MoshSessions};
 pub use projects::{AddedProject, GitInfo, ProjectEntry, Projects, ProjectsError};

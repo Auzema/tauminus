@@ -3,21 +3,98 @@
 
 //! An SSH connector and connection for use case tests, with no network.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauminus_domain::{
-    AuthOptions, Endpoint, Forward, HostId, HostName, Route, SessionOptions, SshTarget,
-    TerminalSize, UserName,
+    AuthOptions, Bind, BindAddress, Destination, Endpoint, Forward, HostId, HostName, ProcessName,
+    Route, SessionOptions, SshTarget, TerminalSize, UserName,
 };
 use tokio::sync::watch;
 
 use crate::connections::Login;
 use crate::ports::{
-    Answer, BoxFuture, ConnectError, Credentials, ForwardHandle, ForwardStatus, Prompt, Prompter,
-    ScriptOutcome, SshConnection, SshConnector, TerminalStream, TunnelError,
+    Answer, BoxFuture, Clock, ConnectError, Credentials, ForwardHandle, ForwardStatus, LocalPorts,
+    Prompt, Prompter, ScriptOutcome, ServiceProbe, SshConnection, SshConnector, TerminalStream,
+    TunnelError,
 };
+
+/// How the fake server or network refuses a listener, instead of the port
+/// being busy.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Fault {
+    /// This account may not bind.
+    Permission,
+    /// The server refuses a remote rule.
+    Denied,
+}
+
+/// What the fake destination answers to a probe, and how often it was asked.
+pub(crate) struct FakeService {
+    pub(crate) asked: AtomicUsize,
+    pub(crate) answer: Mutex<Result<(), String>>,
+    /// How long the destination takes to answer.
+    pub(crate) delay: Mutex<Duration>,
+}
+
+impl Default for FakeService {
+    fn default() -> Self {
+        Self {
+            asked: AtomicUsize::new(0),
+            answer: Mutex::new(Ok(())),
+            delay: Mutex::new(Duration::ZERO),
+        }
+    }
+}
+
+/// Wall-clock milliseconds a test sets.
+#[derive(Default)]
+pub(crate) struct FakeClock(pub(crate) AtomicU64);
+
+impl Clock for FakeClock {
+    fn unix_ms(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// This machine's ports, as a test sets them: which are taken, who holds
+/// them, and how many lookups were made.
+#[derive(Default)]
+pub(crate) struct FakePorts {
+    /// Shared with the connector, whose listeners fail on these.
+    pub(crate) taken: Arc<Mutex<HashSet<u16>>>,
+    pub(crate) owners: Mutex<HashMap<u16, String>>,
+    /// The address and port each owner lookup was asked about.
+    pub(crate) owner_asked: Mutex<Vec<(std::net::IpAddr, u16)>>,
+    pub(crate) owner_lookups: AtomicUsize,
+    pub(crate) free_checks: AtomicUsize,
+    /// The destination of a remote rule's probe: connects made, and what
+    /// each one found.
+    pub(crate) connects: AtomicUsize,
+    pub(crate) connect_answer: Mutex<Option<String>>,
+}
+
+impl LocalPorts for FakePorts {
+    fn owner(&self, address: std::net::IpAddr, port: u16) -> BoxFuture<'_, Option<ProcessName>> {
+        self.owner_asked.lock().unwrap().push((address, port));
+        self.owner_lookups.fetch_add(1, Ordering::Relaxed);
+        let name = self.owners.lock().unwrap().get(&port).cloned();
+        Box::pin(async move { name.and_then(|n| ProcessName::new(&n)) })
+    }
+
+    fn is_free(&self, _address: BindAddress, port: u16) -> bool {
+        self.free_checks.fetch_add(1, Ordering::Relaxed);
+        !self.taken.lock().unwrap().contains(&port)
+    }
+
+    fn connect<'a>(&'a self, _to: &'a Destination) -> BoxFuture<'a, Result<(), String>> {
+        self.connects.fetch_add(1, Ordering::Relaxed);
+        let answer = self.connect_answer.lock().unwrap().clone();
+        Box::pin(async move { answer.map_or(Ok(()), Err) })
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct FakeConnector {
@@ -30,6 +107,12 @@ pub(crate) struct FakeConnector {
     pub(crate) refuse: AtomicBool,
     /// Fails logins as an unreachable network would, for a while.
     pub(crate) unreachable: AtomicBool,
+    /// Ports other processes hold: a listener on one fails as busy.
+    pub(crate) busy: Arc<Mutex<HashSet<u16>>>,
+    pub(crate) fault: Arc<Mutex<Option<Fault>>>,
+    /// Refuses the next listener only.
+    pub(crate) fault_once: Arc<Mutex<Option<Fault>>>,
+    pub(crate) service: Arc<FakeService>,
 }
 
 impl SshConnector for FakeConnector {
@@ -53,7 +136,13 @@ impl SshConnector for FakeConnector {
                 });
             }
             self.logins.lock().unwrap().push(forward_agent);
-            let connection = Arc::new(FakeConnection::default());
+            let connection = Arc::new(FakeConnection {
+                busy: Arc::clone(&self.busy),
+                fault: Arc::clone(&self.fault),
+                fault_once: Arc::clone(&self.fault_once),
+                service: Arc::clone(&self.service),
+                ..FakeConnection::default()
+            });
             self.made.lock().unwrap().push(Arc::clone(&connection));
             Ok(connection as Arc<dyn SshConnection>)
         })
@@ -85,6 +174,15 @@ pub(crate) struct FakeConnection {
     /// One per forward started; closed once its handle drops.
     pub(crate) stops: Mutex<Vec<watch::Receiver<()>>>,
     pub(crate) sftp: Arc<FakeSftp>,
+    pub(crate) busy: Arc<Mutex<HashSet<u16>>>,
+    pub(crate) fault: Arc<Mutex<Option<Fault>>>,
+    pub(crate) fault_once: Arc<Mutex<Option<Fault>>>,
+    pub(crate) service: Arc<FakeService>,
+    /// Each listener started: its port, and how many listeners of this
+    /// connection were still held at that moment.
+    pub(crate) starts: Mutex<Vec<(u16, usize)>>,
+    /// Each listener's port, with the receiver that closes when it stops.
+    pub(crate) listening: Mutex<Vec<(bool, Bind, watch::Receiver<()>)>>,
 }
 
 /// SFTP whose transfers take `delay` each and remember what ran.
@@ -234,19 +332,75 @@ impl SshConnection for FakeConnection {
             if self.closed.load(Ordering::Relaxed) {
                 return Err(TunnelError::Closed);
             }
+            let fault = self
+                .fault_once
+                .lock()
+                .unwrap()
+                .take()
+                .or(*self.fault.lock().unwrap());
+            match fault {
+                Some(Fault::Permission) => {
+                    return Err(TunnelError::BindPermission {
+                        address: "127.0.0.1".into(),
+                    });
+                }
+                Some(Fault::Denied) => return Err(TunnelError::Denied("localhost:9000".into())),
+                None => {}
+            }
+            // A listener of this connection that is still held keeps what it
+            // binds: another listener collides when the addresses overlap.
+            let wanted = forward.bind();
+            let held_here = self
+                .listening
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(remote, bind, stop)| {
+                    // A server's listener and one on this machine never collide.
+                    *remote == (forward.kind() == tauminus_domain::ForwardKind::Remote)
+                        && bind.overlaps(wanted)
+                        && stop.has_changed().is_ok()
+                });
+            let first = wanted.address.local_addresses()[0];
+            if held_here || self.busy.lock().unwrap().contains(&wanted.port) {
+                return Err(TunnelError::PortInUse {
+                    address: std::net::SocketAddr::new(first, wanted.port).to_string(),
+                    port: wanted.port,
+                });
+            }
             let port = match forward.bind().port {
                 0 => {
                     40_000 + u16::try_from(self.next_port.fetch_add(1, Ordering::Relaxed)).unwrap()
                 }
                 port => port,
             };
+            let held = self.live_forwards();
+            self.starts.lock().unwrap().push((port, held));
             let (status_tx, status) = watch::channel(ForwardStatus::default());
             let status_tx = Arc::new(status_tx);
             self.forwards.lock().unwrap().push(Arc::clone(&status_tx));
             let (stop, stopped) = watch::channel(());
+            self.listening.lock().unwrap().push((
+                forward.kind() == tauminus_domain::ForwardKind::Remote,
+                Bind {
+                    port,
+                    ..forward.bind()
+                },
+                stopped.clone(),
+            ));
             self.stops.lock().unwrap().push(stopped);
             let (_, finished) = watch::channel(());
-            Ok(ForwardHandle::new(port, status, stop, finished))
+            let service = Arc::clone(&self.service);
+            let probe = ServiceProbe::new(move || {
+                service.asked.fetch_add(1, Ordering::Relaxed);
+                let answer = service.answer.lock().unwrap().clone();
+                let delay = *service.delay.lock().unwrap();
+                Box::pin(async move {
+                    tokio::time::sleep(delay).await;
+                    answer
+                })
+            });
+            Ok(ForwardHandle::new(port, status, stop, finished).with_probe(probe))
         })
     }
 

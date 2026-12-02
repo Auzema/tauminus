@@ -5,7 +5,7 @@
 // anywhere else, so every IPC call goes through a typed port here.
 import type { TextClipboard } from "./clipboard.ts";
 import type { FilesClient } from "./files.ts";
-import type { ForwardsClient } from "./forwards.ts";
+import type { FakeRules, ForwardsClient } from "./forwards.ts";
 import type { SerialClient } from "./serial.ts";
 import type { ProjectsClient } from "./projects.ts";
 import type { SnippetsClient } from "./snippets.ts";
@@ -66,10 +66,13 @@ export {
   tauriFiles,
 } from "./files.ts";
 export {
+  type ForwardFailure,
   type ForwardKindSpec,
+  type ForwardShape,
   type ForwardSpec,
   type ForwardState,
   type ForwardsClient,
+  type ServiceSpec,
   tauriForwards,
 } from "./forwards.ts";
 export {
@@ -263,12 +266,16 @@ export async function historyClient(): Promise<HistoryClient> {
   return (await import("./history.ts")).tauriHistory;
 }
 
-/** Port forwarding; the `e2e` build only pretends, naming rules by `ruleLabel`. */
+/**
+ * Port forwarding; the `e2e` build only pretends, naming rules by `ruleLabel`
+ * and reading and saving a host's rules through `rules`.
+ */
 export async function forwardsClient(
   ruleLabel: (host: string, rule: string) => string,
+  rules?: FakeRules,
 ): Promise<ForwardsClient> {
   if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake-forwards.ts")).fakeForwards(ruleLabel);
+    return (await import("./fake-forwards.ts")).fakeForwards(ruleLabel, rules);
   }
   return (await import("./forwards.ts")).tauriForwards;
 }

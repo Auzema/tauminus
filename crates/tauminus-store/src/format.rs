@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The file format, versions 1 to 13. Domain types stay free of serde; these types
+//! The file format, versions 1 to 14. Domain types stay free of serde; these types
 //! translate at the boundary and validate everything they read.
 
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauminus_domain::{
     AuthMethod, Bind, BindAddress, Destination, Encoding, EnvVar, Forward, ForwardId, ForwardRule,
     Group, GroupId, GuardSettings, Hop, Host, HostId, HostName, IdentityAgent, IdentityId,
-    Inventory, Label, Origin, Pattern, Protocol, Route, Settings, SnippetId, Tag, Tmux,
+    Inventory, Label, Origin, Pattern, ProjectId, Protocol, Route, Settings, SnippetId, Tag, Tmux,
     TmuxSession, TriggerSetId, UserName,
 };
 
@@ -22,8 +22,11 @@ use tauminus_domain::{
 /// to read output, version 10 tmux windows as tabs, version 11 the agent
 /// a host signs with, and version 12 the cloud instance a host came from.
 /// Version 13 drops the AI assistant's leave: a file of version 9 to 12
-/// is read without it, and every save writes version 13.
-pub(crate) const VERSION: u32 = 13;
+/// is read without it. Version 14 gives a forwarding rule an optional
+/// project (ADR 0010). A file of any older version reads with no project
+/// on its rules, and every save writes version 14, which an older build
+/// refuses in place.
+pub(crate) const VERSION: u32 = 14;
 /// The oldest version this build reads.
 const VERSION_OLDEST: u32 = 1;
 
@@ -94,6 +97,9 @@ struct ForwardRecord {
     to_port: Option<u16>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     auto_start: bool,
+    /// The project the rule belongs to (version 14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -223,7 +229,9 @@ pub(crate) fn to_json(inventory: &Inventory) -> Result<Vec<u8>, serde_json::Erro
 
 /// As [`to_json`], with `version` in the file. The records are the same:
 /// version 13 only dropped an optional field, so a reader of version 12
-/// reads them.
+/// reads them. A caller that writes a version below 14 must have no rule
+/// with a project, which only version 14 holds (see
+/// `interchange::hosts_wire_version`).
 pub(crate) fn to_json_at(
     inventory: &Inventory,
     version: u32,
@@ -553,6 +561,7 @@ fn forward_record(rule: &ForwardRule) -> ForwardRecord {
         to_host: to.map(|d| d.host.to_string()),
         to_port: to.map(Destination::port),
         auto_start: rule.auto_start,
+        project: rule.project.as_ref().map(ToString::to_string),
     }
 }
 
@@ -589,5 +598,11 @@ fn forward(r: &ForwardRecord) -> Result<ForwardRule, String> {
         label: Label::parse(&r.label).map_err(|e| err("label", &e))?,
         forward,
         auto_start: r.auto_start,
+        project: r
+            .project
+            .as_deref()
+            .map(ProjectId::parse)
+            .transpose()
+            .map_err(|e| err("project", &e))?,
     })
 }

@@ -1890,3 +1890,94 @@ async fn a_host_s_origin_reaches_the_other_device() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+fn rule(project: Option<&str>) -> tauminus_domain::ForwardRule {
+    use tauminus_domain::{Bind, BindAddress, Destination, Forward, ForwardId, ForwardRule};
+    ForwardRule {
+        id: ForwardId::parse("pg").unwrap(),
+        label: Label::parse("pg").unwrap(),
+        forward: Forward::Local {
+            bind: Bind {
+                address: BindAddress::Loopback,
+                port: 5432,
+            },
+            to: Destination::new(HostName::parse("db.internal").unwrap(), 5432).unwrap(),
+        },
+        auto_start: false,
+        project: project.map(|p| tauminus_domain::ProjectId::parse(p).unwrap()),
+    }
+}
+
+/// The hosts version in the newest object of the device that wrote the
+/// object named first on the target.
+fn newest_hosts_version(target: &Folder, key: &SyncKey, device: &str) -> u64 {
+    objects(target, key)
+        .into_iter()
+        .filter(|(_, p)| p["device"] == device)
+        .max_by_key(|(_, p)| p["seq"].as_u64())
+        .map(|(_, p)| p["hostsVersion"].as_u64().unwrap())
+        .expect("an object of that device")
+}
+
+#[tokio::test]
+async fn the_hosts_wire_rises_with_the_first_rule_that_has_a_project_and_falls_back() {
+    let (a, b, root) = pair("wire-project").await;
+    let target = Folder::new(root.join("target"));
+    let key = join(&target, "correct horse").unwrap();
+    let put = |project: Option<&'static str>| {
+        a.hosts.edit(move |i| {
+            let mut host = new_host("h1", "db", "db.internal");
+            host.forwards = vec![rule(project)];
+            i.put_host(host)
+        })
+    };
+    // No project anywhere: older devices keep syncing.
+    put(None).await.unwrap();
+    a.sync().await;
+    let device = objects(&target, &key)[0].1["device"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(newest_hosts_version(&target, &key, &device), 12);
+    // The first rule with a project raises the wire to the version that
+    // holds it.
+    put(Some("web-app")).await.unwrap();
+    a.sync().await;
+    assert_eq!(newest_hosts_version(&target, &key, &device), 14);
+    // This build reads it back, project and all.
+    b.sync().await;
+    let on_b = b.host("h1").await.unwrap();
+    assert_eq!(
+        on_b.forwards[0].project.as_ref().map(ToString::to_string),
+        Some("web-app".to_owned())
+    );
+    // Without a project the next object is back at 12.
+    put(None).await.unwrap();
+    a.sync().await;
+    assert_eq!(newest_hosts_version(&target, &key, &device), 12);
+    // Deleting the rule that has a project lowers the wire the same way.
+    put(Some("web-app")).await.unwrap();
+    a.sync().await;
+    assert_eq!(newest_hosts_version(&target, &key, &device), 14);
+    a.hosts
+        .edit(|i| {
+            let mut host = new_host("h1", "db", "db.internal");
+            host.forwards = vec![];
+            i.put_host(host)
+        })
+        .await
+        .unwrap();
+    a.sync().await;
+    assert_eq!(newest_hosts_version(&target, &key, &device), 12);
+    // So does deleting the host.
+    put(Some("web-app")).await.unwrap();
+    a.sync().await;
+    assert_eq!(newest_hosts_version(&target, &key, &device), 14);
+    a.hosts
+        .edit(|i| i.remove_host(&HostId::parse("h1").unwrap()).map(drop))
+        .await
+        .unwrap();
+    a.sync().await;
+    assert_eq!(newest_hosts_version(&target, &key, &device), 12);
+    let _ = std::fs::remove_dir_all(&root);
+}

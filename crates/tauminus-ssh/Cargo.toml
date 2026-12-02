@@ -48,6 +48,7 @@ nix = { version = "0.28", default-features = false, features = ["signal", "user"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Globalization",
+  "Win32_NetworkManagement_IpHelper",
   "Win32_Networking_WinSock",
   "Win32_Security",
   "Win32_Security_Authentication_Identity",

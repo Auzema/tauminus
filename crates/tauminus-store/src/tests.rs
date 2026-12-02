@@ -114,7 +114,7 @@ async fn forwarding_rules_load_back_and_the_file_is_written_at_the_current_versi
     };
     let mut inventory = rich();
     store.save(&inventory).await.unwrap();
-    assert_eq!(version(), 13);
+    assert_eq!(version(), 14);
     let mut host = inventory
         .host(&HostId::parse("db1").unwrap())
         .unwrap()
@@ -126,6 +126,7 @@ async fn forwarding_rules_load_back_and_the_file_is_written_at_the_current_versi
         label: Label::parse(id).unwrap(),
         forward,
         auto_start,
+        project: None,
     };
     host.forwards = vec![
         rule(
@@ -154,12 +155,12 @@ async fn forwarding_rules_load_back_and_the_file_is_written_at_the_current_versi
     ];
     inventory.put_host(host).unwrap();
     store.save(&inventory).await.unwrap();
-    assert_eq!(version(), 13);
+    assert_eq!(version(), 14);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
-async fn startup_snippets_load_back_at_version_13() {
+async fn startup_snippets_load_back_at_the_current_version() {
     use tauminus_domain::SnippetId;
     let dir = Dir::new();
     let store = dir.store();
@@ -176,12 +177,12 @@ async fn startup_snippets_load_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
-async fn an_encoding_loads_back_at_version_13() {
+async fn an_encoding_loads_back_at_the_current_version() {
     use tauminus_domain::Encoding;
     let dir = Dir::new();
     let store = dir.store();
@@ -195,13 +196,13 @@ async fn an_encoding_loads_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert!(String::from_utf8_lossy(&bytes).contains("\"encoding\": \"EUC-JP\""));
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
-async fn an_encoding_set_on_a_group_loads_back_at_version_13() {
+async fn an_encoding_set_on_a_group_loads_back_at_the_current_version() {
     use tauminus_domain::Encoding;
     let dir = Dir::new();
     let store = dir.store();
@@ -216,12 +217,12 @@ async fn an_encoding_set_on_a_group_loads_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
-async fn a_telnet_host_loads_back_at_version_13() {
+async fn a_telnet_host_loads_back_at_the_current_version() {
     use tauminus_domain::Protocol;
     let dir = Dir::new();
     let store = dir.store();
@@ -235,12 +236,12 @@ async fn a_telnet_host_loads_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
-async fn a_tmux_session_and_one_turned_off_load_back_at_version_13() {
+async fn a_tmux_session_and_one_turned_off_load_back_at_the_current_version() {
     use tauminus_domain::{Tmux, TmuxSession};
     let dir = Dir::new();
     let store = dir.store();
@@ -261,12 +262,12 @@ async fn a_tmux_session_and_one_turned_off_load_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
-async fn highlight_sets_load_back_in_order_at_version_13() {
+async fn highlight_sets_load_back_in_order_at_the_current_version() {
     use tauminus_domain::TriggerSetId;
     let dir = Dir::new();
     let store = dir.store();
@@ -284,12 +285,12 @@ async fn highlight_sets_load_back_in_order_at_version_13() {
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
-async fn a_file_with_the_retired_leave_loads_and_saves_at_version_13_without_it() {
+async fn a_file_with_the_retired_leave_loads_and_saves_at_the_current_version_without_it() {
     let dir = Dir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("hosts.json");
@@ -305,12 +306,12 @@ async fn a_file_with_the_retired_leave_loads_and_saves_at_version_13_without_it(
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(!text.contains("aiOutput"), "{text}");
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), loaded);
 }
 
 #[tokio::test]
-async fn tmux_tabs_load_back_at_version_13() {
+async fn tmux_tabs_load_back_at_the_current_version() {
     let dir = Dir::new();
     let store = dir.store();
     let mut inventory = rich();
@@ -324,12 +325,12 @@ async fn tmux_tabs_load_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
-async fn a_host_s_origin_loads_back_at_version_13() {
+async fn a_host_s_origin_loads_back_at_the_current_version() {
     let dir = Dir::new();
     let store = dir.store();
     let mut inventory = rich();
@@ -340,7 +341,7 @@ async fn a_host_s_origin_loads_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
     // A file whose origin is not one is refused, not read without it.
     let text = std::fs::read_to_string(dir.0.join("hosts.json"))
@@ -351,7 +352,7 @@ async fn a_host_s_origin_loads_back_at_version_13() {
 }
 
 #[tokio::test]
-async fn an_identity_agent_loads_back_at_version_13() {
+async fn an_identity_agent_loads_back_at_the_current_version() {
     let dir = Dir::new();
     let store = dir.store();
     let mut inventory = rich();
@@ -365,7 +366,7 @@ async fn an_identity_agent_loads_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
     // `none` and `SSH_AUTH_SOCK` keep their meaning.
     for agent in [IdentityAgent::None, IdentityAgent::Environment] {
@@ -395,7 +396,7 @@ async fn a_damaged_or_newer_file_is_reported_and_kept() {
     let path = dir.0.join("hosts.json");
     for (label, contents) in [
         ("not json", "{ hosts: ".to_owned()),
-        ("newer", r#"{"version": 14, "hosts": []}"#.to_owned()),
+        ("newer", r#"{"version": 15, "hosts": []}"#.to_owned()),
         (
             "highlight set id",
             r#"{"version": 8, "hosts": [{"id": "a", "label": "a", "address": "a", "settings": {"triggers": ["no spaces"]}}]}"#.to_owned(),
@@ -714,7 +715,7 @@ mod snippet_file {
 }
 
 #[tokio::test]
-async fn a_mosh_host_loads_back_at_version_13() {
+async fn a_mosh_host_loads_back_at_the_current_version() {
     use tauminus_domain::Protocol;
     let dir = Dir::new();
     let store = dir.store();
@@ -728,7 +729,7 @@ async fn a_mosh_host_loads_back_at_version_13() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 13);
+    assert_eq!(json["version"], 14);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
@@ -759,6 +760,98 @@ async fn the_review_list_is_parsed_again_only_when_its_bytes_change() {
     assert!(Arc::ptr_eq(&first, &again), "same bytes, no parse");
     here.save(&Approvals::new(), now).await.unwrap();
     assert!(here.load().await.unwrap().0.is_empty());
+}
+
+fn rule_with_project(project: Option<&str>) -> tauminus_domain::ForwardRule {
+    use tauminus_domain::{
+        Bind, BindAddress, Destination, Forward, ForwardId, ForwardRule, ProjectId,
+    };
+    ForwardRule {
+        id: ForwardId::parse("pg").unwrap(),
+        label: Label::parse("pg").unwrap(),
+        forward: Forward::Local {
+            bind: Bind {
+                address: BindAddress::Loopback,
+                port: 5432,
+            },
+            to: Destination::new(HostName::parse("db.internal").unwrap(), 5432).unwrap(),
+        },
+        auto_start: true,
+        project: project.map(|p| ProjectId::parse(p).unwrap()),
+    }
+}
+
+#[tokio::test]
+async fn a_rule_s_project_loads_back_and_a_rule_without_one_writes_no_field() {
+    let dir = Dir::new();
+    let store = dir.store();
+    let mut inventory = rich();
+    let mut host = inventory
+        .host(&HostId::parse("db1").unwrap())
+        .unwrap()
+        .clone();
+    host.forwards = vec![rule_with_project(Some("web-app"))];
+    inventory.put_host(host.clone()).unwrap();
+    store.save(&inventory).await.unwrap();
+    let text = std::fs::read_to_string(dir.0.join("hosts.json")).unwrap();
+    assert!(text.contains("\"project\": \"web-app\""), "{text}");
+    assert_eq!(store.load().await.unwrap(), inventory);
+
+    host.forwards = vec![rule_with_project(None)];
+    inventory.put_host(host).unwrap();
+    store.save(&inventory).await.unwrap();
+    let text = std::fs::read_to_string(dir.0.join("hosts.json")).unwrap();
+    assert!(!text.contains("project"), "{text}");
+    assert_eq!(store.load().await.unwrap(), inventory);
+}
+
+#[tokio::test]
+async fn a_file_of_the_previous_version_loads_with_no_project_and_saves_at_the_next() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    std::fs::write(
+        &path,
+        r#"{"version": 13, "hosts": [{"id": "a", "label": "a", "address": "a", "forwards": [{"id": "pg", "label": "pg", "kind": "local", "bind": "loopback", "port": 5432, "toHost": "db.internal", "toPort": 5432, "autoStart": true}]}]}"#,
+    )
+    .unwrap();
+    let store = dir.store();
+    let loaded = store.load().await.unwrap();
+    let host = loaded.host(&HostId::parse("a").unwrap()).unwrap();
+    assert_eq!(host.forwards, vec![rule_with_project(None)]);
+    store.save(&loaded).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(json["version"], 14);
+    assert_eq!(store.load().await.unwrap(), loaded);
+}
+
+#[tokio::test]
+async fn a_file_one_version_newer_than_the_build_is_refused_and_left_as_it_is() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    let contents = r#"{"version": 15, "hosts": [{"id": "a", "label": "a", "address": "a", "forwards": [{"id": "pg", "label": "pg", "kind": "dynamic", "bind": "loopback", "port": 1080, "project": "web-app"}]}]}"#;
+    std::fs::write(&path, contents).unwrap();
+    let result = dir.store().load().await;
+    let Err(StoreError::Corrupt(message)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(message.contains("update Tauminus"), "{message}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+}
+
+#[tokio::test]
+async fn a_project_id_that_is_not_an_id_is_reported_and_kept() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    let contents = r#"{"version": 14, "hosts": [{"id": "a", "label": "a", "address": "a", "forwards": [{"id": "pg", "label": "pg", "kind": "dynamic", "bind": "loopback", "port": 1080, "project": "no spaces"}]}]}"#;
+    std::fs::write(&path, contents).unwrap();
+    assert!(matches!(
+        dir.store().load().await,
+        Err(StoreError::Corrupt(_))
+    ));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
 }
 
 mod project_file {

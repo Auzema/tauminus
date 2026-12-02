@@ -127,6 +127,9 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         ssh::host_connect::<tauri::Wry>,
         forwards::forward_start,
         forwards::forward_stop,
+        forwards::forward_apply,
+        forwards::forward_check,
+        forwards::forward_duplicate,
         forwards::forwards_status,
         files::sftp_open,
         files::sftp_close,
@@ -367,9 +370,10 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home.clone()));
     app.manage(drops::Drops::default());
-    app.manage(Arc::new(tauminus_app::Forwards::new(Arc::clone(
-        &connections,
-    ))));
+    app.manage(Arc::new(tauminus_app::Forwards::new(
+        Arc::clone(&connections),
+        Arc::new(tauminus_ssh::OsPorts),
+    )));
     manage_terminals(app, connector, &sessions);
     let recording_sessions = Arc::clone(&sessions);
     let fill_sessions = Arc::clone(&sessions);

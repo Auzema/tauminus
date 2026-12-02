@@ -87,6 +87,32 @@ const SNIPPET_KINDS: [(&str, &str); 1] = [("snippets", "snippet")];
 /// hosts, the snippets.
 const PARTS: usize = 3;
 
+/// The lowest hosts version that holds `doc`'s hosts (ADR 0030): the wire's
+/// base version while no live rule has a project, the version that adds it
+/// from the first one. An older device then reads the object while it holds
+/// nothing it cannot read, and stops with a notice once it does. One pass
+/// over the live host records, O(F) for F fields.
+fn hosts_wire_version(doc: &Doc) -> u32 {
+    let has_project = doc
+        .records
+        .iter()
+        .filter(|(key, record)| key.starts_with("host:") && record.alive())
+        .flat_map(|(_, record)| record.fields.iter())
+        .any(|(name, cell)| {
+            name.starts_with("forwards/")
+                && cell
+                    .value
+                    .get("rule")
+                    .and_then(|rule| rule.get("project"))
+                    .is_some_and(|project| !project.is_null())
+        });
+    if has_project {
+        interchange::HOSTS_WIRE_VERSION_PROJECTS
+    } else {
+        interchange::HOSTS_WIRE_VERSION
+    }
+}
+
 /// What one object holds, as written: borrowed, so the doc is not copied.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,7 +133,7 @@ impl<'a> PayloadOut<'a> {
     fn of(state: &'a State, now: u64) -> Self {
         Self {
             schema: SCHEMA,
-            hosts_version: interchange::HOSTS_WIRE_VERSION,
+            hosts_version: hosts_wire_version(&state.doc),
             snippets_version: interchange::SNIPPETS_VERSION,
             device: &state.device,
             seq: state.seq,

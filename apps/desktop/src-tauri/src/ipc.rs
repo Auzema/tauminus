@@ -117,6 +117,13 @@ pub(crate) enum ErrorCode {
     NeedsReview,
     /// Something like it is running; try again when it ends.
     Busy,
+    /// A tunnel's port is held by another listener. The message names the
+    /// holder when the OS says, and a free port nearby.
+    PortInUse,
+    /// This account may not listen at the tunnel's address.
+    BindDenied,
+    /// The server refused to listen for a remote rule.
+    ServerRefused,
     Internal,
 }
 

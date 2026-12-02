@@ -391,6 +391,7 @@ async fn forwarding_rules_save_list_and_survive_an_edit_that_omits_them() {
         to_host: Some("127.0.0.1".into()),
         to_port: Some(5432),
         auto_start: true,
+        project: Some("web-app".into()),
     }]);
     let host = parse_host(&book, db).unwrap();
     let id = host.id.to_string();
@@ -413,6 +414,7 @@ async fn forwarding_rules_save_list_and_survive_an_edit_that_omits_them() {
     assert_eq!(rules.len(), 1);
     assert!(rules[0].id.is_some(), "a new rule gets an id");
     assert_eq!(rules[0].port, 15432);
+    assert_eq!(rules[0].project.as_deref(), Some("web-app"));
 
     // An edit from a view that sends no rules keeps them.
     let mut renamed = input("DB primary", "db.internal");
