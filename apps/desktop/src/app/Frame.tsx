@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { createPortal } from "react-dom";
 import {
+  type CSSProperties,
   type ReactNode,
   createContext,
   use,
@@ -105,6 +107,15 @@ export function Frame({
     return () => watch.disconnect();
   }, []);
   const mode = frameMode(width);
+  // One element per slot for the life of the frame: the content renders into it
+  // once, and the element moves between the dock and the sheet, so a change of
+  // mode keeps the content's state (an open editor, a search, expanded groups).
+  const [navHost] = useState(() => slotHost());
+  const [inspectorHost] = useState(() => slotHost());
+  // An editor open in the sidebar when the window turns narrow keeps showing, in the sheet.
+  useLayoutEffect(() => {
+    if (mode === "narrow" && navHost.querySelector("dialog[open]")) onNavSheetChange(true);
+  }, [mode, navHost, onNavSheetChange]);
 
   const [inspectorOpen, setInspectorOpen] = useState(true);
   useEffect(() => onModeChange?.(mode), [mode, onModeChange]);
@@ -180,18 +191,19 @@ export function Frame({
         {banner}
         <div ref={body} className="flex min-h-0 flex-1">
           {navDocked && (
-            <div className="flex min-h-0 shrink-0" style={{ width: SIDEBAR_WIDTH }}>
-              {sidebar}
-            </div>
+            <Mount
+              host={navHost}
+              className="flex min-h-0 shrink-0"
+              style={{ width: SIDEBAR_WIDTH }}
+            />
           )}
           <main className="min-w-0 flex-1 bg-terminal">{children}</main>
           {inspectorDocked && (
-            <div
-              className="min-h-0 shrink-0 border-l border-line"
+            <Mount
+              host={inspectorHost}
+              className="flex min-h-0 shrink-0 border-l border-line"
               style={{ width: INSPECTOR_WIDTH }}
-            >
-              {inspector}
-            </div>
+            />
           )}
         </div>
         <footer
@@ -203,14 +215,16 @@ export function Frame({
         {navSheetOpen && (
           <Sheet label="Sidebar" onClose={dismiss}>
             {/* The sheet's Close button sits in the top corner; the content starts below it. */}
-            <div className="flex h-full min-h-0 flex-col pt-10">{sidebar}</div>
+            <Mount host={navHost} className="flex h-full min-h-0 flex-col pt-10" />
           </Sheet>
         )}
         {inspectorSheetOpen && inspector !== undefined && (
           <Sheet side="right" label="Inspector" onClose={closeInspectorSheet}>
-            <div className="flex h-full min-h-0 flex-col pt-10">{inspector}</div>
+            <Mount host={inspectorHost} className="flex h-full min-h-0 flex-col pt-10" />
           </Sheet>
         )}
+        {createPortal(sidebar, navHost)}
+        {inspector !== undefined && createPortal(inspector, inspectorHost)}
       </div>
     </FrameContext>
   );
@@ -242,4 +256,38 @@ function AppMenu({ entries }: { entries: readonly MenuEntry[] }) {
       )}
     </>
   );
+}
+
+/** The element a slot's content renders into. It fills whatever container holds it. */
+function slotHost(): HTMLElement {
+  const host = document.createElement("div");
+  host.className = "flex min-h-0 w-full min-w-0 flex-1 flex-col";
+  return host;
+}
+
+/**
+ * A container that holds a slot's host. The host is moved here, not
+ * recreated; a modal dialog inside it loses its modal state when the move
+ * takes it out of the document, so it is made modal again.
+ */
+function Mount({
+  host,
+  className,
+  style,
+}: {
+  host: HTMLElement;
+  className: string;
+  style?: CSSProperties;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    ref.current?.appendChild(host);
+    for (const dialog of host.querySelectorAll("dialog[open]")) {
+      if (dialog instanceof HTMLDialogElement && !dialog.matches(":modal")) {
+        dialog.removeAttribute("open");
+        dialog.showModal();
+      }
+    }
+  }, [host]);
+  return <div ref={ref} className={className} {...(style ? { style } : {})} />;
 }

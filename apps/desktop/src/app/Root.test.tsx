@@ -18,6 +18,10 @@ import { AppShell } from "./shell.ts";
 
 const bar = () => document.querySelector('footer[aria-label="Status bar"]')?.textContent;
 
+const name = () => document.querySelector<HTMLInputElement>("dialog[open] input[required]");
+const query = () =>
+  document.querySelector<HTMLInputElement>('input[aria-label="Search hosts"]')?.value;
+
 const shells: AppShell[] = [];
 afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
@@ -187,5 +191,59 @@ describe("Root", () => {
       expect(document.querySelector('aside[aria-label="Hosts"]')).not.toBeNull(),
     );
     expect(app.getState().navSheet).toBe(false);
+  });
+
+  it("keeps an open New host editor and its text through every layout change", async () => {
+    const app = shell();
+    app.workspace.newTab();
+    const box = (width: number) => (
+      <div style={{ width, height: 700 }}>
+        <Root shell={app} />
+      </div>
+    );
+    const view = await render(box(820));
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("medium"));
+    await userEvent.click(view.getByRole("button", { name: "New host" }));
+    await vi.waitFor(() => expect(name()).not.toBeNull());
+    await userEvent.type(view.getByRole("textbox", { name: "Name" }), "db-prod");
+
+    await view.rerender(box(770));
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
+    // The editor follows the window into the sheet, still modal and still filled.
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Sidebar"]')).not.toBeNull());
+    expect(name()?.value).toBe("db-prod");
+    expect(document.querySelector("dialog:modal")).not.toBeNull();
+
+    await view.rerender(box(1200));
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
+    expect(name()?.value).toBe("db-prod");
+    expect(document.querySelector("dialog:modal")).not.toBeNull();
+  });
+
+  it("keeps the host search text through every layout change, in both directions", async () => {
+    const app = shell();
+    app.workspace.newTab();
+    const box = (width: number) => (
+      <div style={{ width, height: 700 }}>
+        <Root shell={app} />
+      </div>
+    );
+    const view = await render(box(1200));
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
+    await userEvent.type(view.getByRole("searchbox", { name: "Search hosts" }), "web");
+    for (const [width, mode] of [
+      [820, "medium"],
+      [500, "narrow"],
+      [820, "medium"],
+      [1200, "wide"],
+    ] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- each resize settles before the next
+      await view.rerender(box(width));
+      // oxlint-disable-next-line no-await-in-loop -- see above
+      await vi.waitFor(() => expect(app.getState().frameMode).toBe(mode));
+      if (mode === "narrow") app.setNavSheet(true);
+      // oxlint-disable-next-line no-await-in-loop -- see above
+      await vi.waitFor(() => expect(query()).toBe("web"));
+    }
   });
 });
