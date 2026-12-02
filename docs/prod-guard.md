@@ -127,9 +127,11 @@ command its tool calls would run goes through the same rules on the host. A
 flagged call waits for the user in Tauminus, with the typed host name on a
 `prod` host. The pane and the agent differ when the check itself fails: the
 pane asks, the agent's call is denied. A call made while Tauminus is not
-connected to the host is denied too. Codex cannot run on a guarded host
-until a route reaches the check. [ADR 0045](adr/0045-guard-helper.md) lists
-every case, and the cases the check cannot see.
+connected to the host is denied too. No agent CLI starts on a guarded host
+until its route blocks the call on every failure of the check: Claude Code
+waits on three items its documentation does not yet cover, and Codex on a
+route to the check. [ADR 0045](adr/0045-guard-helper.md) lists every case,
+and the cases the check cannot see.
 
 Until M6 ships, the build checks no agent tool call and has no
 `guard-tamper` rule. An agent started in a pane is guarded only on the line

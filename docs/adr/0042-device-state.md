@@ -236,7 +236,8 @@ Amended 2026-12-02 for [ADR 0045](0045-guard-helper.md).
   `put` step, so the row names the exact binary.
 - A session record of an agent launched on a guarded host holds the agent's
   probe state: `pending` with the launch time, `seen` or `missing`. A restart
-  reads it, so an agent probed before the restart stays guarded.
+  reads it, so a hook seen before the restart is not reported missing. The
+  probe is a health signal and never marks an agent guarded.
 - Per host, `state.db` keeps the highest spool sequence number recorded for
   each of the 4 most recent spool epochs. A record at or below it is a
   duplicate. Deleting the host removes these marks.

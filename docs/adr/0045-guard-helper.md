@@ -47,8 +47,8 @@ and [Codex hooks and the trust flag](0037-agent-status-from-events.md#codex-hook
 - `tauminus-guard check --socket <path> --spool <path>`: run by an agent's
   pre-tool hook, once per tool call. It reads the hook input on stdin, sends
   one request to the socket, waits for the verdict and exits. With `--probe`
-  it sends a probe in place of a command (see "What the helper does not
-  deny").
+  it sends a probe in place of a command (see "Claude Code on a guarded
+  host").
 
 A third mode, `tauminus-guard version`, prints one line: the helper version and
 the wire protocol number. It reads no file and opens no socket.
@@ -135,9 +135,16 @@ journal of ADR 0037, and the broker does not change its mode.
 - Owner check on the client: the check takes the `--socket` path, calls
   `lstat` on its folder and on the socket, and applies the folder rule above.
   A file that is not a socket, is owned by another uid, or has a mode other
-  than 0600 is not connected to.
+  than 0600 is not connected to. These checks show who owns the path. They
+  do not show who holds the listening end.
+- Peer check on the client: after `connect` and before it writes the
+  request, the check reads the broker's uid from the connected socket with
+  `SO_PEERCRED` on Linux and `getpeereid` on macOS, which reads
+  `LOCAL_PEERCRED`. A uid other than the check's own effective uid, or a
+  call that fails, denies with `wrong-broker`. The check sends nothing to
+  that peer and reads no verdict from it.
 - macOS may ignore a socket file's mode on `connect`. There the folder's mode
-  0700 and the peer check carry the protection.
+  0700 and the two peer checks carry the protection.
 
 The socket is reachable by processes of the same OS user only. The threat
 review of `M11-07` revisits hosts where several people share one account.
@@ -212,7 +219,7 @@ any language reads them exactly.
 | `register` | `agent`, `session` (or `null`), `name` | Adds the agent and answers `registered`, or `register-refused` past 256 agents. |
 | `unregister` | `agent` | Removes the agent and denies its held calls with `agent-ended`. |
 | `answer` | `id`, `revision`, `decision` (`allow` or `deny`) | See "Held calls". An `id` the broker does not hold is dropped, since the call may have ended already. |
-| `spool-ack` | `epoch`, `upto` | The desktop recorded spool records of this epoch up to this sequence number; the broker removes them. An ack whose `epoch` is not the spool's current one is dropped. |
+| `spool-ack` | `epoch`, `upto` | Answers one `spooled` frame with the same `epoch` and `upto`. The desktop recorded the records of that epoch numbered up to `upto`; the broker removes them (see "The spool of denials made without a broker"). An ack that names an epoch with no record left in the file changes nothing. |
 
 `revision` is the host's `PolicyRevision` of `M6-02`. It changes whenever the
 host's effective policy changes, from any source: an edit of the host or of a
@@ -237,7 +244,7 @@ reconnects."
 | `cancelled` | `id`, `reason` | A held call ended without an answer: policy change, deadline, agent ended, client gone. The desktop closes its dialog with the reason. |
 | `call` | `id`, `revision`, `agent`, `session`, `cwd`, `command`, `findings`, `outcome` (`allowed` or `denied`), `reason` | One record per finished call, for the sealed event of ADR 0038 (`M6-09`). |
 | `probe` | `agent` | The agent's `SessionStart` hook reached the broker. |
-| `spooled` | `epoch`, `records` (at most 1024), `dropped`, `upto` | Denials the check wrote to the spool while no broker answered. See "The spool of denials made without a broker". |
+| `spooled` | `epoch`, `records` (at most 1024, all of that epoch), `dropped` (`null` for an older epoch), `upto` | Denials the check wrote to the spool that no `call` record holds. See "The spool of denials made without a broker". |
 | `error` | `code`: `broker-busy`, `folder-unsafe`, `socket-path-too-long`, `protocol-error`, `heartbeat-lost`, `queue-full` or `helper-changed` | Sent once before the broker exits on a failure it can name. |
 
 `id` counts up from 1 for each broker run. An answer travels on the same
@@ -266,8 +273,9 @@ registered and the session token matches, and then sends `probe` to the
 desktop. Otherwise it denies with `unknown-agent` and sends nothing. A probe
 needs no policy and is never held. The check with `--probe` exits 0 on allow.
 On a deny it prints the reason and exits 2, which a `SessionStart` hook cannot
-use to stop the agent; the missing `probe` frame is what the desktop acts on.
-A probe writes nothing to the spool.
+use to stop the agent. A probe writes nothing to the spool. A probe shows
+that the hook ran once and reached the broker. It is a health signal and
+never marks an agent guarded (see "Claude Code on a guarded host").
 
 ### The check
 
@@ -278,28 +286,129 @@ shell command and working directory from it. For Claude Code these are
 prints nothing to allow. It prints one line with the reason to stderr and
 exits 2 to deny.
 
-The launch registers the check for the CLI's shell tool only. For Claude
-Code that is the `PreToolUse` matcher `Bash`. A file edit, a read, a search or
-any other tool never runs the check, so it never meets `bad-input`. Those
-tools stay under the CLI's own supervised approval (ADR 0038).
+The launch registers the check for the tools that run a shell command only.
+For Claude Code these are listed in "Claude Code on a guarded host". A file
+edit, a read, a search or any other tool never runs the check, so it never
+meets `bad-input`. Those tools stay under the CLI's own supervised approval
+(ADR 0038).
 
-Claude Code blocks a tool call on exit 2 (ADR 0037 spike). Per its hook
-documentation, any other non-zero exit is a non-blocking error and the call
-goes on. The launch therefore registers the hook as the shell line
-`'<install path>' check --socket '<socket>' --spool '<spool>' || exit 2`.
-Each of the three paths is absolute: `~` inside single quotes does not
-expand. The desktop takes the install path from SFTP `realpath` at install,
-the socket path from the broker's `bound` and the spool path from its
-`hello`. A `'` in a path is written as `'\''`. A missing binary (exit 127), a
-binary that cannot run (126) and a check killed by a signal (128 plus the
-signal) all become exit 2. `M6-06` tests each of
-the three. Allow prints nothing, so the CLI's own supervised approval still
-runs after it (ADR 0038).
+Claude Code blocks a tool call on exit 2 (ADR 0037 spike), so the check
+denies with exit 2. Every other way the check can end without exit 0 or 2
+needs the CLI to block the call too. "Claude Code on a guarded host" sets
+how a launch asks for that, and what the CLI does not yet promise. The
+desktop takes the install path from SFTP `realpath` at install, the socket
+path from the broker's `bound` and the spool path from its `hello`, so each
+of the three is absolute. Allow prints nothing, so the CLI's own supervised
+approval still runs after it (ADR 0038).
+
+### Claude Code on a guarded host
+
+Tauminus launches no Claude Code agent on a guarded host until every
+condition under "What keeps Claude Code unavailable" holds. Until then the
+launcher shows Claude Code as unavailable on a guarded host with the reason,
+as it does Codex (see "Disagreements with other documents"). This section
+fixes the configuration such a launch uses, so that `M6-06` builds and tests
+it.
+
+An agent counts as guarded only when its launch configures the check on
+every shell call and the CLI documents that each failure of the check blocks
+the call. Both come from the launch configuration. The `SessionStart` probe
+never makes an agent guarded: it shows that the hook ran once and reached the
+broker, and it can show nothing about a later call. It is a health signal
+(case (a) of "What the helper does not deny").
+
+The launch configuration:
+
+- The launch passes its settings inline as JSON with `--settings`, so no file
+  on the host holds them. The
+  [settings page](https://code.claude.com/docs/en/settings) ranks
+  `--settings` "above your user, project, and local files and below managed
+  settings".
+- The settings set `disableAllHooks` to `false`. The
+  [hooks reference](https://code.claude.com/docs/en/hooks) says a value
+  passed with `--settings` "takes precedence over project and local
+  settings", and that "Hook entries merge across settings levels rather than
+  replacing each other". A user or project file therefore cannot remove or
+  turn off the launch's hooks.
+- A `PreToolUse` hook with the matcher `Bash|Monitor|PowerShell`. The
+  [tools reference](https://code.claude.com/docs/en/tools-reference) lists
+  `Bash` and `PowerShell` as shell tools and says Monitor "uses the same
+  permission rules as Bash" when it runs a command. Hooks in settings "also
+  run inside subagents". The check reads `tool_input.command`; a Monitor call
+  with no command, such as a WebSocket watch, is denied with `bad-input`.
+  `M6-06` confirms the field for each tool.
+- A `PreSkillShellCommand` hook with the matcher `Bash|PowerShell`. The hooks
+  reference says `PreToolUse` "doesn't fire for injected commands", the shell
+  commands a skill runs while it loads, and that this event covers them.
+- Each hook is a `command` hook in exec form: `command` is the install path
+  and `args` is `["check", "--socket", <socket>, "--spool", <spool>]`. In
+  exec form Claude Code "spawns it directly with `args` as the argument
+  vector" and "There is no shell". No hook shell stands between the CLI and
+  the check, and no quoting applies.
+- Each hook sets `"onFailure": "block"` and `"timeout": 330`.
+- A `SessionStart` hook runs `check --probe` in the same form.
+- The CLI is v2.1.332 or later, which `PreSkillShellCommand` needs;
+  `onFailure` needs v2.1.295. The launch reads `claude --version` through
+  `HostExec` and refuses an older CLI with the reason.
+
+What the documents guarantee for that configuration
+([hooks reference](https://code.claude.com/docs/en/hooks), "Exit code
+output" and "Block the action when a hook fails"):
+
+- Deny: "your hook exits 2. On events that can block, Claude Code stops the
+  action." On exit 2 "a `PreToolUse` call stays blocked even if you return
+  `"allow"`".
+- Failures: "With `"block"` set, a failure does what exit code 2 does on that
+  event", and "a `PreToolUse` failure blocks the tool call". The failures it
+  names are "Can't start: a command hook fails to start, for example because
+  the script or executable doesn't exist", "Exit code other than 0 or 2",
+  "Timeout: the hook reaches its `timeout`" and "Invalid output". A missing
+  helper, a helper that cannot run, a panic (exit 101) and a check past
+  330 s therefore block the call. These are the first three rows of the
+  failure table.
+
+The permission rules give no fail-closed route. The
+[permissions page](https://code.claude.com/docs/en/permissions) says
+"Claude Code evaluates deny and ask rules regardless of what a PreToolUse
+hook returns: a matching deny rule blocks the call, and a matching ask rule
+still prompts even when the hook returned `"allow"`". A `Bash` deny rule
+therefore blocks every call, the checked ones included, and "removes the tool
+from Claude's context entirely". A `Bash` ask rule makes a failed hook fall
+through to the CLI's prompt. Issue #162 asks that each failure deny, and a
+prompt is a question to the user, so Tauminus uses neither rule.
+
+#### What keeps Claude Code unavailable
+
+Each item is a failure the documents do not say blocks the call. Each names
+what would unblock it. `M6-06` reopens the decision when all three are met.
+
+1. The check is killed by a signal (the OOM killer, `SIGKILL`). The failure
+   list of `onFailure` names no signal, and outside that list "The action
+   goes ahead". Unblock: the hooks reference states that a command hook
+   ended by a signal counts as a failure under `"onFailure": "block"`, and
+   `M6-06` shows it on the minimum CLI version.
+2. Managed settings drop the launch's hooks. With `allowManagedHooksOnly`
+   "user, project, and local hooks" and everything else outside managed
+   settings are blocked, and `disableAllHooks` in managed settings "disables
+   every configured hook" ([settings
+   reference](https://code.claude.com/docs/en/settings-reference)). A launch
+   cannot read server-managed settings, so it cannot rule this out. Unblock:
+   a documented way for a launch to refuse to start, or to have every shell
+   call blocked, when one of its hooks is not loaded.
+3. A mod the user installed approves a blocked call. The permissions page
+   says that without managed settings, a `managed-mcp.json` file or a Team or
+   Enterprise login, "the mod can approve a call that a `PreToolUse` hook
+   blocked". `disableAllHooks` stops installed mods, and it stops the
+   launch's hooks with them. Unblock: a setting a launch can pass that stops
+   installed mods and keeps its own hooks, or a documented rule that a hook's
+   block holds over an installed mod in every setup.
 
 ### The spool of denials made without a broker
 
 A denial the broker never saw cannot reach the desktop as a `call` record.
-The check writes each such denial to its spool. The `--spool` path names the
+The check writes each such denial to its spool. These are every denial the
+check makes itself and every `verdict` deny with `broker-full` or
+`bad-request`, the two reasons the broker gives without a `call` record. The `--spool` path names the
 data file, `~/.local/state/tauminus/guard-spool/<device>-<host>.jsonl`.
 Beside it sit the counter file `<device>-<host>.seq` and the lock file
 `<device>-<host>.lock`. The broker creates the folder with mode 0700 at
@@ -333,32 +442,46 @@ folder". The spool survives a reboot, which `XDG_RUNTIME_DIR` does not.
   never used twice.
 - Trim: an append that would pass 4096 records (1 MiB at 256 bytes each)
   trims first. The check writes the newest 2048 records to
-  `<device>-<host>.jsonl.new`, adds the removed records numbered at or above
-  `low` to `dropped`, sets `low` to the first kept number, writes `.seq`, and
-  then renames `.new` over the data file. A crash after `.seq` is written and
-  before the rename leaves records below `low` in the file. Every reader
-  skips them, and the next trim or removal drops them without counting them
-  again. A leftover `.new` is overwritten by the next trim.
+  `<device>-<host>.jsonl.new`. Of the removed records, those of the current
+  epoch numbered at or above `low` are added to `dropped`, and `low` becomes
+  the larger of `low` and one above the highest current-epoch number
+  removed. Removed records of an older epoch are lost uncounted, since that
+  epoch's counter is gone. Only numbers of the current epoch set `low`, and
+  `low` never goes down within an epoch. The check then writes `.seq` and
+  renames `.new` over the data file. A crash after `.seq` is written and
+  before the rename leaves current-epoch records below `low` in the file.
+  Every reader skips them, and the next trim or removal drops them without
+  counting them again. A leftover `.new` is overwritten by the next trim.
+- Order: records of one epoch sit in the file in rising number order, since
+  appends number them in order and a trim or removal keeps the order.
 - Drain: the broker drains after it sends `bound`, after each `spool-ack`
   while records remain, and at every 12th heartbeat it receives (every 60 s).
-  It reads under the lock the records of the current epoch numbered at or
-  above `low` and any records of an older epoch, at most 1024, and sends them
-  in one `spooled` frame with the current `epoch`, `dropped` and `upto`, the
-  highest number sent in the current epoch. It sends no other `spooled` frame
-  before the `spool-ack` of that one. On `spool-ack` it sets `low` to
-  `upto + 1`, writes `.seq`, and then rewrites the data file without the
-  acknowledged records and the older-epoch records that frame carried,
-  through `.new` and a rename as a trim does. A lock wait that times out
-  skips the drain until the next trigger.
+  Each `spooled` frame carries records of one epoch. Under the lock the
+  broker reads the data file in order. When the file holds a record of an
+  epoch other than the current one, the frame takes the first such epoch in
+  file order and at most 1024 of its records, the lowest numbers first, with
+  `dropped` set to `null`. Otherwise the frame takes at most 1024 records of
+  the current epoch numbered at or above `low`, with the current `dropped`.
+  `epoch` names the records' epoch and `upto` the highest number in the
+  frame. The broker sends no other `spooled` frame before the `spool-ack` of
+  that one. Older epochs therefore drain first, one frame at a time.
+- Acknowledge: a `spool-ack` names the `epoch` and `upto` of its frame. For
+  the current epoch the broker sets `low` to the larger of `low` and
+  `upto + 1` and writes `.seq`. For an older epoch it leaves `.seq` as it is.
+  It then rewrites the data file without the records of that epoch numbered
+  at or below `upto` and without the current-epoch records below `low`,
+  through `.new` and a rename as a trim does. Since a frame took the lowest
+  numbers of its epoch, every record it removes was in the frame. A lock wait
+  that times out skips the drain or the removal until the next trigger.
 - Desktop: it records each record as a sealed denial event (`M6-09`) unless
   its number is at or below the highest number it recorded for that host and
   the record's own epoch. It keeps that mark for the 4 most recent epochs of
   each host in `state.db`
   ([ADR 0042](0042-device-state.md#amendment-guard-helper-records)).
-  `dropped` is the epoch's running total, and the desktop records one event
-  for each increase. A record sent twice, by a broker that ended before its
-  `spool-ack` or by an old and a new broker of one name, is therefore
-  recorded once.
+  `dropped` is the current epoch's running total, and the desktop records one
+  event for each increase. A frame with `dropped` set to `null` changes no
+  count. A record sent twice, by a broker that ended before its `spool-ack`
+  or by an old and a new broker of one name, is therefore recorded once.
 
 ### The broker's evaluation
 
@@ -435,12 +558,12 @@ All deadlines use the monotonic clock.
 | Deadline | Value | Who enforces it | On expiry |
 |---|---|---|---|
 | Connect | 2 s | check: from the hook input read to the request written, including the folder and owner checks | deny `connect-timeout` |
-| Request read | 2 s | broker: from accept to the full request read | close; the check denies `no-verdict` |
+| Request read | 2 s | broker: from accept to the full request read | the broker writes `verdict` deny `bad-request` and closes; the check spools it (see the `bad-request` row of the failure table) |
 | Evaluation | 3 s | broker: from the request read to the verdict sent or the `held` frame written, queue time and a second evaluation included | deny `check-timeout` |
 | Hold | 300 s | broker: from the `held` frame written | deny `no-answer` |
 | Check total | 310 s | check: from start to the verdict read | deny `no-verdict` |
 | Spool write | 1 s | check: from the deny decision to the record written, the lock wait included | the record is lost uncounted; the check still exits 2 |
-| CLI hook timeout | 330 s | the agent CLI, set by the launch where the CLI takes one | per CLI, see "Still open" |
+| CLI hook timeout | 330 s | Claude Code, from the hook's `timeout` | the CLI blocks the call (`"onFailure": "block"`, see "Claude Code on a guarded host") |
 | Heartbeat | 5 s | desktop sends `heartbeat` every 5 s | none on its own |
 | Loss | 15 s | broker: no frame from the desktop; desktop: no frame from the broker | broker denies every held call and exits; desktop closes the channel |
 | Policy applied | 5 s | desktop: from the `policy` frame written to `applied` | desktop closes the channel |
@@ -450,8 +573,8 @@ All deadlines use the monotonic clock.
 
 The 2 s connect, the 3 s evaluation and the 300 s hold add up to 305 s,
 inside the check's 310 s. A denial at 310 s spends at most 1 s more on the
-spool, so the check exits by 311 s, inside the CLI's 330 s, and before the
-CLI gives up on the hook. The 16 s lock wait is longer than the 15 s loss, so
+spool, so the check exits by 311 s, inside the CLI's 330 s. A check still
+running at 330 s is a timeout, which blocks the call. The 16 s lock wait is longer than the 15 s loss, so
 a new broker outlasts an old one of the same name. The new broker sends
 `hello` before its lock wait and answers heartbeats during it, so its own
 desktop's 15 s loss timer runs on live frames, and the 20 s ready deadline
@@ -487,14 +610,18 @@ builds waits in the outbound queue counted above.
 Each row denies the call or refuses the launch. "Agent prints" is the reason
 code followed by a sentence in English, which the agent shows in its
 terminal. Rows marked "spool" are written to the spool and reach the desktop
-as a sealed denial event at the broker's next drain. The first two rows leave
-no spool record and no `call` record, so no sealed event records them (see
-"Disagreements with other documents").
+as a sealed denial event at the broker's next drain. The first three rows
+are blocked by the CLI under the configuration of "Claude Code on a guarded
+host". They leave no spool record and no `call` record, so no sealed event
+records them (see "Disagreements with other documents"). A check killed by a
+signal has no row: the CLI does not document that it blocks the call, which
+is case (e) of "What the helper does not deny".
 
 | Failure | Seen by | Agent prints | The user sees |
 |---|---|---|---|
-| The helper binary is missing or cannot run | hook shell, exit 127 or 126, turned into exit 2 | the shell's message | the agent's output, with no sealed event; the host's guard shows Needs attention at the next broker start, which fails the `lstat` check |
-| The check is killed by a signal | hook shell, exit 128 plus the signal, turned into exit 2 | the shell's message | the agent's output, with no sealed event |
+| The helper binary is missing or cannot run | the CLI: the exec-form hook cannot start, and `"onFailure": "block"` blocks the call | the CLI's hook error | the agent's output, with no sealed event; the host's guard shows Needs attention at the next broker start, which fails the `lstat` check |
+| The check exits with a code other than 0 or 2 (a panic exits 101) | the CLI, `"onFailure": "block"` | the CLI's hook error | the agent's output, with no sealed event |
+| The check runs past the hook's 330 s `timeout` | the CLI, `"onFailure": "block"` | the CLI's hook error, which says `timed out` | the agent's output, with no sealed event |
 | Hook input over 1 MiB, not JSON, or without a command | check (spool) | `bad-input` | the agent's output; the spooled event |
 | `command` over 64 KiB or `cwd` over 4 KiB | check (spool) | `too-long` | the agent's output; the spooled event |
 | `TAUMINUS_AGENT` unset or not 32 lower-case hex digits | check (spool) | `no-agent` | the agent's output; the spooled event |
@@ -503,12 +630,13 @@ no spool record and no `call` record, so no sealed event records them (see
 | No socket file: no broker runs (desktop away, channel closed, broker exited) | check (spool) | `no-broker` | the agent's output; the host's guard shows Not connected; the spooled event |
 | Socket file present, connect refused (a broker that was killed) | check (spool) | `broker-gone` | the agent's output; the desktop restarts the broker; the spooled event |
 | Socket that is not a socket, owned by another uid, or not mode 0600 | check (spool) | `wrong-socket-owner` | the agent's output; the spooled event |
+| The connected peer's uid differs from the check's effective uid, or the peer uid cannot be read | check, before it writes the request (spool) | `wrong-broker` | the agent's output; the spooled event |
 | Connect and send not done in 2 s | check (spool) | `connect-timeout` | the agent's output; the spooled event |
 | Connection closed with no verdict, or a reply that does not parse | check (spool) | `no-verdict` | the agent's output; the spooled event |
 | No verdict in 310 s | check (spool) | `no-verdict` | the agent's output; the spooled event |
 | Peer uid differs from the broker's | broker closes unread; check (spool) | `no-verdict` | the agent's output; the spooled event when the check can write its spool. A check of another uid fails the owner check first and denies `wrong-socket-owner`. |
 | 32 connections already open | broker writes `verdict` deny `broker-full` unread, then closes; check (spool) | `broker-full` | the agent's output; the spooled event |
-| Request not read in 2 s, over 512 KiB, or not parsing | broker | `bad-request` | the agent's output; a `call` record |
+| Request not read in 2 s, over 512 KiB, or not parsing | broker writes `verdict` deny `bad-request` and closes, with no `call` record, since such a request may lack the agent key and the command; check (spool) | `bad-request` | the agent's output; the spooled event. A check that reads no verdict denies `no-verdict` and spools that. |
 | Request `protocol` other than the broker's | broker | `protocol-mismatch` | the agent's output; a `call` record |
 | Agent key not registered, or session token not the registered one | broker | `unknown-agent` | the agent's output; a `call` record |
 | No `policy` frame received yet | broker | `policy-unavailable` | the agent's output; a `call` record |
@@ -541,12 +669,12 @@ failure row above applies. Each is listed with how Tauminus detects it.
 
 | Case | What happens | Detection |
 |---|---|---|
-| (a) An agent runs with no working hook: a settings layer of the user or the project removes it, the CLI ignores the per-run override, or the agent started before its host became guarded | Its shell calls run with no check | The launch also registers a `SessionStart` hook that runs `check --probe`. The broker reports `probe` per agent key. An agent counts as guarded only after its probe. The desktop stores the probe state of each agent key (`pending` with the launch time, `seen` or `missing`) in the agent's session record in `state.db` ([ADR 0042](0042-device-state.md#amendment-guard-helper-records)), so a desktop restart keeps it. The 30 s timer runs only for a launch this desktop made. With no probe 30 s after that launch, the state becomes `missing` and the agent's session shows Needs attention with "This agent is not guarded" and offers **End process**. A `pending` state older than 30 s found at start becomes `missing` the same way. An agent with no probe state in this device's records gets no such mark. Nothing ends by itself (N1). The 30 s is a budget `M6-06` measures. A hook removed after the probe, by an edit of a settings layer that the CLI reads during the session, is not seen. |
+| (a) An agent whose launch did not carry the configuration of "Claude Code on a guarded host": it started before its host became guarded, or it was started by typing its command in a pane | Its shell calls run with no check | Such an agent never counts as guarded, and Tauminus offers no launch path on a guarded host without that configuration. An agent this device launched that still runs when its host becomes guarded shows Needs attention with "This agent is not guarded" and offers **End process**. Nothing ends by itself (N1). An agent typed in a pane is checked only on the line that starts it (see "Consequences"). For a launch with the configuration, the `SessionStart` probe is a health signal. The broker reports `probe` per agent key. The desktop stores the probe state of each agent key (`pending` with the launch time, `seen` or `missing`) in the agent's session record in `state.db` ([ADR 0042](0042-device-state.md#amendment-guard-helper-records)), so a desktop restart keeps it. With no probe 30 s after a launch this desktop made, the state becomes `missing` and the session shows Needs attention with "The guard hook of this agent has not run". A `pending` state older than 30 s found at start becomes `missing` the same way. A `seen` probe proves nothing about later calls; the per-call guarantee comes from the configuration alone. The 30 s is a budget `M6-06` measures. |
 | (b) The helper binary on the host is replaced or edited | A replaced check can allow without asking the broker | The broker records its binary's inode, mtime and SHA-256 at start and reports them in `hello`. It compares inode and mtime at every heartbeat, and a change ends it with `helper-changed`. The desktop compares the reported SHA-256 with the bundled digest. A replacement made and undone between two heartbeats is not seen. |
 | (c) An agent's shell command writes to the guard, install or spool folders, or to the CLI's settings files | It can remove the hook or replace the helper for later calls | The built-in rule `guard-tamper` (`M6-02`, [ADR 0006](0006-prod-guard.md#the-guard-tamper-rule)) flags a command with a word or redirect target that names these places after quotes are removed and `.` and `..` are resolved, whatever comes before the name: `~`, `$HOME`, `"$HOME"`, an absolute path or a relative one. On a `prod` host it asks for the typed host name. A file edit tool goes through the CLI's own supervised approval. The rule does not see: a `cd` followed by a relative path (`cd ~/.local && rm -rf share/tauminus`), since it tracks no working directory; a path built from a variable or a command's output (`$D/tauminus`); a symbolic link made by an earlier command; a script run by file name; and a program that writes there without the path on its command line. Detection (a) and (b) catch part of what the rule misses. |
 | (d) Another process of the same OS user attacks the broker: `ptrace`, a write to its stdin through `/proc/<pid>/fd/0` when sshd gives it a pipe, or a forged frame on the socket | It can forge an answer or a policy | Not detected in this EPIC. The guard does not defend against the user's own account. `M11-07` reviews this path. |
-| (e) The hook's shell itself is killed (the OOM killer, `SIGKILL` from another process) before it can turn the check's status into exit 2 | The CLI sees a hook that died by a signal. The CLI treats any exit other than 2 as a non-blocking error (see "The check"), so the tool call goes on unchecked | Not detected in this EPIC. No spool record and no `call` record exist. |
-| (f) The hook runs past the CLI's hook timeout | The CLI stops waiting. If it treats that as a non-blocking error, the call goes on unchecked | The check exits by 311 s and the launch sets 330 s, so this needs a CLI that ignores the setting or a host stalled for 19 s past the check's own deadline. How each CLI treats a timeout is in "Still open". |
+| (e) The check is killed by a signal (the OOM killer, `SIGKILL`) | Claude Code does not list a signal among the failures that `"onFailure": "block"` blocks, so the call may go on unchecked | Not detected: no spool record and no `call` record exist. This case keeps Claude Code unavailable on guarded hosts (item 1 of "What keeps Claude Code unavailable"). |
+| (f) Managed settings drop the launch's hooks, or a mod the user installed approves a call the hook blocked | The call runs unchecked | Not detected: a launch cannot read server-managed settings, and a mod's approval reaches neither the broker nor the spool. This case keeps Claude Code unavailable on guarded hosts (items 2 and 3 of "What keeps Claude Code unavailable"). |
 
 ### Where the helper comes from
 
@@ -643,8 +771,8 @@ protocol and digest, which must equal the bundled ones.
 - **Update helper** installs the new version folder beside the old one. It
   removes nothing. The host's settings list each installed version with a
   **Remove** action. **Remove** first lists the running agents whose hook
-  names that version, and their next calls are denied with the shell's
-  message once it is gone.
+  names that version. Once it is gone their hooks cannot start, and the CLI
+  blocks their next calls (`"onFailure": "block"`).
 - Agents that run across an app update keep their hook path. The new app
   starts no broker until **Update helper** succeeds, so their calls are
   denied with `no-broker` until then. After the update, a hook with the old
@@ -660,7 +788,14 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   binds the answer to the request id and the revision over the authenticated
   channel and adds no signature (see "Held calls").
 - `M6-04` says the check exits "non-zero" to deny. This ADR fixes exit 2,
-  because Claude Code lets the call go on for any other non-zero exit.
+  the code Claude Code documents as blocking a `PreToolUse` call. Any other
+  non-zero exit blocks only through `"onFailure": "block"`.
+- ADR 0038, plan 3.6 and the M6 exit criteria expect a supported agent CLI to
+  run on a guarded host. This ADR keeps Claude Code unavailable there until
+  the items of "What keeps Claude Code unavailable" are met, and Codex until
+  a route reaches the check. `M6-06` builds the Claude Code configuration and
+  tests it against those items; until they are met the M6 exit criteria run
+  against the fake agent of `M6-11`.
 - Plan 3.6 sends `TAUMINUS_SESSION` with each check. The amended ADR 0037
   gives each launch its own `TAUMINUS_AGENT` key. This ADR keys a check by
   `TAUMINUS_AGENT` and carries `TAUMINUS_SESSION` when the runtime sets one,
@@ -688,10 +823,12 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   - the spool is trimmed before a drain (counted in `dropped`);
   - its lock, its 1 s deadline or a write fails, or the check crashes between
     the counter and the record (uncounted);
+  - a trim removes records of an older epoch (uncounted);
   - a `call` record is in flight as the channel dies;
-  - the hook's shell turns exit 127 (helper binary missing), 126 (cannot
-    run) or 128 plus a signal (check killed) into exit 2. No check code runs
-    or finishes, so neither the spool nor a `call` record holds it.
+  - the CLI blocks a call because the check could not start, exited with a
+    code other than 0 or 2, or ran past its timeout (`"onFailure": "block"`).
+    No check code runs or finishes, so neither the spool nor a `call` record
+    holds it.
 
   `M6-09` owns closing or accepting these losses.
 - `M6-04` asks for a static macOS build. macOS binaries link `libSystem`
@@ -705,6 +842,10 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
 
 ## Consequences
 
+- No agent CLI starts on a guarded host until the items of "What keeps
+  Claude Code unavailable" are met for Claude Code, or a route reaches the
+  check for Codex. The broker, the check and the spool still ship and are
+  tested in M6.
 - Guarded agents need the desktop connected. With the desktop away every
   shell call of an agent on a guarded host is denied, and the agent prints
   `no-broker` (`M6` exit criterion 2).
@@ -727,9 +868,7 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
 
 ## Still open
 
-- How each CLI treats a hook that runs past the CLI's own hook timeout. The
-  check's exit by 311 s sits under the 330 s the launch sets, but a CLI that
-  takes no timeout setting needs its default measured in `M6-06` and `M6-07`.
+- The three items of "What keeps Claude Code unavailable" (`M6-06`).
 - The route by which Codex reaches the check (`M6-07`).
 - Whether the guard rules also flag a command that writes to `/proc/*/fd/*`
   or attaches to a process, as a partial defence for case (d) (`M11-07`).
