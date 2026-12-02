@@ -18,6 +18,7 @@ mod ipc;
 mod links;
 mod mosh;
 mod notices;
+mod preview;
 mod projects;
 mod recordings;
 mod secrets;
@@ -131,6 +132,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         forwards::forward_check,
         forwards::forward_duplicate,
         forwards::forwards_status,
+        preview::preview_open,
+        preview::preview_navigate,
+        preview::preview_reload,
+        preview::preview_place,
+        preview::preview_close,
         files::sftp_open,
         files::sftp_close,
         files::sftp_list,
@@ -187,6 +193,9 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
 /// Where the app keeps its files and finds the user's.
 pub(crate) struct Paths {
     pub(crate) config_dir: std::path::PathBuf,
+    /// Data that belongs to this machine and run, such as the preview
+    /// webviews' engine files.
+    pub(crate) local_data_dir: std::path::PathBuf,
     pub(crate) home: Option<std::path::PathBuf>,
     /// The user's downloads folder: files a host sends go to `Tauminus`
     /// in it.
@@ -333,6 +342,7 @@ fn manage_projects<R: tauri::Runtime>(
 pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     let Paths {
         config_dir,
+        local_data_dir,
         home,
         downloads,
     } = paths;
@@ -370,10 +380,12 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(files::UploadState(config_dir.join("transfers")));
     app.manage(files::Home(home.clone()));
     app.manage(drops::Drops::default());
-    app.manage(Arc::new(tauminus_app::Forwards::new(
+    let forwards = Arc::new(tauminus_app::Forwards::new(
         Arc::clone(&connections),
         Arc::new(tauminus_ssh::OsPorts),
-    )));
+    ));
+    manage_previews(app, &forwards, &local_data_dir);
+    app.manage(forwards);
     manage_terminals(app, connector, &sessions);
     let recording_sessions = Arc::clone(&sessions);
     let fill_sessions = Arc::clone(&sessions);
@@ -428,6 +440,21 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     app.manage(hosts::SshConfig(
         home.map(|home| OpenSshConfig::user(home, local)),
     ));
+}
+
+/// The preview views of the main window. No preview survives a restart, so
+/// what a crash left of them is removed first.
+fn manage_previews<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    forwards: &Arc<tauminus_app::Forwards>,
+    local_data_dir: &std::path::Path,
+) {
+    let root = local_data_dir.join("preview");
+    preview::clear_previews(&root);
+    app.manage(Arc::new(tauminus_app::Previews::new(
+        Arc::clone(forwards),
+        Arc::new(preview::TauriPreviewHost::new(app.handle().clone(), root)),
+    )));
 }
 
 /// The command history, sealed to the vault.
@@ -582,6 +609,7 @@ pub fn run() -> anyhow::Result<()> {
         .setup(|app| {
             let paths = Paths {
                 config_dir: app.path().app_config_dir()?,
+                local_data_dir: app.path().app_local_data_dir()?,
                 home: app.path().home_dir().ok(),
                 downloads: app.path().download_dir().ok(),
             };

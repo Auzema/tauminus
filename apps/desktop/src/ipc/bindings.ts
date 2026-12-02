@@ -307,6 +307,33 @@ export const commands = {
 	/**  Every rule that ran or failed since the app started. */
 	forwardsStatus: () => __TAURI_INVOKE<ForwardState[]>("forwards_status"),
 	/**
+	 *  Opens the preview of a running local rule over the tab's area. The tab
+	 *  passes the project, the rule and where to draw; the host, the
+	 *  destination and the address come from the app. Fails with `notAllowed`
+	 *  and the text "Tunnel not running" when the rule is not Active, and with
+	 *  `needsConfirmation` for a prod host until `confirm_prod` is set.
+	 *  `on_event` hears about blocked navigations and failed loads.
+	 */
+	previewOpen: (project: string, rule: string, bounds: PreviewBounds, confirmProd: boolean, allowWrites: boolean, onEvent: Channel<PreviewEventSpec>) => typedError<PreviewOpenedSpec, CommandError>(__TAURI_INVOKE("preview_open", { project, rule, bounds, confirmProd, allowWrites, onEvent })),
+	/**
+	 *  Loads a path of the preview, or an address whose origin is the
+	 *  preview's or the rule's destination, which becomes a path. Any other
+	 *  address is refused with "outside this preview" and reported to the tab.
+	 */
+	previewNavigate: (id: string, address: string) => typedError<null, CommandError>(__TAURI_INVOKE("preview_navigate", { id, address })),
+	/**  Reloads the page. Its cookies stay. */
+	previewReload: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("preview_reload", { id })),
+	/**
+	 *  Moves the view with its tab, in logical pixels of the main window. The
+	 *  backend clamps it to the window.
+	 */
+	previewPlace: (id: string, bounds: PreviewBounds) => typedError<null, CommandError>(__TAURI_INVOKE("preview_place", { id, bounds })),
+	/**
+	 *  Closes the view and its listener. The tunnel keeps running and no
+	 *  command runs on the host. False when no such view was open.
+	 */
+	previewClose: (id: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("preview_close", { id })),
+	/**
 	 *  Opens SFTP to a saved host, on the connection its forwards share, with
 	 *  any question on `on_prompt`.
 	 */
@@ -670,7 +697,12 @@ export type ErrorCode = "invalid_argument" | "not_found" | "limit_reached" | "la
 /**  This account may not listen at the tunnel's address. */
 "bind_denied" | 
 /**  The server refused to listen for a remote rule. */
-"server_refused" | "internal";
+"server_refused" | 
+/**
+ *  The person must confirm first, such as before a preview of a prod
+ *  host. Ask, then call again with the confirmation set.
+ */
+"needs_confirmation" | "internal";
 
 export type ExitFilterSpec = "any" | "success" | "failure";
 
@@ -1071,6 +1103,33 @@ export type PreparedView = {
 export type PresenceSpec = {
 	name: string,
 	unavailable: string | null,
+};
+
+export type PreviewBounds = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+};
+
+/**  What the tab hears from the view. */
+export type PreviewEventSpec = 
+/**
+ *  A navigation, popup or download the view refused. `url` is cleaned
+ *  and cut to 200 bytes.
+ */
+{ kind: "blocked"; url: string } | 
+/**  A load failed, by class. */
+{ kind: "failed"; class: PreviewFailureClass; message: string };
+
+export type PreviewFailureClass = "tunnelNotRunning" | "dnsError" | "tlsError" | "serviceNotResponding";
+
+/**  An open preview, as the tab needs it. */
+export type PreviewOpenedSpec = {
+	/**  The view's label, `preview-<n>`, to pass to the other commands. */
+	id: string,
+	/**  `http://127.0.0.1:<port>`, the only origin the view loads. */
+	origin: string,
 };
 
 export type ProblemKind = "missing" | "notADirectory" | "unreadable" | "unreachable";

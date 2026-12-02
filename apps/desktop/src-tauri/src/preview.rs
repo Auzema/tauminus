@@ -1,0 +1,528 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The preview view over IPC (ADR 0046): a bare child webview of the main
+//! window, with no capability, no initialisation script, its own data
+//! directory and no way to navigate off its own forward.
+//!
+//! The isolation invariants, all enforced here or in the files they name:
+//!
+//! 1. No capability matches the pair (window `main`, webview
+//!    `preview-<n>`). `capabilities/main.json` names `webviews: ["main"]`
+//!    and a test scans every capability file.
+//! 2. The webview is built by [`view_config`] and [`TauriPreviewHost`] and
+//!    nowhere else, so the frontend never passes a URL, a label or a path.
+//! 3. A navigation is allowed only to `about:blank` and
+//!    `http://127.0.0.1:<port>`, the address of the preview's own listener.
+//!    Everything else is refused and reported to the tab.
+//! 4. Popups, downloads, permission prompts and devtools are refused.
+//!    Dropped files do not reach the app's drop handler.
+//! 5. Cookies and storage live in an incognito store and in a directory
+//!    that belongs to this one preview and goes with it.
+//! 6. The backend sends no app-wide event. Output reaches the tab through
+//!    the channel the tab registered.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauminus_app::{
+    Bounds, OpenPreview, PreviewError, PreviewEvent, PreviewHost, PreviewHostError, Previews,
+};
+use tauminus_domain::{
+    ForwardId, HostId, PROD_TAG, PreviewFailure, ProjectId, allow_navigation, report_url,
+};
+use tauri::ipc::Channel;
+use tauri::webview::{DownloadEvent, NewWindowResponse, PermissionResponse, WebviewBuilder};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Runtime, State, WebviewUrl};
+
+use crate::ipc::{CommandError, ErrorCode};
+
+/// What the page is built with, apart from its handlers. The test below
+/// holds these values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ViewConfig {
+    pub(crate) label: String,
+    /// Cookies and storage stay in memory on every OS.
+    pub(crate) incognito: bool,
+    /// The engine's own files, apart from the main webview's and from every
+    /// other preview's.
+    pub(crate) data_directory: PathBuf,
+    /// Off in debug builds too.
+    pub(crate) devtools: bool,
+    /// A file dropped on the view cannot reach the transfer code.
+    pub(crate) drag_drop_handler: bool,
+}
+
+/// The configuration of preview `label` with data under `root`, whose
+/// directory name no other preview shares.
+pub(crate) fn view_config(label: &str, root: &Path, unique: &str) -> ViewConfig {
+    ViewConfig {
+        label: label.to_owned(),
+        incognito: true,
+        data_directory: root.join(format!("{label}-{unique}")),
+        devtools: false,
+        drag_drop_handler: false,
+    }
+}
+
+/// A directory name no other preview, and no earlier run, has used.
+fn unique_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{}-{nanos:x}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Removes every preview data directory a run left behind. No preview
+/// survives a restart.
+pub(crate) fn clear_previews(root: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(root)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "could not remove old preview data");
+    }
+}
+
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+struct View {
+    port: u16,
+    data: PathBuf,
+}
+
+/// The window side of the preview use case: builds, moves and destroys the
+/// child webviews of the main window.
+pub(crate) struct TauriPreviewHost<R: Runtime> {
+    app: AppHandle<R>,
+    root: PathBuf,
+    views: Mutex<HashMap<String, View>>,
+}
+
+impl<R: Runtime> TauriPreviewHost<R> {
+    pub(crate) fn new(app: AppHandle<R>, root: PathBuf) -> Self {
+        Self {
+            app,
+            root,
+            views: Mutex::default(),
+        }
+    }
+
+    fn views(&self) -> std::sync::MutexGuard<'_, HashMap<String, View>> {
+        self.views.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn webview(&self, label: &str) -> Result<tauri::Webview<R>, PreviewHostError> {
+        self.app
+            .get_webview(label)
+            .ok_or_else(|| PreviewHostError(format!("no preview view {label}")))
+    }
+}
+
+fn host_error(error: impl std::fmt::Display) -> PreviewHostError {
+    PreviewHostError(error.to_string())
+}
+
+/// `bounds` inside a window of `width` by `height` logical pixels, at least
+/// 1 by 1. O(1).
+pub(crate) fn clamp(bounds: Bounds, width: f64, height: f64) -> Bounds {
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let x = finite(bounds.x).clamp(0.0, (width - 1.0).max(0.0));
+    let y = finite(bounds.y).clamp(0.0, (height - 1.0).max(0.0));
+    Bounds {
+        x,
+        y,
+        width: finite(bounds.width).clamp(1.0, (width - x).max(1.0)),
+        height: finite(bounds.height).clamp(1.0, (height - y).max(1.0)),
+    }
+}
+
+impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
+    fn create(
+        &self,
+        label: &str,
+        port: u16,
+        bounds: Bounds,
+        events: tauminus_app::PreviewEvents,
+    ) -> Result<(), PreviewHostError> {
+        let window = self
+            .app
+            .get_window("main")
+            .ok_or_else(|| PreviewHostError("the main window is gone".into()))?;
+        let config = view_config(label, &self.root, &unique_name());
+        create_private_dir(&config.data_directory).map_err(host_error)?;
+        let blocked = {
+            let events = Arc::clone(&events);
+            move |url: &str| {
+                events(PreviewEvent::Blocked {
+                    url: report_url(url),
+                });
+            }
+        };
+        let (on_navigation, on_window, on_download) = (blocked.clone(), blocked.clone(), blocked);
+        let builder = WebviewBuilder::new(
+            &config.label,
+            WebviewUrl::External("about:blank".parse().map_err(host_error)?),
+        )
+        .incognito(config.incognito)
+        .data_directory(config.data_directory.clone())
+        .devtools(config.devtools)
+        .disable_drag_drop_handler()
+        .on_navigation(move |url| {
+            if allow_navigation(port, url.as_str()) {
+                true
+            } else {
+                on_navigation(url.as_str());
+                false
+            }
+        })
+        .on_new_window(move |url, _| {
+            on_window(url.as_str());
+            NewWindowResponse::Deny
+        })
+        .on_download(move |_, event| {
+            if let DownloadEvent::Requested { url, .. } = event {
+                on_download(url.as_str());
+            }
+            false
+        })
+        .on_permission_request(|_, _| PermissionResponse::Deny);
+        let scale = window.scale_factor().map_err(host_error)?;
+        let size = window.inner_size().map_err(host_error)?;
+        let bounds = clamp(
+            bounds,
+            f64::from(size.width) / scale,
+            f64::from(size.height) / scale,
+        );
+        let added = window.add_child(
+            builder,
+            LogicalPosition::new(bounds.x, bounds.y),
+            LogicalSize::new(bounds.width, bounds.height),
+        );
+        if let Err(error) = added {
+            let _ = std::fs::remove_dir_all(&config.data_directory);
+            return Err(host_error(error));
+        }
+        self.views().insert(
+            label.to_owned(),
+            View {
+                port,
+                data: config.data_directory,
+            },
+        );
+        Ok(())
+    }
+
+    fn navigate(&self, label: &str, url: &str) -> Result<(), PreviewHostError> {
+        let port = self
+            .views()
+            .get(label)
+            .map(|v| v.port)
+            .ok_or_else(|| PreviewHostError(format!("no preview view {label}")))?;
+        let parsed: tauri::Url = url.parse().map_err(host_error)?;
+        // The URL was built from the origin and a checked path, and is
+        // compared again as the engine will see it.
+        if !allow_navigation(port, parsed.as_str()) {
+            return Err(PreviewHostError("outside this preview".into()));
+        }
+        self.webview(label)?.navigate(parsed).map_err(host_error)
+    }
+
+    fn reload(&self, label: &str) -> Result<(), PreviewHostError> {
+        self.webview(label)?.reload().map_err(host_error)
+    }
+
+    fn place(&self, label: &str, bounds: Bounds) -> Result<(), PreviewHostError> {
+        let webview = self.webview(label)?;
+        let window = webview.window();
+        let scale = window.scale_factor().map_err(host_error)?;
+        let size = window.inner_size().map_err(host_error)?;
+        let bounds = clamp(
+            bounds,
+            f64::from(size.width) / scale,
+            f64::from(size.height) / scale,
+        );
+        webview
+            .set_position(LogicalPosition::new(bounds.x, bounds.y))
+            .map_err(host_error)?;
+        webview
+            .set_size(LogicalSize::new(bounds.width, bounds.height))
+            .map_err(host_error)
+    }
+
+    fn close(&self, label: &str) {
+        if let Some(webview) = self.app.get_webview(label)
+            && let Err(error) = webview.close()
+        {
+            tracing::warn!(%error, label, "could not close a preview view");
+        }
+        if let Some(view) = self.views().remove(label) {
+            let _ = std::fs::remove_dir_all(view.data);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreviewBounds {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+impl From<PreviewBounds> for Bounds {
+    fn from(b: PreviewBounds) -> Self {
+        Self {
+            x: b.x,
+            y: b.y,
+            width: b.width,
+            height: b.height,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PreviewFailureClass {
+    TunnelNotRunning,
+    DnsError,
+    TlsError,
+    ServiceNotResponding,
+}
+
+/// What the tab hears from the view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum PreviewEventSpec {
+    /// A navigation, popup or download the view refused. `url` is cleaned
+    /// and cut to 200 bytes.
+    Blocked { url: String },
+    /// A load failed, by class.
+    Failed {
+        class: PreviewFailureClass,
+        message: String,
+    },
+}
+
+impl From<PreviewEvent> for PreviewEventSpec {
+    fn from(event: PreviewEvent) -> Self {
+        match event {
+            PreviewEvent::Blocked { url } => Self::Blocked { url },
+            PreviewEvent::Failed(failure) => {
+                let (class, message) = match failure {
+                    PreviewFailure::TunnelNotRunning => (
+                        PreviewFailureClass::TunnelNotRunning,
+                        "Tunnel not running".to_owned(),
+                    ),
+                    PreviewFailure::DnsError => (
+                        PreviewFailureClass::DnsError,
+                        "The name of the service did not resolve".to_owned(),
+                    ),
+                    PreviewFailure::TlsError => (
+                        PreviewFailureClass::TlsError,
+                        "The service answers TLS to a plain request".to_owned(),
+                    ),
+                    PreviewFailure::ServiceNotResponding(cause) => {
+                        (PreviewFailureClass::ServiceNotResponding, cause)
+                    }
+                };
+                Self::Failed { class, message }
+            }
+        }
+    }
+}
+
+/// An open preview, as the tab needs it.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreviewOpenedSpec {
+    /// The view's label, `preview-<n>`, to pass to the other commands.
+    pub(crate) id: String,
+    /// `http://127.0.0.1:<port>`, the only origin the view loads.
+    pub(crate) origin: String,
+}
+
+impl From<PreviewError> for CommandError {
+    fn from(error: PreviewError) -> Self {
+        let message = error.to_string();
+        let code = match error {
+            PreviewError::TooMany | PreviewError::ProjectHasOne => ErrorCode::LimitReached,
+            PreviewError::TunnelNotRunning | PreviewError::OwnServer => ErrorCode::NotAllowed,
+            PreviewError::NeedsConfirmation => ErrorCode::NeedsConfirmation,
+            PreviewError::NotPreviewable => ErrorCode::Unsupported,
+            PreviewError::Tunnel(_) => ErrorCode::ConnectFailed,
+            PreviewError::Host(_) => ErrorCode::Unavailable,
+            PreviewError::NoSuchPreview(_) => ErrorCode::NotFound,
+            PreviewError::Navigation(_) => ErrorCode::InvalidArgument,
+        };
+        Self::new(code, message)
+    }
+}
+
+fn invalid(error: impl std::fmt::Display) -> CommandError {
+    CommandError::new(ErrorCode::InvalidArgument, error.to_string())
+}
+
+/// The running rule `rule` as the app knows it: the host that runs it, and
+/// whether that host carries the `prod` tag. The caller names a project and
+/// a rule, never a host or a destination. The saved rule must belong to the
+/// project.
+async fn resolve(
+    hosts: &crate::hosts::Hosts,
+    forwards: &tauminus_app::Forwards,
+    project: &ProjectId,
+    rule: &ForwardId,
+) -> Result<(HostId, bool), CommandError> {
+    let host = forwards
+        .list()
+        .into_iter()
+        .find(|state| state.rule == *rule)
+        .map(|state| state.host)
+        .ok_or_else(|| CommandError::from(PreviewError::TunnelNotRunning))?;
+    let book = hosts.book()?;
+    let saved = book
+        .forward_rules(&host)
+        .await
+        .map_err(invalid)?
+        .into_iter()
+        .find(|r| r.id == *rule)
+        .ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, format!("no forwarding rule {rule}"))
+        })?;
+    if saved.project.as_ref() != Some(project) {
+        return Err(CommandError::new(
+            ErrorCode::NotAllowed,
+            "this rule belongs to another project",
+        ));
+    }
+    let prod = book
+        .reading()
+        .await
+        .host(&host)
+        .is_some_and(|h| h.tags().iter().any(|t| t.as_str() == PROD_TAG));
+    Ok((host, prod))
+}
+
+/// Opens the preview of a running local rule over the tab's area. The tab
+/// passes the project, the rule and where to draw; the host, the
+/// destination and the address come from the app. Fails with `notAllowed`
+/// and the text "Tunnel not running" when the rule is not Active, and with
+/// `needsConfirmation` for a prod host until `confirm_prod` is set.
+/// `on_event` hears about blocked navigations and failed loads.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri passes each IPC argument separately"
+)]
+pub(crate) async fn preview_open(
+    hosts: State<'_, crate::hosts::Hosts>,
+    forwards: State<'_, Arc<tauminus_app::Forwards>>,
+    previews: State<'_, Arc<Previews>>,
+    project: String,
+    rule: String,
+    bounds: PreviewBounds,
+    confirm_prod: bool,
+    allow_writes: bool,
+    on_event: Channel<PreviewEventSpec>,
+) -> Result<PreviewOpenedSpec, CommandError> {
+    let project = ProjectId::parse(&project).map_err(invalid)?;
+    let rule = ForwardId::parse(&rule).map_err(invalid)?;
+    let (host, prod) = resolve(&hosts, &forwards, &project, &rule).await?;
+    let opened = previews
+        .open(OpenPreview {
+            project,
+            host,
+            rule,
+            prod,
+            confirmed: confirm_prod,
+            allow_writes,
+            bounds: bounds.into(),
+            events: Arc::new(move |event| {
+                let _ = on_event.send(PreviewEventSpec::from(event));
+            }),
+        })
+        .await?;
+    Ok(PreviewOpenedSpec {
+        id: opened.label,
+        origin: opened.origin,
+    })
+}
+
+/// Loads a path of the preview, or an address whose origin is the
+/// preview's or the rule's destination, which becomes a path. Any other
+/// address is refused with "outside this preview" and reported to the tab.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn preview_navigate(
+    previews: State<'_, Arc<Previews>>,
+    id: String,
+    address: String,
+) -> Result<(), CommandError> {
+    Ok(previews.navigate(&id, &address)?)
+}
+
+/// Reloads the page. Its cookies stay.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn preview_reload(
+    previews: State<'_, Arc<Previews>>,
+    id: String,
+) -> Result<(), CommandError> {
+    Ok(previews.reload(&id)?)
+}
+
+/// Moves the view with its tab, in logical pixels of the main window. The
+/// backend clamps it to the window.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn preview_place(
+    previews: State<'_, Arc<Previews>>,
+    id: String,
+    bounds: PreviewBounds,
+) -> Result<(), CommandError> {
+    Ok(previews.place(&id, bounds.into())?)
+}
+
+/// Closes the view and its listener. The tunnel keeps running and no
+/// command runs on the host. False when no such view was open.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn preview_close(
+    previews: State<'_, Arc<Previews>>,
+    id: String,
+) -> Result<bool, CommandError> {
+    Ok(previews.close(&id).await)
+}
+
+#[cfg(test)]
+mod tests;

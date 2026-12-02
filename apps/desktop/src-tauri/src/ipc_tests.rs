@@ -41,6 +41,7 @@ fn app(name: &str) -> (App<tauri::test::MockRuntime>, Scratch) {
         &app,
         Paths {
             config_dir: dir.join("config"),
+            local_data_dir: dir.join("local"),
             home: Some(dir.join("home")),
             downloads: Some(dir.join("downloads")),
         },
@@ -195,6 +196,7 @@ fn an_unreadable_host_file_is_reported_and_left_alone() {
         &app,
         Paths {
             config_dir: dir.join("config"),
+            local_data_dir: dir.join("local"),
             home: None,
             downloads: None,
         },

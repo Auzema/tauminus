@@ -1,0 +1,422 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The isolation tests of ADR 0046 that run without a display: the
+//! capability scan, the denial of every command to the preview's webview
+//! under the real access rules, and the view's configuration. A page in a
+//! real engine (cookies, redirects, popups) is the part these cannot show.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tauminus_app::{Bounds, PreviewEvent, PreviewHost};
+use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder};
+use tauri::webview::InvokeRequest;
+use tauri::{App, Manager, WebviewWindowBuilder};
+
+use super::*;
+use crate::{Paths, install, specta_builder};
+
+include!("../command_names.rs");
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The capability files as the runtime reads them.
+fn capabilities() -> Vec<(String, Value)> {
+    let mut files: Vec<_> = std::fs::read_dir(manifest_dir().join("capabilities"))
+        .expect("capabilities directory")
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, serde_json::from_str(&text).expect("capability JSON"))
+        })
+        .collect()
+}
+
+fn patterns(capability: &Value, key: &str) -> Vec<glob::Pattern> {
+    capability[key]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|p| glob::Pattern::new(p.as_str().expect("a pattern")).expect("a glob"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The runtime's rule (`RuntimeAuthority::resolve_access`): a capability
+/// matches a webview when one of its `webviews` patterns matches the
+/// webview's label or one of its `windows` patterns matches the label of the
+/// window that holds it.
+fn matches(capability: &Value, window: &str, webview: &str) -> bool {
+    patterns(capability, "webviews")
+        .iter()
+        .any(|p| p.matches(webview))
+        || patterns(capability, "windows")
+            .iter()
+            .any(|p| p.matches(window))
+}
+
+#[test]
+fn no_capability_matches_a_preview_webview_by_either_label() {
+    let files = capabilities();
+    assert_ne!(files.len(), 0);
+    for (name, capability) in &files {
+        assert!(
+            capability.get("remote").is_none(),
+            "{name} names remote URLs, which a preview page could use"
+        );
+        for n in 1..=8 {
+            let webview = format!("preview-{n}");
+            assert!(
+                !matches(capability, "main", &webview),
+                "{name} matches (window main, webview {webview})"
+            );
+        }
+        assert!(
+            patterns(capability, "windows")
+                .iter()
+                .all(|p| !p.matches("main")),
+            "{name} is scoped to the main window, which its child webviews inherit"
+        );
+    }
+    // The control: a scan that matched nothing would pass anyway.
+    let main = &files
+        .iter()
+        .find(|(name, _)| name == "main.json")
+        .unwrap()
+        .1;
+    assert!(
+        matches(main, "main", "main"),
+        "main.json no longer matches the main webview"
+    );
+    assert!(!matches(main, "other", "other"));
+}
+
+fn app_with_real_access(name: &str) -> (App<tauri::test::MockRuntime>, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("tauminus-preview-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
+    std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
+    // The context the app ships with: its capabilities, not an empty set.
+    let app = mock_builder()
+        .invoke_handler(specta_builder().invoke_handler())
+        .build(tauri::generate_context!())
+        .unwrap();
+    install(
+        &app,
+        Paths {
+            config_dir: dir.join("config"),
+            local_data_dir: dir.join("local"),
+            home: Some(dir.join("home")),
+            downloads: Some(dir.join("downloads")),
+        },
+    );
+    (app, dir)
+}
+
+/// The main window, which the mock runtime does not create from the
+/// configuration, and its webview.
+fn main_window(
+    app: &App<tauri::test::MockRuntime>,
+) -> (
+    tauri::Window<tauri::test::MockRuntime>,
+    tauri::Webview<tauri::test::MockRuntime>,
+) {
+    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        .build()
+        .unwrap();
+    (built.as_ref().window(), built.as_ref().clone())
+}
+
+/// A webview as `get_ipc_response` takes it.
+struct Wrapped(tauri::Webview<tauri::test::MockRuntime>);
+
+impl AsRef<tauri::Webview<tauri::test::MockRuntime>> for Wrapped {
+    fn as_ref(&self) -> &tauri::Webview<tauri::test::MockRuntime> {
+        &self.0
+    }
+}
+
+fn invoke(
+    webview: &tauri::Webview<tauri::test::MockRuntime>,
+    cmd: &str,
+    args: Value,
+    url: &str,
+) -> Result<Value, Value> {
+    get_ipc_response(
+        &Wrapped(webview.clone()),
+        InvokeRequest {
+            cmd: cmd.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: url.parse().unwrap(),
+            body: InvokeBody::Json(args),
+            headers: tauri::http::HeaderMap::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        },
+    )
+    .map(|body| body.deserialize::<Value>().unwrap())
+}
+
+fn local_origin() -> &'static str {
+    if cfg!(windows) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    }
+}
+
+#[test]
+fn a_preview_webview_can_call_no_command_and_no_plugin_while_the_main_webview_can() {
+    let (app, dir) = app_with_real_access("acl");
+    let (window, main) = main_window(&app);
+
+    // The view as the host builds it, through the same code path.
+    let host = TauriPreviewHost::new(app.handle().clone(), dir.join("local/preview"));
+    let events: tauminus_app::PreviewEvents = Arc::new(|_| {});
+    host.create(
+        "preview-1",
+        41_000,
+        Bounds {
+            x: 10.0,
+            y: 10.0,
+            width: 200.0,
+            height: 100.0,
+        },
+        events,
+    )
+    .expect("the child webview is created");
+    let preview = app.get_webview("preview-1").expect("the preview webview");
+    assert_eq!(preview.window().label(), window.label());
+
+    // The positive control: the same call from the main webview works.
+    assert!(invoke(&main, "hosts_list", json!({}), local_origin()).is_ok());
+    assert_eq!(
+        invoke(
+            &main,
+            "preview_close",
+            json!({"id": "preview-9"}),
+            local_origin()
+        ),
+        Ok(json!(false)),
+        "the preview commands are reachable from the main webview"
+    );
+
+    let mut names: Vec<&str> = COMMANDS.to_vec();
+    names.extend([
+        "plugin:event|listen",
+        "plugin:event|emit",
+        "plugin:event|unlisten",
+        "plugin:webview|webview_close",
+        "plugin:webview|create_webview",
+        "plugin:window|close",
+        "plugin:window|destroy",
+        "plugin:path|resolve_directory",
+        "plugin:app|version",
+        "plugin:resources|close",
+        "plugin:dialog|open",
+        "plugin:notification|notify",
+        "plugin:updater|check",
+    ]);
+    // From a local origin, so only the label rule can deny it, and from the
+    // preview's own origin.
+    for origin in [local_origin(), "http://127.0.0.1:41000"] {
+        for name in &names {
+            let denied = invoke(&preview, name, json!({}), origin)
+                .expect_err(&format!("{name} ran in the preview from {origin}"));
+            let text = denied.to_string();
+            assert!(
+                text.contains("not allowed") || text.contains("Not allowed"),
+                "{name} from {origin} failed for another reason: {text}"
+            );
+        }
+    }
+    // A channel call and a raw IPC message change nothing: no command ran,
+    // so nothing was opened.
+    assert_eq!(
+        app.state::<Arc<Previews>>().list().len(),
+        0,
+        "a call from the preview opened a preview"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_global_tauri_object_is_off_and_no_script_of_ours_runs_in_the_page() {
+    let config: Value = serde_json::from_str(
+        &std::fs::read_to_string(manifest_dir().join("tauri.conf.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(config["app"]["withGlobalTauri"], json!(false));
+    // The view is built from `view_config` and the handlers above, with no
+    // initialisation script and no URL from the frontend.
+    let source = include_str!("../preview.rs");
+    assert!(!source.contains("initialization_script"));
+    assert!(
+        !source.contains(".emit("),
+        "an app-wide event reaches every webview"
+    );
+}
+
+#[test]
+fn no_code_in_the_app_emits_an_app_wide_event() {
+    fn scan(dir: &Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                scan(&path, hits);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.ends_with("tests.rs")
+                && !path.ends_with("ipc_tests.rs")
+            {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for token in [".emit(", ".emit_to(", ".emit_filter(", ".emit_str("] {
+                    if text.contains(token) {
+                        hits.push(format!("{} uses {token}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    scan(&manifest_dir().join("src"), &mut hits);
+    assert_eq!(hits, Vec::<String>::new());
+}
+
+#[test]
+fn the_view_is_incognito_with_a_private_directory_of_its_own_and_no_devtools() {
+    let root = std::env::temp_dir().join("tauminus-preview-config");
+    let one = view_config("preview-1", &root, &unique_name());
+    let two = view_config("preview-1", &root, &unique_name());
+    for config in [&one, &two] {
+        assert!(config.incognito);
+        assert!(!config.devtools, "devtools stay off in debug builds too");
+        assert!(!config.drag_drop_handler, "a drop reaches no transfer code");
+        assert!(config.data_directory.starts_with(&root));
+    }
+    assert_ne!(one.data_directory, two.data_directory, "one jar per open");
+    assert_ne!(
+        view_config("preview-1", &root, "x").data_directory,
+        view_config("preview-2", &root, "x").data_directory
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_data_directory_is_private_and_a_restart_removes_all_of_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("tauminus-preview-dirs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("preview-1-a");
+    create_private_dir(&dir).unwrap();
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    create_private_dir(&root.join("preview-2-b")).unwrap();
+    clear_previews(&root);
+    assert!(!root.exists());
+    // Nothing to remove is not an error.
+    clear_previews(&root);
+}
+
+#[test]
+fn a_view_is_clamped_to_the_window() {
+    let window = (1000.0, 700.0);
+    let at = |x, y, width, height| {
+        clamp(
+            Bounds {
+                x,
+                y,
+                width,
+                height,
+            },
+            window.0,
+            window.1,
+        )
+    };
+    assert_eq!(
+        at(10.0, 20.0, 300.0, 200.0),
+        Bounds {
+            x: 10.0,
+            y: 20.0,
+            width: 300.0,
+            height: 200.0
+        }
+    );
+    let spill = at(900.0, 600.0, 500.0, 500.0);
+    assert_eq!(
+        (spill.x, spill.y, spill.width, spill.height),
+        (900.0, 600.0, 100.0, 100.0)
+    );
+    let negative = at(-50.0, -5.0, -3.0, 0.0);
+    assert_eq!(
+        (negative.x, negative.y, negative.width, negative.height),
+        (0.0, 0.0, 1.0, 1.0)
+    );
+    let wild = at(f64::NAN, f64::INFINITY, f64::NAN, f64::NEG_INFINITY);
+    assert!(wild.x == 0.0 && wild.y == 0.0 && wild.width >= 1.0 && wild.height >= 1.0);
+    let outside = at(5000.0, 5000.0, 10.0, 10.0);
+    assert!(outside.x <= 999.0 && outside.y <= 699.0 && outside.width >= 1.0);
+}
+
+#[test]
+fn closing_the_host_view_frees_the_webview_and_its_data_directory() {
+    let (app, dir) = app_with_real_access("close");
+    main_window(&app);
+    let root = dir.join("local/preview");
+    let host = TauriPreviewHost::new(app.handle().clone(), root.clone());
+    let seen: Arc<Mutex<Vec<PreviewEvent>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    host.create(
+        "preview-2",
+        41_001,
+        Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        },
+        Arc::new(move |event| sink.lock().unwrap().push(event)),
+    )
+    .unwrap();
+    assert!(app.get_webview("preview-2").is_some());
+    let dirs: BTreeSet<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(dirs.len(), 1);
+    // A URL off the preview's origin is refused before the engine sees it.
+    assert!(
+        host.navigate("preview-2", "http://internal.example/")
+            .is_err()
+    );
+    assert!(
+        host.navigate("preview-2", "http://127.0.0.1:41000/")
+            .is_err()
+    );
+    host.close("preview-2");
+    assert!(
+        app.get_webview("preview-2").is_none(),
+        "the webview is gone"
+    );
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        0,
+        "its data is gone"
+    );
+    host.close("preview-2");
+    let _ = std::fs::remove_dir_all(dir);
+}
