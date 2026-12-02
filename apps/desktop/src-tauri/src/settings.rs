@@ -14,6 +14,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta::datatype::DataType;
+use tauminus_app::Files;
 use tauminus_app::settings::{LegacyEntry, SettingEntry, SettingsBook, SettingsBookError};
 use tauminus_app::state::{QuarantineNotice, StateStore};
 use tauminus_domain::HostId;
@@ -299,9 +300,11 @@ pub(crate) async fn settings_list(
 #[specta::specta]
 pub(crate) async fn settings_settled(
     settings: State<'_, Settings>,
+    files: State<'_, Arc<Files>>,
 ) -> Result<SettledView, CommandError> {
     let book = settings.book()?;
     let settled = book.settled(SETTLE_WAIT).await;
+    crate::files::apply_settings(book, &files);
     Ok(SettledView {
         pending: !settled,
         settings: list_for(book, None),
@@ -313,11 +316,13 @@ pub(crate) async fn settings_settled(
 #[specta::specta]
 pub(crate) async fn settings_set(
     settings: State<'_, Settings>,
+    files: State<'_, Arc<Files>>,
     id: String,
     value: SettingValueSpec,
 ) -> Result<Vec<SettingView>, CommandError> {
     let book = settings.book()?;
     book.write(&Scope::App, &id, from_spec(value)?).await?;
+    crate::files::apply_settings(book, &files);
     Ok(list_for(book, None))
 }
 
@@ -327,10 +332,12 @@ pub(crate) async fn settings_set(
 #[specta::specta]
 pub(crate) async fn settings_reset(
     settings: State<'_, Settings>,
+    files: State<'_, Arc<Files>>,
     id: String,
 ) -> Result<Vec<SettingView>, CommandError> {
     let book = settings.book()?;
     book.reset(&id).await?;
+    crate::files::apply_settings(book, &files);
     Ok(list_for(book, None))
 }
 
@@ -379,6 +386,7 @@ pub(crate) async fn settings_clear_override(
 #[specta::specta]
 pub(crate) async fn settings_reset_group(
     settings: State<'_, Settings>,
+    files: State<'_, Arc<Files>>,
     host: Option<String>,
     group: String,
 ) -> Result<Vec<SettingView>, CommandError> {
@@ -386,6 +394,7 @@ pub(crate) async fn settings_reset_group(
     let host = host.as_deref().map(host_id).transpose()?;
     let scope = host.clone().map_or(Scope::App, Scope::Host);
     book.reset_group(&scope, &group).await?;
+    crate::files::apply_settings(book, &files);
     Ok(list_for(book, host.as_ref()))
 }
 
@@ -395,6 +404,7 @@ pub(crate) async fn settings_reset_group(
 #[specta::specta]
 pub(crate) async fn settings_import_legacy(
     settings: State<'_, Settings>,
+    files: State<'_, Arc<Files>>,
     entries: Vec<LegacyEntryInput>,
 ) -> Result<LegacyReportView, CommandError> {
     let book = settings.book()?;
@@ -406,6 +416,7 @@ pub(crate) async fn settings_import_legacy(
         })
         .collect();
     let report = book.import_legacy(&entries).await?;
+    crate::files::apply_settings(book, &files);
     Ok(LegacyReportView {
         delete: report.delete,
         kept: report

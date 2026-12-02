@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use tauminus_domain::{Source, TransferLimits};
+
 use super::*;
-use crate::fakes::{FakeConnector, login, prompter};
+use crate::fakes::{FakeConnector, FakeSftp, login, prompter};
 use crate::ports::SshConnector;
 
 fn files() -> (Arc<FakeConnector>, Files) {
@@ -17,56 +19,122 @@ fn files() -> (Arc<FakeConnector>, Files) {
     (connector, Files::new(connections))
 }
 
-fn sftp(connector: &FakeConnector) -> Arc<crate::fakes::FakeSftp> {
+fn sftp(connector: &FakeConnector) -> Arc<FakeSftp> {
     Arc::clone(&connector.made.lock().unwrap()[0].sftp)
+}
+
+async fn open(files: &Files) -> u64 {
+    files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap()
+}
+
+fn limits(concurrent: usize) -> TransferLimits {
+    TransferLimits {
+        concurrent,
+        ..TransferLimits::default()
+    }
+}
+
+fn active(t: &TransferState) -> bool {
+    matches!(
+        t.status,
+        TransferStatus::Queued | TransferStatus::Transferring
+    )
 }
 
 async fn settle(files: &Files) -> Vec<TransferState> {
     settle_within(files, Duration::from_secs(5)).await
 }
 
+/// Waits until nothing is Queued or Transferring.
 async fn settle_within(files: &Files, limit: Duration) -> Vec<TransferState> {
     tokio::time::timeout(limit, async {
         loop {
             let states = files.transfers();
-            if states
-                .iter()
-                .all(|t| !matches!(t.status, TransferStatus::Waiting | TransferStatus::Running))
-            {
+            if !states.iter().any(active) {
                 return states;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("transfers finish: {:?}", files.transfers()))
+    .unwrap_or_else(|_| panic!("transfers settle: {:?}", files.transfers()))
+}
+
+/// Waits until `ready` holds for the transfer.
+async fn until(files: &Files, id: u64, ready: impl Fn(&TransferState) -> bool) -> TransferState {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(t) = files.transfers().into_iter().find(|t| t.id == id)
+                && ready(&t)
+            {
+                return t;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("transfer {id} ready: {:?}", files.transfers()))
+}
+
+fn get(files: &Files, id: u64) -> TransferState {
+    files
+        .transfers()
+        .into_iter()
+        .find(|t| t.id == id)
+        .unwrap_or_else(|| panic!("transfer {id} listed"))
+}
+
+fn download(files: &Files, session: u64, name: &str) -> u64 {
+    files
+        .download(
+            session,
+            &format!("/srv/{name}"),
+            Path::new("/tmp/into"),
+            true,
+        )
+        .unwrap()
 }
 
 #[tokio::test]
 async fn a_download_lands_under_its_checked_name_in_the_folder() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    let id = open(&files).await;
     files
         .download(id, "/var/log/app.log", Path::new("/tmp/into"), false)
         .unwrap();
     let states = settle(&files).await;
-    assert_eq!(states[0].status, TransferStatus::Done);
+    assert_eq!(states[0].status, TransferStatus::Completed);
     assert_eq!(states[0].name, "app.log");
+    assert_eq!(states[0].source, "/var/log/app.log");
+    assert_eq!(states[0].destination, "/tmp/into/app.log");
+    assert_eq!(states[0].direction, Direction::Download);
+    assert_eq!(states[0].progress.done, states[0].progress.total);
     let job = sftp(&connector).downloads.lock().unwrap()[0].clone();
     assert_eq!(job.local, Path::new("/tmp/into/app.log"));
     assert_eq!(job.host, "db");
 }
 
 #[tokio::test]
+async fn an_upload_lists_its_source_and_destination() {
+    let (_, files) = files();
+    let id = open(&files).await;
+    files
+        .upload(id, Path::new("/tmp/f"), "/srv", true, "/tmp/state".into())
+        .unwrap();
+    let states = settle(&files).await;
+    assert_eq!(states[0].status, TransferStatus::Completed);
+    assert_eq!(states[0].source, "/tmp/f");
+    assert_eq!(states[0].destination, "/srv/f");
+    assert_eq!(states[0].direction, Direction::Upload);
+}
+
+#[tokio::test]
 async fn names_that_would_leave_the_folder_are_refused_before_anything_runs() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    let id = open(&files).await;
     for remote in ["/srv/..", "/srv/.", "/srv/a\nb", "/srv/\u{202E}txt.exe"] {
         let result = files.download(id, remote, Path::new("/tmp/into"), false);
         assert!(matches!(result, Err(FilesError::Name(..))), "{remote:?}");
@@ -76,110 +144,196 @@ async fn names_that_would_leave_the_folder_are_refused_before_anything_runs() {
 }
 
 #[tokio::test]
-async fn transfers_take_turns_per_session_and_four_run_at_most() {
+async fn with_concurrency_two_and_five_jobs_exactly_two_transfer_at_any_time() {
     let (connector, files) = files();
-    let ids: Vec<u64> = futures_open(&files, 6).await;
-    let fake = sftp(&connector);
-    *fake.delay.lock().unwrap() = Duration::from_millis(30);
-    for &id in &ids {
-        for n in 0..3 {
-            files
-                .upload(
-                    id,
-                    Path::new(&format!("/tmp/f{n}")),
-                    &format!("/srv/{id}"),
-                    true,
-                    "/tmp/state".into(),
-                )
-                .unwrap();
+    files.set_limits(limits(2));
+    let id = open(&files).await;
+    *sftp(&connector).delay.lock().unwrap() = Duration::from_millis(60);
+    let ids: Vec<u64> = (0..5)
+        .map(|n| download(&files, id, &format!("f{n}")))
+        .collect();
+    let mut seen_two = false;
+    loop {
+        let states = files.transfers();
+        let transferring = states
+            .iter()
+            .filter(|t| t.status == TransferStatus::Transferring)
+            .count();
+        let queued = states
+            .iter()
+            .filter(|t| t.status == TransferStatus::Queued)
+            .count();
+        assert!(transferring <= 2, "{transferring} at once: {states:?}");
+        if queued > 0 {
+            assert_eq!(transferring, 2, "a slot is never left idle: {states:?}");
         }
+        seen_two |= transferring == 2;
+        if !states.iter().any(active) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    // The same target on the same host from another session waits for none:
-    // it is refused while the first runs.
-    let again = files.upload(
-        ids[1],
-        Path::new("/tmp/f0"),
-        &format!("/srv/{}", ids[0]),
-        true,
-        "/tmp/state".into(),
-    );
-    assert!(matches!(again, Err(FilesError::Busy(_))), "{again:?}");
-    let states = settle(&files).await;
-    assert_eq!(states.len(), 18);
-    assert!(states.iter().all(|t| t.status == TransferStatus::Done));
-    // Six sessions share one connection and its fake, so the count is
-    // across sessions: never more than four at once.
-    assert_eq!(fake.most_at_once.load(Ordering::SeqCst), MAX_RUNNING);
-}
-
-async fn futures_open(files: &Files, n: usize) -> Vec<u64> {
-    let mut ids = Vec::new();
-    for _ in 0..n {
-        ids.push(
-            files
-                .open(&login("db", "db.internal"), prompter())
-                .await
-                .unwrap(),
-        );
-    }
-    ids
+    assert!(seen_two);
+    assert_eq!(sftp(&connector).most_at_once.load(Ordering::SeqCst), 2);
+    let states = files.transfers();
+    assert_eq!(states.iter().map(|t| t.id).collect::<Vec<_>>(), ids);
+    assert!(states.iter().all(|t| t.status == TransferStatus::Completed));
 }
 
 #[tokio::test]
-async fn one_session_runs_a_few_transfers_at_a_time() {
+async fn the_default_is_three_at_once_and_each_transfer_has_a_session_of_its_own() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    assert_eq!(files.limits().concurrent, 3);
+    let id = open(&files).await;
     let fake = sftp(&connector);
-    *fake.delay.lock().unwrap() = Duration::from_millis(20);
+    *fake.delay.lock().unwrap() = Duration::from_millis(40);
     for n in 0..8 {
-        files
-            .download(id, &format!("/srv/f{n}"), Path::new("/tmp"), true)
-            .unwrap();
+        download(&files, id, &format!("f{n}"));
     }
     settle(&files).await;
-    assert_eq!(fake.most_at_once.load(Ordering::SeqCst), PER_SESSION);
+    assert_eq!(fake.most_at_once.load(Ordering::SeqCst), 3);
+    // One session for browsing, then one per transfer on the shared
+    // connection: the connection is made once.
+    assert_eq!(connector.made.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
-async fn cancelling_a_running_or_waiting_transfer_stops_it() {
+async fn a_raised_limit_starts_items_at_once_and_a_lowered_one_stops_none() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
-    *sftp(&connector).delay.lock().unwrap() = Duration::from_secs(60);
-    let running = files
-        .download(id, "/srv/big", Path::new("/tmp"), true)
-        .unwrap();
-    let waiting = files
-        .download(id, "/srv/next", Path::new("/tmp"), true)
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(files.cancel(running));
-    assert!(files.cancel(waiting));
+    files.set_limits(limits(1));
+    let id = open(&files).await;
+    *sftp(&connector).delay.lock().unwrap() = Duration::from_millis(400);
+    let ids: Vec<u64> = (0..4)
+        .map(|n| download(&files, id, &format!("f{n}")))
+        .collect();
+    until(&files, ids[0], |t| t.status == TransferStatus::Transferring).await;
+    let count = |files: &Files| {
+        files
+            .transfers()
+            .iter()
+            .filter(|t| t.status == TransferStatus::Transferring)
+            .count()
+    };
+    assert_eq!(count(&files), 1);
+    files.set_limits(limits(3));
+    assert_eq!(count(&files), 3, "raising it promotes queued items at once");
+    files.set_limits(limits(1));
+    assert_eq!(count(&files), 3, "lowering it interrupts nothing");
     let states = settle(&files).await;
-    assert!(states.iter().all(|t| t.status == TransferStatus::Cancelled));
-    assert!(!files.cancel(running), "already finished");
+    assert!(states.iter().all(|t| t.status == TransferStatus::Completed));
+    assert_eq!(sftp(&connector).most_at_once.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
-async fn closing_a_session_cancels_its_transfers_and_forgets_it() {
+async fn pause_keeps_the_part_file_and_resume_continues_from_it() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
-    *sftp(&connector).delay.lock().unwrap() = Duration::from_secs(60);
-    files
-        .download(id, "/srv/big", Path::new("/tmp"), true)
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(100, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_millis(600);
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.progress.done >= 20).await;
+    files.pause(transfer).unwrap();
+    let paused = until(&files, transfer, |t| t.status == TransferStatus::Paused).await;
+    let part = fake.part.lock().unwrap().expect("the part file stays");
+    assert!((20..100).contains(&part), "{part}");
+    assert_eq!(paused.progress.done, part);
+    assert_eq!(
+        paused.resume,
+        Some(Start::Resume { offset: part }),
+        "the row says where it resumes"
+    );
+    *fake.delay.lock().unwrap() = Duration::ZERO;
+    files.resume(transfer).unwrap();
+    let done = until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(done.progress.resumed_from, part, "continued, not restarted");
+    assert_eq!(done.progress.done, 100);
+    assert_eq!(done.progress.total, 100);
+    assert_eq!(*fake.part.lock().unwrap(), None, "nothing is left behind");
+    let jobs = fake.downloads.lock().unwrap().clone();
+    assert!(jobs.iter().all(|j| j.resume), "{jobs:?}");
+}
+
+#[tokio::test]
+async fn a_paused_transfer_holds_no_slot() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let first = download(&files, id, "a");
+    let second = download(&files, id, "b");
+    until(&files, first, |t| t.progress.done >= 1).await;
+    assert_eq!(get(&files, second).status, TransferStatus::Queued);
+    files.pause(first).unwrap();
+    until(&files, first, |t| t.status == TransferStatus::Paused).await;
+    until(&files, second, |t| t.status == TransferStatus::Transferring).await;
+    assert_eq!(get(&files, first).status, TransferStatus::Paused);
+    files.cancel_many(&[first, second]);
+    settle(&files).await;
+}
+
+#[tokio::test]
+async fn where_resume_is_impossible_the_item_says_it_must_transfer_again() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.restart.store(true, Ordering::SeqCst);
+    fake.size.store(100, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_millis(600);
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.progress.done >= 20).await;
+    files.pause(transfer).unwrap();
+    let paused = until(&files, transfer, |t| t.status == TransferStatus::Paused).await;
+    assert_eq!(paused.resume, Some(Start::Fresh));
+    *fake.delay.lock().unwrap() = Duration::ZERO;
+    files.resume(transfer).unwrap();
+    let done = until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(done.progress.resumed_from, 0);
+    assert_eq!(done.progress.done, 100);
+    assert_eq!(done.resume, None, "a finished row has no resume note");
+}
+
+#[tokio::test]
+async fn pausing_a_queued_item_keeps_its_place_and_a_resume_runs_it_in_order() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let id = open(&files).await;
+    *sftp(&connector).delay.lock().unwrap() = Duration::from_millis(100);
+    let a = download(&files, id, "a");
+    let b = download(&files, id, "b");
+    let c = download(&files, id, "c");
+    files.pause(b).unwrap();
+    assert_eq!(get(&files, b).status, TransferStatus::Paused);
+    until(&files, c, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(get(&files, a).status, TransferStatus::Completed);
+    assert_eq!(get(&files, b).status, TransferStatus::Paused);
+    files.resume(b).unwrap();
+    until(&files, b, |t| t.status == TransferStatus::Completed).await;
+    assert!(matches!(
+        files.resume(b),
+        Err(FilesError::Transition(
+            TransferTransitionError::Illegal { .. }
+        ))
+    ));
+    assert!(matches!(files.pause(999), Err(FilesError::NoTransfer)));
+}
+
+#[tokio::test]
+async fn a_transfer_goes_on_when_the_session_that_queued_it_closes() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    *sftp(&connector).delay.lock().unwrap() = Duration::from_millis(100);
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| {
+        t.status == TransferStatus::Transferring
+    })
+    .await;
     files.close(id);
-    assert_eq!(settle(&files).await[0].status, TransferStatus::Cancelled);
     assert!(matches!(files.sftp(id), Err(FilesError::NoSession)));
+    let states = settle(&files).await;
+    assert_eq!(states[0].status, TransferStatus::Completed);
     assert!(matches!(
         files.download(id, "/srv/x", Path::new("/tmp"), true),
         Err(FilesError::NoSession)
@@ -187,27 +341,67 @@ async fn closing_a_session_cancels_its_transfers_and_forgets_it() {
 }
 
 #[tokio::test]
-async fn sessions_are_bounded() {
-    let (_, files) = files();
-    futures_open(&files, MAX_SESSIONS).await;
-    let more = files.open(&login("db", "db.internal"), prompter()).await;
-    assert!(matches!(more, Err(FilesError::TooManySessions)));
+async fn a_link_drop_during_a_transfer_never_yields_completed() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    fake.cut.store(100, Ordering::SeqCst);
+    let transfer = download(&files, id, "big");
+    let mut waited = false;
+    let failed = loop {
+        let t = get(&files, transfer);
+        assert_ne!(t.status, TransferStatus::Completed, "{t:?}");
+        waited |= t.note.as_deref().is_some_and(|n| n.contains("connection"));
+        if t.status == TransferStatus::Failed {
+            break t;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
+    assert!(
+        failed.cause.as_deref().unwrap().contains("closed"),
+        "{failed:?}"
+    );
+    assert!(failed.progress.done < failed.progress.total);
+    assert!(waited || fake.downloads.lock().unwrap().len() == 4);
+    assert_eq!(
+        fake.downloads.lock().unwrap().len(),
+        4,
+        "first try and three more"
+    );
+    // A part file stays for a resume, and the row says so.
+    assert!(
+        matches!(failed.resume, Some(Start::Resume { .. })),
+        "{failed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_connection_logs_in_again_and_resumes_from_the_part_file() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    fake.cut.store(2, Ordering::SeqCst);
+    let transfer = download(&files, id, "big");
+    let states = settle(&files).await;
+    assert_eq!(states[0].status, TransferStatus::Completed, "{states:?}");
+    assert_eq!(fake.downloads.lock().unwrap().len(), 3);
+    assert_eq!(states[0].progress.done, 40);
+    assert_eq!(get(&files, transfer).progress.resumed_from, 20);
 }
 
 #[tokio::test]
 async fn a_dropped_connection_logs_in_again_and_resumes() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    let id = open(&files).await;
     let fake = sftp(&connector);
     fake.drops.store(2, Ordering::SeqCst);
     files
         .download(id, "/srv/big", Path::new("/tmp"), true)
         .unwrap();
     let states = settle(&files).await;
-    assert_eq!(states[0].status, TransferStatus::Done);
+    assert_eq!(states[0].status, TransferStatus::Completed);
     // Twice dropped, then through: the same job three times.
     assert_eq!(fake.downloads.lock().unwrap().len(), 3);
 }
@@ -215,10 +409,7 @@ async fn a_dropped_connection_logs_in_again_and_resumes() {
 #[tokio::test]
 async fn a_connection_that_keeps_dropping_fails_the_transfer_after_three_tries() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    let id = open(&files).await;
     let fake = sftp(&connector);
     fake.drops.store(100, Ordering::SeqCst);
     files
@@ -226,9 +417,10 @@ async fn a_connection_that_keeps_dropping_fails_the_transfer_after_three_tries()
         .unwrap();
     let states = settle(&files).await;
     assert!(
-        matches!(&states[0].status, TransferStatus::Failed(reason) if reason.contains("closed")),
+        matches!(states[0].status, TransferStatus::Failed)
+            && states[0].cause.as_deref().unwrap().contains("closed"),
         "{:?}",
-        states[0].status
+        states[0]
     );
     assert_eq!(
         fake.uploads.lock().unwrap().len(),
@@ -238,12 +430,244 @@ async fn a_connection_that_keeps_dropping_fails_the_transfer_after_three_tries()
 }
 
 #[tokio::test]
+async fn a_failed_login_while_reconnecting_uses_the_tries_left() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.drops.store(2, Ordering::SeqCst);
+    // The live connection goes away and the network is down at first.
+    connector.made.lock().unwrap()[0].drop_link();
+    connector.unreachable.store(true, Ordering::SeqCst);
+    files
+        .download(id, "/srv/big", Path::new("/tmp"), true)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(8)).await;
+    connector.unreachable.store(false, Ordering::SeqCst);
+    let states = settle_within(&files, Duration::from_secs(5)).await;
+    assert_eq!(states[0].status, TransferStatus::Completed, "{states:?}");
+}
+
+#[tokio::test]
+async fn a_failed_transfer_names_its_cause_and_retry_resumes_from_the_part_file() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    *fake.fail.lock().unwrap() = Some("no space left on the server".into());
+    let transfer = download(&files, id, "big");
+    let failed = until(&files, transfer, |t| t.status == TransferStatus::Failed).await;
+    assert!(
+        failed.cause.as_deref().unwrap().contains("no space left"),
+        "{failed:?}"
+    );
+    assert_eq!(failed.resume, Some(Start::Resume { offset: 20 }));
+    files.retry(transfer).unwrap();
+    let done = until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(done.progress.resumed_from, 20);
+    assert_eq!(done.cause, None);
+    assert_eq!(fake.downloads.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn retry_transfers_the_file_again_where_the_plan_says_resume_is_impossible() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(40, Ordering::SeqCst);
+    *fake.fail.lock().unwrap() = Some("reset by peer".into());
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.status == TransferStatus::Failed).await;
+    // The source changed since: the plan no longer allows a resume.
+    fake.restart.store(true, Ordering::SeqCst);
+    files.retry(transfer).unwrap();
+    let done = until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(done.progress.resumed_from, 0);
+    assert_eq!(done.progress.done, 40);
+    assert!(matches!(
+        files.retry(transfer),
+        Err(FilesError::Transition(
+            TransferTransitionError::Illegal { .. }
+        ))
+    ));
+}
+
+async fn pending(fake: &FakeSftp, discards: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.discards.lock().unwrap().len() < discards {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("part files were removed");
+}
+
+#[tokio::test]
+async fn cancelling_a_running_or_waiting_transfer_removes_its_part_file() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(100, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let running = download(&files, id, "big");
+    let waiting = download(&files, id, "next");
+    until(&files, running, |t| t.progress.done >= 1).await;
+    assert!(fake.part.lock().unwrap().is_some());
+    assert!(files.cancel(running));
+    assert!(files.cancel(waiting));
+    let states = settle(&files).await;
+    assert!(states.iter().all(|t| t.status == TransferStatus::Cancelled));
+    pending(&fake, 2).await;
+    assert_eq!(*fake.part.lock().unwrap(), None);
+    assert!(!files.cancel(running), "already finished");
+    assert!(!files.cancel(999));
+}
+
+#[tokio::test]
+async fn cancelling_a_group_cancels_each_member_and_removes_part_files() {
+    let (connector, files) = files();
+    files.set_limits(limits(2));
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(100, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let ids: Vec<u64> = (0..5)
+        .map(|n| download(&files, id, &format!("f{n}")))
+        .collect();
+    until(&files, ids[1], |t| t.progress.done >= 1).await;
+    // One more is paused, and one is not part of the group.
+    files.pause(ids[4]).unwrap();
+    let group = &ids[..4];
+    assert_eq!(files.cancel_many(group), 4);
+    let states = settle(&files).await;
+    for t in &states {
+        let expected = if t.id == ids[4] {
+            TransferStatus::Paused
+        } else {
+            TransferStatus::Cancelled
+        };
+        assert_eq!(t.status, expected, "{t:?}");
+    }
+    pending(&fake, 4).await;
+    assert_eq!(files.cancel_many(group), 0, "nothing left to cancel");
+    assert_eq!(fake.discards.lock().unwrap().len(), 4);
+    // Nothing is queued behind the cancelled items either.
+    assert_eq!(fake.most_at_once.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn clearing_the_history_removes_rows_and_no_file() {
+    let dir = std::env::temp_dir().join(format!("tauminus-clear-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let kept = dir.join("done.bin");
+    std::fs::write(&kept, b"transferred").unwrap();
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    files.download(id, "/srv/done.bin", &dir, true).unwrap();
+    let failing = download(&files, id, "bad");
+    until(&files, failing, |t| t.status == TransferStatus::Completed).await;
+    *fake.fail.lock().unwrap() = Some("boom".into());
+    let bad = download(&files, id, "worse");
+    until(&files, bad, |t| t.status == TransferStatus::Failed).await;
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let paused = download(&files, id, "later");
+    until(&files, paused, |t| t.status == TransferStatus::Transferring).await;
+    files.pause(paused).unwrap();
+    until(&files, paused, |t| t.status == TransferStatus::Paused).await;
+    let part = *fake.part.lock().unwrap();
+    assert_eq!(files.clear_history(), 3, "two Completed and one Failed");
+    let left = files.transfers();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].status, TransferStatus::Paused);
+    assert_eq!(std::fs::read(&kept).unwrap(), b"transferred");
+    assert!(
+        fake.discards.lock().unwrap().is_empty(),
+        "no file was removed"
+    );
+    assert_eq!(*fake.part.lock().unwrap(), part);
+    assert_eq!(files.clear_history(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_history_setting_keeps_the_newest_finished_rows() {
+    let (_, files) = files();
+    let id = open(&files).await;
+    for n in 0..5 {
+        let transfer = download(&files, id, &format!("f{n}"));
+        until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    }
+    files.set_limits(TransferLimits {
+        history_keep: 2,
+        ..TransferLimits::default()
+    });
+    let names: Vec<_> = files.transfers().into_iter().map(|t| t.name).collect();
+    assert_eq!(names, ["f3", "f4"]);
+    let next = download(&files, id, "f5");
+    until(&files, next, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(
+        files.transfers().len(),
+        2,
+        "kept to the setting as items end"
+    );
+    files.set_limits(TransferLimits {
+        history_keep: 0,
+        ..TransferLimits::default()
+    });
+    assert_eq!(files.transfers(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn speed_and_time_left_are_absent_before_three_seconds_of_samples() {
+    let (connector, files) = files();
+    let id = open(&files).await;
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(20);
+    let transfer = download(&files, id, "big");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let early = get(&files, transfer);
+    assert_eq!(early.status, TransferStatus::Transferring);
+    assert_eq!((early.speed, early.seconds_left), (None, None));
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let later = get(&files, transfer);
+    let speed = later.speed.expect("speed after 3 s of samples");
+    assert!(
+        (40..=60).contains(&speed),
+        "1000 bytes in 20 s is 50 a second: {speed}"
+    );
+    let left = later.seconds_left.expect("time left");
+    assert!((14..=18).contains(&left), "{left}");
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let done = get(&files, transfer);
+    assert_eq!(done.status, TransferStatus::Completed);
+    assert_eq!((done.speed, done.seconds_left), (None, None));
+}
+
+#[tokio::test]
+async fn a_quick_transfer_never_shows_a_speed() {
+    let (_, files) = files();
+    let id = open(&files).await;
+    let transfer = download(&files, id, "small");
+    let done = until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!((done.speed, done.seconds_left), (None, None));
+}
+
+#[tokio::test]
+async fn sessions_are_bounded() {
+    let (_, files) = files();
+    for _ in 0..MAX_SESSIONS {
+        open(&files).await;
+    }
+    let more = files.open(&login("db", "db.internal"), prompter()).await;
+    assert!(matches!(more, Err(FilesError::TooManySessions)));
+}
+
+#[tokio::test]
 async fn two_downloads_to_one_local_file_are_not_run_together() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    let id = open(&files).await;
     *sftp(&connector).delay.lock().unwrap() = Duration::from_millis(50);
     files
         .download(id, "/srv/a.log", Path::new("/tmp"), true)
@@ -259,33 +683,29 @@ async fn two_downloads_to_one_local_file_are_not_run_together() {
 }
 
 #[tokio::test]
-async fn a_failed_login_while_reconnecting_uses_the_tries_left() {
+async fn a_paused_download_keeps_its_target_so_the_same_file_is_not_added_twice() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    let id = open(&files).await;
     let fake = sftp(&connector);
-    fake.drops.store(2, Ordering::SeqCst);
-    // The live connection goes away and the network is down at first.
-    connector.made.lock().unwrap()[0].drop_link();
-    connector.unreachable.store(true, Ordering::SeqCst);
+    fake.size.store(100, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let transfer = download(&files, id, "a.log");
+    until(&files, transfer, |t| t.progress.done >= 1).await;
+    files.pause(transfer).unwrap();
+    until(&files, transfer, |t| t.status == TransferStatus::Paused).await;
+    let again = files.download(id, "/srv/a.log", Path::new("/tmp/into"), true);
+    assert!(matches!(again, Err(FilesError::Busy(_))), "{again:?}");
+    assert!(files.cancel(transfer));
+    until(&files, transfer, |t| t.status == TransferStatus::Cancelled).await;
     files
-        .download(id, "/srv/big", Path::new("/tmp"), true)
+        .download(id, "/srv/a.log", Path::new("/tmp/into"), true)
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(8)).await;
-    connector.unreachable.store(false, Ordering::SeqCst);
-    let states = settle_within(&files, Duration::from_secs(5)).await;
-    assert_eq!(states[0].status, TransferStatus::Done, "{states:?}");
 }
 
 #[tokio::test]
 async fn two_uploads_to_one_remote_file_are_not_run_together() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    let id = open(&files).await;
     *sftp(&connector).delay.lock().unwrap() = Duration::from_millis(50);
     files
         .upload(id, Path::new("/tmp/a/x"), "/srv", true, "/tmp/s".into())
@@ -296,29 +716,66 @@ async fn two_uploads_to_one_remote_file_are_not_run_together() {
 }
 
 #[tokio::test]
-async fn a_refused_login_stops_the_retries_for_the_whole_session() {
+async fn a_refused_login_fails_every_waiting_item_of_the_host_once() {
     let (connector, files) = files();
-    let id = files
-        .open(&login("db", "db.internal"), prompter())
-        .await
-        .unwrap();
+    let id = open(&files).await;
     let fake = sftp(&connector);
     fake.drops.store(100, Ordering::SeqCst);
     connector.made.lock().unwrap()[0].drop_link();
     // Every new login is cancelled, as a user closing the prompt.
     connector.refuse.store(true, Ordering::SeqCst);
-    for n in 0..3 {
-        files
-            .download(id, &format!("/srv/f{n}"), Path::new("/tmp"), true)
-            .unwrap();
+    for n in 0..5 {
+        download(&files, id, &format!("f{n}"));
     }
     let states = settle(&files).await;
     assert!(
         states
             .iter()
-            .all(|t| matches!(t.status, TransferStatus::Failed(_)))
+            .all(|t| t.status == TransferStatus::Failed && t.cause.is_some()),
+        "{states:?}"
     );
-    // One login was tried for the session, not three per transfer.
+    // One login was tried for the host, not one per transfer.
     assert_eq!(connector.logins(), 1, "only the first login succeeded");
-    assert!(fake.downloads.lock().unwrap().len() <= 3, "each tried once");
+    assert!(fake.downloads.lock().unwrap().is_empty());
+    // A retry is a user action: it clears the verdict and logs in again.
+    connector.refuse.store(false, Ordering::SeqCst);
+    files.retry(states[0].id).unwrap();
+    let again = until(&files, states[0].id, |t| {
+        t.status == TransferStatus::Completed
+    })
+    .await;
+    assert_eq!(again.progress.done, again.progress.total);
+    assert_eq!(connector.logins(), 2);
+}
+
+#[tokio::test]
+async fn a_refusal_for_one_host_leaves_the_items_of_another_alone() {
+    let (connector, files) = files();
+    let first = open(&files).await;
+    let other = files
+        .open(&login("web", "web.internal"), prompter())
+        .await
+        .unwrap();
+    connector.made.lock().unwrap()[0].drop_link();
+    connector.refuse.store(true, Ordering::SeqCst);
+    let db = download(&files, first, "a");
+    let web = download(&files, other, "b");
+    until(&files, db, |t| t.status == TransferStatus::Failed).await;
+    until(&files, web, |t| t.status == TransferStatus::Completed).await;
+}
+
+#[test]
+fn a_part_file_note_is_about_the_same_source_as_the_record_rules() {
+    // The record rules live in the domain; the queue only shows their answer.
+    let now = Source {
+        host: "db".into(),
+        path: "/srv/a".into(),
+        size: 10,
+        modified: 5,
+    };
+    assert_eq!(
+        tauminus_domain::plan(Some(&now), &now, 4),
+        Start::Resume { offset: 4 }
+    );
+    assert_eq!(tauminus_domain::plan(None, &now, 4), Start::Fresh);
 }

@@ -98,7 +98,8 @@ pub use transfer::{
     DEFAULT_CONCURRENT, DEFAULT_HISTORY, Effect as TransferEffect, Limits as TransferLimits,
     MAX_LIVE as MAX_LIVE_TRANSFERS, Machine as TransferMachine, Meter as TransferMeter,
     Outcome as TransferOutcome, SAMPLE_GAP_MS, SPEED_AFTER_MS, SPEED_WINDOW_MS,
-    Snapshot as TransferSnapshot, TransferStatus, TransitionError as TransferTransitionError,
+    Snapshot as TransferSnapshot, StopKind as TransferStop, TransferStatus,
+    TransitionError as TransferTransitionError,
 };
 pub use trigger::{
     Action, Colour, Fired, Highlight, Hit, MAX_APPLIED_RULES, MAX_APPLIED_SETS, MAX_FIRED,

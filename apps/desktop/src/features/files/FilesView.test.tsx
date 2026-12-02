@@ -111,6 +111,31 @@ describe("FilesView rows", () => {
   });
 });
 
+describe("FilesView transfer queue", () => {
+  it("shows state, pause, resume and clear history", async () => {
+    const client = fakeFiles({ steps: 50, tickMs: 50 });
+    const store = new FilesStore(client, "db", () => {});
+    await store.open();
+    store.select("remote", "app.log");
+    await store.download();
+    const screen = await render(
+      <div style={{ height: 600 }}>
+        <FilesView store={store} client={client} hostLabel="db" onClose={() => {}} />
+      </div>,
+    );
+    const rows = screen.getByRole("list", { name: "Transfers" });
+    await expect.element(rows).toBeInTheDocument();
+    await screen.getByRole("button", { name: "Pause app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Paused, resumes from");
+    await screen.getByRole("button", { name: "Resume app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("%");
+    await screen.getByRole("button", { name: "Cancel app.log" }).click();
+    await expect.poll(() => rows.element().textContent).toContain("Cancelled");
+    await screen.getByRole("button", { name: "Clear history" }).click();
+    await expect.element(screen.getByRole("list", { name: "Transfers" })).not.toBeInTheDocument();
+  });
+});
+
 describe("sizeText", () => {
   it("writes sizes as file managers do", () => {
     expect(sizeText(999)).toBe("999 B");

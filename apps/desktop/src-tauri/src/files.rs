@@ -10,7 +10,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::ports::{EntryKind, RemoteEntry, SftpError};
+use tauminus_app::settings::SettingsBook;
 use tauminus_app::{Direction, Files, FilesError, TransferState, TransferStatus};
+use tauminus_domain::{Start, TransferLimits};
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -109,11 +111,25 @@ pub(crate) enum DirectionSpec {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum TransferStatusSpec {
-    Waiting,
-    Running,
-    Done,
+    Queued,
+    Transferring,
+    Paused,
+    Completed,
     Cancelled,
-    Failed { reason: String },
+    /// With the cause, for the row and its tooltip.
+    Failed {
+        reason: String,
+    },
+}
+
+/// What a resume of a paused or failed transfer would do.
+#[derive(Debug, Clone, Copy, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum ResumeSpec {
+    /// Continue the part file from this byte.
+    From { offset: f64 },
+    /// It must transfer again from the start.
+    Again,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -123,10 +139,21 @@ pub(crate) struct TransferView {
     pub(crate) session: u32,
     pub(crate) direction: DirectionSpec,
     pub(crate) name: String,
+    /// Where the bytes come from, and where they go.
+    pub(crate) source: String,
+    pub(crate) destination: String,
     pub(crate) done: f64,
     pub(crate) total: f64,
     pub(crate) resumed_from: f64,
     pub(crate) status: TransferStatusSpec,
+    /// What a Transferring item waits for, such as the connection.
+    pub(crate) note: Option<String>,
+    /// A pause or cancel was asked and the transfer has not stopped yet.
+    pub(crate) stopping: bool,
+    pub(crate) resume: Option<ResumeSpec>,
+    /// Bytes a second and seconds left, once 3 s of data exist.
+    pub(crate) speed: Option<f64>,
+    pub(crate) seconds_left: Option<f64>,
 }
 
 impl From<TransferState> for TransferView {
@@ -139,16 +166,31 @@ impl From<TransferState> for TransferView {
                 Direction::Upload => DirectionSpec::Upload,
             },
             name: state.name,
+            source: state.source,
+            destination: state.destination,
             done: as_number(state.progress.done),
             total: as_number(state.progress.total),
             resumed_from: as_number(state.progress.resumed_from),
             status: match state.status {
-                TransferStatus::Waiting => TransferStatusSpec::Waiting,
-                TransferStatus::Running => TransferStatusSpec::Running,
-                TransferStatus::Done => TransferStatusSpec::Done,
+                TransferStatus::Queued => TransferStatusSpec::Queued,
+                TransferStatus::Transferring => TransferStatusSpec::Transferring,
+                TransferStatus::Paused => TransferStatusSpec::Paused,
+                TransferStatus::Completed => TransferStatusSpec::Completed,
                 TransferStatus::Cancelled => TransferStatusSpec::Cancelled,
-                TransferStatus::Failed(reason) => TransferStatusSpec::Failed { reason },
+                TransferStatus::Failed => TransferStatusSpec::Failed {
+                    reason: state.cause.unwrap_or_default(),
+                },
             },
+            note: state.note,
+            stopping: state.stopping,
+            resume: state.resume.map(|start| match start {
+                Start::Resume { offset } => ResumeSpec::From {
+                    offset: as_number(offset),
+                },
+                Start::Fresh => ResumeSpec::Again,
+            }),
+            speed: state.speed.map(as_number),
+            seconds_left: state.seconds_left.map(as_number),
         }
     }
 }
@@ -157,7 +199,8 @@ impl From<FilesError> for CommandError {
     fn from(error: FilesError) -> Self {
         let code = match &error {
             FilesError::Connect(error) => connect_code(error),
-            FilesError::NoSession => ErrorCode::NotFound,
+            FilesError::NoSession | FilesError::NoTransfer => ErrorCode::NotFound,
+            FilesError::Transition(_) => ErrorCode::NotAllowed,
             FilesError::TooManySessions | FilesError::TooManyTransfers | FilesError::Busy(_) => {
                 ErrorCode::LimitReached
             }
@@ -445,7 +488,8 @@ pub(crate) fn transfers_status(files: State<'_, Arc<Files>>) -> Vec<TransferView
         .collect()
 }
 
-/// Stops a transfer; a later one of the same file resumes it.
+/// Stops a transfer for good and removes its part files. False when it
+/// had ended already.
 #[tauri::command]
 #[specta::specta]
 #[expect(
@@ -454,6 +498,71 @@ pub(crate) fn transfers_status(files: State<'_, Arc<Files>>) -> Vec<TransferView
 )]
 pub(crate) fn transfer_cancel(files: State<'_, Arc<Files>>, id: u32) -> bool {
     files.cancel(u64::from(id))
+}
+
+/// Cancels each transfer of a group. Returns how many were still running
+/// or waiting.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn transfer_cancel_group(files: State<'_, Arc<Files>>, ids: Vec<u32>) -> u32 {
+    let ids: Vec<u64> = ids.into_iter().map(u64::from).collect();
+    u32::try_from(files.cancel_many(&ids)).unwrap_or(u32::MAX)
+}
+
+/// Stops a transfer and keeps its part file, or holds a waiting one back.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn transfer_pause(files: State<'_, Arc<Files>>, id: u32) -> Result<(), CommandError> {
+    Ok(files.pause(u64::from(id))?)
+}
+
+/// Puts a paused transfer back in the queue at its old place.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn transfer_resume(files: State<'_, Arc<Files>>, id: u32) -> Result<(), CommandError> {
+    Ok(files.resume(u64::from(id))?)
+}
+
+/// Queues a failed transfer again.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn transfer_retry(files: State<'_, Arc<Files>>, id: u32) -> Result<(), CommandError> {
+    Ok(files.retry(u64::from(id))?)
+}
+
+/// Removes the finished rows from the list. No file is touched.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn transfers_clear_history(files: State<'_, Arc<Files>>) -> u32 {
+    u32::try_from(files.clear_history()).unwrap_or(u32::MAX)
+}
+
+/// The reader of `files.concurrent` and `files.historyKeep`: hands the
+/// queue the values the settings hold now. Called at start and after each
+/// change to the settings.
+pub(crate) fn apply_settings(book: &SettingsBook, files: &Files) {
+    let limits = TransferLimits::from_settings(|id| book.get(id, None).ok().map(|(v, _)| v));
+    files.set_limits(limits);
 }
 
 #[cfg(test)]

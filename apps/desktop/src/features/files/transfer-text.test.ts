@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, it } from "vitest";
+
+import type { TransferView } from "@/ipc/index.ts";
+
+import {
+  type TransferKind,
+  actionsFor,
+  durationText,
+  isActive,
+  isFinished,
+  sizeText,
+  statusText,
+} from "./transfer-text.ts";
+
+function view(patch: Partial<TransferView> = {}): TransferView {
+  return {
+    id: 1,
+    session: 1,
+    direction: "download",
+    name: "app.log",
+    source: "/srv/app.log",
+    destination: "/home/me/app.log",
+    done: 500,
+    total: 1000,
+    resumedFrom: 0,
+    status: { kind: "transferring" },
+    note: null,
+    stopping: false,
+    resume: null,
+    speed: null,
+    secondsLeft: null,
+    ...patch,
+  };
+}
+
+describe("statusText", () => {
+  it("names each of the six states", () => {
+    expect(statusText(view({ status: { kind: "queued" } }))).toBe("Queued");
+    expect(statusText(view())).toBe("50%");
+    expect(statusText(view({ status: { kind: "paused" } }))).toBe("Paused");
+    expect(statusText(view({ status: { kind: "completed" } }))).toBe("Completed");
+    expect(statusText(view({ status: { kind: "cancelled" } }))).toBe("Cancelled");
+    expect(statusText(view({ status: { kind: "failed", reason: "" } }))).toBe("Failed");
+  });
+
+  it("shows speed and time left only when the backend has them", () => {
+    expect(statusText(view({ speed: null, secondsLeft: null }))).toBe("50%");
+    expect(statusText(view({ speed: 2_500_000, secondsLeft: 125 }))).toBe(
+      "50%, 2.5 MB/s, 2 min 5 s left",
+    );
+    expect(statusText(view({ resumedFrom: 400, speed: 100 }))).toBe(
+      "50%, resumed at 400 B, 100 B/s",
+    );
+  });
+
+  it("says where a paused item resumes or that it must transfer again", () => {
+    const paused = { status: { kind: "paused" } } as const;
+    expect(statusText(view({ ...paused, resume: { kind: "from", offset: 412_000_000 } }))).toBe(
+      "Paused, resumes from 412 MB",
+    );
+    expect(statusText(view({ ...paused, resume: { kind: "again" } }))).toBe(
+      "Paused, will transfer again",
+    );
+  });
+
+  it("gives the cause of a failure and what a retry does", () => {
+    const failed = { status: { kind: "failed", reason: "no space left" } } as const;
+    expect(statusText(view({ ...failed, resume: { kind: "again" } }))).toBe(
+      "Failed: no space left, will transfer again",
+    );
+    expect(statusText(view({ ...failed, resume: { kind: "from", offset: 2000 } }))).toBe(
+      "Failed: no space left, resumes from 2.0 kB",
+    );
+  });
+
+  it("says what a waiting transfer waits for, and that a stop is on its way", () => {
+    expect(statusText(view({ note: "Waiting for the connection, retry in 5 s" }))).toBe(
+      "Waiting for the connection, retry in 5 s",
+    );
+    expect(statusText(view({ stopping: true }))).toBe("Stopping");
+  });
+
+  it("never uses a middle dot connector or an em dash", () => {
+    const all = [
+      view({ speed: 10, secondsLeft: 5, resumedFrom: 4 }),
+      view({ status: { kind: "failed", reason: "x" }, resume: { kind: "again" } }),
+      view({ status: { kind: "paused" }, resume: { kind: "from", offset: 1 } }),
+    ].map(statusText);
+    for (const text of all) {
+      expect(text).not.toContain(" · ");
+      expect(text).not.toContain("—");
+    }
+  });
+});
+
+function actionsOf(kind: TransferKind, stopping = false) {
+  const status: TransferView["status"] = kind === "failed" ? { kind, reason: "x" } : { kind };
+  return actionsFor({ status, stopping });
+}
+
+describe("actions", () => {
+  it("offers what each state allows", () => {
+    expect(actionsOf("queued")).toEqual(["pause", "cancel"]);
+    expect(actionsOf("transferring")).toEqual(["pause", "cancel"]);
+    expect(actionsOf("paused")).toEqual(["resume", "cancel"]);
+    expect(actionsOf("failed")).toEqual(["retry", "cancel"]);
+    expect(actionsOf("completed")).toEqual([]);
+    expect(actionsOf("cancelled")).toEqual([]);
+    expect(actionsOf("transferring", true)).toEqual([]);
+  });
+
+  it("tells active from finished states", () => {
+    expect(isActive("queued") && isActive("transferring")).toBe(true);
+    expect(isActive("paused")).toBe(false);
+    const finished: TransferKind[] = ["completed", "failed", "cancelled"];
+    expect(finished.every((k) => isFinished(k))).toBe(true);
+    expect(isFinished("paused")).toBe(false);
+  });
+});
+
+describe("text helpers", () => {
+  it("formats durations with the two largest units", () => {
+    expect(durationText(0)).toBe("0 s");
+    expect(durationText(59.6)).toBe("1 min");
+    expect(durationText(60)).toBe("1 min");
+    expect(durationText(185)).toBe("3 min 5 s");
+    expect(durationText(7200)).toBe("2 h");
+    expect(durationText(7440)).toBe("2 h 4 min");
+    expect(sizeText(1500)).toBe("1.5 kB");
+  });
+});

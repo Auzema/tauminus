@@ -71,3 +71,84 @@ fn file_errors_map_to_stable_codes() {
         ErrorCode::SecretUnavailable
     ));
 }
+
+fn state(status: TransferStatus) -> TransferState {
+    TransferState {
+        id: 7,
+        session: 2,
+        direction: Direction::Upload,
+        name: "a.log".into(),
+        source: "/home/me/a.log".into(),
+        destination: "/srv/a.log".into(),
+        progress: tauminus_app::ports::TransferProgress {
+            done: 5,
+            total: 10,
+            resumed_from: 2,
+        },
+        status,
+        cause: None,
+        note: None,
+        stopping: false,
+        resume: None,
+        speed: None,
+        seconds_left: None,
+    }
+}
+
+#[test]
+fn every_state_reaches_the_view_with_its_name() {
+    let kind = |status| {
+        serde_json::to_value(TransferView::from(state(status))).unwrap()["status"]["kind"].clone()
+    };
+    assert_eq!(kind(TransferStatus::Queued), "queued");
+    assert_eq!(kind(TransferStatus::Transferring), "transferring");
+    assert_eq!(kind(TransferStatus::Paused), "paused");
+    assert_eq!(kind(TransferStatus::Completed), "completed");
+    assert_eq!(kind(TransferStatus::Failed), "failed");
+    assert_eq!(kind(TransferStatus::Cancelled), "cancelled");
+}
+
+#[test]
+fn a_failed_row_carries_its_cause_and_the_resume_note() {
+    let mut failed = state(TransferStatus::Failed);
+    failed.cause = Some("no space left".into());
+    failed.resume = Some(Start::Resume { offset: 4096 });
+    let view = serde_json::to_value(TransferView::from(failed)).unwrap();
+    assert_eq!(view["status"]["reason"], "no space left");
+    assert_eq!(view["resume"]["kind"], "from");
+    assert_eq!(view["resume"]["offset"], 4096.0);
+    assert_eq!(view["source"], "/home/me/a.log");
+    assert_eq!(view["destination"], "/srv/a.log");
+    let mut paused = state(TransferStatus::Paused);
+    paused.resume = Some(Start::Fresh);
+    let view = serde_json::to_value(TransferView::from(paused)).unwrap();
+    assert_eq!(view["resume"]["kind"], "again");
+}
+
+#[test]
+fn speed_and_time_left_are_missing_until_the_queue_has_them() {
+    let view =
+        serde_json::to_value(TransferView::from(state(TransferStatus::Transferring))).unwrap();
+    assert!(view["speed"].is_null() && view["secondsLeft"].is_null());
+    let mut known = state(TransferStatus::Transferring);
+    known.speed = Some(2048);
+    known.seconds_left = Some(30);
+    let view = serde_json::to_value(TransferView::from(known)).unwrap();
+    assert_eq!(view["speed"], 2048.0);
+    assert_eq!(view["secondsLeft"], 30.0);
+}
+
+#[test]
+fn queue_errors_map_to_stable_codes() {
+    let code = |error: FilesError| CommandError::from(error).code;
+    assert!(matches!(code(FilesError::NoTransfer), ErrorCode::NotFound));
+    assert!(matches!(
+        code(FilesError::TooManyTransfers),
+        ErrorCode::LimitReached
+    ));
+    let illegal = FilesError::Transition(tauminus_domain::TransferTransitionError::Illegal {
+        from: TransferStatus::Completed,
+        action: "pause",
+    });
+    assert!(matches!(code(illegal), ErrorCode::NotAllowed));
+}

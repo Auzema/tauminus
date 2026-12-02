@@ -33,7 +33,7 @@ test("downloads a file and lists it here", async ({ page }) => {
   await view(page).getByRole("button", { name: "← Download" }).click();
   const transfers = view(page).getByRole("list", { name: "Transfers" });
   await expect(transfers).toContainText("app.log");
-  await expect(transfers).toContainText("done");
+  await expect(transfers).toContainText("Completed");
   await expect(local(page)).toContainText("app.log");
 });
 
@@ -49,7 +49,7 @@ test("goes into folders and back up", async ({ page }) => {
 
 test("files dropped from the OS go to the remote folder", async ({ page }) => {
   await page.evaluate(() => window.tauminusTestDrop?.(["/home/me/notes.txt"]));
-  await expect(view(page).getByRole("list", { name: "Transfers" })).toContainText("done");
+  await expect(view(page).getByRole("list", { name: "Transfers" })).toContainText("Completed");
   await expect(remote(page)).toContainText("notes.txt");
 });
 

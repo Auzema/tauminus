@@ -206,6 +206,11 @@ pub(crate) struct FakeSftp {
     /// Fails the next transfer with this server error once `size / 2`
     /// bytes are in place, leaving the partial copy.
     pub(crate) fail: Mutex<Option<String>>,
+    /// Connection drops that cut a transfer once `size / 2` bytes are in
+    /// place, leaving the partial copy, one per count.
+    pub(crate) cut: AtomicUsize,
+    /// The server gives no modification time: nothing can resume.
+    pub(crate) restart: AtomicBool,
     pub(crate) plans: Mutex<Vec<crate::ports::TransferJob>>,
     pub(crate) discards: Mutex<Vec<crate::ports::TransferJob>>,
 }
@@ -235,7 +240,7 @@ impl FakeSftp {
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most_at_once.fetch_max(now, Ordering::SeqCst);
         let step = *self.delay.lock().unwrap() / u32::try_from(total).unwrap_or(1);
-        let from = if resume {
+        let from = if resume && !self.restart.load(Ordering::SeqCst) {
             self.part.lock().unwrap().unwrap_or(0).min(total)
         } else {
             0
@@ -247,8 +252,16 @@ impl FakeSftp {
             resumed_from: from,
         });
         *self.part.lock().unwrap() = Some(from);
+        let cut = self
+            .cut
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
         let mut result = Ok(total - from);
         for at in from..total {
+            if cut && at >= total / 2 {
+                result = Err(crate::ports::SftpError::Closed);
+                break;
+            }
             if failing.is_some() && at >= total / 2 {
                 result = Err(crate::ports::SftpError::Server(failing.clone().unwrap()));
                 break;
@@ -351,7 +364,12 @@ impl crate::ports::SftpPort for FakeSftp {
         let total = self.total();
         Box::pin(async move {
             Ok(match part {
-                Some(offset) if resume && offset > 0 && offset < total => {
+                Some(offset)
+                    if resume
+                        && !self.restart.load(Ordering::SeqCst)
+                        && offset > 0
+                        && offset < total =>
+                {
                     tauminus_domain::Start::Resume { offset }
                 }
                 _ => tauminus_domain::Start::Fresh,

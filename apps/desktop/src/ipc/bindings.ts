@@ -325,8 +325,24 @@ export const commands = {
 	/**  Copies a local file into a remote folder under its name. */
 	transferUpload: (id: number, local: string, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_upload", { id, local, into, overwrite })),
 	transfersStatus: () => __TAURI_INVOKE<TransferView[]>("transfers_status"),
-	/**  Stops a transfer; a later one of the same file resumes it. */
+	/**
+	 *  Stops a transfer for good and removes its part files. False when it
+	 *  had ended already.
+	 */
 	transferCancel: (id: number) => __TAURI_INVOKE<boolean>("transfer_cancel", { id }),
+	/**
+	 *  Cancels each transfer of a group. Returns how many were still running
+	 *  or waiting.
+	 */
+	transferCancelGroup: (ids: number[]) => __TAURI_INVOKE<number>("transfer_cancel_group", { ids }),
+	/**  Stops a transfer and keeps its part file, or holds a waiting one back. */
+	transferPause: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_pause", { id })),
+	/**  Puts a paused transfer back in the queue at its old place. */
+	transferResume: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resume", { id })),
+	/**  Queues a failed transfer again. */
+	transferRetry: (id: number) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_retry", { id })),
+	/**  Removes the finished rows from the list. No file is touched. */
+	transfersClearHistory: () => __TAURI_INVOKE<number>("transfers_clear_history"),
 	/**  Sends each later drop of files on the window to `on_drop`. */
 	fileDrops: (onDrop: Channel<DroppedFiles>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
 	/**
@@ -1175,6 +1191,13 @@ export type ReportView = {
 	notices: string[],
 };
 
+/**  What a resume of a paused or failed transfer would do. */
+export type ResumeSpec = 
+/**  Continue the part file from this byte. */
+{ kind: "from"; offset: number | null } | 
+/**  It must transfer again from the start. */
+{ kind: "again" };
+
 export type ReviewView = {
 	/**  A host's id, or `identity:<id>` for a vault identity. */
 	host: string,
@@ -1490,17 +1513,30 @@ export type TransferProtocolView = "zmodem" |
 /**  trzsz (ADR 0031). */
 "trzsz";
 
-export type TransferStatusSpec = { kind: "waiting" } | { kind: "running" } | { kind: "done" } | { kind: "cancelled" } | { kind: "failed"; reason: string };
+export type TransferStatusSpec = { kind: "queued" } | { kind: "transferring" } | { kind: "paused" } | { kind: "completed" } | { kind: "cancelled" } | 
+/**  With the cause, for the row and its tooltip. */
+{ kind: "failed"; reason: string };
 
 export type TransferView = {
 	id: number,
 	session: number,
 	direction: DirectionSpec,
 	name: string,
+	/**  Where the bytes come from, and where they go. */
+	source: string,
+	destination: string,
 	done: number | null,
 	total: number | null,
 	resumedFrom: number | null,
 	status: TransferStatusSpec,
+	/**  What a Transferring item waits for, such as the connection. */
+	note: string | null,
+	/**  A pause or cancel was asked and the transfer has not stopped yet. */
+	stopping: boolean,
+	resume: ResumeSpec | null,
+	/**  Bytes a second and seconds left, once 3 s of data exist. */
+	speed: number | null,
+	secondsLeft: number | null,
 };
 
 export type TriggerSetInput = {

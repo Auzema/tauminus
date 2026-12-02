@@ -61,6 +61,7 @@ export {
   type EntryView,
   type FilesClient,
   type Listing,
+  type ResumeSpec,
   type SftpHandle,
   type TransferView,
   tauriFiles,

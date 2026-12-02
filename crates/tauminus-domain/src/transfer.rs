@@ -111,8 +111,9 @@ impl Limits {
     }
 }
 
+/// What a running item was told to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
+pub enum StopKind {
     Pause,
     Cancel,
 }
@@ -218,7 +219,7 @@ struct Entry {
     in_order: bool,
     /// Holds one of the running slots.
     slot: bool,
-    stop: Option<Stop>,
+    stop: Option<StopKind>,
     /// Which finish this is, so a stale record of an earlier one is skipped.
     finished_at: u64,
     meter: Meter,
@@ -337,7 +338,7 @@ impl Machine {
             }
             TransferStatus::Transferring => {
                 if entry.stop.is_none() {
-                    entry.stop = Some(Stop::Pause);
+                    entry.stop = Some(StopKind::Pause);
                     return Ok(Effect::Signal);
                 }
                 // A pause or a cancel is already on its way.
@@ -371,7 +372,7 @@ impl Machine {
             }
             TransferStatus::Transferring => {
                 let signal = entry.stop.is_none();
-                entry.stop = Some(Stop::Cancel);
+                entry.stop = Some(StopKind::Cancel);
                 Ok(if signal { Effect::Signal } else { Effect::None })
             }
             from => Err(TransitionError::Illegal {
@@ -467,8 +468,8 @@ impl Machine {
         let (status, cause) = match (outcome, stop) {
             (Outcome::Done, _) => (TransferStatus::Completed, None),
             (Outcome::Failed(cause), _) => (TransferStatus::Failed, Some(cause)),
-            (Outcome::Stopped, Some(Stop::Pause)) => (TransferStatus::Paused, None),
-            (Outcome::Stopped, Some(Stop::Cancel)) => (TransferStatus::Cancelled, None),
+            (Outcome::Stopped, Some(StopKind::Pause)) => (TransferStatus::Paused, None),
+            (Outcome::Stopped, Some(StopKind::Cancel)) => (TransferStatus::Cancelled, None),
             (Outcome::Stopped, None) => (TransferStatus::Failed, Some("interrupted".to_owned())),
         };
         entry.status = status;
@@ -511,6 +512,12 @@ impl Machine {
             .map_or((None, None), |e| {
                 (e.meter.speed(), e.meter.seconds_left(remaining))
             })
+    }
+
+    /// The stop a running item was told to make, if any. O(1).
+    #[must_use]
+    pub fn stop_of(&self, id: u64) -> Option<StopKind> {
+        self.items.get(&id).and_then(|e| e.stop)
     }
 
     /// O(1).

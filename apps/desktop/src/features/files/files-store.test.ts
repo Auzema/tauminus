@@ -33,7 +33,7 @@ describe("FilesStore", () => {
       expect(store.getSnapshot().transfers[0]?.name).toBe("app.log");
       await vi.advanceTimersByTimeAsync(2000);
       const { transfers, local } = store.getSnapshot();
-      expect(transfers[0]?.status.kind).toBe("done");
+      expect(transfers[0]?.status.kind).toBe("completed");
       expect(local.entries.map((e) => e.name)).toContain("app.log");
     } finally {
       vi.useRealTimers();
@@ -94,7 +94,11 @@ describe("watching transfers", () => {
         // Holds the first read that finds everything finished.
         transfers: async () => {
           const now = await inner.transfers();
-          if (hold === undefined && now.length > 0 && now.every((t) => t.status.kind === "done")) {
+          if (
+            hold === undefined &&
+            now.length > 0 &&
+            now.every((t) => t.status.kind === "completed")
+          ) {
             await new Promise<void>((resolve) => {
               hold = resolve;
             });
@@ -117,9 +121,94 @@ describe("watching transfers", () => {
       await vi.advanceTimersByTimeAsync(5000);
       const names = store.getSnapshot().transfers.map((t) => [t.name, t.status.kind]);
       expect(names).toEqual([
-        ["app.log", "done"],
-        ["run.sh", "done"],
+        ["app.log", "completed"],
+        ["run.sh", "completed"],
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+async function queued(options: Parameters<typeof fakeFiles>[0]) {
+  const store = new FilesStore(fakeFiles(options), "db", () => {});
+  await store.open();
+  store.select("remote", "app.log");
+  await store.download();
+  return store;
+}
+
+const kinds = (store: FilesStore) => store.getSnapshot().transfers.map((t) => t.status.kind);
+
+describe("the queue from the store", () => {
+  it("pauses, resumes and clears, and the transfers outlive the view", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ steps: 4 });
+      await vi.advanceTimersByTimeAsync(200);
+      const id = store.getSnapshot().transfers[0]?.id ?? 0;
+      await store.pause(id);
+      expect(kinds(store)).toEqual(["paused"]);
+      expect(store.getSnapshot().transfers[0]?.resume).toEqual({ kind: "from", offset: 2_500_000 });
+      await store.resume(id);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(kinds(store)).toEqual(["completed"]);
+      await store.clearHistory();
+      expect(store.getSnapshot().transfers).toEqual([]);
+      // The file stays in the local folder.
+      expect(store.getSnapshot().local.entries.map((e) => e.name)).toContain("app.log");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failure and says why a move was refused", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ failOnce: ["app.log"] });
+      await vi.advanceTimersByTimeAsync(1500);
+      const [failed] = store.getSnapshot().transfers;
+      expect(failed?.status).toEqual({ kind: "failed", reason: "the connection closed" });
+      await store.resume(failed?.id ?? 0);
+      expect(store.getSnapshot().notice).toMatch(/cannot resume/);
+      await store.retry(failed?.id ?? 0);
+      expect(store.getSnapshot().notice).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(kinds(store)).toEqual(["completed"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a group", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await queued({ concurrent: 1 });
+      await store.goRemote("/home/ops/deploy");
+      store.select("remote", "run.sh");
+      await store.download();
+      const ids = store.getSnapshot().transfers.map((t) => t.id);
+      await store.cancelGroup(ids);
+      expect(kinds(store)).toEqual(["cancelled", "cancelled"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists the queue of an earlier session too", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fakeFiles({ steps: 8 });
+      const first = new FilesStore(client, "db", () => {});
+      await first.open();
+      first.select("remote", "app.log");
+      await first.download();
+      first.close();
+      const second = new FilesStore(client, "db", () => {});
+      await second.open();
+      await second.refresh();
+      await second.pause(first.getSnapshot().transfers[0]?.id ?? 0);
+      expect(second.getSnapshot().transfers.map((t) => t.name)).toEqual(["app.log"]);
     } finally {
       vi.useRealTimers();
     }
