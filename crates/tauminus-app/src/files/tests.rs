@@ -2059,7 +2059,7 @@ async fn a_session_left_idle_again_is_not_evicted_by_its_earlier_stay() {
     let id = open(&files).await;
     let _ = id;
     let session = Arc::clone(&sftp(&connector)) as Arc<dyn SftpPort>;
-    let host = login("db", "db.internal").host;
+    let host = login("db", "db.internal");
     keep_idle(&files.inner, &host, Arc::clone(&session));
     tokio::time::sleep(Duration::from_millis(150)).await;
     let taken = take_idle(&files.inner, &host).expect("pooled");
@@ -2284,4 +2284,277 @@ async fn a_row_that_never_ran_is_never_cleaning() {
     assert!(files.cancel(waiting));
     assert!(!get(&files, waiting).cleaning);
     files.cancel_many(&[1]);
+}
+
+/// The same host id, edited: another address.
+fn edited_endpoint() -> Login {
+    login("db", "db2.internal")
+}
+
+/// The same host id with another identity.
+fn edited_identity() -> Login {
+    let mut edited = login("db", "db.internal");
+    edited.identity = Some(tauminus_domain::IdentityId::parse("work").unwrap());
+    edited
+}
+
+/// Opens a browse session with `login` and finishes one download on it, so
+/// its transfer session is left idle.
+async fn one_download_then_idle(files: &Files, login: &Login) -> u64 {
+    let id = files.open(login, prompter()).await.unwrap();
+    let transfer = download(files, id, "first");
+    until(files, transfer, |t| t.status == TransferStatus::Completed).await;
+    id
+}
+
+fn idle_count(files: &Files) -> usize {
+    files.inner.lock().idle.values().map(Vec::len).sum()
+}
+
+#[tokio::test]
+async fn an_edited_endpoint_does_not_reuse_the_idle_session_of_the_old_one() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    one_download_then_idle(&files, &login("db", "db.internal")).await;
+    assert_eq!(idle_count(&files), 1, "left for the next transfer");
+    // The host is edited, Files is opened again, and a transfer is queued.
+    let new = edited_endpoint();
+    let id = files.open(&new, prompter()).await.unwrap();
+    let transfer = download(&files, id, "second");
+    until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    let made = connector.made.lock().unwrap();
+    assert_eq!(made.len(), 2, "a connection to the new endpoint");
+    assert_eq!(
+        made[0].sftp.downloads.lock().unwrap().len(),
+        1,
+        "only the first"
+    );
+    assert_eq!(
+        made[1].sftp.downloads.lock().unwrap().len(),
+        1,
+        "the second went to the new one"
+    );
+    drop(made);
+    // The stale idle session is gone, not waiting for the old host.
+    let held = files.inner.lock();
+    let stale = held
+        .idle
+        .values()
+        .flatten()
+        .any(|(_, _, opened_with)| !same_login(opened_with, &new));
+    assert!(!stale);
+}
+
+#[tokio::test]
+async fn an_edited_identity_does_not_reuse_the_idle_session_of_the_old_one() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    one_download_then_idle(&files, &login("db", "db.internal")).await;
+    let id = files.open(&edited_identity(), prompter()).await.unwrap();
+    let before = connector.made.lock().unwrap()[0]
+        .sftp_opens
+        .load(Ordering::SeqCst);
+    let transfer = download(&files, id, "second");
+    until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    // The connection pool also keys by identity: a second connection.
+    let made = connector.made.lock().unwrap();
+    assert_eq!(made.len(), 2);
+    assert_eq!(made[1].sftp.downloads.lock().unwrap().len(), 1);
+    assert_eq!(
+        made[0].sftp_opens.load(Ordering::SeqCst),
+        before,
+        "the old connection opened no session for it"
+    );
+}
+
+#[tokio::test]
+async fn an_unchanged_host_still_reuses_its_idle_session() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let same = login("db", "db.internal");
+    let id = one_download_then_idle(&files, &same).await;
+    let opens = || {
+        connector.made.lock().unwrap()[0]
+            .sftp_opens
+            .load(Ordering::SeqCst)
+    };
+    assert_eq!(opens(), 2, "the browse session and one for the transfer");
+    let transfer = download(&files, id, "second");
+    until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(opens(), 2, "the idle session served it");
+    // A login that is equal in every part counts as the same one.
+    let second = files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    let again = download(&files, second, "third");
+    until(&files, again, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(opens(), 3, "only the new browse session");
+    assert_eq!(connector.made.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_old_login_does_not_fail_the_edited_one() {
+    let (connector, files) = files();
+    let old = files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    let new = files.open(&edited_endpoint(), prompter()).await.unwrap();
+    // The old login is refused, as a dead password would be.
+    refuse(&files.inner, &login("db", "db.internal"), "wrong password");
+    let on_new = download(&files, new, "a");
+    until(&files, on_new, |t| t.status == TransferStatus::Completed).await;
+    let on_old = download(&files, old, "b");
+    let failed = until(&files, on_old, |t| t.status == TransferStatus::Failed).await;
+    assert_eq!(failed.cause.as_deref(), Some("wrong password"));
+    assert!(connector.made.lock().unwrap().len() >= 2);
+}
+
+#[tokio::test]
+async fn opening_the_edited_host_clears_the_verdict_of_its_old_login() {
+    let (_, files) = files();
+    let old = files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    refuse(&files.inner, &login("db", "db.internal"), "wrong password");
+    let failed = download(&files, old, "x");
+    until(&files, failed, |t| t.status == TransferStatus::Failed).await;
+    // The user edits the host and opens Files again: the old verdict goes.
+    files.open(&edited_endpoint(), prompter()).await.unwrap();
+    assert!(files.inner.lock().refused.is_empty());
+    files.retry(failed).unwrap();
+    until(&files, failed, |t| t.status == TransferStatus::Completed).await;
+}
+
+#[tokio::test]
+async fn a_discard_never_goes_through_a_browse_session_of_another_login() {
+    let (connector, files) = files();
+    let old_login = login("db", "db.internal");
+    let id = files.open(&old_login, prompter()).await.unwrap();
+    let fake = sftp(&connector);
+    fake.size.store(1000, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let transfer = download(&files, id, "big");
+    until(&files, transfer, |t| t.progress.done >= 1).await;
+    files.pause(transfer).unwrap();
+    until(&files, transfer, |t| t.status == TransferStatus::Paused).await;
+    // The old session is closed and the host is edited: only a session of
+    // the new login is open now.
+    files.close(id);
+    let _new = files.open(&edited_endpoint(), prompter()).await.unwrap();
+    connector.made.lock().unwrap()[0].drop_link();
+    let before = connector.made.lock().unwrap()[1]
+        .sftp
+        .discard_calls
+        .load(Ordering::SeqCst);
+    assert!(files.cancel(transfer));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let after = connector.made.lock().unwrap()[1]
+        .sftp
+        .discard_calls
+        .load(Ordering::SeqCst);
+    assert_eq!(
+        after, before,
+        "the new server was not asked to remove the old one's file"
+    );
+}
+
+#[tokio::test]
+async fn a_copy_matches_each_side_to_its_own_login_after_an_edited_source_and_destination() {
+    use crate::fakes::FakeFile;
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let put = |n: usize, data: u8| {
+        connector.made.lock().unwrap()[n]
+            .sftp
+            .store
+            .files
+            .lock()
+            .unwrap()
+            .insert(
+                "/srv/a.bin".into(),
+                FakeFile {
+                    data: vec![data; 4000],
+                    modified: Some(5),
+                    mode: Some(0o644),
+                },
+            );
+    };
+    let source = files
+        .open(&login("db", "db.internal"), prompter())
+        .await
+        .unwrap();
+    let dest = files
+        .open(&login("web", "web.internal"), prompter())
+        .await
+        .unwrap();
+    put(0, 1);
+    let first = files
+        .copy(source, "/srv/a.bin", dest, "/out", true, "/tmp/s".into())
+        .unwrap();
+    until(&files, first, |t| t.status == TransferStatus::Completed).await;
+    let made = |n: usize| Arc::clone(&connector.made.lock().unwrap()[n]);
+    assert_eq!(
+        made(1).sftp.store.files.lock().unwrap()["/out/a.bin"].data[0],
+        1
+    );
+    let dest_opens = made(1).sftp_opens.load(Ordering::SeqCst);
+    // The source host is edited to another address: the copy reads from it,
+    // not from the old one, and the destination's idle session is reused.
+    let edited_source = files.open(&edited_endpoint(), prompter()).await.unwrap();
+    assert_eq!(connector.made.lock().unwrap().len(), 3);
+    put(2, 2);
+    let second = files
+        .copy(
+            edited_source,
+            "/srv/a.bin",
+            dest,
+            "/out",
+            true,
+            "/tmp/s".into(),
+        )
+        .unwrap();
+    until(&files, second, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(
+        made(1).sftp.store.files.lock().unwrap()["/out/a.bin"].data[0],
+        2
+    );
+    assert!(
+        !made(2).sftp.store.reads.lock().unwrap().is_empty(),
+        "read from the edited host"
+    );
+    assert_eq!(
+        made(1).sftp_opens.load(Ordering::SeqCst),
+        dest_opens,
+        "the destination's idle session served the second copy"
+    );
+    // The destination gets another identity: the copy writes there, and
+    // the old destination's idle session is not used.
+    let mut edited_dest = login("web", "web.internal");
+    edited_dest.identity = Some(tauminus_domain::IdentityId::parse("work").unwrap());
+    let new_dest = files.open(&edited_dest, prompter()).await.unwrap();
+    assert_eq!(connector.made.lock().unwrap().len(), 4);
+    let before = made(1).sftp_opens.load(Ordering::SeqCst);
+    let third = files
+        .copy(
+            edited_source,
+            "/srv/a.bin",
+            new_dest,
+            "/out",
+            true,
+            "/tmp/s".into(),
+        )
+        .unwrap();
+    until(&files, third, |t| t.status == TransferStatus::Completed).await;
+    assert_eq!(
+        made(3).sftp.store.files.lock().unwrap()["/out/a.bin"].data[0],
+        2
+    );
+    assert_eq!(
+        made(1).sftp_opens.load(Ordering::SeqCst),
+        before,
+        "the old destination was left alone"
+    );
 }
