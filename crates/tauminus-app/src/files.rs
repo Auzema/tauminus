@@ -169,6 +169,9 @@ struct Item {
     last: Option<Arc<dyn SftpPort>>,
 }
 
+/// A session left idle, and the number of its stay.
+type IdleSession = (Arc<dyn SftpPort>, u64);
+
 #[derive(Default)]
 struct State {
     sessions: HashMap<u64, Session>,
@@ -184,12 +187,17 @@ struct State {
     /// Part files that could not be removed for want of a session, tried
     /// again when a session to the host opens.
     pending: Vec<Pending>,
+    /// Items with a `leftover` note, so a new transfer of their file finds
+    /// them without scanning every row.
+    left: HashSet<u64>,
+    /// Counts the sessions left idle, so each has its own expiry.
+    idle_seq: u64,
     /// Hosts whose login was refused or cancelled, with the error.
     refused: HashMap<HostId, String>,
     /// Sessions a worker left for the next transfer of the host, for
     /// [`IDLE_AFTER`]. A transfer starting takes one instead of opening
     /// another, so a folder of small files pays the open once per slot.
-    idle: HashMap<HostId, Vec<Arc<dyn SftpPort>>>,
+    idle: HashMap<HostId, Vec<IdleSession>>,
     /// One login at a time per host, so a refusal is seen by the workers
     /// that waited behind it.
     gates: HashMap<HostId, Arc<tokio::sync::Mutex<()>>>,
@@ -567,18 +575,7 @@ impl Files {
             state.writing.insert(key.clone(), id);
             // A new transfer of the file resumes or replaces what a
             // cancelled one could not remove.
-            let superseded: Vec<u64> = state
-                .pending
-                .iter()
-                .filter(|p| p.key == key)
-                .map(|p| p.id)
-                .collect();
-            state.pending.retain(|p| p.key != key);
-            for old in superseded {
-                if let Some(item) = state.items.get_mut(&old) {
-                    item.leftover = None;
-                }
-            }
+            supersede(&mut state, &key, id);
             state.items.insert(
                 id,
                 Item {
@@ -704,9 +701,9 @@ type Discard = (Target, String, Option<Arc<dyn SftpPort>>);
 fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
     let item = state.items.get_mut(&id)?;
     item.note = None;
-    item.leftover = None;
     let (ran, key) = (item.ran, item.key.clone());
     let taken = (item.target.clone(), item.last.clone());
+    set_leftover(state, id, None);
     let held = state.writing.get(&key) == Some(&id);
     if !ran {
         if held {
@@ -722,9 +719,100 @@ fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
     Some((taken.0, key, taken.1))
 }
 
+/// Said on a row whose part file waits for a session.
+fn left_note(upload: bool) -> String {
+    format!(
+        "The part file was left {}; it is removed or resumed the next time this file is transferred",
+        if upload {
+            "on the host"
+        } else {
+            "on this computer"
+        }
+    )
+}
+
+/// Said when no more tries are left to remove a part file.
+const EXHAUSTED: &str = "The part file could not be removed and no more tries are left; it stays until this file is transferred again";
+
+/// Said on an upload row whose part file may still be on the host after a
+/// new upload to the same name: that one no longer knows the old part file.
+const MAY_REMAIN: &str = "A part file left by this upload may remain on the host; a new upload to the same name replaced its record";
+
+fn cause_note(cause: impl std::fmt::Display) -> String {
+    format!("The part file could not be removed: {cause}")
+}
+
+/// Sets or clears the note of `id`, keeping the set of noted rows.
+fn set_leftover(state: &mut State, id: u64, note: Option<String>) {
+    if note.is_some() {
+        state.left.insert(id);
+    } else {
+        state.left.remove(&id);
+    }
+    if let Some(item) = state.items.get_mut(&id) {
+        item.leftover = note;
+    }
+}
+
+/// A new transfer `new` of `key` takes over what earlier rows of the same
+/// file left. Their waiting discards are dropped. A download's part file
+/// is resumed or replaced, so its note goes. An upload's may stay on the
+/// host, since the new one overwrites the record that names it, and its
+/// note says so.
+fn supersede(state: &mut State, key: &str, new: u64) {
+    state.pending.retain(|p| p.key != key);
+    let noted: Vec<u64> = state.left.iter().copied().collect();
+    for id in noted {
+        let Some(item) = state.items.get(&id) else {
+            state.left.remove(&id);
+            continue;
+        };
+        if id == new || item.key != key {
+            continue;
+        }
+        let note = (item.direction == Direction::Upload).then(|| MAY_REMAIN.to_owned());
+        set_leftover(state, id, note);
+    }
+}
+
+/// Queues a discard to try again, at most [`MAX_QUEUED`] of them: the
+/// oldest is dropped and its row says no tries are left.
+fn push_pending(state: &mut State, pending: Pending) {
+    if state.pending.len() >= MAX_QUEUED {
+        let dropped = state.pending.remove(0);
+        set_leftover(state, dropped.id, Some(EXHAUSTED.to_owned()));
+    }
+    state.pending.push(pending);
+}
+
+/// Frees `key` for `id` when dropped, whatever ends the task that holds
+/// it, a panic included.
+struct KeyGuard {
+    inner: Arc<Inner>,
+    key: String,
+    id: u64,
+}
+
+impl KeyGuard {
+    fn new(inner: &Arc<Inner>, key: &str, id: u64) -> Self {
+        Self {
+            inner: Arc::clone(inner),
+            key: key.to_owned(),
+            id,
+        }
+    }
+}
+
+impl Drop for KeyGuard {
+    fn drop(&mut self) {
+        release_key(&mut self.inner.lock(), &self.key, self.id);
+    }
+}
+
 /// Removes the part files of cancelled item `id` while it holds `key`,
 /// says on its row what could not be removed and why, and frees the key by
-/// the name captured here, so a row dropped meanwhile cannot leak it.
+/// the name captured here, so a row dropped meanwhile or a panic cannot
+/// leak it.
 async fn discard_and_report(
     inner: &Arc<Inner>,
     id: u64,
@@ -732,99 +820,82 @@ async fn discard_and_report(
     key: &str,
     hint: Option<&Arc<dyn SftpPort>>,
 ) {
+    let _held = KeyGuard::new(inner, key, id);
     let result = discard_target(inner, target, hint).await;
     let mut state = inner.lock();
     let upload = matches!(target.job, TransferJob::Upload(_));
     let leftover = match result {
         Discarded::Done => None,
         Discarded::Unreachable => {
-            if state.pending.len() >= MAX_QUEUED {
-                state.pending.remove(0);
-            }
-            state.pending.push(Pending {
-                id,
-                key: key.to_owned(),
-                target: target.clone(),
-                tries: 0,
-            });
-            Some(format!(
-                "The part file was left {}; it is removed or resumed the next time this file is transferred",
-                if upload {
-                    "on the host"
-                } else {
-                    "on this computer"
-                }
-            ))
+            push_pending(
+                &mut state,
+                Pending {
+                    id,
+                    key: key.to_owned(),
+                    target: target.clone(),
+                    tries: 0,
+                },
+            );
+            Some(left_note(upload))
         }
-        Discarded::Failed(cause) => Some(format!("The part file could not be removed: {cause}")),
+        Discarded::Failed(cause) => Some(cause_note(cause)),
     };
-    if let Some(item) = state.items.get_mut(&id) {
-        item.leftover = leftover;
-    }
-    release_key(&mut state, key, id);
+    set_leftover(&mut state, id, leftover);
 }
 
 /// Tries again the discards that waited for a session to `host`, on
 /// `session`: once per session that opens, and at most [`DISCARD_TRIES`]
-/// times. A file transferred again meanwhile is left alone.
+/// times. Entries stay in the list until each is claimed, so a transfer of
+/// the file added meanwhile still supersedes them. A panic in one leaves
+/// the others to run.
 fn retry_discards(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
-    let due: Vec<Pending> = {
-        let mut state = inner.lock();
-        if state.pending.is_empty() {
-            return;
-        }
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut state.pending)
-            .into_iter()
-            .partition(|p| p.target.host == *host);
-        state.pending = rest;
-        mine
-    };
+    let due: Vec<u64> = inner
+        .lock()
+        .pending
+        .iter()
+        .filter(|p| p.target.host == *host)
+        .map(|p| p.id)
+        .collect();
     if due.is_empty() {
         return;
     }
     let inner = Arc::clone(inner);
     tokio::spawn(async move {
-        for pending in due {
-            let claimed = {
-                let mut state = inner.lock();
-                if state.writing.contains_key(&pending.key) {
-                    false
-                } else {
-                    state.writing.insert(pending.key.clone(), pending.id);
-                    true
-                }
-            };
-            if !claimed {
-                if let Some(item) = inner.lock().items.get_mut(&pending.id) {
-                    item.leftover = None;
-                }
-                continue;
-            }
-            let result = session.discard(&pending.target.job).await;
-            let mut state = inner.lock();
-            release_key(&mut state, &pending.key, pending.id);
-            match result {
-                Ok(()) => {
-                    if let Some(item) = state.items.get_mut(&pending.id) {
-                        item.leftover = None;
-                    }
-                }
-                Err(SftpError::Closed) if pending.tries + 1 < DISCARD_TRIES => {
-                    state.pending.push(Pending {
-                        tries: pending.tries + 1,
-                        ..pending
-                    });
-                }
-                Err(SftpError::Closed) => {}
-                Err(error) => {
-                    if let Some(item) = state.items.get_mut(&pending.id) {
-                        item.leftover =
-                            Some(format!("The part file could not be removed: {error}"));
-                    }
-                }
-            }
+        for id in due {
+            let _ = tokio::spawn(retry_one(Arc::clone(&inner), Arc::clone(&session), id)).await;
         }
     });
+}
+
+/// One waiting discard, claimed only if nothing else holds its file.
+async fn retry_one(inner: Arc<Inner>, session: Arc<dyn SftpPort>, id: u64) {
+    let pending = {
+        let mut state = inner.lock();
+        let Some(at) = state.pending.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let pending = state.pending.remove(at);
+        if state.writing.contains_key(&pending.key) {
+            // A newer transfer of the file has it now.
+            let upload = matches!(pending.target.job, TransferJob::Upload(_));
+            set_leftover(&mut state, id, upload.then(|| MAY_REMAIN.to_owned()));
+            return;
+        }
+        state.writing.insert(pending.key.clone(), id);
+        pending
+    };
+    let _held = KeyGuard::new(&inner, &pending.key, id);
+    let result = session.discard(&pending.target.job).await;
+    let mut state = inner.lock();
+    match result {
+        Ok(()) => set_leftover(&mut state, id, None),
+        Err(SftpError::Closed) if pending.tries + 1 < DISCARD_TRIES => {
+            let tries = pending.tries + 1;
+            push_pending(&mut state, Pending { tries, ..pending });
+        }
+        Err(SftpError::Closed) => set_leftover(&mut state, id, Some(EXHAUSTED.to_owned())),
+        Err(error) => set_leftover(&mut state, id, Some(cause_note(error))),
+    }
 }
 
 /// Starts queued items while fewer than the limit run.
@@ -1004,23 +1075,28 @@ const IDLE_AFTER: Duration = Duration::from_secs(30);
 const IDLE_AFTER: Duration = Duration::from_millis(200);
 
 /// Leaves `session` for the next transfer of `host`, at most 8 per host,
-/// and closes it by dropping it after [`IDLE_AFTER`].
+/// and closes it by dropping it after [`IDLE_AFTER`]. Each stay has its own
+/// number, so the expiry of an earlier stay never evicts a session that was
+/// taken and left again.
 fn keep_idle(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
-    {
+    let stay = {
         let mut state = inner.lock();
+        state.idle_seq += 1;
+        let stay = state.idle_seq;
         let pool = state.idle.entry(host.clone()).or_default();
         if pool.len() >= 8 {
             return;
         }
-        pool.push(Arc::clone(&session));
-    }
+        pool.push((session, stay));
+        stay
+    };
     let inner = Arc::clone(inner);
     let host = host.clone();
     tokio::spawn(async move {
         tokio::time::sleep(IDLE_AFTER).await;
         let mut state = inner.lock();
         if let Some(pool) = state.idle.get_mut(&host) {
-            pool.retain(|s| !Arc::ptr_eq(s, &session));
+            pool.retain(|(_, n)| *n != stay);
             if pool.is_empty() {
                 state.idle.remove(&host);
             }
@@ -1030,7 +1106,12 @@ fn keep_idle(inner: &Arc<Inner>, host: &HostId, session: Arc<dyn SftpPort>) {
 
 /// An idle session of `host`, if one waits.
 fn take_idle(inner: &Inner, host: &HostId) -> Option<Arc<dyn SftpPort>> {
-    inner.lock().idle.get_mut(host)?.pop()
+    inner
+        .lock()
+        .idle
+        .get_mut(host)?
+        .pop()
+        .map(|(session, _)| session)
 }
 
 /// How often a running transfer's byte count is sampled for its speed.

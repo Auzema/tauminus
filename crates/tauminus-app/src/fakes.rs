@@ -223,7 +223,7 @@ pub(crate) struct FakeSftp {
     /// server error with this text. The part file stays.
     pub(crate) discard_error: Mutex<Option<String>>,
     pub(crate) discard_calls: AtomicUsize,
-    /// Panics inside a discard, as a bug in an adapter would.
+    /// Panics inside the next discard, once, as a bug in an adapter would.
     pub(crate) discard_panics: AtomicBool,
     pub(crate) plans: Mutex<Vec<crate::ports::TransferJob>>,
     pub(crate) discards: Mutex<Vec<crate::ports::TransferJob>>,
@@ -414,7 +414,7 @@ impl crate::ports::SftpPort for FakeSftp {
             tokio::time::sleep(delay).await;
             self.discard_calls.fetch_add(1, Ordering::SeqCst);
             assert!(
-                !self.discard_panics.load(Ordering::SeqCst),
+                !self.discard_panics.swap(false, Ordering::SeqCst),
                 "the adapter panicked"
             );
             match self.discard_error.lock().unwrap().clone() {
