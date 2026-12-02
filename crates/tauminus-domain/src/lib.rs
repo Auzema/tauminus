@@ -17,8 +17,10 @@ mod mosh;
 mod output;
 mod password_prompt;
 mod preview;
+mod placement;
 mod project;
 mod recording;
+mod runtime;
 mod secret_ref;
 mod serial;
 mod session;
@@ -62,6 +64,7 @@ pub use preview::{
     Reply, Stop, address_path, allow_navigation, check_path, judge_head, preview_origin, reply_for,
     report_url,
 };
+pub use placement::{DiscoveredSession, Placement, UnassignedReason, Window, place};
 pub use project::{
     HOME_ID, HostPath, HostRef, MAX_PATH, MAX_PROJECTS, MAX_PROJECTS_PER_HOST, OsFamily, PathError,
     Project, ProjectError, ProjectId, ProjectList, ProjectOrigin, default_name,
@@ -69,6 +72,9 @@ pub use project::{
 pub use recording::{
     Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_output,
     cast_resize,
+};
+pub use runtime::{
+    AgentRef, MAX_AGENT_REF, RuntimeError, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey,
 };
 pub use secret_ref::{SecretCommand, SecretRef, SecretRefError, SecretSlot};
 pub use serial::{
