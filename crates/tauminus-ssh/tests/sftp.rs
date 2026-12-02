@@ -1896,7 +1896,9 @@ mod host_to_host {
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.contains(".tauminus-old-") || n.contains(".tauminus-probe-"))
+            // The aside names of a swap and the probe files of the rename
+            // check.
+            .filter(|n| n.contains(".tauminus-old-") || n.starts_with(".tmp-"))
             .collect()
     }
 
@@ -2128,15 +2130,41 @@ mod host_to_host {
             // The retry: whatever state the cut left, the original is put
             // back first, so the mode is judged by it and never by an
             // absent path.
-            copy(
+            let result = copy(
                 &*a.sftp,
                 &*b.sftp,
                 &job(&a, &b, "source", "target"),
                 progress().0,
                 never(),
             )
-            .await
-            .unwrap_or_else(|e| panic!("after {micros} us: {e:?}"));
+            .await;
+            if let Err(SftpError::Server(why)) = &result {
+                // The cut left a file at the target that nothing proves is
+                // the copy's: the original is kept, never deleted on a
+                // guess, and the error names it. Clear it by hand.
+                assert!(why.contains(".tauminus-old-"), "after {micros} us: {why}");
+                let aside = aside_files(&b.scratch.0);
+                assert_eq!(aside.len(), 1, "after {micros} us");
+                assert_eq!(std::fs::read(&aside[0]).unwrap(), b"original");
+                std::fs::remove_file(&aside[0]).unwrap();
+                for entry in std::fs::read_dir(a.scratch.path("state"))
+                    .unwrap()
+                    .flatten()
+                {
+                    std::fs::remove_file(entry.path()).unwrap();
+                }
+                for entry in std::fs::read_dir(&b.scratch.0).unwrap().flatten() {
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .contains(".tauminus-part-")
+                    {
+                        std::fs::remove_file(entry.path()).unwrap();
+                    }
+                }
+                continue;
+            }
+            result.unwrap_or_else(|e| panic!("after {micros} us: {e:?}"));
             let mode = std::fs::metadata(b.scratch.path("target"))
                 .unwrap()
                 .permissions()
@@ -2213,6 +2241,224 @@ mod host_to_host {
             .await;
         }
         assert!(hit, "no delay cut the swap between its two renames");
+    }
+
+    fn swap_files(a: &Setup) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(a.scratch.path("state"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "swap"))
+            .collect()
+    }
+
+    /// Cuts a swap until the original is aside and the target empty, with
+    /// its record in the state folder. Returns the aside file and the record.
+    async fn cut_to_aside(
+        a: &Setup,
+        b: &Setup,
+    ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        use std::os::unix::fs::PermissionsExt;
+        for micros in (0..40).map(|n| n * 300) {
+            std::fs::write(b.scratch.path("target"), b"original").unwrap();
+            std::fs::set_permissions(
+                b.scratch.path("target"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+            cut_finish(a, b, micros).await;
+            let aside = aside_files(&b.scratch.0);
+            let record = swap_files(a);
+            if aside.len() == 1 && !b.scratch.path("target").exists() && record.len() == 1 {
+                return Some((aside[0].clone(), record[0].clone()));
+            }
+            // Not the state wanted: settle it and try the next delay.
+            let _ = copy(
+                &*a.sftp,
+                &*b.sftp,
+                &job(a, b, "source", "target"),
+                progress().0,
+                never(),
+            )
+            .await;
+            for entry in std::fs::read_dir(&b.scratch.0).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.contains(".tauminus-part-") || name.contains(".tauminus-old-") {
+                    std::fs::remove_file(entry.path()).ok();
+                }
+            }
+            for entry in std::fs::read_dir(a.scratch.path("state"))
+                .unwrap()
+                .flatten()
+            {
+                std::fs::remove_file(entry.path()).ok();
+            }
+        }
+        None
+    }
+
+    /// Everything in `dir`, with contents, to see that nothing changed.
+    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut all: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_file())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                // The scratch folder also holds the sshd's own files.
+                name == "target" || name.contains(".tauminus-") || name.starts_with(".tmp-")
+            })
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    }
+
+    #[tokio::test]
+    async fn a_swap_record_that_cannot_be_trusted_stops_the_copy_before_the_target_is_touched() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), MIB).await;
+        let Some((aside, record)) = cut_to_aside(&a, &b).await else {
+            panic!("no delay cut the swap between its two renames");
+        };
+        let good = std::fs::read(&record).unwrap();
+        let before = snapshot(&b.scratch.0);
+        let broken: [(&str, Vec<u8>); 4] = [
+            ("truncated", b"tauminus-swap 2\nmo".to_vec()),
+            (
+                "unknown version",
+                b"tauminus-swap 9\nmoved\n00\n00\n00\n".to_vec(),
+            ),
+            ("extra fields", [good.clone(), b"00\n".to_vec()].concat()),
+            ("empty", Vec::new()),
+        ];
+        let try_copy = || async {
+            copy(
+                &*a.sftp,
+                &*b.sftp,
+                &job(&a, &b, "source", "target"),
+                progress().0,
+                never(),
+            )
+            .await
+        };
+        for (what, bytes) in broken {
+            std::fs::write(&record, &bytes).unwrap();
+            std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let result = try_copy().await;
+            let Err(SftpError::Server(why)) = &result else {
+                panic!("{what}: {result:?}");
+            };
+            assert!(why.contains("replacement"), "{what}: {why}");
+            assert_eq!(
+                snapshot(&b.scratch.0),
+                before,
+                "{what}: nothing at the target changed"
+            );
+            assert_eq!(
+                std::fs::read(&record).unwrap(),
+                bytes,
+                "{what}: kept as it was"
+            );
+        }
+        // Unreadable.
+        std::fs::write(&record, &good).unwrap();
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = try_copy().await;
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(&result, Err(SftpError::Server(_))), "{result:?}");
+        assert_eq!(
+            snapshot(&b.scratch.0),
+            before,
+            "unreadable: nothing changed"
+        );
+        // A good record is settled: the original goes back, then the copy.
+        assert_eq!(std::fs::read(&aside).unwrap(), b"original");
+        try_copy().await.unwrap();
+        let mode = std::fs::metadata(b.scratch.path("target"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o600);
+        assert!(aside_files(&b.scratch.0).is_empty());
+        assert!(swap_files(&a).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_foreign_file_and_a_removed_part_never_get_the_original_deleted() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), MIB).await;
+        // (1) the original is aside.
+        let Some((aside, record)) = cut_to_aside(&a, &b).await else {
+            panic!("no delay cut the swap between its two renames");
+        };
+        // (2) a foreign file appears at the target.
+        std::fs::write(b.scratch.path("target"), b"foreign").unwrap();
+        // (3) the publish failed and the abort removed the part file.
+        for entry in std::fs::read_dir(&b.scratch.0).unwrap().flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .contains(".tauminus-part-")
+            {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        // (4) a retry and a discard: neither deletes the original.
+        let copy_job = job(&a, &b, "source", "target");
+        let retry = copy(&*a.sftp, &*b.sftp, &copy_job, progress().0, never()).await;
+        let Err(SftpError::Server(why)) = &retry else {
+            panic!("{retry:?}");
+        };
+        assert!(why.contains(".tauminus-old-"), "{why}");
+        let discarded = b.sftp.discard(&TransferJob::Copy(copy_job)).await;
+        assert!(discarded.is_err(), "{discarded:?}");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"original");
+        assert_eq!(std::fs::read(b.scratch.path("target")).unwrap(), b"foreign");
+        assert!(record.exists(), "the record stays");
+    }
+
+    #[tokio::test]
+    async fn a_published_swap_whose_aside_deletion_was_cut_is_finished_once() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), MIB).await;
+        let Some((aside, record)) = cut_to_aside(&a, &b).await else {
+            panic!("no delay cut the swap between its two renames");
+        };
+        // The state a cut after the publish leaves: the copy at the target,
+        // the record saying so, the old file still aside.
+        std::fs::copy(a.scratch.path("source"), b.scratch.path("target")).unwrap();
+        let text = std::fs::read_to_string(&record)
+            .unwrap()
+            .replacen("moved", "published", 1);
+        std::fs::write(&record, text).unwrap();
+        copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "target"),
+            progress().0,
+            never(),
+        )
+        .await
+        .unwrap();
+        assert!(!aside.exists(), "the old file went");
+        assert!(swap_files(&a).is_empty());
+        assert_eq!(
+            sha256(&b.scratch.path("target")).await,
+            sha256(&a.scratch.path("source")).await
+        );
     }
 
     #[tokio::test]

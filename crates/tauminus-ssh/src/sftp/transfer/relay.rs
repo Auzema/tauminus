@@ -21,8 +21,8 @@ use tauminus_domain::{Source, Start, copy_mode, plan, remote_join, remote_parent
 
 use super::{
     OpenGuard, PartRecord, Recorded, copy_hosts, copy_record_name, create_private, fresh_part,
-    is_part_name, may_discard, open_private, open_resumable, owner_path, private_file_len,
-    read_owner, read_part_record, read_record, read_remote, remove_if_file, remove_part, resumable,
+    is_part_name, may_discard, open_private, open_resumable, owner_path, read_owner,
+    read_part_record, read_record, read_remote, remove_if_file, remove_part, resumable,
     with_suffix, write_owner,
 };
 use crate::sftp::{Sftp, base_name, is_eof, server_error};
@@ -579,10 +579,10 @@ impl RemoteWrite for Writer {
                 write_swap(
                     &self.swap_path(),
                     &Swap {
+                        state: SwapState::Moved,
                         login: self.job.to_login.clone(),
                         target: self.job.to.clone(),
                         aside: name.clone(),
-                        part: part.clone(),
                     },
                 )
                 .await?;
@@ -611,9 +611,27 @@ impl RemoteWrite for Writer {
                     Ok(())
                 }
                 (Ok(()), Some(old)) => {
-                    // The copy is in place. The file it replaced goes; one
-                    // that cannot be removed keeps the record, and the next
-                    // copy of this target removes it.
+                    // The copy is in place: say so in the record, which is
+                    // the one proof it is ours. If that cannot be written
+                    // the original stays aside, with the record as it is.
+                    let proof = write_swap(
+                        &self.swap_path(),
+                        &Swap {
+                            state: SwapState::Published,
+                            login: self.job.to_login.clone(),
+                            target: self.job.to.clone(),
+                            aside: old.clone(),
+                        },
+                    )
+                    .await;
+                    if let Err(error) = proof {
+                        tracing::warn!(%old, ?error, "the copy was published but not recorded as such");
+                        self.forget().await;
+                        return Ok(());
+                    }
+                    // The file it replaced goes; one that cannot be removed
+                    // keeps the record, and the next copy of this target
+                    // removes it.
                     match self.sftp.raw.remove(old.as_str()).await {
                         Ok(_) => self.clear_swap().await,
                         Err(error) if is_absent(&error) => self.clear_swap().await,
@@ -688,27 +706,41 @@ fn aside_name(target: &str) -> String {
     format!("{target}{suffix}")
 }
 
+/// How far a swap got. `Moved` is written before the target moves aside;
+/// `Published` only after the part file was renamed to the target, which is
+/// the one proof that this swap made the file now at the target. If the
+/// rewrite is lost the state stays `Moved`, which errs on the safe side: the
+/// original is kept and the next try reports it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SwapState {
+    Moved,
+    Published,
+}
+
 /// A swap in progress, kept in the state folder so one that a lost
 /// connection cut short is settled on the next try, and the original is
 /// never taken for an absent file.
 struct Swap {
+    state: SwapState,
     /// The destination's login fingerprint: a swap of another is not ours.
     login: String,
     target: String,
     aside: String,
-    /// The part file being published: once it is gone the target is the
-    /// copy.
-    part: String,
 }
+
+const SWAP_VERSION: &str = "tauminus-swap 2";
 
 async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
     let hex = |text: &str| data_encoding::HEXLOWER.encode(text.as_bytes());
     let text = format!(
-        "tauminus-swap 1\n{}\n{}\n{}\n{}\n",
+        "{SWAP_VERSION}\n{}\n{}\n{}\n{}\n",
+        match swap.state {
+            SwapState::Moved => "moved",
+            SwapState::Published => "published",
+        },
         hex(&swap.login),
         hex(&swap.target),
         hex(&swap.aside),
-        hex(&swap.part)
     );
     let next = with_suffix(path, ".next");
     remove_if_file(&next).await?;
@@ -720,30 +752,65 @@ async fn write_swap(path: &Path, swap: &Swap) -> Result<(), SftpError> {
     Ok(())
 }
 
-async fn read_swap(path: &Path) -> Option<Swap> {
+/// The error for a record that cannot be trusted: it is kept, named, and
+/// the destination is not touched.
+fn bad_swap(path: &Path, why: &str) -> SftpError {
+    SftpError::Server(format!(
+        "the record of a file replacement at {} {why}; it was kept, and the copy \
+         stops until it is dealt with",
+        path.display()
+    ))
+}
+
+/// The record, or `None` only when it is confirmed missing. Every other
+/// failure to open, read, parse or accept it is an error.
+async fn read_swap(path: &Path) -> Result<Option<Swap>, SftpError> {
     use tokio::io::AsyncReadExt;
-    if private_file_len(path).await > 64 * 1024 {
-        return None;
+    let mut file = match open_private(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(bad_swap(path, &format!("cannot be opened ({error})"))),
+    };
+    if file
+        .metadata()
+        .await
+        .map_err(|e| bad_swap(path, &e.to_string()))?
+        .len()
+        > 64 * 1024
+    {
+        return Err(bad_swap(path, "is too large"));
     }
-    let mut file = open_private(path).await.ok()?;
     let mut text = String::new();
-    file.read_to_string(&mut text).await.ok()?;
+    file.read_to_string(&mut text)
+        .await
+        .map_err(|e| bad_swap(path, &format!("cannot be read ({e})")))?;
     let mut lines = text.lines();
-    if lines.next()? != "tauminus-swap 1" {
-        return None;
+    if lines.next() != Some(SWAP_VERSION) {
+        return Err(bad_swap(path, "is of an unknown version or damaged"));
     }
-    let mut next = || {
+    let state = match lines.next() {
+        Some("moved") => SwapState::Moved,
+        Some("published") => SwapState::Published,
+        _ => return Err(bad_swap(path, "has no known state")),
+    };
+    let mut field = || {
         let bytes = data_encoding::HEXLOWER
             .decode(lines.next()?.as_bytes())
             .ok()?;
         String::from_utf8(bytes).ok()
     };
-    Some(Swap {
-        login: next()?,
-        target: next()?,
-        aside: next()?,
-        part: next()?,
-    })
+    let (Some(login), Some(target), Some(aside)) = (field(), field(), field()) else {
+        return Err(bad_swap(path, "is damaged"));
+    };
+    if lines.next().is_some() {
+        return Err(bad_swap(path, "has unexpected fields"));
+    }
+    Ok(Some(Swap {
+        state,
+        login,
+        target,
+        aside,
+    }))
 }
 
 /// The swap record of the target of `job`.
@@ -756,21 +823,21 @@ fn swap_record(job: &HostCopy) -> PathBuf {
 
 /// Settles a swap an earlier try left in the state folder, before anything
 /// looks at the target. The file moved aside goes back when the target is
-/// empty, so the next try judges the original and never an absent path. When
-/// the part file is gone and the target is there, the swap completed and
-/// only the aside file is left to delete. A file at the target that the
-/// copy did not publish is never replaced: the error names where the
-/// original is. Lookups that fail keep the record (and a lost link is
-/// [`SftpError::Closed`], so the queue tries again).
+/// empty, so the next try judges the original and never an absent path. With
+/// both there, the old file is deleted only when the record says the part
+/// was published; otherwise it is kept and the error names it. A record that
+/// cannot be read or understood stops the copy before the destination is
+/// touched and is kept. Lookups that fail keep the record (and a lost link
+/// is [`SftpError::Closed`], so the queue tries again).
 pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), SftpError> {
     let path = swap_record(job);
-    let Some(swap) = read_swap(&path).await else {
+    let Some(swap) = read_swap(&path).await? else {
         return Ok(());
     };
-    // Another destination login's, or a name that is not an aside name,
-    // is not ours to act on.
+    // A record of another account's swap, or one whose aside name is not
+    // one a copy gives, is not acted on, and not dropped either.
     if swap.target != job.to || swap.login != job.to_login || !swap.aside.contains(OLD) {
-        return Ok(());
+        return Err(bad_swap(&path, "is not for this destination"));
     }
     let look = |name: String| async move {
         target_state(sftp.raw.lstat(name.as_str()).await.map(|a| a.attrs), false)
@@ -781,6 +848,8 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
         let _ = remove_if_file(&path).await;
     };
     match (target.is_some(), aside.is_some()) {
+        // The original is aside and the target is empty: put it back, in
+        // whatever state the swap was cut.
         (false, true) => {
             match sftp
                 .raw
@@ -798,18 +867,22 @@ pub(super) async fn reconcile_swap(sftp: &Sftp, job: &HostCopy) -> Result<(), Sf
             }
             Ok(())
         }
-        (true, true) => {
-            if look(swap.part.clone()).await?.is_some() {
-                return Err(kept_aside(&swap));
+        (true, true) => match swap.state {
+            // This swap published the file at the target: only the old
+            // file is left to delete.
+            SwapState::Published => {
+                match sftp.raw.remove(swap.aside.as_str()).await {
+                    Ok(_) => {}
+                    Err(error) if is_absent(&error) => {}
+                    Err(error) => return Err(server_error(error)),
+                }
+                done().await;
+                Ok(())
             }
-            match sftp.raw.remove(swap.aside.as_str()).await {
-                Ok(_) => {}
-                Err(error) if is_absent(&error) => {}
-                Err(error) => return Err(server_error(error)),
-            }
-            done().await;
-            Ok(())
-        }
+            // Nothing proves the target is ours: the original is never
+            // deleted on a guess.
+            SwapState::Moved => Err(kept_aside(&swap)),
+        },
         // Nothing aside: the swap was settled, or never moved anything.
         (_, false) => {
             done().await;
