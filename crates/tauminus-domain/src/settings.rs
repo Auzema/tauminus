@@ -357,6 +357,8 @@ pub const READERS: &[&str] = &[
     "workspace.closeButton",
     "workspace.minimizeButton",
     "input.keymap",
+    "files.concurrent",
+    "files.historyKeep",
     "layout.sidebarOpen",
     "updates.auto",
     "updates.lastCheck",
@@ -507,6 +509,24 @@ pub const BUILTIN: &[Definition] = &[
         device: true,
     },
     Definition {
+        id: "files.concurrent",
+        group: "files",
+        kind: Kind::Int { min: 1, max: 8 },
+        default: DefaultValue::Int(3),
+        apply: ApplyMode::Now,
+        host: false,
+        device: true,
+    },
+    Definition {
+        id: "files.historyKeep",
+        group: "files",
+        kind: Kind::Int { min: 0, max: 200 },
+        default: DefaultValue::Int(200),
+        apply: ApplyMode::Now,
+        host: false,
+        device: true,
+    },
+    Definition {
         id: "vault.idleMinutes",
         group: "vault",
         kind: Kind::Int { min: 1, max: 1440 },
@@ -620,6 +640,23 @@ mod tests {
         assert_eq!(close.default.value(), Value::Text("quit".into()));
         let minimize = r.get("workspace.minimizeButton").unwrap();
         assert_eq!(minimize.default.value(), Value::Text("taskbar".into()));
+    }
+
+    #[test]
+    fn the_transfer_queue_settings_are_device_values_with_readers() {
+        let r = Registry::builtin();
+        let concurrent = r.get("files.concurrent").unwrap();
+        assert_eq!(concurrent.kind, Kind::Int { min: 1, max: 8 });
+        assert_eq!(concurrent.default.value(), Value::Int(3));
+        let keep = r.get("files.historyKeep").unwrap();
+        assert_eq!(keep.default.value(), Value::Int(200));
+        for def in [concurrent, keep] {
+            assert!(def.device && !def.host, "{}", def.id);
+            assert_eq!(def.group, "files");
+            assert!(READERS.contains(&def.id), "{}", def.id);
+        }
+        assert!(concurrent.kind.check(concurrent.id, &Value::Int(0)).is_err());
+        assert!(concurrent.kind.check(concurrent.id, &Value::Int(9)).is_err());
     }
 
     #[test]

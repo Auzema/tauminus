@@ -52,3 +52,17 @@ export function effectiveCloseBehavior(_views: readonly SettingView[]): CloseBeh
 export function effectiveMinimizeBehavior(_views: readonly SettingView[]): MinimizeBehavior {
   return "taskbar";
 }
+
+/** Most transfers that run at once (`files.concurrent`), from 1 to 8; 3 when unset or out of range. */
+export function readTransferConcurrency(views: readonly SettingView[]): number {
+  const value = valueOf(views, "files.concurrent");
+  if (typeof value !== "number" || !Number.isInteger(value)) return 3;
+  return Math.min(8, Math.max(1, value));
+}
+
+/** Finished transfers the queue keeps listed (`files.historyKeep`), from 0 to 200; 200 when unset. */
+export function readHistoryKeep(views: readonly SettingView[]): number {
+  const value = valueOf(views, "files.historyKeep");
+  if (typeof value !== "number" || !Number.isInteger(value)) return 200;
+  return Math.min(200, Math.max(0, value));
+}

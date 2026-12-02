@@ -123,4 +123,22 @@ export const CATALOG: readonly Entry[] = [
     optionLabels: { taskbar: "Taskbar", tray: "Tray" },
     unavailableOptions: { tray: TRAY_REASON },
   },
+  {
+    id: "files.concurrent",
+    group: "files",
+    label: "Concurrent transfers",
+    description:
+      "How many transfers run at once on this device, from 1 to 8. Each uses a session of its own on the host, and a server allows only so many. Lowering it interrupts nothing.",
+    keywords: "queue parallel upload download sftp",
+    unit: "transfers",
+  },
+  {
+    id: "files.historyKeep",
+    group: "files",
+    label: "Transfers kept in history",
+    description:
+      "How many finished transfers the queue lists, from 0 to 200. Clearing the history removes rows and never a transferred file.",
+    keywords: "queue finished clear",
+    unit: "transfers",
+  },
 ];
