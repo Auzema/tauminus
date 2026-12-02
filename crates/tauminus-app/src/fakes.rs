@@ -295,6 +295,8 @@ pub(crate) struct Store {
     pub(crate) stall_read: AtomicBool,
     /// The server reports no size for a file it opens for reading.
     pub(crate) no_size: AtomicBool,
+    /// `canonicalize` fails as a lost link, this many times.
+    pub(crate) canon_lost: AtomicUsize,
     /// `canonicalize` never answers.
     pub(crate) canon_stalls: AtomicBool,
     /// `canonicalize` fails.
@@ -712,14 +714,28 @@ impl crate::ports::SftpPort for FakeSftp {
         let resolved = self.store.resolves.lock().unwrap().get(path).cloned();
         let broken = self.store.canon_fails.load(Ordering::SeqCst);
         let stalled = self.store.canon_stalls.load(Ordering::SeqCst);
+        let lost = self
+            .store
+            .canon_lost
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
         Box::pin(async move {
+            if lost {
+                return Err(crate::ports::SftpError::Closed);
+            }
             if stalled {
                 std::future::pending::<()>().await;
             }
             if broken {
                 return Err(crate::ports::SftpError::Server("no realpath".into()));
             }
-            Ok(resolved.unwrap_or_else(|| "/home/ops".to_owned()))
+            Ok(resolved.unwrap_or_else(|| {
+                if path == "." {
+                    "/home/ops".to_owned()
+                } else {
+                    path.to_owned()
+                }
+            }))
         })
     }
     fn mkdir<'a>(&'a self, _path: &'a str) -> BoxFuture<'a, Result<(), crate::ports::SftpError>> {

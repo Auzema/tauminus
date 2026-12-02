@@ -159,7 +159,7 @@ pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start,
             // Against its own record: the source is not at hand on this
             // session, so a source that changed since is only found when the
             // copy starts and turns the resume into a fresh start.
-            let record = job.state.join(record_name(&job.to_host, &job.to));
+            let record = job.state.join(copy_record_name(&job.to_host, &job.to));
             let recorded = if job.resume {
                 read_record(&record)
                     .await
@@ -239,7 +239,8 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
         TransferJob::Upload(job) => {
             discard_remote(
                 sftp,
-                (&job.state, &job.host, &job.remote),
+                state_record(&job.state, record_name(&job.host, &job.remote)),
+                &job.remote,
                 job.owner,
                 |source| upload_is_for(source, job),
             )
@@ -248,7 +249,8 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
         TransferJob::Copy(job) => {
             discard_remote(
                 sftp,
-                (&job.state, &job.to_host, &job.to),
+                state_record(&job.state, copy_record_name(&job.to_host, &job.to)),
+                &job.to,
                 job.owner,
                 |source| copy_is_for(source, job),
             )
@@ -258,19 +260,23 @@ pub(super) async fn discard(sftp: &Sftp, job: &TransferJob) -> Result<(), SftpEr
     Ok(())
 }
 
-/// Removes the partial file on the server that the record of `host` and
-/// `remote` names, and the records, unless the record is of another
+/// The path of a record named `name` in the state folder `state`.
+fn state_record(state: &Path, name: String) -> PathBuf {
+    state.join(name)
+}
+
+/// Removes the partial file on the server that `record` names, and the
+/// records, unless the record is of another
 /// transfer (`is_for` says whose it is) or of a newer owner. A part file
 /// that cannot be removed keeps its records, so a later try or a resume
-/// still finds it. `at` is the state folder, host and remote path.
+/// still finds it.
 async fn discard_remote(
     sftp: &Sftp,
-    at: (&Path, &str, &str),
+    record: PathBuf,
+    remote: &str,
     owner: u64,
     is_for: impl Fn(&Source) -> bool,
 ) -> Result<(), SftpError> {
-    let (state, host, remote) = at;
-    let record = state.join(record_name(host, remote));
     let part_record = with_suffix(&record, ".part");
     if read_record(&record)
         .await
@@ -1153,6 +1159,21 @@ fn record_name(host: &str, remote: &str) -> String {
         .chain_update(remote.as_bytes())
         .finalize();
     format!("{}.upload", data_encoding::HEXLOWER.encode(&digest))
+}
+
+/// The record of a host-to-host copy to `remote`: a name of its own, so a
+/// copy and an upload to one target keep separate records and each finds
+/// its own part file to resume or discard.
+fn copy_record_name(host: &str, remote: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(b"copy")
+        .chain_update([0])
+        .chain_update(host.as_bytes())
+        .chain_update([0])
+        .chain_update(remote.as_bytes())
+        .finalize();
+    format!("{}.copy", data_encoding::HEXLOWER.encode(&digest))
 }
 
 fn record_text(source: &Source) -> String {

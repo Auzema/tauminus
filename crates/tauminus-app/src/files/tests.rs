@@ -1471,6 +1471,27 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn a_lost_link_during_the_same_file_check_is_retried_by_the_queue() {
+        let (connector, files) = files();
+        let id = open(&files).await;
+        let fake = sftp(&connector);
+        fake.store.files.lock().unwrap().insert(
+            "/srv/f".into(),
+            FakeFile {
+                data: vec![1; 100],
+                modified: Some(1),
+                mode: Some(0o644),
+            },
+        );
+        fake.store.canon_lost.store(1, Ordering::SeqCst);
+        files
+            .copy(id, "/srv/f", id, "/srv/other", true, "/tmp/s".into())
+            .unwrap();
+        let states = settle(&files).await;
+        assert_eq!(states[0].status, TransferStatus::Completed, "{states:?}");
+    }
+
+    #[tokio::test]
     async fn a_copy_carries_its_own_owner_token_to_the_adapter() {
         let (connector, files, from, to) = two_hosts(1000).await;
         let id = files

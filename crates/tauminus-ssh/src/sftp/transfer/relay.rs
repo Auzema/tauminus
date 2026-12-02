@@ -20,9 +20,9 @@ use tauminus_app::ports::{
 use tauminus_domain::{Source, Start, copy_mode, plan};
 
 use super::{
-    OpenGuard, PartRecord, Recorded, copy_is_for, fresh_part, is_part_name, may_discard,
+    OpenGuard, PartRecord, Recorded, copy_record_name, fresh_part, is_part_name, may_discard,
     open_resumable, owner_path, read_owner, read_part_record, read_record, read_remote,
-    record_name, remove_if_file, remove_part, resumable, with_suffix, write_owner,
+    remove_if_file, remove_part, resumable, with_suffix, write_owner,
 };
 use crate::sftp::{Sftp, base_name, is_eof, server_error};
 
@@ -141,8 +141,6 @@ struct Writer {
     now: Source,
     record: PathBuf,
     part_record: PathBuf,
-    /// Permissions of the file this copy replaces, when there is one.
-    existing_mode: Option<u32>,
     slot: Mutex<Slot>,
     offset: AtomicU64,
     /// The prefix known whole, absolute.
@@ -175,7 +173,7 @@ pub(in crate::sftp) async fn open_write(
         modified: source.modified.unwrap_or(0),
     };
     tokio::fs::create_dir_all(&job.state).await?;
-    let record = job.state.join(record_name(&job.to_host, &job.to));
+    let record = job.state.join(copy_record_name(&job.to_host, &job.to));
     let part_record = with_suffix(&record, ".part");
     let recorded = read_record(&record)
         .await
@@ -211,9 +209,6 @@ pub(in crate::sftp) async fn open_write(
         guard.set_handle(&handle);
         (part, handle, offset, owner, guard)
     };
-    let existing_mode = existing
-        .filter(|e| !e.is_symlink())
-        .and_then(|e| e.permissions);
     guard.disarm();
     Ok(Arc::new(Writer {
         sftp,
@@ -221,7 +216,6 @@ pub(in crate::sftp) async fn open_write(
         now,
         record,
         part_record,
-        existing_mode,
         slot: Mutex::new(Slot {
             part,
             handle,
@@ -255,24 +249,29 @@ fn target_state(
 }
 
 /// Removes the partial copy an old record names before a new record
-/// replaces it, when the record is of this copy and not of a newer owner.
-/// A record that is not ours, or a part file not named as ours, is left
-/// alone. A part file that cannot be removed fails the open and keeps the
-/// old record.
+/// replaces it. Copies keep records of their own, so the old one is of a
+/// copy to this same target (maybe of another source): its partial file is
+/// no use to this one and goes. A part file that a newer owner took, or
+/// that cannot be removed, fails the open and keeps the old record: it is
+/// never left on the server with no record. A part file whose name is not
+/// one a copy gives is not trusted and is left alone.
 async fn discard_replaced(
     sftp: &Sftp,
     job: &HostCopy,
     recorded: Option<&(Source, Recorded)>,
     record: &Path,
 ) -> Result<(), SftpError> {
-    let Some((old, (part, _, _))) = recorded else {
+    let Some((_, (part, _, _))) = recorded else {
         return Ok(());
     };
-    if !copy_is_for(old, job)
-        || !may_discard(job.owner, read_owner(record).await)
-        || !is_part_name(part, &job.to)
-    {
+    if !is_part_name(part, &job.to) {
         return Ok(());
+    }
+    if !may_discard(job.owner, read_owner(record).await) {
+        return Err(SftpError::Server(
+            "another transfer owns the partial copy of this target; resume or cancel it first"
+                .into(),
+        ));
     }
     remove_part(sftp, part).await.map_err(|error| match error {
         SftpError::Closed => error,
@@ -322,14 +321,42 @@ impl Writer {
     /// special bits included. The file's own report is the only proof: no
     /// report means no copy, and the part file stays for a resume.
     async fn verify_mode(&self, handle: &str, mode: u32) -> Result<(), SftpError> {
-        let actual = self
-            .sftp
-            .raw
-            .fstat(handle)
-            .await
-            .ok()
-            .and_then(|a| a.attrs.permissions);
+        let actual = match self.sftp.raw.fstat(handle).await {
+            Ok(reply) => reply.attrs.permissions,
+            // A lost link is not a refusal: the queue tries again.
+            Err(error) => match server_error(error) {
+                SftpError::Closed => return Err(SftpError::Closed),
+                _ => None,
+            },
+        };
         check_mode(actual, mode)
+    }
+
+    /// Removes the part file and then its records. The records stay when
+    /// the part file could not be removed (and was not confirmed absent), so
+    /// it is never left on the server with nothing that names it.
+    async fn drop_part(&self, part: &str) -> Result<(), SftpError> {
+        if is_part_name(part, &self.job.to) {
+            remove_part(&self.sftp, part).await?;
+        }
+        self.forget().await;
+        Ok(())
+    }
+
+    /// The target is in the way: the partial copy goes, and the copy ends
+    /// as Exists. When the part file cannot go, the records stay and the
+    /// error says so.
+    async fn conflict(&self, part: &str, handle: &str) -> Result<(), SftpError> {
+        let _ = self.sftp.raw.close(handle).await;
+        match self.drop_part(part).await {
+            Ok(()) => Err(SftpError::Exists(self.job.to.clone())),
+            Err(SftpError::Closed) => Err(SftpError::Closed),
+            Err(error) => Err(SftpError::Server(format!(
+                "{} already exists, and the partial copy could not be removed ({error}); \
+                 it is kept",
+                self.job.to
+            ))),
+        }
     }
 
     async fn save(&self) -> std::io::Result<()> {
@@ -369,8 +396,10 @@ impl RemoteWrite for Writer {
                 (slot.part.clone(), slot.handle.clone())
             };
             let _ = self.sftp.raw.close(handle.as_str()).await;
+            // The old part file goes before its record is replaced; if it
+            // cannot, the record stays and the error is the copy's.
             if is_part_name(&old, &self.job.to) {
-                let _ = self.sftp.raw.remove(old.as_str()).await;
+                remove_part(&self.sftp, &old).await?;
             }
             let (part, handle, _, owner) = fresh_part(
                 &self.sftp,
@@ -419,12 +448,30 @@ impl RemoteWrite for Writer {
                 let slot = self.slot();
                 (slot.part.clone(), slot.handle.clone())
             };
+            // The target as it is now, not as it was when the copy opened:
+            // a file may have appeared there since, and the mode this one
+            // gets is judged against it.
+            let current = target_state(
+                self.sftp
+                    .raw
+                    .lstat(self.job.to.as_str())
+                    .await
+                    .map(|a| a.attrs),
+                self.job.overwrite,
+            )?;
+            if !self.job.overwrite && current.is_some() {
+                return self.conflict(&part, &handle).await;
+            }
+            let current_mode = current
+                .as_ref()
+                .filter(|a| !a.is_symlink())
+                .and_then(|a| a.permissions);
             // Mode and time are set on the handle, so nothing at a path is
             // followed. A server may refuse the time (the copy goes on
             // without it) or both (the part file stays as private as it was
             // made). The mode is verified below: a file is never published
             // with more access than it was meant to have.
-            let mode = copy_mode(meta.mode, self.existing_mode);
+            let mode = copy_mode(meta.mode, current_mode);
             let time = meta.modified.and_then(|t| u32::try_from(t).ok());
             let attrs = FileAttributes {
                 permissions: Some(mode),
@@ -451,7 +498,12 @@ impl RemoteWrite for Writer {
                 .close(handle.as_str())
                 .await
                 .map_err(server_error)?;
-            if self.job.overwrite {
+            // Something there at the last look is replaced (the one step
+            // that cannot be made atomic with that look: what is swapped in
+            // between is judged by the same rule only at the next copy).
+            // Nothing there: the rename fails if a file appears, so a file
+            // is never replaced on a look that found none.
+            if self.job.overwrite && current.is_some() {
                 self.sftp.rename_over(&part, &self.job.to).await?;
             } else if let Err(error) = self
                 .sftp
@@ -464,9 +516,14 @@ impl RemoteWrite for Writer {
                 // (a lost connection, a refusal) keeps the part file and
                 // its records, so the copy resumes.
                 if self.sftp.raw.lstat(self.job.to.as_str()).await.is_ok() {
-                    let _ = self.sftp.raw.remove(part.as_str()).await;
-                    self.forget().await;
-                    return Err(SftpError::Exists(self.job.to.clone()));
+                    if !self.job.overwrite {
+                        return self.conflict(&part, &handle).await;
+                    }
+                    return Err(SftpError::Server(
+                        "a file appeared at the target while the copy was finishing, \
+                         so it was not replaced; try again"
+                            .into(),
+                    ));
                 }
                 return Err(server_error(error));
             }
@@ -489,11 +546,12 @@ impl RemoteWrite for Writer {
                 // A resume starts where every byte before is known written.
                 let _ = self.save().await;
             } else {
-                // Nothing will come back for it: leave no partial file.
-                if is_part_name(&part, &self.job.to) {
-                    let _ = self.sftp.raw.remove(part.as_str()).await;
+                // Nothing will come back for it: leave no partial file. One
+                // that cannot be removed keeps its records, for a later
+                // discard.
+                if self.drop_part(&part).await.is_err() {
+                    let _ = self.save().await;
                 }
-                self.forget().await;
             }
         })
     }

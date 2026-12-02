@@ -608,3 +608,48 @@ async fn a_cancel_during_the_tail_check_keeps_the_resumable_part_file() {
         "handles closed"
     );
 }
+
+#[tokio::test]
+async fn a_lost_link_during_the_same_file_check_is_closed_not_a_refusal() {
+    let w = world(pattern(1000), Some(7), Some(0o644));
+    w.src.store.canon_lost.store(1, Ordering::SeqCst);
+    let mut replacing = job("/srv/a.bin", "/out/a.bin");
+    one_host(&mut replacing);
+    let result = run(&w, &replacing).await;
+    assert!(matches!(result, Err(SftpError::Closed)), "{result:?}");
+    assert!(w.src.store.reads.lock().unwrap().is_empty());
+    // The second try goes through.
+    run(&w, &replacing).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_symlink_source_replaced_through_another_name_of_its_folder_is_refused() {
+    let w = world(pattern(1000), Some(7), Some(0o644));
+    // /d/link is a link to /data/real; /alias is another name for /d.
+    {
+        let mut resolves = w.src.store.resolves.lock().unwrap();
+        resolves.insert("/d/link".into(), "/data/real".into());
+        resolves.insert("/d".into(), "/d".into());
+        resolves.insert("/alias".into(), "/d".into());
+    }
+    {
+        let mut resolves = w.dst.store.resolves.lock().unwrap();
+        resolves.insert("/alias".into(), "/d".into());
+    }
+    let mut replacing = job("/d/link", "/alias/link");
+    one_host(&mut replacing);
+    w.src.store.files.lock().unwrap().insert(
+        "/d/link".into(),
+        FakeFile {
+            data: pattern(1000),
+            modified: Some(7),
+            mode: Some(0o644),
+        },
+    );
+    let result = run(&w, &replacing).await;
+    assert!(matches!(result, Err(SftpError::Exists(_))), "{result:?}");
+    assert!(
+        w.dst.store.files.lock().unwrap().is_empty(),
+        "nothing was written"
+    );
+}

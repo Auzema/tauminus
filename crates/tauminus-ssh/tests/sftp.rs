@@ -1739,6 +1739,156 @@ mod host_to_host {
     }
 
     #[tokio::test]
+    async fn a_target_that_appears_during_the_copy_is_never_replaced_by_a_wider_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        std::fs::set_permissions(
+            a.scratch.path("source"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let appear = |b: &Setup, rx: watch::Receiver<TransferProgress>| {
+            let target = b.scratch.path("target");
+            tokio::spawn(async move {
+                let mut rx = rx;
+                let _ = rx.wait_for(|p| p.done >= 8 * MIB as u64).await;
+                std::fs::write(&target, b"theirs").unwrap();
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+            })
+        };
+        // Replacing is allowed: the file that appeared (0600) is replaced
+        // by a copy no wider than it.
+        let (tx, rx) = progress();
+        let watcher = appear(&b, rx);
+        let copy_job = job(&a, &b, "source", "target");
+        let result = copy(&*a.sftp, &*b.sftp, &copy_job, tx, never()).await;
+        watcher.abort();
+        if result.is_ok() {
+            let mode = std::fs::metadata(b.scratch.path("target"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o7777, 0o600, "never wider than what it replaced");
+        }
+        // Not replacing: what appeared is untouched.
+        std::fs::remove_file(b.scratch.path("target")).ok();
+        let mut keeping = job(&a, &b, "source", "target");
+        keeping.overwrite = false;
+        let (tx, rx) = progress();
+        let watcher = appear(&b, rx);
+        let result = copy(&*a.sftp, &*b.sftp, &keeping, tx, never()).await;
+        watcher.abort();
+        assert!(matches!(result, Err(SftpError::Exists(_))), "{result:?}");
+        assert_eq!(std::fs::read(b.scratch.path("target")).unwrap(), b"theirs");
+        assert_eq!(part_files(&b.scratch.0), 0, "the part file went");
+    }
+
+    #[tokio::test]
+    async fn an_upload_and_a_copy_to_one_target_keep_their_own_part_files_and_records() {
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        // A failed upload, then a copy to the same destination.
+        let up = Upload {
+            local: a.scratch.path("source"),
+            remote: b.remote("target"),
+            host: "b".into(),
+            overwrite: true,
+            state: a.scratch.path("state"),
+            resume: true,
+            owner: 0,
+        };
+        interrupted(8 * MIB as u64, |tx, cancel| b.sftp.upload(&up, tx, cancel)).await;
+        let copy_job = job(&a, &b, "source", "target");
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &copy_job, tx, cancel)
+        })
+        .await;
+        assert_eq!(part_files(&b.scratch.0), 2);
+        // The upload still resumes from its own part file.
+        let (tx, rx) = progress();
+        b.sftp.upload(&up, tx, never()).await.unwrap();
+        assert!(rx.borrow().resumed_from > 0, "the upload resumed");
+        assert_eq!(part_files(&b.scratch.0), 1, "the copy's part file stays");
+        // And the copy's own discard finds its part file.
+        b.sftp
+            .discard(&TransferJob::Copy(copy_job.clone()))
+            .await
+            .unwrap();
+        assert_eq!(part_files(&b.scratch.0), 0);
+        // The other way round: the copy resumes, the upload is discarded.
+        std::fs::remove_file(b.scratch.path("target")).unwrap();
+        interrupted(8 * MIB as u64, |tx, cancel| b.sftp.upload(&up, tx, cancel)).await;
+        interrupted(8 * MIB as u64, |tx, cancel| {
+            copy(&*a.sftp, &*b.sftp, &copy_job, tx, cancel)
+        })
+        .await;
+        b.sftp
+            .discard(&TransferJob::Upload(up.clone()))
+            .await
+            .unwrap();
+        assert_eq!(part_files(&b.scratch.0), 1, "only the upload's went");
+        let (tx, rx) = progress();
+        copy(&*a.sftp, &*b.sftp, &copy_job, tx, never())
+            .await
+            .unwrap();
+        assert!(rx.borrow().resumed_from > 0, "the copy resumed");
+    }
+
+    #[tokio::test]
+    async fn a_part_file_that_cannot_be_removed_keeps_its_records_until_a_discard_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let (Some(a), Some(b)) = (setup().await, setup().await) else {
+            return;
+        };
+        write_pattern(&a.scratch.path("source"), 64 * MIB).await;
+        let mut keeping = job(&a, &b, "source", "target");
+        keeping.overwrite = false;
+        let (tx, mut rx) = progress();
+        let folder = b.scratch.0.clone();
+        // The target appears and the folder turns read-only: the lookup
+        // finds the target, and the part file cannot be removed.
+        let watcher = tokio::spawn(async move {
+            let _ = rx.wait_for(|p| p.done >= 60 * MIB as u64).await;
+            std::fs::write(folder.join("target"), b"theirs").unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        });
+        let result = copy(&*a.sftp, &*b.sftp, &keeping, tx, never()).await;
+        watcher.abort();
+        std::fs::set_permissions(&b.scratch.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(part_files(&b.scratch.0), 1, "the part file is still there");
+        assert!(state_entries(&a) > 0, "and its records name it");
+        b.sftp.discard(&TransferJob::Copy(keeping)).await.unwrap();
+        assert_eq!(part_files(&b.scratch.0), 0);
+        assert_eq!(state_entries(&a), 0);
+    }
+
+    #[tokio::test]
+    async fn a_symlink_source_replaced_through_a_link_to_its_folder_is_refused() {
+        use std::os::unix::fs::symlink;
+        let Some(a) = setup().await else { return };
+        std::fs::create_dir(a.scratch.path("d")).unwrap();
+        std::fs::create_dir(a.scratch.path("e")).unwrap();
+        write_pattern(&a.scratch.path("e/real"), MIB).await;
+        symlink(a.scratch.path("e/real"), a.scratch.path("d/link")).unwrap();
+        symlink(a.scratch.path("d"), a.scratch.path("alias")).unwrap();
+        let mut same = job(&a, &a, "d/link", "alias/link");
+        same.to_host = same.from_host.clone();
+        let result = copy(&*a.sftp, &*a.sftp, &same, progress().0, never()).await;
+        assert!(matches!(result, Err(SftpError::Exists(_))), "{result:?}");
+        assert_eq!(
+            std::fs::read_link(a.scratch.path("d/link")).unwrap(),
+            a.scratch.path("e/real"),
+            "the source link is still a link to its file"
+        );
+    }
+
+    #[tokio::test]
     async fn a_discard_removes_the_part_file_on_the_destination() {
         let (Some(a), Some(b)) = (setup().await, setup().await) else {
             return;

@@ -112,6 +112,8 @@ async fn copy_within(
         };
         match checked {
             Ok(true) => return Err(SftpError::Exists(job.to.clone())),
+            // A lost link is not a refusal: the queue tries again.
+            Err(SftpError::Closed) => return Err(SftpError::Closed),
             // Replacing is what a copy onto itself would ruin, and nothing
             // else protects it: fail closed. Without replacing, an
             // existing target is refused when the copy opens it.
@@ -175,14 +177,25 @@ async fn same_file(
     to: &dyn SftpPort,
     job: &HostCopy,
 ) -> Result<bool, SftpError> {
-    let source = from.canonicalize(&job.from).await?;
+    // The source is the file its path names: what that resolves to (a link
+    // is followed) and the path itself, its folder resolved. A copy that
+    // replaces the path replaces the link, so the destination is compared
+    // with both.
+    let referent = from.canonicalize(&job.from).await?;
+    let (source_folder, source_name) = match job.from.trim_end_matches('/').rsplit_once('/') {
+        Some(("", name)) => ("/", name),
+        Some(split) => split,
+        None => (".", job.from.as_str()),
+    };
+    let own_path = remote_join(&from.canonicalize(source_folder).await?, source_name);
     let (folder, name) = match job.to.rsplit_once('/') {
         Some(("", name)) => ("/", name),
         Some(split) => split,
         None => (".", job.to.as_str()),
     };
     let folder = to.canonicalize(folder).await?;
-    Ok(remote_join(&folder, name) == source)
+    let target = remote_join(&folder, name);
+    Ok(target == referent || target == own_path)
 }
 
 /// The source must be the file that was copied, and the destination takes
