@@ -355,6 +355,37 @@ impl Writer {
         let _ = remove_if_file(&self.swap_path()).await;
     }
 
+    /// The copy is in place: say so in the record, which is the one proof it
+    /// is ours, and delete the file it replaced. If the proof cannot be
+    /// written the original stays aside, with the record as it is; a file
+    /// that cannot be deleted keeps the record, and the next copy of this
+    /// target deletes it.
+    async fn finish_swap(&self, old: &str) {
+        let proof = write_swap(
+            &self.swap_path(),
+            &Swap {
+                state: SwapState::Published,
+                login: self.job.to_login.clone(),
+                target: self.job.to.clone(),
+                aside: old.to_owned(),
+            },
+        )
+        .await;
+        if let Err(error) = proof {
+            tracing::warn!(%old, ?error, "the copy was published but not recorded as such");
+            self.forget().await;
+            return;
+        }
+        match self.sftp.raw.remove(old).await {
+            Ok(_) => self.clear_swap().await,
+            Err(error) if is_absent(&error) => self.clear_swap().await,
+            Err(error) => {
+                tracing::warn!(%old, ?error, "the file a copy replaced could not be removed");
+            }
+        }
+        self.forget().await;
+    }
+
     /// The mode of the file moved aside, which the copy is judged by: its
     /// permissions, or nothing for a link (replaced, not followed). A file
     /// whose permissions are not reported is put back, and the copy fails.
@@ -611,35 +642,7 @@ impl RemoteWrite for Writer {
                     Ok(())
                 }
                 (Ok(()), Some(old)) => {
-                    // The copy is in place: say so in the record, which is
-                    // the one proof it is ours. If that cannot be written
-                    // the original stays aside, with the record as it is.
-                    let proof = write_swap(
-                        &self.swap_path(),
-                        &Swap {
-                            state: SwapState::Published,
-                            login: self.job.to_login.clone(),
-                            target: self.job.to.clone(),
-                            aside: old.clone(),
-                        },
-                    )
-                    .await;
-                    if let Err(error) = proof {
-                        tracing::warn!(%old, ?error, "the copy was published but not recorded as such");
-                        self.forget().await;
-                        return Ok(());
-                    }
-                    // The file it replaced goes; one that cannot be removed
-                    // keeps the record, and the next copy of this target
-                    // removes it.
-                    match self.sftp.raw.remove(old.as_str()).await {
-                        Ok(_) => self.clear_swap().await,
-                        Err(error) if is_absent(&error) => self.clear_swap().await,
-                        Err(error) => {
-                            tracing::warn!(%old, ?error, "the file a copy replaced could not be removed");
-                        }
-                    }
-                    self.forget().await;
+                    self.finish_swap(&old).await;
                     Ok(())
                 }
                 (Err(SftpError::Exists(_)), None) if !self.job.overwrite => {

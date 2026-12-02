@@ -2195,52 +2195,29 @@ mod host_to_host {
 
     #[tokio::test]
     async fn a_foreign_file_at_the_target_of_a_cut_swap_is_never_replaced() {
-        use std::os::unix::fs::PermissionsExt;
         let (Some(a), Some(b)) = (setup().await, setup().await) else {
             return;
         };
         write_pattern(&a.scratch.path("source"), MIB).await;
-        let mut hit = false;
-        for micros in (0..30).map(|n| n * 400) {
-            std::fs::write(b.scratch.path("target"), b"original").unwrap();
-            std::fs::set_permissions(
-                b.scratch.path("target"),
-                std::fs::Permissions::from_mode(0o600),
-            )
-            .unwrap();
-            cut_finish(&a, &b, micros).await;
-            let aside = aside_files(&b.scratch.0);
-            if aside.len() == 1 && !b.scratch.path("target").exists() {
-                // The cut left the original aside and the target empty.
-                hit = true;
-                std::fs::write(b.scratch.path("target"), b"foreign").unwrap();
-                let result = copy(
-                    &*a.sftp,
-                    &*b.sftp,
-                    &job(&a, &b, "source", "target"),
-                    progress().0,
-                    never(),
-                )
-                .await;
-                let Err(SftpError::Server(why)) = &result else {
-                    panic!("{result:?}");
-                };
-                assert!(why.contains(".tauminus-old-"), "names the original: {why}");
-                assert_eq!(std::fs::read(b.scratch.path("target")).unwrap(), b"foreign");
-                assert_eq!(std::fs::read(&aside[0]).unwrap(), b"original");
-                break;
-            }
-            // Not the state wanted: settle it and try the next delay.
-            let _ = copy(
-                &*a.sftp,
-                &*b.sftp,
-                &job(&a, &b, "source", "target"),
-                progress().0,
-                never(),
-            )
-            .await;
-        }
-        assert!(hit, "no delay cut the swap between its two renames");
+        let Some((aside, _record)) = cut_to_aside(&a, &b).await else {
+            panic!("no delay cut the swap between its two renames");
+        };
+        // A foreign file takes the empty target; the part file still waits.
+        std::fs::write(b.scratch.path("target"), b"foreign").unwrap();
+        let result = copy(
+            &*a.sftp,
+            &*b.sftp,
+            &job(&a, &b, "source", "target"),
+            progress().0,
+            never(),
+        )
+        .await;
+        let Err(SftpError::Server(why)) = &result else {
+            panic!("{result:?}");
+        };
+        assert!(why.contains(".tauminus-old-"), "names the original: {why}");
+        assert_eq!(std::fs::read(b.scratch.path("target")).unwrap(), b"foreign");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"original");
     }
 
     fn swap_files(a: &Setup) -> Vec<std::path::PathBuf> {
@@ -2259,7 +2236,7 @@ mod host_to_host {
         b: &Setup,
     ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
         use std::os::unix::fs::PermissionsExt;
-        for micros in (0..40).map(|n| n * 300) {
+        for micros in (0..80).map(|n| n * 300) {
             std::fs::write(b.scratch.path("target"), b"original").unwrap();
             std::fs::set_permissions(
                 b.scratch.path("target"),
@@ -2388,8 +2365,8 @@ mod host_to_host {
             .permissions()
             .mode();
         assert_eq!(mode & 0o7777, 0o600);
-        assert!(aside_files(&b.scratch.0).is_empty());
-        assert!(swap_files(&a).is_empty());
+        assert_eq!(aside_files(&b.scratch.0), Vec::<std::path::PathBuf>::new());
+        assert_eq!(swap_files(&a), Vec::<std::path::PathBuf>::new());
     }
 
     #[tokio::test]
@@ -2454,7 +2431,7 @@ mod host_to_host {
         .await
         .unwrap();
         assert!(!aside.exists(), "the old file went");
-        assert!(swap_files(&a).is_empty());
+        assert_eq!(swap_files(&a), Vec::<std::path::PathBuf>::new());
         assert_eq!(
             sha256(&b.scratch.path("target")).await,
             sha256(&a.scratch.path("source")).await
