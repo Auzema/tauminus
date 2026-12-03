@@ -263,16 +263,19 @@ export function registerCommands(shell: AppShell): void {
     refocus(() => void shell.splitPane("column")),
     noSplit,
   );
-  add(
-    "pane.maximize",
-    "Maximise pane",
-    "Project & sessions",
-    ["full screen", "restore panes", "maximize"],
-    () => shell.toggleMaximize(),
-    () =>
+  registry.register({
+    id: "pane.maximize" satisfies Action,
+    get label() {
+      const tab = w.activeTab;
+      return tab && shell.getState().maximized === tab.id ? "Restore panes" : "Maximise pane";
+    },
+    group: "Project & sessions",
+    keywords: ["full screen", "restore panes", "maximize", "maximise pane"],
+    run: () => shell.toggleMaximize(),
+    available: () =>
       needTab() ??
       (w.activeTab?.root.kind === "split" ? undefined : "Split the tab into panes first"),
-  );
+  });
   add(
     "pane.close",
     "Close pane",

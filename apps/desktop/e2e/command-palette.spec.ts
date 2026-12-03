@@ -4,7 +4,7 @@
 import { expect, test } from "@playwright/test";
 
 import { bootScenario } from "./fixtures/index.ts";
-import { dialogs, frame, palette } from "./pages/index.ts";
+import { dialogs, frame, palette, settings } from "./pages/index.ts";
 
 test("ranks groups, wraps selection, and remembers the command that ran", async ({ page }) => {
   await page.goto("/");
@@ -89,6 +89,25 @@ test("saves a host from the palette with the sidebar collapsed", async ({ page }
   await expect(workArea.tabs).toHaveCount(1);
 });
 
+for (const command of ["Clear scrollback", "Switch the sidebar between tree and rail"]) {
+  test(`returns focus to the terminal after running “${command}” from the header`, async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const workArea = frame(page);
+    await expect(workArea.terminalInput).toBeFocused();
+    await palette(page).runFromHeader(command);
+    await expect(workArea.terminalInput).toBeFocused();
+  });
+}
+
+test("lets a dialog opened from the header palette take focus", async ({ page }) => {
+  await page.goto("/");
+  await expect(frame(page).terminalInput).toBeFocused();
+  await palette(page).runFromHeader("Settings");
+  await expect(settings(page).search).toBeFocused();
+});
+
 test("the scoped palette switches to a different open tab", async ({ page }) => {
   await page.goto("/");
   const workArea = frame(page);
@@ -130,38 +149,48 @@ test("finds same-named saved projects by host and path in the scoped palette", a
   await expect(frame(page).tabs).toHaveCount(0);
 });
 
-test("going to a tab reveals exactly its host and project without losing terminal focus", async ({
-  page,
-}) => {
-  await bootScenario(page, "ten-hosts");
-  const workArea = frame(page);
-  await palette(page).runFromHeader("/home/vinh/synapse");
-  await page.getByRole("button", { name: "Open terminal", exact: true }).click();
-  await expect(workArea.tabs).toHaveCount(1);
-  await expect(workArea.terminalInput).toBeFocused();
-  const tab = await workArea.tabs.first().getAttribute("data-tab-id");
-  await workArea.project("Home").click();
-  await workArea.sidebar.getByRole("button", { name: "Collapse all hosts and projects" }).click();
-  await workArea.sidebar.getByRole("searchbox", { name: "Search hosts" }).fill("staging");
-  await expect(workArea.host("dev-box")).toHaveCount(0);
-  await workArea.sidebarToggle.click();
-  await expect(workArea.sidebar).toHaveCount(0);
+for (const form of ["tree", "rail"] as const) {
+  test(`going to a tab expands exactly its host and project with the sidebar in ${form} form`, async ({
+    page,
+  }) => {
+    await bootScenario(page, "ten-hosts");
+    const workArea = frame(page);
+    await palette(page).runFromHeader("/home/vinh/synapse");
+    await page.getByRole("button", { name: "Open terminal", exact: true }).click();
+    await expect(workArea.tabs).toHaveCount(1);
+    await expect(workArea.terminalInput).toBeFocused();
+    const tab = await workArea.tabs.first().getAttribute("data-tab-id");
+    await workArea.project("Home").click();
+    await workArea.sidebar.getByRole("button", { name: "Collapse all hosts and projects" }).click();
+    await workArea.sidebar.getByRole("searchbox", { name: "Search hosts" }).fill("staging");
+    await expect(workArea.host("dev-box")).toHaveCount(0);
+    if (form === "rail") {
+      await workArea.sidebarToggle.click();
+      await expect(workArea.sidebar).toHaveCount(0);
+    }
 
-  const search = palette(page);
-  await search.runFromHeader("Find a project or tab");
-  await search.input.fill("dev-box");
-  await expect(search.options.first()).toContainText("/home/vinh/synapse");
-  await search.input.press("Enter");
+    const search = palette(page);
+    await search.runFromHeader("Find a project or tab");
+    await search.input.fill("dev-box");
+    await expect(search.options.first()).toContainText("/home/vinh/synapse");
+    await search.input.press("Enter");
 
-  await expect(workArea.tabs).toHaveCount(1);
-  await expect(workArea.tabs.first()).toHaveAttribute("data-tab-id", tab ?? "");
-  const expanded = workArea.hostTree.locator('[role="treeitem"][aria-expanded="true"]');
-  await expect(expanded).toHaveCount(2);
-  await expect(workArea.host("dev-box")).toHaveAttribute("aria-expanded", "true");
-  await expect(workArea.project("Synapse")).toHaveAttribute("aria-expanded", "true");
-  await expect(workArea.hostTree.locator('[aria-level="3"][aria-current="page"]')).toBeInViewport();
-  await expect(workArea.terminalInput).toBeFocused();
-});
+    await expect(workArea.tabs).toHaveCount(1);
+    await expect(workArea.tabs.first()).toHaveAttribute("data-tab-id", tab ?? "");
+    await expect(workArea.terminalInput).toBeFocused();
+    if (form === "rail") {
+      await expect(workArea.sidebar).toHaveCount(0);
+      await workArea.sidebarToggle.click();
+    }
+    const expanded = workArea.hostTree.locator('[role="treeitem"][aria-expanded="true"]');
+    await expect(expanded).toHaveCount(2);
+    await expect(workArea.host("dev-box")).toHaveAttribute("aria-expanded", "true");
+    await expect(workArea.project("Synapse")).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      workArea.hostTree.locator('[aria-level="3"][aria-current="page"]'),
+    ).toBeInViewport();
+  });
+}
 
 test("keeps composing and restores the header button on Escape", async ({ page }) => {
   await page.goto("/");
@@ -177,7 +206,7 @@ test("keeps composing and restores the header button on Escape", async ({ page }
   await expect(header).toBeFocused();
 });
 
-for (const [platform, userAgent, openKey, settings, newTerminal, maximize, maximizeKey] of [
+for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximize, maximizeKey] of [
   [
     "Linux",
     "Linux",
@@ -198,7 +227,7 @@ for (const [platform, userAgent, openKey, settings, newTerminal, maximize, maxim
       const search = palette(page);
       await expect(search.input).toBeFocused();
       await search.input.fill("settings");
-      await expect(search.options.first().locator("kbd")).toHaveText(settings);
+      await expect(search.options.first().locator("kbd")).toHaveText(settingsShortcut);
       await search.input.fill("new local terminal");
       await expect(search.options.first().locator("kbd")).toHaveText(newTerminal);
       await search.input.press("Escape");
@@ -212,6 +241,11 @@ for (const [platform, userAgent, openKey, settings, newTerminal, maximize, maxim
       await search.input.press("Enter");
       await expect(frame(page).panes).toHaveCount(1);
       await expect(frame(page).terminalInput).toBeFocused();
+      await page.keyboard.press(openKey);
+      await search.input.fill("restore panes");
+      await expect(search.options.first()).toContainText("Restore panes");
+      await expect(search.options.first().locator("kbd")).toHaveText(maximize);
+      await search.input.press("Escape");
       await page.keyboard.press(maximizeKey);
       await expect(frame(page).panes).toHaveCount(2);
     });

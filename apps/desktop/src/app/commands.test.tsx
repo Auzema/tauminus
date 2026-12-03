@@ -229,6 +229,21 @@ describe("the shell's commands", () => {
     expect(app.commands.run("pane.splitRight")).toEqual({ status: "ran" });
   });
 
+  it("requires a split tab to switch between maximised and restored panes", () => {
+    const app = bare();
+    const id = "pane.maximize";
+    expect(app.commands.unavailableReason(id)).toBe("No tab is open");
+    app.commands.run("tab.new");
+    expect(app.commands.unavailableReason(id)).toBe("Split the tab into panes first");
+    app.workspace.split("row");
+    expect(app.commands.unavailableReason(id)).toBeUndefined();
+    expect(app.commands.get(id)?.label).toBe("Maximise pane");
+    app.commands.run(id);
+    expect(app.commands.get(id)?.label).toBe("Restore panes");
+    app.commands.run(id);
+    expect(app.commands.get(id)?.label).toBe("Maximise pane");
+  });
+
   it("says why a file view needs a saved host", () => {
     const app = bare();
     app.commands.run("tab.new");

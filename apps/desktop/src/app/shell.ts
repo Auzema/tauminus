@@ -1474,10 +1474,6 @@ export class AppShell {
   showTabFromPalette(tabId: string): void {
     this.showTab(tabId);
     if (this.workspace.activeTab?.id !== tabId) return;
-    const { frameMode, sidebar } = this.#state;
-    if (frameMode !== "narrow" && sidebar.form === "rail") {
-      this.#set({ ...this.#state, sidebar: { ...sidebar, form: "tree" } });
-    }
     this.revealTab(tabId);
   }
 

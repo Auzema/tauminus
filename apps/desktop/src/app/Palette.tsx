@@ -108,11 +108,12 @@ function PaletteDialog({
   const close = () => shell.setPaletteOpen(false);
   const run = (command: Command) => {
     const result = runCommand(command, () => {
-      // Restore the opener before mounting the command's dialog or moving focus.
+      // Close the modal and return focus before the command can open another dialog.
       flushSync(() => {
         noteRecent(command.id);
         close();
       });
+      shell.activeController()?.focus();
     });
     if (result.status === "unavailable") setReason(result.reason);
   };
