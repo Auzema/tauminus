@@ -503,6 +503,45 @@ fn an_update_must_be_newer_than_the_active_set() {
 }
 
 #[test]
+fn an_update_with_no_rules_is_refused() {
+    let mut book = RuleBook::built_in();
+    let before = book.rules_for(&HostRef::Local, "codex").unwrap().0;
+    let empty = "format = 1\nagent = \"codex\"\nversion = 99\n";
+    assert_eq!(
+        book.update(empty).unwrap_err(),
+        RuleBookError::NoRules {
+            agent: "codex".into(),
+            version: 99
+        }
+    );
+    assert!(Arc::ptr_eq(
+        &book.rules_for(&HostRef::Local, "codex").unwrap().0,
+        &before
+    ));
+    // A new agent cannot be added empty either.
+    assert!(book.update(&empty.replace("codex", "aider")).is_err());
+    assert!(book.rules_for(&HostRef::Local, "aider").is_none());
+}
+
+#[test]
+fn an_empty_override_turns_one_agents_rules_off_on_one_host() {
+    let mut book = RuleBook::built_in();
+    let empty = "format = 1\nagent = \"codex\"\nversion = 1\n";
+    book.set_override(host("a"), "codex", empty).unwrap();
+    let (set, overridden) = book.rules_for(&host("a"), "codex").unwrap();
+    assert!(overridden);
+    assert!(set.rules().is_empty());
+    assert!(
+        !book
+            .rules_for(&host("b"), "codex")
+            .unwrap()
+            .0
+            .rules()
+            .is_empty()
+    );
+}
+
+#[test]
 fn an_update_reaches_hosts_without_an_override_only() {
     let mut book = RuleBook::built_in();
     book.set_override(host("a"), "codex", &agent_set("codex", 1, "mine"))

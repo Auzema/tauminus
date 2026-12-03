@@ -429,6 +429,10 @@ pub enum RuleBookError {
     },
     #[error("the file is for {found}, not {expected}")]
     WrongAgent { expected: String, found: String },
+    /// An update with no rules would silence the agent's screen on every
+    /// host. A host override may be empty: see [`RuleBook::set_override`].
+    #[error("rule set {version} for {agent} has no rules")]
+    NoRules { agent: String, version: u32 },
 }
 
 impl RuleBook {
@@ -447,7 +451,8 @@ impl RuleBook {
     }
 
     /// Replaces an agent's base set with a newer version, or adds one for
-    /// an agent with none. A refused file leaves the active set in place.
+    /// an agent with none. A set with no rules is refused. A refused file
+    /// leaves the active set in place.
     pub fn update(&mut self, src: &str) -> Result<Arc<RuleSet>, RuleBookError> {
         self.update_with(RuleSet::parse(src)?)
     }
@@ -455,6 +460,12 @@ impl RuleBook {
     /// [`Self::update`] with a set parsed already, so a caller holding the
     /// book behind a lock parses outside it. O(1) expected.
     pub fn update_with(&mut self, set: RuleSet) -> Result<Arc<RuleSet>, RuleBookError> {
+        if set.rules.is_empty() {
+            return Err(RuleBookError::NoRules {
+                agent: set.agent,
+                version: set.version,
+            });
+        }
         if let Some(active) = self.base.get(&set.agent)
             && set.version <= active.version
         {
@@ -472,7 +483,10 @@ impl RuleBook {
     /// Makes `src` the rule set of `agent` on `host`, in place of the base
     /// set, whatever its version: the user chose it. Other agents and other
     /// hosts keep theirs. An agent with no base set may get one this way. A
-    /// refused file leaves the active override, if any, in place.
+    /// set with no rules is accepted: it is how a user turns screen rules
+    /// off for one agent on one host, and the pane then reports nothing
+    /// from its screen. A refused file leaves the active override, if any,
+    /// in place.
     pub fn set_override(
         &mut self,
         host: HostRef,
