@@ -335,8 +335,10 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
 
 - The grid is a `char` per cell with the main and alternate screens and no
   scrollback: about 80 KiB at 50 x 200 with both screens allocated.
-- OSC 7501 reports go out at once in output order. OSC 9, OSC 777 and BEL in
-  one chunk go out as one weak report.
+- OSC 7501 reports go out at once. Of the reports in one chunk, the last
+  turn end (`done` or `error`) and the last report after it go out, in
+  output order, so a turn end followed by `idle` keeps both. OSC 9, OSC 777
+  and BEL in one chunk go out as one weak report.
 - Rules read the title and the last 24 rows that hold text. A screen no rule
   matches, or two rules of the same priority with different reports, yields
   nothing. Evidence goes out only when the outcome changes.
