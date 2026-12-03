@@ -323,6 +323,65 @@ describe("AppShell broadcast", () => {
     }
   });
 
+  it("holds after a local line queued behind a broadcast one, so a password typed ahead stays local", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { app, one, write, on, sent } = await heldSplit();
+      on();
+      one.terminal.input("ls\r");
+      app.broadcast.clear();
+      one.terminal.input("sudo -v\r");
+      on();
+      // The first hold ends with no prompt: the local line goes, and its own
+      // hold starts.
+      await vi.advanceTimersByTimeAsync(600);
+      one.terminal.input("s3cret\r");
+      await write("\r\n[sudo] password for me: ");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent()).toEqual(["ls\r"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds after a line typed while broadcast was off, so a password typed after it turns on stays local", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { one, write, on, sent } = await heldSplit();
+      one.terminal.input("sudo -v\r");
+      on();
+      one.terminal.input("s3cret\r");
+      await write("\r\n[sudo] password for me: ");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds again after a held local line met a prompt, so a retry typed ahead stays local", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { app, one, write, on, sent } = await heldSplit();
+      on();
+      one.terminal.input("sudo -v\r");
+      app.broadcast.clear();
+      await write("\r\n[sudo] password for me: ");
+      // The password, typed while broadcast was off: held, then kept local.
+      one.terminal.input("wrong\r");
+      await write("\r\n");
+      await vi.advanceTimersByTimeAsync(600);
+      on();
+      // Typed ahead of the retry prompt.
+      one.terminal.input("right\r");
+      await write("Sorry, try again.\r\n[sudo] password for me: ");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent()).toEqual(["sudo -v\r"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports drift on restore only for peers a key could reach when it was typed", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

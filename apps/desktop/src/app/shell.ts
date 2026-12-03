@@ -96,7 +96,7 @@ import { LegacyBridge } from "./legacy-bridge.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 
 const KEYMAP_STORAGE_KEY = "tauminus.keymap";
-/** How long keys typed after a broadcast line wait for a prompt to show. */
+/** How long keys typed after a line wait for a prompt to show. */
 const HOLD_MS = 500;
 /** Characters of a fired line the app's notice shows. */
 const NOTICE_CHARS = 160;
@@ -112,8 +112,6 @@ const ENDS_SECRET = /[\r\n\u0003\u0004]/u;
 interface Route {
   /** The panes the key may reach: none while a maximised tab pauses broadcast. */
   readonly peers: ReadonlySet<PaneId>;
-  /** The source broadcasts to panes of its tab, shown or paused. */
-  readonly broadcasting: boolean;
 }
 
 /** A key held after a line went out, with the route it had when typed. */
@@ -1003,17 +1001,17 @@ export class AppShell {
 
   /**
    * Sends what the user typed in `from` to the other panes of its tab it
-   * broadcasts with. For half a second after a line is sent, keys wait:
-   * a password typed ahead of its prompt must be judged once the prompt
-   * shows. Ctrl+C never waits, and drops what did.
+   * broadcasts with. For half a second after any line, keys wait: a
+   * password typed ahead of its prompt must be judged once the prompt
+   * shows, and broadcast may come on before it does. Ctrl+C never waits,
+   * and drops what did.
    */
   #broadcastFrom(from: PaneId, data: string): void {
     if (!typedByUser(data)) return;
     const { reached, paused } = this.#reachOf(from);
     // Panes a maximised tab hides miss this key: the restore says so.
     if (paused) for (const pane of reached) this.#missed.add(pane);
-    const route = { peers: new Set(paused ? [] : reached), broadcasting: reached.length > 0 };
-    this.#route(from, data, route);
+    this.#route(from, data, { peers: new Set(paused ? [] : reached) });
   }
 
   /**
@@ -1026,6 +1024,12 @@ export class AppShell {
     const inTab = new Set(paneIds(tab.root));
     const reached = this.broadcast.targets(from).filter((pane) => inTab.has(pane));
     return { reached, paused: this.#state.maximized === tab.id };
+  }
+
+  /** The panes a key `route` allowed can reach now. O(P). */
+  #targetsOf(from: PaneId, route: Route): PaneId[] {
+    const { reached, paused } = this.#reachOf(from);
+    return paused ? [] : reached.filter((pane) => route.peers.has(pane));
   }
 
   /** Sends or holds `data` along `route`, the route it had when it was typed. */
@@ -1085,10 +1089,11 @@ export class AppShell {
         controller.typeShared(data);
       }
     }
-    // A line went out, or would have but for a maximised tab: what comes
-    // next may be a password, a retry or a second factor for a prompt not
-    // drawn yet, and a restore can come before it.
-    if (line && route.broadcasting) this.#hold(from);
+    // Any line, whatever its route: what comes next may be a password, a
+    // retry or a second factor for a prompt not drawn yet, and broadcast
+    // may come on, or a restore come, before it shows. The keys a hold
+    // keeps back from peers are already in their own pane.
+    if (line) this.#hold(from);
   }
 
   /**
@@ -1120,13 +1125,15 @@ export class AppShell {
             if (ENDS_SECRET.test(data)) this.#secret.delete(from);
             else this.#latch(from);
           }
-          this.#authenticationHeldBack(
-            "source",
-            "Broadcast held a secret back: a password prompt showed while keys were held",
-          );
-          if (held.keys.some(({ data, route }) => route.broadcasting && /[\r\n]/u.test(data))) {
-            this.#hold(from);
+          if (held.keys.some(({ route }) => this.#targetsOf(from, route).length > 0)) {
+            this.#authenticationHeldBack(
+              "source",
+              "Broadcast held a secret back: a password prompt showed while keys were held",
+            );
           }
+          // A held line, broadcast or not, may be a password that meets a
+          // retry prompt.
+          if (held.keys.some(({ data }) => /[\r\n]/u.test(data))) this.#hold(from);
           return;
         }
         const [next, ...rest] = held.keys;
