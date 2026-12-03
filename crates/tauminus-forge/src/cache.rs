@@ -7,8 +7,11 @@
 //! `tauminus-avatar 1 failed <unix ms>`, then the image bytes for `ok`. The
 //! file name is `gh-` and the owner, a checked GitHub login in lower case,
 //! so it is never a path, and never a Windows device name such as `com1`.
-//! A file that is too large, does not parse or holds bytes that are not an
-//! image reads as missing, which costs one fetch. A write
+//! A file that is too large or whose header does not parse reads as
+//! missing, which costs one fetch. An `ok` file whose image no longer
+//! passes [`AvatarImage::check`], such as one an earlier build kept after
+//! sniffing its first bytes only, reads as a failure at its time: never
+//! shown, and fetched again once that time is an hour old. A write
 //! goes to a temporary file that is renamed over the old one, so a crash
 //! leaves the old entry or the new one.
 
@@ -61,7 +64,7 @@ fn decode(bytes: &[u8]) -> Option<CachedAvatar> {
     let fetched_ms = ms.parse().ok()?;
     let body = &bytes[end + 1..];
     let image = match state {
-        "ok" => Some(Arc::new(AvatarImage::check(body.to_vec())?)),
+        "ok" => AvatarImage::check(body.to_vec()).map(Arc::new),
         "failed" if body.is_empty() => None,
         _ => return None,
     };
@@ -158,7 +161,6 @@ mod tests {
         let cache = DiskAvatarCache::new(dir.clone());
         for (name, bytes) in [
             ("a", b"not a cache file".to_vec()),
-            ("b", b"tauminus-avatar 1 ok 5\nGIF89a".to_vec()),
             ("c", b"tauminus-avatar 1 failed 5\nextra".to_vec()),
             ("d", b"tauminus-avatar 1 ok x\n\x89PNG\r\n\x1a\n".to_vec()),
             ("e", b"tauminus-avatar 2 ok 5\n\x89PNG\r\n\x1a\n".to_vec()),
@@ -182,6 +184,33 @@ mod tests {
             )
             .await;
         assert!(dir.join("gh-com1.avatar").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_kept_image_that_does_not_decode_reads_as_a_failure_at_its_time() {
+        let dir = dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = DiskAvatarCache::new(dir.clone());
+        // Kept by a build that only sniffed the first bytes, or not an
+        // image at all.
+        for (name, body) in [
+            ("sig", &b"\x89PNG\r\n\x1a\n"[..]),
+            ("cut", &PNG[..PNG.len() - 13]),
+            ("gif", b"GIF89a"),
+        ] {
+            let mut file = b"tauminus-avatar 1 ok 5\n".to_vec();
+            file.extend_from_slice(body);
+            std::fs::write(dir.join(format!("gh-{name}.avatar")), file).unwrap();
+            assert_eq!(
+                cache.load(&owner(name)).await,
+                Some(CachedAvatar {
+                    fetched_ms: 5,
+                    image: None,
+                }),
+                "{name}"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
