@@ -95,6 +95,13 @@ describe("ProjectIcon", () => {
       expect(after.img?.getAttribute("src")).toBe(PNG);
       const folder = screen.container.querySelector('[data-icon="folder"]');
       expect(folder?.getAttribute("class")).toContain("invisible");
+      // Off, then on with the same bytes: the new <img> waits for its own load.
+      store.setEnabled(false);
+      await expect.poll(() => icons(screen, ids.api).marks).toEqual(["github"]);
+      store.setEnabled(true);
+      await expect.poll(() => atLoad.length).toBe(2);
+      expect(atLoad[1]).toEqual({ folderHidden: false, opacity: "0" });
+      await expect.poll(() => icons(screen, ids.api).avatar).toBe("loaded");
     } finally {
       document.removeEventListener("load", onLoad, true);
     }

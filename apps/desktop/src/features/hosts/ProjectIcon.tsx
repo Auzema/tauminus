@@ -40,8 +40,7 @@ function StoredIcon({ store, id, path }: { store: AvatarStore; id: string; path:
   const snapshot = useSyncExternalStore(store.subscribe, () => store.snapshot(id, path));
   // After every render: the store asks only for what is missing or stale.
   useEffect(() => store.request(id, path));
-  // The image that loaded, or that failed to; a new image starts over.
-  const [loaded, setLoaded] = useState<string | undefined>();
+  // An image that failed to decode stays failed: the same bytes fail again.
   const [broken, setBroken] = useState<string | undefined>();
 
   const { enabled, forge, image } = snapshot;
@@ -54,7 +53,14 @@ function StoredIcon({ store, id, path }: { store: AvatarStore; id: string; path:
   if (typeof image !== "string" || !image.startsWith("data:image/") || image === broken) {
     return <Folder className="shrink-0 text-muted" data-icon="folder" />;
   }
-  const shown = loaded === image;
+  // Keyed by the image: a new image, or the same one mounted again after the
+  // setting went off and on, waits for its own load event.
+  return <Avatar key={image} image={image} onBroken={setBroken} />;
+}
+
+/** The folder icon until this `<img>` has loaded, then the image. */
+function Avatar({ image, onBroken }: { image: string; onBroken: (image: string) => void }) {
+  const [shown, setShown] = useState(false);
   return (
     <span
       data-avatar={shown ? "loaded" : "loading"}
@@ -70,8 +76,8 @@ function StoredIcon({ store, id, path }: { store: AvatarStore; id: string; path:
         width={16}
         height={16}
         draggable={false}
-        onLoad={() => setLoaded(image)}
-        onError={() => setBroken(image)}
+        onLoad={() => setShown(true)}
+        onError={() => onBroken(image)}
         className={cx(
           "col-start-1 row-start-1 size-4 rounded-xs object-cover transition-opacity",
           shown ? "opacity-100" : "opacity-0",
