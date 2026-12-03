@@ -420,6 +420,135 @@ describe("ProjectDialog", () => {
     await expect.element(pathField()).toHaveValue("C:\\Srv\\App");
   });
 
+  it("marks a Windows folder that belongs to a project and became unreadable, and keeps Open it for an open one", async () => {
+    const { app, web, projects } = await setup({
+      windows: true,
+      folders: (host) => [{ host, path: "C:\\Srv\\Locked", problem: "unreadable" }],
+    });
+    // Two projects whose folders the listing shows unmarked.
+    projects.setFolder({ host: web, path: "C:\\Srv\\Locked" });
+    await projects.add({ host: web, path: "C:\\Srv\\Locked", name: "locked" });
+    projects.setFolder({ host: web, path: "C:\\Srv\\Locked", problem: "unreadable" });
+    await projects.add({ host: web, path: "C:\\Srv\\App", name: "app" });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("C:\\Srv")).toBeVisible();
+    // In use and open: the folder is picked and Open it is offered.
+    await option("App").click();
+    await expect.element(pathField()).toHaveValue("C:\\Srv\\App");
+    await expect.element(page.getByRole("button", { name: "Open it" })).toBeVisible();
+    // In use and unreadable: the check says so before the row is picked.
+    const locked = option("Locked");
+    await locked.click();
+    await expect.element(locked).toHaveAttribute("aria-disabled", "true");
+    await expect.element(locked).toHaveAccessibleDescription("the folder cannot be read");
+    await expect.element(pathField()).toHaveValue("C:\\Srv\\App");
+  });
+
+  describe("a row check that is still out when the user moves on", () => {
+    /** Holds the check of the row picked, which Windows asks before it picks. */
+    function held() {
+      const waiting: (() => void)[] = [];
+      return {
+        waiting,
+        wrap: (client: ProjectsClient): ProjectsClient => ({
+          ...client,
+          checkPath: async (target, text) => {
+            const view = await client.checkPath(target, text);
+            if (target.kind !== "host" || text !== "C:\\Srv\\App" || waiting.length > 0) {
+              return view;
+            }
+            return new Promise<typeof view>((resolve) => waiting.push(() => resolve(view)));
+          },
+        }),
+      };
+    }
+
+    it("keeps a path typed meanwhile", async () => {
+      const hold = held();
+      const { app, web } = await setup({ windows: true, wrap: hold.wrap });
+      await open(app, { kind: "add", host: web });
+      await expect.element(folders("C:\\Srv")).toBeVisible();
+      await option("App").click();
+      await expect.poll(() => hold.waiting.length).toBe(1);
+      await pathField().fill("C:\\Srv\\Typed");
+      hold.waiting[0]?.();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect.element(pathField()).toHaveValue("C:\\Srv\\Typed");
+    });
+
+    it("keeps This folder picked meanwhile", async () => {
+      const hold = held();
+      const { app, web } = await setup({ windows: true, wrap: hold.wrap });
+      await open(app, { kind: "add", host: web });
+      await expect.element(folders("C:\\Srv")).toBeVisible();
+      await option("App").click();
+      await expect.poll(() => hold.waiting.length).toBe(1);
+      await option("This folder").click();
+      await expect.element(pathField()).toHaveValue("C:\\Srv");
+      hold.waiting[0]?.();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect.element(pathField()).toHaveValue("C:\\Srv");
+    });
+
+    it("keeps the folder opened meanwhile", async () => {
+      const hold = held();
+      const { app, web } = await setup({ windows: true, wrap: hold.wrap });
+      await open(app, { kind: "add", host: web });
+      await expect.element(folders("C:\\Srv")).toBeVisible();
+      await option("App").click();
+      await expect.poll(() => hold.waiting.length).toBe(1);
+      // From the keyboard: a click would pick a row and end the check itself.
+      option("api").element().focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(folders("C:\\Srv\\api")).toBeVisible();
+      await expect.element(pathField()).toHaveValue("C:\\Srv\\api");
+      hold.waiting[0]?.();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect.element(pathField()).toHaveValue("C:\\Srv\\api");
+    });
+
+    it("does not reach the dialog of another host", async () => {
+      const hold = held();
+      const { app, web } = await setup({ windows: true, wrap: hold.wrap });
+      await open(app, { kind: "add", host: web });
+      await expect.element(folders("C:\\Srv")).toBeVisible();
+      await option("App").click();
+      await expect.poll(() => hold.waiting.length).toBe(1);
+      await page.getByRole("button", { name: "Host" }).click();
+      await page.getByRole("option", { name: "This computer" }).click();
+      await expect.element(folders("/home/me")).toBeVisible();
+      hold.waiting[0]?.();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Nothing was picked on this computer: the other host's folder did not arrive.
+      await expect.element(pathField()).toHaveValue("");
+    });
+  });
+
+  it("offers Reconnect when the path check finds a listed host disconnected", async () => {
+    const { app, web, projects } = await setup();
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await expect.element(option("app")).toBeVisible();
+    // The host drops after its folders loaded. The listing is not asked
+    // again: only the path check notices.
+    projects.setReachable(web, false);
+    await pathField().fill("/srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    const reconnect = page.getByRole("button", { name: "Reconnect" });
+    await expect.element(reconnect).toBeVisible();
+    // The old listing gives way to it.
+    await expect.element(option("app")).not.toBeInTheDocument();
+    projects.setReachable(web, true);
+    await reconnect.click();
+    await expect.element(folders("/srv")).toBeVisible();
+    await expect.element(option("app")).toBeVisible();
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+  });
+
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
     const { app } = await setup({
       wrap: (client) => ({

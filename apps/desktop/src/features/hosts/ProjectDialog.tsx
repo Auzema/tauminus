@@ -269,6 +269,16 @@ function FolderDialog({
         ? current.words.error
         : undefined);
   const takenBy = current?.words.kind === "taken" ? current.words.project : undefined;
+  // The check of the path in the field found the saved host disconnected,
+  // maybe after its folders were listed: the browser offers Reconnect.
+  const disconnected =
+    host !== null &&
+    answer !== undefined &&
+    "view" in answer &&
+    answer.view.kind === "problem" &&
+    answer.view.problem.kind === "unreachable"
+      ? answer.view.problem.message
+      : undefined;
 
   const reason = telnet
     ? TELNET_NO_FOLDERS
@@ -415,6 +425,7 @@ function FolderDialog({
               selected={okPath ?? text}
               typed={() => typing.current}
               connect={host === null ? null : connect}
+              offline={disconnected}
               onListed={(view, navigated) => {
                 setListed(view.family);
                 if (navigated) pick(view.path);
@@ -519,6 +530,7 @@ function FolderBrowser({
   selected,
   typed,
   connect,
+  offline,
   onListed,
   onPick,
 }: {
@@ -532,6 +544,8 @@ function FolderBrowser({
   typed: () => number;
   /** Logs in to the saved host, asking what it needs; `null` on This computer. */
   connect: ((host: string) => Promise<void>) | null;
+  /** Why the path check found the host disconnected, after the folders were listed. */
+  offline: string | undefined;
   /** `navigated`: the user opened this folder and typed nothing since. */
   onListed: (view: BrowseView, navigated: boolean) => void;
   onPick: (path: string) => void;
@@ -562,6 +576,8 @@ function FolderBrowser({
 
   function load(path: string | null, navigated: boolean, fallback: boolean): void {
     const ask = ++asked.current;
+    // Moving to another folder ends a row check still out.
+    picking.current += 1;
     const edits = typed();
     // Focus follows the listing only while it stays in the list: a user who
     // moved to the path field and types there keeps the caret.
@@ -611,6 +627,8 @@ function FolderBrowser({
     openFirst();
     return () => {
       asked.current += 1;
+      // A row check still out must not reach the dialog of another host.
+      picking.current += 1;
     };
   }, []);
 
@@ -630,16 +648,22 @@ function FolderBrowser({
     );
   };
 
-  if (listing.kind === "offline") {
+  // A listing that was fine when it loaded is stale once the host is found
+  // disconnected: it gives way to the same Reconnect a failed listing shows.
+  const shown: Listing =
+    offline !== undefined && listing.kind === "ready"
+      ? { kind: "offline", at: listing.view.path, message: offline }
+      : listing;
+  if (shown.kind === "offline") {
     return (
       <div className="flex items-center gap-2 rounded-lg border border-line bg-surface-2 p-3 text-muted">
         <Offline className="shrink-0" />
         <p role="alert" className="flex-1">
-          {listing.connecting
+          {shown.connecting
             ? `Connecting to ${hostLabel}…`
-            : `Cannot browse folders on ${hostLabel}: ${listing.message}`}
+            : `Cannot browse folders on ${hostLabel}: ${shown.message}`}
         </p>
-        <Button size="sm" busy={listing.connecting ?? false} onClick={() => reconnect(listing.at)}>
+        <Button size="sm" busy={shown.connecting ?? false} onClick={() => reconnect(shown.at)}>
           Reconnect
         </Button>
       </div>
@@ -668,15 +692,25 @@ function FolderBrowser({
   const keys = uniqueKeys(folders.map((folder) => folder.name));
   const count = folders.length + (view ? 1 : 0);
 
+  // A pick that needs no check, such as This folder: it too ends one out.
+  const choose = (path: string) => {
+    picking.current += 1;
+    onPick(path);
+  };
+
   const pick = (path: string) => {
     const ask = ++picking.current;
+    const edits = typed();
     if (view?.family !== "windows" || opened.current.has(path)) {
       onPick(path);
       return;
     }
+    // A reply lands only while nothing newer happened: a later pick, a
+    // typed edit, another folder opened, or the browser unmounted.
+    const current = () => ask === picking.current && typed() === edits;
     store.checkPath({ kind: "host", host }, path).then(
       (result) => {
-        if (ask !== picking.current) return;
+        if (!current()) return;
         if (result.kind === "problem" && result.problem.kind === "unreadable") {
           const reason = result.problem.message;
           setRefused((was) => new Map(was).set(path, reason));
@@ -687,7 +721,7 @@ function FolderBrowser({
       },
       () => {
         // The path field's own check says why it could not be asked.
-        if (ask === picking.current) onPick(path);
+        if (current()) onPick(path);
       },
     );
   };
@@ -709,7 +743,7 @@ function FolderBrowser({
     if (path === null) return;
     if (index > 0 && event.target instanceof Element && event.target.closest("[data-open]")) {
       go(path, true);
-    } else if (index === 0) onPick(path);
+    } else if (index === 0) choose(path);
     else pick(path);
   };
   const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
@@ -742,12 +776,12 @@ function FolderBrowser({
         return move(count - 1);
       case " ":
         event.preventDefault();
-        if (active === 0) onPick(view.path);
+        if (active === 0) choose(view.path);
         else if (usable) pick(usable);
         return;
       case "Enter":
         event.preventDefault();
-        if (active === 0) onPick(view.path);
+        if (active === 0) choose(view.path);
         else if (usable) go(usable, true);
         return;
       case "Backspace":
