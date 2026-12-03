@@ -155,6 +155,8 @@ fn flags_each_rule() {
         ("$CMD -rf /", "opaque"),
         ("echo ${x:-$(rm -rf /)}", "recursive-delete"),
         ("echo $(( $(reboot) + 1 ))", "power-off"),
+        ("unshare reboot", "power-off"),
+        ("xvfb-run reboot", "power-off"),
     ];
     for (line, rule) in cases {
         assert!(rules(line).contains(&rule), "{line:?}: {:?}", rules(line));
@@ -1079,6 +1081,26 @@ fn agent_launches_are_flagged() {
         "echo x | xargs claude -p",
         "export CLAUDE_CONFIG_DIR=/tmp/c",
         "CODEX_HOME=/tmp/c codex exec x",
+        // Options before a runner's subcommand, and a package's command.
+        "pnpm --silent dlx @openai/codex",
+        "pnpm --filter web exec claude -p x",
+        "yarn codex exec x",
+        "python3 -m aider --yes",
+        "python -maider.main --yes",
+        // Wrappers that run the rest of the line.
+        "unshare claude -p x",
+        "dbus-run-session claude -p x",
+        "xvfb-run claude -p x",
+        "faketime now claude -p x",
+        "chpst claude -p x",
+        // Settings set without an assignment word.
+        "tmux setenv -g CLAUDE_CONFIG_DIR /tmp/c",
+        "tmux set-environment CODEX_HOME /tmp/c",
+        "tmux new -e CLAUDE_CONFIG_DIR=/tmp/c",
+        "read CLAUDE_CONFIG_DIR <<< /tmp/c; export CLAUDE_CONFIG_DIR",
+        "export CODEX_HOME",
+        "declare -x CLAUDE_CONFIG_DIR",
+        "printf -v CODEX_HOME /tmp/c",
     ] {
         assert!(
             rules(line).contains(&"agent-launch"),
@@ -1093,6 +1115,12 @@ fn agent_launches_are_flagged() {
         "echo claude",
         "grep -r gemini src",
         "npx prettier --write .",
+        "pnpm --silent dlx prettier .",
+        "yarn build",
+        "python3 -m http.server",
+        "tmux setenv -g EDITOR vim",
+        "export PATH",
+        "printf '%s' CODEX_HOME",
         "cat amp.txt",
         "git commit -m 'ask claude'",
     ] {

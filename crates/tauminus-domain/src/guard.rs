@@ -1438,6 +1438,12 @@ const RUNNERS: &[&str] = &[
     "chroot",
     "systemd-run",
     "ip",
+    "unshare",
+    "runuser",
+    "dbus-run-session",
+    "xvfb-run",
+    "faketime",
+    "chpst",
 ];
 
 /// The forms of the command `words` that deny patterns match besides the
@@ -1556,25 +1562,63 @@ const AGENTS: &[&str] = &[
 /// Variables that point an agent's CLI at another settings folder.
 const AGENT_SETTINGS: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 
-/// Whether `words` starts an agent's CLI: by name (`claude`, `codex`), or
-/// through a package runner (`npx @anthropic-ai/claude-code`,
-/// `pnpm dlx @openai/codex`, `uvx aider-chat`). Case is folded, since macOS
-/// finds `Claude` as `claude`. O(n) over the words.
+/// Whether `words` starts an agent's CLI or points a later launch at other
+/// settings:
+///
+/// - by name (`claude`, `codex`), or through a package runner, options
+///   before its subcommand skipped (`npx @anthropic-ai/claude-code`,
+///   `pnpm --silent dlx @openai/codex`, `yarn codex`, `uvx aider-chat`);
+/// - as a Python module (`python3 -m aider`);
+/// - by naming one of [`AGENT_SETTINGS`] to a builtin that sets or exports
+///   it without an assignment word (`read CLAUDE_CONFIG_DIR <<< /tmp/c`,
+///   `export CLAUDE_CONFIG_DIR`, `printf -v CODEX_HOME`), or to tmux
+///   (`tmux setenv -g CLAUDE_CONFIG_DIR /tmp/c`).
+///
+/// Case is folded, since macOS finds `Claude` as `claude`. O(n) over the
+/// words.
 fn launches_agent(words: &[Word]) -> bool {
     let name = basename(&words[0].text).to_ascii_lowercase();
     if AGENTS.contains(&name.as_str()) {
         return true;
     }
-    let second = words.get(1).map(|w| w.text.as_str());
-    let packages = match (name.as_str(), second) {
-        ("npx" | "bunx" | "pnpx" | "uvx", _) => &words[1..],
-        ("pnpm" | "yarn", Some("dlx"))
-        | ("npm", Some("exec" | "x"))
-        | ("bun", Some("x"))
-        | ("pipx", Some("run")) => &words[2..],
-        _ => return false,
+    let args = &words[1..];
+    let setting = |w: &Word| {
+        AGENT_SETTINGS.iter().any(|s| {
+            w.text
+                .strip_prefix(s)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        })
     };
-    packages.iter().any(|word| {
+    match name.as_str() {
+        "export" | "declare" | "typeset" | "local" | "readonly" | "read" | "tmux" => {
+            return args.iter().any(setting);
+        }
+        // `printf -v CODEX_HOME /tmp/c`, `printf -vCODEX_HOME /tmp/c`.
+        "printf" => {
+            return args.iter().enumerate().any(|(at, w)| {
+                (at > 0 && args[at - 1].text == "-v" && setting(w))
+                    || w.text
+                        .strip_prefix("-v")
+                        .is_some_and(|v| AGENT_SETTINGS.contains(&v))
+            });
+        }
+        _ => {}
+    }
+    if name.starts_with("python") {
+        // `python3 -m aider`, `python -maider.main`.
+        return args.iter().enumerate().any(|(at, w)| {
+            let module = if w.text == "-m" {
+                args.get(at + 1).map(|w| w.text.as_str())
+            } else {
+                w.text.strip_prefix("-m").filter(|m| !m.is_empty())
+            };
+            module.is_some_and(|m| {
+                let top = m.split('.').next().unwrap_or(m).to_ascii_lowercase();
+                AGENTS.contains(&top.replace('_', "-").as_str())
+            })
+        });
+    }
+    let is_package = |word: &Word| {
         // `--package=@openai/codex`, `@anthropic-ai/claude-code@latest`.
         let text = word.text.rsplit('=').next().unwrap_or(&word.text);
         let text = text.to_ascii_lowercase();
@@ -1584,7 +1628,35 @@ fn launches_agent(words: &[Word]) -> bool {
         };
         let package = unscoped.split('@').next().unwrap_or(unscoped);
         AGENTS.contains(&package)
-    })
+    };
+    let runs: &[&str] = match name.as_str() {
+        "npx" | "bunx" | "pnpx" | "uvx" => return args.iter().any(is_package),
+        "pnpm" | "yarn" => &["dlx", "exec", "run"],
+        "npm" => &["exec", "x"],
+        "bun" => &["x", "run"],
+        "pipx" => &["run"],
+        _ => return false,
+    };
+    // The subcommand is the first word that is not an option, or the word
+    // after an option's value: `pnpm --filter web dlx codex`.
+    let option = |w: &Word| w.text.starts_with('-') && w.text.len() > 1;
+    for (at, word) in args.iter().enumerate() {
+        if option(word) {
+            continue;
+        }
+        if runs.contains(&word.text.as_str()) {
+            return args[at + 1..].iter().any(is_package);
+        }
+        // `yarn codex exec x` runs the package's command.
+        if matches!(name.as_str(), "pnpm" | "yarn") && is_package(word) {
+            return true;
+        }
+        let after_option = at > 0 && option(&args[at - 1]) && !args[at - 1].text.contains('=');
+        if !after_option {
+            break;
+        }
+    }
+    false
 }
 
 /// Global options of kubectl that take a value as the next word.
