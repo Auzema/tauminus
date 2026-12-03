@@ -83,11 +83,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_LINKS: usize = 256;
 const LINK_STATS: usize = 16;
 /// What the folder check script prints: the folder can be entered and read.
-const CHECK_OK: &str = "tauminus:ok";
+const CHECK_OK: &str = "tauminus-folder-check:ok";
 /// What it prints when `cd` into the folder fails.
-const CHECK_NO_SEARCH: &str = "tauminus:no-search";
+const CHECK_NO_SEARCH: &str = "tauminus-folder-check:no-search";
 /// What it prints when the folder can be entered but not read.
-const CHECK_NO_READ: &str = "tauminus:no-read";
+const CHECK_NO_READ: &str = "tauminus-folder-check:no-read";
 /// How long a connection this adapter opened stays open without use.
 pub(crate) const HOLD_IDLE: Duration = Duration::from_secs(300);
 
@@ -538,8 +538,11 @@ impl SshHosts {
             // exit status: an account restricted to internal-sftp can have
             // its shell request rejected with a status while SFTP lists the
             // folder. The script always exits 0 and prints one marker line
-            // ([`CHECK_OK`], [`CHECK_NO_SEARCH`] or [`CHECK_NO_READ`]); any
-            // other result, or no result, leaves SFTP to decide.
+            // ([`CHECK_OK`], [`CHECK_NO_SEARCH`] or [`CHECK_NO_READ`]). A
+            // login banner or an rc file can print lines of its own, before
+            // the script or after it, so the marker is read as a line by
+            // itself, the last one wins, and any other output is ignored.
+            // No marker leaves SFTP to decide.
             let command = format!(
                 "sh -c 'if cd -- \"$1\" 2>/dev/null; then if test -r .; then echo {CHECK_OK}; \
                  else echo {CHECK_NO_READ}; fi; else echo {CHECK_NO_SEARCH}; fi' sh {}",
@@ -556,13 +559,13 @@ impl SshHosts {
             .await
                 && out.code == Some(0)
             {
-                match String::from_utf8_lossy(&out.stdout).trim() {
-                    CHECK_NO_SEARCH => {
+                match check_marker(&String::from_utf8_lossy(&out.stdout)) {
+                    Some(CHECK_NO_SEARCH) => {
                         return Err(FolderProblem::Unreadable(
                             "the folder cannot be entered (no search permission)".to_owned(),
                         ));
                     }
-                    CHECK_NO_READ => {
+                    Some(CHECK_NO_READ) => {
                         return Err(FolderProblem::Unreadable(
                             "the folder cannot be read (no read permission)".to_owned(),
                         ));
@@ -1079,6 +1082,18 @@ impl SshHosts {
         )
         .await
     }
+}
+
+/// The result line of the folder check in `stdout`: the last line that is
+/// exactly one of the markers, whatever else the shell printed. A marker
+/// inside a longer line is part of that line and does not count.
+fn check_marker(stdout: &str) -> Option<&'static str> {
+    stdout.lines().rev().find_map(|line| match line.trim() {
+        CHECK_OK => Some(CHECK_OK),
+        CHECK_NO_SEARCH => Some(CHECK_NO_SEARCH),
+        CHECK_NO_READ => Some(CHECK_NO_READ),
+        _ => None,
+    })
 }
 
 /// `sh -c 'exec "$@" 2>/dev/null' sh env [-u NAME] [NAME=value] argv...`:

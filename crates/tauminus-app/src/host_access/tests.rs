@@ -692,7 +692,7 @@ async fn a_folder_the_shell_enters_but_sftp_cannot_open_is_unreadable() {
     let r = connected().await;
     // The shell may enter and read it; SFTP, which the browser lists
     // through, refuses it (a chroot, a ForceCommand, an ACL on sftp-server).
-    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:ok\n", 0));
     r.dir("/srv/api");
     r.conn
         .sftp
@@ -722,7 +722,7 @@ async fn a_folder_the_shell_enters_but_sftp_cannot_open_is_unreadable() {
 #[tokio::test]
 async fn a_folder_is_missing_a_file_unreadable_or_fine() {
     let r = connected().await;
-    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:ok\n", 0));
     r.dir("/srv/api");
     let p = path(OsFamily::Posix, "/srv/api");
     assert_eq!(r.hosts.probe(&r.web, &p).await, Ok(()));
@@ -764,13 +764,13 @@ async fn a_folder_is_missing_a_file_unreadable_or_fine() {
 
 /// The folder check as it is sent, up to the quoted path.
 const CHECK: &str = "sh -c 'if cd -- \"$1\" 2>/dev/null; then if test -r .; then echo \
-     tauminus:ok; else echo tauminus:no-read; fi; else echo tauminus:no-search; fi' sh";
+     tauminus-folder-check:ok; else echo tauminus-folder-check:no-read; fi; else echo tauminus-folder-check:no-search; fi' sh";
 
 #[tokio::test]
 async fn a_folder_that_lists_but_cannot_be_entered_is_unreadable() {
     let r = connected().await;
     r.dir("/srv/noexec");
-    r.reply("cd --", Reply::Out("tauminus:no-search\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:no-search\n", 0));
     let out = r
         .hosts
         .probe(&r.web, &path(OsFamily::Posix, "/srv/noexec"))
@@ -798,7 +798,7 @@ async fn only_a_marker_the_check_prints_is_a_permission_denial() {
     // A status alone says nothing, even with a marker on it.
     let r = connected().await;
     r.dir("/srv/child");
-    r.reply("cd --", Reply::Out("tauminus:no-search\n", 1));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:no-search\n", 1));
     assert_eq!(probe_posix(&r, "/srv/child").await, Ok(()));
     // An unrecognizable result from a script that ran leaves SFTP to decide,
     // and SFTP can still refuse.
@@ -818,8 +818,8 @@ async fn only_a_marker_the_check_prints_is_a_permission_denial() {
     ));
     // The real denials, each from its marker.
     for (marker, said) in [
-        ("tauminus:no-search\n", "search"),
-        ("tauminus:no-read\n", "read"),
+        ("tauminus-folder-check:no-search\n", "search"),
+        ("tauminus-folder-check:no-read\n", "read"),
     ] {
         let r = connected().await;
         r.dir("/srv/child");
@@ -829,6 +829,49 @@ async fn only_a_marker_the_check_prints_is_a_permission_denial() {
             Err(FolderProblem::Unreadable(why)) if why.contains(said)
         ));
     }
+}
+
+/// Whether the folder check, whose shell printed `out`, calls /srv/child
+/// unreadable while SFTP lists it.
+async fn denied_when_the_shell_prints(out: &'static str) -> bool {
+    let r = connected().await;
+    r.dir("/srv/child");
+    r.reply("cd --", Reply::Out(out, 0));
+    matches!(
+        probe_posix(&r, "/srv/child").await,
+        Err(FolderProblem::Unreadable(_))
+    )
+}
+
+#[tokio::test]
+async fn the_marker_is_read_as_the_last_line_among_whatever_the_shell_printed() {
+    // A banner before the denial: SFTP would list the folder, the denial counts.
+    assert!(
+        denied_when_the_shell_prints(
+            "Welcome to web\nLast login: today\ntauminus-folder-check:no-search\n"
+        )
+        .await
+    );
+    // A banner after it, from an rc file, does not hide it either.
+    assert!(denied_when_the_shell_prints("tauminus-folder-check:no-read\nbye\n").await);
+    // A banner and no marker: SFTP decides, and it lists the folder.
+    assert!(!denied_when_the_shell_prints("Welcome to web\nmotd\n").await);
+    // Marker text inside a longer line is part of that line.
+    assert!(
+        !denied_when_the_shell_prints("note: tauminus-folder-check:no-search was printed\n").await
+    );
+    assert!(!denied_when_the_shell_prints("tauminus-folder-check:no-search too\n").await);
+    // Two markers: the last one wins, either way round.
+    assert!(
+        !denied_when_the_shell_prints(
+            "tauminus-folder-check:no-search\ntauminus-folder-check:ok\n"
+        )
+        .await
+    );
+    assert!(
+        denied_when_the_shell_prints("tauminus-folder-check:ok\ntauminus-folder-check:no-read\n")
+            .await
+    );
 }
 
 #[tokio::test]
@@ -848,7 +891,7 @@ async fn an_sftp_only_account_skips_the_enter_check() {
 async fn a_path_with_a_quote_reaches_the_shell_as_one_word() {
     let r = connected().await;
     r.dir("/srv/it's");
-    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:ok\n", 0));
     r.hosts
         .probe(&r.web, &path(OsFamily::Posix, "/srv/it's"))
         .await
@@ -1504,7 +1547,7 @@ impl ProjectStore for MemoryProjects {
 async fn a_project_is_added_on_a_saved_host_end_to_end() {
     let r = connected().await;
     r.dir("/srv/api");
-    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:ok\n", 0));
     r.reply("rev-parse", Reply::Out("/srv/api\n", 0));
     r.reply("symbolic-ref", Reply::Out("main\n", 0));
     let book = Arc::new(
@@ -1601,7 +1644,7 @@ async fn an_add_whose_git_never_answers_still_ends_saved_with_no_git() {
     let r = connected().await;
     r.dir("/srv/api");
     // The folder check passes; both git calls then stall at the channel.
-    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:ok\n", 0));
     // The cd check's channel opens; the two git channels never do.
     r.conn.normal_opens.store(1, Ordering::SeqCst);
     r.conn.set_mode(OpenMode::Stall);
@@ -2234,7 +2277,7 @@ async fn a_command_word_with_a_control_character_is_refused_before_it_is_sent() 
 async fn a_path_ending_in_a_backslash_stays_one_word_in_the_enter_check() {
     let r = connected().await;
     r.dir("/srv/a\\");
-    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:ok\n", 0));
     r.hosts
         .probe(&r.web, &path(OsFamily::Posix, "/srv/a\\"))
         .await
