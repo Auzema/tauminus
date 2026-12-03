@@ -202,6 +202,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         sync::sync_choose_folder::<tauri::Wry>,
         settings::settings_list,
         settings::settings_set,
+        settings::settings_set_if,
         settings::settings_reset,
         settings::settings_override,
         settings::settings_clear_override,
