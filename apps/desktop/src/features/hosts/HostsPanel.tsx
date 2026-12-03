@@ -86,7 +86,10 @@ export function HostsPanel({
     shell.workspace.getSnapshot,
   );
   // Picking a project with no tab changes the shell's state, not the workspace's.
-  const { pickedProject, addingHost } = useSyncExternalStore(shell.subscribe, shell.getState);
+  const { pickedProject, addingHost, treeFocus } = useSyncExternalStore(
+    shell.subscribe,
+    shell.getState,
+  );
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Editing | undefined>();
   const [cloud, setCloud] = useState(false);
@@ -132,6 +135,14 @@ export function HostsPanel({
     addFromRail.current = true;
     setEditing({ kind: "host", host: undefined });
   }, [addingHost]);
+  // The tree was asked to take the keyboard as it showed: its search does.
+  const search = useRef<HTMLInputElement>(null);
+  const focusSeen = useRef(treeFocus);
+  useEffect(() => {
+    if (treeFocus === focusSeen.current) return;
+    focusSeen.current = treeFocus;
+    if (search.current?.isConnected) search.current.focus();
+  }, [treeFocus]);
   const closeEditor = () => {
     setEditing(undefined);
     if (addFromRail.current) {
@@ -249,6 +260,7 @@ export function HostsPanel({
       <div className="relative px-2.5 pb-2">
         <Search className="pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-[calc(50%+4px)] text-faint" />
         <input
+          ref={search}
           type="search"
           data-autofocus
           aria-label="Search hosts"

@@ -115,6 +115,11 @@ interface ShellState {
    */
   addingHost: boolean;
   /**
+   * Bumped when the tree should take the keyboard as it shows, such as
+   * after Pin on a rail flyout whose button went away. Never saved.
+   */
+  treeFocus: number;
+  /**
    * The project picked in the host tree that has no tab to show; unset,
    * the active tab's project is the selected one. Never saved.
    */
@@ -338,6 +343,7 @@ export class AppShell {
       frameMode: "wide",
       navSheet: false,
       addingHost: false,
+      treeFocus: 0,
       pickedProject: undefined,
       pickedHost: undefined,
       closing: undefined,
@@ -1697,11 +1703,13 @@ export class AppShell {
 
   /**
    * Shows the tree where the user sees it: the sheet of a narrow window,
-   * which saves nothing, else the docked tree, which is saved.
+   * which saves nothing, else the docked tree, which is saved. With
+   * `focus`, the tree's search takes the keyboard.
    */
-  showTree(): void {
+  showTree(focus = false): void {
     if (this.#state.frameMode === "narrow") this.setNavSheet(true);
     else this.setSidebarForm("tree");
+    if (focus) this.#set({ ...this.#state, treeFocus: this.#state.treeFocus + 1 });
   }
 
   /**

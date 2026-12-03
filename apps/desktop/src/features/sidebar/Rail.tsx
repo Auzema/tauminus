@@ -317,7 +317,8 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           }}
           onPin={() => {
             close(false);
-            shell.showTree();
+            // The rail goes away with the flyout's button: the tree's search takes the keyboard.
+            shell.showTree(true);
           }}
           onClose={close}
           onFocusLost={focusFirst}

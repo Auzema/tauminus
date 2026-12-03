@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
-import { composing, LAYER_ATTR, trapTab } from "@/design/focus.ts";
+import { composing, trapTab } from "@/design/focus.ts";
 import { Folder, PanelLeft, TerminalMark, Warning } from "@/design/icons.tsx";
 import { EDGE, clampToWindow } from "@/design/position.ts";
 import type { HostNode } from "@/features/hosts/host-tree.ts";
@@ -107,14 +107,25 @@ export function HostFlyout({
   const close = useEffectEvent((refocus: boolean) => onClose(refocus));
   const lost = useEffectEvent(() => onFocusLost?.());
 
+  // The flyout is non-modal and adds no layer, so app shortcuts still run
+  // while it shows. It closes once a press or the keyboard goes elsewhere,
+  // such as into a palette a shortcut opened.
   useEffect(() => {
+    const root = ref.current;
+    const outside = (t: EventTarget | null) =>
+      t instanceof Node && !root?.contains(t) && !opener.contains(t);
     const away = (e: PointerEvent) => {
-      const t = e.target;
-      if (t instanceof Node && (ref.current?.contains(t) || opener.contains(t))) return;
-      close(false);
+      if (outside(e.target)) close(false);
+    };
+    const left = (e: FocusEvent) => {
+      if (outside(e.relatedTarget)) close(false);
     };
     document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
+    root?.addEventListener("focusout", left);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      root?.removeEventListener("focusout", left);
+    };
   }, [opener]);
 
   // Keys go to the dialog's own listener: Escape, Tab kept inside, and
@@ -151,7 +162,6 @@ export function HostFlyout({
       className="tm-flyout"
       tabIndex={-1}
       style={{ left: 0, top: 0, width: FLYOUT_WIDTH, visibility: "hidden" }}
-      {...{ [LAYER_ATTR]: "" }}
     >
       <div className="tm-flyout-head">
         {host.gone !== undefined && <Warning className="shrink-0 text-error" />}

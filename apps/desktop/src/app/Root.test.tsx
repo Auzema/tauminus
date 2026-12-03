@@ -26,6 +26,7 @@ const bar = () => document.querySelector('footer[aria-label="Status bar"]')?.tex
 const name = () => document.querySelector<HTMLInputElement>("dialog[open] input[required]");
 const dock = () => document.querySelector('aside[aria-label="Hosts"]');
 const rail = () => document.querySelector('nav[aria-label="Hosts (collapsed)"]');
+const openFlyout = () => document.querySelector("dialog.tm-flyout");
 const query = () =>
   document.querySelector<HTMLInputElement>('input[aria-label="Search hosts"]')?.value;
 
@@ -321,6 +322,66 @@ describe("Root", () => {
     }
     await userEvent.keyboard("{Escape}");
     await vi.waitFor(() => expect(document.activeElement).toBe(local.element()));
+  });
+
+  it("gives the tree's search the keyboard when Pin on a flyout is pressed by key", async () => {
+    const app = shell();
+    app.setSidebar({ form: "rail", width: 256 });
+    app.workspace.newTab(HOME_TERMINAL);
+    const view = await render(
+      <div style={{ width: 1200, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
+    await userEvent.click(
+      view
+        .getByRole("navigation", { name: "Hosts (collapsed)" })
+        .getByRole("button", { name: "This computer, local" }),
+    );
+    const flyout = view.getByRole("dialog", { name: "This computer projects and tabs" });
+    const pin = flyout.getByRole("button", { name: "Pin sidebar open" });
+    pin.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(dock()).not.toBeNull());
+    expect(rail()).toBeNull();
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search hosts"),
+    );
+  });
+
+  it("runs hosts.toggle from a key pressed inside a flyout, and the flyout gives way", async () => {
+    const app = shell();
+    app.setSidebar({ form: "rail", width: 256 });
+    app.workspace.newTab(HOME_TERMINAL);
+    const box = (width: number) => (
+      <div style={{ width, height: 700 }}>
+        <Root shell={app} />
+      </div>
+    );
+    const view = await render(box(1200));
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
+    const local = () =>
+      view
+        .getByRole("navigation", { name: "Hosts (collapsed)" })
+        .getByRole("button", { name: "This computer, local" });
+    await userEvent.click(local());
+    await vi.waitFor(() => expect(openFlyout()?.contains(document.activeElement)).toBe(true));
+    await userEvent.keyboard("{Control>}{Shift>}H{/Shift}{/Control}");
+    // The docked sidebar turns into the tree; the rail and its flyout go.
+    await vi.waitFor(() => expect(dock()).not.toBeNull());
+    expect(openFlyout()).toBeNull();
+    expect(app.getState().sidebar.form).toBe("tree");
+
+    // In a narrow window the toggle opens the tree's sheet in the flyout's place.
+    app.setSidebar({ form: "rail", width: 256 });
+    await view.rerender(box(700));
+    await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
+    await userEvent.click(local());
+    await vi.waitFor(() => expect(openFlyout()?.contains(document.activeElement)).toBe(true));
+    await userEvent.keyboard("{Control>}{Shift>}H{/Shift}{/Control}");
+    await vi.waitFor(() => expect(app.getState().navSheet).toBe(true));
+    await vi.waitFor(() => expect(openFlyout()).toBeNull());
   });
 
   it("closes the sheet when the window widens past narrow, and the rail's form holds", async () => {

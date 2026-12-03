@@ -92,6 +92,47 @@ describe("HostFlyout", () => {
     }
   });
 
+  it("closes, without asking for focus back, when the keyboard moves outside it", async () => {
+    const button = opener(100);
+    const other = document.createElement("button");
+    other.textContent = "elsewhere";
+    document.body.append(other);
+    try {
+      const { onClose } = await show({ opener: button });
+      expect(dialog()?.contains(document.activeElement)).toBe(true);
+      // Back to its own button is not away: the button handles that.
+      button.focus();
+      expect(onClose).not.toHaveBeenCalled();
+      dialog()?.focus();
+      other.focus();
+      expect(onClose).toHaveBeenCalledExactlyOnceWith(false);
+    } finally {
+      button.remove();
+      other.remove();
+    }
+  });
+
+  it("moves left over the rail in a window too narrow for it beside the rail", async () => {
+    // Rail 60 + gap 6 + flyout 280 + edge 8 is 354 px; these windows are narrower.
+    for (const width of [340, 280]) {
+      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      await page.viewport(width, 600);
+      const button = opener(100);
+      try {
+        // oxlint-disable-next-line no-await-in-loop -- see above
+        const { view } = await show({ opener: button });
+        // oxlint-disable-next-line no-await-in-loop -- see above
+        const at = await box();
+        expect(at.left).toBeGreaterThanOrEqual(8 - 0.5);
+        expect(at.right).toBeLessThanOrEqual(width - 8 + 0.5);
+        // oxlint-disable-next-line no-await-in-loop -- see above
+        await view.unmount();
+      } finally {
+        button.remove();
+      }
+    }
+  });
+
   it("stays inside the window as the window shrinks", async () => {
     await page.viewport(1000, 700);
     const button = opener(600);

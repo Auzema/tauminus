@@ -61,6 +61,11 @@ describe("sidebar layout", () => {
     expect(dragTo(rail, 201)).toEqual({ form: "tree", width: 201 });
     expect(dragTo(tree, 900)).toEqual({ form: "tree", width: 420 });
     expect(dragTo(tree, 900, 300)).toEqual({ form: "tree", width: 300 });
+    // A drag that passed through the narrowest tree keeps the width it started from.
+    expect(dragTo({ form: "tree", width: 184 }, 100, 420, 320)).toEqual({
+      form: "rail",
+      width: 320,
+    });
   });
 
   it("moves the edge by key", () => {

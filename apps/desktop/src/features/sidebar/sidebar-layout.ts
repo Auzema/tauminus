@@ -52,14 +52,21 @@ export function sanitize(value: unknown): SidebarLayout | undefined {
  * Where a drag of the sidebar's edge to `x` px from its left leaves it.
  * The switch has hysteresis: the tree turns into the rail below
  * `COLLAPSE_AT` and the rail back into the tree above `EXPAND_AT`, so an
- * edge held near one threshold does not flicker. The tree keeps its last
- * width while the rail shows. `max` is the widest tree the window allows.
+ * edge held near one threshold does not flicker. `max` is the widest tree
+ * the window allows. The rail keeps `keep` as the tree's width for the way
+ * back: the width the drag started from, since the drag itself passed
+ * through the narrowest tree on its way down.
  */
-export function dragTo(from: SidebarLayout, x: number, max: number = MAX_WIDTH): SidebarLayout {
+export function dragTo(
+  from: SidebarLayout,
+  x: number,
+  max: number = MAX_WIDTH,
+  keep: number = from.width,
+): SidebarLayout {
   if (from.form === "rail") {
     return x > EXPAND_AT ? { form: "tree", width: clampWidth(x, max) } : from;
   }
-  if (x < COLLAPSE_AT) return { form: "rail", width: from.width };
+  if (x < COLLAPSE_AT) return { form: "rail", width: keep };
   return { form: "tree", width: clampWidth(x, max) };
 }
 

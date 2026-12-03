@@ -41,9 +41,15 @@ test("switches between the tree and the rail with Ctrl+Shift+H, and keeps the ch
   const f = frame(page);
   await expect(f.sidebar).toBeVisible();
   await expect(f.rail).toHaveCount(0);
+  // The key is pressed in the terminal, and the shell gets none of it.
+  await expect(f.terminalInput.first()).toBeFocused();
+  await page.evaluate(() => {
+    window.tauminusSentToHost = [];
+  });
   await page.keyboard.press("Control+Shift+H");
   await expect(f.rail).toBeVisible();
   await expect(f.sidebar).toHaveCount(0);
+  expect(await page.evaluate(() => window.tauminusSentToHost ?? [])).toEqual([]);
   const rail = await f.rail.boundingBox();
   expect(Math.round(rail?.width ?? 0)).toBe(60);
   await expect(f.sidebarToggle).toHaveAccessibleName("Expand sidebar");

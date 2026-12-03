@@ -221,8 +221,48 @@ describe("Frame", () => {
     pointer("pointermove", 90);
     await vi.waitFor(() => expect(rail()).not.toBeNull());
     pointer("pointerup", 90);
-    // The rail keeps the tree's last width for the way back.
-    expect(changes).toEqual([{ form: "rail", width: 184 }]);
+    // The rail keeps the width the drag started from for the way back,
+    // not the narrowest tree the drag passed through.
+    expect(changes).toEqual([{ form: "rail", width: 256 }]);
+  });
+
+  it("drops a drag the narrow window interrupts, and the toggle still works after", async () => {
+    const changes: SidebarLayout[] = [];
+    const { mode } = await at(1200, { onSidebarLayoutChange: (next) => changes.push(next) });
+    const box = document.querySelector<HTMLElement>("[data-frame-mode]")?.parentElement;
+    if (!box) throw new Error("no frame box");
+    pointer("pointerdown", 256);
+    pointer("pointermove", 90);
+    await vi.waitFor(() => expect(rail()).not.toBeNull());
+    // The edge goes away with no release.
+    box.style.width = "500px";
+    await vi.waitFor(() => expect(mode()).toBe("narrow"));
+    expect(edge()).toBeNull();
+    box.style.width = "1200px";
+    await vi.waitFor(() => expect(mode()).toBe("wide"));
+    // The saved tree shows again; the dropped drag saved nothing.
+    await vi.waitFor(() => expect(tree()).not.toBeNull());
+    expect(treeWidth()).toBe(256);
+    expect(changes).toEqual([]);
+    await userEvent.click(
+      document.querySelector<HTMLElement>('header [aria-label="Collapse sidebar"]')!,
+    );
+    expect(changes).toEqual([{ form: "rail", width: 256 }]);
+    await vi.waitFor(() => expect(rail()).not.toBeNull());
+  });
+
+  it("drops a drag whose pointer capture is lost", async () => {
+    const changes: SidebarLayout[] = [];
+    await at(1200, { onSidebarLayoutChange: (next) => changes.push(next) });
+    pointer("pointerdown", 256);
+    pointer("pointermove", 320);
+    await vi.waitFor(() => expect(treeWidth()).toBe(320));
+    pointer("lostpointercapture", 320);
+    await vi.waitFor(() => expect(treeWidth()).toBe(256));
+    pointer("pointermove", 360);
+    pointer("pointerup", 360);
+    expect(treeWidth()).toBe(256);
+    expect(changes).toEqual([]);
   });
 
   it("puts a drag back on Escape and saves nothing", async () => {
@@ -269,6 +309,20 @@ describe("Frame", () => {
     ]);
     await userEvent.keyboard("{Home}");
     expect(changes.at(-1)).toEqual({ form: "tree", width: 184 });
+  });
+
+  it("moves the edge by key from the width it shows, when the window clamps the saved one", async () => {
+    const changes: SidebarLayout[] = [];
+    // 800 px shows a saved 400 px tree at 280.
+    await at(800, {
+      sidebarLayout: { form: "tree", width: 400 },
+      onSidebarLayoutChange: (next) => changes.push(next),
+    });
+    await vi.waitFor(() => expect(treeWidth()).toBe(280));
+    edge()?.focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    expect(changes).toEqual([{ form: "tree", width: 264 }]);
+    await vi.waitFor(() => expect(treeWidth()).toBe(264));
   });
 
   it("clamps a saved width that does not fit to the tree's bounds and the window", async () => {

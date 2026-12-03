@@ -162,6 +162,9 @@ export function Frame({
   const maxTree = Math.max(MIN_WIDTH, width - MAIN_MIN - (inspectorDocked ? INSPECTOR_WIDTH : 0));
   // A drag shows its sidebar live and saves it once, on release.
   const [drag, setDrag] = useState<SidebarLayout | undefined>();
+  // A narrow window takes the edge away mid-drag, with no release to end
+  // it: the drag is dropped, so the saved layout shows again.
+  if (mode === "narrow" && drag) setDrag(undefined);
   const shownLayout = drag ?? sidebarLayout;
   // An editor open in the tree keeps it docked over the rail form, so a
   // draft is never left with nowhere to show; the rail comes back when it closes.
@@ -320,7 +323,9 @@ function SidebarEdge({
   onDrag: (layout: SidebarLayout | undefined) => void;
   onCommit: (layout: SidebarLayout) => void;
 }) {
-  const dragging = useRef<{ pointer: number; layout: SidebarLayout } | undefined>(undefined);
+  const dragging = useRef<{ pointer: number; layout: SidebarLayout; keep: number } | undefined>(
+    undefined,
+  );
   const end = (el: HTMLElement, commit: boolean) => {
     const was = dragging.current;
     if (!was) return;
@@ -350,20 +355,22 @@ function SidebarEdge({
         } catch {
           // A pointer the browser no longer tracks; the drag still follows its moves here.
         }
-        dragging.current = { pointer: e.pointerId, layout };
+        dragging.current = { pointer: e.pointerId, layout, keep: layout.width };
         e.currentTarget.focus({ preventScroll: true });
       }}
       onPointerMove={(e) => {
         const was = dragging.current;
         if (!was || was.pointer !== e.pointerId) return;
         const left = body.current?.getBoundingClientRect().left ?? 0;
-        const next = dragTo(was.layout, e.clientX - left, max);
+        const next = dragTo(was.layout, e.clientX - left, max, was.keep);
         if (next === was.layout) return;
         dragging.current = { ...was, layout: next };
         onDrag(next);
       }}
       onPointerUp={(e) => end(e.currentTarget, true)}
       onPointerCancel={(e) => end(e.currentTarget, false)}
+      // Capture lost with no release, as when the window loses focus: the drag is dropped.
+      onLostPointerCapture={(e) => end(e.currentTarget, false)}
       onKeyDown={(e) => {
         if (dragging.current) {
           if (e.key === "Escape") {
@@ -373,7 +380,9 @@ function SidebarEdge({
           }
           return;
         }
-        const next = keyTo(layout, e.key, max);
+        // Keys move the edge from where it shows: a saved width wider than
+        // the window allows shows clamped.
+        const next = keyTo({ form: layout.form, width: clampWidth(layout.width, max) }, e.key, max);
         if (!next) return;
         e.preventDefault();
         onCommit(next);
