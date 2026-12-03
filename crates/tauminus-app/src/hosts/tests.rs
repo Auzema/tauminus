@@ -41,6 +41,54 @@ impl HostStore for MemoryStore {
     }
 }
 
+/// One file two windows share: a save fails with a conflict when the file
+/// changed since this window last read or wrote it.
+#[derive(Default)]
+struct SharedFile {
+    /// A count of saves, and what the last one wrote.
+    file: StdMutex<(u64, Option<Inventory>)>,
+    next: AtomicUsize,
+}
+
+struct Window {
+    file: Arc<SharedFile>,
+    seen: StdMutex<Option<u64>>,
+}
+
+impl Window {
+    fn new(file: &Arc<SharedFile>) -> Self {
+        Self {
+            file: Arc::clone(file),
+            seen: StdMutex::new(None),
+        }
+    }
+}
+
+impl HostStore for Window {
+    fn load(&self) -> BoxFuture<'_, Result<Inventory, StoreError>> {
+        let (count, inventory) = self.file.file.lock().unwrap().clone();
+        *self.seen.lock().unwrap() = Some(count);
+        Box::pin(async move { Ok(inventory.unwrap_or_default()) })
+    }
+
+    fn save<'a>(&'a self, inventory: &'a Inventory) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut file = self.file.file.lock().unwrap();
+            let mut seen = self.seen.lock().unwrap();
+            if seen.is_some_and(|seen| seen != file.0) {
+                return Err(StoreError::Conflict);
+            }
+            *file = (file.0 + 1, Some(inventory.clone()));
+            *seen = Some(file.0);
+            Ok(())
+        })
+    }
+
+    fn new_id(&self) -> String {
+        format!("id{}", self.file.next.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 struct Config(Vec<ConfigHost>);
 
 impl SshConfigSource for Config {
@@ -753,8 +801,111 @@ async fn after_a_conflict_revisions_go_on_from_this_window_s() {
         Err(HostBookError::Store(StoreError::Conflict))
     ));
     // Their policy is new here, so it takes the revision after this
-    // window's, never one it already handed out.
+    // window's, never one it already handed out, and the file holds it
+    // before this window uses it.
     assert_eq!(revision(&book, &id).await, 4);
+    let saved = store.saved.lock().unwrap().clone().unwrap();
+    assert_eq!(saved.policy_revision(&id).unwrap().get(), 4);
+    assert_eq!(saved, book.snapshot().await);
+}
+
+async fn set_deny(book: &HostBook, id: &HostId, pattern: &str) -> Result<(), HostBookError> {
+    book.edit(|inventory| {
+        let mut host = inventory.host(id).unwrap().clone();
+        host.settings.guard = deny(&[pattern]);
+        inventory.put_host(host)
+    })
+    .await
+    .map(drop)
+}
+
+/// Two windows on one file: whatever each holds after a conflict, one
+/// revision of a host never names two policies.
+#[tokio::test]
+async fn after_a_conflict_two_windows_never_share_a_revision_for_two_policies() {
+    let file = Arc::new(SharedFile::default());
+    let a = HostBook::open(Arc::new(Window::new(&file)) as Arc<dyn HostStore>)
+        .await
+        .unwrap();
+    let (id, _) = guarded_host(&a).await;
+    assert_eq!(revision(&a, &id).await, 1);
+    let b = HostBook::open(Arc::new(Window::new(&file)) as Arc<dyn HostStore>)
+        .await
+        .unwrap();
+    set_deny(&b, &id, "b").await.unwrap();
+    assert_eq!(revision(&b, &id).await, 2);
+    // A still holds revision 1: its next save loses to B's and takes B's
+    // list, with the revision B gave that policy.
+    let lost = a
+        .edit(|inventory| {
+            let mut host = inventory.host(&id).unwrap().clone();
+            host.label = Label::parse("mine").unwrap();
+            inventory.put_host(host)
+        })
+        .await;
+    assert!(matches!(
+        lost,
+        Err(HostBookError::Store(StoreError::Conflict))
+    ));
+    assert_eq!(
+        a.guard_policy(&id).await.unwrap(),
+        b.guard_policy(&id).await.unwrap()
+    );
+    assert_eq!(revision(&a, &id).await, 2);
+    // B changes the policy again and hands out the next revision.
+    set_deny(&b, &id, "z").await.unwrap();
+    let (mine, theirs) = (
+        a.guard_policy(&id).await.unwrap(),
+        b.guard_policy(&id).await.unwrap(),
+    );
+    assert!(
+        mine.revision != theirs.revision || mine == theirs,
+        "revision {} names two policies",
+        mine.revision.get()
+    );
+}
+
+/// A revision made while taking the other window's list is saved before
+/// this window uses it, so the other window's next save builds on it.
+#[tokio::test]
+async fn a_revision_made_after_a_conflict_is_saved_before_it_is_used() {
+    let file = Arc::new(SharedFile::default());
+    let a = HostBook::open(Arc::new(Window::new(&file)) as Arc<dyn HostStore>)
+        .await
+        .unwrap();
+    let (id, _) = guarded_host(&a).await;
+    set_deny(&a, &id, "a1").await.unwrap();
+    set_deny(&a, &id, "a2").await.unwrap();
+    assert_eq!(revision(&a, &id).await, 3);
+    // Another writer saves the host with another policy at an older
+    // revision, as a file written before revisions were kept holds it.
+    {
+        let mut file = file.file.lock().unwrap();
+        let mut theirs = file.1.clone().unwrap();
+        let mut host = theirs.host(&id).unwrap().clone();
+        host.settings.guard = deny(&["b"]);
+        theirs.put_host(host).unwrap();
+        theirs
+            .set_policy_revision(&id, PolicyRevision::new(2).unwrap())
+            .unwrap();
+        *file = (file.0 + 1, Some(theirs));
+    }
+    let lost = set_deny(&a, &id, "a3").await;
+    assert!(matches!(
+        lost,
+        Err(HostBookError::Store(StoreError::Conflict))
+    ));
+    assert_eq!(revision(&a, &id).await, 4);
+    let saved = file.file.lock().unwrap().1.clone().unwrap();
+    assert_eq!(saved.policy_revision(&id).unwrap().get(), 4);
+    assert!(saved.policy_high_water() >= PolicyRevision::new(4));
+    // A window opened now reads 4 and goes on from it.
+    let b = HostBook::open(Arc::new(Window::new(&file)) as Arc<dyn HostStore>)
+        .await
+        .unwrap();
+    assert_eq!(revision(&b, &id).await, 4);
+    set_deny(&b, &id, "c").await.unwrap();
+    assert_eq!(revision(&b, &id).await, 5);
 }
 
 #[tokio::test]

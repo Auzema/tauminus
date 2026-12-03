@@ -203,10 +203,16 @@ impl HostBook {
             Ok(()) => {}
             Err(StoreError::Conflict) => {
                 // Take the other window's list, so the next try builds on it.
-                // Its revisions go on from the ones handed out here, so no
-                // revision names two policies.
+                // A revision the file holds above this window's stays, and
+                // one this window must add goes on from the ones it handed
+                // out; it is saved before it is published, so the other
+                // window cannot hand it out for another policy.
                 let mut loaded = self.store.load().await?;
-                loaded.carry_policy_revisions(&current)?;
+                let read = loaded.clone();
+                loaded.adopt_policy_revisions(&current)?;
+                if loaded != read {
+                    self.store.save(&loaded).await?;
+                }
                 *current = loaded;
                 self.revision.send_modify(|r| *r += 1);
                 return Err(StoreError::Conflict.into());

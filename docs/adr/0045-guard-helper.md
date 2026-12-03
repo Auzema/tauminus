@@ -229,7 +229,11 @@ revision twice on a device: `hosts.json` keeps the highest revision handed
 out (`policyHighWater`), and a host that is new to the list, including one
 removed and added again under the same id, starts above it. Two hosts added
 in one change may start at the same revision; revisions are compared per
-host id only, so that is safe. A saved revision above 2^52 is refused on load, so
+host id only, so that is safe. When a save loses to another window, this
+window takes the file's list: a revision the file holds above this window's
+stays as the other window gave it, and a revision this window must add goes
+on from the ones it handed out and is saved to the file before any frame
+carries it. A saved revision above 2^52 is refused on load, so
 the room left for later changes never runs out. For each change the desktop
 sends a `policy` frame and waits up to 5 s for `applied` with that revision. A write
 that fails, or no `applied` in 5 s, closes the channel, so every call on that

@@ -99,6 +99,22 @@ impl Inventory {
     /// the chains, O(d·p). O(G·d·p + H·(|Δ|·log p + log H)) for a group
     /// edit, the most a root edit costs.
     pub fn carry_policy_revisions(&mut self, before: &Self) -> Result<Vec<HostId>, HostsError> {
+        self.carry(before, false)
+    }
+
+    /// As [`Inventory::carry_policy_revisions`] for a list loaded from the
+    /// store after a save lost to another window, with `before` the list
+    /// this window held. A host whose revision in the file is above the
+    /// one here keeps it whatever its policy: the window that saved it
+    /// handed that revision out for the policy the file holds, so taking
+    /// the next one would hand out a revision that window may give to
+    /// another policy. A revision this call does create must be saved
+    /// before it is published. Same cost.
+    pub fn adopt_policy_revisions(&mut self, before: &Self) -> Result<Vec<HostId>, HostsError> {
+        self.carry(before, true)
+    }
+
+    fn carry(&mut self, before: &Self, adopt: bool) -> Result<Vec<HostId>, HostsError> {
         let mut revisions = BTreeMap::new();
         let mut changed = Vec::new();
         let mark = before.policy_high_water();
@@ -107,8 +123,9 @@ impl Inventory {
             let own = self.revision_of(id);
             let revision = match before.hosts.get(id) {
                 Some(old) => {
-                    let revision = own.max(before.revision_of(id));
-                    if compare.same_policy(host, old) {
+                    let theirs = before.revision_of(id);
+                    let revision = own.max(theirs);
+                    if (adopt && own > theirs) || compare.same_policy(host, old) {
                         revision
                     } else {
                         revision
