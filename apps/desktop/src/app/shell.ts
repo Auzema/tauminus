@@ -1513,7 +1513,7 @@ export class AppShell {
   requestCloseTab(tabId: string): void {
     const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
     if (!tab) return;
-    const impact = closeImpact(paneIds(tab.root).map((id) => this.#closingPane(id)));
+    const impact = this.tabCloseImpact(tab);
     if (!impact.ask) {
       this.workspace.closeTab(tabId);
       this.focusActivePane();
@@ -1542,6 +1542,26 @@ export class AppShell {
       return;
     }
     this.#set({ ...this.#state, closing: { tabId: tab.id, paneId, impact } });
+  }
+
+  tabCloseImpact(tab: Tab): CloseImpact {
+    return closeImpact(paneIds(tab.root).map((id) => this.#closingPane(id)));
+  }
+
+  /** Saves the removal before closing the tabs the user confirmed. */
+  async removeProject(project: ProjectView, confirmedTabs: readonly string[]): Promise<void> {
+    await this.projects.remove(project.id);
+    for (const tab of this.workspace.getSnapshot().tabs) {
+      if (!confirmedTabs.includes(tab.id)) continue;
+      const place = this.tabPlace(tab);
+      if (place.host === project.host && place.project === project.id) {
+        this.workspace.closeTab(tab.id);
+      }
+    }
+    this.#lastTab.delete(placeKey(project.host, project.id));
+    if (this.#state.pickedProject === project.id) {
+      this.#set({ ...this.#state, pickedProject: undefined });
+    }
   }
 
   /** One pane as the close question sees it. O(1). */
