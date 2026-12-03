@@ -350,7 +350,10 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
   autowrap, insert mode and the scroll region, one by one or with DECSTR.
   RIS does all of it. ED 2 alone does not end the silence, since it leaves
   the real cursor where it was, and text written before the cursor is known
-  needs a new clear.
+  needs a new clear. A move that depends on state still unknown makes the
+  cursor unknown again: a line feed or vertical move before the scroll
+  region is known, a tab before the tab stops are known (RIS or TBC 3), or
+  printing into the last column before autowrap is known.
 - Both built-in agents clear their whole screen only when they start and
   exit, and neither sends DECSTR or sets every mode, so after a gap
   mid-session their screen rules stay quiet for the rest of the session.

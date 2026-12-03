@@ -40,6 +40,14 @@
 //!   scroll region (DECSTBM): each when the stream sets it, or all at once
 //!   by RIS or DECSTR.
 //!
+//! A known cursor becomes unknown again when it moves by state the model
+//! does not know: a line feed, reverse index, CUU, CUD, CNL, CPL, VPR, IL
+//! or DL before the scroll region is known, since the real margins stop or
+//! cancel the move; a tab (HT, CHT, CBT) before the tab stops are known,
+//! which only RIS or TBC 3 makes them; and printing into the last column
+//! before autowrap is known. Setting or clearing one tab stop (HTS, TBC 0)
+//! at an unknown cursor makes the tab stops unknown.
+//!
 //! A write whose place depends on the cursor or a mode (printing, a line
 //! feed, erase in line, insert, delete, scroll, REP, ED 0 and ED 1) while
 //! one of them is unknown makes the visible screen unknown again: the text
@@ -48,7 +56,7 @@
 //! known. Leaving the alternate screen while the model does not know which
 //! screen was shown makes the primary screen unknown. A model made with
 //! [`Screen::new`] knows all of it from the start, since the pane starts
-//! with the program. The bookkeeping is one byte and O(1) per sequence.
+//! with the program. The bookkeeping is two bytes and O(1) per sequence.
 //!
 //! # Cost
 //!
@@ -322,36 +330,39 @@ struct Saved {
 /// Which parts of the model are known to match the real terminal, one bit
 /// each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Known(u8);
+struct Known(u16);
 
 impl Known {
     /// The primary screen was cleared whole; the alternate one is the next
     /// bit.
-    const CLEARED: u8 = 1;
-    const CURSOR: u8 = 1 << 2;
-    const ORIGIN: u8 = 1 << 3;
-    const REGION: u8 = 1 << 4;
-    const AUTOWRAP: u8 = 1 << 5;
-    const INSERT: u8 = 1 << 6;
+    const CLEARED: u16 = 1;
+    const CURSOR: u16 = 1 << 2;
+    const ORIGIN: u16 = 1 << 3;
+    const REGION: u16 = 1 << 4;
+    const AUTOWRAP: u16 = 1 << 5;
+    const INSERT: u16 = 1 << 6;
     /// Which screen is shown. Unknown after lost output, so leaving the
     /// alternate screen may show a primary screen the model never saw.
-    const SCREEN: u8 = 1 << 7;
-    const MODES: u8 = Self::ORIGIN | Self::REGION | Self::AUTOWRAP | Self::INSERT;
+    const SCREEN: u16 = 1 << 7;
+    /// The tab stops. Not needed for [`Known::in_sync`]: a tab while they
+    /// are unknown makes the cursor unknown instead.
+    const TABS: u16 = 1 << 8;
+    const MODES: u16 = Self::ORIGIN | Self::REGION | Self::AUTOWRAP | Self::INSERT;
     /// Where the next write lands.
-    const PLACEMENT: u8 = Self::CURSOR | Self::MODES;
-    const ALL: Self = Self(u8::MAX);
+    const PLACEMENT: u16 = Self::CURSOR | Self::MODES;
+    const ALL: Self = Self(u16::MAX);
     const NONE: Self = Self(0);
 
     /// The cleared bit of the primary (0) or the alternate (1) screen.
-    fn cleared(screen: usize) -> u8 {
+    fn cleared(screen: usize) -> u16 {
         Self::CLEARED << screen
     }
 
-    fn has(self, bits: u8) -> bool {
+    fn has(self, bits: u16) -> bool {
         self.0 & bits == bits
     }
 
-    fn set(&mut self, bits: u8, on: bool) {
+    fn set(&mut self, bits: u16, on: bool) {
         if on {
             self.0 |= bits;
         } else {
@@ -440,6 +451,37 @@ impl Term {
         }
     }
 
+    /// A cursor move whose result depends on `state` (the scroll region,
+    /// the tab stops, autowrap): while that is unknown, so is the cursor,
+    /// even when it was known before the move.
+    fn moved_by(&mut self, state: u16) {
+        if !self.known.has(state) {
+            self.known.set(Known::CURSOR, false);
+        }
+    }
+
+    /// Sets or clears the tab stop under the cursor: at an unknown column
+    /// the stops become unknown.
+    fn set_tab(&mut self, on: bool) {
+        if !self.known.has(Known::CURSOR) {
+            self.known.set(Known::TABS, false);
+        }
+        let col = self.cursor.col;
+        self.tabs[col] = on;
+    }
+
+    /// TBC: 0 clears the stop under the cursor, 3 clears them all.
+    fn clear_tabs(&mut self, how: u16) {
+        match how {
+            0 => self.set_tab(false),
+            3 => {
+                self.tabs.fill(false);
+                self.known.set(Known::TABS, true);
+            }
+            _ => {}
+        }
+    }
+
     /// An absolute cursor position is real once origin mode, and with it
     /// on the scroll region, are known.
     fn cursor_set_absolute(&mut self) {
@@ -511,6 +553,10 @@ impl Term {
         };
         if width > self.cols {
             return;
+        }
+        if self.cursor.wrap || self.cursor.col + width >= self.cols {
+            // Whether it wraps, and where the cursor stops.
+            self.moved_by(Known::AUTOWRAP);
         }
         if self.cursor.wrap && self.autowrap {
             self.cursor.col = 0;
@@ -611,6 +657,8 @@ impl Term {
     // Lines and scrolling.
 
     fn linefeed(&mut self) {
+        // At the bottom margin it scrolls instead of moving.
+        self.moved_by(Known::REGION);
         self.cursor.wrap = false;
         if self.cursor.row == self.bottom {
             self.scroll_up(self.top, self.bottom, 1);
@@ -620,6 +668,7 @@ impl Term {
     }
 
     fn reverse_index(&mut self) {
+        self.moved_by(Known::REGION);
         self.cursor.wrap = false;
         if self.cursor.row == self.top {
             self.scroll_down(self.top, self.bottom, 1);
@@ -651,6 +700,24 @@ impl Term {
         }
     }
 
+    /// IL, or DL with `insert` false: inside the region they move the rows
+    /// from the cursor's down and put the cursor in the first column;
+    /// outside it they do nothing, not even move the cursor.
+    fn insert_or_delete_lines(&mut self, count: usize, insert: bool) {
+        self.moved_by(Known::REGION);
+        if !self.in_region() {
+            return;
+        }
+        let row = self.cursor.row;
+        if insert {
+            self.scroll_down(row, self.bottom, count);
+        } else {
+            self.scroll_up(row, self.bottom, count);
+        }
+        self.cursor.col = 0;
+        self.cursor.wrap = false;
+    }
+
     fn in_region(&self) -> bool {
         (self.top..=self.bottom).contains(&self.cursor.row)
     }
@@ -676,7 +743,9 @@ impl Term {
         self.cursor.col = col;
     }
 
+    /// Stops at the top margin when it starts below it.
     fn up(&mut self, count: usize) {
+        self.moved_by(Known::REGION);
         let floor = if self.cursor.row >= self.top {
             self.top
         } else {
@@ -686,7 +755,9 @@ impl Term {
         self.cursor.wrap = false;
     }
 
+    /// Stops at the bottom margin when it starts above it.
     fn down(&mut self, count: usize) {
+        self.moved_by(Known::REGION);
         let ceiling = if self.cursor.row <= self.bottom {
             self.bottom
         } else {
@@ -707,6 +778,7 @@ impl Term {
     }
 
     fn tab_forward(&mut self, count: usize) {
+        self.moved_by(Known::TABS);
         for _ in 0..count.min(self.cols) {
             let next = (self.cursor.col + 1..self.cols).find(|&col| self.tabs[col]);
             self.cursor.col = next.unwrap_or(self.cols - 1);
@@ -715,6 +787,7 @@ impl Term {
     }
 
     fn tab_back(&mut self, count: usize) {
+        self.moved_by(Known::TABS);
         for _ in 0..count.min(self.cols) {
             let previous = (0..self.cursor.col).rev().find(|&col| self.tabs[col]);
             self.cursor.col = previous.unwrap_or(0);
@@ -1003,16 +1076,8 @@ impl Perform for Term {
             ([], 'I') => self.tab_forward(count(params, 0)),
             ([], 'J') => self.erase_display(param(params, 0, 0)),
             ([], 'K') => self.erase_line(param(params, 0, 0)),
-            ([], 'L') if self.in_region() => {
-                self.scroll_down(row, self.bottom, count(params, 0));
-                self.cursor.col = 0;
-                self.cursor.wrap = false;
-            }
-            ([], 'M') if self.in_region() => {
-                self.scroll_up(row, self.bottom, count(params, 0));
-                self.cursor.col = 0;
-                self.cursor.wrap = false;
-            }
+            ([], 'L') => self.insert_or_delete_lines(count(params, 0), true),
+            ([], 'M') => self.insert_or_delete_lines(count(params, 0), false),
             ([], 'P') => self.delete_cells(row, col, count(params, 0)),
             ([], 'S') => self.scroll_up(self.top, self.bottom, count(params, 0)),
             ([], 'T') if params.len() <= 1 => {
@@ -1034,11 +1099,7 @@ impl Perform for Term {
                 }
             }
             ([], 'd') => self.goto_row(count(params, 0) - 1),
-            ([], 'g') => match param(params, 0, 0) {
-                0 => self.tabs[col] = false,
-                3 => self.tabs.fill(false),
-                _ => {}
-            },
+            ([], 'g') => self.clear_tabs(param(params, 0, 0)),
             ([], 'h' | 'l') => {
                 if params.iter().any(|p| p.first() == Some(&4)) {
                     self.insert = action == 'h';
@@ -1093,10 +1154,7 @@ impl Perform for Term {
                 self.linefeed();
             }
             ([], b'M') => self.reverse_index(),
-            ([], b'H') => {
-                let col = self.cursor.col;
-                self.tabs[col] = true;
-            }
+            ([], b'H') => self.set_tab(true),
             ([], b'c') => self.reset(),
             ([b'#'], b'8') => {
                 self.top = 0;

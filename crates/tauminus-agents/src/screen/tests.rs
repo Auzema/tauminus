@@ -589,3 +589,109 @@ fn after_a_loss_leaving_an_alternate_screen_the_model_never_saw_is_out_of_sync()
     s.feed(RESYNC);
     assert!(s.in_sync());
 }
+
+/// Origin mode, autowrap and insert mode, but not the scroll region.
+const MODES_BUT_REGION: &[u8] = b"\x1b[?6l\x1b[?7h\x1b[4l";
+
+#[test]
+fn after_a_loss_a_tab_before_the_tab_stops_are_known_loses_the_cursor() {
+    // The real stops may have been cleared before the loss: DECSTR keeps
+    // them, so the X may sit in the last column.
+    let mut s = joined(RESYNC);
+    assert!(s.in_sync());
+    s.feed(b"\tX");
+    assert!(!s.in_sync());
+    // CHT and CBT too.
+    let mut s = joined(RESYNC);
+    s.feed(b"\x1b[2I");
+    assert!(!s.in_sync());
+    let mut s = joined(RESYNC);
+    s.feed(b"\x1b[5G\x1b[Z");
+    assert!(!s.in_sync());
+}
+
+#[test]
+fn after_a_loss_tab_stops_are_known_after_ris_or_tbc_3() {
+    let mut s = joined(b"\x1bc\tX");
+    assert!(s.in_sync());
+    assert_eq!(s.row_text(0), "        X");
+    s = joined(RESYNC);
+    // All cleared, one set at a known column.
+    s.feed(b"\x1b[3g\x1b[1;4H\x1bH\x1b[H\tX");
+    assert!(s.in_sync());
+    assert_eq!(s.row_text(0), "   X");
+}
+
+#[test]
+fn after_a_loss_a_tab_stop_set_at_an_unknown_cursor_makes_the_stops_unknown() {
+    let mut s = joined(b"\x1b[3g\x1b[!p\x1b[2J\x1bH");
+    s.feed(b"\x1b[H");
+    assert!(s.in_sync());
+    s.feed(b"\t");
+    assert!(!s.in_sync());
+    // TBC 0 too.
+    let mut s = joined(b"\x1b[3g\x1b[!p\x1b[2J\x1b[g\x1b[H");
+    assert!(s.in_sync());
+    s.feed(b"\t");
+    assert!(!s.in_sync());
+}
+
+#[test]
+fn after_a_loss_a_vertical_move_before_the_region_is_known_loses_the_cursor() {
+    // CUU from the real region top stays there; the model reaches row 0,
+    // and ED 0 there would mark rows the real screen still shows as
+    // cleared. DECSTBM then homes a cursor the model believes it knows.
+    let mut s = joined(MODES_BUT_REGION);
+    s.feed(b"\x1b[3;1H\x1b[9A\x1b[J");
+    s.feed(b"\x1b[r");
+    assert!(!s.in_sync());
+    // A line feed, a reverse index and CUD may stop at a margin too;
+    // DECSTR makes the region known without moving the cursor.
+    for step in [
+        &b"\n"[..],
+        b"\x1bM",
+        b"\x1bD",
+        b"\x1bE",
+        b"\x1b[B",
+        b"\x1b[E",
+        b"\x1b[F",
+        b"\x1b[e",
+    ] {
+        let mut s = joined(MODES_BUT_REGION);
+        s.feed(b"\x1b[3;1H");
+        s.feed(step);
+        s.feed(b"\x1b[!p\x1b[2J");
+        assert!(!s.in_sync(), "{step:?}");
+    }
+}
+
+#[test]
+fn after_a_loss_insert_or_delete_lines_before_the_region_is_known_loses_the_cursor() {
+    // Outside the real region IL and DL leave the cursor's column alone.
+    for step in [&b"\x1b[L"[..], b"\x1b[M"] {
+        let mut s = joined(MODES_BUT_REGION);
+        s.feed(b"\x1b[3;4H");
+        s.feed(step);
+        s.feed(b"\x1b[!p\x1b[2J");
+        assert!(!s.in_sync(), "{step:?}");
+    }
+}
+
+#[test]
+fn after_a_loss_printing_into_the_last_column_before_autowrap_is_known_loses_the_cursor() {
+    // With autowrap off the real cursor stays in the last column.
+    let mut s = joined(b"\x1b[?6l\x1b[4l\x1b[r\x1b[1;10Hab");
+    s.feed(b"\x1b[?7h\x1b[2J");
+    assert!(!s.in_sync());
+    // Short of the last column autowrap does not matter.
+    let mut s = joined(b"\x1b[?6l\x1b[4l\x1b[r\x1b[1;5Hab");
+    s.feed(b"\x1b[?7h\x1b[2J");
+    assert!(s.in_sync());
+}
+
+#[test]
+fn after_a_loss_moves_by_known_state_keep_the_cursor() {
+    let mut s = joined(RESYNC);
+    s.feed(b"\x1b[3;3H\x1b[A\x1b[B\n\x1bM\x1b[L\x1b[M\x1b[2J");
+    assert!(s.in_sync());
+}
