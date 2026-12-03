@@ -35,6 +35,10 @@ pub(crate) const CONNECT: Duration = Duration::from_secs(2);
 pub(crate) const TOTAL: Duration = Duration::from_secs(310);
 /// From the deny decision to the spool record written.
 pub(crate) const SPOOL_WRITE: Duration = Duration::from_secs(1);
+/// What the check keeps back from the `CONNECT` window for printing its
+/// denial and exiting, so the process has exited by `CONNECT` after the
+/// input was read.
+pub(crate) const EXIT_MARGIN: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Args {
@@ -157,9 +161,9 @@ fn spooled(reason: Reason) -> bool {
     !reason.broker_sends() || matches!(reason, Reason::BrokerFull | Reason::BadRequest)
 }
 
-/// Decides the outcome. `budget` is set to the end of the `CONNECT` window
-/// once the input is read, and cleared again when the outcome comes from a
-/// verdict wait, which has its own `TOTAL`.
+/// Decides the outcome. `budget` is set to the end of the connect window,
+/// `CONNECT` less `EXIT_MARGIN` from the input read, and cleared again when
+/// the outcome comes from a verdict wait, which has its own `TOTAL`.
 fn decide(
     args: &Args,
     stdin: impl Read + Send + 'static,
@@ -172,7 +176,7 @@ fn decide(
     let Some(input) = read_input(stdin, total) else {
         return (Outcome::Deny(Reason::BadInput), None);
     };
-    let connect = Instant::now() + CONNECT;
+    let connect = Instant::now() + CONNECT.saturating_sub(EXIT_MARGIN);
     *budget = Some(connect);
     let call = if args.probe {
         None
@@ -221,14 +225,17 @@ fn decide(
             session,
         },
     };
-    let outcome = match ask(&args.socket, &request, connect, total, find) {
+    let asked = ask(&args.socket, &request, connect, total, find);
+    // Anything that came from the verdict wait, a broker's verdict or none,
+    // has the `TOTAL` for its wait and a spool budget of its own: the window
+    // may be long gone when a `broker-full` or a `bad-request` arrives.
+    if matches!(asked, Err(Reason::NoVerdict)) {
+        *budget = None;
+    }
+    let outcome = match asked {
         Ok(outcome) => outcome,
         Err(reason) => Outcome::Deny(reason),
     };
-    // A denial that came after the verdict wait is not bound by the window.
-    if !matches!(outcome, Outcome::Deny(reason) if reason != Reason::NoVerdict) {
-        *budget = None;
-    }
     (outcome, command)
 }
 

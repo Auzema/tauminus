@@ -300,16 +300,15 @@ fn check_with_no_socket_says_policy_unavailable_within_two_seconds() {
     let dir = Dir::new();
     let folder = dir.0.join("guard");
     let spool = dir.0.join(format!("spool/{STEM}.jsonl"));
-    let run = || {
+    // From spawn to process exit. A lock-free denial takes milliseconds; the
+    // bound is the 2 s of the acceptance line less 500 ms of tolerance for a
+    // loaded host.
+    let run = |limit: Duration| {
         let start = Instant::now();
         let output = check(&folder.join(format!("{STEM}.sock")), &spool, 1, CLEAN)
             .wait_with_output()
             .unwrap();
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < limit, "{:?}", start.elapsed());
         assert_eq!(output.status.code(), Some(2));
         assert!(
             stderr(&output).contains("policy unavailable"),
@@ -319,15 +318,91 @@ fn check_with_no_socket_says_policy_unavailable_within_two_seconds() {
         assert!(output.stdout.is_empty());
     };
     // No folder yet, then a folder with no socket in it.
-    run();
+    let quick = Duration::from_millis(1500);
+    run(quick);
     fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
-    run();
+    run(quick);
     assert_eq!(fs::read_to_string(&spool).unwrap().lines().count(), 2);
-    // The spool is busy: the write gives up its lock wait after 1 s and the
-    // denial still comes inside the 2 s.
+    // The spool is busy: the write gives up its lock wait after 1 s, and the
+    // process has still exited well before the 2 s.
     let _lock = hold_spool_lock(&spool);
-    run();
+    run(Duration::from_millis(1700));
     assert_eq!(fs::read_to_string(&spool).unwrap().lines().count(), 2);
+}
+
+/// A listener that never accepts, with its backlog full, so the next
+/// `connect` blocks. Returns what keeps it full.
+#[cfg(target_os = "linux")]
+fn full_backlog(path: &Path) -> (std::os::fd::OwnedFd, Vec<std::os::fd::OwnedFd>) {
+    use nix::errno::Errno;
+    use nix::sys::socket::{
+        AddressFamily, Backlog, SockFlag, SockType, UnixAddr, bind, connect, listen, socket,
+    };
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+
+    let addr = UnixAddr::new(path).unwrap();
+    // A backlog of 1, not the default, which holds thousands.
+    let listener = socket(
+        AddressFamily::Unix,
+        SockType::Stream,
+        SockFlag::empty(),
+        None,
+    )
+    .unwrap();
+    bind(listener.as_raw_fd(), &addr).unwrap();
+    listen(&listener, Backlog::new(1).unwrap()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut clients = Vec::new();
+    for _ in 0..64 {
+        let fd = socket(
+            AddressFamily::Unix,
+            SockType::Stream,
+            SockFlag::SOCK_NONBLOCK,
+            None,
+        )
+        .unwrap();
+        match connect(fd.as_raw_fd(), &addr) {
+            Ok(()) => clients.push(fd),
+            Err(Errno::EAGAIN) => return (listener, clients),
+            Err(error) => panic!("connect: {error}"),
+        }
+    }
+    panic!("the backlog never filled");
+}
+
+/// A real process against a socket that takes no call, with the spool busy:
+/// the connect window ends at 1.8 s, the spool wait adds nothing, and the
+/// process has exited with the denial printed before the 2 s.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_socket_that_takes_no_call_and_a_busy_spool_exit_before_two_seconds() {
+    let dir = Dir::new();
+    let folder = dir.0.join("guard");
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    let spool_folder = dir.0.join("spool");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&spool_folder)
+        .unwrap();
+    let spool = spool_folder.join(format!("{STEM}.jsonl"));
+    let socket = folder.join(format!("{STEM}.sock"));
+    let _backlog = full_backlog(&socket);
+    let _lock = hold_spool_lock(&spool);
+    let start = Instant::now();
+    let output = check(&socket, &spool, 1, CLEAN).wait_with_output().unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr(&output).starts_with("connect-timeout: "),
+        "{}",
+        stderr(&output)
+    );
+    assert!(output.stdout.is_empty());
+    // The window is 1.8 s. The tolerance of 150 ms is the spawn, the print
+    // and the exit, and it leaves 50 ms to the acceptance line.
+    assert!(elapsed >= Duration::from_millis(1700), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(1950), "{elapsed:?}");
 }
 
 #[test]

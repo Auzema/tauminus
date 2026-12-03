@@ -129,7 +129,7 @@ fn a_stalled_spool_write_delays_the_denial_by_the_write_budget_at_most() {
     reason = "a thread that stands in for a slow folder"
 )]
 fn slow_and_missing(_: &Path, _: u32) -> Result<(), Reason> {
-    thread::sleep(Duration::from_millis(1800));
+    thread::sleep(Duration::from_millis(1500));
     Err(Reason::NoBroker)
 }
 
@@ -165,18 +165,23 @@ fn timed(find: Lookup) -> (Outcome, Duration) {
 fn a_slow_missing_socket_lookup_and_a_busy_spool_still_end_by_two_seconds() {
     let (outcome, total) = timed(slow_and_missing);
     assert_eq!(outcome, Outcome::Deny(Reason::NoBroker));
-    // The lookup used 1.8 s; the spool gets the 0.2 s that are left, not a
-    // fresh second.
-    assert!(total >= Duration::from_millis(1800), "{total:?}");
-    assert!(total < CONNECT + Duration::from_millis(300), "{total:?}");
+    // The lookup used 1.5 s. The spool gets what is left of the 1.8 s
+    // window, not a fresh second, so the denial is out with 200 ms to spare
+    // for printing and exit. The 100 ms of tolerance here is the thread
+    // hand-offs.
+    assert!(total >= Duration::from_millis(1500), "{total:?}");
+    assert!(total < Duration::from_millis(1900), "{total:?}");
 }
 
 #[test]
 fn a_lookup_that_never_returns_is_cut_at_the_connect_deadline() {
     let (outcome, total) = timed(stuck);
     assert_eq!(outcome, Outcome::Deny(Reason::ConnectTimeout));
-    assert!(total >= CONNECT, "{total:?}");
-    assert!(total < CONNECT + Duration::from_millis(300), "{total:?}");
+    assert!(
+        total >= CONNECT.checked_sub(EXIT_MARGIN).unwrap(),
+        "{total:?}"
+    );
+    assert!(total < Duration::from_millis(1900), "{total:?}");
 }
 
 #[test]
