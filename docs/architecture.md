@@ -353,7 +353,10 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
   needs a new clear. A move that depends on state still unknown makes the
   cursor unknown again: a line feed or vertical move before the scroll
   region is known, a tab before the tab stops are known (RIS or TBC 3), or
-  printing into the last column before autowrap is known.
+  printing into the last column before autowrap is known. Text that DEC
+  line drawing maps needs a new clear while the active character set is
+  unknown (until designated and selected with SI or SO, or reset by
+  DECSTR or RIS).
 - Both built-in agents clear their whole screen only when they start and
   exit, and neither sends DECSTR or sets every mode, so after a gap
   mid-session their screen rules stay quiet for the rest of the session.

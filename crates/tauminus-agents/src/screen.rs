@@ -48,6 +48,12 @@
 //! before autowrap is known. Setting or clearing one tab stop (HTS, TBC 0)
 //! at an unknown cursor makes the tab stops unknown.
 //!
+//! The character sets are unknown too until the stream designates G0 and
+//! G1 and shifts with SI or SO, or sends RIS or DECSTR, or restores a
+//! cursor saved while they were known. Printing a character that DEC line
+//! drawing maps while the active set is unknown makes the visible screen
+//! unknown: the real terminal may show a line instead.
+//!
 //! A write whose place depends on the cursor or a mode (printing, a line
 //! feed, erase in line, insert, delete, scroll, REP, ED 0 and ED 1) while
 //! one of them is unknown makes the visible screen unknown again: the text
@@ -325,6 +331,9 @@ struct Saved {
     shift: usize,
     /// The cursor, origin mode and autowrap were known when saved.
     known: bool,
+    /// Which of G0, G1 and the shift were known when saved: the
+    /// [`Known::CHARSETS`] bits.
+    charsets_known: u16,
 }
 
 /// Which parts of the model are known to match the real terminal, one bit
@@ -347,6 +356,13 @@ impl Known {
     /// The tab stops. Not needed for [`Known::in_sync`]: a tab while they
     /// are unknown makes the cursor unknown instead.
     const TABS: u16 = 1 << 8;
+    /// What G0 and G1 hold, and which of them SI or SO selected. Not needed
+    /// for [`Known::in_sync`]: printing a character DEC line drawing maps
+    /// while the active set is unknown makes the screen unknown instead.
+    const G0: u16 = 1 << 9;
+    const G1: u16 = 1 << 10;
+    const SHIFT: u16 = 1 << 11;
+    const CHARSETS: u16 = Self::G0 | Self::G1 | Self::SHIFT;
     const MODES: u16 = Self::ORIGIN | Self::REGION | Self::AUTOWRAP | Self::INSERT;
     /// Where the next write lands.
     const PLACEMENT: u16 = Self::CURSOR | Self::MODES;
@@ -437,6 +453,7 @@ impl Term {
         self.known = Known::NONE;
         let unknown = Some(Saved {
             known: false,
+            charsets_known: 0,
             ..self.save()
         });
         self.saved = [unknown; 2];
@@ -480,6 +497,19 @@ impl Term {
             }
             _ => {}
         }
+    }
+
+    /// Whether `c` prints as the real terminal shows it: the active set is
+    /// known, or both sets are known and the same, or no set maps `c`.
+    fn maps_as_known(&self, c: char) -> bool {
+        let active = if self.shift == 0 {
+            Known::G0
+        } else {
+            Known::G1
+        };
+        self.known.has(Known::SHIFT | active)
+            || (self.known.has(Known::G0 | Known::G1) && self.charsets[0] == self.charsets[1])
+            || Charset::Lines.map(c) == c
     }
 
     /// An absolute cursor position is real once origin mode, and with it
@@ -807,6 +837,7 @@ impl Term {
             known: self
                 .known
                 .has(Known::CURSOR | Known::ORIGIN | Known::AUTOWRAP),
+            charsets_known: self.known.0 & Known::CHARSETS,
         }
     }
 
@@ -815,10 +846,13 @@ impl Term {
         let saved = saved.unwrap_or(Saved {
             autowrap: true,
             known: true,
+            charsets_known: Known::CHARSETS,
             ..Saved::default()
         });
         self.known
             .set(Known::CURSOR | Known::ORIGIN | Known::AUTOWRAP, saved.known);
+        self.known.set(Known::CHARSETS, false);
+        self.known.set(saved.charsets_known, true);
         self.cursor = saved.cursor;
         self.cursor.row = self.cursor.row.min(self.rows - 1);
         self.cursor.col = self.cursor.col.min(self.cols - 1);
@@ -909,7 +943,7 @@ impl Term {
         self.shift = 0;
         self.saved[self.screen_index()] = None;
         self.cursor.wrap = false;
-        self.known.set(Known::MODES, true);
+        self.known.set(Known::MODES | Known::CHARSETS, true);
     }
 
     fn resize(&mut self, size: TerminalSize) {
@@ -1021,6 +1055,10 @@ fn count(params: &Params, index: usize) -> usize {
 impl Perform for Term {
     fn print(&mut self, c: char) {
         self.placed_write();
+        if !self.maps_as_known(c) {
+            // The real terminal may show a line drawing character here.
+            self.known.set(Known::cleared(self.screen_index()), false);
+        }
         self.print_char(c);
     }
 
@@ -1037,8 +1075,10 @@ impl Perform for Term {
                 self.cursor.col = 0;
                 self.cursor.wrap = false;
             }
-            0x0e => self.shift = 1,
-            0x0f => self.shift = 0,
+            0x0e | 0x0f => {
+                self.shift = usize::from(byte == 0x0e);
+                self.known.set(Known::SHIFT, true);
+            }
             _ => {}
         }
     }
@@ -1177,7 +1217,10 @@ impl Perform for Term {
                 } else {
                     Charset::Ascii
                 };
-                self.charsets[usize::from(*set == b')')] = charset;
+                let index = usize::from(*set == b')');
+                self.charsets[index] = charset;
+                self.known
+                    .set(if index == 0 { Known::G0 } else { Known::G1 }, true);
             }
             _ => {}
         }

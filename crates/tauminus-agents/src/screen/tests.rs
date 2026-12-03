@@ -695,3 +695,49 @@ fn after_a_loss_moves_by_known_state_keep_the_cursor() {
     s.feed(b"\x1b[3;3H\x1b[A\x1b[B\n\x1bM\x1b[L\x1b[M\x1b[2J");
     assert!(s.in_sync());
 }
+
+/// Every mode, the screen and the cursor, but not the character sets.
+const ALL_BUT_CHARSETS: &[u8] = b"\x1b[2J\x1b[?6l\x1b[?7h\x1b[4l\x1b[r\x1b[H";
+
+#[test]
+fn after_a_loss_text_a_charset_may_map_needs_the_charsets_known() {
+    // G0 may hold line drawing: the real screen may show a line.
+    let mut s = joined(ALL_BUT_CHARSETS);
+    assert!(s.in_sync());
+    s.feed(b"q");
+    assert!(!s.in_sync());
+    // Text no set maps keeps the sync.
+    let mut s = joined(ALL_BUT_CHARSETS);
+    s.feed(b"> A");
+    assert!(s.in_sync());
+}
+
+#[test]
+fn after_a_loss_the_charsets_are_known_once_designated_and_shifted() {
+    let mut s = joined(ALL_BUT_CHARSETS);
+    s.feed(b"\x1b(B\x0fq");
+    assert!(s.in_sync());
+    // Both sets the same: the shift does not matter.
+    let mut s = joined(ALL_BUT_CHARSETS);
+    s.feed(b"\x1b(B\x1b)Bq");
+    assert!(s.in_sync());
+    // A designation alone leaves the shift unknown.
+    let mut s = joined(ALL_BUT_CHARSETS);
+    s.feed(b"\x1b(0q");
+    assert!(!s.in_sync());
+    // DECSTR resets them.
+    let mut s = joined(RESYNC);
+    s.feed(b"q\x1b(0q");
+    assert!(s.in_sync());
+    assert_eq!(s.row_text(0), "q─");
+}
+
+#[test]
+fn after_a_loss_a_restore_brings_back_the_charsets_it_saved() {
+    let mut s = joined(ALL_BUT_CHARSETS);
+    s.feed(b"\x1b7\x1b(B\x0f\x1b8q");
+    assert!(!s.in_sync());
+    let mut s = joined(ALL_BUT_CHARSETS);
+    s.feed(b"\x1b(B\x0f\x1b7\x1b8q");
+    assert!(s.in_sync());
+}
