@@ -519,8 +519,12 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       };
     }
     const taken = marks(host).get(key(family, path));
-    if (taken !== undefined && taken.id !== except) return { kind: "taken", project: taken };
     const problem = probe(host, path);
+    // As the backend: access is asked apart from ownership. A taken folder
+    // that cannot be read says so; any other answer leaves its owner.
+    if (taken !== undefined && taken.id !== except && problem !== "unreadable") {
+      return { kind: "taken", project: taken };
+    }
     if (problem !== null) {
       return { kind: "problem", problem: { kind: problem, message: problemMessage(problem) } };
     }

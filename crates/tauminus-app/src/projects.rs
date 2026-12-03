@@ -527,7 +527,14 @@ impl Projects {
         if let Some(taken) = self.by_path(host).remove(path)
             && except != Some(&taken.id)
         {
-            return Err(PathRefusal::Taken(taken));
+            // Access is asked apart from who owns the folder: one that has
+            // become unreadable says so, and Open it stays for one that can
+            // be opened. Any other answer (missing, slow, not connected)
+            // leaves the folder's owner as the answer.
+            return Err(match self.folders.probe(host, path).await {
+                Err(problem @ FolderProblem::Unreadable(_)) => PathRefusal::Folder(problem),
+                _ => PathRefusal::Taken(taken),
+            });
         }
         self.folders
             .probe(host, path)

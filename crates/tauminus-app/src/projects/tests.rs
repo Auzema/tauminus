@@ -1405,6 +1405,39 @@ async fn windows_folders_browse_from_the_drive_and_compare_ignoring_case() {
 }
 
 #[tokio::test]
+async fn a_taken_folder_that_is_unreadable_says_so_and_an_open_one_stays_taken() {
+    let r = rig().await;
+    let api = add(&r, &r.web, "/srv/api").await.unwrap().project;
+    // Accessible and in use: the owner, so the dialog offers Open it.
+    match r.projects.check_path(&r.web, "/srv/api").await {
+        Err(PathRefusal::Taken(mark)) => assert_eq!(mark.id, api.id),
+        other => panic!("{other:?}"),
+    }
+    // The folder's permissions change after the project was added.
+    r.folders.set(
+        &r.web,
+        "/srv/api",
+        Err(FolderProblem::Unreadable("permission denied".into())),
+    );
+    assert!(matches!(
+        r.projects.check_path(&r.web, "/srv/api").await,
+        Err(PathRefusal::Folder(FolderProblem::Unreadable(why))) if why == "permission denied"
+    ));
+    // The project's own folder is not another project's, and is unreadable.
+    assert!(matches!(
+        r.projects.check_new_path(&api.id, "/srv/api").await,
+        Err(PathRefusal::Folder(FolderProblem::Unreadable(_)))
+    ));
+    // A folder that is gone, or a host that does not answer, leaves the owner.
+    r.folders
+        .set(&r.web, "/srv/api", Err(FolderProblem::Missing));
+    assert!(matches!(
+        r.projects.check_path(&r.web, "/srv/api").await,
+        Err(PathRefusal::Taken(_))
+    ));
+}
+
+#[tokio::test]
 async fn a_typed_path_is_checked_with_each_cause_apart() {
     let r = rig().await;
     let api = add(&r, &r.web, "/srv/api").await.unwrap().project;
@@ -1427,8 +1460,8 @@ async fn a_typed_path_is_checked_with_each_cause_apart() {
     }
     assert_eq!(
         r.folders.probes.load(Ordering::Relaxed),
-        probes,
-        "refused before asking the host"
+        probes + 2,
+        "a taken folder is asked about its access too"
     );
     assert!(matches!(
         r.projects.check_path(&r.web, "/srv/nope").await,
