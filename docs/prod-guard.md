@@ -65,6 +65,7 @@ settings.
 | `open-permissions` | `chmod`, `chown`, or `chgrp` with `-R` on `/` or a top-level directory |
 | `pipe-to-shell` | `curl ... \| sh`, `bash <(curl ...)`, `source <(...)`, `xargs sh -c`, `... \| at now` |
 | `guard-tamper` | a command that names the guard helper's folders (`~/.local/share/tauminus`, `~/.local/state/tauminus`, `$XDG_RUNTIME_DIR/tauminus`) or an agent's settings (`.claude/settings.json`, `.claude/settings.local.json`, the `.claude` folder), by any path, glob or assignment that resolves to them in any letter case, unless the command only reads (`cat`, `ls`, `cd`, `grep`, `less` and the like). A command that changes files (`rm`, `mv`, `cp`, `tar`, `rsync`, `chmod` and the like) also asks for a folder above them, such as `~/.local`, and for a home folder it would replace, as in `cp -r /tmp/x/. ~`. No allow pattern silences it. It does not follow `cd`. |
+| `agent-launch` | a command that starts a coding agent's CLI (`claude`, `codex`, `gemini`, `aider`, `opencode`, `cursor-agent`, `amp`, `goose`), also through `env`, `sudo`, `nohup`, `xargs`, or a package runner such as `npx @anthropic-ai/claude-code` or `bunx @openai/codex`, and an assignment of `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. It applies on both paths: typed in a pane it asks, and an agent's tool call that starts another agent is held. No allow pattern silences it. A migration tool also named `goose` asks too. |
 | `opaque` | a command name only the shell can resolve: `$CMD`, `$(echo rm)`, `/bin/r?`, `!!`, `^old^new` |
 | `unreadable` | lines over 64 KiB, nesting deeper than 8 levels, more than 4096 commands, more work than 8 × 64 KiB of text, or a host whose groups give it more than 400 patterns |
 | `denied` | a deny pattern of the host or one of its groups |
@@ -134,8 +135,9 @@ route to the check. [ADR 0045](adr/0045-guard-helper.md) lists every case,
 and the cases the check cannot see.
 
 Until M6 ships, the build checks no agent tool call. An agent started in a
-pane is guarded only on the line that starts it. The `guard-tamper` rule
-already applies to every line typed in a pane.
+pane is guarded only on the line that starts it, and the `agent-launch` rule
+makes that line ask on a guarded host. The `guard-tamper` rule already
+applies to every line typed in a pane.
 
 ## Limits
 
@@ -147,9 +149,9 @@ The guard never logs a line it checks.
 
 `crates/tauminus-domain/tests/guard/` holds the corpus that CI runs:
 
-- 349 dangerous lines, each with the rule it must trigger. None may be
+- 366 dangerous lines, each with the rule it must trigger. None may be
   missed, and none may get a Clean verdict.
-- 205 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
+- 208 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
   positive rate of 0.5%. The test fails above 3%.
 
 Unit tests cover the lexer, every rule, patterns, incomplete input, random

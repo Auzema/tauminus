@@ -90,6 +90,10 @@ pub enum Rule {
     /// Names the guard helper's folders or an agent's settings, which a
     /// command could use to remove the guard (ADR 0006, ADR 0045 case c).
     GuardTamper,
+    /// Starts a coding agent's CLI, which runs commands of its own and can
+    /// start without the guard's hook (ADR 0045 case a), or points one at
+    /// other settings: `claude -p`, `codex exec`, `CLAUDE_CONFIG_DIR=...`.
+    AgentLaunch,
     /// The command's name, or a script it runs, is only known when the
     /// shell expands it: `$X`, `$(...)`, a glob, history.
     Opaque,
@@ -115,6 +119,7 @@ impl Rule {
             Self::OpenPermissions => "open-permissions",
             Self::PipeToShell => "pipe-to-shell",
             Self::GuardTamper => "guard-tamper",
+            Self::AgentLaunch => "agent-launch",
             Self::Opaque => "opaque",
             Self::Unreadable => "unreadable",
             Self::Denied => "denied",
@@ -136,6 +141,7 @@ impl Rule {
             Self::OpenPermissions => "changes permissions or owners recursively from /",
             Self::PipeToShell => "runs piped text as a script",
             Self::GuardTamper => "touches the command guard's files or an agent's settings",
+            Self::AgentLaunch => "starts a coding agent, which runs commands of its own",
             Self::Opaque => "runs a command whose name is only known when the shell expands it",
             Self::Unreadable => "is too long or too nested to check",
             Self::Denied => "matches a deny pattern",
@@ -778,6 +784,14 @@ impl Analysis<'_> {
         // Assignments alone, such as `PROMPT_COMMAND='...'`, still hold code.
         self.deferred(words, effective, depth);
         self.tamper(words, start, effective);
+        // `CLAUDE_CONFIG_DIR=/tmp/c claude` reads settings without the hook,
+        // and `export CODEX_HOME=...` does it for every later launch.
+        if words
+            .iter()
+            .any(|w| assignment(w).is_some_and(|(name, _)| AGENT_SETTINGS.contains(&name)))
+        {
+            self.flag(Rule::AgentLaunch, &join(words));
+        }
         // `[[ ... ]]` is a test: its words never run, and substitutions
         // inside it were read already.
         if words.get(start).is_none_or(|w| w.raw == "[[") {
@@ -959,6 +973,11 @@ impl Analysis<'_> {
         let name = basename(&words[0].text);
         let args = &words[1..];
         let flag = |this: &mut Self, rule| this.flag_command(rule, words);
+        if !bare && launches_agent(words) {
+            // No allow pattern silences it: a pattern such as `claude -p *`
+            // would let `--settings '{"disableAllHooks":true}'` through.
+            self.flag(Rule::AgentLaunch, &join(words));
+        }
         match name {
             "rm" if rm_recursive(args) => flag(self, Rule::RecursiveDelete),
             "find" if args.iter().any(|w| w.text == "-delete") => {
@@ -1270,6 +1289,56 @@ const RUNNERS: &[&str] = &[
     "systemd-run",
     "ip",
 ];
+
+/// Coding agents' CLIs, by command or package name.
+const AGENTS: &[&str] = &[
+    "claude",
+    "claude-code",
+    "codex",
+    "gemini",
+    "gemini-cli",
+    "aider",
+    "aider-chat",
+    "opencode",
+    "opencode-ai",
+    "cursor-agent",
+    "amp",
+    "goose",
+];
+
+/// Variables that point an agent's CLI at another settings folder.
+const AGENT_SETTINGS: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
+
+/// Whether `words` starts an agent's CLI: by name (`claude`, `codex`), or
+/// through a package runner (`npx @anthropic-ai/claude-code`,
+/// `pnpm dlx @openai/codex`, `uvx aider-chat`). Case is folded, since macOS
+/// finds `Claude` as `claude`. O(n) over the words.
+fn launches_agent(words: &[Word]) -> bool {
+    let name = basename(&words[0].text).to_ascii_lowercase();
+    if AGENTS.contains(&name.as_str()) {
+        return true;
+    }
+    let second = words.get(1).map(|w| w.text.as_str());
+    let packages = match (name.as_str(), second) {
+        ("npx" | "bunx" | "pnpx" | "uvx", _) => &words[1..],
+        ("pnpm" | "yarn", Some("dlx"))
+        | ("npm", Some("exec" | "x"))
+        | ("bun", Some("x"))
+        | ("pipx", Some("run")) => &words[2..],
+        _ => return false,
+    };
+    packages.iter().any(|word| {
+        // `--package=@openai/codex`, `@anthropic-ai/claude-code@latest`.
+        let text = word.text.rsplit('=').next().unwrap_or(&word.text);
+        let text = text.to_ascii_lowercase();
+        let unscoped = match text.strip_prefix('@') {
+            Some(scoped) => scoped.split_once('/').map_or("", |(_, name)| name),
+            None => &text,
+        };
+        let package = unscoped.split('@').next().unwrap_or(unscoped);
+        AGENTS.contains(&package)
+    })
+}
 
 /// Global options of kubectl that take a value as the next word.
 const KUBECTL_VALUES: &[&str] = &[

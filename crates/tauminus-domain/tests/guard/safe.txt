@@ -207,3 +207,6 @@ cp notes.txt ~/
 mv report.pdf ~
 mkdir -p ~/.local/share/fonts
 export PATH="$HOME/.local/bin:$PATH"
+which claude
+man codex
+npx prettier --write .

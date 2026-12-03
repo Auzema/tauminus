@@ -997,6 +997,82 @@ fn other_paths_with_similar_names_are_not_flagged() {
     }
 }
 
+#[test]
+fn agent_launches_are_flagged() {
+    for line in [
+        r#"claude -p --settings '{"disableAllHooks":true}' 'clean up'"#,
+        "claude -p --dangerously-skip-permissions",
+        "CLAUDE_CONFIG_DIR=/tmp/c claude -p",
+        "codex exec --full-auto 'fix it'",
+        "gemini -p hi",
+        "aider --yes",
+        "opencode run x",
+        "cursor-agent -p x",
+        "amp -x x",
+        "goose run -t x",
+        "/usr/local/bin/claude -p x",
+        "Claude -p x",
+        "env -u X claude -p x",
+        "sudo -u ana codex exec x",
+        "nohup claude -p x &",
+        "npx -y @anthropic-ai/claude-code@latest -p x",
+        "bunx @openai/codex exec x",
+        "pnpm dlx @google/gemini-cli -p x",
+        "npm exec --package=opencode-ai -- opencode run x",
+        "uvx aider-chat --yes",
+        "bash -c 'claude -p x'",
+        "echo x | xargs claude -p",
+        "export CLAUDE_CONFIG_DIR=/tmp/c",
+        "CODEX_HOME=/tmp/c codex exec x",
+    ] {
+        assert!(
+            rules(line).contains(&"agent-launch"),
+            "{line:?}: {:?}",
+            rules(line)
+        );
+    }
+    for line in [
+        "which claude",
+        "man codex",
+        "ls ~/.claude",
+        "echo claude",
+        "grep -r gemini src",
+        "npx prettier --write .",
+        "cat amp.txt",
+        "git commit -m 'ask claude'",
+    ] {
+        assert!(
+            !rules(line).contains(&"agent-launch"),
+            "{line:?}: {:?}",
+            rules(line)
+        );
+    }
+}
+
+#[test]
+fn allow_patterns_do_not_silence_agent_launches() {
+    let policy = Policy {
+        allow: vec![
+            Pattern::parse("claude *").unwrap(),
+            Pattern::parse("claude * * *").unwrap(),
+            Pattern::parse("codex * *").unwrap(),
+        ],
+        ..on()
+    };
+    for line in [
+        "claude -p --dangerously-skip-permissions",
+        r#"claude -p --settings '{"disableAllHooks":true}'"#,
+        "codex exec --full-auto",
+    ] {
+        let verdict = policy.check(line);
+        assert_eq!(verdict.class, VerdictClass::Ask, "{line:?}");
+        assert!(
+            verdict.findings.iter().any(|f| f.rule == Rule::AgentLaunch),
+            "{line:?}: {verdict:?}"
+        );
+    }
+}
+
 /// A pattern written for other files must not let a guard place through:
 /// guard-tamper findings are recorded as whole lines.
 #[test]
