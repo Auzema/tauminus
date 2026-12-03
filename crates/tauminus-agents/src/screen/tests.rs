@@ -224,7 +224,11 @@ fn leaving_the_alternate_screen_frees_it() {
     let mut s = Screen::new(size(200, 50));
     let primary = s.heap_bytes();
     s.feed(b"\x1b[?1049h");
-    assert_eq!(s.heap_bytes(), primary + 200 * 50 * 4);
+    // The cells and one pointer per row.
+    assert_eq!(
+        s.heap_bytes(),
+        primary + 200 * 50 * 4 + 50 * size_of::<Box<[char]>>()
+    );
     s.feed(b"\x1b[?1049l");
     assert_eq!(s.heap_bytes(), primary);
 }
@@ -238,13 +242,43 @@ fn line_drawing_characters_map_in_g0_and_g1() {
 }
 
 #[test]
-fn rep_repeats_the_last_character_within_the_grid() {
+fn rep_repeats_the_last_character_at_most_one_row_of_times() {
     let s = screen(10, 1, b"a\x1b[3b");
     assert_eq!(s.row_text(0), "aaaa");
-    // A huge count costs no more than a screen of cells.
-    // Uncapped, 65 536 characters would end on a full last row.
-    let s = screen(4, 2, b"a\x1b[65535b");
-    assert_eq!(rows(&s), ["aaaa", "a"]);
+    // A huge count prints one row of characters, here wrapping once.
+    let s = screen(4, 3, b"a\x1b[65535b");
+    assert_eq!(rows(&s), ["aaaa", "a", ""]);
+}
+
+#[test]
+fn a_scroll_moves_rows_without_copying_their_cells() {
+    let mut s = screen(200, 3, b"a\r\nb\r\nc");
+    let second = s.term.primary[1].as_ptr();
+    s.feed(b"\n");
+    assert_eq!(rows(&s), ["b", "c", ""]);
+    assert_eq!(s.term.primary[0].as_ptr(), second);
+}
+
+/// 64 KiB of `bytes` repeated at 200 x 50, the worst output per byte:
+/// each REP or LF asks for the most grid work its few bytes can.
+fn flood(bytes: &[u8]) -> std::time::Duration {
+    let output = bytes.repeat(64 * 1024 / bytes.len());
+    let mut s = screen(200, 50, b"");
+    let start = std::time::Instant::now();
+    s.feed(&output);
+    start.elapsed()
+}
+
+#[test]
+#[expect(clippy::print_stderr, reason = "a measure to read")]
+fn a_flood_of_repeats_or_line_feeds_stays_cheap() {
+    // Generous for a debug build on a slow runner; a screen of prints per
+    // REP took seconds.
+    for bytes in [&b"a\x1b[65535b"[..], b"\n"] {
+        let took = flood(bytes);
+        eprintln!("{:?}: {took:?}", String::from_utf8_lossy(bytes));
+        assert!(took < std::time::Duration::from_millis(500), "{took:?}");
+    }
 }
 
 #[test]
@@ -360,10 +394,11 @@ fn resize_applies_to_the_alternate_screen_and_resets_the_region() {
     let mut s = screen(10, 4, b"\x1b[?1049h\x1b[2;3rtui");
     s.resize(size(5, 2));
     assert!(s.is_alternate());
-    assert_eq!(s.term.alternate.as_ref().unwrap().len(), 10);
+    let shape = |grid: &Grid| (grid.len(), grid.iter().map(|row| row.len()).max());
+    assert_eq!(shape(s.term.alternate.as_ref().unwrap()), (2, Some(5)));
     assert_eq!((s.term.top, s.term.bottom), (0, 1));
     s.feed(b"\x1b[?1049l");
-    assert_eq!(s.term.primary.len(), 10);
+    assert_eq!(shape(&s.term.primary), (2, Some(5)));
 }
 
 #[test]

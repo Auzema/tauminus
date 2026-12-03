@@ -29,8 +29,10 @@
 //! cells of 4 bytes, and the alternate screen another `r * c` while it is
 //! shown: 40 000 bytes each at 50 x 200. The parser holds at most
 //! [`OSC_BUFFER`] bytes of an OSC string and the title at most
-//! [`MAX_TITLE`] bytes. [`Screen::feed`] is O(n) for n bytes plus O(r * c)
-//! per scroll, erase or line insert, each bounded by the grid.
+//! [`MAX_TITLE`] bytes. [`Screen::feed`] is O(n) for n bytes plus the grid
+//! work each sequence asks for: O(r + k * c) to scroll or insert k lines,
+//! since rows move as pointers; O(r * c) at most to erase; O(c) for REP,
+//! which repeats at most one row of characters.
 
 use tauminus_domain::TerminalSize;
 use unicode_width::UnicodeWidthChar;
@@ -46,6 +48,16 @@ const WIDE_TAIL: char = '\0';
 const BLANK: char = ' ';
 /// Columns between the default tab stops.
 const TAB_WIDTH: usize = 8;
+
+/// Rows of cells. A scroll rotates the row pointers, so it costs O(rows)
+/// plus the rows it blanks, whatever the width.
+type Grid = Vec<Box<[char]>>;
+
+fn blank_grid(rows: usize, cols: usize) -> Grid {
+    (0..rows)
+        .map(|_| vec![BLANK; cols].into_boxed_slice())
+        .collect()
+}
 
 /// The text of one agent pane: a grid of cells with no scrollback, and the
 /// title.
@@ -257,10 +269,10 @@ struct Term {
     size: TerminalSize,
     rows: usize,
     cols: usize,
-    primary: Vec<char>,
+    primary: Grid,
     /// The alternate screen while it is shown; dropped when the program
     /// leaves it, since entry clears it.
-    alternate: Option<Vec<char>>,
+    alternate: Option<Grid>,
     cursor: Cursor,
     /// DECSC for the primary and the alternate screen.
     saved: [Option<Saved>; 2],
@@ -287,7 +299,7 @@ impl Term {
             size,
             rows,
             cols,
-            primary: vec![BLANK; rows * cols],
+            primary: blank_grid(rows, cols),
             alternate: None,
             cursor: Cursor::default(),
             saved: [None, None],
@@ -315,18 +327,21 @@ impl Term {
     }
 
     fn heap_bytes(&self) -> usize {
-        let cell = size_of::<char>();
-        self.primary.capacity() * cell
-            + self.alternate.as_ref().map_or(0, |a| a.capacity() * cell)
+        let grid = |grid: &Grid| {
+            grid.capacity() * size_of::<Box<[char]>>()
+                + grid.iter().map(|row| size_of_val(&**row)).sum::<usize>()
+        };
+        grid(&self.primary)
+            + self.alternate.as_ref().map_or(0, grid)
             + self.tabs.capacity()
             + self.title.capacity()
     }
 
-    fn cells(&self) -> &[char] {
+    fn grid(&self) -> &[Box<[char]>] {
         self.alternate.as_deref().unwrap_or(&self.primary)
     }
 
-    fn cells_mut(&mut self) -> &mut [char] {
+    fn grid_mut(&mut self) -> &mut [Box<[char]>] {
         match self.alternate.as_mut() {
             Some(alternate) => alternate,
             None => &mut self.primary,
@@ -334,12 +349,11 @@ impl Term {
     }
 
     fn row(&self, row: usize) -> &[char] {
-        &self.cells()[row * self.cols..(row + 1) * self.cols]
+        &self.grid()[row]
     }
 
     fn row_mut(&mut self, row: usize) -> &mut [char] {
-        let cols = self.cols;
-        &mut self.cells_mut()[row * cols..(row + 1) * cols]
+        &mut self.grid_mut()[row]
     }
 
     fn row_has_text(&self, row: usize) -> bool {
@@ -432,8 +446,9 @@ impl Term {
     }
 
     fn erase_rows(&mut self, from: usize, to: usize) {
-        let cols = self.cols;
-        self.cells_mut()[from * cols..to * cols].fill(BLANK);
+        for line in &mut self.grid_mut()[from..to] {
+            line.fill(BLANK);
+        }
     }
 
     fn insert_cells(&mut self, row: usize, col: usize, count: usize) {
@@ -484,23 +499,26 @@ impl Term {
     }
 
     /// Moves rows `top..=bottom` up by `count`; the ones scrolled off are
-    /// gone. O((bottom - top) * cols).
+    /// gone. O((bottom - top) + count * cols): the rows rotate and only the
+    /// `count` new ones are blanked.
     fn scroll_up(&mut self, top: usize, bottom: usize, count: usize) {
-        let cols = self.cols;
-        let count = count.min(bottom + 1 - top);
-        let (start, end) = (top * cols, (bottom + 1) * cols);
-        let cells = self.cells_mut();
-        cells.copy_within(start + count * cols..end, start);
-        cells[end - count * cols..end].fill(BLANK);
+        let region = &mut self.grid_mut()[top..=bottom];
+        let count = count.min(region.len());
+        region.rotate_left(count);
+        let kept = region.len() - count;
+        for line in &mut region[kept..] {
+            line.fill(BLANK);
+        }
     }
 
+    /// [`Self::scroll_up`] the other way, at the same cost.
     fn scroll_down(&mut self, top: usize, bottom: usize, count: usize) {
-        let cols = self.cols;
-        let count = count.min(bottom + 1 - top);
-        let (start, end) = (top * cols, (bottom + 1) * cols);
-        let cells = self.cells_mut();
-        cells.copy_within(start..end - count * cols, start + count * cols);
-        cells[start..start + count * cols].fill(BLANK);
+        let region = &mut self.grid_mut()[top..=bottom];
+        let count = count.min(region.len());
+        region.rotate_right(count);
+        for line in &mut region[..count] {
+            line.fill(BLANK);
+        }
     }
 
     fn in_region(&self) -> bool {
@@ -605,7 +623,7 @@ impl Term {
             self.saved_1049 = Some(self.save());
         }
         if self.alternate.is_none() {
-            self.alternate = Some(vec![BLANK; self.rows * self.cols]);
+            self.alternate = Some(blank_grid(self.rows, self.cols));
         } else {
             self.erase_rows(0, self.rows);
         }
@@ -677,22 +695,20 @@ impl Term {
         let cut = self.rows.saturating_sub(rows);
         let from_top = cut.saturating_sub(below);
         let (old_rows, old_cols) = (self.rows, self.cols);
-        let reshape = |old: &[char]| -> Vec<char> {
-            let mut cells = vec![BLANK; rows * cols];
+        let reshape = |old: &Grid| -> Grid {
+            let mut grid = blank_grid(rows, cols);
             let keep_cols = old_cols.min(cols);
-            for (new_row, old_row) in (from_top..old_rows).take(rows).enumerate() {
-                let source = &old[old_row * old_cols..old_row * old_cols + keep_cols];
-                let target = &mut cells[new_row * cols..new_row * cols + keep_cols];
-                target.copy_from_slice(source);
+            for (target, source) in grid.iter_mut().zip(&old[from_top.min(old_rows)..]) {
+                target[..keep_cols].copy_from_slice(&source[..keep_cols]);
                 // A wide character cut in half at the new right edge.
-                if keep_cols < old_cols && target[keep_cols - 1] != WIDE_TAIL {
-                    let cut_head = old[old_row * old_cols + keep_cols] == WIDE_TAIL;
-                    if cut_head {
-                        target[keep_cols - 1] = BLANK;
-                    }
+                if keep_cols < old_cols
+                    && target[keep_cols - 1] != WIDE_TAIL
+                    && source[keep_cols] == WIDE_TAIL
+                {
+                    target[keep_cols - 1] = BLANK;
                 }
             }
-            cells
+            grid
         };
         self.primary = reshape(&self.primary);
         if let Some(alternate) = &self.alternate {
@@ -839,8 +855,10 @@ impl Perform for Term {
             ([], 'Z') => self.tab_back(count(params, 0)),
             ([], 'b') => {
                 if let Some(last) = self.last {
-                    // More than a screen of repeats changes nothing more.
-                    for _ in 0..count(params, 0).min(self.rows * self.cols) {
+                    // At most one row of repeats: TUIs repeat a character
+                    // to draw a rule or a box edge, and a larger count from
+                    // a 9-byte sequence would cost a screen of prints.
+                    for _ in 0..count(params, 0).min(self.cols) {
                         self.print_char(last);
                     }
                 }
@@ -908,7 +926,9 @@ impl Perform for Term {
                 self.top = 0;
                 self.bottom = self.rows - 1;
                 self.origin = false;
-                self.cells_mut().fill('E');
+                for line in self.grid_mut() {
+                    line.fill('E');
+                }
                 self.cursor = Cursor::default();
                 self.clears += 1;
             }
