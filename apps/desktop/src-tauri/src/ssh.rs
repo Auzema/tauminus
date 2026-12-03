@@ -14,7 +14,8 @@ use specta::Type;
 use tauminus_app::ports::{Answer, BoxFuture, ConnectError, Credentials, Prompt, Prompter};
 use tauminus_app::{Forwards, Login, LoginError, SshOpenError, SshSessions};
 use tauminus_domain::{
-    AuthMethod, AuthOptions, Endpoint, HostName, IdentityAgent, Route, SshTarget, UserName,
+    AuthMethod, AuthOptions, Endpoint, HostId, HostName, HostPath, HostRef, IdentityAgent,
+    OsFamily, ProjectId, Route, SshTarget, UserName,
 };
 use tauri::State;
 use tauri::ipc::Channel;
@@ -24,6 +25,7 @@ use zeroize::Zeroizing;
 use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
 };
+use crate::projects::ProjectsState;
 
 /// `user@host:port` as the view sends it.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -553,39 +555,70 @@ pub(crate) async fn ssh_open(
     reason = "Tauri passes each IPC argument separately"
 )]
 pub(crate) async fn host_connect<R: tauri::Runtime>(
-    // The sync gate and the forwards, past specta's ten arguments.
     app: tauri::AppHandle<R>,
     ssh: State<'_, SshSessions>,
     broker: State<'_, Arc<PromptBroker>>,
     hosts: State<'_, crate::hosts::Hosts>,
-    vault: State<'_, Arc<tauminus_app::vault::Vault>>,
     id: String,
     size: GridSize,
+    project: Option<String>,
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
     on_prompt: Channel<PromptRequest>,
 ) -> Result<SessionHandle, CommandError> {
     use tauri::Manager as _;
+    let vault = app.state::<Arc<tauminus_app::vault::Vault>>();
     let gate = app.state::<crate::sync::Gate>();
     let forwards = app.state::<Arc<Forwards>>();
     // Before resolving: an edit that moves the host from here on voids
     // the rules that would start with it on what was resolved.
-    let mark = tauminus_domain::HostId::parse(&id)
+    let mark = HostId::parse(&id)
         .ok()
         .map(|host| forwards.host_mark(&host));
     let login = login(&hosts, &vault, &gate, &id).await?;
+    let project_login = if let Some(project) = project {
+        // Forward restoration compares the saved targets, so keep the project on this terminal only.
+        let mut for_shell = login.clone();
+        for_shell.target.session.folder =
+            saved_project_folder(&app.state::<ProjectsState>(), &login.host, &project)?;
+        Some(for_shell)
+    } else {
+        None
+    };
     let prompter = prompter(&broker, on_prompt);
     let sink = ChannelSink {
         output: on_output,
         exit: on_exit,
     };
     let session = ssh
-        .open_saved(&login, size.try_into()?, sink, Arc::clone(&prompter))
+        .open_saved(
+            project_login.as_ref().unwrap_or(&login),
+            size.try_into()?,
+            sink,
+            Arc::clone(&prompter),
+        )
         .await?;
     if let Some(mark) = mark {
         crate::forwards::start_with_host(&hosts, &gate, &forwards, login, mark, prompter);
     }
     SessionHandle::try_from(session)
+}
+
+/// Reads the folder by project id; the webview never provides the path to launch in.
+pub(crate) fn saved_project_folder(
+    projects: &ProjectsState,
+    host: &HostId,
+    project: &str,
+) -> Result<Option<HostPath>, CommandError> {
+    let id = ProjectId::parse(project).map_err(crate::projects::invalid)?;
+    let project = projects.projects()?.find(&id)?;
+    if project.host != HostRef::Saved(host.clone()) {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "This project belongs to another host",
+        ));
+    }
+    Ok((project.path.family() == OsFamily::Posix).then_some(project.path))
 }
 
 /// A saved host resolved for one login. A host with an identity needs the
@@ -598,7 +631,7 @@ pub(crate) async fn login(
 ) -> Result<Login, CommandError> {
     let invalid =
         |e: &dyn std::fmt::Display| CommandError::new(ErrorCode::InvalidArgument, e.to_string());
-    let id = tauminus_domain::HostId::parse(id).map_err(|e| invalid(&e))?;
+    let id = HostId::parse(id).map_err(|e| invalid(&e))?;
     let me = UserName::parse(&local_user()?).map_err(|e| invalid(&e))?;
     let login = Login::resolve(hosts.book()?, vault, &id, &me)
         .await

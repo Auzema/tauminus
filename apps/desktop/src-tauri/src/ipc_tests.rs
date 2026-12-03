@@ -1013,6 +1013,42 @@ fn shell_for(
 }
 
 #[test]
+fn ssh_project_folder_is_resolved_from_the_selected_saved_host() {
+    use tauminus_domain::HostId;
+
+    let dir = Scratch(
+        std::env::temp_dir().join(format!("tauminus-300-ssh-project-{}", std::process::id())),
+    );
+    let config = dir.0.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let path = r"/srv/team's \ work";
+    std::fs::write(
+        config.join("projects.json"),
+        json!({"version": 1, "projects": [
+            {"id": "api", "host": "web", "path": path, "name": "API", "origin": {"kind": "manual"}, "order": 0},
+            {"id": "reports", "host": "windows", "path": "C:\\work\\reports", "name": "Reports", "origin": {"kind": "manual"}, "order": 0}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let app = projects_with(&dir.0, None);
+    let projects = tauri::Manager::state::<crate::projects::ProjectsState>(&app);
+    let folder = |host: &str, project: &str| {
+        crate::ssh::saved_project_folder(&projects, &HostId::parse(host).unwrap(), project)
+    };
+    assert_eq!(folder("web", "api").unwrap().unwrap().as_str(), path);
+    assert!(folder("windows", "reports").unwrap().is_none());
+    assert!(matches!(
+        folder("windows", "api").unwrap_err().code,
+        crate::ipc::ErrorCode::InvalidArgument
+    ));
+    assert!(matches!(
+        folder("web", "missing").unwrap_err().code,
+        crate::ipc::ErrorCode::NotFound
+    ));
+}
+
+#[test]
 fn home_opens_a_shell_when_the_projects_cannot_be_read() {
     let dir = std::env::temp_dir().join(format!("tauminus-ipc-noprojects-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

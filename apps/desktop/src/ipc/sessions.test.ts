@@ -4,9 +4,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AnswerSpec, PromptRequest } from "./bindings.ts";
+import type { SessionSpec } from "./sessions.ts";
 
 const replies = vi.hoisted(() => [] as [number, AnswerSpec][]);
 const shells = vi.hoisted(() => [] as [string, string | null][]);
+const savedShells = vi.hoisted(() => [] as [string, string | null][]);
 
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
@@ -22,6 +24,10 @@ vi.mock("./bindings.ts", () => ({
     },
     sessionOpen: (project: string, _size: unknown, shell: string | null) => {
       shells.push([project, shell]);
+      return Promise.resolve({ status: "ok", data: 1 });
+    },
+    hostConnect: (host: string, _size: unknown, project: string | null) => {
+      savedShells.push([host, project]);
       return Promise.resolve({ status: "ok", data: 1 });
     },
   },
@@ -76,6 +82,27 @@ describe("promptChannel", () => {
 });
 
 describe("tauriSessions", () => {
+  it("passes the saved host and project ids when opening an SSH shell", async () => {
+    savedShells.length = 0;
+    const events = { onOutput: () => {}, onExit: () => {} };
+    const size = { cols: 80, rows: 24 };
+    const host: SessionSpec = {
+      kind: "host",
+      hostId: "web",
+      label: "Web",
+      target: {
+        destination: { host: "web.test", port: 22, user: "me" },
+        route: { kind: "direct" },
+      },
+    };
+    await tauriSessions.open({ ...host, project: "api" }, size, events);
+    await tauriSessions.open(host, size, events);
+    expect(savedShells).toEqual([
+      ["web", "api"],
+      ["web", null],
+    ]);
+  });
+
   it("opens a shell of This computer in its project's folder", async () => {
     shells.length = 0;
     const events = { onOutput: () => {}, onExit: () => {} };

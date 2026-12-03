@@ -143,15 +143,15 @@ export function HostFlyout({
       !opener.contains(t) &&
       !(t instanceof Element && t.closest('[role="menu"]')?.id === menuId);
     const away = (e: PointerEvent) => {
-      if (outside(e.target)) close(false);
+      if (!e.defaultPrevented && outside(e.target)) close(false);
     };
     const left = (e: FocusEvent) => {
       if (outside(e.relatedTarget)) close(false);
     };
-    document.addEventListener("pointerdown", away);
+    window.addEventListener("pointerdown", away);
     root?.addEventListener("focusout", left);
     return () => {
-      document.removeEventListener("pointerdown", away);
+      window.removeEventListener("pointerdown", away);
       root?.removeEventListener("focusout", left);
     };
   }, [menuId, opener]);

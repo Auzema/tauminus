@@ -9,12 +9,12 @@ import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
 import { AppShell } from "@/app/shell.ts";
-import { fakeSessionsOver } from "@/ipc/fake.ts";
+import { FAKE_SHELLS, fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
-import type { ProjectView, SessionSpec, SettingsClient } from "@/ipc/index.ts";
+import type { LocalShellView, ProjectView, SessionSpec, SettingsClient } from "@/ipc/index.ts";
 
 import { NO_AGENTS, NO_PREVIEW } from "./Launcher.tsx";
 import { paneIds } from "./layout.ts";
@@ -34,7 +34,13 @@ interface Setup {
 }
 
 /** This computer with Home, and host web with project api; no tab open. */
-async function setup(extra: { settings?: SettingsClient } = {}): Promise<Setup> {
+async function setup({
+  localShells,
+  settings,
+}: {
+  localShells?: () => Promise<LocalShellView[]>;
+  settings?: SettingsClient;
+} = {}): Promise<Setup> {
   const hosts = fakeHosts();
   await hosts.saveHost({ label: "web", address: "web.test", tags: [] });
   // The fake signs in to vault.test with the shared vault.
@@ -61,7 +67,7 @@ async function setup(extra: { settings?: SettingsClient } = {}): Promise<Setup> 
   });
   await projects.add({ host: saved.id, path: "/srv/api", name: "api" });
   const app = new AppShell({
-    sessions: fakeSessionsOver(projects),
+    sessions: { ...fakeSessionsOver(projects), ...(localShells ? { localShells } : {}) },
     projects,
     hosts,
     vault: fakeVault(),
@@ -69,7 +75,7 @@ async function setup(extra: { settings?: SettingsClient } = {}): Promise<Setup> 
     storage: localStorage,
     root: document.documentElement,
     clipboard: undefined,
-    ...extra,
+    ...(settings ? { settings } : {}),
   });
   shells.push(app);
   await app.hosts.load();
@@ -742,10 +748,13 @@ async function openLauncher() {
 }
 
 describe("New tab launcher", () => {
-  it("opens under the button, closes on Escape and an outside press, and Escape gives focus back", async () => {
+  it("returns focus on Escape and a noninteractive outside press", async () => {
     const { app, api } = await setup();
     open(app, api, 1);
     await show(app);
+    await render(
+      <div style={{ position: "fixed", bottom: 0, left: 0, zIndex: 50 }}>Outside surface</div>,
+    );
     const menu = await openLauncher();
     const button = newTabButton().element().getBoundingClientRect();
     const box = menu.getBoundingClientRect();
@@ -764,13 +773,26 @@ describe("New tab launcher", () => {
     await expect.element(newTabButton()).toHaveAttribute("aria-expanded", "false");
 
     await openLauncher();
-    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await page.getByText("Outside surface", { exact: true }).click();
     await expect.poll(launcher).toBeNull();
+    await expect.element(newTabButton()).toHaveFocus();
     // The button closes it again too.
     await openLauncher();
     await newTabButton().click();
     await expect.poll(launcher).toBeNull();
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
+  });
+
+  it("leaves focus with a different control pressed outside the launcher", async () => {
+    const { app, home } = await setup();
+    open(app, home, 1);
+    await show(app);
+    await render(<button type="button">Another control</button>);
+    await openLauncher();
+    const other = page.getByRole("button", { name: "Another control" });
+    await other.click();
+    await expect.poll(launcher).toBeNull();
+    await expect.element(other).toHaveFocus();
   });
 
   it("moves over available and unavailable rows alike, and an unavailable row gives its reason", async () => {
@@ -807,6 +829,28 @@ describe("New tab launcher", () => {
     expect(focusedRow()).toBe("Host settings");
     await userEvent.keyboard("{Home}");
     expect(focusedRow()).toBe("bash");
+  });
+
+  it("keeps the focused action when the local shells finish loading", async () => {
+    let offerShells!: (shells: LocalShellView[]) => void;
+    const found = new Promise<LocalShellView[]>((resolve) => {
+      offerShells = resolve;
+    });
+    const { app, home } = await setup({
+      localShells: () => found,
+      settings: fakeSettings(),
+    });
+    open(app, home, 1);
+    await show(app);
+    await openLauncher();
+    await userEvent.keyboard("{End}");
+    expect(focusedRow()).toBe("Host settings");
+
+    offerShells([...FAKE_SHELLS]);
+    await expect.element(page.getByRole("menuitem", { name: "zsh", exact: true })).toBeVisible();
+    expect(focusedRow()).toBe("Host settings");
+    await userEvent.keyboard("{Enter}");
+    expect(app.settings.controller.request).toEqual({ group: "terminal" });
   });
 
   it("opens the picked shell for the new tab only, in the project's folder", async () => {
@@ -848,10 +892,38 @@ describe("New tab launcher", () => {
     await userEvent.keyboard("{Escape}");
 
     app.selectProject(api);
-    open(app, api, 1);
     await openLauncher();
     expect(launcherRows().map(rowName).slice(0, 1)).toEqual(["Login shell"]);
     expect(launcherRow("Login shell")?.textContent).toContain("default");
+    await page.getByRole("menuitem", { name: "Login shell", exact: true }).click();
+    const opened = app.workspace.activeTab!;
+    expect(focusedOf(app, opened.id).spec).toMatchObject({
+      kind: "host",
+      hostId: api.host,
+      project: api.id,
+    });
+  });
+
+  it("disables the login shell on current connection loss and keeps Host settings available", async () => {
+    const { app } = await setup({ settings: fakeSettings() });
+    const vault = sharedFakeVault();
+    if (!vault.unlocked()) await vault.create("correct horse");
+    const secure = connect(app, "secure");
+    await show(app);
+    await running(app, secure);
+    await openLauncher();
+    const login = page.getByRole("menuitem", { name: "Login shell", exact: true });
+    await expect.element(login).not.toBeDisabled();
+
+    const terminal = focusedOf(app, secure);
+    terminal.type("drop\r");
+    await expect.element(login).toHaveAttribute("aria-disabled", "true");
+    expect(rowDescription(login.element())).toBe("secure: disconnected, reconnecting default");
+    await userEvent.keyboard("{Enter}");
+    expect(tabIds(app)).toEqual([secure]);
+    await page.getByRole("menuitem", { name: "Host settings", exact: true }).click();
+    const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "secure")!;
+    expect(app.settings.controller.request).toEqual({ group: "terminal", host: host.id });
   });
 
   it("has no Open file and no Open diff row", async () => {

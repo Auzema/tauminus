@@ -127,7 +127,7 @@ export function mostUrgent(activities: Iterable<Activity>): Activity {
 export type TerminalStatus =
   | { kind: "starting" }
   | { kind: "running" }
-  | { kind: "exited"; code: number | null }
+  | { kind: "exited"; code: number | null; lost?: true }
   /** The connection was lost; a new one is tried at `retryAt` (ms since epoch). */
   | {
       kind: "reconnecting";
@@ -1453,7 +1453,7 @@ export class TerminalController {
           if (lost && reconnects(this.spec)) {
             this.#lost();
           } else {
-            this.#setStatus({ kind: "exited", code });
+            this.#setStatus({ kind: "exited", code, ...(lost ? { lost: true } : {}) });
           }
         },
       })
