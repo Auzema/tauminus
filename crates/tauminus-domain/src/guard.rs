@@ -560,6 +560,8 @@ impl Policy {
             quoted: false,
             lenient: false,
             fed: false,
+            links: false,
+            silenced: Vec::new(),
             work: 0,
             matching: 0,
             done: false,
@@ -582,6 +584,15 @@ impl Policy {
             }
         }
         let mut findings = analysis.findings;
+        // A link made on the line can point a path an allow pattern names
+        // anywhere: `ln -s / /tmp/build/x && rm -rf /tmp/build/x/srv`.
+        if analysis.links {
+            for finding in analysis.silenced {
+                if findings.len() < MAX_FINDINGS && !findings.contains(&finding) {
+                    findings.push(finding);
+                }
+            }
+        }
         findings.sort_by(|a, b| (a.rule, &a.command).cmp(&(b.rule, &b.command)));
         findings.dedup();
         (findings, incomplete)
@@ -602,9 +613,16 @@ struct Analysis<'a> {
     /// Reading code whose words may be expansions by design, such as an awk
     /// program or a hook: a name the shell expands is not flagged there.
     lenient: bool,
-    /// Reading a command run by `xargs` or `parallel`, which add arguments
-    /// the line does not show: no allow pattern applies.
+    /// Reading a command run by `xargs`, `parallel`, `fd -x` or another
+    /// [`feeds`] command, which add arguments the line does not show: no
+    /// allow pattern applies.
     fed: bool,
+    /// The line makes a symbolic link or moves a file (`ln -s`, `cp -s`,
+    /// `mv`), so a path an allow pattern names may lead anywhere: the
+    /// findings allow patterns silenced count again.
+    links: bool,
+    /// Findings an allow pattern silenced, at most `MAX_FINDINGS`.
+    silenced: Vec<Finding>,
     /// Characters lexed so far, against `MAX_WORK`.
     work: usize,
     /// Characters compared by pattern matching, against `MAX_MATCH_WORK`.
@@ -677,6 +695,9 @@ impl Analysis<'_> {
         // Repeats would fill the cap and crowd out later reasons. O(f), f ≤ 64.
         if !allowed && !self.findings.contains(&finding) {
             self.findings.push(finding);
+        } else if allowed && self.silenced.len() < MAX_FINDINGS && !self.silenced.contains(&finding)
+        {
+            self.silenced.push(finding);
         }
     }
 
@@ -884,6 +905,14 @@ impl Analysis<'_> {
 
     fn command(&mut self, command: &Command, words: &[Word], depth: usize) {
         let start = command_start(words);
+        // Set before the quoted arguments are read: `parallel 'rm -rf x'`.
+        let outer = self.fed;
+        self.fed |= feeds(&words[start..]);
+        self.command_in(command, words, start, depth);
+        self.fed = outer;
+    }
+
+    fn command_in(&mut self, command: &Command, words: &[Word], start: usize, depth: usize) {
         let effective = unwrap(words, start);
         // Assignments alone, such as `PROMPT_COMMAND='...'`, still hold code.
         self.deferred(words, effective, depth);
@@ -905,11 +934,6 @@ impl Analysis<'_> {
         for rule in sql::scan(&joined) {
             self.flag(rule, &joined);
         }
-        let fed = words[start..]
-            .iter()
-            .any(|w| matches!(basename(&w.text), "xargs" | "parallel"));
-        let outer = self.fed;
-        self.fed |= fed;
         if let Some(effective) = effective {
             let word = &words[effective];
             if names_unknown(word) && !self.quoted && !self.lenient {
@@ -961,7 +985,6 @@ impl Analysis<'_> {
             }
             runs |= word.text == "--" || RUNNERS.contains(&basename(&word.text));
         }
-        self.fed = outer;
     }
 
     /// Flags a command that could use a guard place to remove the guard
@@ -1097,6 +1120,9 @@ impl Analysis<'_> {
         let name = basename(&words[0].text);
         let args = &words[1..];
         let flag = |this: &mut Self, rule| this.flag_command(rule, words);
+        if !bare && links(name, args) {
+            self.links = true;
+        }
         if !bare && launches_agent(words) {
             // No allow pattern silences it: a pattern such as `claude -p *`
             // would let `--settings '{"disableAllHooks":true}'` through.
@@ -1878,6 +1904,38 @@ fn find_acts(words: &[Word]) -> bool {
 /// Whether the command `name`, run as `words`, only reads.
 fn reads(name: &str, words: &[Word]) -> bool {
     READERS.contains(&name) && !(name == "find" && find_acts(words))
+}
+
+/// Whether the command `words` runs another with arguments the line does
+/// not show: `xargs`, `parallel`, `rush`, `fd -x`, `entr`, `watchexec`,
+/// and `find -exec`, `-execdir`, `-ok` or `-okdir`. O(L).
+fn feeds(words: &[Word]) -> bool {
+    let mut find = false;
+    words.iter().any(|w| {
+        let name = basename(&w.text);
+        find |= name == "find";
+        matches!(
+            name,
+            "xargs" | "parallel" | "rush" | "fd" | "fdfind" | "entr" | "watchexec"
+        ) || (find && matches!(w.text.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+    })
+}
+
+/// Whether the command `name args` makes a symbolic link or moves a file:
+/// `ln -s`, `ln --symbolic`, `cp -s`, `cp --symbolic-link`, `mv`.
+fn links(name: &str, args: &[Word]) -> bool {
+    let symbolic = |long: &str| {
+        args.iter().any(|w| {
+            w.text == long
+                || (w.text.starts_with('-') && !w.text.starts_with("--") && w.text.contains('s'))
+        })
+    };
+    match name {
+        "mv" => true,
+        "ln" => symbolic("--symbolic"),
+        "cp" => symbolic("--symbolic-link"),
+        _ => false,
+    }
 }
 
 /// Whether `option` takes the folder a command writes into as its next

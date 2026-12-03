@@ -1208,6 +1208,34 @@ fn allow_patterns_skip_commands_fed_their_arguments() {
         "xargs -a list rm -rf /tmp/x",
         "ls | parallel rm -rf /tmp/x",
         "find /tmp -name x -exec rm -rf /tmp/{} +",
+        "fd . / --max-depth 1 -x rm -rf /tmp/build/x",
+        "fdfind . / -d 1 -X rm -rf /tmp/build/x",
+        "ls | entr rm -rf /tmp/build/x",
+        "watchexec -- rm -rf /tmp/build/x",
+        "ls | rush 'rm -rf /tmp/build/x'",
+        r"find / -maxdepth 1 -exec rm -rf /tmp/build/x \;",
+        "find / -maxdepth 1 -okdir rm -rf /tmp/build/x ;",
+    ] {
+        assert_eq!(policy.check(line).class, VerdictClass::Ask, "{line:?}");
+    }
+}
+
+/// Allow patterns match text: a link the line makes may lead a path they
+/// name anywhere, so on such a line they silence nothing.
+#[test]
+fn allow_patterns_skip_lines_that_make_links() {
+    let policy = allow_and_deny("rm -rf /tmp/build/*", "nothing-matches-this");
+    assert_eq!(
+        policy.check("ls /tmp/build && rm -rf /tmp/build/x").class,
+        VerdictClass::Clean
+    );
+    for line in [
+        "ln -s / /tmp/build/x && rm -rf /tmp/build/x/srv",
+        "ln -sfn /home/deploy /tmp/build/h; rm -rf /tmp/build/h/",
+        "rm -rf /tmp/build/x/srv; ln --symbolic / /tmp/build/x",
+        "cp -rs / /tmp/build/x && rm -rf /tmp/build/x/srv",
+        "mv /srv /tmp/build/x && rm -rf /tmp/build/x",
+        "sudo ln -s / /tmp/build/x && rm -rf /tmp/build/x/srv",
     ] {
         assert_eq!(policy.check(line).class, VerdictClass::Ask, "{line:?}");
     }
