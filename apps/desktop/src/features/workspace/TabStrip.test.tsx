@@ -13,10 +13,11 @@ import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
-import type { ProjectView } from "@/ipc/index.ts";
+import type { ProjectView, SessionSpec } from "@/ipc/index.ts";
 
 import { paneIds } from "./layout.ts";
 import { NO_RELAY, PROD_LABEL } from "./TabStrip.tsx";
+import { HOME_TERMINAL } from "./workspace.ts";
 
 const shells: AppShell[] = [];
 afterEach(() => {
@@ -549,9 +550,10 @@ describe("TabStrip", () => {
     expect(wrap(live)!.getAttribute("data-guarded")).toBe("true");
     await expect.element(tabEl(live)!.querySelector<HTMLElement>("[data-prod]")!).toBeVisible();
     expect(tabEl(live)!.querySelector("[data-prod] .tm-pill")?.textContent).toBe("prod");
-    // Any pane counts: a local split does not hide it.
+    // Any pane counts: a local split does not hide it. The tab now shows
+    // under this computer, so the saved host gets an origin mark too.
     app.workspace.split("row", { kind: "local", project: "home" });
-    await expect.element(tabEl(live)!).toHaveAccessibleDescription(PROD_LABEL);
+    await expect.element(tabEl(live)!).toHaveAccessibleDescription(`SSH to live ${PROD_LABEL}`);
     app.workspace.activateTab(plain!);
     await expect.poll(() => wrap(plain!)?.getAttribute("data-guarded")).toBe("false");
     expect(tabEl(plain!)!.getAttribute("aria-describedby")).toBeNull();
@@ -590,6 +592,24 @@ describe("TabStrip", () => {
     const serial = app.workspace.activeTab!.id;
     await expect.element(page.getByRole("img", { name: "Serial port /dev/ttyUSB0" })).toBeVisible();
     expect(origin(serial)?.getAttribute("data-origin")).toBe("serial");
+  });
+
+  it("marks a tab that spans two saved SSH hosts, which its place does not name", async () => {
+    const { app } = await setup();
+    const hostSpec = (label: string): SessionSpec => {
+      const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === label);
+      if (!host?.target) throw new Error(`no host ${label}`);
+      return { kind: "host", hostId: host.id, label: host.label, target: host.target };
+    };
+    // As a snippet run on two hosts opens them: one tab, shown under Home.
+    app.workspace.newTab(HOME_TERMINAL, hostSpec("web"));
+    app.workspace.split("row", hostSpec("secure"));
+    const both = app.workspace.activeTab!.id;
+    await show(app);
+    expect(app.tabPlace(app.workspace.activeTab!).host).toBeNull();
+    await expect.element(page.getByRole("img", { name: "SSH to web" })).toBeVisible();
+    expect(origin(both)?.getAttribute("data-origin")).toBe("remote");
+    await expect.element(tabEl(both)!).toHaveAccessibleDescription("SSH to web");
   });
 
   it("asks before closing a serial port with Close port as the answer", async () => {

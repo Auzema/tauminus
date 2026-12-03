@@ -118,8 +118,8 @@ export function TabStrip({ shell }: TabStripProps) {
   const list = useRef<HTMLDivElement>(null);
 
   // The selected tab stays in view, however far the strip scrolled: when
-  // the selection changes, when tabs move or are renamed, and when the strip
-  // narrows with the window.
+  // the selection changes, when tabs move or are renamed, when the strip
+  // narrows with the window, and when a tab grows.
   const order = tabs.map((t) => `${t.id}\u0000${names.get(t.id) ?? ""}`).join("\u0001");
   useEffect(() => {
     const el = list.current;
@@ -130,8 +130,11 @@ export function TabStrip({ shell }: TabStripProps) {
         ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     reveal();
     if (typeof ResizeObserver === "undefined") return undefined;
+    // A tab that grows, as when it gains a mark, can push the selection out
+    // without the strip changing size, so each tab is watched too. O(t).
     const observer = new ResizeObserver(reveal);
     observer.observe(el);
+    for (const wrapper of el.querySelectorAll("[data-tab-wrap]")) observer.observe(wrapper);
     return () => observer.disconnect();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `order` is the trigger: tabs moved or renamed
   }, [activeTabId, order]);
@@ -296,8 +299,12 @@ function TabItem({
   );
   const prodId = `tab-prod-${tab.id}`;
   const originId = `tab-origin-${tab.id}`;
-  // A pane's session kind never changes, so the origin follows the layout.
-  const origin = tabOriginOf(paneIds(tab.root).map((id) => workspace.terminal(id)?.spec));
+  // A pane's session kind never changes, so the origin follows the layout
+  // and the host the tab is shown under.
+  const origin = tabOriginOf(
+    paneIds(tab.root).map((id) => workspace.terminal(id)?.spec),
+    shell.tabPlace(tab).host,
+  );
   // The tab's name overrides what it holds, so the marks describe it.
   const described = [
     origin ? originId : undefined,
