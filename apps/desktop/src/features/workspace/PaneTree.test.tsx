@@ -12,7 +12,7 @@ import { AppShell } from "@/app/shell.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
-import { fakeVault } from "@/ipc/fake-vault.ts";
+import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { GridSize, SessionClient } from "@/ipc/index.ts";
 
@@ -55,13 +55,13 @@ function recording(base: SessionClient) {
   return { client, sizes, writes };
 }
 
-function setup() {
+function setup(hosts = fakeHosts()) {
   const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
   const sessions = recording(fakeSessionsOver(projects));
   const app = new AppShell({
     sessions: sessions.client,
     projects,
-    hosts: fakeHosts(),
+    hosts,
     vault: fakeVault(),
     userAgent: "test",
     storage: localStorage,
@@ -139,6 +139,33 @@ async function split(app: AppShell, direction: "row" | "column") {
   await running(app);
 }
 
+/**
+ * A tab on the production host "live", split with a local shell that has
+ * focus: the guarded pane is the one that would be hidden.
+ */
+async function guardedSplit() {
+  // The fake signs in to vault.test with the shared vault.
+  const vault = sharedFakeVault();
+  if (!vault.unlocked()) await vault.create("correct horse");
+  const hosts = fakeHosts();
+  await hosts.saveHost({ label: "live", address: "vault.test", tags: ["prod"] });
+  const made = setup(hosts);
+  await made.app.hosts.load();
+  await made.app.projects.load();
+  const host = made.app.hosts.getSnapshot().view.hosts.find((h) => h.label === "live")!;
+  made.app.connectHost(host);
+  await render(
+    <div style={{ width: 1400, height: 700 }}>
+      <Root shell={made.app} />
+    </div>,
+  );
+  await running(made.app);
+  const [live] = paneIds(tab(made.app).root);
+  made.app.workspace.split("row", { kind: "local", project: "home" });
+  await running(made.app);
+  return { ...made, live: live! };
+}
+
 describe("the look of a split", () => {
   it("draws no line and dims nothing while the tab holds one pane", async () => {
     const { app } = await opened();
@@ -179,10 +206,13 @@ describe("the look of a split", () => {
   });
 
   it("keeps a guarded pane named by its own bar, without a frame", async () => {
-    const { app } = await opened();
-    await split(app, "row");
-    const [left] = paneIds(tab(app).root);
-    expect(section(left!).className).not.toMatch(/ring/u);
+    const { app, live } = await guardedSplit();
+    await expect.poll(() => section(live).dataset["guarded"]).toBe("true");
+    expect(section(live).className).not.toMatch(/ring|border|outline/u);
+    expect(getComputedStyle(section(live)).boxShadow).toBe("none");
+    const bar = () => section(live).querySelector('[data-testid="prod-status"]');
+    await expect.poll(() => bar()?.textContent).toMatch(/^PROD /u);
+    expect(tab(app).focused).not.toBe(live);
   });
 });
 
