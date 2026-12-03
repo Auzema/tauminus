@@ -4,6 +4,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use tauminus_domain::forge::Forge;
 use tauminus_domain::{
     HostId, HostPath, HostRef, HostsError, Label, OsFamily, PathError, Project, ProjectError,
     ProjectId, ProjectList, ProjectMoveTarget, ProjectOrigin, default_name,
@@ -401,6 +402,25 @@ impl Projects {
         Ok(self.git(&project.host, &project.path).await)
     }
 
+    /// The forge of the project's `origin` remote, read from the
+    /// repository's own config. On a saved host the call runs only over a
+    /// connection already open: a tree row asking for its mark never logs
+    /// in (EPIC rule N1). `None` for no remote, another host, Git missing or
+    /// a host that is not connected.
+    pub async fn forge_of(&self, id: &ProjectId) -> Result<Option<Forge>, ProjectsError> {
+        let project = self.find(id)?;
+        let live_only = project.host != HostRef::Local;
+        let remote = self
+            .git_line_with(
+                &project.host,
+                &project.path,
+                &["config", "--local", "--get", "remote.origin.url"],
+                live_only,
+            )
+            .await;
+        Ok(remote.as_deref().and_then(Forge::of_remote))
+    }
+
     /// Reads the current stored project without probing its folder.
     pub fn find(&self, id: &ProjectId) -> Result<Project, ProjectsError> {
         if let Some(home) = self.home.as_ref().filter(|_| id.is_home()) {
@@ -493,6 +513,18 @@ impl Projects {
     /// (no fsmonitor, no hooks), without optional locks, and without the
     /// caller's `GIT_*` variables that move the repository or its config.
     async fn git_line(&self, host: &HostRef, path: &HostPath, git_args: &[&str]) -> Option<String> {
+        self.git_line_with(host, path, git_args, false).await
+    }
+
+    /// As [`git_line`](Self::git_line); `live_only` never logs in to a
+    /// saved host.
+    async fn git_line_with(
+        &self,
+        host: &HostRef,
+        path: &HostPath,
+        git_args: &[&str],
+        live_only: bool,
+    ) -> Option<String> {
         let null = match path.family() {
             OsFamily::Posix => "/dev/null",
             OsFamily::Windows => "NUL",
@@ -518,6 +550,7 @@ impl Projects {
             ("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned()),
         ];
         request.env_remove = GIT_SCRUB.iter().map(|n| (*n).to_owned()).collect();
+        request.live_only = live_only;
         let output = self.exec.run(host, request).await.ok()?;
         if output.code != Some(0) || output.truncated {
             return None;

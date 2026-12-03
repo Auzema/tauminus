@@ -5626,6 +5626,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauminus-forge"
+version = "0.0.0"
+dependencies = [
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "tauminus-app",
+ "tauminus-domain",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "tauminus-import"
 version = "0.0.0"
 dependencies = [

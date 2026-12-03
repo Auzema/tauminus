@@ -584,6 +584,30 @@ async fn a_command_runs_as_one_quoted_line_without_stderr() {
 }
 
 #[tokio::test]
+async fn a_live_only_request_never_logs_in_and_uses_an_open_connection() {
+    let r = rig();
+    r.reply("remote", Reply::Out("git@github.com:o/r.git\n", 0));
+    let live_only = || {
+        let mut request = ExecRequest::new(vec!["remote".into()]);
+        request.live_only = true;
+        request
+    };
+    assert_eq!(
+        r.hosts.run(&r.web, live_only()).await,
+        Err(ExecError::Unreachable("not connected".into()))
+    );
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
+    // Once something else opened the connection, the request runs over it.
+    r.hosts
+        .run(&r.web, ExecRequest::new(vec!["remote".into()]))
+        .await
+        .unwrap();
+    let out = r.hosts.run(&r.web, live_only()).await.unwrap();
+    assert_eq!(out.stdout, b"git@github.com:o/r.git\n");
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn output_is_capped_a_lost_link_reported_and_a_hang_times_out() {
     let r = rig();
     r.reply("big", Reply::Out("0123456789", 0));

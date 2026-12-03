@@ -141,15 +141,29 @@ impl SshHosts {
     }
 
     async fn connection(&self, host: &HostRef) -> Result<(HostId, Arc<dyn SshConnection>), String> {
+        self.connection_with(host, false).await
+    }
+
+    /// With `live_only`, a connection already open or an error: no login.
+    async fn connection_with(
+        &self,
+        host: &HostRef,
+        live_only: bool,
+    ) -> Result<(HostId, Arc<dyn SshConnection>), String> {
         let HostRef::Saved(id) = host else {
             return Err("This computer is not a saved host".to_owned());
         };
         let login = self.logins.login(id).await?;
-        let connection = self
-            .connections
-            .acquire(&login, Arc::new(NoPrompts))
-            .await
-            .map_err(|e| e.to_string())?;
+        let connection = if live_only {
+            self.connections
+                .live(&login)
+                .ok_or_else(|| "not connected".to_owned())?
+        } else {
+            self.connections
+                .acquire(&login, Arc::new(NoPrompts))
+                .await
+                .map_err(|e| e.to_string())?
+        };
         Ok((id.clone(), connection))
     }
 
@@ -471,7 +485,7 @@ impl SshHosts {
         request: &ExecRequest,
     ) -> Result<ExecOutput, ExecError> {
         let (id, connection) = self
-            .connection(host)
+            .connection_with(host, request.live_only)
             .await
             .map_err(ExecError::Unreachable)?;
         // The quoting is POSIX. A Windows host's shell is unknown (cmd,

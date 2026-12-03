@@ -194,7 +194,7 @@ impl HostExec for FakeExec {
         let sub = request
             .argv
             .iter()
-            .find(|a| *a == "rev-parse" || *a == "symbolic-ref")
+            .find(|a| *a == "rev-parse" || *a == "symbolic-ref" || *a == "config")
             .cloned()
             .unwrap_or_default();
         self.calls.lock().unwrap().push((host.clone(), request));
@@ -1103,4 +1103,55 @@ async fn a_root_that_never_comes_leaves_no_git_info() {
     let added = add(&r, &r.web, "/srv/api").await.unwrap();
     assert_eq!(added.git, None);
     assert_eq!(r.projects.list().await.len(), 2, "the project is saved");
+}
+
+#[tokio::test]
+async fn the_forge_comes_from_the_origin_remote_in_the_repository_config() {
+    let r = rig().await;
+    let local = add(&r, &HostRef::Local, "/srv/api").await.unwrap();
+    r.exec.answer(
+        "config",
+        Ok(ok(0, "git@github.com:KKloudTarus/tauminus.git\n")),
+    );
+    let forge = r.projects.forge_of(&local.project.id).await.unwrap();
+    assert_eq!(
+        forge.and_then(|f| f.github_owner().map(|o| o.as_str().to_owned())),
+        Some("kkloudtarus".to_owned())
+    );
+    let (host, request) = r.exec.calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(host, HostRef::Local);
+    assert!(request.argv.ends_with(&[
+        "config".to_owned(),
+        "--local".to_owned(),
+        "--get".to_owned(),
+        "remote.origin.url".to_owned()
+    ]));
+    assert!(!request.live_only);
+    r.exec
+        .answer("config", Ok(ok(0, "https://gitlab.com/team/app.git\n")));
+    assert_eq!(
+        r.projects.forge_of(&local.project.id).await.unwrap(),
+        Some(Forge::GitLab)
+    );
+    // No remote: git exits 1.
+    r.exec.answer("config", Ok(ok(1, "")));
+    assert_eq!(r.projects.forge_of(&local.project.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_saved_host_is_asked_for_its_remote_only_over_an_open_connection() {
+    let r = rig().await;
+    let remote = add(&r, &r.web, "/srv/api").await.unwrap();
+    r.exec
+        .answer("config", Ok(ok(0, "git@github.com:octo/app.git\n")));
+    assert!(
+        r.projects
+            .forge_of(&remote.project.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let (host, request) = r.exec.calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(host, r.web);
+    assert!(request.live_only);
 }
