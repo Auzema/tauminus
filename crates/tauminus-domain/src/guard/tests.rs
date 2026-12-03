@@ -1313,6 +1313,26 @@ fn allow_patterns_skip_lines_that_make_links() {
     }
 }
 
+/// A kubectl dry run only prints what would go; `--dry-run=false` and
+/// `--dry-run=none` delete.
+#[test]
+fn kubectl_deletes_unless_the_dry_run_is_one() {
+    for line in [
+        "kubectl delete pod web --dry-run",
+        "kubectl delete pod web --dry-run=client",
+        "kubectl delete pod web --dry-run=server",
+    ] {
+        assert!(!rules(line).contains(&"kubernetes-delete"), "{line:?}");
+    }
+    for line in [
+        "kubectl delete pod web --dry-run=false",
+        "kubectl delete pod web --dry-run=none",
+        "kubectl delete pod web --dry-run-x",
+    ] {
+        assert!(rules(line).contains(&"kubernetes-delete"), "{line:?}");
+    }
+}
+
 /// GNU `getopt_long` reads any prefix of a long option as the option
 /// (`--symb` is `--symbolic`), so every long option the guard looks for
 /// counts in any such form.

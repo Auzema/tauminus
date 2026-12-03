@@ -57,7 +57,7 @@ settings.
 | `drop-data` | SQL `DROP TABLE/DATABASE/SCHEMA/...`, MongoDB `dropDatabase()` and `.drop()` |
 | `empty-data` | SQL `TRUNCATE`, Redis `FLUSHALL` and `FLUSHDB` |
 | `delete-all` | `DELETE FROM` without `WHERE`, MongoDB `deleteMany({})` |
-| `kubernetes-delete` | `kubectl delete` (also `k`, `oc`, `kubecolor`) unless `--dry-run`, `helm uninstall` |
+| `kubernetes-delete` | `kubectl delete` (also `k`, `oc`, `kubecolor`) unless `--dry-run`, `--dry-run=client` or `--dry-run=server`, `helm uninstall` |
 | `infra-destroy` | `terraform destroy`, `terraform apply -destroy`, `tofu`, `terragrunt`, `pulumi destroy` |
 | `power-off` | `shutdown`, `reboot`, `halt`, `poweroff`, `systemctl reboot`, `init 0`, writes to `/proc/sysrq-trigger` |
 | `format-disk` | `mkfs*`, `mke2fs`, `mkswap`, `wipefs` |

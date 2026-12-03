@@ -1160,10 +1160,14 @@ impl Analysis<'_> {
             // and which of them take a value change between versions.
             "kubectl" | "k" | "oc" | "kubecolor" => {
                 let sub = subcommand(args, KUBECTL_VALUES);
-                // `--dry-run` only prints what would go.
-                let dry = args
-                    .iter()
-                    .any(|w| w.text.starts_with("--dry-run") && w.text != "--dry-run=none");
+                // `--dry-run` only prints what would go. `--dry-run=false`,
+                // an old boolean form, and `--dry-run=none` delete.
+                let dry = args.iter().any(|w| {
+                    matches!(
+                        w.text.as_str(),
+                        "--dry-run" | "--dry-run=client" | "--dry-run=server" | "--dry-run=true"
+                    )
+                });
                 let deletes =
                     sub.is_some_and(Word::opaque) || args.iter().any(|w| w.text == "delete");
                 if deletes && !dry {
