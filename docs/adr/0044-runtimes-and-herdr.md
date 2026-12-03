@@ -348,11 +348,11 @@ shows no kind when no source gives one.
 
 #### Decisions
 
-- **The adapter runs the command installed on the host.** The licence does not
-  block linking, and the adapter does not link because the crate is unpublished,
-  the host's own binary is the version that holds the terminals, and the protocol
-  is generation 1 of a 0.1 release. `tauminus-runtime` runs `hc` through
-  `HostExec` and parses its JSON. It adds no dependency on herdr-core.
+- **Explicit Herdr actions use the command installed on the host.** The crate
+  is unpublished, and the host's binary is the version that holds the
+  terminals. These actions run `hc` through `HostExec` and parse its JSON.
+  The background snapshot uses the generation 1 protocol on the live socket.
+  Neither path links herdr-core.
 - **Which binary.** The adapter resolves `herdr-core` first (the installer always
   installs that name) and uses `hc` only when `hc --version` prints `hc
   <semver>`, which the CLI's own clap name gives. The installer leaves an
@@ -399,18 +399,32 @@ shows no kind when no source gives one.
   - **A socket path check is not a liveness check.** A stale socket file after a
     core crash passes `test -S`, and the next `hc` call then fails to connect and
     starts a core. The adapter runs no `test -S` probe for this purpose.
-  - A raw connect to the socket followed by the documented `hello` request is a
-    candidate. `platform::connect` is a plain `Stream::connect`
-    (`platform/unix.rs:65`) and the protocol is "one message per line"
-    (`schema/README.md`), so a client that only connects cannot spawn a core.
-    It has not been run, it needs the socket path (a config or `HC_SOCKET`
-    override moves it), and it needs `direct-streamlocal` on the host's sshd. It
-    is not used here. A recorded run in `M4-05` can adopt it by amending this ADR.
-  - **Restore runs no `hc` command that can start a core.** A Herdr tab restores
-    as "Waiting for you" with **Rescan** and **Start core**, on launch, on a
-    reconnect and on a wake. Preflight and the inventory refresh run only
-    `herdr-core --version`, which prints and exits before it connects. The
-    runtime axis for Herdr reads Unknown until a user action answers.
+  - **The background snapshot reads the default core through its socket.** An
+    absolute `socket` in Herdr's config takes precedence. Otherwise the socket
+    is `herdr-core/default.sock` under `XDG_RUNTIME_DIR` or the account's
+    `/run/user/<uid>` directory. The fallback is
+    `herdr-core/default/default.sock` under the XDG state home. The reader
+    confirms absence through a missing entry at the resolved path. A stale
+    socket, unreadable configuration or failed response leaves the snapshot
+    unavailable. Along the socket and config paths, the reader requires
+    directories owned by the login user or root. A writable shared directory
+    must have its sticky bit set. The socket belongs to the login user.
+  - The SSH adapter opens the socket with `direct-streamlocal` on the existing
+    authorized connection. The reader sends newline-delimited `hello` and
+    `terminal.list` requests. It verifies the generation, version and core ID
+    and keeps session identities for the scanned host. Entries relayed by Herdr
+    from other machines belong to those machines. The scan has a 15-second
+    deadline and caps the list reply at 8 MiB and 20,000 rows.
+  - On 2026-12-03 an isolated Linux fixture using the official herdr-core
+    v0.1.22 release returned the core ID from `hello` and a live terminal's
+    address and creation time from `terminal.list`. The same read worked over
+    OpenSSH StreamLocal forwarding. Both missing and stale socket paths
+    returned EOF to the forwarded client. See the [protocol schema](https://github.com/herdrdev/herdr-core/blob/v0.1.22/schema/hc.openrpc.json)
+    and [socket selection](https://github.com/herdrdev/herdr-core/blob/v0.1.22/crates/herdr-core/src/paths.rs).
+  - **Restore waits for the user's attach decision.** A Herdr tab restores as
+    "Waiting for you" with **Rescan** and **Start core** on launch, reconnect
+    and wake. Preflight can identify the binary with `herdr-core --version`.
+    The socket snapshot supplies inventory while the tab waits.
   - **Rescan** and **Start core** are user actions. The Rescan dialog says the
     Herdr command starts the core when it is stopped, before it runs
     `hc ls --json`. **Start core** runs `hc server start`. The tabs waiting for
@@ -433,16 +447,16 @@ shows no kind when no source gives one.
     attach or the protocol client above.
   - Tests, with a Herdr fake behind `HostExec` that counts core starts and keeps
     a stale socket file:
-    - **Stale socket.** A restore with the socket file present and no core runs
-      only `herdr-core --version`. The fake reports zero starts, and the tab is
-      "Waiting for you". Rescan then shows the dialog first, runs `hc ls --json`
+    - **Stale socket.** A restore with the socket file present and no core
+      leaves inventory unavailable and the tab "Waiting for you". The fake
+      reports zero starts. Rescan shows the dialog first, runs `hc ls --json`
       once after the click, and the fake reports one start attributed to it.
     - **Core exits between Rescan and attach.** The fake exits the core after the
       Rescan. The user attaches. The test asserts the tab is not attached, the
       message names step 2 or step 3 according to the fake's answer, the fake
       reports exactly one start and none from restore, a reconnect or a wake.
-    - **Restore never starts.** Launch, a reconnect and a wake with Herdr tabs and
-      a dead core run no argv other than `herdr-core --version`.
+    - **Restore leaves a stopped core stopped.** Launch, a reconnect and a wake
+      can try the socket inventory while the tab waits for user action.
 - **Install and update stay disabled on every OS family.** ADR 0043 allows only
   the package manager of the OS family and refuses `curl | sh` and manual or
   unowned binaries. The only documented herdr-core source is the project's
@@ -470,9 +484,9 @@ shows no kind when no source gives one.
    `--json`"), not run. The same holds for the `hc <semver>` text of
    `hc --version`, inferred from the CLI's clap name. Blocks the parser fixtures
    and the binary check of M4-05, which record real output from a core first.
-4. **A non-starting liveness check for herdr-core.** None exists in `hc` on Unix.
-   A raw socket connect with `hello` is a candidate that was not run. Blocks
-   Herdr restore without a user click, and an attach that cannot start a core.
+4. **An attach that cannot start a stopped Herdr core.** The v0.1.22 socket
+   experiment verified read-only discovery. Attach still uses the explicit
+   action above and has its own start-safety limits.
    Settled by a recorded run in `M4-05` or an upstream flag.
 5. **A space's name and folder, and the output of `herdr-app ls`.** Not in the
    core's API. `herdr-app ls` inspects an open window. Blocks naming a Herdr

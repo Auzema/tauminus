@@ -19,6 +19,7 @@ mod fill;
 mod forwards;
 pub mod history;
 mod host_access;
+pub mod host_links;
 mod hosts;
 pub mod layout;
 mod local;
@@ -42,7 +43,7 @@ pub mod trust;
 pub mod vault;
 pub mod workspaces;
 
-pub use connections::{Connections, LiveKey, Login, LoginError};
+pub use connections::{Connections, DialPermit, LiveKey, Login, LoginError};
 pub use files::{
     Direction, Files, FilesError, MAX_QUEUED, MAX_SESSIONS, TransferEffect, TransferState,
     TransferStatus,

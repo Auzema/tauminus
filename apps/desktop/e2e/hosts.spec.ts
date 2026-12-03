@@ -69,6 +69,10 @@ test.describe("saved hosts", () => {
     await Promise.all(
       ["prompt", "kbd", "changed"].map((name) => expect(frame(page).host(name)).toBeVisible()),
     );
+    const prompt = frame(page).host("prompt");
+    await prompt.focus();
+    await expect(prompt).toBeFocused();
+    await expect(prompt).toHaveAccessibleDescription("Host connection status unknown");
   });
 
   test("imports another client's sessions from the menu and the palette", async ({ page }) => {

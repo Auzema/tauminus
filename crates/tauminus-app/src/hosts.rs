@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 
 use tauminus_domain::{
     EnvVar, ForwardError, ForwardId, ForwardRule, Group, GroupId, Hop, Host, HostId,
@@ -65,6 +66,16 @@ impl<T> std::ops::Deref for Reading<'_, T> {
     }
 }
 
+#[derive(Default)]
+struct LoginRevision {
+    transport: watch::Sender<u64>,
+    session: watch::Sender<u64>,
+}
+
+type LoginRevisions = HashMap<(HostId, UserName), LoginRevision>;
+
+type PublicationObserver = Box<dyn Fn(&Inventory, &Inventory) + Send + Sync>;
+
 /// The saved hosts. Every change is saved before it becomes visible, so a
 /// failed write leaves the list as it was. Changes are serialized; each
 /// costs O(H + G) to copy and save, H ≤ 10 000.
@@ -80,8 +91,10 @@ pub struct HostBook {
     inventory: Mutex<Inventory>,
     /// The version `inventory` came from. Read and written only while
     /// `inventory`'s lock is held.
-    version: std::sync::Mutex<StoreVersion>,
+    version: StdMutex<StoreVersion>,
     revision: watch::Sender<u64>,
+    login_revisions: StdMutex<LoginRevisions>,
+    observer: OnceLock<PublicationObserver>,
 }
 
 impl std::fmt::Debug for HostBook {
@@ -96,17 +109,16 @@ impl HostBook {
         Ok(Self {
             store,
             inventory: Mutex::new(inventory),
-            version: std::sync::Mutex::new(version),
+            version: StdMutex::new(version),
             revision: watch::Sender::new(0),
+            login_revisions: StdMutex::default(),
+            observer: OnceLock::new(),
         })
     }
 
     /// The version the list came from. Call with the list's lock held.
     fn version(&self) -> StoreVersion {
-        *self
-            .version
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes `inventory` as the list at `version`, and returns the list
@@ -119,11 +131,8 @@ impl HostBook {
         version: StoreVersion,
     ) -> Inventory {
         let before = std::mem::replace(current, inventory);
-        *self
-            .version
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = version;
-        self.revision.send_modify(|r| *r += 1);
+        *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version;
+        self.publish(&before, current);
         before
     }
 
@@ -162,6 +171,82 @@ impl HostBook {
     /// Bumped on every change to the list, a sync's included.
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.revision.subscribe()
+    }
+
+    /// Follows transport and channel settings for a saved shell or tmux open.
+    pub fn login_changes(&self, id: &HostId, user: &UserName) -> watch::Receiver<u64> {
+        self.subscribe_login(id, user, |revision| &revision.session)
+    }
+
+    /// Follows the effective route, authentication, identity, and protocol.
+    pub fn transport_changes(&self, id: &HostId, user: &UserName) -> watch::Receiver<u64> {
+        self.subscribe_login(id, user, |revision| &revision.transport)
+    }
+
+    fn subscribe_login(
+        &self,
+        id: &HostId,
+        user: &UserName,
+        sender: impl FnOnce(&LoginRevision) -> &watch::Sender<u64>,
+    ) -> watch::Receiver<u64> {
+        let mut revisions = self
+            .login_revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        sender(revisions.entry((id.clone(), user.clone())).or_default()).subscribe()
+    }
+
+    /// Observes each published inventory under the book lock. The observer
+    /// must be synchronous and must not re-enter this book. Only one can be
+    /// installed, before callers start using the book.
+    pub fn observe_publications(
+        &self,
+        observer: impl Fn(&Inventory, &Inventory) + Send + Sync + 'static,
+    ) -> bool {
+        self.observer.set(Box::new(observer)).is_ok()
+    }
+
+    fn publish(&self, before: &Inventory, inventory: &Inventory) {
+        let same_groups = before.groups().eq(inventory.groups());
+        self.login_revisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, user), revision| {
+                let transport_watched = revision.transport.receiver_count() != 0;
+                let session_watched = revision.session.receiver_count() != 0;
+                if !transport_watched && !session_watched {
+                    return false;
+                }
+                let old = before.host(id);
+                let new = inventory.host(id);
+                if old == new && same_groups {
+                    return true;
+                }
+                let transport_changed = old.map(|host| host.protocol)
+                    != new.map(|host| host.protocol)
+                    || before.resolve_route(id, user).ok()
+                        != inventory.resolve_route(id, user).ok()
+                    || before.identity(id).ok() != inventory.identity(id).ok();
+                if transport_watched && transport_changed {
+                    revision
+                        .transport
+                        .send_modify(|value| *value = value.wrapping_add(1));
+                }
+                if session_watched
+                    && (transport_changed
+                        || before.session(id).ok() != inventory.session(id).ok()
+                        || before.shows_tmux_tabs(id).ok() != inventory.shows_tmux_tabs(id).ok())
+                {
+                    revision
+                        .session
+                        .send_modify(|value| *value = value.wrapping_add(1));
+                }
+                true
+            });
+        self.revision.send_modify(|revision| *revision += 1);
+        if let Some(observer) = self.observer.get() {
+            observer(before, inventory);
+        }
     }
 
     pub fn new_host_id(&self) -> Result<HostId, HostsError> {
@@ -429,8 +514,7 @@ impl HostBook {
                     .groups()
                     .find(|g| g.parent.is_none() && g.name == name)
                     .map(|g| g.id.clone());
-                let mut made: std::collections::HashMap<Vec<String>, GroupId> =
-                    std::collections::HashMap::new();
+                let mut made: HashMap<Vec<String>, GroupId> = HashMap::new();
                 let mut labels: std::collections::HashSet<String> = inventory
                     .hosts()
                     .map(|h| h.label.as_str().to_owned())
@@ -578,7 +662,7 @@ fn folder_group(
     inventory: &mut Inventory,
     root: &GroupId,
     folder: &[String],
-    made: &mut std::collections::HashMap<Vec<String>, GroupId>,
+    made: &mut HashMap<Vec<String>, GroupId>,
     fresh: &mut impl Iterator<Item = GroupId>,
 ) -> Result<GroupId, HostsError> {
     let mut group = root.clone();

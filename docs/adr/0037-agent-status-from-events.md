@@ -290,9 +290,24 @@ checkpoints: ready, 1 s after submit, turn end, after each answer, and exit.
   applied for that agent key. A number that skips is lost evidence. The
   session is marked stale with the gap named in Explain status, and its next
   event clears the mark. Stale changes no activity and no result.
-- Generation: the first line of each journal file is a header with a
-  generation number and its creation time. The first journal of a host starts
-  at 1. The device stores its position per host as (generation, byte offset).
+- The first line of each journal file is a UTF-8 JSON object with exactly
+  `generation` and `created_ms`, followed by a newline. Both values are
+  unsigned 64-bit integers. The generation starts at 1 and `created_ms`
+  is the creation time in UTC Unix milliseconds. The header, including the
+  newline, fits within the 4 KiB line limit. The event reader stores its
+  consumed position per host as (generation, byte offset).
+- The link supervisor reads the journal cursor over its existing SFTP lease.
+  From one opened file it reads the header and the byte offset after the
+  last complete line within the sampled length. It verifies ownership and
+  mode 0600 on the regular file, then reopens the current path to check the
+  generation, creation time and minimum length again. The cursor is an upper
+  bound on complete bytes observed during the refresh. It does not advance
+  the event reader's consumed position. A missing current file counts as
+  absent only after the supervisor also verifies that `events.jsonl.new`,
+  `events.jsonl.1` and `journal.lock` are absent and rechecks the current
+  path. Ambiguous or failed reads leave the host snapshot unavailable.
+  The supervisor never creates, repairs or rotates the journal. The hook
+  and event reader retain the rotation and repair rules below.
 - Rotation: when the file is over 8 MiB, on connect or while tailing, the
   reader takes `journal.lock` exclusive (bounded at 1 s, retried at the next
   check), writes `events.jsonl.new` with `O_TRUNC`, mode 0600, holding the

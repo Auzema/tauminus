@@ -10,13 +10,20 @@ use tokio::sync::{mpsc, watch};
 
 use crate::fakes::login;
 use crate::ports::{
-    ConnectError, ControlChannel, Download, ForwardHandle, HostStore, ProjectStore, RemoteEntry,
-    SftpPort, SshConnector, StoreError, TerminalInput, TerminalStream, Terminator,
-    TransferProgress, TunnelError, Upload,
+    Answer, ConnectError, ControlChannel, Download, ForwardHandle, HostStore, ProjectStore, Prompt,
+    Prompter, RemoteEntry, RemoteMetadata, SftpPort, SshConnector, StoreError, TerminalInput,
+    TerminalStream, Terminator, TransferProgress, TunnelError, Upload,
 };
 use crate::projects::Projects;
 
 use super::*;
+
+/// What the fake server answers when asked for a path's raw attributes.
+#[derive(Clone, Copy)]
+enum Attributes {
+    Present(RemoteMetadata),
+    Denied,
+}
 
 /// What the fake server answers for a path.
 type Stat = Result<EntryKind, &'static str>;
@@ -25,6 +32,8 @@ type Stat = Result<EntryKind, &'static str>;
 struct FakeSftp {
     home: StdMutex<String>,
     stats: StdMutex<BTreeMap<String, Stat>>,
+    /// Raw attributes by path; a path not listed is explicitly missing.
+    attributes: StdMutex<BTreeMap<String, Attributes>>,
     lists: StdMutex<BTreeMap<String, &'static str>>,
     entries: StdMutex<BTreeMap<String, Vec<(String, EntryKind)>>>,
     stat_calls: StdMutex<Vec<String>>,
@@ -90,6 +99,19 @@ impl SftpPort for FakeSftp {
                 Some(Ok(kind)) => Ok(self.with_perms(path, entry(kind))),
                 Some(Err(why)) => Err(SftpError::Server(why.to_owned())),
                 None => Err(SftpError::Server("No such file".to_owned())),
+            }
+        })
+    }
+    fn snapshot_metadata<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<Option<RemoteMetadata>, SftpError>> {
+        let found = self.attributes.lock().unwrap().get(path).copied();
+        Box::pin(async move {
+            match found {
+                None => Ok(None),
+                Some(Attributes::Present(entry)) => Ok(Some(entry)),
+                Some(Attributes::Denied) => Err(SftpError::Server("permission denied".into())),
             }
         })
     }
@@ -206,6 +228,11 @@ struct FakeConn {
     dispatch_pending: std::sync::atomic::AtomicBool,
     /// False once the connection has ended: the pool logs in again.
     ended: std::sync::atomic::AtomicBool,
+    /// What a Unix socket opened on the server answers, request by request.
+    /// `None` refuses the open.
+    socket_replies: StdMutex<Option<Vec<&'static [u8]>>>,
+    /// Paths of the Unix sockets opened.
+    sockets: Arc<StdMutex<Vec<String>>>,
 }
 
 impl FakeConn {
@@ -331,6 +358,36 @@ impl SshConnection for FakeConn {
             Ok(Box::new(channel) as Box<dyn ControlChannel>)
         })
     }
+    fn open_streamlocal<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        self.sockets.lock().unwrap().push(path.to_owned());
+        let Some(replies) = self.socket_replies.lock().unwrap().clone() else {
+            return Box::pin(async { Err(ConnectError::Protocol("connection refused".into())) });
+        };
+        let (input, mut requests) = mpsc::channel::<TerminalInput>(4);
+        let (outputs, events) = mpsc::channel(4);
+        tokio::spawn(async move {
+            for reply in replies {
+                if requests.recv().await.is_none()
+                    || outputs
+                        .send(TerminalEvent::Output(reply.to_vec()))
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
+            }
+            std::future::pending::<()>().await;
+        });
+        let stream = TerminalStream {
+            input,
+            events,
+            terminator: Box::new(Killer(Arc::clone(&self.kills))),
+        };
+        Box::pin(async move { Ok(stream) })
+    }
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {
         let sftp = Arc::clone(&self.sftp) as Arc<dyn SftpPort>;
         Box::pin(async move { Ok(sftp) })
@@ -348,6 +405,9 @@ struct FakeSsh {
     logins: AtomicUsize,
     /// The login asks for a password and fails without one.
     asks: std::sync::atomic::AtomicBool,
+    prompt: StdMutex<Option<Prompt>>,
+    stall_after_decline: std::sync::atomic::AtomicBool,
+    answers: AtomicUsize,
 }
 
 impl SshConnector for FakeSsh {
@@ -361,6 +421,7 @@ impl SshConnector for FakeSsh {
         self.logins.fetch_add(1, Ordering::SeqCst);
         let asks = self.asks.load(Ordering::SeqCst);
         let conn = Arc::clone(&self.conn.lock().unwrap()) as Arc<dyn SshConnection>;
+        let prompt = self.prompt.lock().unwrap().clone();
         Box::pin(async move {
             if asks {
                 let answer = prompter
@@ -370,6 +431,14 @@ impl SshConnector for FakeSsh {
                     .await;
                 if !matches!(answer, Answer::Secret(_)) {
                     return Err(ConnectError::Cancelled);
+                }
+            }
+            if let Some(prompt) = prompt {
+                let answer = prompter.ask(prompt).await;
+                if !matches!(answer, Answer::Cancel) {
+                    self.answers.fetch_add(1, Ordering::SeqCst);
+                } else if self.stall_after_decline.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
                 }
             }
             Ok(conn)
@@ -428,6 +497,9 @@ fn rig_with(missing: bool) -> Rig {
         conn: StdMutex::new(Arc::clone(&conn)),
         logins: AtomicUsize::new(0),
         asks: std::sync::atomic::AtomicBool::default(),
+        prompt: StdMutex::default(),
+        stall_after_decline: std::sync::atomic::AtomicBool::new(false),
+        answers: AtomicUsize::new(0),
     });
     let connections = Arc::new(Connections::new(
         Arc::clone(&connector) as Arc<dyn SshConnector>
@@ -450,8 +522,12 @@ fn disconnected() -> Rig {
     rig_with(false)
 }
 
+fn rig() -> Rig {
+    disconnected()
+}
+
 /// A host already connected, as after Reconnect: folder lookups use it.
-async fn rig() -> Rig {
+async fn connected() -> Rig {
     let r = disconnected();
     r.hosts.connect(&r.web, Arc::new(NoPrompts)).await.unwrap();
     r
@@ -485,7 +561,7 @@ impl Rig {
 
 #[tokio::test]
 async fn the_family_comes_from_the_login_directory_and_is_asked_once() {
-    let r = rig().await;
+    let r = connected().await;
     assert_eq!(r.hosts.family(&r.web).await, Ok(OsFamily::Posix));
     assert_eq!(r.hosts.family(&r.web).await, Ok(OsFamily::Posix));
     assert_eq!(r.conn.sftp.canonicalized.load(Ordering::SeqCst), 1);
@@ -494,16 +570,126 @@ async fn the_family_comes_from_the_login_directory_and_is_asked_once() {
         1,
         "one connection reused"
     );
-    let w = rig().await;
+    let w = connected().await;
     *w.conn.sftp.home.lock().unwrap() = "/C:/Users/me".to_owned();
     assert_eq!(w.hosts.family(&w.web).await, Ok(OsFamily::Windows));
     assert_eq!(family_of_login_dir("C:/Users/me"), OsFamily::Windows);
     assert_eq!(family_of_login_dir("/Users/me"), OsFamily::Posix);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_background_project_command_stops_when_sign_in_needs_the_user() {
+    struct Password;
+
+    impl Prompter for Password {
+        fn ask(&self, prompt: Prompt) -> BoxFuture<'_, Answer> {
+            assert!(matches!(prompt, Prompt::Password { .. }));
+            Box::pin(async { Answer::Secret(crate::ports::Secret::new("test password".into())) })
+        }
+    }
+
+    let r = rig();
+    let password = Prompt::Password {
+        endpoint: "ops@web.internal".into(),
+    };
+    for prompt in [
+        password.clone(),
+        Prompt::UnknownHostKey {
+            host: "web.internal".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint: "SHA256:test".into(),
+            certificate_expected: false,
+        },
+        Prompt::Passphrase {
+            key_path: "key".into(),
+        },
+        Prompt::SecurityKeyTouch {
+            key_path: "security-key".into(),
+        },
+    ] {
+        *r.connector.prompt.lock().unwrap() = Some(prompt);
+        for stall in [true, false] {
+            r.connector
+                .stall_after_decline
+                .store(stall, Ordering::SeqCst);
+            assert_eq!(
+                r.hosts
+                    .run(&r.web, ExecRequest::new(vec!["git".into()]))
+                    .await,
+                Err(ExecError::Unreachable("Sign-in needs you".into())),
+            );
+        }
+    }
+    assert_eq!(r.connector.answers.load(Ordering::SeqCst), 0);
+    assert_eq!(r.conn.sftp.canonicalized.load(Ordering::SeqCst), 0);
+
+    let login = r
+        .logins
+        .login(&HostId::parse("web").unwrap())
+        .await
+        .unwrap();
+    *r.connector.prompt.lock().unwrap() = Some(password);
+    let opened = r
+        .hosts
+        .connections
+        .acquire(&login, Arc::new(Password))
+        .await
+        .unwrap();
+    let reused = r
+        .hosts
+        .connections
+        .acquire_background(&login)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&opened, &reused));
+    assert_eq!(r.connector.answers.load(Ordering::SeqCst), 1);
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 9);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_background_command_uses_its_deadline_while_an_interactive_login_waits() {
+    struct WaitingPassword(tokio::sync::Notify);
+
+    impl Prompter for WaitingPassword {
+        fn ask(&self, prompt: Prompt) -> BoxFuture<'_, Answer> {
+            assert!(matches!(prompt, Prompt::Password { .. }));
+            self.0.notify_one();
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Answer::Cancel
+            })
+        }
+    }
+
+    let r = rig();
+    *r.connector.prompt.lock().unwrap() = Some(Prompt::Password {
+        endpoint: "ops@web.internal".into(),
+    });
+    let prompt = Arc::new(WaitingPassword(tokio::sync::Notify::new()));
+    let login = r
+        .logins
+        .login(&HostId::parse("web").unwrap())
+        .await
+        .unwrap();
+    let connections = Arc::clone(&r.hosts.connections);
+    let prompter = Arc::clone(&prompt) as Arc<dyn Prompter>;
+    let opening = tokio::spawn(async move { connections.acquire(&login, prompter).await });
+    tokio::time::timeout(Duration::from_secs(1), prompt.0.notified())
+        .await
+        .unwrap();
+
+    let request = ExecRequest::new(vec!["git".into()]).limited(1_024, Duration::from_secs(1));
+    assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+    assert!(!opening.is_finished());
+    opening.abort();
+    assert!(matches!(opening.await, Err(error) if error.is_cancelled()));
+}
+
 #[tokio::test]
 async fn a_folder_the_shell_enters_but_sftp_cannot_open_is_unreadable() {
-    let r = rig().await;
+    let r = connected().await;
     // The shell may enter and read it; SFTP, which the browser lists
     // through, refuses it (a chroot, a ForceCommand, an ACL on sftp-server).
     r.reply("cd --", Reply::Out("/srv/api\n", 0));
@@ -535,7 +721,7 @@ async fn a_folder_the_shell_enters_but_sftp_cannot_open_is_unreadable() {
 
 #[tokio::test]
 async fn a_folder_is_missing_a_file_unreadable_or_fine() {
-    let r = rig().await;
+    let r = connected().await;
     r.reply("cd --", Reply::Out("/srv/api\n", 0));
     r.dir("/srv/api");
     let p = path(OsFamily::Posix, "/srv/api");
@@ -578,7 +764,7 @@ async fn a_folder_is_missing_a_file_unreadable_or_fine() {
 
 #[tokio::test]
 async fn a_folder_that_lists_but_cannot_be_entered_is_unreadable() {
-    let r = rig().await;
+    let r = connected().await;
     r.dir("/srv/noexec");
     r.reply("cd --", Reply::Out("", 1));
     let out = r
@@ -595,7 +781,7 @@ async fn a_folder_that_lists_but_cannot_be_entered_is_unreadable() {
 
 #[tokio::test]
 async fn an_sftp_only_account_skips_the_enter_check() {
-    let r = rig().await;
+    let r = connected().await;
     r.dir("/srv/api");
     // No reply scripted: opening the channel is refused.
     assert_eq!(
@@ -608,7 +794,7 @@ async fn an_sftp_only_account_skips_the_enter_check() {
 
 #[tokio::test]
 async fn a_path_with_a_quote_reaches_the_shell_as_one_word() {
-    let r = rig().await;
+    let r = connected().await;
     r.dir("/srv/it's");
     r.reply("cd --", Reply::Out("", 0));
     r.hosts
@@ -624,7 +810,7 @@ async fn a_path_with_a_quote_reaches_the_shell_as_one_word() {
 
 #[tokio::test]
 async fn a_windows_folder_is_checked_over_sftp_only_with_a_drive_path() {
-    let r = rig().await;
+    let r = connected().await;
     r.dir("/C:/Work/App");
     let p = path(OsFamily::Windows, r"C:\Work\App");
     assert_eq!(r.hosts.probe(&r.web, &p).await, Ok(()));
@@ -663,7 +849,7 @@ async fn an_unusable_login_is_unreachable_and_names_the_cause() {
 
 #[tokio::test]
 async fn a_command_runs_as_one_quoted_line_without_stderr() {
-    let r = rig().await;
+    let r = connected().await;
     r.reply("exec", Reply::Out("/srv/api\n", 0));
     let mut request = ExecRequest::new(vec![
         "git".into(),
@@ -684,16 +870,237 @@ async fn a_command_runs_as_one_quoted_line_without_stderr() {
 }
 
 #[tokio::test]
+async fn tmux_state_uses_the_exact_lease_and_its_existing_open_slots() {
+    use crate::host_links::TmuxSessionScan;
+
+    let r = rig_with(true);
+    let host = HostId::parse("web").unwrap();
+    let lease = r.dyn_conn();
+    let full = r
+        .slots()
+        .try_acquire_many_owned(u32::try_from(OPENS_PER_HOST).unwrap())
+        .unwrap();
+    assert!(matches!(
+        r.hosts.scan_tmux(&host, &lease).await,
+        Err(ExecError::Unreachable(_))
+    ));
+    assert!(r.conn.commands.lock().unwrap().is_empty());
+    drop(full);
+
+    r.reply("list-sessions", Reply::Out("123 456 $0 789\n", 0));
+    let scan = r.hosts.scan_tmux(&host, &lease).await.unwrap();
+    assert!(
+        matches!(scan, TmuxSessionScan::Sessions(sessions) if sessions.len() == 1 && sessions[0].created_seconds == 789)
+    );
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
+    let commands = r.conn.commands.lock().unwrap();
+    let [command] = commands.as_slice() else {
+        panic!("expected one read-only command");
+    };
+    assert!(command.contains("'LC_ALL=C'"));
+    assert!(command.contains(
+        "'-u' 'TMUX' '-u' 'TMUX_PANE' '-u' 'HC_SESSION' '-u' 'HC_SOCKET' '-u' 'HC_TERMINAL_ID'"
+    ));
+    assert!(command.contains("tmux -S \"${TMUX_TMPDIR:-/tmp}/tmux-$uid/default\""));
+    assert!(command.contains("'list-sessions' '-F'"));
+    assert!(command.contains("2>&1"));
+}
+
+#[tokio::test]
+async fn tmux_state_checks_the_supplied_connections_os_instead_of_a_host_cache() {
+    let r = rig();
+    let host = HostId::parse("web").unwrap();
+    // A family learnt for another connection of the host is no witness.
+    let other: Arc<dyn SshConnection> = Arc::new(FakeConn::default());
+    learn(&r.hosts.families, &host, &other, OsFamily::Posix);
+    *r.conn.sftp.home.lock().unwrap() = "/C:/Users/ops".into();
+    assert!(matches!(
+        r.hosts.scan_tmux(&host, &r.dyn_conn()).await,
+        Err(ExecError::Spawn(reason)) if reason.contains("Windows")
+    ));
+    assert!(r.conn.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn dropping_a_tmux_state_read_terminates_the_owned_channel() {
+    let r = rig();
+    r.reply("list-sessions", Reply::Hang);
+    let host = HostId::parse("web").unwrap();
+    let lease = r.dyn_conn();
+    let reader = tokio::spawn(async move { r.hosts.scan_tmux(&host, &lease).await });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while r.conn.commands.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    reader.abort();
+    assert!(reader.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while r.conn.kills.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(r.conn.kills.load(Ordering::SeqCst), 1);
+}
+
+/// The state-path probe prints four `\0`-ended values, then `id -ru`.
+const STATE_PATHS: &str = concat!("/home/ops\0/run/user/1000\0\0\0", "1000\n");
+const HERDR_SOCKET: &str = "/run/user/1000/herdr-core/default.sock";
+const JOURNAL: &str = "/home/ops/.local/state/tauminus/agents/events.jsonl";
+
+fn attributes(kind: EntryKind, owner: u32, mode: u32) -> Attributes {
+    Attributes::Present(RemoteMetadata {
+        kind,
+        mode: Some(mode),
+        owner: Some(owner),
+        len: None,
+    })
+}
+
+impl Rig {
+    /// The host answers the state-path probe, as `id -ru` ends it.
+    fn state_paths(&self) {
+        self.reply("XDG_RUNTIME_DIR", Reply::Out(STATE_PATHS, 0));
+    }
+
+    /// The directories above the Herdr socket exist and are private.
+    fn herdr_directories(&self) {
+        let mut files = self.conn.sftp.attributes.lock().unwrap();
+        for (path, owner, mode) in [
+            ("/", 0, 0o40_755),
+            ("/run", 0, 0o40_755),
+            ("/run/user", 0, 0o40_755),
+            ("/run/user/1000", 1000, 0o40_700),
+            ("/run/user/1000/herdr-core", 1000, 0o40_700),
+        ] {
+            files.insert(path.into(), attributes(EntryKind::Dir, owner, mode));
+        }
+    }
+
+    fn herdr_socket(&self) {
+        self.conn.sftp.attributes.lock().unwrap().insert(
+            HERDR_SOCKET.into(),
+            attributes(EntryKind::Other, 1000, 0o140_600),
+        );
+    }
+
+    async fn sources(&self) -> Result<(HerdrScan, Option<JournalCursor>), ExecError> {
+        let host = HostId::parse("web").unwrap();
+        self.hosts
+            .scan_snapshot_sources(&host, &self.dyn_conn())
+            .await
+    }
+}
+
+#[tokio::test]
+async fn snapshot_sources_with_nothing_installed_are_absent_not_failed() {
+    let r = rig();
+    r.state_paths();
+    r.conn
+        .sftp
+        .attributes
+        .lock()
+        .unwrap()
+        .insert("/".into(), attributes(EntryKind::Dir, 0, 0o40_755));
+    let (herdr, journal) = r.sources().await.unwrap();
+    assert_eq!(herdr, HerdrScan::Absent);
+    assert_eq!(journal, None);
+    assert!(r.conn.sockets.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn snapshot_sources_report_a_running_core_through_the_unix_socket() {
+    let r = rig();
+    r.state_paths();
+    r.herdr_directories();
+    r.herdr_socket();
+    *r.conn.socket_replies.lock().unwrap() = Some(vec![
+        br#"{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.22","framed":false,"core":{"id":"c1"}}}
+"#,
+        br#"{"jsonrpc":"2.0","id":2,"result":{"terminals":[{"address":"t3","created_ms":9,"name":null,"cwd":"/","labels":{},"state":"live"}]}}
+"#,
+    ]);
+    let (herdr, journal) = r.sources().await.unwrap();
+    let HerdrScan::Running { version, sessions } = herdr else {
+        panic!("expected a running core");
+    };
+    assert_eq!(version, "0.1.22");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].key.runtime_id.as_str(), "t3");
+    assert_eq!(journal, None);
+    assert_eq!(*r.conn.sockets.lock().unwrap(), [HERDR_SOCKET]);
+}
+
+#[tokio::test]
+async fn a_stale_herdr_socket_fails_the_read_instead_of_reporting_absence() {
+    let r = rig();
+    r.state_paths();
+    r.herdr_directories();
+    r.herdr_socket();
+    let error = r.sources().await.unwrap_err();
+    assert!(
+        matches!(&error, ExecError::Spawn(reason)
+            if reason.contains("Start core in the Herdr tab, or remove the stale socket")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_denied_metadata_read_or_a_failed_path_probe_is_a_failed_read() {
+    let r = rig();
+    r.state_paths();
+    r.herdr_directories();
+    r.conn
+        .sftp
+        .attributes
+        .lock()
+        .unwrap()
+        .insert("/run/user/1000/herdr-core".into(), Attributes::Denied);
+    assert!(matches!(r.sources().await, Err(ExecError::Spawn(_))));
+
+    // Herdr is absent, but the journal cannot be told apart from absent.
+    let r = rig();
+    r.state_paths();
+    r.herdr_directories();
+    r.conn
+        .sftp
+        .attributes
+        .lock()
+        .unwrap()
+        .insert(JOURNAL.into(), Attributes::Denied);
+    assert!(matches!(
+        r.sources().await,
+        Err(ExecError::Spawn(reason)) if reason.contains("agent journal")
+    ));
+
+    let r = rig();
+    // A probe that fails after printing well-formed paths is still a failed read.
+    r.herdr_directories();
+    r.reply("XDG_RUNTIME_DIR", Reply::Out(STATE_PATHS, 1));
+    assert!(matches!(r.sources().await, Err(ExecError::Spawn(_))));
+}
+
+#[tokio::test]
+async fn snapshot_sources_refuse_a_windows_host_before_running_anything() {
+    let r = rig();
+    *r.conn.sftp.home.lock().unwrap() = "/C:/Users/ops".into();
+    assert!(matches!(
+        r.sources().await,
+        Err(ExecError::Spawn(reason)) if reason.contains("Windows")
+    ));
+    assert!(r.conn.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_live_only_request_never_logs_in_and_uses_an_open_connection() {
     let r = disconnected();
     r.reply("remote", Reply::Out("git@github.com:o/r.git\n", 0));
-    let live_only = || {
-        let mut request = ExecRequest::new(vec!["remote".into()]);
-        request.live_only = true;
-        request
-    };
     assert_eq!(
-        r.hosts.run(&r.web, live_only()).await,
+        r.hosts.run(&r.web, live_only("remote")).await,
         Err(ExecError::Unreachable("not connected".into()))
     );
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
@@ -702,14 +1109,14 @@ async fn a_live_only_request_never_logs_in_and_uses_an_open_connection() {
         .run(&r.web, ExecRequest::new(vec!["remote".into()]))
         .await
         .unwrap();
-    let out = r.hosts.run(&r.web, live_only()).await.unwrap();
+    let out = r.hosts.run(&r.web, live_only("remote")).await.unwrap();
     assert_eq!(out.stdout, b"git@github.com:o/r.git\n");
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn output_is_capped_a_lost_link_reported_and_a_hang_times_out() {
-    let r = rig().await;
+    let r = connected().await;
     r.reply("big", Reply::Out("0123456789", 0));
     let request = ExecRequest::new(vec!["big".into()]).limited(4, Duration::from_secs(5));
     let out = r.hosts.run(&r.web, request).await.unwrap();
@@ -734,7 +1141,7 @@ async fn output_is_capped_a_lost_link_reported_and_a_hang_times_out() {
 
 #[tokio::test]
 async fn a_windows_host_runs_no_commands() {
-    let r = rig().await;
+    let r = connected().await;
     *r.conn.sftp.home.lock().unwrap() = "/C:/Users/me".to_owned();
     let out = r
         .hosts
@@ -853,7 +1260,7 @@ impl Rig {
 
 #[tokio::test]
 async fn a_remote_listing_keeps_folders_and_links_that_lead_to_folders() {
-    let r = rig().await;
+    let r = connected().await;
     r.entries(
         "/srv",
         &[
@@ -902,7 +1309,7 @@ async fn a_remote_listing_keeps_folders_and_links_that_lead_to_folders() {
 
 #[tokio::test]
 async fn a_remote_listing_follows_at_most_its_share_of_links() {
-    let r = rig().await;
+    let r = connected().await;
     let names: Vec<String> = (0..MAX_LINKS + 3).map(|i| format!("l{i}")).collect();
     let entries: Vec<(&str, EntryKind)> = names
         .iter()
@@ -927,7 +1334,7 @@ async fn a_remote_listing_follows_at_most_its_share_of_links() {
 
 #[tokio::test]
 async fn a_remote_listing_reports_each_failure_with_its_cause() {
-    let r = rig().await;
+    let r = connected().await;
     let at = |t: &str| path(OsFamily::Posix, t);
     assert_eq!(
         r.hosts.list(&r.web, &at("/nope")).await,
@@ -979,12 +1386,12 @@ async fn a_remote_listing_reports_each_failure_with_its_cause() {
 
 #[tokio::test]
 async fn a_remote_home_is_the_login_folder_in_the_host_s_own_form() {
-    let r = rig().await;
+    let r = connected().await;
     assert_eq!(
         r.hosts.home(&r.web).await,
         Ok(path(OsFamily::Posix, "/home/ops"))
     );
-    let w = rig().await;
+    let w = connected().await;
     *w.conn.sftp.home.lock().unwrap() = "/C:/Users/me".to_owned();
     assert_eq!(
         w.hosts.home(&w.web).await,
@@ -1046,7 +1453,7 @@ impl ProjectStore for MemoryProjects {
 
 #[tokio::test]
 async fn a_project_is_added_on_a_saved_host_end_to_end() {
-    let r = rig().await;
+    let r = connected().await;
     r.dir("/srv/api");
     r.reply("cd --", Reply::Out("/srv/api\n", 0));
     r.reply("rev-parse", Reply::Out("/srv/api\n", 0));
@@ -1094,7 +1501,7 @@ async fn a_project_is_added_on_a_saved_host_end_to_end() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stalled_login_ends_every_call_at_its_deadline() {
-    let r = rig().await;
+    let r = connected().await;
     r.logins.stall.store(true, Ordering::SeqCst);
     let request = ExecRequest::new(vec!["true".into()]).limited(10, Duration::from_secs(3));
     assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
@@ -1108,7 +1515,7 @@ async fn a_stalled_login_ends_every_call_at_its_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn stalled_os_discovery_ends_at_the_deadline() {
-    let r = rig().await;
+    let r = connected().await;
     r.conn.sftp.stall_canonicalize.store(true, Ordering::SeqCst);
     let request = ExecRequest::new(vec!["true".into()]).limited(10, Duration::from_secs(3));
     let started = Instant::now();
@@ -1119,7 +1526,7 @@ async fn stalled_os_discovery_ends_at_the_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn a_channel_that_never_opens_ends_at_the_deadline() {
-    let r = rig().await;
+    let r = connected().await;
     r.conn.set_mode(OpenMode::Stall);
     let request = ExecRequest::new(vec!["hangopen".into()]).limited(10, Duration::from_secs(3));
     let started = Instant::now();
@@ -1142,7 +1549,7 @@ async fn a_channel_that_never_opens_ends_at_the_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn an_add_whose_git_never_answers_still_ends_saved_with_no_git() {
-    let r = rig().await;
+    let r = connected().await;
     r.dir("/srv/api");
     // The folder check passes; both git calls then stall at the channel.
     r.reply("cd --", Reply::Out("/srv/api\n", 0));
@@ -1186,7 +1593,7 @@ async fn an_add_whose_git_never_answers_still_ends_saved_with_no_git() {
 
 #[tokio::test(start_paused = true)]
 async fn a_channel_confirmed_after_the_ceiling_is_closed_without_a_command() {
-    let r = rig().await;
+    let r = connected().await;
     r.reply("late", Reply::Out("x", 0));
     r.conn.set_mode(OpenMode::Late(Duration::from_secs(90)));
     let request = ExecRequest::new(vec!["late".into()]).limited(10, Duration::from_secs(3));
@@ -1211,7 +1618,7 @@ async fn a_channel_confirmed_after_the_ceiling_is_closed_without_a_command() {
 
 #[tokio::test(start_paused = true)]
 async fn a_channel_that_arrives_while_the_caller_waits_gets_its_command() {
-    let r = rig().await;
+    let r = connected().await;
     r.reply("soon", Reply::Out("ok\n", 0));
     r.conn.set_mode(OpenMode::Late(Duration::from_secs(1)));
     let request = ExecRequest::new(vec!["soon".into()]).limited(10, Duration::from_secs(3));
@@ -1223,7 +1630,7 @@ async fn a_channel_that_arrives_while_the_caller_waits_gets_its_command() {
 
 #[tokio::test(start_paused = true)]
 async fn a_dead_peer_cannot_grow_the_open_tasks_past_the_cap() {
-    let r = rig().await;
+    let r = connected().await;
     r.conn.set_mode(OpenMode::Stall);
     let slots = r.slots();
     for _ in 0..OPENS_PER_HOST {
@@ -1253,8 +1660,32 @@ async fn a_dead_peer_cannot_grow_the_open_tasks_past_the_cap() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn passive_forge_opens_leave_room_for_the_supervisor_scan() {
+    let r = rig();
+    let id = HostId::parse("web").unwrap();
+    let (_, lease) = r.hosts.connection_with(&r.web, false).await.unwrap();
+    r.conn.set_mode(OpenMode::Stall);
+    for _ in 1..OPENS_PER_HOST {
+        let request = live_only("remote").limited(10, Duration::from_secs(1));
+        assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
+    }
+
+    let out = r.hosts.run(&r.web, live_only("remote")).await;
+    assert!(matches!(out, Err(ExecError::Unreachable(message)) if message.contains("too many")));
+    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), OPENS_PER_HOST - 1);
+
+    r.conn.normal_opens.store(1, Ordering::SeqCst);
+    r.reply("list-sessions", Reply::Out("7 100 $2 101\n", 0));
+    let scan = r.hosts.scan_tmux(&id, &lease).await.unwrap();
+    assert!(
+        matches!(scan, crate::host_links::TmuxSessionScan::Sessions(sessions) if sessions.len() == 1)
+    );
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_command_still_being_queued_when_the_caller_leaves_is_not_sent() {
-    let r = rig().await;
+    let r = connected().await;
     r.reply("queued", Reply::Out("x", 0));
     // The channel confirms at once; queueing the command never finishes.
     r.conn.dispatch_pending.store(true, Ordering::SeqCst);
@@ -1276,7 +1707,7 @@ async fn a_command_still_being_queued_when_the_caller_leaves_is_not_sent() {
 
 #[tokio::test(start_paused = true)]
 async fn a_new_connection_for_the_host_gets_fresh_open_slots() {
-    let r = rig().await;
+    let r = connected().await;
     r.conn.set_mode(OpenMode::Stall);
     let old = r.slots();
     for _ in 0..OPENS_PER_HOST {
@@ -1307,7 +1738,7 @@ async fn a_new_connection_for_the_host_gets_fresh_open_slots() {
 
 #[tokio::test(start_paused = true)]
 async fn the_old_connection_keeps_its_exhausted_set_after_a_new_one_appears() {
-    let r = rig().await;
+    let r = connected().await;
     r.conn.set_mode(OpenMode::Stall);
     let a = r.slots();
     for _ in 0..OPENS_PER_HOST {
@@ -1337,7 +1768,7 @@ async fn the_old_connection_keeps_its_exhausted_set_after_a_new_one_appears() {
 
 #[tokio::test]
 async fn sets_of_dead_connections_are_dropped_on_lookup() {
-    let r = rig().await;
+    let r = connected().await;
     let id = HostId::parse("web").unwrap();
     let _first = r.slots();
     for _ in 0..3 {
@@ -1359,6 +1790,7 @@ async fn sets_of_dead_connections_are_dropped_on_lookup() {
 /// Host `web` whose identity `deploy` (user `deploy`) sits in an unlocked
 /// vault, reached through the book's logins as the desktop wires them.
 struct BookRig {
+    book: Arc<HostBook>,
     hosts: SshHosts,
     vault: Arc<Vault>,
     conn: Arc<FakeConn>,
@@ -1392,21 +1824,19 @@ async fn book_rig() -> BookRig {
     );
     host.settings.identity = Some(tauminus_domain::IdentityId::parse(&identity).unwrap());
     book.edit(|i| i.put_host(host)).await.unwrap();
-    let conn = Arc::new(FakeConn::default());
-    let connector = Arc::new(FakeSsh {
-        conn: StdMutex::new(Arc::clone(&conn)),
-        logins: AtomicUsize::new(0),
-        asks: std::sync::atomic::AtomicBool::default(),
-    });
+    let Rig {
+        conn, connector, ..
+    } = disconnected();
     let connections = Arc::new(Connections::new(
         Arc::clone(&connector) as Arc<dyn SshConnector>
     ));
     let logins = Arc::new(BookLogins {
-        book,
+        book: Arc::clone(&book),
         vault: Arc::clone(&vault),
         local_user: Some(UserName::parse("me").unwrap()),
     });
     BookRig {
+        book,
         hosts: SshHosts::new(logins, connections),
         vault,
         conn,
@@ -1446,9 +1876,23 @@ async fn a_live_only_lookup_finds_an_identity_login_while_the_vault_is_locked() 
     let r = book_rig().await;
     r.conn
         .reply_with("remote", Reply::Out("git@github.com:o/r.git\n", 0));
-    // A shell or another feature logged in as the identity's user.
-    r.hosts
-        .run(&r.web, ExecRequest::new(vec!["remote".into()]))
+    let id = HostId::parse("web").unwrap();
+    let local_user = UserName::parse("me").unwrap();
+    let login = Login::resolve_transport(&r.book, &r.vault, &id, &local_user)
+        .await
+        .unwrap();
+    let _lease = r
+        .hosts
+        .connections
+        .acquire_background(&login)
+        .await
+        .unwrap();
+    r.book
+        .edit(|inventory| {
+            let mut host = inventory.host(&id).unwrap().clone();
+            host.settings.forward_agent = Some(true);
+            inventory.put_host(host)
+        })
         .await
         .unwrap();
     r.vault.lock().await;
@@ -1728,7 +2172,7 @@ fn installed_shells_read_each_quoted_word_back() {
 
 #[tokio::test]
 async fn a_command_word_with_a_control_character_is_refused_before_it_is_sent() {
-    let r = rig().await;
+    let r = connected().await;
     let run = r
         .hosts
         .run(&r.web, ExecRequest::new(vec!["echo".into(), "a\nb".into()]))
@@ -1739,7 +2183,7 @@ async fn a_command_word_with_a_control_character_is_refused_before_it_is_sent() 
 
 #[tokio::test]
 async fn a_path_ending_in_a_backslash_stays_one_word_in_the_enter_check() {
-    let r = rig().await;
+    let r = connected().await;
     r.dir("/srv/a\\");
     r.reply("cd --", Reply::Out("", 0));
     r.hosts
@@ -1751,6 +2195,15 @@ async fn a_path_ending_in_a_backslash_stays_one_word_in_the_enter_check() {
         commands[0],
         r#"sh -c 'cd -- "$1" && test -r . && pwd' sh '/srv/a'\\"#
     );
+}
+
+/// Declines every question: a login that needs none still works.
+struct NoPrompts;
+
+impl Prompter for NoPrompts {
+    fn ask(&self, _prompt: Prompt) -> BoxFuture<'_, Answer> {
+        Box::pin(async { Answer::Cancel })
+    }
 }
 
 /// Answers every password question, and counts them.
@@ -1807,23 +2260,6 @@ async fn opening_the_dialog_on_a_host_that_is_not_connected_never_logs_in_until_
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_command_that_logs_in_quietly_is_refused_until_the_pause_ends() {
-    // Only a command run without `live_only` still logs in; no folder
-    // lookup does.
-    let r = disconnected();
-    r.connector.asks.store(true, Ordering::SeqCst);
-    let command = || ExecRequest::new(vec!["remote".into()]);
-    assert!(r.hosts.run(&r.web, command()).await.is_err());
-    assert!(r.hosts.run(&r.web, command()).await.is_err());
-    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
-    tokio::time::advance(RETRY_AFTER + Duration::from_secs(1)).await;
-    r.connector.asks.store(false, Ordering::SeqCst);
-    r.reply("remote", Reply::Out("x\n", 0));
-    assert!(r.hosts.run(&r.web, command()).await.is_ok());
-    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 2);
-}
-
 #[tokio::test]
 async fn a_declined_connect_says_so() {
     let r = disconnected();
@@ -1849,7 +2285,7 @@ async fn a_declined_connect_says_so() {
 
 #[tokio::test(start_paused = true)]
 async fn a_connection_is_held_while_used_and_let_go_when_idle() {
-    let r = rig().await;
+    let r = connected().await;
     r.dir("/srv");
     let srv = path(OsFamily::Posix, "/srv");
     r.hosts.check(&r.web, &srv).await.unwrap();
@@ -1867,7 +2303,7 @@ async fn a_connection_is_held_while_used_and_let_go_when_idle() {
 
 #[tokio::test]
 async fn a_remote_listing_marks_the_folders_the_account_cannot_open() {
-    let r = rig().await;
+    let r = connected().await;
     r.entries(
         "/srv",
         &[
@@ -1981,7 +2417,7 @@ async fn a_later_login_as_another_account_is_asked_again_after_the_idle_drop() {
 
 #[tokio::test]
 async fn a_new_connection_reads_the_os_family_again() {
-    let r = rig().await;
+    let r = connected().await;
     assert_eq!(r.hosts.family(&r.web).await, Ok(OsFamily::Posix));
     // The host is repointed at a Windows machine and reconnected.
     let fresh = Arc::new(FakeConn::default());
@@ -1994,7 +2430,7 @@ async fn a_new_connection_reads_the_os_family_again() {
 
 #[tokio::test]
 async fn an_account_that_runs_no_commands_sees_no_folder_marked() {
-    let r = rig().await;
+    let r = connected().await;
     r.entries("/srv", &[("root-only", EntryKind::Dir)]);
     r.conn
         .sftp
@@ -2058,4 +2494,35 @@ fn the_account_is_read_from_id_output() {
     );
     assert_eq!(parse_account("uid=1000\n"), None);
     assert_eq!(parse_account(""), None);
+}
+
+#[tokio::test]
+async fn a_live_only_key_is_stale_after_a_host_route_edit() {
+    let r = book_rig().await;
+    let id = HostId::parse("web").unwrap();
+    let local_user = UserName::parse("me").unwrap();
+    let connections = &r.hosts.connections;
+    let admitted = *connections.gate(&id).mode.borrow();
+    let login = Login::resolve_transport(&r.book, &r.vault, &id, &local_user)
+        .await
+        .unwrap();
+    let lease = connections.acquire_background(&login).await.unwrap();
+    let key = LiveKey::resolve(&r.book, &id, &local_user).await.unwrap();
+
+    r.book
+        .edit(|inventory| {
+            let mut host = inventory.host(&id).unwrap().clone();
+            host.address = HostName::parse("new.internal").unwrap();
+            inventory.put_host(host)
+        })
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        connections.authorized_live_by(&key, admitted),
+        Err(ConnectError::LoginChanged)
+    ));
+    assert!(lease.is_open());
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+    assert!(r.conn.commands.lock().unwrap().is_empty());
 }

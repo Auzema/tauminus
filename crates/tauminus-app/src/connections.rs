@@ -15,16 +15,25 @@
 //! connection (ADR 0010).
 
 use std::collections::HashMap;
+use std::future::{Future, poll_fn};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::task::Poll;
 
 use tauminus_domain::{
-    Endpoint, HostId, HostsError, IdentityId, NameError, SavedHost, SshTarget, UserName,
+    Endpoint, HostId, HostsError, IdentityId, Inventory, NameError, SavedHost, SecretRef,
+    SecretSlot, SshTarget, UserName,
 };
 use thiserror::Error;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use crate::hosts::HostBook;
-use crate::ports::{ConnectError, Credentials, Prompter, SshConnection, SshConnector};
-use crate::vault::{Vault, VaultError};
+use crate::ports::{
+    Answer, BoxFuture, ConnectError, Credentials, Prompt, Prompter, Secret, SshConnection,
+    SshConnector,
+};
+use crate::vault::{SecretError, SecretSource, Vault, VaultError};
+
+const CONNECTS_PER_HOST: usize = 6;
 
 /// A saved host, resolved for one login.
 #[derive(Debug, Clone)]
@@ -33,9 +42,91 @@ pub struct Login {
     pub target: SshTarget,
     pub identity: Option<IdentityId>,
     pub credentials: Arc<Credentials>,
+    sign_in_sources: Vec<SignInSource>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SignInSource {
+    changes: watch::Receiver<u64>,
+    stable: bool,
+}
+
+impl SignInSource {
+    pub(crate) fn approval(changes: watch::Receiver<u64>) -> Self {
+        let stable = changes.borrow().is_multiple_of(2);
+        Self { changes, stable }
+    }
+}
+
+pub(crate) fn sign_in_guards(
+    sources: &[SignInSource],
+) -> Result<Vec<watch::Ref<'_, u64>>, ConnectError> {
+    sources
+        .iter()
+        .map(|source| {
+            let guard = source.changes.borrow();
+            (source.stable && matches!(source.changes.has_changed(), Ok(false))).then_some(guard)
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(ConnectError::LoginChanged)
 }
 
 impl Login {
+    pub fn new(
+        host: HostId,
+        target: SshTarget,
+        identity: Option<IdentityId>,
+        credentials: Arc<Credentials>,
+    ) -> Self {
+        Self {
+            host,
+            target,
+            identity,
+            credentials,
+            sign_in_sources: Vec::new(),
+        }
+    }
+
+    /// Remembers the revisions checked by the caller, so a delayed dial
+    /// cannot use a login that was changed while waiting for admission.
+    #[must_use]
+    pub fn with_sign_in_sources(
+        mut self,
+        sources: impl IntoIterator<Item = watch::Receiver<u64>>,
+    ) -> Self {
+        self.sign_in_sources
+            .extend(sources.into_iter().map(SignInSource::approval));
+        self
+    }
+
+    fn sign_in_guards(&self) -> Result<Vec<watch::Ref<'_, u64>>, ConnectError> {
+        sign_in_guards(&self.sign_in_sources)
+    }
+
+    pub(crate) async fn sign_in_changed(&self) {
+        let mut changes = self
+            .sign_in_sources
+            .iter()
+            .map(|source| {
+                let mut revision = source.changes.clone();
+                Box::pin(async move {
+                    let _ = revision.changed().await;
+                })
+            })
+            .collect::<Vec<_>>();
+        poll_fn(|cx| {
+            if changes
+                .iter_mut()
+                .any(|change| change.as_mut().poll(cx).is_ready())
+            {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
     /// What a session opened with this login records of it.
     pub fn saved(&self) -> SavedHost {
         SavedHost {
@@ -66,8 +157,46 @@ impl Login {
         host: &HostId,
         local_user: &UserName,
     ) -> Result<Self, LoginError> {
-        let mut target = book.resolve(host, local_user).await?;
-        let identity = book.identity(host).await?;
+        Self::resolve_with(book, vault, host, |book, inventory| {
+            Ok((
+                inventory.resolve(host, local_user)?,
+                book.login_changes(host, local_user),
+            ))
+        })
+        .await
+    }
+
+    /// Resolves just the SSH transport for the shared host link.
+    pub async fn resolve_transport(
+        book: &HostBook,
+        vault: &Vault,
+        host: &HostId,
+        local_user: &UserName,
+    ) -> Result<Self, LoginError> {
+        Self::resolve_with(book, vault, host, |book, inventory| {
+            Ok((
+                inventory.resolve_route(host, local_user)?,
+                book.transport_changes(host, local_user),
+            ))
+        })
+        .await
+    }
+
+    async fn resolve_with(
+        book: &HostBook,
+        vault: &Vault,
+        host: &HostId,
+        resolve: impl FnOnce(
+            &HostBook,
+            &Inventory,
+        ) -> Result<(SshTarget, watch::Receiver<u64>), HostsError>,
+    ) -> Result<Self, LoginError> {
+        let (mut target, identity, hosts) = {
+            let inventory = book.reading().await;
+            let (target, changes) = resolve(book, &inventory)?;
+            (target, inventory.identity(host)?, changes)
+        };
+        let vault_revision = identity.is_some().then(|| vault.sign_in_changes());
         let credentials = match &identity {
             Some(identity) => vault.credentials(identity.as_str()).await?,
             None => Credentials::default(),
@@ -80,23 +209,22 @@ impl Login {
                 destination.port,
             )?;
         }
-        Ok(Self {
-            host: host.clone(),
-            target,
-            identity,
-            credentials: Arc::new(credentials),
-        })
+        let mut login = Self::new(host.clone(), target, identity, Arc::new(credentials));
+        login.sign_in_sources.push(SignInSource {
+            changes: hosts,
+            stable: true,
+        });
+        Ok(login.with_sign_in_sources(vault_revision))
     }
 }
 
-/// What finds a live connection without reading the vault: a saved host's
-/// target as the host book resolves it, and its identity. With an identity
-/// the vault may replace the user name, so the user is not compared then.
+/// Finds an open shared connection without resolving vault credentials.
 #[derive(Debug, Clone)]
 pub struct LiveKey {
     pub host: HostId,
     pub target: SshTarget,
     pub identity: Option<IdentityId>,
+    sign_in_sources: Vec<SignInSource>,
 }
 
 impl LiveKey {
@@ -106,6 +234,7 @@ impl LiveKey {
             host: login.host.clone(),
             target: login.target.clone(),
             identity: login.identity.clone(),
+            sign_in_sources: login.sign_in_sources.clone(),
         }
     }
 
@@ -117,40 +246,95 @@ impl LiveKey {
         host: &HostId,
         local_user: &UserName,
     ) -> Result<Self, HostsError> {
+        let inventory = book.reading().await;
         Ok(Self {
             host: host.clone(),
-            target: book.resolve(host, local_user).await?,
-            identity: book.identity(host).await?,
+            target: inventory.resolve_route(host, local_user)?,
+            identity: inventory.identity(host)?,
+            sign_in_sources: vec![SignInSource {
+                changes: book.transport_changes(host, local_user),
+                stable: true,
+            }],
         })
+    }
+
+    /// Remembers the review revisions checked by the caller.
+    #[must_use]
+    pub fn with_sign_in_sources(
+        mut self,
+        sources: impl IntoIterator<Item = watch::Receiver<u64>>,
+    ) -> Self {
+        self.sign_in_sources
+            .extend(sources.into_iter().map(SignInSource::approval));
+        self
     }
 }
 
 struct Live {
     target: SshTarget,
     identity: Option<IdentityId>,
+    user_from_identity: bool,
     connection: Weak<dyn SshConnection>,
 }
 
 impl Live {
-    fn serves(&self, login: &Login) -> Option<Arc<dyn SshConnection>> {
-        if self.target != login.target || self.identity != login.identity {
+    fn serves(
+        &self,
+        target: &SshTarget,
+        identity: Option<&IdentityId>,
+        use_identity_user: bool,
+    ) -> Option<Arc<dyn SshConnection>> {
+        let current = &self.target.destination;
+        let wanted = &target.destination;
+        if current.host != wanted.host
+            || current.port != wanted.port
+            || (!use_identity_user && current.user != wanted.user)
+            || self.target.jumps != target.jumps
+            || self.target.route != target.route
+            || self.target.auth != target.auth
+            || self.identity.as_ref() != identity
+        {
             return None;
         }
         self.connection.upgrade().filter(|c| c.is_open())
     }
+}
 
-    fn serves_key(&self, key: &LiveKey) -> Option<Arc<dyn SshConnection>> {
-        if self.identity != key.identity {
-            return None;
-        }
-        let mut wanted = key.target.clone();
-        if key.identity.is_some() {
-            wanted.destination.user = self.target.destination.user.clone();
-        }
-        if self.target != wanted {
-            return None;
-        }
-        self.connection.upgrade().filter(|c| c.is_open())
+#[derive(Debug, Error)]
+pub(crate) enum BackgroundLoginError {
+    #[error("Sign-in needs you")]
+    PromptRequired,
+    #[error(transparent)]
+    Connect(#[from] ConnectError),
+}
+
+struct BackgroundAuth(watch::Sender<bool>);
+
+impl Prompter for BackgroundAuth {
+    fn ask(&self, _prompt: Prompt) -> BoxFuture<'_, Answer> {
+        self.0.send_replace(true);
+        Box::pin(async { Answer::Cancel })
+    }
+
+    fn allows_interaction(&self) -> bool {
+        false
+    }
+}
+
+impl SecretSource for BackgroundAuth {
+    fn fetch<'a>(
+        &'a self,
+        reference: &'a SecretRef,
+        _slot: SecretSlot,
+    ) -> BoxFuture<'a, Result<Secret, SecretError>> {
+        self.0.send_replace(true);
+        Box::pin(async move {
+            Err(SecretError {
+                manager: reference.manager(),
+                message: "background sign-in cannot open a password manager".into(),
+                sign_in: reference.sign_in(),
+            })
+        })
     }
 }
 
@@ -161,7 +345,80 @@ pub struct Connections {
     live: Mutex<HashMap<HostId, Live>>,
     /// One per host, so two acquires at once share one login. At most one
     /// entry per saved host, which the inventory bounds.
-    gates: Mutex<HashMap<HostId, Arc<tokio::sync::Mutex<()>>>>,
+    gates: Mutex<HashMap<HostId, Arc<HostGate>>>,
+}
+
+pub(crate) struct HostGate {
+    slots: Arc<Semaphore>,
+    pub(crate) dialing: tokio::sync::Mutex<()>,
+    /// Odd epochs are disabled. Enable advances the epoch too, so an
+    /// earlier pending acquisition cannot publish after re-enabling.
+    pub(crate) mode: watch::Sender<u64>,
+}
+
+impl Default for HostGate {
+    fn default() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(CONNECTS_PER_HOST)),
+            dialing: tokio::sync::Mutex::default(),
+            mode: watch::Sender::default(),
+        }
+    }
+}
+
+/// Admission to one saved host's SSH authentication. Released before
+/// opening session channels, or as soon as the authentication is dropped.
+pub struct DialPermit<'a> {
+    connector: &'a dyn SshConnector,
+    host: &'a HostId,
+    mode: watch::Receiver<u64>,
+    admitted: u64,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl std::fmt::Debug for DialPermit<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DialPermit").finish_non_exhaustive()
+    }
+}
+
+impl DialPermit<'_> {
+    pub(crate) fn revoked(&self) -> impl Future<Output = ()> + use<> {
+        let mut mode = self.mode.clone();
+        async move {
+            let _ = mode.changed().await;
+        }
+    }
+
+    pub(crate) async fn connect(
+        self,
+        login: &Login,
+        prompter: Arc<dyn Prompter>,
+        credentials: Arc<Credentials>,
+        forward_agent: bool,
+    ) -> Result<Arc<dyn SshConnection>, ConnectError> {
+        if self.host != &login.host {
+            return Err(ConnectError::Cancelled);
+        }
+        let connect = async {
+            self.connector
+                .connection(&login.target, prompter, credentials, forward_agent)
+                .await
+        };
+        let mut connect = std::pin::pin!(connect);
+        let mut revoked = self.mode.clone();
+        tokio::select! {
+            biased;
+            _ = revoked.changed() => Err(ConnectError::HostDisabled),
+            () = login.sign_in_changed() => Err(ConnectError::LoginChanged),
+            result = poll_fn(|cx| {
+                let _authorized = login.sign_in_guards()?;
+                let mode = self.mode.borrow();
+                if *mode != self.admitted { return Poll::Ready(Err(ConnectError::HostDisabled)); }
+                connect.as_mut().poll(cx)
+            }) => result,
+        }
+    }
 }
 
 impl std::fmt::Debug for Connections {
@@ -186,73 +443,261 @@ impl Connections {
         login: &Login,
         prompter: Arc<dyn Prompter>,
     ) -> Result<Arc<dyn SshConnection>, ConnectError> {
-        let gate = Arc::clone(
+        self.acquire_with(login, |admitted| {
+            self.connect(login, prompter, Arc::clone(&login.credentials), admitted)
+        })
+        .await
+    }
+
+    /// Acquires the same shared connection as an interactive login, but
+    /// abandons its own login as soon as it needs the user. A caller's
+    /// deadline also bounds waiting on any shared login already underway.
+    pub(crate) async fn acquire_background(
+        &self,
+        login: &Login,
+    ) -> Result<Arc<dyn SshConnection>, BackgroundLoginError> {
+        self.acquire_with(login, |admitted| self.connect_background(login, admitted))
+            .await
+    }
+
+    pub(crate) async fn connect_background(
+        &self,
+        login: &Login,
+        admitted: u64,
+    ) -> Result<Arc<dyn SshConnection>, BackgroundLoginError> {
+        let (requested, mut asked) = watch::channel(false);
+        let auth = Arc::new(BackgroundAuth(requested));
+        let mut credentials = Arc::clone(&login.credentials);
+        if !credentials.references.is_empty() {
+            Arc::make_mut(&mut credentials).source =
+                Some(Arc::clone(&auth) as Arc<dyn SecretSource>);
+        }
+        let result = tokio::select! {
+            biased;
+            _ = asked.wait_for(|requested| *requested) => {
+                return Err(BackgroundLoginError::PromptRequired);
+            }
+            result = self.connect(login, Arc::clone(&auth) as Arc<dyn Prompter>, credentials, admitted) => result,
+        };
+        if *asked.borrow() {
+            return Err(BackgroundLoginError::PromptRequired);
+        }
+        Ok(result?)
+    }
+
+    async fn acquire_with<E, F>(
+        &self,
+        login: &Login,
+        connect: impl FnOnce(u64) -> F,
+    ) -> Result<Arc<dyn SshConnection>, E>
+    where
+        E: From<ConnectError>,
+        F: Future<Output = Result<Arc<dyn SshConnection>, E>>,
+    {
+        let gate = self.gate(&login.host);
+        let mut mode = gate.mode.subscribe();
+        let admitted = *mode.borrow_and_update();
+        if !admitted.is_multiple_of(2) {
+            return Err(ConnectError::HostDisabled.into());
+        }
+        let _one_login = tokio::select! {
+            biased;
+            _ = mode.changed() => return Err(ConnectError::HostDisabled.into()),
+            guard = gate.dialing.lock() => guard,
+        };
+        if let Some(connection) = self.authorized_live(login, admitted)? {
+            return Ok(connection);
+        }
+        let connection = tokio::select! {
+            biased;
+            _ = mode.changed() => return Err(ConnectError::HostDisabled.into()),
+            result = connect(admitted) => result?,
+        };
+        self.offer(login, &connection, admitted)?;
+        Ok(connection)
+    }
+
+    pub(crate) fn gate(&self, host: &HostId) -> Arc<HostGate> {
+        Arc::clone(
             self.gates
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .entry(login.host.clone())
+                .entry(host.clone())
                 .or_default(),
-        );
-        let _one_login = gate.lock().await;
-        if let Some(connection) = self.find(login) {
-            return Ok(connection);
+        )
+    }
+
+    /// Waits for admission in arrival order. The caller can drop the wait.
+    pub async fn reserve_dial<'a>(
+        &'a self,
+        host: &'a HostId,
+    ) -> Result<DialPermit<'a>, ConnectError> {
+        self.reserve(host, None).await
+    }
+
+    async fn reserve<'a>(
+        &'a self,
+        host: &'a HostId,
+        expected: Option<u64>,
+    ) -> Result<DialPermit<'a>, ConnectError> {
+        let gate = self.gate(host);
+        let mut mode = gate.mode.subscribe();
+        let admitted = *mode.borrow_and_update();
+        if !admitted.is_multiple_of(2) || expected.is_some_and(|expected| admitted != expected) {
+            return Err(ConnectError::HostDisabled);
         }
-        let connection = self
-            .connector
-            .connection(
-                &login.target,
-                prompter,
-                Arc::clone(&login.credentials),
-                false,
-            )
-            .await?;
-        self.offer(login, &connection);
-        Ok(connection)
+        let slot = tokio::select! {
+            biased;
+            _ = mode.changed() => return Err(ConnectError::HostDisabled),
+            slot = Arc::clone(&gate.slots).acquire_owned() => slot.expect("dial slots are never closed"),
+        };
+        Ok(DialPermit {
+            connector: self.connector.as_ref(),
+            host,
+            mode,
+            admitted,
+            _slot: slot,
+        })
+    }
+
+    pub(crate) async fn connect(
+        &self,
+        login: &Login,
+        prompter: Arc<dyn Prompter>,
+        credentials: Arc<Credentials>,
+        admitted: u64,
+    ) -> Result<Arc<dyn SshConnection>, ConnectError> {
+        self.reserve(&login.host, Some(admitted))
+            .await?
+            .connect(login, prompter, credentials, false)
+            .await
     }
 
     /// The live connection for `login`, if there is one. It never logs in
     /// and never asks the user anything.
     pub fn live(&self, login: &Login) -> Option<Arc<dyn SshConnection>> {
-        self.find(login)
+        self.find(&login.host, |live| {
+            live.serves(&login.target, login.identity.as_ref(), false)
+        })
     }
 
-    /// As [`Connections::live`], found by a [`LiveKey`]: no login is
-    /// resolved, so the vault is neither read nor kept open. O(1).
-    pub fn live_by(&self, key: &LiveKey) -> Option<Arc<dyn SshConnection>> {
-        let mut live = self.lock();
-        let found = live.get(&key.host).and_then(|l| l.serves_key(key));
-        if found.is_none()
-            && live
-                .get(&key.host)
-                .is_some_and(|l| l.connection.strong_count() == 0)
-        {
-            live.remove(&key.host);
+    /// Takes a lease only from the current enabled host epoch and review.
+    pub(crate) fn authorized_live_by(
+        &self,
+        key: &LiveKey,
+        admitted: u64,
+    ) -> Result<Option<Arc<dyn SshConnection>>, ConnectError> {
+        let _authorized = sign_in_guards(&key.sign_in_sources)?;
+        let gate = self.gate(&key.host);
+        let mode = gate.mode.borrow();
+        if *mode != admitted || !admitted.is_multiple_of(2) {
+            return Err(ConnectError::HostDisabled);
         }
-        found
+        Ok(self.find(&key.host, |live| {
+            live.serves(&key.target, key.identity.as_ref(), live.user_from_identity)
+        }))
+    }
+
+    pub(crate) fn authorized_live(
+        &self,
+        login: &Login,
+        admitted: u64,
+    ) -> Result<Option<Arc<dyn SshConnection>>, ConnectError> {
+        let _authorized = login.sign_in_guards()?;
+        let gate = self.gate(&login.host);
+        let mode = gate.mode.borrow();
+        if *mode != admitted || !admitted.is_multiple_of(2) {
+            return Err(ConnectError::HostDisabled);
+        }
+        Ok(self.live(login))
     }
 
     /// Keeps `connection` for reuse; the newest one for a host wins.
-    fn offer(&self, login: &Login, connection: &Arc<dyn SshConnection>) {
-        self.lock().insert(
-            login.host.clone(),
-            Live {
-                target: login.target.clone(),
-                identity: login.identity.clone(),
-                connection: Arc::downgrade(connection),
-            },
-        );
+    pub(crate) fn offer(
+        &self,
+        login: &Login,
+        connection: &Arc<dyn SshConnection>,
+        admitted: u64,
+    ) -> Result<(), ConnectError> {
+        let offered = (|| {
+            let _authorized = login.sign_in_guards()?;
+            let gate = self.gate(&login.host);
+            let mode = gate.mode.borrow();
+            if *mode != admitted || !admitted.is_multiple_of(2) {
+                return Err(ConnectError::HostDisabled);
+            }
+            self.lock().insert(
+                login.host.clone(),
+                Live {
+                    target: login.target.clone(),
+                    identity: login.identity.clone(),
+                    user_from_identity: login.identity.is_some()
+                        && login.credentials.user.is_some(),
+                    connection: Arc::downgrade(connection),
+                },
+            );
+            Ok(())
+        })();
+        if offered.is_err()
+            && let Some(link) = connection.link()
+        {
+            link.disconnect();
+        }
+        offered
     }
 
-    fn find(&self, login: &Login) -> Option<Arc<dyn SshConnection>> {
+    pub(crate) fn set_disabled(&self, host: &HostId, disabled: bool) {
+        let enabled = !disabled;
+        self.gate(host).mode.send_if_modified(|mode| {
+            if mode.is_multiple_of(2) == enabled {
+                return false;
+            }
+            *mode = mode.wrapping_add(1);
+            true
+        });
+        if enabled {
+            return;
+        }
         let mut live = self.lock();
-        let found = live.get(&login.host).and_then(|l| l.serves(login));
+        if let Some(connection) = live
+            .remove(host)
+            .and_then(|entry| entry.connection.upgrade())
+            && let Some(link) = connection.link()
+        {
+            link.disconnect();
+        }
+    }
+
+    pub(crate) fn retire_host(&self, host: &HostId) {
+        let gate = self
+            .gates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .cloned();
+        if let Some(gate) = gate {
+            gate.mode
+                .send_modify(|mode| *mode = (*mode & !1).wrapping_add(2));
+        }
+        // The next saved host using this ID gets a fresh lease. Existing
+        // consumers still own their connection independently of the registry.
+        self.lock().remove(host);
+    }
+
+    fn find(
+        &self,
+        host: &HostId,
+        lookup: impl FnOnce(&Live) -> Option<Arc<dyn SshConnection>>,
+    ) -> Option<Arc<dyn SshConnection>> {
+        let mut live = self.lock();
+        let found = live.get(host).and_then(lookup);
         if found.is_none() {
             // Gone, closed, or for an older version of the host.
             if live
-                .get(&login.host)
+                .get(host)
                 .is_some_and(|l| l.connection.strong_count() == 0)
             {
-                live.remove(&login.host);
+                live.remove(host);
             }
         }
         found

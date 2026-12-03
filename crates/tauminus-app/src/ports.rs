@@ -79,11 +79,6 @@ pub trait Terminator: Send + Sync + 'static {
     fn kill(&self) {
         self.terminate();
     }
-
-    /// Checks that the link still answers, as after a wake or a network
-    /// change; one that does not ends the stream with
-    /// [`TerminalEvent::Lost`]. A stream with no link to check ignores it.
-    fn probe(&self) {}
 }
 
 /// One interactive byte stream: a local shell on a PTY, or a shell channel on
@@ -225,6 +220,12 @@ pub enum Answer {
 /// longer sees it.
 pub trait Prompter: Send + Sync + 'static {
     fn ask(&self, prompt: Prompt) -> BoxFuture<'_, Answer>;
+
+    /// Whether an operation that requires a user action, such as a
+    /// security-key touch, can start alongside its prompt.
+    fn allows_interaction(&self) -> bool {
+        true
+    }
 }
 
 /// The methods an `AuthFailed` tried, or that none could be.
@@ -252,6 +253,10 @@ pub enum ConnectError {
     },
     #[error("proxy failed: {0}")]
     Proxy(String),
+    #[error("the saved host is disabled")]
+    HostDisabled,
+    #[error("the saved login changed during sign-in")]
+    LoginChanged,
     #[error(
         "the host key for {host}:{port} has changed: the server presented {fingerprint}, \
          which does not match {recorded}; this can mean someone is intercepting the connection"
@@ -506,9 +511,21 @@ pub trait ControlChannel: Send + 'static {
     fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
 }
 
+/// Transport controls used by the saved-host link. Closing this transport
+/// invalidates every lease of it without affecting separate shell logins.
+pub trait SshLink: Send + Sync {
+    fn idle_for(&self) -> std::time::Duration;
+    fn ping(&self) -> BoxFuture<'_, bool>;
+    fn disconnect(&self);
+}
+
 /// One login to a host, shared by the shell, SFTP, and forwards that use
 /// it. It closes when the last of them drops it.
 pub trait SshConnection: Send + Sync + 'static {
+    fn link(&self) -> Option<&dyn SshLink> {
+        None
+    }
+
     /// Opens a shell with a PTY. Agent forwarding is decided when the
     /// connection is made, not here.
     fn open_shell<'a>(
@@ -536,6 +553,18 @@ pub trait SshConnection: Send + Sync + 'static {
     /// cannot split the two answers [`ConnectError::Cancelled`].
     fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {
         Box::pin(async { Err(ConnectError::Cancelled) })
+    }
+
+    /// Opens a byte stream to an existing Unix socket on the SSH server.
+    fn open_streamlocal<'a>(
+        &'a self,
+        _path: &'a str,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        Box::pin(async {
+            Err(ConnectError::Protocol(
+                "SSH Unix socket forwarding is unavailable".into(),
+            ))
+        })
     }
 
     /// Starts the SFTP subsystem on a channel of its own.
@@ -1048,6 +1077,15 @@ pub struct RemoteEntry {
     pub group: Option<u32>,
 }
 
+/// File attributes as reported by SFTP, including absent fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteMetadata {
+    pub kind: EntryKind,
+    pub mode: Option<u32>,
+    pub owner: Option<u32>,
+    pub len: Option<u64>,
+}
+
 #[derive(Debug, Error)]
 pub enum SftpError {
     /// The server refused, with its own words.
@@ -1165,6 +1203,16 @@ pub trait RemoteRead: Send + Sync + 'static {
     fn read(&self, offset: u64, len: u32) -> BoxFuture<'_, Result<Vec<u8>, SftpError>>;
     /// The open file as the server describes it now.
     fn fstat(&self) -> BoxFuture<'_, Result<RemoteEntry, SftpError>>;
+
+    /// Attributes of this open file, from the handle rather than its path.
+    fn snapshot_metadata(&self) -> BoxFuture<'_, Result<RemoteMetadata, SftpError>> {
+        Box::pin(async {
+            Err(SftpError::Server(
+                "open file attributes are unavailable".into(),
+            ))
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()>;
 }
 
@@ -1235,6 +1283,16 @@ pub trait SftpPort: Send + Sync + 'static {
     }
     /// Follows links; `name` is the last component.
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<RemoteEntry, SftpError>>;
+
+    /// Attributes without following the final path component. Only a
+    /// server's explicit missing-file status returns `None`.
+    fn snapshot_metadata<'a>(
+        &'a self,
+        _path: &'a str,
+    ) -> BoxFuture<'a, Result<Option<RemoteMetadata>, SftpError>> {
+        Box::pin(async { Err(SftpError::Server("path attributes are unavailable".into())) })
+    }
+
     /// The absolute form of `path`; `.` is the login directory.
     fn canonicalize<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<String, SftpError>>;
     fn mkdir<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<(), SftpError>>;

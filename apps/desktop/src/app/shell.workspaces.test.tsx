@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { render } from "vitest-browser-react";
 
+import { TerminalView } from "@/features/terminal/TerminalView.tsx";
 import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
 import { restoreNote, restoreUnavailable } from "@/features/start/start-store.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
@@ -11,7 +13,8 @@ import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeSync } from "@/ipc/fake-sync.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
-import type { WorkspacesClient } from "@/ipc/index.ts";
+import type { SessionClient, WorkspacesClient } from "@/ipc/index.ts";
+import "@/app/styles.css";
 
 import { AppShell } from "./shell.ts";
 
@@ -20,9 +23,9 @@ afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
-function shell(hosts = fakeHosts()): AppShell {
+function shell(hosts = fakeHosts(), sessions: SessionClient = fakeSessions): AppShell {
   const made = new AppShell({
-    sessions: fakeSessions,
+    sessions,
     hosts,
     vault: fakeVault(),
     snippets: fakeSnippets(() => []),
@@ -448,6 +451,116 @@ describe("AppShell workspaces", () => {
     });
   });
 
+  it.each(["tmux", "ssh"] as const)(
+    "keeps the selected legacy %s pane when the existing tmux session cannot attach",
+    async (transport) => {
+      const hosts = fakeHosts();
+      await hosts.saveHost({
+        label: "work",
+        address: "reconnect.test",
+        settings: { tmux: "work", tmuxTabs: true },
+      });
+      const store = fakeWorkspace();
+      const first = shell(hosts);
+      await first.restoreWorkspace(store);
+      const { id, label, target } = first.hosts.getSnapshot().view.hosts[0]!;
+      first.workspace.newTab(
+        HOME_TERMINAL,
+        transport === "tmux"
+          ? { kind: "tmux", hostId: id, label }
+          : { kind: "host", hostId: id, label, target: target! },
+      );
+      await settle();
+
+      const open = vi.fn<SessionClient["open"]>((...args) => fakeSessions.open(...args));
+      const fresh = shell(hosts, { open });
+      await fresh.restoreWorkspace(store);
+      const tab = fresh.workspace.activeTab!;
+      expect(fresh.workspace.getSnapshot().tabs).toHaveLength(2);
+      expect(fresh.workspace.focusedSpec()).toMatchObject({
+        kind: "tmux",
+        hostId: id,
+        reattach: transport,
+      });
+      const controller = fresh.workspace.terminal(tab.focused)!;
+      const view = await render(
+        <TerminalView controller={controller} className="h-[300px] w-[600px]" />,
+      );
+      await expect
+        .element(view.getByText(/It may differ from the session this tab showed/u))
+        .toBeVisible();
+      expect(open).not.toHaveBeenCalled();
+      await view.getByRole("button", { name: "Reattach" }).click();
+      await expect
+        .element(view.getByText("No existing tmux session has the configured name."))
+        .toBeVisible();
+      expect(open).toHaveBeenCalledOnce();
+      expect(fresh.workspace.activeTab?.id).toBe(tab.id);
+      expect(fresh.workspace.activeTab?.focused).toBe(tab.focused);
+      expect(fresh.workspace.getSnapshot().tabs).toHaveLength(2);
+      expect(controller.terminal.options.disableStdin).toBe(true);
+      await view.getByRole("button", { name: "New terminal" }).click();
+      expect(fresh.workspace.getSnapshot().tabs.map(({ id: tabId }) => tabId)).toContain(tab.id);
+      expect(fresh.workspace.focusedSpec()).toMatchObject({
+        kind: "host",
+        hostId: id,
+        plain: true,
+      });
+      await settle();
+      const again = shell(hosts);
+      await again.restoreWorkspace(store);
+      expect(again.workspace.getSnapshot().tabs).toHaveLength(3);
+      expect(again.workspace.focusedSpec()).toMatchObject({
+        kind: "host",
+        hostId: id,
+        plain: true,
+      });
+    },
+  );
+
+  it("keeps one tmux restore action in a split tab after its primary tab closes", async () => {
+    const hosts = fakeHosts();
+    await hosts.saveHost({
+      label: "work",
+      address: "tmux.test",
+      settings: { tmux: "work", tmuxTabs: true },
+    });
+    const store = fakeWorkspace();
+    const app = shell(hosts);
+    await app.restoreWorkspace(store);
+    const { id: hostId, label } = app.hosts.getSnapshot().view.hosts[0]!;
+    app.workspace.newTab(HOME_TERMINAL, { kind: "tmux", hostId, label });
+    const primary = app.workspace.activeTab!;
+    app.workspace.newTab(HOME_TERMINAL, {
+      kind: "tmux",
+      hostId,
+      label,
+      primaryPane: primary.focused,
+      control: 1,
+      window: 7,
+      pane: 2,
+    });
+    app.workspace.split("row");
+    const secondary = app.workspace.activeTab!;
+    app.workspace.closeTab(primary.id);
+    await settle();
+    expect(store.saved?.activeTab).toBe(secondary.id);
+    expect(store.saved?.tabs.at(-1)?.tree).toMatchObject({
+      kind: "split",
+      children: [
+        { launch: { kind: "unavailable", reason: "notRestorable" } },
+        { launch: { kind: "host", hostId, transport: "tmux" } },
+      ],
+    });
+
+    const revived = shell(hosts);
+    await revived.restoreWorkspace(store);
+    expect(revived.workspace.templates().at(-1)).toMatchObject({
+      kind: "split",
+      children: [{ spec: { kind: "unavailable" } }, { spec: { kind: "tmux", reattach: "tmux" } }],
+    });
+  });
+
   it("keeps a renamed tab's name and the tab order across a restart", async () => {
     const store = fakeWorkspace();
     const app = shell();
@@ -467,36 +580,45 @@ describe("AppShell workspaces", () => {
     expect(tabs.map((t) => t.name)).toEqual(["build", undefined]);
   });
 
-  it("restores the saved project for SSH panes on its host", async () => {
-    const hosts = fakeHosts();
-    await hosts.saveHost({ label: "db", address: "db.test" });
-    await hosts.saveHost({ label: "web", address: "web.test" });
-    const store = fakeWorkspace();
-    const first = shell(hosts);
-    await first.restoreWorkspace(store);
-    const [db, web] = first.hosts.getSnapshot().view.hosts;
-    const project = "api";
-    const dbSpec = { kind: "host", hostId: db!.id, label: db!.label, target: db!.target! } as const;
-    const webSpec = {
-      kind: "host",
-      hostId: web!.id,
-      label: web!.label,
-      target: web!.target!,
-    } as const;
-    first.workspace.newTab({ host: db!.id, project, kind: "terminal" }, { ...dbSpec, project });
-    first.workspace.split("row", webSpec);
-    await settle();
+  it.each([false, true])(
+    "restores the saved project for SSH panes on its host, plain %s",
+    async (plain) => {
+      const hosts = fakeHosts();
+      await hosts.saveHost({ label: "db", address: "db.test" });
+      await hosts.saveHost({ label: "web", address: "web.test" });
+      const store = fakeWorkspace();
+      const first = shell(hosts);
+      await first.restoreWorkspace(store);
+      const [db, web] = first.hosts.getSnapshot().view.hosts;
+      const project = "api";
+      const dbSpec = {
+        kind: "host",
+        hostId: db!.id,
+        label: db!.label,
+        target: db!.target!,
+        ...(plain ? { plain: true } : {}),
+      } as const;
+      const webSpec = {
+        kind: "host",
+        hostId: web!.id,
+        label: web!.label,
+        target: web!.target!,
+      } as const;
+      first.workspace.newTab({ host: db!.id, project, kind: "terminal" }, { ...dbSpec, project });
+      first.workspace.split("row", webSpec);
+      await settle();
 
-    const fresh = shell(hosts);
-    await fresh.restoreWorkspace(store);
-    expect(fresh.workspace.templates().at(-1)).toMatchObject({
-      kind: "split",
-      children: [{ spec: { ...dbSpec, project } }, { spec: webSpec }],
-    });
-    expect(fresh.workspace.templates().at(-1)).not.toMatchObject({
-      children: [{ spec: dbSpec }, { spec: { ...webSpec, project } }],
-    });
-  });
+      const fresh = shell(hosts);
+      await fresh.restoreWorkspace(store);
+      expect(fresh.workspace.templates().at(-1)).toMatchObject({
+        kind: "split",
+        children: [{ spec: { ...dbSpec, project } }, { spec: webSpec }],
+      });
+      expect(fresh.workspace.templates().at(-1)).not.toMatchObject({
+        children: [{ spec: dbSpec }, { spec: { ...webSpec, project } }],
+      });
+    },
+  );
 
   it("restores tabs without openers, so closing one shows the last tab", async () => {
     const store = fakeWorkspace();

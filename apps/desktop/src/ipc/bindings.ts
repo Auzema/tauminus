@@ -49,7 +49,7 @@ export const commands = {
 	 *  (before 3.2, a split window, not UTF-8): the view joins it the plain
 	 *  way instead.
 	 */
-	tmuxOpen: (id: string, size: GridSize, onTopology: Channel<TopologyView>, onPrompt: Channel<PromptRequest>) => typedError<TmuxOpenedView, CommandError>(__TAURI_INVOKE("tmux_open", { id, size, onTopology, onPrompt })),
+	tmuxOpen: (id: string, attempt: number, attachExisting: boolean | null, size: GridSize, onTopology: Channel<TopologyView>, onPrompt: Channel<PromptRequest>) => typedError<TmuxOpenedView, CommandError>(__TAURI_INVOKE("tmux_open", { id, attempt, attachExisting, size, onTopology, onPrompt })),
 	/**  Shows `pane` of control client `control` in a session of its own. */
 	tmuxPaneAttach: (control: number, pane: number, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("tmux_pane_attach", { control, pane, size, onOutput, onExit })),
 	/**  A new tmux window; it comes back as a topology event. */
@@ -76,11 +76,6 @@ export const commands = {
 	/**  Sends bytes that are not valid UTF-8, such as legacy mouse reports. */
 	sessionWriteBytes: (id: SessionHandle, data: number[]) => typedError<null, CommandError>(__TAURI_INVOKE("session_write_bytes", { id, data })),
 	sessionResize: (id: SessionHandle, size: GridSize) => typedError<null, CommandError>(__TAURI_INVOKE("session_resize", { id, size })),
-	/**
-	 *  Asks a session to check that its link still answers, after a wake or a
-	 *  network change; a dead one ends with `lost`. Returns at once.
-	 */
-	sessionProbe: (id: SessionHandle) => typedError<null, CommandError>(__TAURI_INVOKE("session_probe", { id })),
 	/**  Reports bytes the terminal view has finished parsing, for flow control. */
 	sessionAcknowledge: (id: SessionHandle, bytes: number) => typedError<null, CommandError>(__TAURI_INVOKE("session_acknowledge", { id, bytes })),
 	sessionClose: (id: SessionHandle) => typedError<null, CommandError>(__TAURI_INVOKE("session_close", { id })),
@@ -95,7 +90,15 @@ export const commands = {
 	sshOpen: (target: SshTargetSpec, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("ssh_open", { target, size, onOutput, onExit, onPrompt })),
 	/**  Answers a prompt. Returns false when the prompt is no longer waiting. */
 	sshPromptReply: (id: number, answer: AnswerSpec) => __TAURI_INVOKE<boolean>("ssh_prompt_reply", { id, answer }),
+	hostOpenBegin: (hostId: string, kind: HostOpenKind) => typedError<number, CommandError>(__TAURI_INVOKE("host_open_begin", { hostId, kind })),
+	hostOpenCancel: (attempt: number) => __TAURI_INVOKE<boolean>("host_open_cancel", { attempt }),
 	hostsList: () => typedError<HostsView, CommandError>(__TAURI_INVOKE("hosts_list")),
+	linkStatus: (id: string, onStatus: Channel<LinkView>) => typedError<number, CommandError>(__TAURI_INVOKE("link_status", { id, onStatus })),
+	linkStatusRelease: (id: string, subscription: number) => typedError<null, CommandError>(__TAURI_INVOKE("link_status_release", { id, subscription })),
+	linkReconnect: (id: string, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("link_reconnect", { id, onPrompt })),
+	linkCancel: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("link_cancel", { id })),
+	linkDisable: (id: string, disabled: boolean) => typedError<null, CommandError>(__TAURI_INVOKE("link_disable", { id, disabled })),
+	linkWake: () => __TAURI_INVOKE<void>("link_wake"),
 	/**  Adds a host, or replaces the one with the same id. */
 	hostSave: (host: HostInput) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_save", { host })),
 	/**  Copies an existing saved record without trusting settings from the view. */
@@ -374,7 +377,7 @@ export const commands = {
 	 */
 	updateInstall: (onProgress: Channel<number>) => typedError<null, CommandError>(__TAURI_INVOKE("update_install", { onProgress })),
 	/**  Connects to a saved host, with its settings and its groups' applied. */
-	hostConnect: (id: string, size: GridSize, project: string | null, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("host_connect", { id, size, project, onOutput, onExit, onPrompt })),
+	hostConnect: (id: string, attempt: number, plain: boolean | null, size: GridSize, project: string | null, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("host_connect", { id, attempt, plain, size, project, onOutput, onExit, onPrompt })),
 	/**
 	 *  Starts a saved rule, reusing a live connection to its host or logging
 	 *  in, with any question on `on_prompt`. Returns the port listening. A
@@ -1196,6 +1199,8 @@ export type HostMoveResult = {
 
 export type HostMoveTarget = { kind: "afterLocal" } | { kind: "before"; id: string } | { kind: "after"; id: string } | { kind: "stepUp" } | { kind: "stepDown" };
 
+export type HostOpenKind = "shell" | "tmux";
+
 export type HostView = {
 	id: string,
 	label: string,
@@ -1345,6 +1350,8 @@ export type LegacySkipView = {
 	workspace: string,
 	why: string,
 };
+
+export type LinkView = { kind: "idle" } | { kind: "connecting" } | { kind: "syncing" } | { kind: "connected" } | { kind: "stateUnavailable"; reason: string } | { kind: "reconnecting"; attempt: number; retryAtMs: number | null } | { kind: "needsAttention"; reason: string; retryAtMs: number | null } | { kind: "unreachable"; sinceMs: number | null; reason: string } | { kind: "disabled" } | { kind: "removed" };
 
 /**  A folder's entries and where it is, so the view can go up. */
 export type Listing = {
@@ -2012,7 +2019,7 @@ export type TransferView = {
 	revision: number,
 };
 
-export type TransportSpec = "ssh" | "telnet" | "mosh" | "tmux";
+export type TransportSpec = "ssh" | "plainSsh" | "telnet" | "mosh" | "tmux";
 
 /**  A branch of the sidebar tree. A host with no id is This computer. */
 export type TreeNodeSpec = { kind: "host"; id: string | null } | { kind: "project"; id: string };

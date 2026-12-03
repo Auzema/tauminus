@@ -17,6 +17,7 @@ use tauminus_domain::PaneId;
 use tauri::State;
 use tauri::ipc::Channel;
 
+use crate::host_opens::{HostOpenKind, PendingOpens, check_saved_host, parse_host};
 use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
 };
@@ -33,7 +34,9 @@ impl From<TmuxError> for CommandError {
             | TmuxError::Version(_)
             | TmuxError::Split => ErrorCode::Unsupported,
             TmuxError::Refused(_) => ErrorCode::ProtocolError,
-            TmuxError::Ended | TmuxError::NoSuchPane => ErrorCode::NotFound,
+            TmuxError::Ended | TmuxError::NoSuchPane | TmuxError::AttachUnavailable(_) => {
+                ErrorCode::NotFound
+            }
         };
         Self::new(code, error.to_string())
     }
@@ -110,51 +113,80 @@ fn control_id(control: u32) -> ControlId {
 /// way instead.
 #[tauri::command]
 #[specta::specta]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Tauri passes each IPC argument separately"
-)]
-pub(crate) async fn tmux_open(
-    tmux: State<'_, Arc<TmuxSessions>>,
-    broker: State<'_, Arc<PromptBroker>>,
-    hosts: State<'_, crate::hosts::Hosts>,
-    vault: State<'_, Arc<tauminus_app::vault::Vault>>,
-    gate: State<'_, crate::sync::Gate>,
-    forwards: State<'_, Arc<Forwards>>,
+pub(crate) async fn tmux_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     id: String,
+    attempt: u32,
+    attach_existing: Option<bool>,
     size: GridSize,
     on_topology: Channel<TopologyView>,
     on_prompt: Channel<PromptRequest>,
 ) -> Result<TmuxOpenedView, CommandError> {
-    let mark = tauminus_domain::HostId::parse(&id)
-        .ok()
-        .map(|host| forwards.host_mark(&host));
-    let login = login(&hosts, &vault, &gate, &id).await?;
-    // The host's settings decide, not the view.
-    if !hosts
-        .book()?
-        .shows_tmux_tabs(&login.host)
-        .await
-        .unwrap_or(false)
-    {
-        return Err(CommandError::new(
-            ErrorCode::Unsupported,
-            "this host does not show its tmux windows as tabs",
-        ));
-    }
-    // That setting was read after the login's check.
-    gate.check(&hosts, &login.host).await?;
-    let prompter = prompter(&broker, on_prompt);
-    let Opened { control, windows } = tmux
-        .open(
-            &login,
-            size.try_into()?,
-            Arc::clone(&prompter),
-            ChannelTopology(on_topology),
+    use tauri::Manager as _;
+    let host = parse_host(&id)?;
+    let attach_existing = attach_existing == Some(true);
+    let opens = app.state::<PendingOpens>();
+    let opening = opens.claim(attempt, &host, HostOpenKind::Tmux)?;
+    let size = size.try_into()?;
+    let connections = app.state::<Arc<tauminus_app::Connections>>();
+    let tmux = app.state::<Arc<TmuxSessions>>();
+    let broker = app.state::<Arc<PromptBroker>>();
+    let hosts = app.state::<crate::hosts::Hosts>();
+    let vault = app.state::<Arc<tauminus_app::vault::Vault>>();
+    let gate = app.state::<crate::sync::Gate>();
+    let forwards = app.state::<Arc<Forwards>>();
+    let links = app.state::<Arc<crate::host_links::SavedLinks>>();
+    let monitor = crate::host_links::start_after_open(&hosts, &links, &host).await;
+    let (Opened { control, windows }, login, mark, prompter) = opening
+        .run(
+            async {
+                check_saved_host(&hosts, &host).await?;
+                let dial = connections
+                    .reserve_dial(&host)
+                    .await
+                    .map_err(SshOpenError::from)?;
+                let mark = forwards.host_mark(&host);
+                let login = login(&hosts, &vault, &gate, &id).await?;
+                if !hosts
+                    .book()?
+                    .shows_tmux_tabs(&login.host)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return Err(CommandError::new(
+                        ErrorCode::Unsupported,
+                        "this host does not show its tmux windows as tabs",
+                    ));
+                }
+                // That setting was read after the login's check.
+                gate.check(&hosts, &login.host).await?;
+                let prompter = prompter(&broker, on_prompt);
+                let topology = ChannelTopology(on_topology);
+                let opened = if attach_existing {
+                    let access =
+                        app.try_state::<Arc<tauminus_app::SshHosts>>()
+                            .ok_or_else(|| {
+                                CommandError::new(
+                                    ErrorCode::Unavailable,
+                                    "Saved host access is unavailable",
+                                )
+                            })?;
+                    tmux.open_existing(dial, &login, size, Arc::clone(&prompter), topology, &access)
+                        .await?
+                } else {
+                    tmux.open(dial, &login, size, Arc::clone(&prompter), topology)
+                        .await?
+                };
+                Ok((opened, login, mark, prompter))
+            },
+            |(opened, ..)| tmux.retire(opened.control),
         )
         .await?;
-    if let Some(mark) = mark {
+    if !attach_existing {
         crate::forwards::start_with_host(&hosts, &gate, &forwards, login, mark, prompter);
+    }
+    if let Some(monitor) = monitor {
+        let _ = monitor.await;
     }
     Ok(TmuxOpenedView {
         control: u32::try_from(control)

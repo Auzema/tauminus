@@ -22,6 +22,7 @@ mod password_prompt;
 mod placement;
 mod preview;
 mod project;
+pub mod reconnect;
 mod recording;
 mod runtime;
 mod secret_ref;

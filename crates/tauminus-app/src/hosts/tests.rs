@@ -362,6 +362,18 @@ async fn import_maps_settings_into_one_group_and_skips_repeats() {
 #[tokio::test]
 async fn after_a_conflict_the_other_window_s_list_is_taken() {
     let (store, book) = book().await;
+    let observed = Arc::new(StdMutex::new(Vec::new()));
+    assert!(book.observe_publications({
+        let observed = Arc::clone(&observed);
+        move |_, inventory| {
+            observed.lock().unwrap().push(
+                inventory
+                    .hosts()
+                    .map(|host| host.id.clone())
+                    .collect::<Vec<_>>(),
+            );
+        }
+    }));
     // Another window saved a host meanwhile.
     let theirs = sample(&book, "theirs");
     let theirs_id = theirs.id.clone();
@@ -382,6 +394,7 @@ async fn after_a_conflict_the_other_window_s_list_is_taken() {
         book.snapshot().await.host(&theirs_id).is_some(),
         "reloaded from the store"
     );
+    assert_eq!(*observed.lock().unwrap(), [vec![theirs_id]]);
     // Trying again keeps both.
     let both = book
         .edit(|inventory| inventory.put_host(mine))
@@ -696,6 +709,54 @@ async fn duplicating_into_a_full_rule_list_is_refused() {
             ForwardError::TooMany
         )))
     ));
+}
+
+#[tokio::test]
+async fn login_revisions_follow_effective_inheritance_instead_of_inventory_edits() {
+    let (_, book) = book().await;
+    let mut group = Group {
+        id: book.new_group_id().unwrap(),
+        name: Label::parse("fleet").unwrap(),
+        parent: None,
+        settings: Settings::default(),
+    };
+    let mut inherited = sample(&book, "inherited");
+    inherited.group = Some(group.id.clone());
+    let mut override_port = sample(&book, "override");
+    override_port.group = Some(group.id.clone());
+    override_port.settings.port = Some(22);
+    book.edit(|inventory| {
+        inventory.put_group(group.clone())?;
+        inventory.put_host(inherited.clone())?;
+        inventory.put_host(override_port.clone())
+    })
+    .await
+    .unwrap();
+    let user = UserName::parse("ops").unwrap();
+    let inherited_changes = book.login_changes(&inherited.id, &user);
+    let override_changes = book.login_changes(&override_port.id, &user);
+    let inherited_transport = book.transport_changes(&inherited.id, &user);
+    let override_transport = book.transport_changes(&override_port.id, &user);
+    let order = book.changes();
+    book.move_host(&override_port.id, &HostMoveTarget::AfterLocal)
+        .await
+        .unwrap();
+    assert!(order.has_changed().unwrap());
+    assert!(!inherited_changes.has_changed().unwrap());
+    assert!(!override_changes.has_changed().unwrap());
+    assert!(!inherited_transport.has_changed().unwrap());
+    assert!(!override_transport.has_changed().unwrap());
+    inherited.label = Label::parse("Database").unwrap();
+    book.edit(|inventory| inventory.put_host(inherited))
+        .await
+        .unwrap();
+    assert!(!inherited_changes.has_changed().unwrap());
+    group.settings.port = Some(2222);
+    book.edit(|inventory| inventory.put_group(group))
+        .await
+        .unwrap();
+    assert!(inherited_changes.has_changed().unwrap());
+    assert!(!override_changes.has_changed().unwrap());
 }
 
 fn deny(patterns: &[&str]) -> tauminus_domain::GuardSettings {
