@@ -9,33 +9,51 @@ import { AVATAR_REQUESTS, AvatarStore, RECHECK_MS, RETRY_MS } from "./avatar-sto
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+interface Pending<T> {
+  resolve: (value: T) => void;
+  reject: (error: Error) => void;
+}
+
+function pending<T>(into: Array<Pending<T>>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    into.push({ resolve, reject });
+  });
+}
+
 /** A client whose answers the test releases one by one, in order. */
 function held() {
   const forges: string[] = [];
   const owners: string[] = [];
-  const pendingForges: Array<(view: ProjectForge) => void> = [];
-  const pendingImages: Array<(image: string | null) => void> = [];
+  const pendingForges: Array<Pending<ProjectForge>> = [];
+  const pendingImages: Array<Pending<string | null>> = [];
   const client = {
-    forge: (id: string) =>
-      new Promise<ProjectForge>((resolve) => {
-        forges.push(id);
-        pendingForges.push(resolve);
-      }),
-    ownerAvatar: (owner: string) =>
-      new Promise<string | null>((resolve) => {
-        owners.push(owner);
-        pendingImages.push(resolve);
-      }),
+    forge: (id: string) => {
+      forges.push(id);
+      return pending(pendingForges);
+    },
+    ownerAvatar: (owner: string) => {
+      owners.push(owner);
+      return pending(pendingImages);
+    },
   };
   const forge = async (view: ProjectForge) => {
-    pendingForges.shift()?.(view);
+    pendingForges.shift()?.resolve(view);
     await settle();
   };
   const image = async (value: string | null) => {
-    pendingImages.shift()?.(value);
+    pendingImages.shift()?.resolve(value);
     await settle();
   };
-  return { client, forges, owners, pendingImages, forge, image };
+  /** The command itself fails, as a host not connected makes `forge` fail. */
+  const failForge = async (message: string) => {
+    pendingForges.shift()?.reject(new Error(message));
+    await settle();
+  };
+  const failImage = async (message: string) => {
+    pendingImages.shift()?.reject(new Error(message));
+    await settle();
+  };
+  return { client, forges, owners, pendingImages, forge, image, failForge, failImage };
 }
 
 /** A clock the test moves. */
@@ -155,8 +173,8 @@ describe("AvatarStore", () => {
     expect(store.snapshot("p0", "/").image).toBe(PNG);
   });
 
-  it("keeps a known forge and image while the host is not connected", async () => {
-    const { client, forges, owners, forge, image } = held();
+  it("keeps a known forge and owner while the host is not connected", async () => {
+    const { client, forges, owners, forge, image, failForge } = held();
     const time = clock();
     const store = new AvatarStore(client, time.now);
     store.setEnabled(true);
@@ -168,19 +186,48 @@ describe("AvatarStore", () => {
     time.advance(RECHECK_MS);
     store.request("a", "/");
     store.request("lab", "/");
-    // The host dropped off: neither forge is known now.
+    // The host dropped off: one forge comes back unknown, one command fails.
     await forge(UNKNOWN);
-    await forge(UNKNOWN);
-    expect(store.snapshot("a", "/")).toMatchObject({ forge: OCTO, image: PNG });
+    await failForge("host not connected");
+    expect(store.snapshot("a", "/").forge).toEqual(OCTO);
     expect(store.snapshot("lab", "/").forge).toEqual(GITLAB);
-    // The image re-ask fails: the image stays.
-    await image(null);
-    expect(store.snapshot("a", "/").image).toBe(PNG);
+    // The kept owner's image is asked of the backend, which serves it from
+    // its own cache without the host.
     expect(owners).toEqual(["octo", "octo"]);
-    // Kept answers are asked again after a minute, as unknown ones are.
+    await image(PNG);
+    expect(store.snapshot("a", "/")).toMatchObject({ forge: OCTO, image: PNG });
+    // Kept forges are asked again after a minute, as unknown ones are.
     time.advance(RETRY_MS);
     store.request("lab", "/");
     expect(forges).toEqual(["a", "lab", "a", "lab", "lab"]);
+  });
+
+  it("drops a shown image when a re-ask finds none, and the folder icon returns", async () => {
+    const { client, owners, forge, image, failImage } = held();
+    const time = clock();
+    const store = new AvatarStore(client, time.now);
+    store.setEnabled(true);
+    store.request("a", "/");
+    await forge(OCTO);
+    await image(PNG);
+    expect(store.snapshot("a", "/").image).toBe(PNG);
+    // Seven days on, the backend refetches, GitHub fails, and it answers null.
+    time.advance(RECHECK_MS);
+    store.request("a", "/");
+    await forge(OCTO);
+    expect(owners).toEqual(["octo", "octo"]);
+    await image(null);
+    expect(store.snapshot("a", "/")).toMatchObject({ forge: OCTO, image: null });
+    // Asked again after a minute; a failed command also leaves no image.
+    time.advance(RETRY_MS);
+    store.request("a", "/");
+    await image(PNG);
+    expect(store.snapshot("a", "/").image).toBe(PNG);
+    time.advance(RECHECK_MS);
+    store.request("a", "/");
+    await forge(OCTO);
+    await failImage("unreachable");
+    expect(store.snapshot("a", "/").image).toBeNull();
   });
 
   it("follows an owner that changed on a re-ask", async () => {

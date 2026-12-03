@@ -8,7 +8,7 @@ import { render } from "vitest-browser-react";
 
 import { type FakeProjectsOptions, fakeProjects } from "@/ipc/fake-projects.ts";
 
-import { AvatarStore } from "./avatar-store.ts";
+import { AvatarStore, RECHECK_MS } from "./avatar-store.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
 /** A 1 px PNG. */
@@ -149,6 +149,26 @@ describe("ProjectIcon", () => {
     await expect.poll(() => client.avatarRequests()).toEqual(["octo"]);
     await expect.poll(() => icons(screen, ids.api).marks).toEqual(["folder"]);
     expect(icons(screen, ids.api).img).toBeNull();
+  });
+
+  it("a shown avatar whose refresh fails goes back to the folder icon", async () => {
+    const { client, ids } = await projects();
+    // The backend's answer for octo; null once its refetch failed.
+    let served: string | null = PNG;
+    let now = 1_000;
+    const store = new AvatarStore(
+      { forge: (id) => client.forge(id), ownerAvatar: async () => served },
+      () => now,
+    );
+    store.setEnabled(true);
+    const screen = await show(store, [{ id: ids.api, path: "/w/api" }]);
+    await expect.poll(() => icons(screen, ids.api).avatar).toBe("loaded");
+    served = null;
+    now += RECHECK_MS;
+    store.request(ids.api, "/w/api");
+    await expect
+      .poll(() => icons(screen, ids.api))
+      .toEqual({ marks: ["folder"], img: null, avatar: null });
   });
 
   it("an image that does not decode falls back to the folder, never a broken image", async () => {

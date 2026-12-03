@@ -23,10 +23,13 @@
 //
 // An answer is asked again when a row asks after it went stale: an
 // unknown forge (a host not connected) or a missing image after 1 minute,
-// anything else after 1 hour. An unknown answer never replaces a known
-// one, so a host that drops off keeps its rows' marks. A host that answers
-// replaces it, so a remote moved off GitHub drops the owner and its image.
-// The backend keeps its own cache, so a repeat costs a lookup there, not a
+// anything else after 1 hour. An unknown forge never replaces a known one,
+// so a host that drops off keeps its rows' marks and owners. A host that
+// answers replaces it, so a remote moved off GitHub drops the owner and its
+// image. Every image answer replaces the last one: the backend fetches it
+// without the host, so `null` (a failed fetch, the setting off) or a failed
+// command means no image, and the row shows the folder icon again. The
+// backend keeps its own cache, so a repeat costs a lookup there, not a
 // fetch.
 
 import type { ProjectForge, ProjectsClient } from "@/ipc/index.ts";
@@ -81,15 +84,18 @@ class Queue {
   }
 }
 
+/** The host was not asked; a reachable `forge: null` is a real answer. */
+const unknownForge = (view: ProjectForge) => !view.reachable;
+
 /**
- * Records an answer. An unknown one (a host not connected, a failed fetch)
- * never replaces a known one: the row keeps its mark or image, and it is
- * asked again sooner.
+ * Records a forge answer. An unknown one (a host not connected) never
+ * replaces a known one: the row keeps its mark and owner, and it is asked
+ * again sooner.
  */
-function settle<T>(answer: Answer<T>, value: T, unknown: (v: T) => boolean, now: number): void {
+function settleForge(answer: Answer<ProjectForge>, value: ProjectForge, now: number): void {
   const known = answer.value;
   answer.asking = false;
-  if (unknown(value) && known !== undefined && !unknown(known)) {
+  if (unknownForge(value) && known !== undefined && !unknownForge(known)) {
     // Due again after RETRY_MS, as an unknown answer would be.
     answer.at = now - RECHECK_MS + RETRY_MS;
     return;
@@ -98,8 +104,7 @@ function settle<T>(answer: Answer<T>, value: T, unknown: (v: T) => boolean, now:
   answer.at = now;
 }
 
-/** The host was not asked; a reachable `forge: null` is a real answer. */
-const unknownForge = (view: ProjectForge) => !view.reachable;
+/** No image: asked again after RETRY_MS. */
 const noImage = (image: string | null) => image === null;
 
 /** A path holds no NUL, so the pair cannot collide. */
@@ -167,7 +172,7 @@ export class AvatarStore {
         const value = await client.forge(id).catch(() => UNKNOWN_FORGE);
         if (this.#forges.get(key) !== answer) return;
         const before = answer.value?.owner;
-        settle(answer, value, unknownForge, this.#now());
+        settleForge(answer, value, this.#now());
         const owner = answer.value?.owner;
         if (before && before !== owner) this.#dropUnnamedImages();
         this.#notify();
@@ -237,9 +242,14 @@ export class AvatarStore {
     this.#imageQueue.push(async () => {
       // Dropped while it waited, by the setting changing or by `retain`.
       if (this.#images.get(owner) !== answer) return;
+      // A failed command counts as a failed fetch: no image.
       const value = await client.ownerAvatar(owner).catch(() => null);
       if (this.#images.get(owner) !== answer) return;
-      settle(answer, value, noImage, this.#now());
+      // Replaces a shown image too: the row never keeps one the backend
+      // no longer serves.
+      answer.asking = false;
+      answer.value = value;
+      answer.at = this.#now();
       this.#notify();
     });
   }
