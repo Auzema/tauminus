@@ -7,7 +7,7 @@
 //! cookies (reqwest is built without a cookie store), sends no referrer,
 //! reads no proxy from the environment, and follows at most 3 redirects,
 //! each only to `https` on github.com or the avatar host. The whole call
-//! ends after 20 s. The body is read in chunks and dropped once it passes
+//! ends after 20 s. The body is read in chunks and dropped once it reaches
 //! 512 KiB, and it must start with a PNG, JPEG or WebP signature.
 
 use std::sync::Arc;
@@ -161,7 +161,7 @@ fn check_type(content_type: Option<&str>) -> Result<(), AvatarFetchError> {
     }
 }
 
-/// A body read in chunks that stops at `limit` bytes.
+/// A body read in chunks that keeps at most `limit` bytes.
 #[derive(Debug)]
 struct Capped {
     out: Vec<u8>,
@@ -337,6 +337,26 @@ mod tests {
     }
 
     #[test]
+    fn a_body_must_be_under_512_kib() {
+        const KIB_512: usize = 512 * 1024;
+        // A declared length of exactly 512 KiB is refused; one byte less is read.
+        let mut body = Capped::new(MAX_AVATAR_BYTES);
+        assert_eq!(
+            body.expect(Some(KIB_512 as u64)),
+            Err(AvatarFetchError::TooLarge)
+        );
+        let mut body = Capped::new(MAX_AVATAR_BYTES);
+        body.expect(Some(KIB_512 as u64 - 1)).unwrap();
+        // Streamed without a length: 512 KiB minus 1 passes, the byte that
+        // makes 512 KiB stops the read.
+        let mut under = PNG.to_vec();
+        under.resize(KIB_512 - 1, 0);
+        body.push(&under).unwrap();
+        assert_eq!(body.push(&[0]), Err(AvatarFetchError::TooLarge));
+        assert_eq!(body.finish().unwrap().len(), KIB_512 - 1);
+    }
+
+    #[test]
     fn a_body_is_accepted_only_with_an_image_signature() {
         for (bytes, ok) in [
             (PNG.to_vec(), true),
@@ -439,7 +459,8 @@ mod tests {
                                 b"<html>".to_vec(),
                             ),
                             "declared" => (
-                                format!("200 OK\r\n{png}content-length: {}", MAX_AVATAR_BYTES + 1),
+                                // Exactly 512 KiB: too large, as the cap is under it.
+                                format!("200 OK\r\n{png}content-length: {}", 512 * 1024),
                                 Vec::new(),
                             ),
                             "endless" => {

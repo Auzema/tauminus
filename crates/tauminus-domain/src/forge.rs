@@ -19,8 +19,9 @@ use data_encoding::BASE64;
 pub const MAX_REMOTE: usize = 2048;
 /// The longest GitHub login.
 pub const MAX_OWNER: usize = 39;
-/// The largest avatar image kept.
-pub const MAX_AVATAR_BYTES: usize = 512 * 1024;
+/// The largest avatar image kept: one byte under 512 KiB, as issue #121
+/// sets images under 512 KiB.
+pub const MAX_AVATAR_BYTES: usize = 512 * 1024 - 1;
 /// How long a fetched avatar is used before it is fetched again: 7 days.
 pub const AVATAR_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// How long a failed fetch is remembered before it is tried again: 1 hour.
@@ -185,7 +186,7 @@ impl ImageKind {
 }
 
 /// An avatar image that passed the checks: PNG, JPEG or WebP by its bytes,
-/// and at most [`MAX_AVATAR_BYTES`].
+/// and under 512 KiB, at most [`MAX_AVATAR_BYTES`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvatarImage {
     kind: ImageKind,
@@ -336,10 +337,12 @@ mod tests {
         ] {
             assert!(AvatarImage::check(bad).is_none());
         }
+        // Under 512 KiB: one byte less passes, exactly 512 KiB does not.
         let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
-        big.resize(MAX_AVATAR_BYTES, 0);
+        big.resize(512 * 1024 - 1, 0);
         assert!(AvatarImage::check(big.clone()).is_some());
         big.push(0);
+        assert_eq!(big.len(), 512 * 1024);
         assert!(AvatarImage::check(big).is_none());
     }
 

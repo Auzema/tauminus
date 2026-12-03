@@ -41,7 +41,7 @@ pub const AVATARS_SETTING: &str = "appearance.avatars";
 /// Why a fetch gave no image. Each counts as a failure and is cached as one.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum AvatarFetchError {
-    #[error("the avatar is larger than 512 KiB")]
+    #[error("the avatar is 512 KiB or larger")]
     TooLarge,
     #[error("the response is not a PNG, JPEG or WebP image")]
     NotAnImage,

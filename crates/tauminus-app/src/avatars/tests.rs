@@ -273,8 +273,12 @@ async fn a_fresh_entry_on_disk_is_used_without_a_request_after_restart() {
 
 #[tokio::test]
 async fn only_png_jpeg_or_webp_under_512_kib_is_accepted_and_anything_else_counts_as_failed() {
+    // Exactly 512 KiB is too large; one byte less is kept.
     let mut too_big = PNG.to_vec();
-    too_big.resize(MAX_AVATAR_BYTES + 1, 0);
+    too_big.resize(512 * 1024, 0);
+    let mut largest = PNG.to_vec();
+    largest.resize(MAX_AVATAR_BYTES, 0);
+    assert_eq!(largest.len(), 512 * 1024 - 1);
     for bad in [
         Ok(b"GIF89a".to_vec()),
         Ok(b"<svg/>".to_vec()),
@@ -290,6 +294,7 @@ async fn only_png_jpeg_or_webp_under_512_kib_is_accepted_and_anything_else_count
         assert_eq!(r.cache.entries.lock().unwrap()[&owner("octo")].image, None);
     }
     for good in [
+        largest,
         b"\x89PNG\r\n\x1a\n".to_vec(),
         vec![0xff, 0xd8, 0xff, 0xdb],
         b"RIFF\0\0\0\0WEBPVP8 ".to_vec(),
