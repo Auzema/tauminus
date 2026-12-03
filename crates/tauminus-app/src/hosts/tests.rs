@@ -756,3 +756,39 @@ async fn after_a_conflict_revisions_go_on_from_this_window_s() {
     // window's, never one it already handed out.
     assert_eq!(revision(&book, &id).await, 4);
 }
+
+#[tokio::test]
+async fn after_a_conflict_a_higher_revision_in_the_file_is_kept() {
+    let (store, book) = book().await;
+    let (id, _) = guarded_host(&book).await;
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.settings.guard = deny(&["a"]);
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    assert_eq!(revision(&book, &id).await, 2);
+    // Another window handed out revisions up to 9 for the same host and
+    // saved it with the policy this window holds.
+    let mut theirs = book.snapshot().await;
+    theirs
+        .set_policy_revision(&id, PolicyRevision::new(9).unwrap())
+        .unwrap();
+    *store.saved.lock().unwrap() = Some(theirs);
+    store.conflict.store(true, Ordering::Relaxed);
+    let result = book
+        .edit(|inventory| {
+            let mut host = inventory.host(&id).unwrap().clone();
+            host.label = Label::parse("mine").unwrap();
+            inventory.put_host(host)
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(HostBookError::Store(StoreError::Conflict))
+    ));
+    // The policy is the same, so the revision stays where the file has
+    // it: falling back to 2 would repeat revisions 3 to 9.
+    assert_eq!(revision(&book, &id).await, 9);
+}
