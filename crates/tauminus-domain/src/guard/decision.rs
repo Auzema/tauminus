@@ -64,10 +64,16 @@ impl fmt::Display for PolicyRevision {
 }
 
 /// How much a verdict asks of the user, from least to most.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// It has no `Default`: a default of `Clean` would let a verdict built
+/// field by field run without a question.
+///
+/// ```compile_fail
+/// let _ = tauminus_domain::VerdictClass::default();
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VerdictClass {
     /// No finding: the line runs without a question.
-    #[default]
     Clean,
     /// At least one finding, every part read: the confirm dialog.
     Ask,
@@ -173,26 +179,37 @@ pub enum Decision {
 /// at the keyboard and sees the dialog before Enter reaches the host. It
 /// asks as for an unread line, so on a `prod` host it wants the typed host
 /// name. An incomplete line with no finding is allowed here: the pane keeps
-/// it and checks it again with the next line. O(1).
+/// it and checks it again with the next line. O(f) for f ≤ 64 findings.
 pub fn pane_decision(result: Result<&Verdict, CheckFailure>, prod: bool) -> Decision {
     match result {
         Err(_) if prod => Decision::Ask(VerdictClass::HighImpact),
         Err(_) => Decision::Ask(VerdictClass::Unread),
-        Ok(verdict) if verdict.class == VerdictClass::Clean => Decision::Allow,
-        Ok(verdict) => Decision::Ask(verdict.class),
+        Ok(verdict) if clean(verdict) => Decision::Allow,
+        // A finding under a `Clean` class asks as the findings would.
+        Ok(verdict) => Decision::Ask(verdict.class.max(VerdictClass::of(&verdict.findings, prod))),
     }
 }
 
 /// The agent path's decision. Every failure denies, as does a verdict made
 /// with a revision other than `current` and an incomplete command: no
 /// person stands between the agent and the host (27-R5). A verdict with a
-/// finding becomes a held call. O(1).
+/// finding becomes a held call. O(f) for f ≤ 64 findings.
 pub fn agent_decision(result: Result<&Verdict, CheckFailure>, current: PolicyRevision) -> Decision {
     match result {
         Err(failure) => Decision::Deny(failure.into()),
         Ok(verdict) if verdict.revision != current => Decision::Deny(DenyReason::PolicyChanged),
         Ok(verdict) if verdict.incomplete => Decision::Deny(DenyReason::Incomplete),
-        Ok(verdict) if verdict.class == VerdictClass::Clean => Decision::Allow,
-        Ok(verdict) => Decision::Ask(verdict.class),
+        Ok(verdict) if clean(verdict) => Decision::Allow,
+        Ok(verdict) => Decision::Ask(
+            verdict
+                .class
+                .max(VerdictClass::of(&verdict.findings, false)),
+        ),
     }
+}
+
+/// Whether `verdict` lets its line run: class `Clean` and no finding, so a
+/// verdict whose class disagrees with its findings asks. O(1).
+fn clean(verdict: &Verdict) -> bool {
+    verdict.class == VerdictClass::Clean && verdict.findings.is_empty()
 }

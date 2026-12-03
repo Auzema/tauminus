@@ -1308,6 +1308,33 @@ fn allow_patterns_do_not_silence_guard_tamper() {
     }
 }
 
+/// A verdict whose class says `Clean` while it holds a finding asks: the
+/// findings decide, not a class set by hand.
+#[test]
+fn a_finding_under_a_clean_class_still_asks() {
+    let verdict = Verdict {
+        findings: vec![Finding {
+            rule: Rule::RecursiveDelete,
+            command: "rm -rf /".to_owned(),
+        }],
+        incomplete: false,
+        class: VerdictClass::Clean,
+        revision: PolicyRevision::FIRST,
+    };
+    assert_eq!(
+        pane_decision(Ok(&verdict), false),
+        Decision::Ask(VerdictClass::Ask)
+    );
+    assert_eq!(
+        pane_decision(Ok(&verdict), true),
+        Decision::Ask(VerdictClass::HighImpact)
+    );
+    assert_eq!(
+        agent_decision(Ok(&verdict), PolicyRevision::FIRST),
+        Decision::Ask(VerdictClass::Ask)
+    );
+}
+
 #[test]
 fn a_guard_tamper_finding_asks_and_is_high_impact_on_prod() {
     let line = "rm -f ~/.claude/settings.json";
