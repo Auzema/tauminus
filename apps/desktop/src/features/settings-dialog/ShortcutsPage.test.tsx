@@ -376,7 +376,7 @@ describe("the Keyboard shortcuts group", () => {
     await expect.poll(() => saved(client)).toBeUndefined();
   });
 
-  it("moves an old flat entry into this platform's section on the next save", async () => {
+  it("moves an old flat entry, normalized, into this platform's section on the next save", async () => {
     const client = fakeSettings();
     await client.set("input.keymap", JSON.stringify({ "tab.new": ["Ctrl+Alt+N"] }));
     const screen = await open(client);
@@ -384,7 +384,7 @@ describe("the Keyboard shortcuts group", () => {
     await record(screen, "Open the vault", "{F6}");
     await expect
       .poll(() => saved(client))
-      .toEqual({ other: { "tab.new": ["Ctrl+Alt+N"], "vault.open": ["f6"] } });
+      .toEqual({ other: { "tab.new": ["ctrl+alt+n"], "vault.open": ["f6"] } });
   });
 
   it("lists saved entries it cannot use", async () => {

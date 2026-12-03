@@ -49,11 +49,22 @@ describe("the saved form", () => {
   });
 
   it("reads the old flat form as this platform and moves it into its section on a write", () => {
-    const old = JSON.stringify({ "tab.new": ["Ctrl+T"] });
-    expect(loadKeymap(old, "other").keymap.chords("tab.new")).toEqual(["ctrl+t"]);
+    const old = JSON.stringify({ "tab.new": ["Ctrl+Alt+N"] });
+    expect(loadKeymap(old, "other").keymap.chords("tab.new")).toEqual(["ctrl+alt+n"]);
     const next = withBindings(old, "other", new Map([["tab.close", ["ctrl+alt+w"]]]));
     expect(JSON.parse(next ?? "")).toEqual({
-      other: { "tab.new": ["Ctrl+T"], "tab.close": ["ctrl+alt+w"] },
+      other: { "tab.new": ["ctrl+alt+n"], "tab.close": ["ctrl+alt+w"] },
+    });
+  });
+
+  it("normalizes the chords of an old flat entry and keeps what does not parse", () => {
+    const old = JSON.stringify({
+      "tab.new": ["Ctrl+Alt+N", " Shift + Ctrl + T ", "Ctrl+Nope"],
+      "tab.close": "Ctrl+W",
+    });
+    const next = withBindings(old, "other", new Map());
+    expect(JSON.parse(next ?? "")).toEqual({
+      other: { "tab.new": ["ctrl+alt+n", "ctrl+shift+t", "Ctrl+Nope"], "tab.close": "Ctrl+W" },
     });
   });
 

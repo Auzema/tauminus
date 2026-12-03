@@ -31,6 +31,7 @@ import {
   chordOf,
   defaultBindings,
   displayChord,
+  parseChord,
 } from "./keymap.ts";
 
 const PLATFORMS: readonly Platform[] = ["mac", "other"];
@@ -122,9 +123,21 @@ export function changedCount(text: string | undefined, platform: Platform): numb
 }
 
 /**
+ * An old flat entry as the platform section keeps it: each chord in its
+ * normalized form ("Ctrl+Alt+N" becomes "ctrl+alt+n"). A chord that does not
+ * parse, or a value that is not a list of strings, stays as it was, so the
+ * keymap still reports it.
+ */
+function normalizedEntry(value: unknown): unknown {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) return value;
+  return value.map((chord: string) => parseChord(chord) ?? chord);
+}
+
+/**
  * The saved text after `changes`: each action gets its chords, or its
  * defaults when the value is `undefined`. Old flat entries move into the
- * platform's section; the other platform's section is kept as it is.
+ * platform's section with their chords normalized; the other platform's
+ * section is kept as it is.
  * `undefined` when nothing is left to save, so the caller resets the setting.
  */
 export function withBindings(
@@ -136,7 +149,7 @@ export function withBindings(
   const current = doc[platform];
   const section: Doc = {};
   for (const [key, value] of legacyEntries(doc)) {
-    section[key] = value;
+    section[key] = normalizedEntry(value);
     delete doc[key];
   }
   if (isObject(current)) Object.assign(section, current);
