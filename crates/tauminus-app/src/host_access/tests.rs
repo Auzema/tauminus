@@ -2445,6 +2445,21 @@ async fn an_account_that_runs_no_commands_sees_no_folder_marked() {
         .await
         .unwrap();
     assert_eq!(scan.folders[0].denied, None);
+    // The parent lists, the child refuses: only asking the child says so,
+    // which is why the dialog asks before it picks a row.
+    r.dir("/srv/root-only");
+    r.conn
+        .sftp
+        .lists
+        .lock()
+        .unwrap()
+        .insert("/srv/root-only".to_owned(), "Permission denied");
+    assert!(matches!(
+        r.hosts
+            .probe(&r.web, &path(OsFamily::Posix, "/srv/root-only"))
+            .await,
+        Err(FolderProblem::Unreadable(why)) if why.contains("Permission denied")
+    ));
 }
 
 #[test]

@@ -1428,13 +1428,31 @@ async fn a_taken_folder_that_is_unreadable_says_so_and_an_open_one_stays_taken()
         r.projects.check_new_path(&api.id, "/srv/api").await,
         Err(PathRefusal::Folder(FolderProblem::Unreadable(_)))
     ));
-    // A folder that is gone, or a host that does not answer, leaves the owner.
+    // A folder that is gone leaves the owner.
     r.folders
         .set(&r.web, "/srv/api", Err(FolderProblem::Missing));
     assert!(matches!(
         r.projects.check_path(&r.web, "/srv/api").await,
         Err(PathRefusal::Taken(_))
     ));
+    // A host that cannot be asked says so, for a typed path and for Change
+    // path alike, so the dialog can offer Reconnect.
+    r.folders.set(&r.web, "/srv/web", Ok(()));
+    let web = add(&r, &r.web, "/srv/web").await.unwrap().project;
+    for down in [
+        FolderProblem::Unreachable("not connected".into()),
+        FolderProblem::TimedOut,
+    ] {
+        r.folders.set(&r.web, "/srv/api", Err(down.clone()));
+        assert!(matches!(
+            r.projects.check_path(&r.web, "/srv/api").await,
+            Err(PathRefusal::Folder(p)) if p == down
+        ));
+        assert!(matches!(
+            r.projects.check_new_path(&web.id, "/srv/api").await,
+            Err(PathRefusal::Folder(p)) if p == down
+        ));
+    }
 }
 
 #[tokio::test]

@@ -528,11 +528,16 @@ impl Projects {
             && except != Some(&taken.id)
         {
             // Access is asked apart from who owns the folder: one that has
-            // become unreadable says so, and Open it stays for one that can
-            // be opened. Any other answer (missing, slow, not connected)
-            // leaves the folder's owner as the answer.
+            // become unreadable says so, and a host that cannot be asked
+            // (not connected, too slow) says that, so the dialog can offer
+            // Reconnect. Open it stays for a folder that can be opened. A
+            // missing folder leaves its owner as the answer.
             return Err(match self.folders.probe(host, path).await {
-                Err(problem @ FolderProblem::Unreadable(_)) => PathRefusal::Folder(problem),
+                Err(
+                    problem @ (FolderProblem::Unreadable(_)
+                    | FolderProblem::Unreachable(_)
+                    | FolderProblem::TimedOut),
+                ) => PathRefusal::Folder(problem),
                 _ => PathRefusal::Taken(taken),
             });
         }
