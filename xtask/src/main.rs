@@ -79,21 +79,37 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The cargo runs of the Rust check, in order.
+const RUST_STEPS: &[&[&str]] = &[
+    &["fmt", "--all", "--check"],
+    &[
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--",
+        "-D",
+        "warnings",
+    ],
+    &["test", "--workspace", "--locked"],
+    // Timing budgets hold in release builds only; debug runs check a looser
+    // bound.
+    &[
+        "test",
+        "--release",
+        "--locked",
+        "--package",
+        "tauminus-agents",
+        "--test",
+        "fixtures",
+    ],
+];
+
 fn rust(root: &Path) -> Result<()> {
-    cargo(root, &["fmt", "--all", "--check"])?;
-    cargo(
-        root,
-        &[
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--",
-            "-D",
-            "warnings",
-        ],
-    )?;
-    cargo(root, &["test", "--workspace", "--locked"])
+    for step in RUST_STEPS {
+        cargo(root, step)?;
+    }
+    Ok(())
 }
 
 fn web(root: &Path) -> Result<()> {
@@ -342,7 +358,7 @@ fn run_command(command: &mut Command) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ADAPTERS, adapter_violations, layer_violations};
+    use super::{ADAPTERS, RUST_STEPS, adapter_violations, layer_violations};
 
     fn metadata(domain_deps: &[(&str, Option<&str>)]) -> serde_json::Value {
         let deps: Vec<_> = domain_deps
@@ -356,6 +372,21 @@ mod tests {
                 { "name": "tokio", "kind": null },
             ] },
         ] })
+    }
+
+    #[test]
+    fn the_rust_check_runs_the_agent_timing_test_in_release() {
+        assert!(RUST_STEPS.iter().any(|step| step.contains(&"--release")
+            && step.contains(&"tauminus-agents")
+            && step.contains(&"fixtures")));
+        // After the debug run, which builds what clippy did not.
+        let release = RUST_STEPS
+            .iter()
+            .position(|step| step.contains(&"--release"));
+        let debug = RUST_STEPS
+            .iter()
+            .position(|step| step == &["test", "--workspace", "--locked"]);
+        assert!(debug < release);
     }
 
     #[test]
