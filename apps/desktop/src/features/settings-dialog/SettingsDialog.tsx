@@ -24,7 +24,7 @@ import { readKeymap } from "./readers.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
 import { SettingRow } from "./SettingRow.tsx";
 import { type ShortcutsSetup, ShortcutsPage } from "./ShortcutsPage.tsx";
-import { runSettled } from "./write.ts";
+import { isStale, runSettled } from "./write.ts";
 import "./settings-dialog.css";
 
 export interface HostChoice {
@@ -60,6 +60,8 @@ interface Pend {
 
 /** The setting that holds the keyboard shortcuts. */
 const KEYMAP = "input.keymap";
+/** How often a keymap save reads, plans and writes again after another save landed first. */
+const KEYMAP_ATTEMPTS = 3;
 
 const pendKey = (host: string | undefined, id: string) => `${host ?? ""}\u0000${id}`;
 
@@ -452,15 +454,32 @@ export function SettingsDialog({
 
   /**
    * Saves the keyboard shortcuts through the write queue. `next` gets the
-   * text the store holds when the write runs, so a change saved meanwhile is
-   * kept. Rejects when the store did not take it.
+   * text the store holds when the write runs, and the write is a
+   * compare-and-set on that text, so a change saved meanwhile by any writer
+   * is kept: when one lands between the read and the write, `next` runs again
+   * on the new text, up to `KEYMAP_ATTEMPTS` times. Rejects when the store did
+   * not take it, or when `next` throws on the new text.
    */
   const updateKeymap = async (next: (text: string | undefined) => string | undefined) => {
     let wrote: string | undefined;
-    const list = await send(undefined, async () => {
-      wrote = next(readKeymap(await client.list()));
-      return wrote === undefined ? client.reset(KEYMAP) : client.set(KEYMAP, wrote);
-    });
+    const save = async (left: number): Promise<SettingView[]> => {
+      const now = await client.list();
+      const read = now.find((v) => v.id === KEYMAP);
+      if (!read) throw new Error("the store has no keyboard shortcuts setting");
+      wrote = next(readKeymap(now));
+      try {
+        return await client.setIf(KEYMAP, settingFromSpec(read.value), wrote);
+      } catch (error) {
+        if (!isStale(error)) throw error;
+        if (left <= 1) {
+          throw new Error("The shortcuts kept changing while this was saved. Try again.", {
+            cause: error,
+          });
+        }
+        return save(left - 1);
+      }
+    };
+    const list = await send(undefined, () => save(KEYMAP_ATTEMPTS));
     const view = list.find((v) => v.id === KEYMAP);
     const took = wrote === undefined ? view?.source === "default" : stored(list, KEYMAP) === wrote;
     if (!took) throw new Error("the store was busy and did not take the change");

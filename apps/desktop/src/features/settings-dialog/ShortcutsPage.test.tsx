@@ -63,6 +63,38 @@ async function record(screen: Awaited<ReturnType<typeof open>>, label: string, k
   await userEvent.keyboard(keys);
 }
 
+/**
+ * A client where another writer saves the keymap after the editor's read
+ * and before its write, `times` times. Any write of the keymap counts, so
+ * a writer that does not compare loses the other save.
+ */
+function racing(competing: (n: number) => string, times = 1) {
+  const real = fakeSettings();
+  let raced = 0;
+  const before = async (id: string) => {
+    if (id === "input.keymap" && raced < times) {
+      raced += 1;
+      await real.set("input.keymap", competing(raced));
+    }
+  };
+  const client: SettingsClient = {
+    ...real,
+    set: async (id, value) => {
+      await before(id);
+      return real.set(id, value);
+    },
+    reset: async (id) => {
+      await before(id);
+      return real.reset(id);
+    },
+    setIf: async (id, expected, value) => {
+      await before(id);
+      return real.setIf(id, expected, value);
+    },
+  };
+  return { client, real };
+}
+
 describe("the Keyboard shortcuts group", () => {
   it("lists every app action once and the terminal's keys as rows that cannot change", async () => {
     const screen = await open();
@@ -225,6 +257,44 @@ describe("the Keyboard shortcuts group", () => {
       .element(screen.getByText("Not saved. Ctrl+Alt+V is now used by Close tab."))
       .toBeVisible();
     expect(await saved(client)).toEqual({ other: { "tab.close": ["ctrl+alt+v"] } });
+  });
+
+  it("plans again when another save lands between its read and its write", async () => {
+    const { client, real } = racing(() =>
+      JSON.stringify({ other: { "tab.close": ["ctrl+alt+w"] } }),
+    );
+    const screen = await open(client);
+    await record(screen, "Open the vault", "{Control>}{Alt>}v{/Alt}{/Control}");
+    await expect
+      .poll(() => saved(real))
+      .toEqual({ other: { "tab.close": ["ctrl+alt+w"], "vault.open": ["ctrl+alt+v"] } });
+    await expect.element(screen.getByText("Ctrl+Alt+V now runs Open the vault.")).toBeVisible();
+  });
+
+  it("refuses when the save that landed first took the same key", async () => {
+    const competing = JSON.stringify({ other: { "tab.close": ["ctrl+alt+v"] } });
+    const { client, real } = racing(() => competing);
+    const screen = await open(client);
+    await record(screen, "Open the vault", "{Control>}{Alt>}v{/Alt}{/Control}");
+    await expect
+      .element(screen.getByText("Not saved. Ctrl+Alt+V is now used by Close tab."))
+      .toBeVisible();
+    expect(await saved(real)).toEqual(JSON.parse(competing));
+  });
+
+  it("reports the conflict when other saves keep landing first", async () => {
+    const { client, real } = racing(
+      (n) => JSON.stringify({ other: { "tab.close": [`ctrl+alt+${n}`] } }),
+      3,
+    );
+    const screen = await open(client);
+    await record(screen, "Open the vault", "{F6}");
+    await expect
+      .element(
+        screen.getByText("Not saved. The shortcuts kept changing while this was saved. Try again."),
+      )
+      .toBeVisible();
+    expect(await saved(real)).toEqual({ other: { "tab.close": ["ctrl+alt+3"] } });
   });
 
   it("refuses the terminal's own keys and says why", async () => {
@@ -460,6 +530,7 @@ describe("the Keyboard shortcuts group", () => {
     const client: SettingsClient = {
       ...real,
       set: () => Promise.reject(new Error("disk full")),
+      setIf: () => Promise.reject(new Error("disk full")),
     };
     const screen = await open(client);
     await record(screen, "Open the vault", "{F6}");
