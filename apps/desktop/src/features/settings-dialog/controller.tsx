@@ -8,6 +8,7 @@ import type { SettingsClient, SettingView } from "@/ipc/index.ts";
 
 import type { GroupId } from "./catalog.ts";
 import { type HostChoice, SettingsDialog } from "./SettingsDialog.tsx";
+import type { ShortcutsSetup } from "./ShortcutsPage.tsx";
 
 export interface SettingsRequest {
   group?: GroupId;
@@ -67,6 +68,8 @@ export interface SettingsMountProps {
   onChange?: (views: readonly SettingView[], host: string | undefined) => void;
   /** Bind Ctrl+comma here. Turn off when the command layer owns the shortcut. */
   shortcut?: boolean;
+  /** What the Keyboard shortcuts group needs. */
+  shortcuts?: ShortcutsSetup;
 }
 
 /** The one place the dialog is mounted. Renders nothing while Settings is closed. */
@@ -76,6 +79,7 @@ export function SettingsMount({
   hosts,
   onChange,
   shortcut = true,
+  shortcuts,
 }: SettingsMountProps) {
   const request = useSyncExternalStore(controller.subscribe, () => controller.request);
   const [mac] = useState(isMac);
@@ -97,6 +101,7 @@ export function SettingsMount({
       group={request.group}
       host={request.host}
       onClose={() => controller.close()}
+      shortcuts={shortcuts}
       {...(onChange ? { onChange } : {})}
     />
   );

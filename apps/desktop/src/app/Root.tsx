@@ -205,6 +205,10 @@ export function Root({ shell }: { shell: AppShell }) {
           hosts={settingsHosts}
           onChange={(views, host) => shell.settings.take(views, host)}
           shortcut={false}
+          shortcuts={{
+            platform: shell.platform,
+            labelOf: (id) => shell.commands.get(id)?.label ?? id,
+          }}
         />
       ) : null}
       <TabDialogs shell={shell} />

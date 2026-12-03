@@ -18,9 +18,12 @@ import {
   osPrefersReducedMotion,
   readAppearance,
 } from "./appearance.ts";
+import { changedCount } from "@/features/keymap/editing.ts";
 import { CATALOG, type Entry, GROUPS, type GroupId } from "./catalog.ts";
+import { readKeymap } from "./readers.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
 import { SettingRow } from "./SettingRow.tsx";
+import { type ShortcutsSetup, ShortcutsPage } from "./ShortcutsPage.tsx";
 import { runSettled } from "./write.ts";
 import "./settings-dialog.css";
 
@@ -45,6 +48,8 @@ export interface SettingsDialogProps {
   fontAvailable?: (family: string) => boolean;
   /** The element that carries the theme class and the appearance attributes. */
   root?: HTMLElement;
+  /** What the Keyboard shortcuts group needs; without it the group is empty. */
+  shortcuts?: ShortcutsSetup | undefined;
 }
 
 interface Pend {
@@ -52,6 +57,9 @@ interface Pend {
   id: string;
   value: SettingValue;
 }
+
+/** The setting that holds the keyboard shortcuts. */
+const KEYMAP = "input.keymap";
 
 const pendKey = (host: string | undefined, id: string) => `${host ?? ""}\u0000${id}`;
 
@@ -114,6 +122,7 @@ export function SettingsDialog({
   catalog = CATALOG,
   fontAvailable = fontInstalled,
   root,
+  shortcuts,
 }: SettingsDialogProps) {
   const [group, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
   const [hostId, setHostId] = useState<string | undefined>(initialHost);
@@ -365,7 +374,13 @@ export function SettingsDialog({
   };
 
   const entriesOf = (g: GroupId) => catalog.filter((e) => e.group === g);
+  const keymapText = views && hostId === undefined ? readKeymap(views) : undefined;
+  /** Changed shortcuts count in App scope only: they have no host overrides. */
   const changedIn = (g: GroupId): number =>
+    g === "shortcuts" ? shortcutsChanged() : catalogChanged(g);
+  const shortcutsChanged = () =>
+    shortcuts && views && hostId === undefined ? changedCount(keymapText, shortcuts.platform) : 0;
+  const catalogChanged = (g: GroupId): number =>
     entriesOf(g).filter((e) => {
       const v = byId.get(e.id);
       return (
@@ -433,6 +448,22 @@ export function SettingsDialog({
         ? `Applied ${saved.length} of ${results.length} settings. ${left} could not be saved.`
         : `Applied ${saved.length} ${saved.length === 1 ? "setting" : "settings"}.${after}`,
     );
+  };
+
+  /**
+   * Saves the keyboard shortcuts through the write queue. `next` gets the
+   * text the store holds when the write runs, so a change saved meanwhile is
+   * kept. Rejects when the store did not take it.
+   */
+  const updateKeymap = async (next: (text: string | undefined) => string | undefined) => {
+    let wrote: string | undefined;
+    const list = await send(undefined, async () => {
+      wrote = next(readKeymap(await client.list()));
+      return wrote === undefined ? client.reset(KEYMAP) : client.set(KEYMAP, wrote);
+    });
+    const view = list.find((v) => v.id === KEYMAP);
+    const took = wrote === undefined ? view?.source === "default" : stored(list, KEYMAP) === wrote;
+    if (!took) throw new Error("the store was busy and did not take the change");
   };
 
   const resetGroup = (g: GroupId) => {
@@ -517,6 +548,31 @@ export function SettingsDialog({
       );
     }
     if (!views) return <output className="tm-set-note">Loading settings</output>;
+    if (!searching && group === "shortcuts" && shortcuts) {
+      if (hostId !== undefined) {
+        return (
+          <div className="tm-set-page">
+            <div className="tm-set-head">
+              <div>
+                <h2>{groupLabel(group)}</h2>
+              </div>
+            </div>
+            <div className="tm-set-note">
+              <p>Keyboard shortcuts are app-wide. Switch to App scope to change them.</p>
+              {switchToApp}
+            </div>
+          </div>
+        );
+      }
+      return (
+        <ShortcutsPage
+          platform={shortcuts.platform}
+          labelOf={shortcuts.labelOf}
+          text={keymapText}
+          update={updateKeymap}
+        />
+      );
+    }
     if (searching) {
       if (matches.length === 0) {
         return (
