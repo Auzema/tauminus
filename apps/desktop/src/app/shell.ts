@@ -8,6 +8,7 @@ import {
   defaultBindings,
   detectPlatform,
 } from "@/features/keymap/keymap.ts";
+import type { MenuAnchor } from "@/design/Menu.tsx";
 import { TerminalController } from "@/features/terminal/controller.ts";
 import type { RecordedCommand } from "@/features/terminal/recorder.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
@@ -132,6 +133,7 @@ export type PaletteScope = "all" | "projects";
 interface ShellState {
   paletteOpen: boolean;
   paletteScope: PaletteScope;
+  tabLauncher: TabLauncher | undefined;
   /** The sidebar's form and the tree's width, saved per device in `state.db`. */
   sidebar: SidebarLayout;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
@@ -193,6 +195,13 @@ export interface LaunchPlace {
   readonly path: string | undefined;
   /** Why nothing opens there, such as "web is deleted"; undefined when it can. */
   readonly unavailable: string | undefined;
+}
+
+export interface TabLauncher {
+  readonly at: MenuAnchor;
+  readonly target: NewTabTarget;
+  readonly menuId: string | undefined;
+  readonly fromStrip: boolean;
 }
 
 /** The system This computer runs, for its mark in the host tree. */
@@ -384,6 +393,7 @@ export class AppShell {
     this.#state = {
       paletteOpen: false,
       paletteScope: "all",
+      tabLauncher: undefined,
       sidebar: legacySidebar(options.storage),
       frameMode: "wide",
       navSheet: false,
@@ -1343,8 +1353,8 @@ export class AppShell {
    * change. A pane of a saved host opens as the host is saved now; one
    * whose host is gone, or that cannot be opened again, shows why and
    * opens nothing, never a local shell in its place. Each tab opens where it
-   * was placed; a local pane opens in its tab's project when the tab is on
-   * This computer, else in Home. With nothing kept, or the backend out of
+   * was placed. A pane of that host starts in the tab's project, and a local
+   * pane in a remote tab starts in Home. With nothing kept, or the backend out of
    * reach, one terminal tab opens in Home. A tab that did not load stays in
    * the store, which writes it back on every save, so saving goes on. When
    * other kept tabs did not come back (the load failed, a tab did not read,
@@ -1365,10 +1375,13 @@ export class AppShell {
     const hosts = this.hosts.getSnapshot().view.hosts;
     const missing = new Set(loaded?.missingHosts ?? []);
     const gone = new Set<string>();
-    const open = (launch: PaneLaunchSpec, project: string): SessionSpec => {
+    const open = (launch: PaneLaunchSpec, placement: Placement): SessionSpec => {
       switch (launch.kind) {
         case "local":
-          return { kind: "local", project };
+          return {
+            kind: "local",
+            project: placement.host === null ? (placement.project ?? HOME_PROJECT) : HOME_PROJECT,
+          };
         case "serial":
           return { kind: "serial", port: launch.port };
         case "unavailable":
@@ -1395,7 +1408,15 @@ export class AppShell {
             );
           }
           const spec = specFor(host);
-          return typeof spec === "string" ? unavailablePane(host.label, spec, launch) : spec;
+          if (typeof spec === "string") return unavailablePane(host.label, spec, launch);
+          if (
+            spec.kind === "host" &&
+            placement.host === spec.hostId &&
+            placement.project !== null
+          ) {
+            return { ...spec, project: placement.project };
+          }
+          return spec;
         }
       }
     };
@@ -1403,8 +1424,7 @@ export class AppShell {
     let skipped = 0;
     for (const tab of loaded?.workspace.tabs ?? []) {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
-      const project = tab.hostId === null ? tab.projectId : HOME_PROJECT;
-      const template = templateOf(tab.tree, (launch) => open(launch, project));
+      const template = templateOf(tab.tree, (launch) => open(launch, placement));
       if (
         this.workspace.openTemplate(template, placement, { name: tab.title, restored: true }).ok
       ) {
@@ -1706,7 +1726,12 @@ export class AppShell {
       const opened: Opened = { ok: false, reason: `${host?.label ?? project.name}: ${spec}` };
       return this.#say(opened);
     }
-    return this.#opened(this.workspace.newTab(placement, spec));
+    return this.#opened(
+      this.workspace.newTab(
+        placement,
+        spec.kind === "host" ? { ...spec, project: project.id } : spec,
+      ),
+    );
   }
 
   /**
@@ -1717,7 +1742,10 @@ export class AppShell {
    * when it cannot open one. O(H + P).
    */
   async newTabHere(shell?: string): Promise<Opened> {
-    const target = this.#newTabTarget();
+    return this.#openTabTarget(this.#newTabTarget(), shell);
+  }
+
+  async #openTabTarget(target: NewTabTarget, shell?: string): Promise<Opened> {
     if (target.kind === "project") return this.newTerminalIn(target.project, shell);
     if (target.kind === "host") {
       const host = this.hosts.getSnapshot().view.hosts.find((h) => h.id === target.hostId);
@@ -1730,24 +1758,47 @@ export class AppShell {
     return this.newLocalTerminal(shell);
   }
 
+  openTabLauncher(opener: HTMLElement, project?: ProjectView, menuId?: string): void {
+    if (this.#state.tabLauncher?.at.opener === opener) {
+      this.closeTabLauncher(true);
+      return;
+    }
+    const rect = opener.getBoundingClientRect();
+    const at = { x: rect.left + 16, y: rect.bottom + 2, opener };
+    const target = project ? ({ kind: "project", project } as const) : this.#newTabTarget();
+    this.#set({ ...this.#state, tabLauncher: { at, target, menuId, fromStrip: !project } });
+  }
+
+  closeTabLauncher(refocus: boolean): void {
+    const launcher = this.#state.tabLauncher;
+    if (!launcher) return;
+    this.#set({ ...this.#state, tabLauncher: undefined });
+    if (refocus) launcher.at.opener.focus();
+  }
+
+  /** Opens in the context named when the launcher was opened, checked again at activation. */
+  async openLauncherShell(target: NewTabTarget, shell?: string): Promise<Opened> {
+    const { unavailable } = this.launchPlace(target);
+    if (unavailable) return this.#say({ ok: false, reason: unavailable });
+    return this.#openTabTarget(target, shell);
+  }
+
   /**
    * Where New tab opens, for the launcher's head (spec 7.2): the host, the
-   * folder, and why nothing opens there when it cannot. Only This computer's
-   * state is known until hosts report theirs (M3), so a saved host is
-   * unavailable only when it is gone or cannot connect at all. O(H + P).
+   * folder, and why nothing opens there when it cannot. O(H + P).
    */
-  launchPlace(): LaunchPlace {
-    const target = this.#newTabTarget();
+  launchPlace(target: NewTabTarget): LaunchPlace {
     if (target.kind === "local") {
       const home = this.projects.getSnapshot().projects.find((p) => p.id === HOME_PROJECT);
       return { host: THIS_COMPUTER, hostId: null, path: home?.path, unavailable: undefined };
     }
-    if (target.kind === "project" && target.project.host === null) {
-      const { path } = target.project;
-      return { host: THIS_COMPUTER, hostId: null, path, unavailable: undefined };
+    const project = target.kind === "project" ? this.#currentProject(target.project) : undefined;
+    const missing = target.kind === "project" && !project ? "This project was removed" : undefined;
+    const hostId = target.kind === "project" ? target.project.host : target.hostId;
+    const path = project?.path;
+    if (hostId === null) {
+      return { host: THIS_COMPUTER, hostId, path, unavailable: missing };
     }
-    const hostId = target.kind === "project" ? (target.project.host ?? "") : target.hostId;
-    const path = target.kind === "project" ? target.project.path : undefined;
     const { view, status } = this.hosts.getSnapshot();
     const host = view.hosts.find((h) => h.id === hostId);
     if (!host) {
@@ -1757,8 +1808,39 @@ export class AppShell {
       return { host: label, hostId, path, unavailable: `${label} is ${state}` };
     }
     const spec = specFor(host);
-    const unavailable = typeof spec === "string" ? `${host.label}: ${spec}` : undefined;
+    const reason = typeof spec === "string" ? spec : this.disconnectedReason(hostId);
+    const unavailable = reason === undefined ? missing : `${host.label}: ${reason}`;
     return { host: host.label, hostId, path, unavailable };
+  }
+
+  #currentProject(project: ProjectView): ProjectView | undefined {
+    return this.projects
+      .getSnapshot()
+      .projects.find((p) => p.id === project.id && p.host === project.host);
+  }
+
+  /** A live pane outweighs a failed one; an ordinary exit gives no connection evidence. */
+  disconnectedReason(hostId: string): string | undefined {
+    let connected = false;
+    let reason: string | undefined;
+    this.workspace.forEachTerminal((terminal) => {
+      if (savedHostId(terminal.spec) !== hostId) return;
+      const status = terminal.getStatus();
+      if (status.kind === "running") connected = true;
+      if (status.kind === "reconnecting") reason = "disconnected, reconnecting";
+      if (status.kind === "exited" && status.lost) reason ??= "the connection was lost";
+      if (
+        status.kind === "failed" &&
+        (status.afterLoss ||
+          status.code === "connect_failed" ||
+          status.code === "auth_failed" ||
+          status.code === "host_key_changed" ||
+          status.code === "host_key_revoked")
+      ) {
+        reason ??= status.message;
+      }
+    });
+    return connected ? undefined : reason;
   }
 
   /**

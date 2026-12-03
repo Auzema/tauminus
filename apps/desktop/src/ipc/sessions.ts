@@ -49,7 +49,7 @@ export type SessionSpec =
    */
   | { kind: "local"; project: string; shell?: string }
   | { kind: "ssh"; target: SshTargetSpec }
-  | { kind: "host"; hostId: string; label: string; target: SshTargetSpec }
+  | { kind: "host"; hostId: string; label: string; target: SshTargetSpec; project?: string }
   /** A saved Telnet host: clear text, no host key, no prompts. */
   | { kind: "telnet"; hostId: string; label: string }
   /** A saved host signed in to over SSH, its terminal carried by Mosh. */
@@ -223,7 +223,7 @@ export const tauriSessions: SessionClient = {
         spec.kind === "mosh"
           ? commands.moshConnect(spec.hostId, size, output, exit, prompts())
           : spec.kind === "host"
-            ? commands.hostConnect(spec.hostId, size, output, exit, prompts())
+            ? commands.hostConnect(spec.hostId, size, spec.project ?? null, output, exit, prompts())
             : commands.sshOpen(spec.target, size, output, exit, prompts());
     }
     const id = await unwrap(opening);
@@ -261,7 +261,7 @@ async function openTmux(
   if (opened.status === "error") {
     if (opened.error.code !== "unsupported") return opened;
     tmux?.fellBack(opened.error.message);
-    return commands.hostConnect(hostId, size, output, exit, prompts);
+    return commands.hostConnect(hostId, size, null, output, exit, prompts);
   }
   const [first, ...rest] = opened.data.windows;
   if (!first) {
