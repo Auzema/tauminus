@@ -229,7 +229,7 @@ fn decide(
     // Anything that came from the verdict wait, a broker's verdict or none,
     // has the `TOTAL` for its wait and a spool budget of its own: the window
     // may be long gone when a `broker-full` or a `bad-request` arrives.
-    if matches!(asked, Err(Reason::NoVerdict)) {
+    if matches!(asked, Ok(_) | Err(Reason::NoVerdict)) {
         *budget = None;
     }
     let outcome = match asked {

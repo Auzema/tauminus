@@ -184,6 +184,68 @@ fn a_lookup_that_never_returns_is_cut_at_the_connect_deadline() {
     assert!(total < Duration::from_millis(1900), "{total:?}");
 }
 
+/// A broker stand-in that reads the request, waits `delay`, then answers
+/// with `reply`, or closes unanswered.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a thread that stands in for a slow broker"
+)]
+fn late_broker(setup: &Setup, delay: Duration, reply: Option<Reply>) {
+    let listener = sys::with_umask(0o177, || UnixListener::bind(&setup.args.socket)).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let _ = wire::read_frame(&mut &stream, SOCKET_FRAME);
+        thread::sleep(delay);
+        if let Some(reply) = reply {
+            let _ = wire::write_frame(&mut &stream, &reply, SOCKET_FRAME);
+        }
+    });
+}
+
+#[test]
+fn a_broker_full_that_arrives_after_the_connect_window_is_still_spooled() {
+    let setup = Setup::new();
+    late_broker(
+        &setup,
+        CONNECT + Duration::from_millis(300),
+        Some(Reply::deny(Reason::BrokerFull)),
+    );
+    let outcome = setup.run(&input("ls"), &env());
+    assert_eq!(outcome, Outcome::Deny(Reason::BrokerFull));
+    // The lock is free: the record must be there.
+    let lines = setup.spooled();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("\"r\":\"broker-full\""));
+}
+
+#[test]
+fn a_bad_request_that_arrives_after_the_connect_window_is_still_spooled() {
+    let setup = Setup::new();
+    late_broker(
+        &setup,
+        CONNECT + Duration::from_millis(300),
+        Some(Reply::deny(Reason::BadRequest)),
+    );
+    assert_eq!(
+        setup.run(&input("ls"), &env()),
+        Outcome::Deny(Reason::BadRequest)
+    );
+    assert_eq!(setup.spooled().len(), 1);
+}
+
+#[test]
+fn no_verdict_after_the_connect_window_is_still_spooled() {
+    let setup = Setup::new();
+    late_broker(&setup, CONNECT + Duration::from_millis(300), None);
+    assert_eq!(
+        setup.run(&input("ls"), &env()),
+        Outcome::Deny(Reason::NoVerdict)
+    );
+    let lines = setup.spooled();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("\"r\":\"no-verdict\""));
+}
+
 #[test]
 fn a_spool_write_that_finishes_ends_the_wait_at_once() {
     let setup = Setup::new();
