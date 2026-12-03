@@ -12,7 +12,12 @@ import { formatEndpoint } from "@/features/ssh/destination.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
-import { type CloseImpact, closeImpact, isLive } from "@/features/workspace/close-tab.ts";
+import {
+  type ClosingPane,
+  type CloseImpact,
+  closeImpact,
+  isLive,
+} from "@/features/workspace/close-tab.ts";
 import { TabNames } from "@/features/workspace/tab-names.ts";
 import {
   type Direction,
@@ -60,6 +65,7 @@ import type {
   ForwardsClient,
   HistoryClient,
   HostView,
+  HostLinkClient,
   HostsClient,
   LayoutClient,
   LinkOpener,
@@ -227,6 +233,7 @@ export class AppShell {
   /** What each tab is called in the strip and the host tree. */
   readonly tabNames: TabNames<TerminalController, SessionSpec>;
   readonly hosts: HostsStore;
+  readonly hostLinks: HostLinkClient | undefined;
   /** The projects the host tree shows. */
   readonly projects: ProjectsStore;
   /** Each project row's forge mark and GitHub owner avatar. */
@@ -326,6 +333,7 @@ export class AppShell {
   constructor(options: {
     sessions: SessionClient;
     hosts: HostsClient;
+    hostLinks?: HostLinkClient;
     vault: VaultClient;
     links?: LinkOpener;
     userAgent: string;
@@ -363,6 +371,7 @@ export class AppShell {
     this.#sessions = options.sessions;
     this.#recents = options.recents;
     this.hosts = new HostsStore(options.hosts);
+    this.hostLinks = options.hostLinks;
     this.projects = new ProjectsStore(options.projects);
     this.avatars = new AvatarStore(options.projects);
     // Each list the backend sends drops the avatars of projects and paths
@@ -461,9 +470,41 @@ export class AppShell {
     this.workspace = new Workspace<TerminalController, SessionSpec>(
       (paneId, spec) => {
         const links = options.links;
+        const saved =
+          spec?.kind === "host" || spec?.kind === "tmux" || spec?.kind === "unavailable"
+            ? sessionHost(spec)
+            : undefined;
         // Set once the controller exists: triggers fire only after output.
         let created: TerminalController | undefined;
         const controller = new TerminalController(options.sessions, {
+          ...(this.hostLinks ? { hostLinks: this.hostLinks } : {}),
+          ...(saved && {
+            openFresh: () => {
+              const host = this.hosts
+                .getSnapshot()
+                .view.hosts.find((current) => current.id === saved.id);
+              const fresh = host && plainSshSpec(host);
+              if (fresh) {
+                const tab = this.workspace
+                  .getSnapshot()
+                  .tabs.find((candidate) => paneIds(candidate.root).includes(paneId));
+                if (tab?.host === saved.id && tab.project !== null) {
+                  const placement = {
+                    host: saved.id,
+                    project: tab.project,
+                    kind: "terminal",
+                  } as const;
+                  this.#opened(
+                    this.workspace.newTab(placement, { ...fresh, project: tab.project }),
+                  );
+                } else {
+                  this.connect(fresh);
+                }
+              } else {
+                this.hosts.notify(`${saved.label}: a new SSH terminal is unavailable`);
+              }
+            },
+          }),
           ...(options.renderer ? { renderer: options.renderer } : {}),
           ...(spec ? { spec } : {}),
           ...(savedHostId(spec) ? { guard: this.hosts.guardFor(savedHostId(spec) ?? "") } : {}),
@@ -776,6 +817,7 @@ export class AppShell {
           hostId: spec.hostId,
           label: `${spec.label}: ${window.name}`,
           control: id,
+          primaryPane: paneId,
           window: window.window,
           pane: window.pane,
         }),
@@ -1322,7 +1364,7 @@ export class AppShell {
 
   /**
    * Types a host's startup snippets each time the user brings its session
-   * up: not after an automatic reconnect, and never into a tmux session.
+   * up, and never into a tmux session.
    * A host with none costs no call.
    */
   #startupOn(controller: TerminalController, hostId: string): void {
@@ -1337,9 +1379,6 @@ export class AppShell {
     controller.subscribe(() => {
       const now = controller.getStatus().kind;
       const started = now === "running" && was !== "running";
-      // Back on its own after a loss: nobody is watching what the text
-      // would land in (a `tmux attach` snippet's session, for one).
-      const automatic = was === "reconnecting";
       was = now;
       // A session that ends before it ever came up never gets its keys:
       // a retry an hour later is not the moment the user ran them for.
@@ -1351,7 +1390,7 @@ export class AppShell {
       const host = this.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId);
       // A tmux session may already be running, from another pane or an
       // earlier run: the text would be typed into whatever it shows.
-      if (!snippets || !host || host.startup.length === 0 || host.joinsTmux || automatic) {
+      if (!snippets || !host || host.startup.length === 0 || host.joinsTmux) {
         this.#startupTyped.set(controller, true);
         done(true);
         return;
@@ -1757,7 +1796,20 @@ export class AppShell {
               launch,
             );
           }
-          const spec = specFor(host);
+          if (launch.transport === "tmux" || (launch.transport === "ssh" && host.joinsTmux)) {
+            if (!host.tmuxTabs) {
+              return unavailablePane(
+                host.label,
+                "This pane stays cached while tmux windows as tabs is off.",
+                launch,
+              );
+            }
+            return { kind: "tmux", hostId: host.id, label: host.label, reattach: launch.transport };
+          }
+          const spec =
+            launch.transport === "plainSsh"
+              ? (plainSshSpec(host) ?? "This host has no SSH target.")
+              : specFor(host);
           if (typeof spec === "string") return unavailablePane(host.label, spec, launch);
           if (
             spec.kind === "host" &&
@@ -2056,9 +2108,14 @@ export class AppShell {
   }
 
   /** One pane as the close question sees it. O(1). */
-  #closingPane(paneId: PaneId): { spec: SessionSpec | undefined; live: boolean } {
+  #closingPane(paneId: PaneId): ClosingPane {
     const terminal = this.workspace.terminal(paneId);
-    return { spec: terminal?.spec, live: isLive(terminal?.getStatus().kind) };
+    const status = terminal?.getStatus();
+    return {
+      spec: terminal?.spec,
+      live: isLive(status?.kind),
+      cached: status?.kind === "cached" || (status?.kind === "failed" && status.afterLoss === true),
+    };
   }
 
   /** Answers the close question: `close` ends the tab or pane, else it stays. */
@@ -2221,7 +2278,16 @@ export class AppShell {
       if (savedHostId(terminal.spec) !== hostId) return;
       const status = terminal.getStatus();
       if (status.kind === "running") connected = true;
-      if (status.kind === "reconnecting") reason = "disconnected, reconnecting";
+      if (status.kind === "cached") {
+        const link = status.link;
+        if (link?.kind === "connected" || link?.kind === "stateUnavailable") {
+          connected = true;
+        } else if (link?.kind === "connecting" || link?.kind === "reconnecting") {
+          reason = "disconnected, reconnecting";
+        } else {
+          reason ??= link?.kind === "disabled" ? "the host is disabled" : "the connection was lost";
+        }
+      }
       if (status.kind === "exited" && status.lost) reason ??= "the connection was lost";
       if (
         status.kind === "failed" &&
@@ -2723,6 +2789,11 @@ export function specFor(host: HostView): SessionSpec | string {
     label: host.label,
     target: host.target,
   };
+}
+
+function plainSshSpec(host: HostView): Extract<SessionSpec, { kind: "host" }> | undefined {
+  if (host.protocol !== "ssh" || !host.target) return undefined;
+  return { kind: "host", hostId: host.id, label: host.label, target: host.target, plain: true };
 }
 
 /** The saved host a pane opened, whatever its protocol. */

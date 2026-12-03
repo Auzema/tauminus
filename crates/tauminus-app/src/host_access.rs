@@ -44,11 +44,12 @@ use std::time::Duration;
 use tauminus_domain::{HostId, HostPath, HostRef, OsFamily, UserName};
 
 use crate::connections::{Connections, LiveKey, Login};
+use crate::host_links::{HerdrScan, JournalCursor};
 use crate::hosts::HostBook;
 use crate::ports::{
-    Answer, BoxFuture, ConnectError, ControlChannel, EntryKind, ExecError, ExecOutput, ExecRequest,
-    FolderProblem, HostExec, HostFolders, Prompt, Prompter, SftpError, SftpPort, SshConnection,
-    TerminalEvent, TerminalStream,
+    BoxFuture, ConnectError, ControlChannel, EntryKind, ExecError, ExecOutput, ExecRequest,
+    FolderProblem, HostExec, HostFolders, SftpError, SftpPort, SshConnection, TerminalEvent,
+    TerminalStream,
 };
 use crate::vault::Vault;
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -76,10 +77,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 pub trait LoginSource: Send + Sync + 'static {
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, String>>;
 
-    /// What finds the host's live connection. It must not read the vault:
-    /// a live-only call runs in the background, and reading the vault would
-    /// count as use and keep it from locking. No default: a source that
-    /// wraps another must pass this on, not fall back to [`login`](Self::login).
+    /// Finds the host's live connection without reading login credentials
+    /// or resetting vault idle time.
     fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>>;
 }
 
@@ -124,11 +123,50 @@ impl LoginSource for BookLogins {
     }
 }
 
-struct NoPrompts;
+struct SnapshotEnv {
+    home: String,
+    uid: u32,
+    runtime_dir: Option<String>,
+    config_home: String,
+    state_home: String,
+}
 
-impl Prompter for NoPrompts {
-    fn ask(&self, _prompt: Prompt) -> BoxFuture<'_, Answer> {
-        Box::pin(async { Answer::Cancel })
+impl SnapshotEnv {
+    fn parse(bytes: &[u8]) -> Result<Self, ExecError> {
+        let unavailable =
+            || ExecError::Spawn("Could not determine the saved host's state paths".into());
+        let text = std::str::from_utf8(bytes).map_err(|_| unavailable())?;
+        let [home, runtime, config, state, uid] = text
+            .split('\0')
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| unavailable())?;
+        let path = |value: &str| {
+            if value.is_empty() {
+                Ok(None)
+            } else if value.starts_with('/')
+                && value.len() <= 4096
+                && !value.chars().any(char::is_control)
+            {
+                Ok(Some(value.to_owned()))
+            } else {
+                Err(unavailable())
+            }
+        };
+        let home = path(home)?.ok_or_else(unavailable)?;
+        let uid = uid
+            .strip_suffix('\n')
+            .and_then(|text| text.parse().ok())
+            .ok_or_else(unavailable)?;
+        Ok(Self {
+            runtime_dir: path(runtime)?,
+            config_home: path(config)?
+                .unwrap_or_else(|| format!("{}/.config", home.trim_end_matches('/'))),
+            state_home: path(state)?
+                .unwrap_or_else(|| format!("{}/.local/state", home.trim_end_matches('/'))),
+            home,
+            uid,
+        })
     }
 }
 
@@ -158,6 +196,63 @@ impl SshHosts {
         }
     }
 
+    /// Reads the default Herdr inventory and journal cursor on the same lease.
+    pub async fn scan_snapshot_sources(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+    ) -> Result<(HerdrScan, Option<JournalCursor>), ExecError> {
+        let read = async {
+            let slots = self.slots(host, connection);
+            let sftp = open_sftp(&slots, OpenClass::Regular, connection)
+                .await
+                .map_err(ExecError::Unreachable)?;
+            let home = sftp
+                .canonicalize(".")
+                .await
+                .map_err(|e| ExecError::Unreachable(e.to_string()))?;
+            if family_of_login_dir(&home) == OsFamily::Windows {
+                return Err(ExecError::Spawn(
+                    "Herdr and journal snapshots are unavailable on Windows hosts".into(),
+                ));
+            }
+            let request = ExecRequest::new(vec![
+                "sh".into(),
+                "-c".into(),
+                r#"printf '%s\000' "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"; id -ru"#.into(),
+            ]);
+            let output = run_command(
+                &slots,
+                OpenClass::Regular,
+                connection,
+                &remote_command(&request),
+                16_400,
+                PROBE_TIMEOUT,
+            )
+            .await?;
+            if output.code != Some(0) || output.truncated {
+                return Err(ExecError::Spawn(
+                    "Could not determine the saved host's state paths".into(),
+                ));
+            }
+            let env = SnapshotEnv::parse(&output.stdout)?;
+            let herdr = herdr_scan::scan_herdr(host, connection, &slots, sftp.as_ref(), &env)
+                .await
+                .map_err(|e| {
+                    ExecError::Spawn(format!("Could not read Herdr session state: {e}"))
+                })?;
+            let journal = journal_scan::scan_journal(sftp.as_ref(), &env)
+                .await
+                .map_err(|e| {
+                    ExecError::Spawn(format!("Could not read the agent journal cursor: {e}"))
+                })?;
+            Ok((herdr, journal))
+        };
+        tokio::time::timeout(PROBE_TIMEOUT, read)
+            .await
+            .unwrap_or(Err(ExecError::TimedOut))
+    }
+
     async fn connection(&self, host: &HostRef) -> Result<(HostId, Arc<dyn SshConnection>), String> {
         self.connection_with(host, false).await
     }
@@ -172,15 +267,16 @@ impl SshHosts {
             return Err("This computer is not a saved host".to_owned());
         };
         let connection = if live_only {
-            // The book only: a background lookup leaves the vault alone.
+            let admitted = *self.connections.gate(id).mode.borrow();
             let key = self.logins.live_key(id).await?;
             self.connections
-                .live_by(&key)
+                .authorized_live_by(&key, admitted)
+                .map_err(|e| e.to_string())?
                 .ok_or_else(|| "not connected".to_owned())?
         } else {
             let login = self.logins.login(id).await?;
             self.connections
-                .acquire(&login, Arc::new(NoPrompts))
+                .acquire_background(&login)
                 .await
                 .map_err(|e| e.to_string())?
         };
@@ -223,6 +319,7 @@ impl SshHosts {
         &self,
         id: &HostId,
         connection: &Arc<dyn SshConnection>,
+        class: OpenClass,
     ) -> Result<OsFamily, String> {
         if let Some(family) = self
             .families
@@ -232,7 +329,7 @@ impl SshHosts {
         {
             return Ok(*family);
         }
-        let sftp = open_sftp(&self.slots(id, connection), connection).await?;
+        let sftp = open_sftp(&self.slots(id, connection), class, connection).await?;
         let home = sftp.canonicalize(".").await.map_err(|e| e.to_string())?;
         let family = family_of_login_dir(&home);
         self.families
@@ -246,7 +343,9 @@ impl SshHosts {
         let unreachable = FolderProblem::Unreachable;
         let (id, connection) = self.connection(host).await.map_err(unreachable)?;
         let slots = self.slots(&id, &connection);
-        let sftp = open_sftp(&slots, &connection).await.map_err(unreachable)?;
+        let sftp = open_sftp(&slots, OpenClass::Regular, &connection)
+            .await
+            .map_err(unreachable)?;
         let remote = sftp_path(path);
         let entry = sftp.stat(&remote).await.map_err(|e| sftp_problem(&e))?;
         if entry.kind != EntryKind::Dir {
@@ -262,8 +361,15 @@ impl SshHosts {
             // permission to enter, which only `cd` proves. A host that
             // allows no commands (an SFTP-only account) skips this.
             let command = format!("sh -c 'cd -- \"$1\" && pwd' sh {}", sh_quote(path.as_str()));
-            if let Ok(out) =
-                run_command(&slots, &connection, &command, 4096, Duration::from_secs(10)).await
+            if let Ok(out) = run_command(
+                &slots,
+                OpenClass::Regular,
+                &connection,
+                &command,
+                4096,
+                Duration::from_secs(10),
+            )
+            .await
                 && out.code != Some(0)
             {
                 return Err(FolderProblem::Unreadable(
@@ -309,9 +415,15 @@ fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+#[derive(Clone, Copy)]
+enum OpenClass {
+    Regular,
+    Passive,
+}
+
 /// Why an open did not give a channel.
 enum OpenFailure {
-    /// [`OPENS_PER_HOST`] opens are outstanding already.
+    /// All the slots this class can use are occupied.
     Busy,
     Failed(String),
 }
@@ -345,6 +457,7 @@ impl Drop for Gone {
 /// owned permit, held until `deliver` returns.
 async fn open_owned<A, T, Fut>(
     slots: &Arc<Semaphore>,
+    class: OpenClass,
     open: Fut,
     deliver: impl FnOnce(A, Cancelled) -> BoxFuture<'static, Result<T, ConnectError>> + Send + 'static,
     discard: fn(T),
@@ -354,9 +467,17 @@ where
     T: Send + 'static,
     Fut: Future<Output = Result<A, ConnectError>> + Send + 'static,
 {
-    let permit = Arc::clone(slots)
-        .try_acquire_owned()
+    let opens = match class {
+        OpenClass::Regular => 1,
+        OpenClass::Passive => 2,
+    };
+    let mut permit = Arc::clone(slots)
+        .try_acquire_many_owned(opens)
         .map_err(|_| OpenFailure::Busy)?;
+    // Check capacity atomically and leave one slot available for refresh.
+    if matches!(class, OpenClass::Passive) {
+        drop(permit.split(1));
+    }
     let (tx, rx) = oneshot::channel::<Result<T, String>>();
     let (gone_tx, mut gone_rx) = watch::channel(false);
     // Dropped with this future: on completion, or when a deadline drops it.
@@ -369,10 +490,10 @@ where
             Ok(opened) => deliver(opened, cancelled).await.map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
+        drop(permit);
         if let Err(Ok(late)) = tx.send(result) {
             discard(late);
         }
-        drop(permit);
     });
     rx.await
         .map_err(|_| OpenFailure::Failed("the open ended without an answer".to_owned()))?
@@ -381,11 +502,13 @@ where
 
 async fn open_sftp(
     slots: &Arc<Semaphore>,
+    class: OpenClass,
     connection: &Arc<dyn SshConnection>,
 ) -> Result<Arc<dyn SftpPort>, String> {
     let conn = Arc::clone(connection);
     open_owned(
         slots,
+        class,
         async move { conn.open_sftp().await },
         |sftp, _cancelled| Box::pin(async move { Ok(sftp) }),
         drop,
@@ -394,10 +517,24 @@ async fn open_sftp(
     .map_err(OpenFailure::text)
 }
 
+struct ExecStream {
+    stream: TerminalStream,
+    complete: bool,
+}
+
+impl Drop for ExecStream {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.stream.terminator.kill();
+        }
+    }
+}
+
 /// Runs `command` on a channel with no PTY and collects its output to the
 /// cap, ending at exit, the deadline, or the connection's loss.
 async fn run_command(
     slots: &Arc<Semaphore>,
+    class: OpenClass,
     connection: &Arc<dyn SshConnection>,
     command: &str,
     cap: usize,
@@ -407,8 +544,9 @@ async fn run_command(
     let command = command.to_owned();
     // Open the channel, then run the command only if the caller still
     // waits; a channel that arrives late is closed with nothing sent.
-    let mut stream = open_owned(
+    let stream = open_owned(
         slots,
+        class,
         async move { conn.open_session().await },
         move |channel: Box<dyn ControlChannel>, cancelled| {
             Box::pin(async move {
@@ -440,9 +578,13 @@ async fn run_command(
         OpenFailure::Busy => ExecError::Unreachable(e.text()),
         OpenFailure::Failed(why) => ExecError::Spawn(why),
     })?;
+    let mut stream = ExecStream {
+        stream,
+        complete: false,
+    };
     let mut bytes = Vec::new();
     let read = async {
-        while let Some(event) = stream.events.recv().await {
+        while let Some(event) = stream.stream.events.recv().await {
             match event {
                 TerminalEvent::Output(chunk) => {
                     let room = cap.saturating_sub(bytes.len());
@@ -465,20 +607,18 @@ async fn run_command(
     let outcome = tokio::time::timeout(timeout, read).await;
     match outcome {
         Ok(Ok((code, truncated))) => {
-            if truncated {
-                stream.terminator.kill();
-            }
+            stream.complete = !truncated;
             Ok(ExecOutput {
                 code,
                 stdout: bytes,
                 truncated,
             })
         }
-        Ok(Err(e)) => Err(e),
-        Err(_) => {
-            stream.terminator.kill();
-            Err(ExecError::TimedOut)
+        Ok(Err(e)) => {
+            stream.complete = true;
+            Err(e)
         }
+        Err(_) => Err(ExecError::TimedOut),
     }
 }
 
@@ -508,10 +648,15 @@ impl SshHosts {
             .connection_with(host, request.live_only)
             .await
             .map_err(ExecError::Unreachable)?;
+        let class = if request.live_only {
+            OpenClass::Passive
+        } else {
+            OpenClass::Regular
+        };
         // The quoting is POSIX. A Windows host's shell is unknown (cmd,
         // PowerShell, or a Unix one), so nothing is run there.
         if self
-            .family_of(&id, &connection)
+            .family_of(&id, &connection, class)
             .await
             .map_err(ExecError::Unreachable)?
             == OsFamily::Windows
@@ -522,6 +667,7 @@ impl SshHosts {
         }
         run_command(
             &self.slots(&id, &connection),
+            class,
             &connection,
             &remote_command(request),
             request.max_output,
@@ -558,7 +704,7 @@ impl HostFolders for SshHosts {
                     .connection(host)
                     .await
                     .map_err(FolderProblem::Unreachable)?;
-                self.family_of(&id, &connection)
+                self.family_of(&id, &connection, OpenClass::Regular)
                     .await
                     .map_err(FolderProblem::Unreachable)
             };
@@ -628,3 +774,8 @@ impl<L: HostFolders, S: HostFolders> HostFolders for Routed<L, S> {
 
 #[cfg(test)]
 mod tests;
+
+mod herdr_scan;
+mod journal_scan;
+mod tmux_scan;
+pub(crate) use tmux_scan::verified_tmux_attach;

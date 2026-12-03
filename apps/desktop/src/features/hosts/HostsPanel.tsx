@@ -8,6 +8,7 @@
 // branches from the tree state, so a collapse here closes no tab.
 
 import {
+  type ComponentProps,
   type ReactNode,
   useDeferredValue,
   useEffect,
@@ -42,6 +43,7 @@ import { useKeymap } from "@/app/use-keymap.ts";
 import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 import type {
   HostView,
+  LinkView,
   IdentityView,
   ProjectView,
   SnippetView,
@@ -54,6 +56,7 @@ import { type Editing, EditorDialog } from "./HostEditor.tsx";
 import { THIS_COMPUTER, hostNodes, useTabRefs } from "./host-nodes.ts";
 import type { HostNode } from "./host-tree.ts";
 import { HostTree } from "./HostTree.tsx";
+import { HostLinkStatus, useHostLink } from "./HostLinkStatus.tsx";
 import { messageOf } from "./hosts-store.ts";
 import { ImportMenu } from "./ImportMenu.tsx";
 import {
@@ -196,7 +199,7 @@ export function HostsPanel({
     if (shell.newTerminalIn(project).ok) onDone();
   };
 
-  const hostMenuEntries = (host: HostNode): MenuEntry[] => {
+  const hostMenuEntries = (host: HostNode, link?: LinkView): MenuEntry[] => {
     const view = host.saved;
     const openSettings = () =>
       shell.settings.controller.open({
@@ -240,7 +243,21 @@ export function HostsPanel({
             );
         },
       },
-      { label: "Disable host", icon: <Power />, reason: "Available with host management" },
+      {
+        label: link?.kind === "disabled" ? "Enable host" : "Disable host",
+        icon: <Power />,
+        ...(shell.hostLinks && view.protocol === "ssh"
+          ? {
+              run: () => {
+                void shell.hostLinks
+                  ?.disable(view.id, link?.kind !== "disabled")
+                  .catch((error: unknown) =>
+                    store.notify(`Could not change ${view.label}: ${messageOf(error)}`),
+                  );
+              },
+            }
+          : { reason: "Available for saved SSH hosts" }),
+      },
       {
         label: "Delete host…",
         icon: <Trash />,
@@ -248,7 +265,12 @@ export function HostsPanel({
         reason: "Available with the delete host dialog",
       },
       "sep",
-      { label: "Connect", run: () => onConnect(view) },
+      {
+        label: "Connect",
+        ...(link?.kind === "disabled"
+          ? { reason: "This host is disabled" }
+          : { run: () => onConnect(view) }),
+      },
     );
     if (onFiles && view.protocol !== "telnet") {
       entries.push({ label: "Files", run: () => onFiles(view) });
@@ -418,7 +440,18 @@ export function HostsPanel({
         onNewTerminal={newTerminal}
         onRevealStart={() => setQuery("")}
         onRevealMissed={() => store.notify(NO_TAB_ROW)}
-        renderHostMenu={(host, props) => <Menu {...props} items={hostMenuEntries(host)} />}
+        renderHostMenu={(host, props) => (
+          <HostMenu shell={shell} host={host} items={hostMenuEntries} menu={props} />
+        )}
+        renderHostStatus={(host, descriptionId) =>
+          shell.hostLinks && host.saved?.protocol === "ssh" ? (
+            <HostLinkStatus
+              client={shell.hostLinks}
+              id={host.saved.id}
+              descriptionId={descriptionId}
+            />
+          ) : undefined
+        }
         renderProjectMenu={(project, host, props) => (
           <ProjectRowMenu
             key={project.id}
@@ -542,4 +575,22 @@ export function HostsPanel({
       )}
     </aside>
   );
+}
+
+function HostMenu({
+  shell,
+  host,
+  items,
+  menu,
+}: {
+  shell: AppShell;
+  host: HostNode;
+  items: (host: HostNode, link?: LinkView) => MenuEntry[];
+  menu: Omit<ComponentProps<typeof Menu>, "items">;
+}) {
+  const link = useHostLink(
+    shell.hostLinks,
+    host.saved?.protocol === "ssh" ? host.saved.id : undefined,
+  );
+  return <Menu {...menu} items={items(host, link)} />;
 }

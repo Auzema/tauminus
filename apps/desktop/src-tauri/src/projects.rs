@@ -48,6 +48,8 @@ impl LoginSource for GatedLogins {
     fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
         Box::pin(async move {
             let key = self.logins.live_key(host).await?;
+            let revisions = self.gate.sign_in_changes(host, key.identity.as_ref());
+            let key = key.with_sign_in_sources(revisions);
             self.gate
                 .check_in(&self.logins.book, host)
                 .await

@@ -435,7 +435,7 @@ describe("TabStrip", () => {
     );
     await expect.poll(tabNames).toEqual(["three", "one", "two"]);
   });
-  it("asks before closing a tab whose SSH connection is reconnecting", async () => {
+  it("asks before discarding a cached SSH screen", async () => {
     const { app } = await setup();
     const vault = sharedFakeVault();
     if (!vault.unlocked()) await vault.create("correct horse");
@@ -444,33 +444,33 @@ describe("TabStrip", () => {
     await running(app, secure);
     const terminal = focusedOf(app, secure);
     terminal.type("drop\r");
-    await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("reconnecting"));
+    await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("cached"));
     await strip().getByRole("button", { name: "Close secure" }).click();
     const dialog = page.getByRole("dialog", { name: "Close secure?" });
     await expect.element(dialog).toBeVisible();
     await expect
-      .element(dialog.getByText("This is a plain SSH session. Closing ends the remote process."))
+      .element(dialog.getByText("Closing this tab discards its cached terminal screen."))
       .toBeVisible();
     await expect
       .element(dialog.getByRole("button", { name: "End process" }))
-      .toHaveClass(/tm-btn-danger/u);
-    await dialog.getByRole("button", { name: "End process" }).click();
+      .not.toBeInTheDocument();
+    await dialog.getByRole("button", { name: "Close tab" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(tabIds(app)).toEqual([]);
   });
 
-  it("asks before closing a tab whose Telnet link is reconnecting", async () => {
+  it("asks before discarding a lost Telnet screen", async () => {
     const { app } = await setup();
     const router = connect(app, "router");
     await show(app);
     await running(app, router);
     const terminal = focusedOf(app, router);
     terminal.type("drop\r");
-    await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("reconnecting"));
+    await vi.waitFor(() => expect(terminal.getStatus().kind).toBe("failed"));
     app.commands.run("tab.close");
     const dialog = page.getByRole("dialog", { name: "Close router?" });
     await expect
-      .element(dialog.getByText("This is a Telnet session. Closing ends what runs on the device."))
+      .element(dialog.getByText("Closing this tab discards its cached terminal screen."))
       .toBeVisible();
     await dialog.getByRole("button", { name: "Cancel" }).click();
     expect(tabIds(app)).toEqual([router]);
@@ -932,7 +932,7 @@ describe("New tab launcher", () => {
     const terminal = focusedOf(app, secure);
     terminal.type("drop\r");
     await expect.element(login).toHaveAttribute("aria-disabled", "true");
-    expect(rowDescription(login.element())).toBe("secure: disconnected, reconnecting default");
+    expect(rowDescription(login.element())).toBe("secure: the connection was lost default");
     await userEvent.keyboard("{Enter}");
     expect(tabIds(app)).toEqual([secure]);
     await page.getByRole("menuitem", { name: "Host settings", exact: true }).click();

@@ -308,7 +308,7 @@ mod tests {
         );
         // The server agrees: no answer to answers.
         let out = t.receive(&[IAC, WILL, ECHO, IAC, WILL, SGA, IAC, DO, TTYPE]);
-        assert_eq!(out.reply, []);
+        assert_eq!(out.reply, [] as [u8; 0]);
         assert!(t.server_echoes());
     }
 
@@ -327,7 +327,7 @@ mod tests {
         let mut t = telnet();
         t.start();
         t.receive(&[IAC, DONT, NAWS]);
-        assert_eq!(t.resize(TerminalSize::new(100, 30).unwrap()), []);
+        assert_eq!(t.resize(TerminalSize::new(100, 30).unwrap()), [] as [u8; 0]);
     }
 
     #[test]
@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(out.reply, [IAC, WONT, 39, IAC, DONT, 34]);
         // Saying it again changes nothing and gets no second answer loop.
         let again = t.receive(&[IAC, WONT, 34, IAC, DONT, 39]);
-        assert_eq!(again.reply, []);
+        assert_eq!(again.reply, [] as [u8; 0]);
     }
 
     #[test]
@@ -381,8 +381,11 @@ mod tests {
     fn a_repeated_do_naws_gets_no_second_size_and_cr_cr_nul_is_two_returns() {
         let mut t = telnet();
         t.start();
-        assert_ne!(t.receive(&[IAC, DO, NAWS]).reply, []);
-        assert_eq!(t.receive(&[IAC, DO, NAWS, IAC, DO, NAWS]).reply, []);
+        assert_ne!(t.receive(&[IAC, DO, NAWS]).reply, [] as [u8; 0]);
+        assert_eq!(
+            t.receive(&[IAC, DO, NAWS, IAC, DO, NAWS]).reply,
+            [] as [u8; 0]
+        );
         assert_eq!(t.receive(b"\r\r\0b").data, b"\r\rb");
     }
 

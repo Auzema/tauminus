@@ -18,10 +18,10 @@ use std::sync::Arc;
 
 use russh_sftp::client::RawSftpSession;
 use russh_sftp::client::error::Error as RawError;
-use russh_sftp::protocol::{FileAttributes, StatusCode};
+use russh_sftp::protocol::{FileAttributes, FileType, StatusCode};
 use tauminus_app::ports::{
-    BoxFuture, ConnectError, Download, EntryKind, HostCopy, RemoteEntry, RemoteRead, RemoteWrite,
-    SftpError, SftpPort, TransferJob, TransferProgress, Upload,
+    BoxFuture, ConnectError, Download, EntryKind, HostCopy, RemoteEntry, RemoteMetadata,
+    RemoteRead, RemoteWrite, SftpError, SftpPort, TransferJob, TransferProgress, Upload,
 };
 use tokio::sync::watch;
 
@@ -148,6 +148,20 @@ pub(crate) fn kind(attrs: &FileAttributes) -> EntryKind {
         EntryKind::File
     } else {
         EntryKind::Other
+    }
+}
+
+fn snapshot_metadata(attrs: &FileAttributes) -> RemoteMetadata {
+    RemoteMetadata {
+        kind: match attrs.file_type() {
+            FileType::Dir => EntryKind::Dir,
+            FileType::File => EntryKind::File,
+            FileType::Symlink => EntryKind::Link,
+            FileType::Other => EntryKind::Other,
+        },
+        mode: attrs.permissions,
+        owner: attrs.uid,
+        len: attrs.size,
     }
 }
 
@@ -288,6 +302,21 @@ impl Sftp {
 impl SftpPort for Sftp {
     fn list<'a>(&'a self, dir: &'a str) -> BoxFuture<'a, Result<Vec<RemoteEntry>, SftpError>> {
         Box::pin(self.list_dir(dir))
+    }
+
+    fn snapshot_metadata<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<Option<RemoteMetadata>, SftpError>> {
+        Box::pin(async move {
+            match self.raw.lstat(path).await {
+                Ok(attributes) => Ok(Some(snapshot_metadata(&attributes.attrs))),
+                Err(RawError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
+                    Ok(None)
+                }
+                Err(error) => Err(server_error(error)),
+            }
+        })
     }
 
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<RemoteEntry, SftpError>> {

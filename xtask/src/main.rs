@@ -177,14 +177,18 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     ),
     // zeroize: a dependency-free crate that wipes secrets when they drop.
     // sha2: SHA-256 with no I/O, for the fingerprint another device must
-    // not be able to match with a different host (ADR 0030).
+    // not be able to match with a different host (ADR 0030). serde,
+    // serde_json and toml parse bounded read-only host snapshot data.
     (
         "tauminus-app",
         &[
+            "serde",
+            "serde_json",
             "sha2",
             "tauminus-domain",
             "thiserror",
             "tokio",
+            "toml",
             "tracing",
             "zeroize",
         ],

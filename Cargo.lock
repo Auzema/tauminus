@@ -5546,10 +5546,13 @@ dependencies = [
 name = "tauminus-app"
 version = "0.0.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "sha2",
  "tauminus-domain",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "zeroize",
  "zmodem2",

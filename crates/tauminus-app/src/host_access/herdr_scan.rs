@@ -1,0 +1,437 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, de::DeserializeOwned};
+use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
+use tokio::sync::Semaphore;
+
+use crate::host_links::{HerdrScan, HerdrSession};
+use crate::ports::{
+    EntryKind, ExecError, RemoteMetadata, RemoteRead, SftpPort, SshConnection, TerminalEvent,
+    TerminalInput, TerminalStream,
+};
+
+use super::{ExecStream, OpenClass, SnapshotEnv, open_owned};
+
+const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CONFIG: u64 = 64 * 1024;
+const MAX_HELLO: usize = 64 * 1024;
+const MAX_LISTING: usize = 8 * 1024 * 1024;
+const MAX_SESSIONS: usize = 20_000;
+const MAX_PATH_DEPTH: usize = 32;
+const CLOSED: &str = "the Herdr socket closed before replying";
+const STALE: &str = "the existing Herdr socket could not be opened. Start core in the Herdr tab, or remove the stale socket";
+const HELLO: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"generation\":1,\"framed\":false}}\n";
+const LIST: &str =
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"terminal.list\",\"params\":{\"all\":false}}\n";
+
+pub(super) async fn scan_herdr(
+    host: &HostId,
+    connection: &Arc<dyn SshConnection>,
+    slots: &Arc<Semaphore>,
+    sftp: &dyn SftpPort,
+    env: &SnapshotEnv,
+) -> Result<HerdrScan, ExecError> {
+    tokio::time::timeout(SCAN_TIMEOUT, scan(host, connection, slots, sftp, env))
+        .await
+        .unwrap_or(Err(ExecError::TimedOut))
+}
+
+async fn scan(
+    host: &HostId,
+    connection: &Arc<dyn SshConnection>,
+    slots: &Arc<Semaphore>,
+    sftp: &dyn SftpPort,
+    env: &SnapshotEnv,
+) -> Result<HerdrScan, ExecError> {
+    let socket = socket_path(sftp, env).await?;
+    match endpoint_metadata(sftp, &socket, env.uid).await? {
+        None => return Ok(HerdrScan::Absent),
+        Some(entry) if owned_socket(&entry, env.uid) => {}
+        Some(_) => {
+            return Err(unavailable(
+                "the Herdr endpoint is not a socket owned by this user",
+            ));
+        }
+    }
+
+    let connection = Arc::clone(connection);
+    let mut stream = open_owned(
+        slots,
+        OpenClass::Regular,
+        async move { connection.open_streamlocal(&socket).await },
+        |stream, _cancelled| {
+            Box::pin(async move {
+                Ok(ExecStream {
+                    stream,
+                    complete: false,
+                })
+            })
+        },
+        drop,
+    )
+    .await
+    .map_err(|_| unavailable(STALE))?;
+    // A socket file with no core behind it accepts the forward and closes it.
+    let hello: Hello = match rpc(&mut stream.stream, 1, HELLO, MAX_HELLO).await {
+        Err(ExecError::Unreachable(reason)) if reason == CLOSED => {
+            return Err(unavailable(STALE));
+        }
+        reply => reply?,
+    };
+    let instance = hello.instance()?;
+    let listing: Listing = rpc(&mut stream.stream, 2, LIST, MAX_LISTING).await?;
+    let sessions = listing.sessions(host, &instance)?;
+    Ok(HerdrScan::Running {
+        version: hello.version,
+        sessions,
+    })
+}
+
+async fn socket_path(sftp: &dyn SftpPort, env: &SnapshotEnv) -> Result<String, ExecError> {
+    let config_path = format!(
+        "{}/herdr-core/config.toml",
+        env.config_home.trim_end_matches('/')
+    );
+    let socket = if let Some(socket) = config_socket(sftp, &config_path, env.uid).await? {
+        socket
+    } else if let Some(runtime) = &env.runtime_dir {
+        format!("{}/herdr-core/default.sock", runtime.trim_end_matches('/'))
+    } else {
+        let runtime = format!("/run/user/{}", env.uid);
+        match endpoint_metadata(sftp, &runtime, env.uid).await? {
+            Some(entry) if entry.kind == EntryKind::Dir => {
+                format!("{runtime}/herdr-core/default.sock")
+            }
+            None
+            | Some(RemoteMetadata {
+                kind: EntryKind::File,
+                ..
+            }) => {
+                format!(
+                    "{}/herdr-core/default/default.sock",
+                    env.state_home.trim_end_matches('/')
+                )
+            }
+            _ => {
+                return Err(unavailable(
+                    "the default Herdr runtime directory could not be verified",
+                ));
+            }
+        }
+    };
+    if !socket.starts_with('/') || socket.len() > 107 || socket.chars().any(char::is_control) {
+        return Err(unavailable(
+            "the Herdr socket path is not a usable absolute path",
+        ));
+    }
+    Ok(socket)
+}
+
+/// Validate each parent before looking at its child. `StreamLocal` opens the
+/// socket by pathname, so a parent writable by another account could let
+/// that account substitute a socket after the ownership check.
+async fn endpoint_metadata(
+    sftp: &dyn SftpPort,
+    path: &str,
+    uid: u32,
+) -> Result<Option<RemoteMetadata>, ExecError> {
+    let untrusted = || unavailable("the Herdr path could not be verified");
+    let parts = path
+        .strip_prefix('/')
+        .ok_or_else(untrusted)?
+        .split('/')
+        .collect::<Vec<_>>();
+    if parts.len() > MAX_PATH_DEPTH || parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
+        return Err(untrusted());
+    }
+    let (leaf, parents) = parts.split_last().ok_or_else(untrusted)?;
+    if !sftp
+        .snapshot_metadata("/")
+        .await
+        .map_err(|_| untrusted())?
+        .is_some_and(|entry| trusted_directory(&entry, uid))
+    {
+        return Err(untrusted());
+    }
+    let mut current = String::new();
+    for part in parents {
+        current.push('/');
+        current.push_str(part);
+        match sftp
+            .snapshot_metadata(&current)
+            .await
+            .map_err(|_| untrusted())?
+        {
+            None => return Ok(None),
+            Some(entry) if trusted_directory(&entry, uid) => {}
+            Some(_) => return Err(untrusted()),
+        }
+    }
+    current.push('/');
+    current.push_str(leaf);
+    sftp.snapshot_metadata(&current)
+        .await
+        .map_err(|_| untrusted())
+}
+
+fn trusted_directory(entry: &RemoteMetadata, uid: u32) -> bool {
+    entry.kind == EntryKind::Dir
+        && trusted_owner(entry, uid)
+        && entry
+            .mode
+            .is_some_and(|mode| mode & 0o022 == 0 || mode & 0o1000 != 0)
+}
+
+fn trusted_owner(entry: &RemoteMetadata, uid: u32) -> bool {
+    entry.owner.is_some_and(|owner| owner == 0 || owner == uid)
+}
+
+async fn config_socket(
+    sftp: &dyn SftpPort,
+    path: &str,
+    uid: u32,
+) -> Result<Option<String>, ExecError> {
+    let invalid = || unavailable("the Herdr socket configuration could not be read");
+    let Some(entry) = endpoint_metadata(sftp, path, uid).await? else {
+        return Ok(None);
+    };
+    if !trusted_owner(&entry, uid) || entry.mode.is_none_or(|mode| mode & 0o022 != 0) {
+        return Err(invalid());
+    }
+    let len = entry
+        .len
+        .filter(|len| *len <= MAX_CONFIG && entry.kind == EntryKind::File)
+        .ok_or_else(invalid)?;
+    let file = sftp.open_read(path).await.map_err(|_| invalid())?;
+    let bytes = config_bytes(file.as_ref(), entry, len).await;
+    file.close().await;
+    let bytes = bytes?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    parse_config(text)
+}
+
+fn parse_config(text: &str) -> Result<Option<String>, ExecError> {
+    let invalid = || unavailable("the Herdr socket configuration is invalid");
+    let mut config: toml::Table = toml::from_str(text).map_err(|_| invalid())?;
+    // Herdr falls back to its default socket if any known setting cannot be deserialized.
+    for (key, value) in &config {
+        let valid = match key.as_str() {
+            "shell" => value
+                .as_array()
+                .is_some_and(|args| args.iter().all(toml::Value::is_str)),
+            "socket" | "detach_key" | "headless" => value.is_str(),
+            "notes" | "restore_screen" => value.is_bool(),
+            "wait_timeout" | "history_mb" | "machine_timeout" => {
+                value.clone().try_into::<f64>().is_ok()
+            }
+            "notes_quiet" | "draft_wait" => value.clone().try_into::<f64>().is_ok_and(|seconds| {
+                seconds.is_finite() && Duration::try_from_secs_f64(seconds.max(0.0)).is_ok()
+            }),
+            _ => true,
+        };
+        if !valid {
+            return Err(invalid());
+        }
+    }
+    match config.remove("socket") {
+        Some(toml::Value::String(socket)) => Ok(Some(socket)),
+        None => Ok(None),
+        _ => Err(invalid()),
+    }
+}
+
+async fn config_bytes(
+    file: &dyn RemoteRead,
+    expected: RemoteMetadata,
+    len: u64,
+) -> Result<Vec<u8>, ExecError> {
+    let invalid = || unavailable("the Herdr socket configuration changed while being read");
+    let actual = file.snapshot_metadata().await.map_err(|_| invalid())?;
+    if actual != expected || file.chunk() == 0 {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    while (bytes.len() as u64) < len {
+        let offset = bytes.len() as u64;
+        let count = u32::try_from(len - offset)
+            .unwrap_or(u32::MAX)
+            .min(file.chunk());
+        let part = file.read(offset, count).await.map_err(|_| invalid())?;
+        if part.len() != count as usize {
+            return Err(invalid());
+        }
+        bytes.extend_from_slice(&part);
+    }
+    if file.snapshot_metadata().await.map_err(|_| invalid())? != actual {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+fn owned_socket(entry: &RemoteMetadata, uid: u32) -> bool {
+    entry.kind == EntryKind::Other
+        && entry.owner == Some(uid)
+        && entry.mode.is_some_and(|mode| mode & 0o170_000 == 0o140_000)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply<T> {
+    jsonrpc: String,
+    id: u32,
+    result: T,
+}
+
+async fn rpc<T: DeserializeOwned>(
+    stream: &mut TerminalStream,
+    id: u32,
+    request: &str,
+    limit: usize,
+) -> Result<T, ExecError> {
+    let closed = || unavailable(CLOSED);
+    stream
+        .input
+        .send(TerminalInput::Data(request.as_bytes().to_vec()))
+        .await
+        .map_err(|_| closed())?;
+    let mut reply = Vec::new();
+    while let Some(TerminalEvent::Output(chunk)) = stream.events.recv().await {
+        if chunk.len() > limit - reply.len() {
+            return Err(unavailable("the Herdr reply exceeded its output limit"));
+        }
+        if let Some(end) = chunk.iter().position(|byte| *byte == b'\n') {
+            if end + 1 != chunk.len() {
+                return Err(unavailable(
+                    "the Herdr socket sent an unexpected extra message",
+                ));
+            }
+            reply.extend_from_slice(&chunk[..end]);
+            let invalid = || unavailable("the Herdr socket sent an invalid reply");
+            let reply: Reply<T> = serde_json::from_slice(&reply).map_err(|_| invalid())?;
+            return if reply.jsonrpc == "2.0" && reply.id == id {
+                Ok(reply.result)
+            } else {
+                Err(invalid())
+            };
+        }
+        reply.extend(chunk);
+    }
+    Err(closed())
+}
+
+#[derive(Deserialize)]
+struct Hello {
+    generation: u32,
+    version: String,
+    framed: bool,
+    core: Core,
+}
+
+#[derive(Deserialize)]
+struct Core {
+    id: String,
+}
+
+impl Hello {
+    fn instance(&self) -> Result<RuntimeInstance, ExecError> {
+        if self.generation != 1 || self.framed || !supported_version(&self.version) {
+            return Err(unavailable(
+                "the Herdr core needs a supported protocol and version",
+            ));
+        }
+        RuntimeInstance::herdr(&self.core.id)
+            .map_err(|_| unavailable("the Herdr core identity could not be verified"))
+    }
+}
+
+fn supported_version(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let number = |part: &str| {
+        if part.len() > 1 && part.starts_with('0')
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            None
+        } else {
+            part.parse::<u32>().ok()
+        }
+    };
+    matches!(
+        (parts.next().and_then(number), parts.next().and_then(number), parts.next().and_then(number), parts.next()),
+        (Some(major), Some(minor), Some(patch), None) if (major, minor, patch) >= (0, 1, 22)
+    )
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    terminals: Vec<Terminal>,
+}
+
+#[derive(Deserialize)]
+struct Terminal {
+    address: String,
+    created_ms: u64,
+    name: Option<String>,
+    cwd: String,
+    labels: BTreeMap<String, String>,
+    state: String,
+}
+
+impl Listing {
+    fn sessions(
+        self,
+        host: &HostId,
+        instance: &RuntimeInstance,
+    ) -> Result<Vec<HerdrSession>, ExecError> {
+        if self.terminals.len() > MAX_SESSIONS {
+            return Err(unavailable("the Herdr listing contained too many sessions"));
+        }
+        let invalid = || unavailable("the Herdr session identities could not be verified");
+        let mut seen = HashSet::new();
+        let mut sessions = Vec::new();
+        for terminal in self.terminals {
+            // A core can relay other machines' terminals. Their IDs belong to their own cores.
+            if let Some((machine, address)) = terminal.address.split_once('/') {
+                if machine.is_empty() || !terminal_id(address) {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            if terminal.state != "live" || !terminal_id(&terminal.address) {
+                return Err(invalid());
+            }
+            let id = RuntimeId::parse(&terminal.address).map_err(|_| invalid())?;
+            if !seen.insert(id.clone()) {
+                return Err(invalid());
+            }
+            sessions.push(HerdrSession {
+                key: SessionKey::new(HostRef::Saved(host.clone()), instance.clone(), id),
+                created_ms: terminal.created_ms,
+                name: terminal.name,
+                cwd: Some(terminal.cwd),
+                labels: terminal.labels,
+                state: terminal.state,
+            });
+        }
+        Ok(sessions)
+    }
+}
+
+fn terminal_id(address: &str) -> bool {
+    address.strip_prefix('t').is_some_and(|id| {
+        !id.starts_with('0')
+            && id.bytes().all(|byte| byte.is_ascii_digit())
+            && id.parse::<u64>().is_ok()
+    })
+}
+
+fn unavailable(reason: &str) -> ExecError {
+    ExecError::Unreachable(reason.into())
+}
+
+#[cfg(test)]
+mod tests;

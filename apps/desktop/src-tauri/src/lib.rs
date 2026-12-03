@@ -12,6 +12,8 @@ mod files;
 mod fill;
 mod forwards;
 mod history;
+mod host_links;
+mod host_opens;
 mod hosts;
 mod import;
 mod ipc;
@@ -53,7 +55,6 @@ use tauminus_store::{
 };
 use tauri::Manager;
 use tauri::webview::PageLoadEvent;
-use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 /// Typed command registry. The same builder serves IPC at runtime and
@@ -66,7 +67,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         commands::session_write,
         fill::session_fill_offer,
         fill::session_fill_password,
-        tmux::tmux_open,
+        tmux::tmux_open::<tauri::Wry>,
         tmux::tmux_pane_attach,
         tmux::tmux_new_window,
         tmux::tmux_detach,
@@ -77,12 +78,19 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         zmodem::zmodem_reveal,
         commands::session_write_bytes,
         commands::session_resize,
-        commands::session_probe,
         commands::session_acknowledge,
         commands::session_close,
         ssh::ssh_open,
         ssh::ssh_prompt_reply,
+        host_opens::host_open_begin,
+        host_opens::host_open_cancel,
         hosts::hosts_list,
+        host_links::link_status,
+        host_links::link_status_release,
+        host_links::link_reconnect,
+        host_links::link_cancel,
+        host_links::link_disable,
+        host_links::link_wake,
         hosts::host_save,
         hosts::host_duplicate,
         hosts::host_move,
@@ -402,14 +410,14 @@ fn manage_projects<R: tauri::Runtime>(
     home: Option<&std::path::Path>,
     connections: Arc<tauminus_app::Connections>,
     vault: Arc<Vault>,
-) {
+) -> Option<Arc<tauminus_app::SshHosts>> {
     let hosts = match &*app.state::<hosts::Hosts>() {
         hosts::Hosts::Ready(book) => Arc::clone(book),
         hosts::Hosts::Unavailable(reason) => {
             app.manage(projects::ProjectsState::Unavailable(format!(
                 "the saved hosts could not be read: {reason}"
             )));
-            return;
+            return None;
         }
     };
     let family = if cfg!(windows) {
@@ -434,9 +442,11 @@ fn manage_projects<R: tauri::Runtime>(
         },
         gate: app.state::<sync::Gate>().inner().clone(),
     });
+    let saved = Arc::new(tauminus_app::SshHosts::new(logins, connections));
+    app.manage(Arc::clone(&saved));
     let access = Arc::new(tauminus_app::Routed {
         local: Arc::new(LocalHost::new()),
-        saved: Arc::new(tauminus_app::SshHosts::new(logins, connections)),
+        saved: Arc::clone(&saved),
     });
     let opened = tauri::async_runtime::block_on(tauminus_app::Projects::open(
         store,
@@ -453,6 +463,7 @@ fn manage_projects<R: tauri::Runtime>(
             projects::ProjectsState::Unavailable(e.to_string())
         }
     });
+    Some(saved)
 }
 
 /// Builds every adapter and use case and hands them to Tauri as state. The
@@ -545,14 +556,15 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     };
     app.manage(fill::FillState(fill));
     remove_retired_ai_settings(&config_dir);
-    manage_sync(
+    let saved_access = manage_sync(
         app,
         &vault,
         &config_dir,
         &trust,
         home.as_deref(),
-        connections,
+        Arc::clone(&connections),
     );
+    host_links::manage(app, connections, Arc::clone(&vault), saved_access);
     app.manage(vault);
     let local = ssh::local_user().unwrap_or_default();
     app.manage(hosts::SshConfig(
@@ -643,7 +655,7 @@ fn manage_sync<R: tauri::Runtime>(
     trust: &Result<Arc<tauminus_app::trust::Trust>, String>,
     home: Option<&std::path::Path>,
     connections: Arc<tauminus_app::Connections>,
-) {
+) -> Option<Arc<tauminus_app::SshHosts>> {
     let snippets = match &*app.state::<snippets::Snippets>() {
         snippets::Snippets::Ready(book) => Some(Arc::clone(book)),
         snippets::Snippets::Unavailable(_) => None,
@@ -653,7 +665,7 @@ fn manage_sync<R: tauri::Runtime>(
         snippets.clone(),
         Arc::clone(vault),
     ));
-    manage_projects(app, config_dir, home, connections, Arc::clone(vault));
+    let saved = manage_projects(app, config_dir, home, connections, Arc::clone(vault));
     let projects = match &*app.state::<projects::ProjectsState>() {
         projects::ProjectsState::Ready(book) => Ok(Arc::clone(book)),
         projects::ProjectsState::Unavailable(reason) => Err(reason.clone()),
@@ -679,6 +691,7 @@ fn manage_sync<R: tauri::Runtime>(
     let state = sync::SyncState::new(service);
     sync::schedule(&state);
     app.manage(state);
+    saved
 }
 
 /// The session kinds that reach other machines: serial ports, Telnet,
@@ -703,11 +716,11 @@ fn manage_terminals<R: tauri::Runtime>(
         ))),
         Arc::clone(sessions),
     ));
-    app.manage(Arc::new(tauminus_app::TmuxSessions::new(
-        Arc::clone(&connector),
-        Arc::clone(sessions),
-    )));
+    app.manage(Arc::new(tauminus_app::TmuxSessions::new(Arc::clone(
+        sessions,
+    ))));
     app.manage(SshSessions::new(connector, Arc::clone(sessions)));
+    app.manage(host_opens::PendingOpens::default());
 }
 
 /// Deletes `ai.json`, the settings file of the retired AI assistant. A
@@ -794,6 +807,9 @@ pub fn run() -> anyhow::Result<()> {
                     }
                     if let tauri::WindowEvent::Focused(focused) = event {
                         handle.state::<notices::Notices>().set_focused(*focused);
+                        handle
+                            .state::<Arc<host_links::SavedLinks>>()
+                            .focus(*focused);
                     }
                     if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
                         paths,
@@ -821,11 +837,10 @@ pub fn run() -> anyhow::Result<()> {
                 // First, so an open that is still resolving registers nothing.
                 previews.page_reloaded();
                 tauri::async_runtime::spawn(async move { previews.close_retired().await });
-                webview.state::<Arc<ssh::PromptBroker>>().cancel_all();
-                let closed = webview.state::<Arc<SessionManager>>().close_all();
-                if closed > 0 {
-                    info!(closed, "page reloaded; closed orphaned sessions");
-                }
+                webview
+                    .state::<Arc<host_links::SavedLinks>>()
+                    .clear_streams();
+                host_opens::page_reloaded(webview);
             }
         })
         .run(tauri::generate_context!())?;

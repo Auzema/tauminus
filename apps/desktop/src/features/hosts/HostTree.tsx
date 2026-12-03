@@ -141,6 +141,7 @@ export interface HostTreeProps {
   /** A reveal asked for a tab that has no row. */
   onRevealMissed?: (tabId: string) => void;
   renderHostMenu: (host: HostNode, menu: MenuPresentation) => ReactNode;
+  renderHostStatus?: (host: HostNode, descriptionId: string) => ReactNode;
   renderProjectMenu?: (project: ProjectView, host: HostNode, menu: MenuPresentation) => ReactNode;
   renderTabMenu?: (tabId: string, menu: MenuPresentation, rename: () => void) => ReactNode;
   onRenameTab?: (id: string, name: string, unchanged: boolean) => void;
@@ -217,6 +218,7 @@ export function HostTree({
   onRevealStart = noop,
   onRevealMissed = noop,
   renderHostMenu,
+  renderHostStatus,
   renderProjectMenu,
   renderTabMenu,
   onRenameTab,
@@ -547,20 +549,27 @@ export function HostTree({
       consumeSuppressedClick: drag.consumeSuppressedClick,
     };
     switch (row.kind) {
-      case "host":
+      case "host": {
+        const statusId = `${noteId}-status`;
+        const status = renderHostStatus?.(row.host, statusId);
         items.push(
           <HostRow
             key={row.key}
             {...common}
             row={row}
-            description={row.host.gone && note(`${noteId}-gone`, row.host.gone)}
+            description={describedBy(
+              row.host.gone && note(`${noteId}-gone`, row.host.gone),
+              status ? statusId : undefined,
+            )}
             localOs={localOs}
             addProject={addProject}
             menu={renderHostMenu}
+            status={status}
             onToggle={() => tree.toggle(row.key)}
           />,
         );
         break;
+      }
       case "project": {
         // Marks say what a closed tab list holds; an open one shows it.
         const herdr = !row.open && row.project.origin.kind === "herdr";
@@ -921,6 +930,7 @@ function HostRow({
   localOs,
   addProject,
   menu,
+  status,
   onToggle,
   ...rest
 }: RowProps & {
@@ -930,6 +940,7 @@ function HostRow({
   /** Whether the row offers Add project; off while the projects are not in. */
   addProject: boolean;
   menu: HostTreeProps["renderHostMenu"];
+  status: ReactNode;
   onToggle: () => void;
 }) {
   const { host } = row;
@@ -972,13 +983,14 @@ function HostRow({
           prod
         </Pill>
       )}
-      {host.saved && (
-        <span
-          aria-hidden="true"
-          data-status="unknown"
-          className="size-1.5 shrink-0 rounded-full bg-faint"
-        />
-      )}
+      {status ??
+        (host.saved && (
+          <span
+            aria-hidden="true"
+            data-status="unknown"
+            className="size-1.5 shrink-0 rounded-full bg-faint"
+          />
+        ))}
     </Item>
   );
 }

@@ -12,7 +12,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::ports::{Answer, BoxFuture, ConnectError, Credentials, Prompt, Prompter};
-use tauminus_app::{Forwards, Login, LoginError, SshOpenError, SshSessions};
+use tauminus_app::{
+    Connections, Forwards, Login, LoginError, SessionManager, SshOpenError, SshSessions,
+};
 use tauminus_domain::{
     AuthMethod, AuthOptions, Endpoint, HostId, HostName, HostRef, IdentityAgent, OsFamily,
     ProjectId, Route, SshTarget, UserName,
@@ -22,6 +24,7 @@ use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
+use crate::host_opens::{HostOpenKind, PendingOpens, check_saved_host, parse_host};
 use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
 };
@@ -502,10 +505,11 @@ impl From<SshOpenError> for CommandError {
                 let code = match &error {
                     ConnectError::HostKeyChanged { .. } => ErrorCode::HostKeyChanged,
                     ConnectError::HostKeyRevoked { .. } => ErrorCode::HostKeyRevoked,
-                    ConnectError::HostKeyRejected { .. } | ConnectError::Cancelled => {
-                        ErrorCode::Cancelled
-                    }
+                    ConnectError::HostKeyRejected { .. }
+                    | ConnectError::Cancelled
+                    | ConnectError::LoginChanged => ErrorCode::Cancelled,
                     ConnectError::AuthFailed { .. } => ErrorCode::AuthFailed,
+                    ConnectError::HostDisabled => ErrorCode::NotAllowed,
                     ConnectError::Secret(_) => ErrorCode::SecretUnavailable,
                     ConnectError::Resolve { .. }
                     | ConnectError::Refused { .. }
@@ -556,10 +560,9 @@ pub(crate) async fn ssh_open(
 )]
 pub(crate) async fn host_connect<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
-    ssh: State<'_, SshSessions>,
-    broker: State<'_, Arc<PromptBroker>>,
-    hosts: State<'_, crate::hosts::Hosts>,
     id: String,
+    attempt: u32,
+    plain: Option<bool>,
     size: GridSize,
     project: Option<String>,
     on_output: Channel<OutputChunk>,
@@ -567,34 +570,61 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
     on_prompt: Channel<PromptRequest>,
 ) -> Result<SessionHandle, CommandError> {
     use tauri::Manager as _;
-    let vault = app.state::<Arc<tauminus_app::vault::Vault>>();
+    let host = parse_host(&id)?;
+    let opens = app.state::<PendingOpens>();
+    let opening = opens.claim(attempt, &host, HostOpenKind::Shell)?;
+    let size = size.try_into()?;
+    let connections = app.state::<Arc<Connections>>();
     let gate = app.state::<crate::sync::Gate>();
     let forwards = app.state::<Arc<Forwards>>();
-    // Before resolving: an edit that moves the host from here on voids
-    // the rules that would start with it on what was resolved.
-    let mark = HostId::parse(&id)
-        .ok()
-        .map(|host| forwards.host_mark(&host));
-    let login = login(&hosts, &vault, &gate, &id).await?;
-    let project_login = project
-        .as_deref()
-        .map(|id| login_in_project(&app.state::<ProjectsState>(), &login, id))
-        .transpose()?;
-    let prompter = prompter(&broker, on_prompt);
-    let sink = ChannelSink {
-        output: on_output,
-        exit: on_exit,
-    };
-    let session = ssh
-        .open_saved(
-            project_login.as_ref().unwrap_or(&login),
-            size.try_into()?,
-            sink,
-            Arc::clone(&prompter),
+    let hosts = app.state::<crate::hosts::Hosts>();
+    let vault = app.state::<Arc<tauminus_app::vault::Vault>>();
+    let broker = app.state::<Arc<PromptBroker>>();
+    let ssh = app.state::<SshSessions>();
+    let sessions = app.state::<Arc<SessionManager>>();
+    let links = app.state::<Arc<crate::host_links::SavedLinks>>();
+    let monitor = crate::host_links::start_after_open(&hosts, &links, &host).await;
+    let (session, login, mark, prompter) = opening
+        .run(
+            async {
+                check_saved_host(&hosts, &host).await?;
+                let dial = connections
+                    .reserve_dial(&host)
+                    .await
+                    .map_err(SshOpenError::from)?;
+                let mark = forwards.host_mark(&host);
+                let mut login = login(&hosts, &vault, &gate, &id).await?;
+                if plain == Some(true) {
+                    login.target.session.tmux = None;
+                }
+                let project_login = project
+                    .as_deref()
+                    .map(|id| login_in_project(&app.state::<ProjectsState>(), &login, id))
+                    .transpose()?;
+                let prompter = prompter(&broker, on_prompt);
+                let sink = ChannelSink {
+                    output: on_output,
+                    exit: on_exit,
+                };
+                let session = ssh
+                    .open_saved(
+                        dial,
+                        project_login.as_ref().unwrap_or(&login),
+                        size,
+                        sink,
+                        Arc::clone(&prompter),
+                    )
+                    .await?;
+                Ok((session, login, mark, prompter))
+            },
+            |(session, ..)| {
+                let _ = sessions.close(*session);
+            },
         )
         .await?;
-    if let Some(mark) = mark {
-        crate::forwards::start_with_host(&hosts, &gate, &forwards, login, mark, prompter);
+    crate::forwards::start_with_host(&hosts, &gate, &forwards, login, mark, prompter);
+    if let Some(monitor) = monitor {
+        let _ = monitor.await;
     }
     SessionHandle::try_from(session)
 }
@@ -639,6 +669,8 @@ pub(crate) async fn login(
             LoginError::Name(error) => invalid(&error),
         })?;
     // After the read: a sync that saved what was read noted it first.
+    let revisions = gate.sign_in_changes(&id, login.identity.as_ref());
+    let login = login.with_sign_in_sources(revisions);
     gate.check(hosts, &id).await?;
     Ok(login)
 }

@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use sha2::{Digest, Sha256};
 use tauminus_app::ports::{
-    BoxFuture, CopyMeta, EntryKind, HostCopy, RemoteEntry, RemoteRead, RemoteWrite, SftpError,
+    BoxFuture, CopyMeta, EntryKind, HostCopy, RemoteEntry, RemoteMetadata, RemoteRead, RemoteWrite,
+    SftpError,
 };
 use tauminus_domain::{Source, Start, copy_mode, plan, remote_join, remote_parent};
 
@@ -65,6 +66,18 @@ struct Reader {
     entry: RemoteEntry,
 }
 
+impl Reader {
+    async fn attributes(&self) -> Result<FileAttributes, SftpError> {
+        Ok(self
+            .sftp
+            .raw
+            .fstat(self.handle.as_str())
+            .await
+            .map_err(server_error)?
+            .attrs)
+    }
+}
+
 impl RemoteRead for Reader {
     fn entry(&self) -> &RemoteEntry {
         &self.entry
@@ -105,13 +118,7 @@ impl RemoteRead for Reader {
 
     fn fstat(&self) -> BoxFuture<'_, Result<RemoteEntry, SftpError>> {
         Box::pin(async move {
-            let attrs = self
-                .sftp
-                .raw
-                .fstat(self.handle.as_str())
-                .await
-                .map_err(server_error)?
-                .attrs;
+            let attrs = self.attributes().await?;
             if attrs.size.is_none() {
                 return Err(SftpError::Server(
                     "the source host does not report the file size".into(),
@@ -121,6 +128,10 @@ impl RemoteRead for Reader {
             entry.kind = self.entry.kind;
             Ok(entry)
         })
+    }
+
+    fn snapshot_metadata(&self) -> BoxFuture<'_, Result<RemoteMetadata, SftpError>> {
+        Box::pin(async move { Ok(crate::sftp::snapshot_metadata(&self.attributes().await?)) })
     }
 
     fn close(&self) -> BoxFuture<'_, ()> {

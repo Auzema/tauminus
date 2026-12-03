@@ -1727,9 +1727,19 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
     .unwrap();
     target.session.tmux = Some(tauminus_domain::TmuxSession::parse("work").unwrap());
 
-    let mut first = client
+    let connection = client
         .connector
-        .connect(&target, SIZE(), prompter(&ScriptedPrompter::trust()))
+        .connection(
+            &target,
+            prompter(&ScriptedPrompter::trust()),
+            Arc::default(),
+            false,
+        )
+        .await
+        .unwrap();
+    let link = connection.link().unwrap();
+    let mut first = connection
+        .open_shell(SIZE(), &target.session)
         .await
         .unwrap();
     // Typed only once tmux has drawn its screen: tmux 3.2 drops what
@@ -1742,21 +1752,18 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
         .await
         .unwrap();
     output_until(&mut first, "MARK-42").await;
-    // A probe of a live link changes nothing.
-    first.terminator.probe();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    first
-        .input
-        .send(TerminalInput::Text("echo LIVE-$((1+1))\r".into()))
-        .await
-        .unwrap();
-    output_until(&mut first, "LIVE-2").await;
-
+    let live = tokio::time::timeout(Duration::from_secs(5), link.ping()).await;
+    assert_eq!(live, Ok(true));
     proxy.set_cut(true);
     let cut_at = std::time::Instant::now();
-    // As on waking: the app probes, and the dead link is found within the
-    // probe's deadline, long before the network returns.
-    first.terminator.probe();
+    // The link-level probe remains pending across the cut. The host supervisor
+    // gives the probe a deadline before retiring that transport.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), link.ping())
+            .await
+            .is_err()
+    );
+    link.disconnect();
     let lost = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             match first.events.recv().await {
@@ -1832,10 +1839,9 @@ async fn a_server_that_drops_before_its_banner_is_unreachable_not_broken() {
     assert!(matches!(error, ConnectError::Io(_)), "{error:?}");
 }
 
-/// A probe while output backs up: the answer waits behind megabytes the
-/// pane has not read yet, and the session is not lost for it.
+/// A slow pane can resume and shut down the shell after output backs up.
 #[tokio::test]
-async fn a_probe_behind_unread_output_does_not_lose_a_live_link() {
+async fn unread_output_does_not_lose_a_live_shell() {
     let Some(sshd_bin) = sshd_binary() else {
         return;
     };
@@ -1859,8 +1865,7 @@ async fn a_probe_behind_unread_output_does_not_lose_a_live_link() {
         .await
         .unwrap();
     output_until(&mut stream, "flood\r\nflood").await;
-    stream.terminator.probe();
-    // The pane stops reading for longer than the probe's deadline.
+    // The pane stops reading long enough for the shell's output to back up.
     tokio::time::sleep(Duration::from_secs(6)).await;
     let read = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
@@ -1896,4 +1901,320 @@ async fn a_probe_behind_unread_output_does_not_lose_a_live_link() {
         matches!(ended, Some(TerminalEvent::Exited { .. })),
         "{ended:?}"
     );
+}
+
+struct PrivateTmux {
+    program: std::path::PathBuf,
+    sockets: std::path::PathBuf,
+}
+impl PrivateTmux {
+    fn command(&self) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command
+            .args(["-f", "/dev/null", "-L", "default"])
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .env("TMUX_TMPDIR", &self.sockets);
+        command
+    }
+
+    async fn run(&self, args: &[&str]) {
+        let output = tokio::process::Command::from(self.command())
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+impl Drop for PrivateTmux {
+    fn drop(&mut self) {
+        let _ = self
+            .command()
+            .arg("kill-server")
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[tokio::test]
+async fn explicit_tmux_restore_attaches_only_the_configured_existing_session() {
+    use tauminus_app::ports::{BoxFuture, SinkClosed};
+    use tauminus_app::{
+        Connections, LiveKey, Login, LoginSource, SessionConfig, SessionManager, SshHosts,
+        TmuxError, TmuxSessions, TopologyEvent, TopologySink,
+    };
+    use tauminus_domain::{HostId, TmuxSession};
+
+    struct NoBackground;
+    impl LoginSource for NoBackground {
+        fn login<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
+            Box::pin(async { Err("the verification must use the private lease".into()) })
+        }
+
+        fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+            Box::pin(async { Err("the verification must use the private lease".into()) })
+        }
+    }
+
+    struct NoTopology;
+    impl TopologySink for NoTopology {
+        fn send(&self, _: TopologyEvent) -> Result<(), SinkClosed> {
+            Ok(())
+        }
+    }
+
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let Some(program) = which("tmux") else {
+        assert!(
+            std::env::var_os("CI").is_none() || !cfg!(target_os = "linux"),
+            "CI needs tmux"
+        );
+        return;
+    };
+    let client = Client::new("");
+    let sockets = client.scratch.path("tmux-restore");
+    std::fs::create_dir(&sockets).unwrap();
+    let isolated = PrivateTmux { program, sockets };
+    let key = client.user_key("id", "");
+    let sshd = Sshd::start(
+        &sshd_bin,
+        &[&client.scratch.path("id.pub")],
+        None,
+        SshdOptions {
+            extra: vec![format!("SetEnv TMUX_TMPDIR={}", isolated.sockets.display())],
+            ..SshdOptions::default()
+        },
+    );
+    let mut target = target(sshd.endpoint(), vec![], Route::Direct, key_auth(&[key]));
+    target.session.tmux = Some(TmuxSession::parse("work").unwrap());
+    let host = HostId::parse("restore-host").unwrap();
+    let login = Login::new(host.clone(), target, None, Arc::default());
+    let connections = Arc::new(Connections::new(Arc::new(client.connector)));
+    let access = SshHosts::new(Arc::new(NoBackground), Arc::clone(&connections));
+    let tmux = TmuxSessions::new(Arc::new(SessionManager::new(SessionConfig::default())));
+    let attach = || async {
+        tmux.open_existing(
+            connections.reserve_dial(&host).await.unwrap(),
+            &login,
+            SIZE(),
+            prompter(&ScriptedPrompter::trust()),
+            NoTopology,
+            &access,
+        )
+        .await
+    };
+
+    assert!(matches!(
+        attach().await,
+        Err(TmuxError::AttachUnavailable(_))
+    ));
+    assert_eq!(std::fs::read_dir(&isolated.sockets).unwrap().count(), 0);
+    isolated
+        .run(&["new-session", "-d", "-s", "work-other"])
+        .await;
+    assert!(matches!(
+        attach().await,
+        Err(TmuxError::AttachUnavailable(_))
+    ));
+
+    isolated
+        .run(&["new-session", "-d", "-s", "work", "-n", "editor"])
+        .await;
+    isolated
+        .run(&["new-window", "-t", "work:", "-n", "logs"])
+        .await;
+    let opened = attach().await.unwrap();
+    let names = opened
+        .windows
+        .iter()
+        .map(|window| window.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["editor", "logs"]);
+    tmux.detach(opened.control).unwrap();
+}
+
+/// A login to a scratch sshd that forwards Unix sockets and serves SFTP.
+async fn forwarding_login(
+    client: &Client,
+    sshd_bin: &std::path::Path,
+) -> (Sshd, Arc<dyn tauminus_app::ports::SshConnection>) {
+    let key = client.user_key("id", "");
+    let sshd = Sshd::start(
+        sshd_bin,
+        &[&client.scratch.path("id.pub")],
+        None,
+        SshdOptions {
+            extra: vec![
+                "AllowStreamLocalForwarding yes".into(),
+                "Subsystem sftp internal-sftp".into(),
+            ],
+            ..SshdOptions::default()
+        },
+    );
+    let target = target(sshd.endpoint(), vec![], Route::Direct, key_auth(&[key]));
+    let connection = client
+        .connector
+        .connection(
+            &target,
+            prompter(&ScriptedPrompter::trust()),
+            Arc::default(),
+            false,
+        )
+        .await
+        .unwrap();
+    (sshd, connection)
+}
+
+/// Replies `pong` to the first line it reads on each connection.
+fn ponging_socket(path: &std::path::Path) -> std::thread::JoinHandle<()> {
+    use std::io::{BufRead, Write};
+    let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(1) {
+            let mut stream = stream.unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            stream.write_all(format!("pong {line}").as_bytes()).unwrap();
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_direct_streamlocal_channel_reaches_an_existing_unix_socket() {
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let (_sshd, connection) = forwarding_login(&client, &sshd_bin).await;
+    let socket = client.scratch.path("herdr.sock");
+    let server = ponging_socket(&socket);
+
+    let mut stream = connection
+        .open_streamlocal(socket.to_str().unwrap())
+        .await
+        .unwrap();
+    stream
+        .input
+        .send(TerminalInput::Data(b"ping\n".to_vec()))
+        .await
+        .unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut reply = Vec::new();
+        while let Some(TerminalEvent::Output(chunk)) = stream.events.recv().await {
+            reply.extend(chunk);
+            if reply.ends_with(b"\n") {
+                break;
+            }
+        }
+        reply
+    })
+    .await
+    .expect("the socket answers in time");
+    assert_eq!(String::from_utf8_lossy(&reply), "pong ping\n");
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn a_stale_or_missing_unix_socket_never_delivers_bytes() {
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let (_sshd, connection) = forwarding_login(&client, &sshd_bin).await;
+    let stale = client.scratch.path("stale.sock");
+    drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+    let missing = client.scratch.path("missing.sock");
+    for path in [stale, missing] {
+        // The server may refuse the open or accept it and close at once.
+        let Ok(mut stream) = connection.open_streamlocal(path.to_str().unwrap()).await else {
+            continue;
+        };
+        let _ = stream
+            .input
+            .send(TerminalInput::Data(b"ping\n".to_vec()))
+            .await;
+        let ended = tokio::time::timeout(Duration::from_secs(10), async {
+            match stream.events.recv().await {
+                Some(TerminalEvent::Output(chunk)) => panic!("a dead socket sent {chunk:?}"),
+                Some(TerminalEvent::Exited { .. } | TerminalEvent::Lost) | None => {}
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "the stream for {path:?} never ended");
+    }
+}
+
+#[tokio::test]
+async fn sftp_snapshot_metadata_tells_missing_from_present_without_following_links() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use tauminus_app::ports::EntryKind;
+
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let (_sshd, connection) = forwarding_login(&client, &sshd_bin).await;
+    let sftp = connection.open_sftp().await.unwrap();
+    let uid = std::fs::metadata(client.scratch.path("id")).unwrap().uid();
+    let remote = |name: &str| client.scratch.path(name).to_str().unwrap().to_owned();
+
+    let file = client.scratch.path("journal");
+    std::fs::write(&file, b"12345").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let found = sftp
+        .snapshot_metadata(&remote("journal"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.kind, EntryKind::File);
+    assert_eq!(found.owner, Some(uid));
+    assert_eq!(found.len, Some(5));
+    assert_eq!(found.mode.map(|mode| mode & 0o7777), Some(0o600));
+
+    let dir = sftp.snapshot_metadata(&remote("")).await.unwrap().unwrap();
+    assert_eq!(dir.kind, EntryKind::Dir);
+
+    let _listener =
+        std::os::unix::net::UnixListener::bind(client.scratch.path("herdr.sock")).unwrap();
+    let socket = sftp
+        .snapshot_metadata(&remote("herdr.sock"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(socket.kind, EntryKind::Other);
+    assert_eq!(socket.mode.map(|mode| mode & 0o170_000), Some(0o140_000));
+
+    symlink(&file, client.scratch.path("link")).unwrap();
+    let link = sftp
+        .snapshot_metadata(&remote("link"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(link.kind, EntryKind::File, "a link is not followed");
+
+    assert_eq!(
+        sftp.snapshot_metadata(&remote("absent")).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        sftp.snapshot_metadata(&remote("absent/child"))
+            .await
+            .unwrap(),
+        None
+    );
+    // Only an explicit missing-file status is absence: a refusal is an error.
+    if uid != 0 {
+        let sealed = client.scratch.path("sealed");
+        std::fs::create_dir(&sealed).unwrap();
+        std::fs::write(sealed.join("inner"), b"").unwrap();
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = sftp.snapshot_metadata(&remote("sealed/inner")).await;
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(denied.is_err(), "{denied:?}");
+    }
 }

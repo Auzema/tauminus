@@ -7,7 +7,7 @@ import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
 import { ConnectFailure } from "./ConnectFailure.tsx";
-import type { CompletionState, TerminalController } from "./controller.ts";
+import type { CompletionState, TerminalController, TerminalStatus } from "./controller.ts";
 import { GuardQuestion } from "./GuardQuestion.tsx";
 import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
 
@@ -41,6 +41,7 @@ export function TerminalView({
   const completion = useSyncExternalStore(controller.subscribe, controller.getCompletion);
   const receive = useSyncExternalStore(controller.subscribe, controller.getZmodem);
   const remote = controller.spec.kind !== "local";
+  const reattach = controller.spec.kind === "tmux" && controller.spec.reattach !== undefined;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -72,16 +73,7 @@ export function TerminalView({
           Connecting to {controller.defaultTitle}…
         </output>
       )}
-      {status.kind === "reconnecting" && (
-        <Reconnecting
-          target={controller.defaultTitle}
-          attempt={status.attempt}
-          retryAt={status.retryAt}
-          queued={status.queued === true}
-          onNow={() => controller.reconnectNow()}
-          onStop={() => controller.stopReconnecting()}
-        />
-      )}
+      {status.kind === "cached" && <CachedPane status={status} controller={controller} />}
       {status.kind === "exited" && (
         <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-muted">
           {remote ? "Connection closed" : "Process exited"}
@@ -89,11 +81,21 @@ export function TerminalView({
         </output>
       )}
       {status.kind === "failed" &&
-        (remote ? (
+        (controller.spec.kind === "unavailable" && controller.openFresh ? (
+          <div className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs">
+            <output className="min-w-0 flex-1">{status.message}</output>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+              New terminal
+            </button>
+          </div>
+        ) : remote ? (
           <ConnectFailure
             target={controller.defaultTitle}
             code={status.code}
             message={status.message}
+            docked={reattach || status.afterLoss === true}
+            reattach={reattach}
+            {...(reattach && controller.openFresh ? { onOpenFresh: controller.openFresh } : {})}
             onRetry={() => controller.retry()}
             {...(onUnlockVault ? { onUnlockVault } : {})}
             {...(onReview
@@ -295,49 +297,84 @@ function names(list: string[], more: number): string {
   return more > 0 ? `${list.join(", ")} and ${more} more` : list.join(", ");
 }
 
-/** The connection is gone; a new one is tried, counting down to it. */
-function Reconnecting({
-  target,
-  attempt,
-  retryAt,
-  queued,
-  onNow,
-  onStop,
+/** A cached screen and its supervised host state. */
+function CachedPane({
+  status,
+  controller,
 }: {
-  target: string;
-  attempt: number;
-  retryAt: number;
-  queued: boolean;
-  onNow: () => void;
-  onStop: () => void;
+  status: Extract<TerminalStatus, { kind: "cached" }>;
+  controller: TerminalController;
 }) {
-  // `retryAt` is wall-clock time (`Date.now()`), so `now` must be too:
-  // `performance.now()` counts from page load and puts the try decades away.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  const seconds = Math.max(0, Math.ceil((retryAt - now) / 1000));
+  const notice = status.error ?? cachedConnectionText(status.link);
+  const link = status.link;
+  const canOpen = link?.kind !== "disabled" && link?.kind !== "removed";
+  const retrying =
+    link?.kind === "connecting" ||
+    link?.kind === "syncing" ||
+    link?.kind === "reconnecting" ||
+    (link?.kind === "needsAttention" && link.retryAtMs !== null);
   return (
-    <output
-      data-testid="reconnecting"
-      className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
+    <div
+      data-testid="cached-terminal"
+      className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
     >
-      <span className="min-w-0 flex-1">
-        Connection to {target} lost.{" "}
-        {queued
-          ? "Waiting for other panes of this host to connect first."
-          : `Connecting again ${seconds > 0 ? `in ${seconds} s` : "now"}${attempt > 1 ? ` (try ${attempt})` : ""}.`}
-      </span>
-      <button type="button" className="btn btn-ghost btn-xs" onClick={onNow}>
-        Reconnect now
-      </button>
-      <button type="button" className="btn btn-ghost btn-xs" onClick={onStop}>
-        Stop
-      </button>
-    </output>
+      <output className="min-w-0 flex-1">
+        Cached since {new Date(status.since).toLocaleTimeString()}. {notice}
+      </output>
+      {link && canOpen && link.kind !== "connecting" && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs"
+          onClick={() => controller.reconnectNow()}
+        >
+          Reconnect host
+        </button>
+      )}
+      {retrying && (
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs"
+          onClick={() => controller.stopReconnecting()}
+        >
+          Cancel reconnect
+        </button>
+      )}
+      {controller.openFresh && canOpen && (
+        <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
+          New terminal
+        </button>
+      )}
+    </div>
   );
+}
+
+function nextTry(time: number | null): string {
+  return time === null ? "" : ` Next try at ${new Date(time).toLocaleTimeString()}.`;
+}
+
+function cachedConnectionText(link: Extract<TerminalStatus, { kind: "cached" }>["link"]): string {
+  switch (link?.kind) {
+    case "connecting":
+      return "Connecting to the host.";
+    case "syncing":
+      return "Reading current host state.";
+    case "reconnecting":
+      return `Reconnecting to the host (try ${link.attempt}).${nextTry(link.retryAtMs)}`;
+    case "stateUnavailable":
+      return `SSH is available. ${link.reason}`;
+    case "connected":
+      return "The previous session has not been verified.";
+    case "needsAttention":
+      return `${link.reason}.${nextTry(link.retryAtMs)}`;
+    case "unreachable":
+      return link.reason;
+    case "disabled":
+      return "This host is disabled.";
+    case "removed":
+      return "The saved host was removed.";
+    default:
+      return "The previous connection was lost.";
+  }
 }
 
 /**
