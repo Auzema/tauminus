@@ -225,6 +225,7 @@ fn layer_violations(metadata: &serde_json::Value) -> Vec<String> {
 /// domain, the app crate nor the desktop shell must be listed here, and adding
 /// one means changing ADR 0003 first (`### Edges between adapters`).
 const ADAPTERS: &[&str] = &[
+    "tauminus-agents",
     "tauminus-charset",
     "tauminus-cli",
     "tauminus-cloud",
@@ -445,9 +446,9 @@ mod tests {
 
     #[test]
     fn an_adapter_missing_from_the_table_must_be_added_to_adr_0003_first() {
-        let found = adapter_violations(&adapters(&[], &["tauminus-agents"]));
+        let found = adapter_violations(&adapters(&[], &["tauminus-forge"]));
         assert_eq!(found.len(), 1);
-        assert!(found[0].starts_with("tauminus-agents is not in the adapter table"));
+        assert!(found[0].starts_with("tauminus-forge is not in the adapter table"));
         assert!(found[0].contains("ADR 0003"));
     }
 
