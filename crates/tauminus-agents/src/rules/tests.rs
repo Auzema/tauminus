@@ -235,6 +235,67 @@ fn a_pattern_over_the_regex_size_limit_is_refused() {
 }
 
 #[test]
+fn patterns_past_the_set_budget_are_refused_at_the_one_that_crosses_it() {
+    // Each compiles under the per-pattern limit; together they pass the
+    // set's budget well before the 64th rule.
+    let size_of = |pattern: &str| {
+        RuleSet::parse(&format!("{HEAD}{}", rule("r0", pattern, 1, "idle")))
+            .map(|set| set.rules()[0].pattern.memory_usage())
+    };
+    let (pattern, one) = (1..=64)
+        .map(|n| format!("\\w{{{n}}}"))
+        .map(|pattern| (size_of(&pattern).unwrap(), pattern))
+        .find(|(one, _)| one * MAX_RULES > SET_SIZE)
+        .map(|(one, pattern)| (pattern, one))
+        .unwrap();
+    assert!(one < REGEX_SIZE, "{one}");
+    let mut src = HEAD.to_owned();
+    for n in 0..MAX_RULES {
+        src.push_str(&rule(&format!("r{n}"), &pattern, 1, "idle"));
+    }
+    let error = refused(&src);
+    assert_eq!(error.problem, Problem::SetTooBig);
+    let crossing = SET_SIZE / one;
+    let line = src
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("pattern"))
+        .nth(crossing)
+        .unwrap()
+        .0
+        + 1;
+    assert_eq!(error.line, line);
+}
+
+#[test]
+fn the_built_in_sets_hold_under_a_tenth_of_the_budget() {
+    for src in BUILT_IN {
+        let set = RuleSet::parse(src).unwrap();
+        let held: usize = set
+            .rules()
+            .iter()
+            .flat_map(|rule| std::iter::once(&rule.pattern).chain(&rule.unless))
+            .map(Regex::memory_usage)
+            .sum();
+        assert!(held < SET_SIZE / 10, "{}: {held}", set.agent());
+    }
+}
+
+#[test]
+fn a_version_past_the_bound_is_refused_with_its_line() {
+    let at_bound = HEAD.replace("version = 1", &format!("version = {MAX_VERSION}"));
+    assert!(RuleSet::parse(&at_bound).is_ok());
+    let error = refused(&HEAD.replace("version = 1", "version = 4294967295"));
+    assert_eq!(
+        error,
+        RuleSetError {
+            line: 3,
+            problem: Problem::Version(u32::MAX)
+        }
+    );
+}
+
+#[test]
 fn a_pattern_nested_too_deep_is_refused() {
     let pattern = format!("{}a{}", "(".repeat(40), ")".repeat(40));
     let error = refused(&format!("{HEAD}{}", rule("deep", &pattern, 1, "idle")));
@@ -452,7 +513,7 @@ fn an_invalid_override_keeps_the_previous_one() {
     assert_eq!(error.line, 8);
     let (set, overridden) = book.rules_for(&host("a"), "codex").unwrap();
     assert!(overridden);
-    assert_eq!(set.rules()[0].pattern.as_str(), "first");
+    assert_eq!(set.version(), 1);
 }
 
 #[test]

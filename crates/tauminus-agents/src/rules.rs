@@ -41,15 +41,19 @@
 //! A set holds at most [`MAX_RULES`] rules, a pattern at most
 //! [`MAX_PATTERN`] bytes, a rule at most [`MAX_UNLESS`] `unless` patterns,
 //! and a rule reads at most [`MAX_ROWS`] rows. Each pattern compiles under a
-//! program and lazy DFA limit of [`REGEX_SIZE`] bytes, so one set holds at
-//! most `64 * 5 * 2 * 256 KiB` of compiled patterns and caches.
+//! program limit of [`REGEX_SIZE`] bytes, and the compiled patterns of one
+//! set hold at most [`SET_SIZE`] bytes together. Each pattern's lazy DFA
+//! cache grows to at most [`REGEX_SIZE`] while it matches. A version is at
+//! most [`MAX_VERSION`], so a set cannot take the last version and block
+//! every later update.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use regex::{Regex, RegexBuilder};
+use regex_automata::meta::Regex;
+use regex_automata::util::syntax;
 use serde::Deserialize;
 use tauminus_domain::HostRef;
 use tauminus_domain::agent_status::{InputKind, ScreenReport};
@@ -69,6 +73,12 @@ pub const MAX_ROWS: usize = 24;
 pub const MAX_NAME: usize = 64;
 /// Compiled program and lazy DFA cache limit of one pattern.
 pub const REGEX_SIZE: usize = 256 * 1024;
+/// Heap bytes the compiled patterns of one set hold together, as
+/// `meta::Regex::memory_usage` counts them. The built-in sets hold well
+/// under a tenth of it.
+pub const SET_SIZE: usize = 4 * 1024 * 1024;
+/// Highest version a set may carry.
+pub const MAX_VERSION: u32 = 1_000_000;
 /// How deep groups and repeats may nest in a pattern.
 const NEST_LIMIT: u32 = 32;
 
@@ -164,6 +174,11 @@ impl RuleSet {
         if file.rule.len() > MAX_RULES {
             return Err(at(file.rule[MAX_RULES].span(), Problem::TooManyRules));
         }
+        let version = *file.version.get_ref();
+        if version > MAX_VERSION {
+            return Err(at(file.version.span(), Problem::Version(version)));
+        }
+        let mut budget = SET_SIZE;
         let mut rules = Vec::with_capacity(file.rule.len());
         for spec in file.rule {
             let spec = spec.into_inner();
@@ -190,14 +205,16 @@ impl RuleSet {
                 }
             };
             let report = report(&spec).map_err(|(span, problem)| at(span, problem))?;
-            let pattern =
-                compile(&spec.pattern).map_err(|problem| at(spec.pattern.span(), problem))?;
+            let pattern = compile(&spec.pattern, &mut budget)
+                .map_err(|problem| at(spec.pattern.span(), problem))?;
             if spec.unless.len() > MAX_UNLESS {
                 return Err(at(spec.unless[MAX_UNLESS].span(), Problem::TooManyUnless));
             }
             let mut unless = Vec::with_capacity(spec.unless.len());
             for source in &spec.unless {
-                unless.push(compile(source).map_err(|problem| at(source.span(), problem))?);
+                unless.push(
+                    compile(source, &mut budget).map_err(|problem| at(source.span(), problem))?,
+                );
             }
             rules.push(Rule {
                 name: name.clone(),
@@ -212,7 +229,7 @@ impl RuleSet {
         rules.sort_by_key(|rule| Reverse(rule.priority));
         Ok(Self {
             agent: agent.clone(),
-            version: *file.version.get_ref(),
+            version,
             rules,
         })
     }
@@ -297,6 +314,10 @@ pub enum Problem {
     TooManyUnless,
     #[error("invalid pattern: {0}")]
     Pattern(String),
+    #[error("the set's patterns compile to more than {SET_SIZE} bytes together")]
+    SetTooBig,
+    #[error("version must be at most {MAX_VERSION}, not {0}")]
+    Version(u32),
 }
 
 #[derive(Deserialize)]
@@ -350,7 +371,9 @@ fn report(spec: &RuleSpec) -> Result<ScreenReport, (Range<usize>, Problem)> {
     }
 }
 
-fn compile(source: &Spanned<String>) -> Result<Regex, Problem> {
+/// Compiles one pattern and takes its heap bytes off `budget`. O(P) for
+/// a pattern of P bytes, bounded by [`REGEX_SIZE`].
+fn compile(source: &Spanned<String>, budget: &mut usize) -> Result<Regex, Problem> {
     let pattern = source.get_ref();
     if pattern.is_empty() {
         return Err(Problem::EmptyPattern);
@@ -358,13 +381,30 @@ fn compile(source: &Spanned<String>) -> Result<Regex, Problem> {
     if pattern.len() > MAX_PATTERN {
         return Err(Problem::PatternTooLong(pattern.len()));
     }
-    RegexBuilder::new(pattern)
-        .multi_line(true)
-        .size_limit(REGEX_SIZE)
-        .dfa_size_limit(REGEX_SIZE)
-        .nest_limit(NEST_LIMIT)
-        .build()
-        .map_err(|error| Problem::Pattern(one_line(&error.to_string())))
+    let regex = Regex::builder()
+        .syntax(
+            syntax::Config::new()
+                .multi_line(true)
+                .nest_limit(NEST_LIMIT),
+        )
+        .configure(
+            Regex::config()
+                .nfa_size_limit(Some(REGEX_SIZE))
+                .onepass_size_limit(Some(REGEX_SIZE))
+                .hybrid_cache_capacity(REGEX_SIZE),
+        )
+        .build(pattern)
+        .map_err(|error| {
+            Problem::Pattern(match (error.size_limit(), error.syntax_error()) {
+                (Some(limit), _) => format!("compiles past the size limit of {limit} bytes"),
+                (None, Some(syntax)) => one_line(&syntax.to_string()),
+                (None, None) => one_line(&error.to_string()),
+            })
+        })?;
+    *budget = budget
+        .checked_sub(regex.memory_usage())
+        .ok_or(Problem::SetTooBig)?;
+    Ok(regex)
 }
 
 /// The regex crate's message spans several lines with a caret drawing; the
