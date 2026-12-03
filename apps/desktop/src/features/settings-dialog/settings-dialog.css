@@ -340,6 +340,9 @@
 }
 
 .tm-kbd-clash {
+  min-width: 0;
+  padding: 0;
+  border: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

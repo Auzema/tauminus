@@ -18,6 +18,7 @@ import {
   isChanged,
   isShellKey,
   loadKeymap,
+  type Plan,
   plan,
   recordKey,
   withBindings,
@@ -82,6 +83,7 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
   const showAll = (chords: readonly string[]) =>
     chords.length > 0 ? chords.map(show).join(", ") : "Unassigned";
 
+  const troubled = new Set<string>(problems.map((p) => p.action));
   const changed = ACTIONS.filter((action) => isChanged(keymap, action, platform)).length;
   const needle = query.trim().toLowerCase();
   const matches = (words: string) => needle === "" || words.toLowerCase().includes(needle);
@@ -111,19 +113,21 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
 
   /**
    * Saves `chords` for `action`, planned again against the saved text the
-   * write reads, so a change made meanwhile is not undone. A clash the
-   * person did not see stops the write.
+   * write reads, so a change made meanwhile is not undone. A clash with an
+   * action the person was not shown (`agreed`) stops the write.
    */
-  const commit = async (action: Action, chords: readonly string[], take: boolean) => {
+  const commit = async (action: Action, chords: readonly string[], agreed: ReadonlySet<Action>) => {
     setError(action, undefined);
-    const shown = plan(keymap, platform, action, chords);
+    let done: { before: readonly string[]; plan: Plan } | undefined;
     try {
       await update((saved) => {
-        const fresh = plan(loadKeymap(saved, platform).keymap, platform, action, chords);
-        const unseen = fresh.clashes.find((c) => !take && c.owner !== action);
+        const now = loadKeymap(saved, platform).keymap;
+        const fresh = plan(now, platform, action, chords);
+        const unseen = fresh.clashes.find((c) => !agreed.has(c.owner));
         if (unseen) {
           throw new Error(`${show(unseen.chord)} is now used by ${labelOf(unseen.owner)}.`);
         }
+        done = { before: now.chords(action), plan: fresh };
         return withBindings(saved, platform, fresh.changes);
       });
     } catch (error) {
@@ -131,17 +135,24 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
       setStatus("");
       return;
     }
+    if (!done) return;
+    const { before, plan: made } = done;
     const label = labelOf(action);
-    const taken = shown.clashes.map(({ owner }) => {
-      const left = shown.changes.get(owner) ?? defaultsOf(owner, platform);
+    const dropped = before.filter((chord) => !chords.includes(chord));
+    const taken = made.clashes.map(({ owner }) => {
+      const left = made.changes.get(owner) ?? defaultsOf(owner, platform);
       return left.length > 0
         ? `${labelOf(owner)} keeps ${showAll(left)}.`
         : `${labelOf(owner)} is unassigned.`;
     });
     setStatus(
-      chords.length === 0
-        ? `${label} is unassigned.`
-        : [`${showAll(chords)} now runs ${label}.`, ...taken].join(" "),
+      [
+        chords.length === 0 ? `${label} is unassigned.` : `${showAll(chords)} now runs ${label}.`,
+        ...(chords.length > 0 && dropped.length > 0
+          ? [`${showAll(dropped)} no longer ${dropped.length === 1 ? "does" : "do"}.`]
+          : []),
+        ...taken,
+      ].join(" "),
     );
   };
 
@@ -153,7 +164,7 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
       setStatus("");
       return;
     }
-    void commit(action, chords, false);
+    void commit(action, chords, new Set());
   };
 
   const startRecording = (action: Action) => {
@@ -208,7 +219,7 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
       setStatus("Nothing changed.");
       return;
     }
-    await commit(asked.action, asked.chords, true);
+    await commit(asked.action, asked.chords, new Set(asked.clashes.map((c) => c.owner)));
   };
 
   const resetAll = async () => {
@@ -227,7 +238,7 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
     if (prompt?.action !== action) return null;
     const label = labelOf(action);
     return (
-      <div className="tm-kbd-clash">
+      <fieldset className="tm-kbd-clash" aria-label={`Change the shortcut for ${label}?`}>
         <WarningCircle />
         <div className="tm-kbd-clash-text" role="alert">
           {prompt.clashes.map(({ chord, owner }) => (
@@ -242,13 +253,23 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
             </p>
           ))}
         </div>
-        <Button size="sm" ref={promptCancel} onClick={() => void answer(false)}>
+        <Button
+          size="sm"
+          ref={promptCancel}
+          onKeyDown={(e) => onEscape(e, () => void answer(false))}
+          onClick={() => void answer(false)}
+        >
           Cancel
         </Button>
-        <Button size="sm" variant="primary" onClick={() => void answer(true)}>
+        <Button
+          size="sm"
+          variant="primary"
+          onKeyDown={(e) => onEscape(e, () => void answer(false))}
+          onClick={() => void answer(true)}
+        >
           {prompt.clashes.length > 0 ? "Use here, unassign other" : `Use for ${label}`}
         </Button>
-      </div>
+      </fieldset>
     );
   };
 
@@ -264,10 +285,20 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
         {asking ? (
           <fieldset className="tm-set-confirm" aria-label="Confirm reset">
             <span>Reset Keyboard shortcuts to defaults?</span>
-            <Button size="sm" ref={askCancel} onClick={() => setAsking(false)}>
+            <Button
+              size="sm"
+              ref={askCancel}
+              onKeyDown={(e) => onEscape(e, () => setAsking(false))}
+              onClick={() => setAsking(false)}
+            >
               Cancel
             </Button>
-            <Button size="sm" variant="danger" onClick={() => void resetAll()}>
+            <Button
+              size="sm"
+              variant="danger"
+              onKeyDown={(e) => onEscape(e, () => setAsking(false))}
+              onClick={() => void resetAll()}
+            >
               Reset
             </Button>
           </fieldset>
@@ -291,7 +322,11 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
         aria-label="Search shortcuts"
         placeholder="Search shortcuts"
         value={query}
-        onChange={(e) => setQuery(e.currentTarget.value)}
+        onChange={(e) => {
+          setQuery(e.currentTarget.value);
+          // A prompt whose row the filter could hide is dropped, not kept out of sight.
+          setPrompt(undefined);
+        }}
       />
       <p className="tm-set-desc">
         App keys are handled by Tauminus first. Terminal keys go to the shell in the focused pane
@@ -301,8 +336,8 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
         <div className="tm-set-note tm-kbd-problems">
           <p>
             {problems.length === 1
-              ? "One saved entry could not be used. Reset the row or the group to clear it."
-              : `${problems.length} saved entries could not be used. Reset the rows or the group to clear them.`}
+              ? "One saved entry could not be used. Reset group clears it."
+              : `${problems.length} saved entries could not be used. Reset group clears them.`}
           </p>
           <ul>
             {problems.map((p, i) => (
@@ -320,7 +355,8 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
           const chords = keymap.chords(action);
           const defaults = defaultsOf(action, platform);
           const isRecording = recording === action;
-          const rowChanged = isChanged(keymap, action, platform);
+          // A row with a saved entry that could not be used can be reset too, which removes it.
+          const rowChanged = isChanged(keymap, action, platform) || troubled.has(action);
           const shellKeys = chords.filter(isShellKey);
           const error = errors[action];
           return (
@@ -414,4 +450,15 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
       ) : null}
     </div>
   );
+}
+
+/**
+ * Escape on a prompt button answers Cancel and keeps Settings open:
+ * design/focus.ts offers Escape to the focused control first and leaves the
+ * dialog open when the control calls preventDefault.
+ */
+function onEscape(e: KeyboardEvent, cancel: () => void) {
+  if (e.key !== "Escape") return;
+  e.preventDefault();
+  cancel();
 }

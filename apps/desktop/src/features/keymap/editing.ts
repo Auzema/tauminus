@@ -160,9 +160,10 @@ export function withoutPlatform(text: string | undefined, platform: Platform): s
 /**
  * Chords the shell uses for editing, which a terminal sends to the program
  * running in it (ADR 0040): Ctrl with a letter or `[ ] \ / space` (control
- * characters such as Ctrl+K, kill to the end of the line), and Alt with a
- * letter, digit or punctuation (readline's Meta keys, such as Alt+B, back
- * one word). Ctrl+Shift, Ctrl+Alt, Cmd, arrows, page keys and function keys
+ * characters such as Ctrl+K, kill to the end of the line, and Ctrl+Backspace),
+ * and Alt with a letter, digit, punctuation, Backspace or Delete (readline's
+ * Meta keys, such as Alt+B, back one word, and Alt+Backspace, delete the
+ * word before the cursor). Ctrl+Shift, Ctrl+Alt, Cmd, arrows, page keys and function keys
  * are left out: ADR 0040 gives Ctrl+Shift and Cmd to the app, and Ctrl+Alt
  * with a letter is a rare readline binding (Meta+Ctrl) and AltGr on some
  * layouts, which the recorder refuses on its own.
@@ -177,7 +178,7 @@ export function isShellKey(chord: string): boolean {
       !mods.has("shift") &&
       !mods.has("alt") &&
       (/^[a-z]$/.test(key) ||
-        ["bracketleft", "bracketright", "backslash", "slash", "space"].includes(key))
+        ["bracketleft", "bracketright", "backslash", "slash", "space", "backspace"].includes(key))
     );
   }
   if (mods.has("alt")) {
@@ -195,6 +196,8 @@ export function isShellKey(chord: string): boolean {
         "bracketleft",
         "bracketright",
         "backslash",
+        "backspace",
+        "delete",
       ].includes(key)
     );
   }

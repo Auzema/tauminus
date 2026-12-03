@@ -189,7 +189,16 @@ describe("recordKey", () => {
 
 describe("isShellKey", () => {
   it("names the keys the shell uses for editing", () => {
-    const chords = ["ctrl+k", "ctrl+a", "ctrl+bracketleft", "alt+b", "alt+period"];
+    const chords = [
+      "ctrl+k",
+      "ctrl+a",
+      "ctrl+bracketleft",
+      "ctrl+backspace",
+      "alt+b",
+      "alt+period",
+      "alt+backspace",
+      "alt+delete",
+    ];
     expect(chords.filter((chord) => !isShellKey(chord))).toEqual([]);
   });
 

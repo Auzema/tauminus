@@ -132,6 +132,77 @@ describe("the Keyboard shortcuts group", () => {
       .toBeVisible();
   });
 
+  it("says which key no longer runs the action, and what the other command keeps", async () => {
+    const client = fakeSettings();
+    const screen = await open(client);
+    await record(screen, "New local terminal", "{Control>}{Alt>}n{/Alt}{/Control}");
+    await expect
+      .element(
+        screen.getByText("Ctrl+Alt+N now runs New local terminal. Ctrl+Shift+T no longer does."),
+      )
+      .toBeVisible();
+    await record(screen, "Open the vault", "{Control>}{Tab}{/Control}");
+    await screen.getByRole("button", { name: "Use here, unassign other" }).click();
+    await expect
+      .element(screen.getByText("Ctrl+Tab now runs Open the vault. tab.next keeps Ctrl+PgDn."))
+      .toBeVisible();
+    await expect
+      .poll(() => saved(client))
+      .toEqual({
+        other: {
+          "tab.new": ["ctrl+alt+n"],
+          "vault.open": ["ctrl+tab"],
+          "tab.next": ["ctrl+pagedown"],
+        },
+      });
+  });
+
+  it("closes the clash prompt on Escape and leaves Settings open", async () => {
+    const client = fakeSettings();
+    let closed = 0;
+    const screen = await render(
+      <SettingsDialog
+        client={client}
+        hosts={HOSTS}
+        group="shortcuts"
+        shortcuts={SETUP}
+        onClose={() => {
+          closed += 1;
+        }}
+      />,
+    );
+    await record(screen, "Open the vault", "{Control>}{Shift>}t{/Shift}{/Control}");
+    await expect.element(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    await expect.element(keyOf(screen, "Open the vault")).toHaveFocus();
+    expect(closed).toBe(0);
+    expect(await saved(client)).toBeUndefined();
+    // Escape on the other button cancels too.
+    await record(screen, "Open the vault", "{Control>}{Shift>}t{/Shift}{/Control}");
+    screen.getByRole("button", { name: "Use here, unassign other" }).element().focus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    expect(closed).toBe(0);
+    expect(await saved(client)).toBeUndefined();
+  });
+
+  it("refuses Use here when the key went to a command the prompt did not name", async () => {
+    const client = fakeSettings();
+    const screen = await open(client);
+    await record(screen, "Open the vault", "{Control>}{Shift>}t{/Shift}{/Control}");
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("Ctrl+Shift+T is already used by New local terminal.");
+    const meanwhile = JSON.stringify({ other: { "tab.new": [], "tab.close": ["ctrl+shift+t"] } });
+    await client.set("input.keymap", meanwhile);
+    await screen.getByRole("button", { name: "Use here, unassign other" }).click();
+    await expect
+      .element(screen.getByText("Not saved. Ctrl+Shift+T is now used by Close tab."))
+      .toBeVisible();
+    expect(await saved(client)).toEqual(JSON.parse(meanwhile));
+  });
+
   it("does not undo a change saved meanwhile when it saves its own", async () => {
     const client = fakeSettings();
     const screen = await open(client);
@@ -280,6 +351,14 @@ describe("the Keyboard shortcuts group", () => {
     );
     const screen = await open(client);
     await screen.getByRole("button", { name: "Reset group" }).click();
+    // Escape on the confirm keeps the group and Settings as they were.
+    await expect.element(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(screen.getByRole("button", { name: "Reset", exact: true }))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Reset group" })).toBeVisible();
+    await screen.getByRole("button", { name: "Reset group" }).click();
     await screen.getByRole("button", { name: "Reset", exact: true }).click();
     await expect.poll(() => saved(client)).toEqual({ mac: { "tab.new": ["meta+n"] } });
     await expect.element(keyOf(screen, "New local terminal")).toHaveTextContent("Ctrl+Shift+T");
@@ -321,6 +400,24 @@ describe("the Keyboard shortcuts group", () => {
     await screen.getByRole("button", { name: "Reset group" }).click();
     await screen.getByRole("button", { name: "Reset", exact: true }).click();
     await expect.poll(() => saved(client)).toBeUndefined();
+    await expect.element(screen.getByText(/could not be used/)).not.toBeInTheDocument();
+  });
+
+  it("resets a row whose saved entry could not be used", async () => {
+    const client = fakeSettings();
+    // The usable chord is the default, so only the bad entry makes the row worth a reset.
+    await client.set(
+      "input.keymap",
+      JSON.stringify({ other: { "tab.new": ["ctrl+shift+t", "ctrl+alt+bogus"] } }),
+    );
+    const screen = await open(client);
+    await expect.element(keyOf(screen, "New local terminal")).toHaveTextContent("Ctrl+Shift+T");
+    await expect
+      .element(screen.getByText("One saved entry could not be used. Reset group clears it."))
+      .toBeVisible();
+    await screen.getByRole("button", { name: "Reset New local terminal to Ctrl+Shift+T" }).click();
+    await expect.poll(() => saved(client)).toBeUndefined();
+    await expect.element(keyOf(screen, "New local terminal")).toHaveTextContent("Ctrl+Shift+T");
     await expect.element(screen.getByText(/could not be used/)).not.toBeInTheDocument();
   });
 
