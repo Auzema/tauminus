@@ -1417,15 +1417,6 @@ export type ProjectCheck = {
 	git: GitView | null,
 };
 
-/**  Outcome of a relative or keyboard project move. */
-export type ProjectMoveResult = {
-	moved: boolean,
-	projects: ProjectView[],
-};
-
-/**  Where a sidebar move places a project within its own host's list. */
-export type ProjectMoveTargetSpec = { kind: "afterHome" } | { kind: "before"; id: string } | { kind: "after"; id: string } | { kind: "stepUp" } | { kind: "stepDown" };
-
 export type ProjectForge = {
 	/**
 	 *  `null` for no remote, another forge, or a saved host that is not
@@ -1440,6 +1431,15 @@ export type ProjectForge = {
 	 */
 	reachable: boolean,
 };
+
+/**  Outcome of a relative or keyboard project move. */
+export type ProjectMoveResult = {
+	moved: boolean,
+	projects: ProjectView[],
+};
+
+/**  Where a sidebar move places a project within its own host's list. */
+export type ProjectMoveTargetSpec = { kind: "afterHome" } | { kind: "before"; id: string } | { kind: "after"; id: string } | { kind: "stepUp" } | { kind: "stepDown" };
 
 export type ProjectOriginView = { kind: "manual" } | { kind: "herdr"; space: string } | { kind: "assignSession" };
 
