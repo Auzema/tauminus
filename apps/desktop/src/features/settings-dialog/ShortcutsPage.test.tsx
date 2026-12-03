@@ -291,6 +291,40 @@ describe("the Keyboard shortcuts group", () => {
     await expect.element(screen.getByText("Recording cancelled.")).toBeInTheDocument();
   });
 
+  it("focuses the key button when a click leaves focus elsewhere", async () => {
+    const client = fakeSettings();
+    let closed = 0;
+    const screen = await render(
+      <SettingsDialog
+        client={client}
+        hosts={HOSTS}
+        group="shortcuts"
+        shortcuts={SETUP}
+        onClose={() => {
+          closed += 1;
+        }}
+      />,
+    );
+    const key = keyOf(screen, "Open the vault");
+    // macOS WebKit does not focus a button on a pointer click: focus stays
+    // on the control that had it, here the search field.
+    key.element().addEventListener("mousedown", (e) => e.preventDefault());
+    screen.getByRole("searchbox", { name: "Search shortcuts" }).element().focus();
+    await key.click();
+    await expect.element(key).toHaveAccessibleName(/^Recording/);
+    await expect.element(key).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(key).toHaveAccessibleName(/^Edit shortcut/);
+    await expect.element(screen.getByText("Recording cancelled.")).toBeInTheDocument();
+    expect(closed).toBe(0);
+    // A chord goes to the recorder too.
+    screen.getByRole("searchbox", { name: "Search shortcuts" }).element().focus();
+    await key.click();
+    await expect.element(key).toHaveFocus();
+    await userEvent.keyboard("{F6}");
+    await expect.poll(() => saved(client)).toEqual({ other: { "vault.open": ["f6"] } });
+  });
+
   it("matches the physical key when an input method hides the letter", async () => {
     const client = fakeSettings();
     const screen = await open(client);

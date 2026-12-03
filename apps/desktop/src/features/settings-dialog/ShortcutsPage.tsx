@@ -168,6 +168,10 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
   };
 
   const startRecording = (action: Action) => {
+    // Only the key button reads keys while recording, and a click does not
+    // always focus a button (macOS WebKit leaves focus where it was), so
+    // focus it here: the chord and Escape then reach the recorder.
+    focusKey(action);
     setPrompt(undefined);
     setHint(undefined);
     setError(action, undefined);
