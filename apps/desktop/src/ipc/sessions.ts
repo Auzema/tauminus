@@ -9,6 +9,7 @@ import {
   type EndpointSpec,
   type ErrorCode,
   type GridSize,
+  type LocalShellView,
   type PaneLaunchSpec,
   type PromptKind,
   type PromptRequest,
@@ -26,6 +27,7 @@ export type {
   EndpointSpec,
   ErrorCode,
   GridSize,
+  LocalShellView,
   PromptKind,
   RouteSpec,
   SshTargetSpec,
@@ -40,8 +42,12 @@ export type {
  * for showing where it goes.
  */
 export type SessionSpec =
-  /** `project` is a project of This computer; `home` is Home. */
-  | { kind: "local"; project: string }
+  /**
+   * `project` is a project of This computer; `home` is Home. `shell` is the
+   * path of a shell `localShells` listed, for this session only; absent, the
+   * default shell. It is not kept: a restored pane starts the default.
+   */
+  | { kind: "local"; project: string; shell?: string }
   | { kind: "ssh"; target: SshTargetSpec }
   | { kind: "host"; hostId: string; label: string; target: SshTargetSpec }
   /** A saved Telnet host: clear text, no host key, no prompts. */
@@ -168,6 +174,8 @@ export interface TerminalSession {
 /** Opens terminal sessions. Components depend on this, never on Tauri. */
 export interface SessionClient {
   open(spec: SessionSpec, size: GridSize, events: SessionEvents): Promise<TerminalSession>;
+  /** The shells a terminal on This computer may start, the default first. */
+  localShells?(): Promise<LocalShellView[]>;
 }
 
 type CommandResult<T> = Promise<
@@ -205,7 +213,7 @@ export const tauriSessions: SessionClient = {
     } else if (spec.kind === "tmux") {
       opening = openTmux(spec.hostId, size, output, exit, prompts(), events.tmux);
     } else if (spec.kind === "local") {
-      opening = commands.sessionOpen(spec.project, size, output, exit);
+      opening = commands.sessionOpen(spec.project, size, spec.shell ?? null, output, exit);
     } else if (spec.kind === "telnet") {
       opening = commands.telnetConnect(spec.hostId, size, output, exit);
     } else if (spec.kind === "serial") {
@@ -231,6 +239,7 @@ export const tauriSessions: SessionClient = {
       fillPassword: (seen) => done(commands.sessionFillPassword(id, seen)),
     };
   },
+  localShells: () => unwrap(commands.localShells()),
 };
 
 /**
