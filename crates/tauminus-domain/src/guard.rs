@@ -1016,11 +1016,30 @@ impl Analysis<'_> {
         }
         let run = &words[effective.unwrap_or(start)..];
         let name = basename(&run[0].text).to_ascii_lowercase();
-        if reads(&name, run) {
+        // `GIT_PAGER=... git log` and `env LESSOPEN=... less` run a program
+        // a variable names, so a reader with one set may write.
+        let set = words[..effective.unwrap_or(start)]
+            .iter()
+            .any(|w| assignment(w).is_some());
+        if !set && reads(&name, run) {
             return;
         }
-        let writes = WRITERS.contains(&name.as_str()) || (name == "find" && find_acts(run));
+        // tar writes outside its archive only when it extracts.
+        let writes = match name.as_str() {
+            "tar" | "bsdtar" => tar_extracts(run),
+            "find" => find_acts(run),
+            _ => WRITERS.contains(&name.as_str()),
+        };
         let (last, operand) = last_operands(args);
+        // Words `zip` and `scp` only read: what they pack or send, after
+        // the archive or before the destination.
+        let lead = args.len() - run.len();
+        let archive = lead + zip_archive(run);
+        let source = |at: usize| match name.as_str() {
+            "zip" => !set && zip_reads(run) && at > archive && archive < args.len(),
+            "scp" => !set && scp_reads(run) && at > lead && at != last && at != operand,
+            _ => false,
+        };
         // Once per command: each home folder word asks whether the
         // command uses it, so `cp ~ ~ ~ ...` stays O(L).
         let recursive = recursive(run);
@@ -1037,6 +1056,7 @@ impl Analysis<'_> {
                 || joined
                 || (word.text.starts_with("--") && word.text.contains('=') && place >= Place::Home);
             match place {
+                _ if source(at) => false,
                 Place::Guard => true,
                 _ if writes && dest && (place >= Place::Home || joined) => true,
                 Place::Parent => writes,
@@ -1972,6 +1992,141 @@ fn find_acts(words: &[Word]) -> bool {
     })
 }
 
+/// Whether `find`, run as `words`, only reads: no action that deletes or
+/// writes a file, and each command it runs only reads
+/// (`find ~ -exec grep -l x {} +`). O(L).
+fn find_reads(words: &[Word]) -> bool {
+    let mut at = 1;
+    while at < words.len() {
+        let text = words[at].text.as_str();
+        if matches!(text, "-exec" | "-execdir" | "-ok" | "-okdir") {
+            let from = at + 1;
+            let end = words[from..]
+                .iter()
+                .position(|w| matches!(w.text.as_str(), ";" | "+"))
+                .map_or(words.len(), |n| from + n);
+            let command = &words[from..end];
+            let name = command
+                .first()
+                .map(|w| basename(&w.text).to_ascii_lowercase());
+            if !name.is_some_and(|name| name != "find" && reads(&name, command)) {
+                return false;
+            }
+            at = end + 1;
+        } else if text == "-delete" || text == "-fls" || text.starts_with("-fprint") {
+            return false;
+        } else {
+            at += 1;
+        }
+    }
+    true
+}
+
+/// Subcommands of git that only read.
+const GIT_READERS: &[&str] = &[
+    "log",
+    "show",
+    "status",
+    "diff",
+    "grep",
+    "blame",
+    "ls-files",
+    "ls-tree",
+    "rev-parse",
+    "cat-file",
+    "describe",
+    "shortlog",
+    "rev-list",
+];
+
+/// Whether `git`, run as `words`, only reads: a subcommand from
+/// [`GIT_READERS`], with no `-c` or `--config-env` that could set a program
+/// to run, no `--output` file, and no `grep -O` pager. O(L).
+fn git_reads(words: &[Word]) -> bool {
+    let mut at = 1;
+    let sub = loop {
+        let Some(word) = words.get(at) else {
+            return false;
+        };
+        match word.text.as_str() {
+            "-C" | "--git-dir" | "--work-tree" | "--namespace" => at += 2,
+            "-c" | "--exec-path" => return false,
+            text if text.starts_with("--config-env") || text.starts_with("--exec-path") => {
+                return false;
+            }
+            text if text.starts_with('-') => at += 1,
+            text => break text,
+        }
+    };
+    GIT_READERS.contains(&sub)
+        && !words[at + 1..].iter().any(|w| {
+            w.text.starts_with("--output")
+                || (sub == "grep"
+                    && (w.text.starts_with("-O") || w.text.starts_with("--open-files-in-pager")))
+        })
+}
+
+/// Whether `tar`, run as `words`, extracts: `-x` alone or in a cluster,
+/// `--extract` or `--get` or a prefix of them, or an `x` in an old style
+/// first word (`tar xf a.tar`). A word only the shell resolves counts too.
+/// O(L).
+fn tar_extracts(words: &[Word]) -> bool {
+    words.iter().enumerate().skip(1).any(|(at, w)| {
+        let text = w.text.as_str();
+        w.opaque()
+            || match text.strip_prefix("--") {
+                Some(long) => {
+                    let long = long.split('=').next().unwrap_or(long);
+                    !long.is_empty() && ("extract".starts_with(long) || "get".starts_with(long))
+                }
+                None => (text.starts_with('-') || at == 1) && text.contains('x'),
+            }
+    })
+}
+
+/// Whether `zip`, run as `words`, leaves the files it packs alone: no
+/// `-m` that deletes them, no `-T` or `--unzip-command` that runs a
+/// command, and no `-b` or `-O` that writes elsewhere. O(L).
+fn zip_reads(words: &[Word]) -> bool {
+    !words.iter().skip(1).any(|w| {
+        let text = w.text.as_str();
+        match text.strip_prefix("--") {
+            Some(long) => ["move", "test", "unzip-command", "temp-path", "output-file"]
+                .iter()
+                .any(|o| long.starts_with(o)),
+            None => text.starts_with('-') && text.contains(['m', 'T', 'b', 'O']),
+        }
+    })
+}
+
+/// Where the archive of `zip`, run as `words`, is: its first word that is
+/// not an option, when only options that take no value come before it.
+/// `words.len()` when that is unsure, as in `zip -P secret a.zip x`.
+fn zip_archive(words: &[Word]) -> usize {
+    let flag = |w: &Word| {
+        w.text.len() > 1
+            && w.text.starts_with('-')
+            && w.text[1..]
+                .bytes()
+                .all(|b| b"rqvjDXyTmo0123456789".contains(&b))
+    };
+    let options = words[1..].iter().take_while(|w| flag(w)).count();
+    let at = 1 + options;
+    if words.get(at).is_some_and(|w| !w.text.starts_with('-')) {
+        at
+    } else {
+        words.len()
+    }
+}
+
+/// Whether `scp`, run as `words`, runs no program the line names: no `-S`,
+/// and no `-o` or `-F` that could set a `ProxyCommand`. O(L).
+fn scp_reads(words: &[Word]) -> bool {
+    !words.iter().skip(1).any(|w| {
+        w.text.starts_with('-') && !w.text.starts_with("--") && w.text.contains(['S', 'o', 'F'])
+    })
+}
+
 /// Whether the command `name`, run as `words`, only reads: one of
 /// [`READERS`] without an option that writes a file or runs a command,
 /// such as `tree -o`, `less -o` or `rg --pre`. O(L).
@@ -1985,9 +2140,12 @@ fn reads(name: &str, words: &[Word]) -> bool {
     let short = |w: &str, letters: &[char]| {
         w.starts_with('-') && !w.starts_with("--") && w[1..].contains(letters)
     };
+    if name == "git" {
+        return git_reads(words);
+    }
     READERS.contains(&name)
         && !match name {
-            "find" => find_acts(words),
+            "find" => !find_reads(words),
             "tree" => args().any(|w| short(w, &['o']) || long(w, "output")),
             // `+` runs less commands at start, such as `!` or `s`.
             "less" => {
