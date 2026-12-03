@@ -1,14 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import {
-  type Keymap,
-  type Platform,
-  buildKeymap,
-  defaultBindings,
-  detectPlatform,
-} from "@/features/keymap/keymap.ts";
+import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
+import { loadKeymap } from "@/features/keymap/editing.ts";
 import { TerminalController } from "@/features/terminal/controller.ts";
 import type { RecordedCommand } from "@/features/terminal/recorder.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
@@ -96,7 +91,6 @@ import { CommandRegistry, registerCommands } from "./commands.ts";
 import { LegacyBridge } from "./legacy-bridge.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 
-const KEYMAP_STORAGE_KEY = "tauminus.keymap";
 /** How long keys typed after a line wait for a prompt to show. */
 const HOLD_MS = 500;
 /** Characters of a fired line the app's notice shows. */
@@ -172,6 +166,12 @@ interface ShellState {
   maximized: string | undefined;
   /** The tab whose Session info shows. */
   sessionInfo: string | undefined;
+  /**
+   * The key bindings in effect: the defaults with the overrides saved in
+   * the settings store. A new object after each change, so a view that
+   * shows a key reads it again.
+   */
+  keymap: Keymap;
 }
 
 /**
@@ -306,7 +306,6 @@ export class AppShell {
   readonly #sessions: SessionClient;
   /** The shells This computer offers, read once. */
   #shells: Promise<LocalShellView[]> | undefined;
-  readonly keymap: Keymap;
   readonly platform: Platform;
   readonly #listeners = new Set<() => void>();
   #state: ShellState;
@@ -347,16 +346,6 @@ export class AppShell {
     this.#history = options.history;
     this.#projects = options.projects;
     this.#sessions = options.sessions;
-    const { keymap, problems } = buildKeymap(
-      defaultBindings(this.platform),
-      readOverrides(options.storage),
-    );
-    for (const problem of problems) {
-      console.warn(
-        `ignoring key binding ${problem.binding} for ${problem.action}: ${problem.reason}`,
-      );
-    }
-    this.keymap = keymap;
     this.hosts = new HostsStore(options.hosts);
     this.projects = new ProjectsStore(options.projects);
     this.tree = new TreeState(options.layout, (message) => this.hosts.notify(message));
@@ -404,9 +393,14 @@ export class AppShell {
       closing: undefined,
       maximized: undefined,
       sessionInfo: undefined,
+      // The defaults until the settings store is read.
+      keymap: loadKeymap(undefined, this.platform).keymap,
     };
-    this.settings = new SettingsHub(options.settings, options.root, () =>
-      this.workspace.forEachTerminal((terminal) => terminal.refreshTheme()),
+    this.settings = new SettingsHub(
+      options.settings,
+      options.root,
+      () => this.workspace.forEachTerminal((terminal) => terminal.refreshTheme()),
+      (text) => this.#takeKeymap(text),
     );
     this.legacy = new LegacyBridge(() => this.focusActivePane());
     this.legacy.whenClosed("sync", () => {
@@ -592,6 +586,22 @@ export class AppShell {
   };
 
   getState = (): ShellState => this.#state;
+
+  /** The key bindings in effect. A view reads them with `useKeymap` so it shows a change. */
+  get keymap(): Keymap {
+    return this.#state.keymap;
+  }
+
+  /** The saved bindings changed: build the keymap again. O(a + b). */
+  #takeKeymap(text: string | undefined): void {
+    const { keymap, problems } = loadKeymap(text, this.platform);
+    for (const problem of problems) {
+      console.warn(
+        `ignoring key binding ${problem.binding} for ${problem.action}: ${problem.reason}`,
+      );
+    }
+    this.#set({ ...this.#state, keymap });
+  }
 
   /** Runs the action bound to a key event. Returns true when it handled the key. */
   handleKey(event: KeyboardEvent): boolean {
@@ -2360,16 +2370,6 @@ function deferred<T>(): { promise: Promise<T>; done: (value: T) => void } {
 }
 
 function noop(): void {}
-
-function readOverrides(storage: Storage | undefined): unknown {
-  try {
-    const raw = storage?.getItem(KEYMAP_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch (error) {
-    console.warn("ignoring unreadable key bindings", error);
-    return {};
-  }
-}
 
 /**
  * The sidebar a device with nothing in `state.db` starts with: the rail if

@@ -21,6 +21,7 @@ import { displayChord } from "@/features/keymap/keymap.ts";
 import { indexTree } from "@/features/hosts/host-tree.ts";
 import { ProjectRowMenu, RemoveProjectDialog } from "@/features/hosts/ProjectRowMenu.tsx";
 import { tabActions } from "@/features/workspace/TabActions.tsx";
+import { useKeymap } from "@/app/use-keymap.ts";
 import { OsMark } from "@/features/hosts/HostTree.tsx";
 import type { ProjectView } from "@/ipc/index.ts";
 
@@ -50,6 +51,7 @@ export interface RailProps {
  */
 export function Rail({ shell, toggleChord, searchChord }: RailProps) {
   const { mode } = useFrame();
+  const keymap = useKeymap(shell);
   const hostsState = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const { activeTabId, tabs } = useSyncExternalStore(
@@ -144,7 +146,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
   const narrow = mode === "narrow";
   const expandLabel = narrow ? (navSheet ? "Hide hosts" : "Show hosts") : "Expand sidebar";
   const settingsReason = shell.commands.unavailableReason("app.settings");
-  const settingsChord = shell.keymap.chords("app.settings")[0];
+  const settingsChord = keymap.chords("app.settings")[0];
   const showLabels = shell.settings.railLabels;
 
   const tools = useMenu();
@@ -336,7 +338,9 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           renderTabMenu={(id, props, rename) => {
             const tab = tabs.find((entry) => entry.id === id);
             return (
-              tab && <Menu {...props} items={tabActions(shell, tab, id === maximized, rename)} />
+              tab && (
+                <Menu {...props} items={tabActions(shell, keymap, tab, id === maximized, rename)} />
+              )
             );
           }}
           onRenameTab={(id, name) => shell.workspace.renameTab(id, name)}

@@ -38,6 +38,7 @@ import {
 import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { tabActions } from "@/features/workspace/TabActions.tsx";
+import { useKeymap } from "@/app/use-keymap.ts";
 import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 import type {
   HostView,
@@ -103,6 +104,7 @@ export function HostsPanel({
 }: HostsPanelProps) {
   const store = shell.hosts;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const keymap = useKeymap(shell);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const { tabs, activeTabId } = useSyncExternalStore(
     shell.workspace.subscribe,
@@ -428,7 +430,9 @@ export function HostsPanel({
         renderTabMenu={(id, props, rename) => {
           const tab = tabs.find((entry) => entry.id === id);
           return (
-            tab && <Menu {...props} items={tabActions(shell, tab, id === maximized, rename)} />
+            tab && (
+              <Menu {...props} items={tabActions(shell, keymap, tab, id === maximized, rename)} />
+            )
           );
         }}
         onRenameTab={(id, name, unchanged) => {
