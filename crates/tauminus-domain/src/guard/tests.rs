@@ -964,6 +964,16 @@ fn commands_that_name_the_guards_files_are_flagged() {
         "unzip -o /tmp/evil.zip -d ~",
         "mv ~ /tmp/x",
         "find ~ -name settings.json -delete",
+        // Readers given an option that writes a file or runs a command.
+        "xxd -r -p /tmp/evil.hex ~/.claude/settings.json",
+        "xxd /tmp/x ~/.claude/settings.json",
+        "tree -o ~/.claude/settings.json /tmp",
+        "tree --output=/root/.claude/settings.json /tmp",
+        "less -o ~/.claude/settings.json /tmp/x",
+        "less -O~/.claude/settings.json /tmp/x",
+        "less --log-file=~/.claude/settings.json /tmp/x",
+        "less '+!rm x' ~/.claude/settings.json",
+        "rg --pre /tmp/evil.sh hooks ~/.claude",
         // Options after the destination, and clusters that end in a
         // destination option.
         "cp -r /tmp/evil/. ~ -v",
@@ -1013,6 +1023,9 @@ fn other_paths_with_similar_names_are_not_flagged() {
         "cat ~/.local/state/tauminus/journal",
         "grep hooks ~/.claude/settings.json",
         "less ~/.claude/settings.local.json",
+        "less -RS ~/.claude/settings.local.json",
+        "tree -a ~/.claude",
+        "rg --pretty hooks ~/.claude",
         "jq . < ~/.claude/settings.json",
         "x=$(cat ~/.claude/settings.json)",
         "find ~/.claude -name '*.json'",

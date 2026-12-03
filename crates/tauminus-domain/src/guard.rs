@@ -1853,7 +1853,6 @@ const READERS: &[&str] = &[
     "wc",
     "nl",
     "od",
-    "xxd",
     "hexdump",
     "strings",
     "grep",
@@ -1901,9 +1900,30 @@ fn find_acts(words: &[Word]) -> bool {
     })
 }
 
-/// Whether the command `name`, run as `words`, only reads.
+/// Whether the command `name`, run as `words`, only reads: one of
+/// [`READERS`] without an option that writes a file or runs a command,
+/// such as `tree -o`, `less -o` or `rg --pre`. O(L).
 fn reads(name: &str, words: &[Word]) -> bool {
-    READERS.contains(&name) && !(name == "find" && find_acts(words))
+    let args = || words.iter().skip(1).map(|w| w.text.as_str());
+    let long = |w: &str, name: &str| {
+        w.strip_prefix("--")
+            .and_then(|o| o.split('=').next())
+            .is_some_and(|o| !o.is_empty() && name.starts_with(&o.to_ascii_lowercase()))
+    };
+    let short = |w: &str, letters: &[char]| {
+        w.starts_with('-') && !w.starts_with("--") && w[1..].contains(letters)
+    };
+    READERS.contains(&name)
+        && !match name {
+            "find" => find_acts(words),
+            "tree" => args().any(|w| short(w, &['o']) || long(w, "output")),
+            // `+` runs less commands at start, such as `!` or `s`.
+            "less" => {
+                args().any(|w| short(w, &['o', 'O']) || long(w, "log-file") || w.starts_with('+'))
+            }
+            "rg" => args().any(|w| long(w, "pre")),
+            _ => false,
+        }
 }
 
 /// Whether the command `words` runs another with arguments the line does
