@@ -188,9 +188,13 @@ impl Tail {
         self.starts.clear();
     }
 
-    /// The last `n` rows, or all of them when there are fewer. O(1).
+    /// The last `n` rows, or all of them when there are fewer; empty for
+    /// 0. O(1).
     pub fn last(&self, n: usize) -> &str {
         let count = self.starts.len();
+        if n == 0 {
+            return "";
+        }
         if n >= count {
             return &self.text;
         }

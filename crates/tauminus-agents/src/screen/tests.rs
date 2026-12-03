@@ -434,6 +434,17 @@ fn tail_keeps_the_last_rows_with_text() {
 }
 
 #[test]
+fn no_rows_of_a_tail_is_empty() {
+    let s = screen(10, 2, b"one\r\ntwo");
+    let mut tail = Tail::default();
+    s.tail(24, &mut tail);
+    assert_eq!(tail.last(0), "");
+    s.tail(0, &mut tail);
+    assert_eq!(tail.last(0), "");
+    assert_eq!(tail.last(24), "");
+}
+
+#[test]
 fn tail_of_a_blank_screen_is_empty() {
     let s = Screen::new(size(10, 3));
     let mut tail = Tail::default();
