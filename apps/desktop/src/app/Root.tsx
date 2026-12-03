@@ -7,6 +7,7 @@ import { Button } from "@/design/Button.tsx";
 import { type MenuEntry } from "@/design/Menu.tsx";
 import { Power, Settings, StartScreen, TerminalMark } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
+import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
@@ -96,7 +97,7 @@ export function Root({ shell }: { shell: AppShell }) {
   ];
 
   return (
-    <>
+    <ToastProvider>
       <Frame
         status={statusHostOf(focusedSpec)}
         sidebarLayout={sidebar}
@@ -126,7 +127,7 @@ export function Root({ shell }: { shell: AppShell }) {
         {/* The work area never scrolls sideways; only the tab strip does. */}
         <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
           <TabStrip shell={shell} />
-          <div data-work-area className="min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div data-work-area className="min-h-0 min-w-0 flex-1 overflow-hidden p-2">
             {active ? (
               <PaneTree
                 key={active.id}
@@ -134,6 +135,8 @@ export function Root({ shell }: { shell: AppShell }) {
                 broadcast={shell.broadcast}
                 tab={active}
                 maximized={maximized === active.id}
+                onRestore={() => shell.toggleMaximize(active.id)}
+                onSpace={shell.setWorkArea}
                 onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
                 {...(shell.sync
                   ? {
@@ -144,8 +147,15 @@ export function Root({ shell }: { shell: AppShell }) {
               />
             ) : picked ? (
               <ProjectEmpty
-                message={`No open tabs in ${picked.name}.`}
-                onOpen={() => void shell.newTabHere()}
+                message={`No open tabs in ${picked.name}`}
+                place={`${picked.path} on ${
+                  picked.host === null
+                    ? "This computer"
+                    : (hostSnapshot.view.hosts.find((h) => h.id === picked.host)?.label ??
+                      "a deleted host")
+                }`}
+                onOpen={() => void shell.newTerminalIn(picked)}
+                onNewTab={() => void shell.newTabHere()}
               />
             ) : pickedHost ? (
               <ProjectEmpty
@@ -153,7 +163,7 @@ export function Root({ shell }: { shell: AppShell }) {
                   hostSnapshot.view.hosts.find((h) => h.id === pickedHost.id)?.label ??
                   pickedHost.label ??
                   "Saved host"
-                }.`}
+                }`}
                 onOpen={() => void shell.newTabHere()}
               />
             ) : (
@@ -175,7 +185,8 @@ export function Root({ shell }: { shell: AppShell }) {
       <Palette shell={shell} />
       <LegacyDialogs shell={shell} />
       <TooltipLayer />
-    </>
+      <ShellToasts shell={shell} />
+    </ToastProvider>
   );
 }
 
@@ -251,15 +262,37 @@ function appEntry(shell: AppShell, id: string, icon: React.ReactNode): MenuEntry
   };
 }
 
-/** A project picked in the host tree, or a host's tabs with no project, with no open tab. */
-function ProjectEmpty({ message, onOpen }: { message: string; onOpen: () => void }) {
+/**
+ * A project picked in the host tree, or a host's tabs with no project, with
+ * no open tab: its name, its folder and host, and the ways to open one. New
+ * tab does what the strip's New tab does; a host with no project has only
+ * Open terminal.
+ */
+function ProjectEmpty({
+  message,
+  place,
+  onOpen,
+  onNewTab,
+}: {
+  message: string;
+  place?: string;
+  onOpen: () => void;
+  onNewTab?: () => void;
+}) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-      <p className="font-semibold">{message}</p>
-      <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
-        Open terminal
-      </Button>
-    </div>
+    <section
+      aria-label={message}
+      className="flex h-full flex-col items-center justify-center gap-1.5 p-6 text-center text-muted"
+    >
+      <p className="text-[length:var(--tm-fs-md)] font-medium text-foreground">{message}</p>
+      {place && <p className="text-[length:var(--tm-fs-sm)]">{place}</p>}
+      <span className="mt-3 flex items-center gap-2">
+        <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
+          Open terminal
+        </Button>
+        {onNewTab && <Button onClick={onNewTab}>New tab</Button>}
+      </span>
+    </section>
   );
 }
 
@@ -320,4 +353,11 @@ function EmptyState({
       </div>
     </div>
   );
+}
+
+/** Shows the shell's workspace messages in the app-wide toast. */
+function ShellToasts({ shell }: { shell: AppShell }) {
+  const toast = useToast();
+  useEffect(() => shell.onToast((message) => toast(message)), [shell, toast]);
+  return null;
 }
