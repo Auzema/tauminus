@@ -1536,3 +1536,33 @@ pub trait HostFolders: Send + Sync + 'static {
         path: &'a tauminus_domain::HostPath,
     ) -> BoxFuture<'a, Result<(), FolderProblem>>;
 }
+
+/// An agent CLI preflight found on a host (4.5-R3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundAgent {
+    /// The executable as the host names it, such as `/usr/local/bin/claude`.
+    pub executable: String,
+    pub version: Option<String>,
+}
+
+/// Why the host's agent CLIs could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("the agent CLIs of this host could not be checked: {0}")]
+pub struct InventoryError(pub String);
+
+/// The agent CLIs found on each host, from preflight (4.5-R3, 9.1-R2).
+/// `None` means checked and not installed.
+pub trait AgentInventory: Send + Sync + 'static {
+    /// What the last check found. O(1), no host round trip.
+    fn find<'a>(
+        &'a self,
+        host: &'a HostRef,
+        cli: tauminus_domain::agent_launch::AgentCli,
+    ) -> BoxFuture<'a, Result<Option<FoundAgent>, InventoryError>>;
+    /// Checks this one agent on the host again and stores the result.
+    fn refresh<'a>(
+        &'a self,
+        host: &'a HostRef,
+        cli: tauminus_domain::agent_launch::AgentCli,
+    ) -> BoxFuture<'a, Result<Option<FoundAgent>, InventoryError>>;
+}

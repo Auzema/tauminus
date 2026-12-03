@@ -176,6 +176,12 @@ export const commands = {
 	 *  webview never contacts the forge.
 	 */
 	forgeAvatar: (owner: string) => typedError<string | null, CommandError>(__TAURI_INVOKE("forge_avatar", { owner })),
+	/**
+	 *  Every agent CLI's capabilities on a host of `family`, in the order the
+	 *  launcher lists them. Without a family (the host's OS is not known yet),
+	 *  a capability that depends on it is `limited` with the condition.
+	 */
+	agentCapabilities: (family: "posix" | "windows" | null) => __TAURI_INVOKE<AgentCapabilitiesView[]>("agent_capabilities", { family }),
 	/**  The current workspace; empty when none was saved. */
 	workspaceLoad: () => typedError<LoadedWorkspaceView, CommandError>(__TAURI_INVOKE("workspace_load")),
 	/**
@@ -637,6 +643,20 @@ export type AddedProjectView = {
 	added: ProjectView,
 	/**  `null` for a folder outside a repository, or when Git is missing. */
 	git: GitView | null,
+};
+
+/**  One agent CLI's row of the matrix. */
+export type AgentCapabilitiesView = {
+	/**  `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`. */
+	id: string,
+	name: string,
+	launch: SupportView,
+	status: StatusSourceView,
+	/**  What limits the status source. */
+	statusNote: string | null,
+	structured: SupportView,
+	resume: SupportView,
+	preToolHook: SupportView,
 };
 
 /**  The user's reply to a prompt. */
@@ -1104,6 +1124,9 @@ export type HitView = {
 	start: number,
 	end: number,
 };
+
+/**  The OS of the host an agent would run on. */
+export type HostFamilyView = "posix" | "windows";
 
 export type HostInput = {
 	/**  Absent for a new host. */
@@ -1840,6 +1863,12 @@ export type StartupView = {
 };
 
 /**
+ *  The strongest status source a launch has. With `process` alone the
+ *  status stays Unknown.
+ */
+export type StatusSourceView = "hook" | "osc7501" | "screen" | "process";
+
+/**
  *  How a rule colours. Colours are `"0"` to `"15"` for the theme's
  *  palette, or `"#rrggbb"`.
  */
@@ -1849,6 +1878,13 @@ export type StyleSpec = {
 	/**  The whole line, not only the match. */
 	line?: boolean,
 };
+
+/**  Whether a capability can be used, and why not. */
+export type SupportView = { state: "available" } | 
+/**  Available on some hosts only; the reason names which. */
+{ state: "limited"; reason: string } | 
+/**  Needs the user's yes first. */
+{ state: "needsConsent"; reason: string } | { state: "unavailable"; reason: string };
 
 export type SyncStatusView = {
 	setup: SetupSpec,

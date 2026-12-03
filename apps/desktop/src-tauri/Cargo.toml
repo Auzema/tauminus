@@ -27,6 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
 specta-typescript.workspace = true
+tauminus-agents.workspace = true
 tauminus-app.workspace = true
 tauminus-import.workspace = true
 tauminus-cloud.workspace = true
