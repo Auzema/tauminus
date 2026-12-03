@@ -50,6 +50,7 @@ fn app_with_config(
         Paths {
             config_dir: dir.join("config"),
             local_data_dir: dir.join("local"),
+            cache_dir: dir.join("cache"),
             home: Some(dir.join("home")),
             downloads: Some(dir.join("downloads")),
         },
@@ -414,6 +415,7 @@ fn an_unreadable_host_file_is_reported_and_left_alone() {
         Paths {
             config_dir: dir.join("config"),
             local_data_dir: dir.join("local"),
+            cache_dir: dir.join("cache"),
             home: None,
             downloads: None,
         },
@@ -461,6 +463,7 @@ fn a_host_saved_with_an_ipv6_address_new_input_refuses_lists_and_can_be_correcte
         Paths {
             config_dir: dir.join("config"),
             local_data_dir: dir.join("local"),
+            cache_dir: dir.join("cache"),
             home: None,
             downloads: None,
         },
@@ -1177,6 +1180,7 @@ fn projects_with(
         Paths {
             config_dir: dir.join("config"),
             local_data_dir: dir.join("local"),
+            cache_dir: dir.join("cache"),
             home,
             downloads: None,
         },
@@ -1328,6 +1332,76 @@ fn a_local_project_opens_its_shell_in_its_folder() {
     assert_ne!(id, "home");
     let shell = shell_for(&app, id).unwrap();
     assert_eq!(shell.cwd, Some(work));
+}
+
+/// A local project in a Git repository with `remote` as its origin.
+fn project_with_remote(app: &App<tauri::test::MockRuntime>, dir: &Scratch, remote: &str) -> String {
+    let work = dir.0.join("home/repo");
+    std::fs::create_dir_all(&work).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["remote", "add", "origin", remote][..],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&work)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let added = call(
+        app,
+        "project_add",
+        json!({"input": {"host": null, "path": work.to_str().unwrap(), "name": "Repo"}}),
+    )
+    .unwrap();
+    added["added"]["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_project_names_its_forge_and_the_remote_stays_in_the_backend() {
+    let (app, dir) = app("forge");
+    let id = project_with_remote(&app, &dir, "https://token@gitlab.com/acme/api.git");
+    let forge = call(&app, "project_forge", json!({"id": id})).unwrap();
+    assert_eq!(forge, json!({"forge": "gitlab", "owner": null}));
+    let home = call(&app, "project_forge", json!({"id": "home"})).unwrap();
+    assert_eq!(home, json!({"forge": null, "owner": null}));
+}
+
+#[test]
+fn a_github_project_names_its_owner_and_nothing_of_the_remote() {
+    let (app, dir) = app("forge-github");
+    let id = project_with_remote(
+        &app,
+        &dir,
+        "https://x:secret@github.com/KKloudTarus/tauminus.git",
+    );
+    let forge = call(&app, "project_forge", json!({"id": id})).unwrap();
+    assert_eq!(forge, json!({"forge": "github", "owner": "kkloudtarus"}));
+}
+
+#[test]
+fn an_avatar_is_asked_for_a_github_login_only() {
+    let (app, _dir) = app("avatar-owner");
+    for bad in ["", "-x", "a/b", "../etc", "x".repeat(40).as_str()] {
+        let error = call(&app, "forge_avatar", json!({"owner": bad})).unwrap_err();
+        assert_eq!(error["code"], "invalid_argument", "{bad}");
+    }
+}
+
+#[test]
+fn with_the_setting_off_no_avatar_is_fetched() {
+    let (app, dir) = app("avatars-off");
+    call(
+        &app,
+        "settings_set",
+        json!({"id": "appearance.avatars", "value": {"bool": false}}),
+    )
+    .unwrap();
+    let avatar = call(&app, "forge_avatar", json!({"owner": "kkloudtarus"})).unwrap();
+    assert_eq!(avatar, json!(null));
+    // No fetch ran: a fetch, failed or not, writes its cache entry.
+    assert!(!dir.0.join("cache/avatars").exists());
 }
 
 #[test]

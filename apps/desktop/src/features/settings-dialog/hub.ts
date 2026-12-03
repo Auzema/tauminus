@@ -12,6 +12,7 @@ import {
   readLaunchMode,
   readMinimizeBehavior,
   readRailLabels,
+  readShowAvatars,
 } from "./readers.ts";
 
 /**
@@ -61,6 +62,8 @@ export class SettingsHub {
       this.take(await this.client.list());
     } catch (error) {
       console.warn("settings could not be read; using the defaults", error);
+      // The readers answer the defaults; what waits on a read hears it.
+      this.#appearanceChanged();
     }
   }
 
@@ -88,6 +91,9 @@ export class SettingsHub {
   }
   get railLabels() {
     return readRailLabels(this.#views);
+  }
+  get showAvatars() {
+    return readShowAvatars(this.#views);
   }
   get agentsRegion() {
     return readAgentsRegion(this.#views);

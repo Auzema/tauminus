@@ -5579,6 +5579,7 @@ dependencies = [
  "tauminus-cloud",
  "tauminus-domain",
  "tauminus-fido",
+ "tauminus-forge",
  "tauminus-import",
  "tauminus-mosh",
  "tauminus-presence",

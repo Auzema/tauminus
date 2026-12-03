@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauminus_app::avatars::Avatars;
 use tauminus_app::ports::{BoxFuture, FolderProblem};
 use tauminus_app::{
     BookLogins, GitInfo, Login, LoginSource, ProjectEntry, Projects, ProjectsError,
 };
+use tauminus_domain::forge::{Forge, GithubOwner};
 use tauminus_domain::{HostId, HostRef, ProjectError, ProjectId, ProjectMoveTarget, ProjectOrigin};
 use tauri::State;
 
@@ -396,6 +398,68 @@ pub(crate) async fn project_check(
         problem: problem.as_ref().map(problem_view),
         git: git.as_ref().map(git_view),
     })
+}
+
+/// The forge of a project's `origin` remote. The remote itself stays in the
+/// backend: it can hold a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ForgeView {
+    Github,
+    Gitlab,
+    Bitbucket,
+}
+
+impl From<&Forge> for ForgeView {
+    fn from(forge: &Forge) -> Self {
+        match forge {
+            Forge::GitHub(_) => Self::Github,
+            Forge::GitLab => Self::Gitlab,
+            Forge::Bitbucket => Self::Bitbucket,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectForge {
+    /// `null` for no remote, another forge, or a saved host that is not
+    /// connected.
+    pub(crate) forge: Option<ForgeView>,
+    /// The GitHub owner, lower case, for a `github` forge.
+    pub(crate) owner: Option<String>,
+}
+
+/// The forge of the project's `origin` remote, and the owner for GitHub.
+/// On a saved host it asks only over a connection already open.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_forge(
+    state: State<'_, ProjectsState>,
+    id: String,
+) -> Result<ProjectForge, CommandError> {
+    let forge = state.projects()?.forge_of(&project_id(&id)?).await?;
+    Ok(ProjectForge {
+        forge: forge.as_ref().map(ForgeView::from),
+        owner: forge
+            .as_ref()
+            .and_then(Forge::github_owner)
+            .map(ToString::to_string),
+    })
+}
+
+/// A GitHub owner's avatar as a `data:` URL, fetched and cached by the
+/// backend; `null` with Show repository avatars off or while a failed fetch
+/// is remembered. The webview never contacts the forge.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn forge_avatar(
+    avatars: State<'_, Arc<Avatars>>,
+    owner: String,
+) -> Result<Option<String>, CommandError> {
+    let owner = GithubOwner::parse(&owner)
+        .ok_or_else(|| CommandError::new(ErrorCode::InvalidArgument, "not a GitHub owner"))?;
+    Ok(avatars.avatar(&owner).await.map(|image| image.data_url()))
 }
 
 #[cfg(test)]

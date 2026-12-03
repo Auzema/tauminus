@@ -32,6 +32,7 @@ import {
 import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
 import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
+import { AvatarStore } from "@/features/hosts/avatar-store.ts";
 import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import { TreeState } from "@/features/hosts/tree-state.ts";
 import {
@@ -223,6 +224,8 @@ export class AppShell {
   readonly hosts: HostsStore;
   /** The projects the host tree shows. */
   readonly projects: ProjectsStore;
+  /** Each project row's forge mark and GitHub owner avatar. */
+  readonly avatars: AvatarStore;
   /** Which branches of the host tree are open on this device. */
   readonly tree: TreeState;
   readonly localOs: LocalOs;
@@ -348,6 +351,7 @@ export class AppShell {
     this.#sessions = options.sessions;
     this.hosts = new HostsStore(options.hosts);
     this.projects = new ProjectsStore(options.projects);
+    this.avatars = new AvatarStore(options.projects);
     this.tree = new TreeState(options.layout, (message) => this.hosts.notify(message));
     this.localOs = localOsOf(options.userAgent);
     this.vault = new VaultStore(options.vault, undefined, options.storage);
@@ -400,7 +404,10 @@ export class AppShell {
     this.settings = new SettingsHub(
       options.settings,
       options.root,
-      () => this.workspace.forEachTerminal((terminal) => terminal.refreshTheme()),
+      () => {
+        this.workspace.forEachTerminal((terminal) => terminal.refreshTheme());
+        this.avatars.setEnabled(this.settings.showAvatars);
+      },
       (text) => this.#takeKeymap(text),
     );
     this.legacy = new LegacyBridge(() => this.focusActivePane());
