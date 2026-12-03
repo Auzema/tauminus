@@ -18,7 +18,13 @@ import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
 import { type CloseImpact, closeImpact, isLive } from "@/features/workspace/close-tab.ts";
 import { TabNames } from "@/features/workspace/tab-names.ts";
-import { type Direction, type PaneId, paneIds } from "@/features/workspace/layout.ts";
+import {
+  type Direction,
+  type PaneId,
+  minSpan,
+  paneIds,
+  splitPane as splitLayout,
+} from "@/features/workspace/layout.ts";
 import {
   HOME_PROJECT,
   HOME_TERMINAL,
@@ -551,6 +557,8 @@ export class AppShell {
   #sidebarNext: SidebarLayout | undefined;
   /** The pane that fills the maximised tab: focus on another pane restores the tab. */
   #maximizedPane: PaneId | undefined;
+  /** The room the panes of the shown tab have, once a tab has been drawn. */
+  #workArea: { width: number; height: number } | undefined;
   #stopScheme: (() => void) | undefined;
   readonly #clipboard: TextClipboard | undefined;
   readonly #history: HistoryClient | undefined;
@@ -1917,6 +1925,15 @@ export class AppShell {
    * why.
    */
   splitPane(direction: Direction): Opened {
+    const tab = this.workspace.activeTab;
+    if (tab && this.#workArea) {
+      // The panes keep their minimum sizes: a split they cannot fit opens nothing.
+      const next = splitLayout(tab.root, tab.focused, direction, "\u0000pane", "\u0000split");
+      const room = direction === "row" ? this.#workArea.width : this.#workArea.height;
+      if (minSpan(next, direction) > room) {
+        return this.#say({ ok: false, reason: NO_ROOM[direction] });
+      }
+    }
     // The new pane shows beside the others, so a maximised pane gives way.
     if (this.#state.maximized !== undefined) this.#set({ ...this.#state, maximized: undefined });
     return this.#opened(this.workspace.split(direction));
@@ -1926,6 +1943,11 @@ export class AppShell {
     if (opened.ok) this.focusActivePane();
     return this.#say(opened);
   }
+
+  /** Where the panes of the shown tab are drawn, in px; splits are judged against it. */
+  setWorkArea = (space: { width: number; height: number }): void => {
+    this.#workArea = space;
+  };
 
   /** Says why an open was refused. */
   #say(opened: Opened): Opened {
@@ -2129,3 +2151,9 @@ function legacySidebar(storage: Storage | undefined): SidebarLayout {
     return DEFAULT_SIDEBAR;
   }
 }
+
+/** Why a split opens nothing when the panes would be under their minimum size. */
+const NO_ROOM: Record<Direction, string> = {
+  row: "No room for another pane side by side",
+  column: "No room for another pane top and bottom",
+};

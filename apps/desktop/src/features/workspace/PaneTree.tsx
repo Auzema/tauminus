@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Group,
   type Layout,
@@ -15,7 +15,7 @@ import { cx } from "@/design/cx.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { TerminalView } from "@/features/terminal/TerminalView.tsx";
 
-import { type LayoutNode, type PaneId, minSpan } from "./layout.ts";
+import { type Direction, type LayoutNode, type PaneId, minSpan } from "./layout.ts";
 import type { Broadcast } from "./broadcast.ts";
 import { PaneSize } from "./PaneSize.tsx";
 import type { Tab, Workspace } from "./workspace.ts";
@@ -33,6 +33,8 @@ interface PaneTreeProps {
   maximized?: boolean;
   onUnlockVault?: ((retry: () => void) => void) | undefined;
   onReview?: ((retry: () => void, host: string | undefined) => void) | undefined;
+  /** The room the panes have, in px, each time it changes. */
+  onSpace?: ((space: { width: number; height: number }) => void) | undefined;
 }
 
 /** What a separator says it moves, by the direction of its split. */
@@ -53,11 +55,23 @@ export function PaneTree({
   maximized = false,
   onUnlockVault,
   onReview,
+  onSpace,
 }: PaneTreeProps) {
   const split = tab.root.kind === "split";
   const filling = maximized && split ? tab.focused : undefined;
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = container.current;
+    if (!element || !onSpace) return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) onSpace({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [onSpace]);
   return (
     <div
+      ref={container}
       data-split-root
       data-maximized={filling !== undefined}
       className={cx(
@@ -108,9 +122,50 @@ function Node({ workspace, tab, node, filling, broadcast, onUnlockVault, onRevie
   };
   const hidden = filling !== undefined;
   return (
-    <Group
+    <SplitGroup
       // A new child set remounts the group so it picks up the tree's sizes.
       key={node.children.map((child) => child.id).join(",")}
+      workspace={workspace}
+      tab={tab}
+      node={node}
+      filling={filling}
+      broadcast={broadcast}
+      onUnlockVault={onUnlockVault}
+      onReview={onReview}
+      hidden={hidden}
+      onLayoutChanged={onLayoutChanged}
+    />
+  );
+}
+
+/**
+ * The percentage each panel keeps when the group has no room for the pixel
+ * minimums: the separators still report and move by honest values.
+ */
+export function fallbackMinimum(children: number): string {
+  return `${String(Math.min(8, 50 / children))}%`;
+}
+
+function SplitGroup({
+  workspace,
+  tab,
+  node,
+  filling,
+  broadcast,
+  onUnlockVault,
+  onReview,
+  hidden,
+  onLayoutChanged,
+}: NodeProps & {
+  node: LayoutNode & { kind: "split" };
+  hidden: boolean;
+  onLayoutChanged: (layout: Layout, meta: LayoutChangedMeta) => void;
+}) {
+  const element = useRef<HTMLDivElement | null>(null);
+  const room = useRoom(element, node.direction, minSpan(node, node.direction));
+  return (
+    <Group
+      elementRef={element}
       id={node.id}
       orientation={node.direction === "row" ? "horizontal" : "vertical"}
       onLayoutChanged={onLayoutChanged}
@@ -126,8 +181,9 @@ function Node({ workspace, tab, node, filling, broadcast, onUnlockVault, onRevie
           <Panel
             id={child.id}
             defaultSize={`${node.sizes[index] ?? 0}%`}
-            // Pixels: 260 per pane side by side, 120 stacked, summed through nested splits.
-            minSize={minSpan(child, node.direction)}
+            // Pixels: 260 per pane side by side, 120 stacked, summed through
+            // nested splits; a percentage when the group is smaller than that.
+            minSize={room ? minSpan(child, node.direction) : fallbackMinimum(node.children.length)}
           >
             <Node
               workspace={workspace}
@@ -143,6 +199,38 @@ function Node({ workspace, tab, node, filling, broadcast, onUnlockVault, onRevie
       ))}
     </Group>
   );
+}
+
+/**
+ * Whether `element` has `need` px along `direction`. Only a change of the
+ * answer renders again, so a drag that keeps the room costs nothing.
+ */
+function useRoom(
+  element: React.RefObject<HTMLDivElement | null>,
+  direction: Direction,
+  need: number,
+): boolean {
+  const [room, setRoom] = useState(true);
+  useEffect(() => {
+    const target = element.current;
+    if (!target) return undefined;
+    let frame = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const span = direction === "row" ? entry.contentRect.width : entry.contentRect.height;
+      // A group not laid out yet has no size to judge. The answer lands in
+      // the next frame: new minimums move the panels, and a move inside this
+      // callback would be a resize the observer cannot deliver.
+      cancelAnimationFrame(frame);
+      if (span > 0) frame = requestAnimationFrame(() => setRoom(span >= need));
+    });
+    observer.observe(target);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [element, direction, need]);
+  return room;
 }
 
 /**

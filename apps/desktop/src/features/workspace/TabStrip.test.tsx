@@ -81,10 +81,13 @@ async function setup(extra: { settings?: SettingsClient } = {}): Promise<Setup> 
   return { app, home, api };
 }
 
-/** The app at the page's width, as the window holds it. */
-async function show(app: AppShell) {
+/** Room for two panes side by side at their minimum width. */
+const WIDE = 1200;
+
+/** The app at the page's width, as the window holds it, or at `width`. */
+async function show(app: AppShell, width?: number) {
   return render(
-    <div style={{ height: 600 }}>
+    <div style={{ height: 600, ...(width === undefined ? {} : { width }) }}>
       <Root shell={app} />
     </div>,
   );
@@ -350,7 +353,7 @@ describe("TabStrip", () => {
   it("maximises the focused pane from the menu and restores the panes", async () => {
     const { app, home } = await setup();
     open(app, home, 1);
-    await show(app);
+    await show(app, WIDE);
     app.splitPane("row");
     await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
@@ -491,7 +494,7 @@ describe("TabStrip", () => {
   it("asks before Close pane ends a live local shell, naming the pane", async () => {
     const { app, home } = await setup();
     const [a] = open(app, home, 1);
-    await show(app);
+    await show(app, WIDE);
     app.splitPane("row");
     await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
     const tab = () => app.workspace.getSnapshot().tabs[0]!;
@@ -524,7 +527,7 @@ describe("TabStrip", () => {
   it("closes a pane whose shell ended without asking", async () => {
     const { app, home } = await setup();
     open(app, home, 1);
-    await show(app);
+    await show(app, WIDE);
     app.splitPane("row");
     const tab = () => app.workspace.getSnapshot().tabs[0]!;
     const terminal = app.workspace.terminal(tab().focused)!;

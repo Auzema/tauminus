@@ -17,7 +17,7 @@ import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { GridSize, SessionClient } from "@/ipc/index.ts";
 
 import { type LayoutNode, MIN_PANE_HEIGHT, MIN_PANE_WIDTH, paneIds } from "./layout.ts";
-import { PaneTree, SEPARATOR_LABEL } from "./PaneTree.tsx";
+import { PaneTree, SEPARATOR_LABEL, fallbackMinimum } from "./PaneTree.tsx";
 
 /** Where the fake workspace keeps its copy in storage. */
 const KEPT = "tauminus.e2e.workspace";
@@ -72,20 +72,20 @@ function setup(hosts = fakeHosts()) {
   return { app, projects, sessions };
 }
 
-/** The app with one terminal tab in Home, shown in a window of the given size. */
-async function opened(width = 1400, height = 700) {
+/** The app with one terminal tab in Home, shown in a 1400 by 700 px window. */
+async function opened() {
   const made = setup();
   await made.app.projects.load();
   const home = made.app.projects.getSnapshot().projects.find((p) => p.id === "home");
   if (!home) throw new Error("no Home");
   expect(made.app.newTerminalIn(home).ok).toBe(true);
-  await render(
-    <div style={{ width, height }}>
+  const view = await render(
+    <div data-window style={{ width: 1400, height: 700 }}>
       <Root shell={made.app} />
     </div>,
   );
   await running(made.app);
-  return made;
+  return { ...made, view };
 }
 
 const tab = (app: AppShell) => {
@@ -126,6 +126,9 @@ function screenOf(app: AppShell, paneId: string) {
     lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
   return lines.join("\n");
 }
+
+/** The first separator of the tab. */
+const firstSeparator = () => document.querySelector<HTMLElement>('[role="separator"]')!;
 
 /** Moves focus to what `locator` finds, as Tab would. */
 function focusOn(locator: Locator) {
@@ -232,6 +235,20 @@ describe("separators", () => {
     expect(sizesOf(tab(app).root)).toEqual([45, 55]);
   });
 
+  it("report their limits in percent from the pixel minimums when the panes fit", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const separator = page.getByRole("separator", { name: SEPARATOR_LABEL.row });
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "50");
+    const element = separator.element();
+    const min = Number(element.getAttribute("aria-valuemin"));
+    const max = Number(element.getAttribute("aria-valuemax"));
+    // 260 px of the 1381 px the two panes share.
+    const width = container().clientWidth - 1;
+    expect(min).toBeCloseTo((MIN_PANE_WIDTH / width) * 100, 0);
+    expect(max).toBeCloseTo(100 - min, 3);
+  });
+
   it("move up and down between stacked panes", async () => {
     const { app } = await opened();
     await split(app, "column");
@@ -325,6 +342,73 @@ describe("separators", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(document.querySelectorAll("section[data-pane-id]")).toHaveLength(3);
     expect(sizesOf(tab(app).root)).toEqual(before);
+  });
+
+  it("fall back to percent limits that still move when the window is too small", async () => {
+    const errors: string[] = [];
+    const onError = (event: ErrorEvent) => errors.push(event.message);
+    window.addEventListener("error", onError);
+    try {
+      const { app } = setup();
+      await app.projects.load();
+      const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
+      app.newTerminalIn(home);
+      app.splitPane("row");
+      app.splitPane("row");
+      const view = await render(
+        <div data-testid="window" style={{ width: 1400, height: 400 }}>
+          <PaneTree workspace={app.workspace} tab={tab(app)} />
+        </div>,
+      );
+      await running(app);
+      // Three panes fit in 1400 px: pixel limits.
+      await expect
+        .poll(() => Number(firstSeparator().getAttribute("aria-valuemin")))
+        .toBeGreaterThan(18);
+      // The window shrinks below three panes' minimum.
+      view.getByTestId("window").element().setAttribute("style", "width: 400px; height: 400px");
+      await expect
+        .poll(() => firstSeparator().getAttribute("aria-valuemin"))
+        .toBe(fallbackMinimum(3).slice(0, -1));
+      const min = Number(firstSeparator().getAttribute("aria-valuemin"));
+      const max = Number(firstSeparator().getAttribute("aria-valuemax"));
+      const now = Number(firstSeparator().getAttribute("aria-valuenow"));
+      expect(max).toBeCloseTo(100 - 2 * min, 3);
+      expect(now).toBeGreaterThanOrEqual(min);
+      expect(now).toBeLessThanOrEqual(max);
+      firstSeparator().focus();
+      await userEvent.keyboard("{ArrowRight}");
+      await expect
+        .poll(() => Number(firstSeparator().getAttribute("aria-valuenow")))
+        .toBeCloseTo(now + 5, 3);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(errors.filter((message) => /ResizeObserver/u.test(message))).toEqual([]);
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+  });
+
+  it("refuse a split the panes cannot fit, and say why", async () => {
+    const { app, view } = await opened();
+    // The window narrows until the work area holds two panes side by side, not three.
+    const chrome = 1400 - container().clientWidth;
+    view.container.querySelector<HTMLElement>("[data-window]")!.style.width =
+      `${String(chrome + 600)}px`;
+    await expect.poll(() => container().clientWidth).toBe(600);
+    await new Promise(requestAnimationFrame);
+    await split(app, "row");
+    expect(app.splitPane("row")).toEqual({
+      ok: false,
+      reason: "No room for another pane side by side",
+    });
+    expect(app.hosts.getSnapshot().notice).toBe("No room for another pane side by side");
+    expect(paneIds(tab(app).root)).toHaveLength(2);
+    // Room for two stacked panes, not three.
+    app.setWorkArea({ width: 542, height: 300 });
+    await split(app, "column");
+    expect(app.splitPane("column").ok).toBe(false);
+    expect(app.hosts.getSnapshot().notice).toBe("No room for another pane top and bottom");
+    expect(paneIds(tab(app).root)).toHaveLength(3);
   });
 });
 

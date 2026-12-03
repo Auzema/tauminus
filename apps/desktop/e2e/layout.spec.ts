@@ -31,7 +31,7 @@ test.describe("on a phone", () => {
     await expect(focusedScreen(page)).toContainText("$");
   });
 
-  test("stacks a host key prompt that sits in half a phone", async ({ page }) => {
+  test("stacks a host key prompt in a pane at its narrowest", async ({ page }) => {
     await hostsButton(page).click();
     await importConfig(page);
     await frame(page).connectHost("prompt");
@@ -40,7 +40,25 @@ test.describe("on a phone", () => {
     await password.getByLabel("Password", { exact: true }).fill("secret");
     await password.getByLabel("Password", { exact: true }).press("Enter");
     await expect(focusedScreen(page)).toContainText("Welcome to prompt.test");
+    // A phone has no room for two panes side by side.
     await page.keyboard.press("Control+Shift+D");
+    await expect(frame(page).panes).toHaveCount(1);
+    // Turned on its side it has, each pane near its 260 px minimum: the
+    // window leaves the work area 540 px, whatever the rail and padding take.
+    await page.setViewportSize({ width: PHONE.height, height: PHONE.width });
+    const area = page.locator("[data-split-root]");
+    await expect
+      .poll(() => area.evaluate((element) => element.clientWidth))
+      .toBeLessThan(PHONE.height);
+    const chrome = PHONE.height - (await area.evaluate((element) => element.clientWidth));
+    await page.setViewportSize({ width: chrome + 540, height: PHONE.width });
+    // The work area is measured once the window settles; a third pane never fits.
+    await expect
+      .poll(async () => {
+        await page.keyboard.press("Control+Shift+D");
+        return frame(page).panes.count();
+      })
+      .toBe(2);
     const fingerprint = dialogs(page).fingerprint;
     await expect(fingerprint).toBeVisible();
     const label = page.getByText("Fingerprint", { exact: true });
