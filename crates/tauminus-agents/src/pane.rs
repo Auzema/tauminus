@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One agent pane's screen and what it shows, with no I/O: the worker in
+//! [`crate::tap`] feeds it and asks when to evaluate.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use tauminus_app::ports::{PaneSignal, RuleRef};
+use tauminus_domain::TerminalSize;
+use tauminus_domain::agent_status::{Evidence, HostTime, ScreenReport, Stamp};
+use tauminus_domain::osc_status::{OscScanner, OscSignal};
+use tokio::time::Instant;
+
+use crate::rules::{MAX_ROWS, RuleSet, Verdict};
+use crate::screen::{Screen, Tail};
+
+/// Screen rules run at most this often per pane.
+pub const EVALUATE_EVERY: Duration = Duration::from_millis(100);
+
+/// Report numbers, shared by every pane: strictly increasing within each
+/// source as the domain asks, and across watches of the same pane.
+#[derive(Debug)]
+pub struct Sequence(AtomicU64);
+
+impl Sequence {
+    /// Starts at `first`. Seeded from the wall clock in microseconds, a
+    /// restarted app numbers above the reports of the one before.
+    pub fn new(first: u64) -> Self {
+        Self(AtomicU64::new(first))
+    }
+
+    pub fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// The rule outcome last reported, so a screen that still shows the same
+/// thing reports nothing more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Outcome {
+    rule: RuleRef,
+    report: ScreenReport,
+}
+
+/// A pane's screen model: the grid, the OSC scanner, and when screen rules
+/// next run.
+///
+/// Memory: the grid (see [`Screen`]) plus a [`Tail`] of at most 24 rows of
+/// the pane's width.
+#[derive(Debug)]
+pub struct PaneScreen {
+    screen: Screen,
+    osc: OscScanner,
+    tail: Tail,
+    sequence: Arc<Sequence>,
+    /// Output, a resize or new rules since the last evaluation.
+    dirty: bool,
+    last_evaluated: Option<Instant>,
+    /// Output was lost: no screen evidence until the screen is cleared
+    /// whole, which [`Screen::clears`] counts.
+    blind: bool,
+    reported: Option<Outcome>,
+}
+
+impl PaneScreen {
+    pub fn new(size: TerminalSize, sequence: Arc<Sequence>) -> Self {
+        Self {
+            screen: Screen::new(size),
+            osc: OscScanner::new(),
+            tail: Tail::default(),
+            sequence,
+            dirty: true,
+            last_evaluated: None,
+            blind: false,
+            reported: None,
+        }
+    }
+
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    fn stamp(&self, at: HostTime) -> Stamp {
+        Stamp {
+            seq: self.sequence.next(),
+            at,
+        }
+    }
+
+    /// Reads output. OSC 7501 reports come back at once, in output order;
+    /// OSC 9, OSC 777 and BEL in one chunk come back as one weak report.
+    /// O(n) for n bytes plus the grid work the bytes ask for.
+    pub fn feed(&mut self, bytes: &[u8], at: HostTime, out: &mut Vec<PaneSignal>) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.screen.feed(bytes);
+        self.dirty = true;
+        if self.blind && self.screen.clears() > 0 {
+            self.blind = false;
+        }
+        let mut weak = false;
+        for signal in self.osc.feed(bytes) {
+            if matches!(signal, OscSignal::Notification(_) | OscSignal::Bell) {
+                weak = true;
+                continue;
+            }
+            if let Some(evidence) = signal.evidence(self.stamp(at)) {
+                out.push(PaneSignal::Evidence {
+                    evidence,
+                    rule: None,
+                });
+            }
+        }
+        if weak {
+            out.push(PaneSignal::Evidence {
+                evidence: Evidence::Weak(self.stamp(at)),
+                rule: None,
+            });
+        }
+    }
+
+    /// O(rows * cols).
+    pub fn resize(&mut self, size: TerminalSize) {
+        self.screen.resize(size);
+        self.dirty = true;
+    }
+
+    /// Output was lost before it got here. The screen starts over blank at
+    /// `size`, and the rules stay quiet until the program clears its whole
+    /// screen: a partial redraw over a blank grid could match a rule the
+    /// real screen does not show.
+    pub fn gap(&mut self, size: TerminalSize) {
+        self.screen = Screen::new(size);
+        self.osc = OscScanner::new();
+        self.blind = true;
+        self.reported = None;
+        self.dirty = true;
+    }
+
+    /// The rules changed: evaluate again even with no new output.
+    pub fn rules_changed(&mut self) {
+        self.dirty = true;
+    }
+
+    /// When screen rules should next run: now for the first evaluation,
+    /// then at most once per [`EVALUATE_EVERY`], and only after something
+    /// changed. `None` when nothing did.
+    pub fn due(&self, now: Instant) -> Option<Instant> {
+        if !self.dirty {
+            return None;
+        }
+        Some(
+            self.last_evaluated
+                .map_or(now, |last| last + EVALUATE_EVERY),
+        )
+    }
+
+    /// Runs `rules` (the set and whether it is an override) over the last
+    /// rows and the title. Returns evidence when the outcome differs from
+    /// the one last reported; a screen no rule matches, or an ambiguous
+    /// one, returns nothing and forgets the last outcome. O(rows * cols) to
+    /// read the rows plus [`RuleSet::evaluate`].
+    pub fn evaluate(
+        &mut self,
+        now: Instant,
+        at: HostTime,
+        rules: Option<&(Arc<RuleSet>, bool)>,
+    ) -> Option<PaneSignal> {
+        self.dirty = false;
+        self.last_evaluated = Some(now);
+        if self.blind {
+            return None;
+        }
+        let Some((set, overridden)) = rules else {
+            self.reported = None;
+            return None;
+        };
+        self.screen.tail(MAX_ROWS, &mut self.tail);
+        let Verdict::Matched(rule) = set.evaluate(self.screen.title(), &self.tail) else {
+            self.reported = None;
+            return None;
+        };
+        let outcome = Outcome {
+            rule: RuleRef {
+                agent: set.agent().to_owned(),
+                version: set.version(),
+                rule: rule.name().to_owned(),
+                overridden: *overridden,
+            },
+            report: rule.report(),
+        };
+        if self.reported.as_ref() == Some(&outcome) {
+            return None;
+        }
+        self.reported = Some(outcome.clone());
+        Some(PaneSignal::Evidence {
+            evidence: Evidence::Screen(self.stamp(at), outcome.report),
+            rule: Some(outcome.rule),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

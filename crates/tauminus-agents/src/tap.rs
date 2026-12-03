@@ -1,0 +1,308 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The [`ScreenModel`] adapter: a tap on each agent pane's session that
+//! hands output to a worker task, which keeps the pane's screen and sends
+//! evidence.
+//!
+//! The tap runs on the session pump and never waits. It queues at most
+//! [`QUEUE_BYTES`] of output in at most [`QUEUE_MESSAGES`] messages; past
+//! that it drops output, and the worker hears of the loss before anything
+//! newer, sends [`PaneSignal::Gap`] and starts a blank screen. Memory per
+//! pane: the queue, plus one [`PaneScreen`].
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tauminus_app::ports::{OutputTap, PaneSignal, ScreenModel};
+use tauminus_domain::agent_status::HostTime;
+use tauminus_domain::{HostRef, TerminalSize};
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
+use tracing::debug;
+
+use crate::pane::{PaneScreen, Sequence};
+use crate::rules::{Change, RuleBook, RuleBookError, RuleSet};
+
+/// Output bytes queued per pane before the tap drops output: the view's
+/// own high watermark, so a pane the view keeps up with never loses any.
+pub const QUEUE_BYTES: usize = 256 * 1024;
+/// Messages queued per pane: output batches and resizes.
+pub const QUEUE_MESSAGES: usize = 64;
+
+/// Screen models for agent panes, sharing one rule book.
+#[derive(Debug)]
+pub struct AgentScreens {
+    book: Arc<RwLock<RuleBook>>,
+    /// Bumped on each rule change, so workers evaluate again.
+    changed: watch::Sender<u64>,
+    sequence: Arc<Sequence>,
+    runtime: Handle,
+}
+
+impl AgentScreens {
+    /// Workers run on `runtime`. Report numbers start from the wall clock in
+    /// microseconds, above any a previous run of the app gave out.
+    pub fn new(book: RuleBook, runtime: Handle) -> Self {
+        let first = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(1, |since| {
+                u64::try_from(since.as_micros()).unwrap_or(u64::MAX / 2)
+            });
+        Self {
+            book: Arc::new(RwLock::new(book)),
+            changed: watch::Sender::new(0),
+            sequence: Arc::new(Sequence::new(first)),
+            runtime,
+        }
+    }
+
+    fn edit<T>(
+        &self,
+        change: impl FnOnce(&mut RuleBook) -> Result<T, RuleBookError>,
+    ) -> Result<T, RuleBookError> {
+        let result = change(&mut self.book.write().unwrap_or_else(PoisonError::into_inner));
+        if result.is_ok() {
+            self.changed.send_modify(|n| *n += 1);
+        }
+        result
+    }
+
+    /// See [`RuleBook::update`]. Live panes use the new set from their next
+    /// evaluation.
+    pub fn update_rules(&self, src: &str) -> Result<Arc<RuleSet>, RuleBookError> {
+        self.edit(|book| book.update(src))
+    }
+
+    /// See [`RuleBook::set_override`].
+    pub fn set_override(
+        &self,
+        host: HostRef,
+        agent: &str,
+        src: &str,
+    ) -> Result<Change, RuleBookError> {
+        self.edit(|book| book.set_override(host, agent, src))
+    }
+
+    /// See [`RuleBook::clear_override`].
+    pub fn clear_override(&self, host: &HostRef, agent: &str) -> bool {
+        self.edit(|book| Ok(book.clear_override(host, agent)))
+            .unwrap_or(false)
+    }
+
+    /// The set in use for `agent` on `host`, and whether it is an override.
+    pub fn rules_for(&self, host: &HostRef, agent: &str) -> Option<(Arc<RuleSet>, bool)> {
+        read(&self.book).rules_for(host, agent)
+    }
+}
+
+impl ScreenModel for AgentScreens {
+    fn watch(
+        &self,
+        host: &HostRef,
+        agent: &str,
+        size: TerminalSize,
+        signals: mpsc::Sender<PaneSignal>,
+    ) -> Arc<dyn OutputTap> {
+        self.open(host, agent, size, signals)
+    }
+}
+
+impl AgentScreens {
+    fn open(
+        &self,
+        host: &HostRef,
+        agent: &str,
+        size: TerminalSize,
+        signals: mpsc::Sender<PaneSignal>,
+    ) -> Arc<PaneTap> {
+        let (queue, messages) = mpsc::channel(QUEUE_MESSAGES);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let worker = Worker {
+            pane: PaneScreen::new(size, Arc::clone(&self.sequence)),
+            host: host.clone(),
+            agent: agent.to_owned(),
+            book: Arc::clone(&self.book),
+            changed: self.changed.subscribe(),
+            messages,
+            queued: Arc::clone(&queued),
+            signals,
+        };
+        self.runtime.spawn(worker.run());
+        Arc::new(PaneTap {
+            state: Mutex::new(TapState {
+                queue: Some(queue),
+                size,
+                lost: false,
+            }),
+            queued,
+        })
+    }
+}
+
+#[derive(Debug)]
+enum Message {
+    Output(Vec<u8>),
+    Resize(TerminalSize),
+    /// Output was dropped; the pane is now this size.
+    Gap(TerminalSize),
+}
+
+/// The tap on one agent pane's session.
+#[derive(Debug)]
+struct PaneTap {
+    state: Mutex<TapState>,
+    /// Output bytes in the queue; the worker takes off what it reads.
+    queued: Arc<AtomicUsize>,
+}
+
+#[derive(Debug)]
+struct TapState {
+    /// `None` once ended.
+    queue: Option<mpsc::Sender<Message>>,
+    /// The latest size, for the gap message.
+    size: TerminalSize,
+    /// Something was dropped and the worker has not heard yet.
+    lost: bool,
+}
+
+impl PaneTap {
+    /// Queues `message` behind a gap when one is owed, or marks the loss.
+    /// The worker hears of a loss with the next output or resize that fits.
+    /// Never waits. O(1) plus the copy of the batch.
+    fn offer(&self, message: Message, bytes: usize) {
+        let mut state = lock(&self.state);
+        // Borrowed: a cloned sender would add a slot to the channel.
+        let TapState { queue, size, lost } = &mut *state;
+        let Some(queue) = queue.as_ref() else {
+            return;
+        };
+        if *lost {
+            if queue.try_send(Message::Gap(*size)).is_err() {
+                return;
+            }
+            *lost = false;
+        }
+        if self.queued.load(Ordering::Relaxed) + bytes > QUEUE_BYTES {
+            *lost = true;
+            return;
+        }
+        self.queued.fetch_add(bytes, Ordering::Relaxed);
+        if queue.try_send(message).is_err() {
+            self.queued.fetch_sub(bytes, Ordering::Relaxed);
+            *lost = true;
+        }
+    }
+}
+
+impl OutputTap for PaneTap {
+    fn output(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.offer(Message::Output(bytes.to_vec()), bytes.len());
+    }
+
+    fn resize(&self, size: TerminalSize) {
+        lock(&self.state).size = size;
+        self.offer(Message::Resize(size), 0);
+    }
+
+    /// Closes the queue: the worker reads what is in it and stops.
+    fn end(&self) {
+        lock(&self.state).queue = None;
+    }
+}
+
+struct Worker {
+    pane: PaneScreen,
+    host: HostRef,
+    agent: String,
+    book: Arc<RwLock<RuleBook>>,
+    changed: watch::Receiver<u64>,
+    messages: mpsc::Receiver<Message>,
+    queued: Arc<AtomicUsize>,
+    signals: mpsc::Sender<PaneSignal>,
+}
+
+impl Worker {
+    async fn run(mut self) {
+        let mut out = Vec::new();
+        let mut book_open = true;
+        loop {
+            let due = self.pane.due(Instant::now());
+            tokio::select! {
+                // The deadline first, so a flood of output cannot starve
+                // the rules.
+                biased;
+                () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                    let rules = read(&self.book).rules_for(&self.host, &self.agent);
+                    if let Some(signal) = self.pane.evaluate(Instant::now(), now(), rules.as_ref())
+                        && self.signals.send(signal).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                message = self.messages.recv() => {
+                    let Some(message) = message else {
+                        break;
+                    };
+                    self.apply(message, &mut out);
+                    for signal in out.drain(..) {
+                        if self.signals.send(signal).await.is_err() {
+                            debug!(agent = %self.agent, "agent pane signals dropped");
+                            return;
+                        }
+                    }
+                }
+                changed = self.changed.changed(), if book_open => {
+                    if changed.is_err() {
+                        book_open = false;
+                    } else {
+                        self.pane.rules_changed();
+                    }
+                }
+                () = self.signals.closed() => return,
+            }
+        }
+        debug!(agent = %self.agent, "agent pane watch ended");
+    }
+
+    fn apply(&mut self, message: Message, out: &mut Vec<PaneSignal>) {
+        match message {
+            Message::Output(bytes) => {
+                self.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+                self.pane.feed(&bytes, now(), out);
+            }
+            Message::Resize(size) => self.pane.resize(size),
+            Message::Gap(size) => {
+                self.pane.gap(size);
+                out.push(PaneSignal::Gap);
+            }
+        }
+    }
+}
+
+/// Wall clock time in milliseconds, as the domain stamps reports.
+fn now() -> HostTime {
+    HostTime(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            }),
+    )
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read(book: &RwLock<RuleBook>) -> std::sync::RwLockReadGuard<'_, RuleBook> {
+    book.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests;

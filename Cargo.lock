@@ -5509,9 +5509,12 @@ version = "0.0.0"
 dependencies = [
  "regex",
  "serde",
+ "tauminus-app",
  "tauminus-domain",
  "thiserror 2.0.21",
+ "tokio",
  "toml",
+ "tracing",
  "unicode-width",
  "vte",
 ]
