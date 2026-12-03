@@ -6,14 +6,15 @@
 //! sends This computer to a local adapter and a saved host to this one.
 //!
 //! The login is the same as for a shell: the host's group settings and
-//! identity, and a connection already open is reused. A call declines any
-//! prompt (an unknown host key, a password), because it has no dialog to
-//! show it in. [`SshHosts::connect`] is the one way in that asks: the
-//! folder dialog's Connect button calls it with the view's prompter. A
-//! connection either one opens is held while it is used and dropped after
-//! [`HOLD_IDLE`] without use. A login that failed is not tried again by a
-//! call for [`RETRY_AFTER`], so typing a path does not dial a host that is
-//! down on every pause.
+//! identity. A folder lookup (family, home, list, check) uses a connection
+//! that is already open and never logs in, so opening the dialog on a host
+//! that is not connected asks nothing of it and says "not connected".
+//! [`SshHosts::connect`] is the one way in: the dialog's Reconnect button
+//! calls it with the view's prompter, which can ask for a password. A
+//! connection it opens is held while it is used and dropped after
+//! [`HOLD_IDLE`] without use. A command run without `live_only` still logs
+//! in without asking, and a login that failed is not tried again for
+//! [`RETRY_AFTER`]; no project code runs commands that way.
 //!
 //! Limit: a terminal opens its own connection (see `connections.rs`), and
 //! the project adapter only reuses a live one for the same login. A host
@@ -263,10 +264,18 @@ impl SshHosts {
         Ok(())
     }
 
-    /// The live connection to a saved host, or a login that asks nothing.
-    /// A login that failed within [`RETRY_AFTER`] fails again at once.
-    async fn connection(&self, host: &HostRef) -> Result<(HostId, Arc<dyn SshConnection>), String> {
-        self.connection_with(host, false).await
+    /// The connection a folder lookup uses: one that is already open. It
+    /// never logs in, so opening the project dialog on a host that is not
+    /// connected asks nothing of it; `project_connect` (Reconnect) is where
+    /// a login happens. A use keeps the connection for another
+    /// [`HOLD_IDLE`].
+    async fn open_connection(
+        &self,
+        host: &HostRef,
+    ) -> Result<(HostId, Arc<dyn SshConnection>), String> {
+        let (id, connection) = self.connection_with(host, true).await?;
+        self.hold(&id, Arc::clone(&connection));
+        Ok((id, connection))
     }
 
     /// With `live_only`, a connection already open or an error: no login.
@@ -433,7 +442,7 @@ impl SshHosts {
 
     async fn check(&self, host: &HostRef, path: &HostPath) -> Result<(), FolderProblem> {
         let unreachable = FolderProblem::Unreachable;
-        let (id, connection) = self.connection(host).await.map_err(unreachable)?;
+        let (id, connection) = self.open_connection(host).await.map_err(unreachable)?;
         let slots = self.slots(&id, &connection);
         let sftp = open_sftp(&slots, &connection).await.map_err(unreachable)?;
         let remote = sftp_path(path);
@@ -470,7 +479,7 @@ impl SshHosts {
 impl SshHosts {
     async fn session(&self, host: &HostRef) -> Result<Arc<dyn SftpPort>, FolderProblem> {
         let unreachable = FolderProblem::Unreachable;
-        let (id, connection) = self.connection(host).await.map_err(unreachable)?;
+        let (id, connection) = self.open_connection(host).await.map_err(unreachable)?;
         open_sftp(&self.slots(&id, &connection), &connection)
             .await
             .map_err(unreachable)
@@ -485,7 +494,7 @@ impl SshHosts {
 
     async fn list_of(&self, host: &HostRef, path: &HostPath) -> Result<FolderScan, FolderProblem> {
         let unreachable = FolderProblem::Unreachable;
-        let (id, connection) = self.connection(host).await.map_err(unreachable)?;
+        let (id, connection) = self.open_connection(host).await.map_err(unreachable)?;
         let slots = self.slots(&id, &connection);
         let sftp = open_sftp(&slots, &connection).await.map_err(unreachable)?;
         let remote = sftp_path(path);
@@ -976,7 +985,7 @@ impl HostFolders for SshHosts {
         Box::pin(async move {
             let discover = async {
                 let (id, connection) = self
-                    .connection(host)
+                    .open_connection(host)
                     .await
                     .map_err(FolderProblem::Unreachable)?;
                 self.family_of(&id, &connection)

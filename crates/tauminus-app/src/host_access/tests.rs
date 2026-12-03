@@ -445,8 +445,16 @@ fn rig_with(missing: bool) -> Rig {
     }
 }
 
-fn rig() -> Rig {
+/// A host whose connection is not open: nothing has logged in.
+fn disconnected() -> Rig {
     rig_with(false)
+}
+
+/// A host already connected, as after Reconnect: folder lookups use it.
+async fn rig() -> Rig {
+    let r = disconnected();
+    r.hosts.connect(&r.web, Arc::new(NoPrompts)).await.unwrap();
+    r
 }
 
 fn path(family: OsFamily, text: &str) -> HostPath {
@@ -477,7 +485,7 @@ impl Rig {
 
 #[tokio::test]
 async fn the_family_comes_from_the_login_directory_and_is_asked_once() {
-    let r = rig();
+    let r = rig().await;
     assert_eq!(r.hosts.family(&r.web).await, Ok(OsFamily::Posix));
     assert_eq!(r.hosts.family(&r.web).await, Ok(OsFamily::Posix));
     assert_eq!(r.conn.sftp.canonicalized.load(Ordering::SeqCst), 1);
@@ -486,7 +494,7 @@ async fn the_family_comes_from_the_login_directory_and_is_asked_once() {
         1,
         "one connection reused"
     );
-    let w = rig();
+    let w = rig().await;
     *w.conn.sftp.home.lock().unwrap() = "/C:/Users/me".to_owned();
     assert_eq!(w.hosts.family(&w.web).await, Ok(OsFamily::Windows));
     assert_eq!(family_of_login_dir("C:/Users/me"), OsFamily::Windows);
@@ -495,7 +503,7 @@ async fn the_family_comes_from_the_login_directory_and_is_asked_once() {
 
 #[tokio::test]
 async fn a_folder_the_shell_enters_but_sftp_cannot_open_is_unreadable() {
-    let r = rig();
+    let r = rig().await;
     // The shell may enter and read it; SFTP, which the browser lists
     // through, refuses it (a chroot, a ForceCommand, an ACL on sftp-server).
     r.reply("cd --", Reply::Out("/srv/api\n", 0));
@@ -527,7 +535,7 @@ async fn a_folder_the_shell_enters_but_sftp_cannot_open_is_unreadable() {
 
 #[tokio::test]
 async fn a_folder_is_missing_a_file_unreadable_or_fine() {
-    let r = rig();
+    let r = rig().await;
     r.reply("cd --", Reply::Out("/srv/api\n", 0));
     r.dir("/srv/api");
     let p = path(OsFamily::Posix, "/srv/api");
@@ -570,7 +578,7 @@ async fn a_folder_is_missing_a_file_unreadable_or_fine() {
 
 #[tokio::test]
 async fn a_folder_that_lists_but_cannot_be_entered_is_unreadable() {
-    let r = rig();
+    let r = rig().await;
     r.dir("/srv/noexec");
     r.reply("cd --", Reply::Out("", 1));
     let out = r
@@ -587,7 +595,7 @@ async fn a_folder_that_lists_but_cannot_be_entered_is_unreadable() {
 
 #[tokio::test]
 async fn an_sftp_only_account_skips_the_enter_check() {
-    let r = rig();
+    let r = rig().await;
     r.dir("/srv/api");
     // No reply scripted: opening the channel is refused.
     assert_eq!(
@@ -600,7 +608,7 @@ async fn an_sftp_only_account_skips_the_enter_check() {
 
 #[tokio::test]
 async fn a_path_with_a_quote_reaches_the_shell_as_one_word() {
-    let r = rig();
+    let r = rig().await;
     r.dir("/srv/it's");
     r.reply("cd --", Reply::Out("", 0));
     r.hosts
@@ -616,7 +624,7 @@ async fn a_path_with_a_quote_reaches_the_shell_as_one_word() {
 
 #[tokio::test]
 async fn a_windows_folder_is_checked_over_sftp_only_with_a_drive_path() {
-    let r = rig();
+    let r = rig().await;
     r.dir("/C:/Work/App");
     let p = path(OsFamily::Windows, r"C:\Work\App");
     assert_eq!(r.hosts.probe(&r.web, &p).await, Ok(()));
@@ -655,7 +663,7 @@ async fn an_unusable_login_is_unreachable_and_names_the_cause() {
 
 #[tokio::test]
 async fn a_command_runs_as_one_quoted_line_without_stderr() {
-    let r = rig();
+    let r = rig().await;
     r.reply("exec", Reply::Out("/srv/api\n", 0));
     let mut request = ExecRequest::new(vec![
         "git".into(),
@@ -677,7 +685,7 @@ async fn a_command_runs_as_one_quoted_line_without_stderr() {
 
 #[tokio::test]
 async fn a_live_only_request_never_logs_in_and_uses_an_open_connection() {
-    let r = rig();
+    let r = disconnected();
     r.reply("remote", Reply::Out("git@github.com:o/r.git\n", 0));
     let live_only = || {
         let mut request = ExecRequest::new(vec!["remote".into()]);
@@ -701,7 +709,7 @@ async fn a_live_only_request_never_logs_in_and_uses_an_open_connection() {
 
 #[tokio::test]
 async fn output_is_capped_a_lost_link_reported_and_a_hang_times_out() {
-    let r = rig();
+    let r = rig().await;
     r.reply("big", Reply::Out("0123456789", 0));
     let request = ExecRequest::new(vec!["big".into()]).limited(4, Duration::from_secs(5));
     let out = r.hosts.run(&r.web, request).await.unwrap();
@@ -726,7 +734,7 @@ async fn output_is_capped_a_lost_link_reported_and_a_hang_times_out() {
 
 #[tokio::test]
 async fn a_windows_host_runs_no_commands() {
-    let r = rig();
+    let r = rig().await;
     *r.conn.sftp.home.lock().unwrap() = "/C:/Users/me".to_owned();
     let out = r
         .hosts
@@ -845,7 +853,7 @@ impl Rig {
 
 #[tokio::test]
 async fn a_remote_listing_keeps_folders_and_links_that_lead_to_folders() {
-    let r = rig();
+    let r = rig().await;
     r.entries(
         "/srv",
         &[
@@ -894,7 +902,7 @@ async fn a_remote_listing_keeps_folders_and_links_that_lead_to_folders() {
 
 #[tokio::test]
 async fn a_remote_listing_follows_at_most_its_share_of_links() {
-    let r = rig();
+    let r = rig().await;
     let names: Vec<String> = (0..MAX_LINKS + 3).map(|i| format!("l{i}")).collect();
     let entries: Vec<(&str, EntryKind)> = names
         .iter()
@@ -919,7 +927,7 @@ async fn a_remote_listing_follows_at_most_its_share_of_links() {
 
 #[tokio::test]
 async fn a_remote_listing_reports_each_failure_with_its_cause() {
-    let r = rig();
+    let r = rig().await;
     let at = |t: &str| path(OsFamily::Posix, t);
     assert_eq!(
         r.hosts.list(&r.web, &at("/nope")).await,
@@ -971,12 +979,12 @@ async fn a_remote_listing_reports_each_failure_with_its_cause() {
 
 #[tokio::test]
 async fn a_remote_home_is_the_login_folder_in_the_host_s_own_form() {
-    let r = rig();
+    let r = rig().await;
     assert_eq!(
         r.hosts.home(&r.web).await,
         Ok(path(OsFamily::Posix, "/home/ops"))
     );
-    let w = rig();
+    let w = rig().await;
     *w.conn.sftp.home.lock().unwrap() = "/C:/Users/me".to_owned();
     assert_eq!(
         w.hosts.home(&w.web).await,
@@ -1038,7 +1046,7 @@ impl ProjectStore for MemoryProjects {
 
 #[tokio::test]
 async fn a_project_is_added_on_a_saved_host_end_to_end() {
-    let r = rig();
+    let r = rig().await;
     r.dir("/srv/api");
     r.reply("cd --", Reply::Out("/srv/api\n", 0));
     r.reply("rev-parse", Reply::Out("/srv/api\n", 0));
@@ -1086,7 +1094,7 @@ async fn a_project_is_added_on_a_saved_host_end_to_end() {
 
 #[tokio::test(start_paused = true)]
 async fn a_stalled_login_ends_every_call_at_its_deadline() {
-    let r = rig();
+    let r = rig().await;
     r.logins.stall.store(true, Ordering::SeqCst);
     let request = ExecRequest::new(vec!["true".into()]).limited(10, Duration::from_secs(3));
     assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
@@ -1100,7 +1108,7 @@ async fn a_stalled_login_ends_every_call_at_its_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn stalled_os_discovery_ends_at_the_deadline() {
-    let r = rig();
+    let r = rig().await;
     r.conn.sftp.stall_canonicalize.store(true, Ordering::SeqCst);
     let request = ExecRequest::new(vec!["true".into()]).limited(10, Duration::from_secs(3));
     let started = Instant::now();
@@ -1111,7 +1119,7 @@ async fn stalled_os_discovery_ends_at_the_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn a_channel_that_never_opens_ends_at_the_deadline() {
-    let r = rig();
+    let r = rig().await;
     r.conn.set_mode(OpenMode::Stall);
     let request = ExecRequest::new(vec!["hangopen".into()]).limited(10, Duration::from_secs(3));
     let started = Instant::now();
@@ -1134,7 +1142,7 @@ async fn a_channel_that_never_opens_ends_at_the_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn an_add_whose_git_never_answers_still_ends_saved_with_no_git() {
-    let r = rig();
+    let r = rig().await;
     r.dir("/srv/api");
     // The folder check passes; both git calls then stall at the channel.
     r.reply("cd --", Reply::Out("/srv/api\n", 0));
@@ -1178,7 +1186,7 @@ async fn an_add_whose_git_never_answers_still_ends_saved_with_no_git() {
 
 #[tokio::test(start_paused = true)]
 async fn a_channel_confirmed_after_the_ceiling_is_closed_without_a_command() {
-    let r = rig();
+    let r = rig().await;
     r.reply("late", Reply::Out("x", 0));
     r.conn.set_mode(OpenMode::Late(Duration::from_secs(90)));
     let request = ExecRequest::new(vec!["late".into()]).limited(10, Duration::from_secs(3));
@@ -1203,7 +1211,7 @@ async fn a_channel_confirmed_after_the_ceiling_is_closed_without_a_command() {
 
 #[tokio::test(start_paused = true)]
 async fn a_channel_that_arrives_while_the_caller_waits_gets_its_command() {
-    let r = rig();
+    let r = rig().await;
     r.reply("soon", Reply::Out("ok\n", 0));
     r.conn.set_mode(OpenMode::Late(Duration::from_secs(1)));
     let request = ExecRequest::new(vec!["soon".into()]).limited(10, Duration::from_secs(3));
@@ -1215,7 +1223,7 @@ async fn a_channel_that_arrives_while_the_caller_waits_gets_its_command() {
 
 #[tokio::test(start_paused = true)]
 async fn a_dead_peer_cannot_grow_the_open_tasks_past_the_cap() {
-    let r = rig();
+    let r = rig().await;
     r.conn.set_mode(OpenMode::Stall);
     let slots = r.slots();
     for _ in 0..OPENS_PER_HOST {
@@ -1246,7 +1254,7 @@ async fn a_dead_peer_cannot_grow_the_open_tasks_past_the_cap() {
 
 #[tokio::test(start_paused = true)]
 async fn a_command_still_being_queued_when_the_caller_leaves_is_not_sent() {
-    let r = rig();
+    let r = rig().await;
     r.reply("queued", Reply::Out("x", 0));
     // The channel confirms at once; queueing the command never finishes.
     r.conn.dispatch_pending.store(true, Ordering::SeqCst);
@@ -1268,7 +1276,7 @@ async fn a_command_still_being_queued_when_the_caller_leaves_is_not_sent() {
 
 #[tokio::test(start_paused = true)]
 async fn a_new_connection_for_the_host_gets_fresh_open_slots() {
-    let r = rig();
+    let r = rig().await;
     r.conn.set_mode(OpenMode::Stall);
     let old = r.slots();
     for _ in 0..OPENS_PER_HOST {
@@ -1299,7 +1307,7 @@ async fn a_new_connection_for_the_host_gets_fresh_open_slots() {
 
 #[tokio::test(start_paused = true)]
 async fn the_old_connection_keeps_its_exhausted_set_after_a_new_one_appears() {
-    let r = rig();
+    let r = rig().await;
     r.conn.set_mode(OpenMode::Stall);
     let a = r.slots();
     for _ in 0..OPENS_PER_HOST {
@@ -1329,7 +1337,7 @@ async fn the_old_connection_keeps_its_exhausted_set_after_a_new_one_appears() {
 
 #[tokio::test]
 async fn sets_of_dead_connections_are_dropped_on_lookup() {
-    let r = rig();
+    let r = rig().await;
     let id = HostId::parse("web").unwrap();
     let _first = r.slots();
     for _ in 0..3 {
@@ -1720,7 +1728,7 @@ fn installed_shells_read_each_quoted_word_back() {
 
 #[tokio::test]
 async fn a_command_word_with_a_control_character_is_refused_before_it_is_sent() {
-    let r = rig();
+    let r = rig().await;
     let run = r
         .hosts
         .run(&r.web, ExecRequest::new(vec!["echo".into(), "a\nb".into()]))
@@ -1731,7 +1739,7 @@ async fn a_command_word_with_a_control_character_is_refused_before_it_is_sent() 
 
 #[tokio::test]
 async fn a_path_ending_in_a_backslash_stays_one_word_in_the_enter_check() {
-    let r = rig();
+    let r = rig().await;
     r.dir("/srv/a\\");
     r.reply("cd --", Reply::Out("", 0));
     r.hosts
@@ -1757,53 +1765,68 @@ impl Prompter for Answers {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_host_that_asks_is_refused_quietly_until_connect_answers() {
-    let r = rig();
-    r.connector.asks.store(true, Ordering::SeqCst);
-    r.entries("/srv", &[("app", EntryKind::Dir)]);
-    let srv = path(OsFamily::Posix, "/srv");
-    assert!(matches!(
-        r.hosts.list(&r.web, &srv).await,
-        Err(FolderProblem::Unreachable(_))
-    ));
-    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
-    // A browse or check soon after does not log in again.
-    assert!(r.hosts.list(&r.web, &srv).await.is_err());
-    assert!(r.hosts.check(&r.web, &srv).await.is_err());
-    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+async fn opening_the_dialog_on_a_host_that_is_not_connected_never_logs_in_until_reconnect() {
+    // Key or agent authentication logs in without a prompt, a password
+    // asks: neither is tried by a folder lookup.
+    for asks in [false, true] {
+        let r = disconnected();
+        r.connector.asks.store(asks, Ordering::SeqCst);
+        r.entries("/srv", &[("app", EntryKind::Dir)]);
+        let srv = path(OsFamily::Posix, "/srv");
+        let not_connected = || FolderProblem::Unreachable("not connected".into());
+        assert_eq!(r.hosts.family(&r.web).await, Err(not_connected()));
+        assert!(matches!(
+            r.hosts.home(&r.web).await,
+            Err(FolderProblem::Unreachable(why)) if why == "not connected"
+        ));
+        assert!(matches!(
+            r.hosts.list(&r.web, &srv).await,
+            Err(FolderProblem::Unreachable(why)) if why == "not connected"
+        ));
+        assert_eq!(r.hosts.check(&r.web, &srv).await, Err(not_connected()));
+        assert_eq!(
+            r.connector.logins.load(Ordering::SeqCst),
+            0,
+            "asks={asks}: no login attempt"
+        );
 
-    let answers = Arc::new(Answers::default());
-    r.hosts
-        .connect(&r.web, Arc::clone(&answers) as Arc<dyn Prompter>)
-        .await
-        .unwrap();
-    assert_eq!(
-        answers.0.load(Ordering::SeqCst),
-        1,
-        "the password was asked"
-    );
-    let scan = r.hosts.list(&r.web, &srv).await.unwrap();
-    assert_eq!(scan.folders.len(), 1);
-    // The held connection is used; nobody logs in again.
-    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 2);
+        // Reconnect is the one way in; the lookups then use its connection.
+        let answers = Arc::new(Answers::default());
+        r.hosts
+            .connect(&r.web, Arc::clone(&answers) as Arc<dyn Prompter>)
+            .await
+            .unwrap();
+        assert_eq!(answers.0.load(Ordering::SeqCst), usize::from(asks));
+        let scan = r.hosts.list(&r.web, &srv).await.unwrap();
+        assert_eq!(scan.folders.len(), 1);
+        r.dir("/srv");
+        assert_eq!(r.hosts.check(&r.web, &srv).await, Ok(()));
+        assert!(r.hosts.home(&r.web).await.is_ok());
+        assert_eq!(r.hosts.family(&r.web).await, Ok(OsFamily::Posix));
+        assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_refused_login_is_tried_again_after_the_pause() {
-    let r = rig();
+async fn a_command_that_logs_in_quietly_is_refused_until_the_pause_ends() {
+    // Only a command run without `live_only` still logs in; no folder
+    // lookup does.
+    let r = disconnected();
     r.connector.asks.store(true, Ordering::SeqCst);
-    let srv = path(OsFamily::Posix, "/srv");
-    assert!(r.hosts.list(&r.web, &srv).await.is_err());
+    let command = || ExecRequest::new(vec!["remote".into()]);
+    assert!(r.hosts.run(&r.web, command()).await.is_err());
+    assert!(r.hosts.run(&r.web, command()).await.is_err());
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
     tokio::time::advance(RETRY_AFTER + Duration::from_secs(1)).await;
     r.connector.asks.store(false, Ordering::SeqCst);
-    r.dir("/srv");
-    assert!(r.hosts.list(&r.web, &srv).await.is_ok());
+    r.reply("remote", Reply::Out("x\n", 0));
+    assert!(r.hosts.run(&r.web, command()).await.is_ok());
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
 async fn a_declined_connect_says_so() {
-    let r = rig();
+    let r = disconnected();
     r.connector.asks.store(true, Ordering::SeqCst);
     let failed = r.hosts.connect(&r.web, Arc::new(NoPrompts)).await;
     assert!(matches!(
@@ -1826,7 +1849,7 @@ async fn a_declined_connect_says_so() {
 
 #[tokio::test(start_paused = true)]
 async fn a_connection_is_held_while_used_and_let_go_when_idle() {
-    let r = rig();
+    let r = rig().await;
     r.dir("/srv");
     let srv = path(OsFamily::Posix, "/srv");
     r.hosts.check(&r.web, &srv).await.unwrap();
@@ -1844,7 +1867,7 @@ async fn a_connection_is_held_while_used_and_let_go_when_idle() {
 
 #[tokio::test]
 async fn a_remote_listing_marks_the_folders_the_account_cannot_open() {
-    let r = rig();
+    let r = rig().await;
     r.entries(
         "/srv",
         &[
@@ -1928,9 +1951,10 @@ fn team_conn(id: &'static str) -> Arc<FakeConn> {
 
 #[tokio::test(start_paused = true)]
 async fn a_later_login_as_another_account_is_asked_again_after_the_idle_drop() {
-    let r = rig();
+    let r = disconnected();
     let first = team_conn("1000\n1000\n");
     *r.connector.conn.lock().unwrap() = Arc::clone(&first);
+    r.hosts.connect(&r.web, Arc::new(NoPrompts)).await.unwrap();
     let srv = path(OsFamily::Posix, "/srv");
     let scan = r.hosts.list(&r.web, &srv).await.unwrap();
     assert!(scan.folders[0].denied.is_some(), "uid 1000 cannot open it");
@@ -1940,6 +1964,7 @@ async fn a_later_login_as_another_account_is_asked_again_after_the_idle_drop() {
     first.ended.store(true, Ordering::SeqCst);
     let second = team_conn("2000\n2000\n");
     *r.connector.conn.lock().unwrap() = Arc::clone(&second);
+    r.hosts.connect(&r.web, Arc::new(NoPrompts)).await.unwrap();
     let scan = r.hosts.list(&r.web, &srv).await.unwrap();
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 2);
     assert_eq!(scan.folders[0].denied, None, "uid 2000 owns it");
@@ -1956,19 +1981,20 @@ async fn a_later_login_as_another_account_is_asked_again_after_the_idle_drop() {
 
 #[tokio::test]
 async fn a_new_connection_reads_the_os_family_again() {
-    let r = rig();
+    let r = rig().await;
     assert_eq!(r.hosts.family(&r.web).await, Ok(OsFamily::Posix));
-    // The host is repointed at a Windows machine.
+    // The host is repointed at a Windows machine and reconnected.
     let fresh = Arc::new(FakeConn::default());
     *fresh.sftp.home.lock().unwrap() = "/C:/Users/me".to_owned();
     r.conn.ended.store(true, Ordering::SeqCst);
     *r.connector.conn.lock().unwrap() = Arc::clone(&fresh);
+    r.hosts.connect(&r.web, Arc::new(NoPrompts)).await.unwrap();
     assert_eq!(r.hosts.family(&r.web).await, Ok(OsFamily::Windows));
 }
 
 #[tokio::test]
 async fn an_account_that_runs_no_commands_sees_no_folder_marked() {
-    let r = rig();
+    let r = rig().await;
     r.entries("/srv", &[("root-only", EntryKind::Dir)]);
     r.conn
         .sftp
