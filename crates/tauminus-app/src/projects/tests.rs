@@ -194,7 +194,7 @@ impl HostExec for FakeExec {
         let sub = request
             .argv
             .iter()
-            .find(|a| *a == "rev-parse" || *a == "symbolic-ref" || *a == "config")
+            .find(|a| *a == "rev-parse" || *a == "symbolic-ref" || *a == "get-url")
             .cloned()
             .unwrap_or_default();
         self.calls.lock().unwrap().push((host.clone(), request));
@@ -1106,11 +1106,11 @@ async fn a_root_that_never_comes_leaves_no_git_info() {
 }
 
 #[tokio::test]
-async fn the_forge_comes_from_the_origin_remote_in_the_repository_config() {
+async fn the_forge_comes_from_the_url_git_fetches_origin_from() {
     let r = rig().await;
     let local = add(&r, &HostRef::Local, "/srv/api").await.unwrap();
     r.exec.answer(
-        "config",
+        "get-url",
         Ok(ok(0, "git@github.com:KKloudTarus/tauminus.git\n")),
     );
     let ForgeLookup::Found(forge) = r.projects.forge_of(&local.project.id).await.unwrap() else {
@@ -1122,21 +1122,21 @@ async fn the_forge_comes_from_the_origin_remote_in_the_repository_config() {
     );
     let (host, request) = r.exec.calls.lock().unwrap().last().cloned().unwrap();
     assert_eq!(host, HostRef::Local);
+    // The URL fetch uses: the first `remote.origin.url`, insteadOf applied.
     assert!(request.argv.ends_with(&[
-        "config".to_owned(),
-        "--local".to_owned(),
-        "--get".to_owned(),
-        "remote.origin.url".to_owned()
+        "remote".to_owned(),
+        "get-url".to_owned(),
+        "origin".to_owned()
     ]));
     assert!(!request.live_only);
     r.exec
-        .answer("config", Ok(ok(0, "https://gitlab.com/team/app.git\n")));
+        .answer("get-url", Ok(ok(0, "https://gitlab.com/team/app.git\n")));
     assert_eq!(
         r.projects.forge_of(&local.project.id).await.unwrap(),
         ForgeLookup::Found(Some(Forge::GitLab))
     );
-    // No remote: git exits 1.
-    r.exec.answer("config", Ok(ok(1, "")));
+    // No remote: git exits 2.
+    r.exec.answer("get-url", Ok(ok(2, "")));
     assert_eq!(
         r.projects.forge_of(&local.project.id).await.unwrap(),
         ForgeLookup::Found(None)
@@ -1148,7 +1148,7 @@ async fn a_saved_host_is_asked_for_its_remote_only_over_an_open_connection() {
     let r = rig().await;
     let remote = add(&r, &r.web, "/srv/api").await.unwrap();
     r.exec
-        .answer("config", Ok(ok(0, "git@github.com:octo/app.git\n")));
+        .answer("get-url", Ok(ok(0, "git@github.com:octo/app.git\n")));
     assert!(matches!(
         r.projects.forge_of(&remote.project.id).await.unwrap(),
         ForgeLookup::Found(Some(_))
@@ -1163,7 +1163,7 @@ async fn a_host_that_does_not_answer_leaves_the_forge_unknown() {
     let r = rig().await;
     let remote = add(&r, &r.web, "/srv/api").await.unwrap();
     r.exec.answer(
-        "config",
+        "get-url",
         Err(ExecError::Unreachable("not connected".into())),
     );
     assert_eq!(
@@ -1172,7 +1172,7 @@ async fn a_host_that_does_not_answer_leaves_the_forge_unknown() {
     );
     // Connected, the remote left GitHub for another host: known, none.
     r.exec
-        .answer("config", Ok(ok(0, "https://git.example.com/a/b.git\n")));
+        .answer("get-url", Ok(ok(0, "https://git.example.com/a/b.git\n")));
     assert_eq!(
         r.projects.forge_of(&remote.project.id).await.unwrap(),
         ForgeLookup::Found(None)

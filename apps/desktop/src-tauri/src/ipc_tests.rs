@@ -1336,12 +1336,20 @@ fn a_local_project_opens_its_shell_in_its_folder() {
 
 /// A local project in a Git repository with `remote` as its origin.
 fn project_with_remote(app: &App<tauri::test::MockRuntime>, dir: &Scratch, remote: &str) -> String {
-    let work = dir.0.join("home/repo");
+    project_in_repo(app, dir, "repo", &[&["remote", "add", "origin", remote]])
+}
+
+/// A local project in a new Git repository `home/<name>`, after the `git`
+/// commands in `setup` ran there.
+fn project_in_repo(
+    app: &App<tauri::test::MockRuntime>,
+    dir: &Scratch,
+    name: &str,
+    setup: &[&[&str]],
+) -> String {
+    let work = dir.0.join("home").join(name);
     std::fs::create_dir_all(&work).unwrap();
-    for args in [
-        &["init", "-q"][..],
-        &["remote", "add", "origin", remote][..],
-    ] {
+    for args in std::iter::once(&["init", "-q"][..]).chain(setup.iter().copied()) {
         let status = std::process::Command::new("git")
             .args(args)
             .current_dir(&work)
@@ -1352,10 +1360,74 @@ fn project_with_remote(app: &App<tauri::test::MockRuntime>, dir: &Scratch, remot
     let added = call(
         app,
         "project_add",
-        json!({"input": {"host": null, "path": work.to_str().unwrap(), "name": "Repo"}}),
+        json!({"input": {"host": null, "path": work.to_str().unwrap(), "name": name}}),
     )
     .unwrap();
     added["added"]["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_forge_is_read_from_the_first_origin_url_as_fetch_uses_it() {
+    let (app, dir) = app("forge-first-url");
+    let gitlab = "https://gitlab.com/acme/api.git";
+    let github = "https://github.com/octo/api.git";
+    // Fetch uses the first `remote.origin.url`; `config --get` gives the last.
+    for (name, first, second, expected) in [
+        (
+            "gitlab-first",
+            gitlab,
+            github,
+            json!({"forge": "gitlab", "owner": null, "reachable": true}),
+        ),
+        (
+            "github-first",
+            github,
+            gitlab,
+            json!({"forge": "github", "owner": "octo", "reachable": true}),
+        ),
+    ] {
+        let id = project_in_repo(
+            &app,
+            &dir,
+            name,
+            &[
+                &["remote", "add", "origin", first],
+                &["config", "--add", "remote.origin.url", second],
+                // Push goes elsewhere; the forge follows fetch.
+                &[
+                    "config",
+                    "remote.origin.pushurl",
+                    "https://github.com/pusher/api.git",
+                ],
+            ],
+        );
+        let forge = call(&app, "project_forge", json!({"id": id})).unwrap();
+        assert_eq!(forge, expected, "{name}");
+    }
+    // A rewritten URL is the one fetch contacts.
+    let id = project_in_repo(
+        &app,
+        &dir,
+        "rewritten",
+        &[
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://git.example.com/mirror/api.git",
+            ],
+            &[
+                "config",
+                "url.https://github.com/octo/.insteadOf",
+                "https://git.example.com/mirror/",
+            ],
+        ],
+    );
+    let forge = call(&app, "project_forge", json!({"id": id})).unwrap();
+    assert_eq!(
+        forge,
+        json!({"forge": "github", "owner": "octo", "reachable": true})
+    );
 }
 
 #[test]

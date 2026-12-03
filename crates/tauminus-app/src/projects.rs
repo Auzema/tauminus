@@ -404,12 +404,16 @@ impl Projects {
         Ok(self.git(&project.host, &project.path).await)
     }
 
-    /// The forge of the project's `origin` remote, read from the
-    /// repository's own config. On a saved host the call runs only over a
+    /// The forge of the project's `origin` remote: the URL `git fetch`
+    /// uses, which `git remote get-url origin` prints. With several
+    /// `remote.origin.url` values that is the first one (a single-value
+    /// config read gives the last), with `url.<base>.insteadOf` applied, and
+    /// a `pushurl` plays no part. On a saved host the call runs only over a
     /// connection already open: a tree row asking for its mark never logs
     /// in (EPIC rule N1). `Found(None)` for no remote, another host or Git
-    /// missing; `Unreachable` for a host that is not connected or did not
-    /// answer, where the forge is unknown.
+    /// missing (or older than 2.7, which has no `get-url`); `Unreachable`
+    /// for a host that is not connected or did not answer, where the forge
+    /// is unknown.
     pub async fn forge_of(&self, id: &ProjectId) -> Result<ForgeLookup, ProjectsError> {
         let project = self.find(id)?;
         let live_only = project.host != HostRef::Local;
@@ -417,7 +421,7 @@ impl Projects {
             .git_line_or_unreachable(
                 &project.host,
                 &project.path,
-                &["config", "--local", "--get", "remote.origin.url"],
+                &["remote", "get-url", "origin"],
                 live_only,
             )
             .await;
