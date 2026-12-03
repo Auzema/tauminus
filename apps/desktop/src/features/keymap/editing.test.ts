@@ -205,6 +205,9 @@ describe("isShellKey", () => {
       "ctrl+a",
       "ctrl+bracketleft",
       "ctrl+backspace",
+      "ctrl+delete",
+      "ctrl+arrowleft",
+      "ctrl+arrowright",
       "alt+b",
       "alt+period",
       "alt+backspace",
@@ -213,12 +216,14 @@ describe("isShellKey", () => {
     expect(chords.filter((chord) => !isShellKey(chord))).toEqual([]);
   });
 
-  it("leaves Ctrl+Shift, Cmd, arrows and function keys to the app", () => {
+  it("leaves Ctrl+Shift, Cmd, other arrows and function keys to the app", () => {
     const chords = [
       "ctrl+shift+k",
       "meta+k",
       "ctrl+alt+k",
       "alt+arrowleft",
+      "ctrl+arrowup",
+      "ctrl+shift+arrowleft",
       "f5",
       "ctrl+tab",
       "ctrl+f5",

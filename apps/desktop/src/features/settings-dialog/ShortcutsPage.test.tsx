@@ -352,6 +352,21 @@ describe("the Keyboard shortcuts group", () => {
     await expect.element(screen.getByText("The terminal no longer receives Ctrl+K.")).toBeVisible();
   });
 
+  it("warns before taking Ctrl+Left, a word move in the shell", async () => {
+    const client = fakeSettings();
+    const screen = await open(client);
+    await record(screen, "Open the vault", "{Control>}{ArrowLeft}{/Control}");
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent(
+        "Ctrl+← is a key the shell uses for editing. The terminal will no longer receive it.",
+      );
+    expect(await saved(client)).toBeUndefined();
+    await screen.getByRole("button", { name: "Use for Open the vault" }).click();
+    await expect.poll(() => saved(client)).toEqual({ other: { "vault.open": ["ctrl+arrowleft"] } });
+    await expect.element(screen.getByText("The terminal no longer receives Ctrl+←.")).toBeVisible();
+  });
+
   it("takes only chords with Ctrl, Alt or Super, or a function key on its own", async () => {
     const client = fakeSettings();
     const screen = await open(client);
