@@ -11,6 +11,12 @@
 //!
 //! The revision is local to this device and never synced: each device
 //! numbers the policies it hands to its own brokers.
+//!
+//! Revisions are monotonic per device, across hosts: the inventory
+//! keeps the highest revision it has handed out (its high water), and a
+//! host new to an inventory, including one removed and added again under
+//! the same id, starts above it. An approval bound to a removed host's
+//! revision then never applies to the policy of the host that replaces it.
 
 use std::collections::BTreeMap;
 
@@ -43,6 +49,27 @@ impl Inventory {
         Ok(())
     }
 
+    /// The highest revision this device has handed out: to a host here,
+    /// or to one removed since. `None` before the first host. O(R) for R
+    /// revisions past the first.
+    pub fn policy_high_water(&self) -> Option<PolicyRevision> {
+        let live = self.revisions.values().max().copied();
+        let first = (!self.hosts.is_empty()).then_some(PolicyRevision::FIRST);
+        self.high_water.max(live).max(first)
+    }
+
+    /// The part of the high water a saved file holds: the revisions of
+    /// hosts here are saved with them. O(1).
+    pub fn stored_high_water(&self) -> Option<PolicyRevision> {
+        self.high_water
+    }
+
+    /// Raises the high water to `revision`, as a saved file holds it. A
+    /// lower value changes nothing: the high water never falls. O(1).
+    pub fn raise_high_water(&mut self, revision: PolicyRevision) {
+        self.high_water = self.high_water.max(Some(revision));
+    }
+
     /// Hosts whose revision is past the first, for the store. O(R).
     pub fn policy_revisions(&self) -> impl Iterator<Item = (&HostId, PolicyRevision)> {
         self.revisions.iter().map(|(id, revision)| (id, *revision))
@@ -51,13 +78,15 @@ impl Inventory {
     /// Makes this inventory, the result of a change to `before`, carry the
     /// revisions on: each host keeps the higher of its revision here and in
     /// `before`, and takes the next one when its effective policy differs
-    /// from the one it had in `before`. A host new here starts at its own
-    /// revision, the first unless set. Returns the hosts whose revision
-    /// changed.
+    /// from the one it had in `before`. A host new here, absent from
+    /// `before`, starts above `before`'s high water unless its own revision
+    /// already is, so a host removed and added again never repeats a
+    /// revision. Returns the hosts whose revision changed.
     ///
     /// A host whose revision is at [`PolicyRevision::MAX`] and whose policy
-    /// changes fails the whole change with
-    /// [`HostsError::PolicyRevisions`]: a revision never wraps or repeats.
+    /// changes, or a new host with the high water there, fails the whole
+    /// change with [`HostsError::PolicyRevisions`]: a revision never wraps
+    /// or repeats.
     ///
     /// O(H·d·p) for H hosts, d ≤ 16 levels and p patterns per level, to
     /// compare each host's levels; a host whose levels differ also costs
@@ -65,16 +94,27 @@ impl Inventory {
     pub fn carry_policy_revisions(&mut self, before: &Self) -> Result<Vec<HostId>, HostsError> {
         let mut revisions = BTreeMap::new();
         let mut changed = Vec::new();
+        let mark = before.policy_high_water();
         for (id, host) in &self.hosts {
             let own = self.revision_of(id);
-            let mut revision = own.max(before.revision_of(id));
-            if let Some(old) = before.hosts.get(id)
-                && !self.same_policy(host, before, old)
-            {
-                revision = revision
-                    .next()
-                    .ok_or_else(|| HostsError::PolicyRevisions(id.clone()))?;
-            }
+            let revision = match before.hosts.get(id) {
+                Some(old) => {
+                    let revision = own.max(before.revision_of(id));
+                    if self.same_policy(host, before, old) {
+                        revision
+                    } else {
+                        revision
+                            .next()
+                            .ok_or_else(|| HostsError::PolicyRevisions(id.clone()))?
+                    }
+                }
+                None => match mark {
+                    Some(mark) if own <= mark => mark
+                        .next()
+                        .ok_or_else(|| HostsError::PolicyRevisions(id.clone()))?,
+                    _ => own,
+                },
+            };
             if revision != own {
                 changed.push(id.clone());
             }
@@ -83,6 +123,15 @@ impl Inventory {
             }
         }
         self.revisions = revisions;
+        // `before`'s stored high water, and the revisions of its hosts that
+        // this list dropped (a merge, a removal), stay handed out. O(H_before).
+        let dropped = before
+            .hosts
+            .keys()
+            .filter(|id| !self.hosts.contains_key(*id))
+            .map(|id| before.revision_of(id))
+            .max();
+        self.high_water = self.high_water.max(before.high_water).max(dropped);
         Ok(changed)
     }
 

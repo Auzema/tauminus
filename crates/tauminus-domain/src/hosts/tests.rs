@@ -1314,8 +1314,9 @@ fn a_group_change_moves_the_revision_of_every_member_whose_policy_it_changes() {
 }
 
 #[test]
-fn a_new_or_removed_host_has_no_revision_to_carry() {
+fn a_new_host_starts_above_every_revision_handed_out() {
     let mut inventory = revisions_inventory();
+    assert_eq!(inventory.policy_high_water(), Some(PolicyRevision::FIRST));
     carried(&mut inventory, |i| {
         let mut db = i.host(&hid("db")).unwrap().clone();
         db.settings.guard = guard(Some(true), &[], &[]);
@@ -1324,13 +1325,16 @@ fn a_new_or_removed_host_has_no_revision_to_carry() {
     })
     .unwrap();
     assert_eq!(revision(&inventory, "db"), 2);
-    assert_eq!(revision(&inventory, "new"), 1);
+    // The high water before the change was 1.
+    assert_eq!(revision(&inventory, "new"), 2);
+    assert_eq!(inventory.policy_high_water(), PolicyRevision::new(2));
     carried(&mut inventory, |i| {
         i.remove_host(&hid("db")).unwrap();
     })
     .unwrap();
-    assert_eq!(inventory.policy_revisions().count(), 0);
     assert!(inventory.policy_revision(&hid("db")).is_err());
+    // The removed host's revision stays in the high water.
+    assert_eq!(inventory.policy_high_water(), PolicyRevision::new(2));
     // A list rebuilt without revisions, as sync merges one, keeps them.
     carried(&mut inventory, |i| {
         let mut web = i.host(&hid("web")).unwrap().clone();
@@ -1352,6 +1356,82 @@ fn a_new_or_removed_host_has_no_revision_to_carry() {
             .contains(&hid("web"))
     );
     assert_eq!(merged, before);
+}
+
+#[test]
+fn a_new_host_past_the_last_revision_fails_the_change() {
+    let mut inventory = revisions_inventory();
+    inventory.raise_high_water(PolicyRevision::MAX);
+    let before = inventory.clone();
+    let result = carried(&mut inventory, |i| {
+        i.put_host(host("new", None)).unwrap();
+    });
+    assert_eq!(result, Err(HostsError::PolicyRevisions(hid("new"))));
+    assert_eq!(inventory, before);
+}
+
+/// A host removed and added again under the same id must not repeat a
+/// revision it had: an approval bound to that revision would then hold
+/// for the new host's policy.
+#[test]
+fn a_host_removed_and_added_again_takes_a_revision_above_its_old_ones() {
+    let mut inventory = revisions_inventory();
+    for _ in 0..3 {
+        carried(&mut inventory, |i| {
+            let mut db = i.host(&hid("db")).unwrap().clone();
+            let flip = db.settings.guard.enabled != Some(true);
+            db.settings.guard = guard(Some(flip), &[], &[]);
+            i.put_host(db).unwrap();
+        })
+        .unwrap();
+    }
+    let old = revision(&inventory, "db");
+    assert_eq!(old, 4);
+    let db = inventory.host(&hid("db")).unwrap().clone();
+    carried(&mut inventory, |i| {
+        i.remove_host(&hid("db")).unwrap();
+    })
+    .unwrap();
+    // A list rebuilt without revisions in between, as a sync merge.
+    carried(&mut inventory, |i| {
+        *i = Inventory::new(i.groups().cloned().collect(), i.hosts().cloned().collect()).unwrap();
+    })
+    .unwrap();
+    carried(&mut inventory, |i| i.put_host(db.clone()).unwrap()).unwrap();
+    assert!(revision(&inventory, "db") > old, "{inventory:?}");
+    // Removed and added in one change, the host keeps its revision: the
+    // change does not show it was ever gone.
+    let kept = revision(&inventory, "db");
+    carried(&mut inventory, |i| {
+        let db = i.remove_host(&hid("db")).unwrap();
+        i.put_host(db).unwrap();
+    })
+    .unwrap();
+    assert_eq!(revision(&inventory, "db"), kept);
+    carried(&mut inventory, |i| {
+        let mut db = i.host(&hid("db")).unwrap().clone();
+        db.settings.guard = guard(Some(true), &["ls"], &[]);
+        i.put_host(db).unwrap();
+    })
+    .unwrap();
+    let kept = revision(&inventory, "db");
+    // A list rebuilt without the host, as a sync merge drops one, keeps
+    // its revision handed out too.
+    let before = inventory.clone();
+    let mut merged = Inventory::new(
+        inventory.groups().cloned().collect(),
+        inventory
+            .hosts()
+            .filter(|h| h.id != hid("db"))
+            .cloned()
+            .collect(),
+    )
+    .unwrap();
+    merged.carry_policy_revisions(&before).unwrap();
+    let mut back = merged.clone();
+    back.put_host(db).unwrap();
+    back.carry_policy_revisions(&merged).unwrap();
+    assert!(revision(&back, "db") > kept, "{back:?}");
 }
 
 #[test]

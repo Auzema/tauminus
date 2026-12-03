@@ -26,8 +26,10 @@ use tauminus_domain::{
 /// project (ADR 0010). A file of any older version reads with no project
 /// on its rules. Version 15 gives a host its policy revision, which only
 /// the file on this device holds; the sync wire never carries it. A file
-/// of an older version reads with every revision at the first. Every save
-/// writes version 15, which an older build refuses in place.
+/// of an older version reads with every revision at the first. Version 15
+/// also holds the highest revision the device has handed out,
+/// `policyHighWater`, so a host removed and added again starts above it.
+/// Every save writes version 15, which an older build refuses in place.
 pub(crate) const VERSION: u32 = 15;
 /// The oldest version this build reads.
 const VERSION_OLDEST: u32 = 1;
@@ -40,6 +42,15 @@ struct File {
     groups: Vec<GroupRecord>,
     #[serde(default)]
     hosts: Vec<HostRecord>,
+    /// The highest policy revision this device has handed out (version
+    /// 15). Absent in an older file, which reads it as the highest
+    /// revision a host holds.
+    #[serde(
+        default,
+        rename = "policyHighWater",
+        skip_serializing_if = "Option::is_none"
+    )]
+    policy_high_water: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -289,6 +300,10 @@ fn write(
                 policy_revision: revision(&h.id),
             })
             .collect(),
+        policy_high_water: revisions
+            .then(|| inventory.stored_high_water())
+            .flatten()
+            .map(PolicyRevision::get),
     };
     let mut bytes = serde_json::to_vec_pretty(&file)?;
     bytes.push(b'\n');
@@ -296,19 +311,41 @@ fn write(
 }
 
 pub(crate) fn from_json(bytes: &[u8]) -> Result<Inventory, String> {
-    let (groups, hosts, revisions) = parts(bytes)?;
+    let (groups, hosts, revisions, high_water) = parts(bytes)?;
     let mut inventory = Inventory::new(groups, hosts).map_err(|e| e.to_string())?;
     for (id, revision) in revisions {
         inventory
             .set_policy_revision(&id, revision)
             .map_err(|e| e.to_string())?;
     }
+    if let Some(high_water) = high_water {
+        inventory.raise_high_water(high_water);
+    }
     Ok(inventory)
 }
 
-/// What a file holds: groups, hosts, and the policy revisions past the
-/// first.
-pub(crate) type Parts = (Vec<Group>, Vec<Host>, Vec<(HostId, PolicyRevision)>);
+/// What a file holds: groups, hosts, the policy revisions past the first,
+/// and the highest revision handed out.
+pub(crate) type Parts = (
+    Vec<Group>,
+    Vec<Host>,
+    Vec<(HostId, PolicyRevision)>,
+    Option<PolicyRevision>,
+);
+
+/// A stored revision, refused above [`PolicyRevision::MAX_LOADED`] so a
+/// hand-edited file cannot load with no room left for the next change.
+fn stored_revision(what: &str, value: u64) -> Result<PolicyRevision, String> {
+    PolicyRevision::new(value)
+        .filter(|r| *r <= PolicyRevision::MAX_LOADED)
+        .ok_or_else(|| {
+            format!(
+                "{what}: {value} is not 1 to {}; set it to a lower value, \
+                 such as the highest other revision in the file, or remove it",
+                PolicyRevision::MAX_LOADED
+            )
+        })
+}
 
 /// The groups and hosts a file holds, each checked on its own, before the
 /// checks across them. Host names read as saved names
@@ -380,18 +417,17 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
                 .collect::<Result<_, _>>()
                 .map_err(|e| err("startup snippet", &e))?;
             if let Some(value) = h.policy_revision {
-                let revision = PolicyRevision::new(value).ok_or_else(|| {
-                    format!(
-                        "host policy revision: {value} is not 1 to {}",
-                        PolicyRevision::MAX
-                    )
-                })?;
+                let revision = stored_revision("host policy revision", value)?;
                 revisions.push((host.id.clone(), revision));
             }
             Ok(host)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok((groups, hosts, revisions))
+    let high_water = file
+        .policy_high_water
+        .map(|value| stored_revision("policy high water", value))
+        .transpose()?;
+    Ok((groups, hosts, revisions, high_water))
 }
 
 fn settings_record(s: &Settings) -> SettingsRecord {

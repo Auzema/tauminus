@@ -31,6 +31,11 @@ impl PolicyRevision {
     /// 2^53 - 1. Numbers on the guard wire stay below 2^53, so any JSON
     /// reader reads them exactly (ADR 0045).
     pub const MAX: Self = Self((1 << 53) - 1);
+    /// 2^52: the largest revision a saved file may hold. The 2^52 - 1
+    /// revisions above it are room for later changes, so a file edited by
+    /// hand to a revision near [`PolicyRevision::MAX`] is refused on load
+    /// with a clear error, instead of loading and failing every later edit.
+    pub const MAX_LOADED: Self = Self(1 << 52);
 
     /// `None` for 0 or above [`PolicyRevision::MAX`].
     pub fn new(value: u64) -> Option<Self> {

@@ -451,6 +451,11 @@ pub struct Inventory {
     hosts: BTreeMap<HostId, Host>,
     /// Each host's policy revision past the first; see `policy.rs`.
     revisions: BTreeMap<HostId, PolicyRevision>,
+    /// The highest revision handed out to a host that may no longer be
+    /// here: a carry raises it for each host the change dropped. With the
+    /// revisions of the hosts here it makes the high water, above which a
+    /// new host starts. See `policy.rs`.
+    high_water: Option<PolicyRevision>,
 }
 
 impl Inventory {

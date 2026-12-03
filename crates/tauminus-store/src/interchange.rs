@@ -34,7 +34,7 @@ pub fn hosts_to_json(inventory: &Inventory) -> Result<Vec<u8>, String> {
 /// the limits.
 pub fn hosts_from_json(bytes: &[u8]) -> Result<(Inventory, Vec<Repair>), String> {
     // A wire object holds no policy revision; each device numbers its own.
-    let (groups, hosts, _) = crate::format::parts(bytes)?;
+    let (groups, hosts, _, _) = crate::format::parts(bytes)?;
     Inventory::repaired(groups, hosts).map_err(|e| e.to_string())
 }
 

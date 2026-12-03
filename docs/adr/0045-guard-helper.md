@@ -224,8 +224,12 @@ any language reads them exactly.
 `revision` is the host's `PolicyRevision` of `M6-02`. It changes whenever the
 host's effective policy changes, from any source: an edit of the host or of a
 group above it, a move to another group, the `prod` tag, a sync that applies
-another device's edit, and an import. For each change the desktop sends a
-`policy` frame and waits up to 5 s for `applied` with that revision. A write
+another device's edit, and an import. Revisions never repeat on a device:
+`hosts.json` keeps the highest revision handed out (`policyHighWater`), and a
+host that is new to the list, including one removed and added again under the
+same id, starts above it. A saved revision above 2^52 is refused on load, so
+the room left for later changes never runs out. For each change the desktop
+sends a `policy` frame and waits up to 5 s for `applied` with that revision. A write
 that fails, or no `applied` in 5 s, closes the channel, so every call on that
 host is denied until a new broker holds the new policy. The save then reports
 "Saved. Not applied on <host>: agent calls there are denied until the guard

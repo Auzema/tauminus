@@ -406,15 +406,61 @@ async fn policy_revisions_load_back_and_only_past_the_first_are_written() {
     let loaded = store.load().await.unwrap();
     assert_eq!(loaded.policy_revision(&db).unwrap(), revision);
     assert_eq!(loaded, inventory);
-    // The largest revision reads back exactly.
+    // The largest revision a file may hold reads back exactly.
     inventory
-        .set_policy_revision(&db, PolicyRevision::MAX)
+        .set_policy_revision(&db, PolicyRevision::MAX_LOADED)
         .unwrap();
     store.save(&inventory).await.unwrap();
     assert_eq!(
         store.load().await.unwrap().policy_revision(&db).unwrap(),
-        PolicyRevision::MAX
+        PolicyRevision::MAX_LOADED
     );
+}
+
+/// A host removed and added again starts above every revision it had,
+/// across a save and a load in between.
+#[tokio::test]
+async fn a_host_removed_and_added_again_after_a_load_takes_a_higher_revision() {
+    use tauminus_domain::PolicyRevision;
+    let dir = Dir::new();
+    let store = dir.store();
+    let mut inventory = rich();
+    let db = HostId::parse("db1").unwrap();
+    inventory
+        .set_policy_revision(&db, PolicyRevision::new(7).unwrap())
+        .unwrap();
+    store.save(&inventory).await.unwrap();
+    let host = inventory.host(&db).unwrap().clone();
+    let before = inventory.clone();
+    inventory.remove_host(&db).unwrap();
+    inventory.carry_policy_revisions(&before).unwrap();
+    store.save(&inventory).await.unwrap();
+    let text = std::fs::read_to_string(dir.0.join("hosts.json")).unwrap();
+    assert!(text.contains("\"policyHighWater\": 7"), "{text}");
+    let loaded = store.load().await.unwrap();
+    assert_eq!(loaded.policy_high_water(), PolicyRevision::new(7));
+    let mut added = loaded.clone();
+    added.put_host(host).unwrap();
+    added.carry_policy_revisions(&loaded).unwrap();
+    assert_eq!(added.policy_revision(&db).unwrap().get(), 8);
+    store.save(&added).await.unwrap();
+    assert_eq!(store.load().await.unwrap(), added);
+}
+
+/// A file without the high water, as an older save of version 15 or any
+/// older version, takes the highest revision a host holds.
+#[tokio::test]
+async fn a_file_without_a_high_water_takes_the_highest_revision() {
+    use tauminus_domain::PolicyRevision;
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(
+        dir.0.join("hosts.json"),
+        r#"{"version": 15, "hosts": [{"id": "a", "label": "a", "address": "a", "policyRevision": 9}, {"id": "b", "label": "b", "address": "b"}]}"#,
+    )
+    .unwrap();
+    let inventory = dir.store().load().await.unwrap();
+    assert_eq!(inventory.policy_high_water(), PolicyRevision::new(9));
 }
 
 /// A revision of 0 or past 2^53 - 1 was never written: the file is damaged.
@@ -423,7 +469,15 @@ async fn a_policy_revision_out_of_range_is_reported_and_kept() {
     let dir = Dir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("hosts.json");
-    for value in ["0", "9007199254740992", "-1", "\"2\""] {
+    // 2^52 + 1, above the largest revision a file may hold, and 2^53 - 1.
+    for value in [
+        "0",
+        "9007199254740992",
+        "-1",
+        "\"2\"",
+        "4503599627370497",
+        "9007199254740991",
+    ] {
         let contents = format!(
             r#"{{"version": 15, "hosts": [{{"id": "a", "label": "a", "address": "a", "policyRevision": {value}}}]}}"#
         );
@@ -434,6 +488,19 @@ async fn a_policy_revision_out_of_range_is_reported_and_kept() {
             "{value}: {result:?}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+    }
+    // The high water has the same bounds, and the error says what to do.
+    for value in ["0", "4503599627370497"] {
+        let contents = format!(
+            r#"{{"version": 15, "hosts": [{{"id": "a", "label": "a", "address": "a"}}], "policyHighWater": {value}}}"#
+        );
+        std::fs::write(&path, &contents).unwrap();
+        let result = dir.store().load().await;
+        let Err(StoreError::Corrupt(message)) = result else {
+            panic!("{value}: {result:?}");
+        };
+        assert!(message.contains("policy high water"), "{message}");
+        assert!(message.contains("set it to a lower value"), "{message}");
     }
 }
 
