@@ -26,10 +26,12 @@ kind = "permission"
 
 # The title says an action is required but the dialog is not on the rows
 # read, so the kind is unknown. Below the dialog rule so the two never tie.
+# Codex puts the words after a blinking "[ ! ]" or "[ . ]" at the start of
+# the title; the task summary after it may hold the same words.
 [[rule]]
 name = "action-required-title"
 region = "title"
-pattern = 'Action Required'
+pattern = '^\[ [!.] \] Action Required(?: \||$)'
 priority = 25
 activity = "needs-input"
 

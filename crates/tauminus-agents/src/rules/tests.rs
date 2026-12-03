@@ -54,6 +54,33 @@ fn the_built_in_sets_parse() {
 }
 
 #[test]
+fn only_the_codex_status_prefix_reads_action_required_in_the_title() {
+    let set = RuleSet::parse(BUILT_IN[1]).unwrap();
+    assert_eq!(set.agent(), "codex");
+    let needs_input = Some((
+        "action-required-title".to_owned(),
+        ScreenReport::NeedsInput(None),
+    ));
+    // As the permission replay sets it.
+    for title in [
+        "[ ! ] Action Required | Run touch probe.txt | work-codex",
+        "[ . ] Action Required | Run touch probe.txt | work-codex",
+    ] {
+        assert_eq!(verdict(&set, title, ""), needs_input, "{title}");
+    }
+    // A task summary that holds the words, idle and working.
+    for title in [
+        "Fix the Action Required banner | work-codex",
+        "Action Required banner | work-codex",
+        "[ ! ] Action Required banner | work-codex",
+    ] {
+        assert_eq!(verdict(&set, title, ""), None, "{title}");
+    }
+    let working = verdict(&set, "⠇ Fix the Action Required banner | work-codex", "");
+    assert_eq!(working.unwrap().1, ScreenReport::Working);
+}
+
+#[test]
 fn a_screen_that_matches_no_rule_yields_no_match() {
     let set = set(&[rule("busy", "esc to interrupt", 20, "working")]);
     assert_eq!(verdict(&set, "", "$ ls\nfile"), None);
