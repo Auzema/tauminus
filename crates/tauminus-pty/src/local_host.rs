@@ -336,7 +336,7 @@ fn list_dir(path: &Path, cap: usize, links: &Links) -> Result<FolderScan, Folder
             denied: if to_share {
                 Some(SHARE_LINK.to_owned())
             } else {
-                denied(&full)
+                (links.access)(&full)
             },
         });
     }
@@ -346,14 +346,18 @@ fn list_dir(path: &Path, cap: usize, links: &Links) -> Result<FolderScan, Folder
 /// Why a link to a network share is shown but not followed.
 const SHARE_LINK: &str = "this link leads to a network share, which is not opened from here";
 
-/// How a path is resolved. Windows asks its links one part at a time so
+/// How a path is resolved and listed. Windows asks its links one part at a time so
 /// that a target which is a share is refused before it is touched; elsewhere
 /// the system resolves the path itself, which is what a shell does.
 struct Links<'a> {
     /// Walk the path here instead of leaving it to the system.
     walk: bool,
-    /// Tells whether a link's target names a network share.
+    /// Tells whether a path (the one asked for, or a link's target) names a
+    /// network share.
     share: &'a dyn Fn(&Path) -> bool,
+    /// Why the account cannot open a folder, when the system can say
+    /// without opening it. Windows cannot: its rows come back unmarked.
+    access: &'a dyn Fn(&Path) -> Option<String>,
 }
 
 /// Shares are refused on Windows, where opening one signs in to it. On
@@ -362,6 +366,7 @@ fn host_links() -> Links<'static> {
     Links {
         walk: cfg!(windows),
         share: &host_share,
+        access: &denied,
     }
 }
 
@@ -458,6 +463,12 @@ fn steps(path: &Path) -> Vec<Step> {
 /// that is a file with more after it, a loop) is refused here for the same
 /// reason. On Windows it is walked by [`walk_links`].
 fn resolve_links(path: &Path, links: &Links) -> Result<PathBuf, Unsafe> {
+    // The path asked for is checked before any file call: a project that
+    // sits on a mapped drive, or a path typed or supplied, must not make
+    // the system contact the share.
+    if (links.share)(path) {
+        return Err(Unsafe::Share);
+    }
     if links.walk {
         return walk_links(path, links.share);
     }
@@ -491,10 +502,6 @@ fn native_refusal(_e: &std::io::Error) -> Option<Unsafe> {
 /// it names is touched, so no file call ever reaches a share. Stops after
 /// [`MAX_HOPS`] links. O(parts + hops) system calls.
 fn walk_links(path: &Path, share: &dyn Fn(&Path) -> bool) -> Result<PathBuf, Unsafe> {
-    // The path itself was chosen, so only a share is refused, as before.
-    if is_unc(path) {
-        return Err(Unsafe::Share);
-    }
     let mut todo = steps(path);
     todo.reverse();
     let mut at = PathBuf::new();
@@ -632,8 +639,7 @@ async fn bounded_blocking<T: Send + 'static>(
 fn probe_dir(path: &Path, links: &Links) -> Result<PathBuf, FolderProblem> {
     let path = resolve_links(path, links).map_err(|why| match why {
         Unsafe::Share => FolderProblem::Unreadable(
-            "a link in this path leads to a network share, which is not opened from here"
-                .to_owned(),
+            "this path leads to a network share, which is not opened from here".to_owned(),
         ),
         Unsafe::Missing => FolderProblem::Missing,
         Unsafe::TooDeep => FolderProblem::Unreadable("too many levels of links".to_owned()),
@@ -1109,6 +1115,8 @@ mod tests {
     fn walking(remote: &'static [char]) -> Links<'static> {
         Links {
             walk: true,
+            // Windows cannot say who may open a folder without opening it.
+            access: &|_| None,
             share: Box::leak(Box::new(move |p: &Path| {
                 names_remote(p, &|letter| {
                     if remote.contains(&letter.to_ascii_uppercase()) {
@@ -1192,6 +1200,58 @@ mod tests {
             resolve_links(&dir.join("far"), &walking(&[])),
             Err(Unsafe::Missing)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_path_on_a_mapped_drive_is_refused_before_any_file_call() {
+        let links = walking(&['Z']);
+        // The path asked for, as the dialog supplies it for an existing
+        // project and as a person types it, in every spelling of a drive.
+        for remote in [r"Z:\code", "z:/code", r"\\?\Z:\code", r"Z:\"] {
+            let path = Path::new(remote);
+            for outcome in [
+                probe_dir(path, &links).map(drop),
+                list_dir(path, 10, &links).map(drop),
+            ] {
+                assert!(
+                    matches!(&outcome, Err(FolderProblem::Unreadable(why)) if why.contains("network share")),
+                    "{remote}: {outcome:?}"
+                );
+            }
+        }
+        // A local drive is looked up as before. On Linux that text is a name
+        // that is not there, which shows the lookup was made.
+        assert_eq!(
+            probe_dir(Path::new(r"C:\code"), &links).map(drop),
+            Err(FolderProblem::Missing)
+        );
+    }
+
+    #[test]
+    fn a_listing_that_marks_nothing_leaves_a_locked_folder_to_the_check_on_selection() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("unmarked");
+        let locked = dir.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // As on Windows: the listing supplies no denial marks.
+        let links = walking(&[]);
+        let scan = list_dir(&dir, 10, &links).unwrap();
+        assert_eq!(scan.folders.len(), 1);
+        assert_eq!(scan.folders[0].denied, None);
+        // The check the dialog makes before a row is picked says no. A root
+        // account opens it anyway.
+        if std::fs::read_dir(&locked).is_err() {
+            assert!(matches!(
+                probe_dir(&locked, &links),
+                Err(FolderProblem::Unreadable(_))
+            ));
+            // Where the system can say, the listing marks it already.
+            let marked = list_dir(&dir, 10, &host_links()).unwrap();
+            assert!(marked.folders[0].denied.is_some());
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
