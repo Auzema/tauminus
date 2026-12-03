@@ -77,6 +77,8 @@ export interface FakeProjectsOptions {
   homes?: Readonly<Record<string, string>>;
   /** Saved hosts that are not connected: nothing on them can be asked. */
   unreachable?: readonly string[];
+  /** Saved hosts whose account is unknown (no commands): their listings mark no folder. */
+  blindHosts?: readonly string[];
   /**
    * Saved hosts whose login asks for a password: a browse or check fails
    * `unavailable` until `connect` gets one.
@@ -314,6 +316,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   const fetched = new Map<string, string | null>();
   const requests: string[] = [];
   const down = new Set(options.unreachable ?? []);
+  const blind = new Set(options.blindHosts ?? []);
   const locked = new Set(options.needsPassword ?? []);
   const slow = new Set<string>();
   const skipped = new Map<string, number>();
@@ -451,10 +454,12 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
         name,
         path: child,
         link: false,
-        // As the backend: only a POSIX listing can say who may open a folder;
-        // a Windows one leaves the rows unmarked.
+        // As the backend: only a POSIX listing of a host whose account is
+        // known can say who may open a folder; any other leaves rows unmarked.
         denied:
-          own && f.problem === "unreadable" && family === "posix" ? "permission denied" : null,
+          own && f.problem === "unreadable" && family === "posix" && !blind.has(host ?? "")
+            ? "permission denied"
+            : null,
         project: projects.get(key(family, child)) ?? null,
       };
       const known = found.get(key(family, child));

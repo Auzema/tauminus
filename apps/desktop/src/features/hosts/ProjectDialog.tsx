@@ -554,10 +554,10 @@ function FolderBrowser({
   const [active, setActive] = useState(0);
   // Folders the host refused to open while browsing, with its reason.
   const [refused, setRefused] = useState<ReadonlyMap<string, string>>(new Map());
-  // A Windows listing marks no folder: it cannot tell who may open one
-  // without opening it. So a folder is asked of the backend, which opens it,
-  // before it is picked; one it refuses is marked and not picked.
-  const opened = useRef(new Set<string>());
+  // A listing cannot always tell who may open a folder: a Windows host marks
+  // none, and a POSIX host whose account is unknown marks none either. So a
+  // folder is asked of the backend, which opens it, every time it is picked,
+  // also a second time; one it refuses is marked and not picked.
   const picking = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const asked = useRef(0);
@@ -701,10 +701,6 @@ function FolderBrowser({
   const pick = (path: string) => {
     const ask = ++picking.current;
     const edits = typed();
-    if (view?.family !== "windows" || opened.current.has(path)) {
-      onPick(path);
-      return;
-    }
     // A reply lands only while nothing newer happened: a later pick, a
     // typed edit, another folder opened, or the browser unmounted.
     const current = () => ask === picking.current && typed() === edits;
@@ -715,7 +711,6 @@ function FolderBrowser({
           const reason = result.problem.message;
           setRefused((was) => new Map(was).set(path, reason));
         } else {
-          opened.current.add(path);
           onPick(path);
         }
       },

@@ -32,6 +32,8 @@ interface Options {
   folders?: (web: string) => FakeFolder[];
   /** web writes Windows paths. */
   windows?: boolean;
+  /** web's account is unknown (it runs no commands): its listings mark no folder. */
+  blind?: boolean;
   /** web cannot be reached. */
   down?: boolean;
   /** web's login asks for a password. */
@@ -74,6 +76,7 @@ async function setup(options: Options = {}): Promise<Setup> {
     hosts: () => [web, telnet],
     homes: { [web]: root },
     ...(options.windows && { windowsHosts: [web] }),
+    ...(options.blind && { blindHosts: [web] }),
   });
   const started = options.started;
   const { added: api } = await projects.add({
@@ -547,6 +550,65 @@ describe("ProjectDialog", () => {
     await expect
       .element(pathField())
       .toHaveAccessibleDescription("Folder found on web and readable");
+  });
+
+  it("asks a POSIX host whose account is unknown before picking a child, and marks one it refuses", async () => {
+    const { app, web } = await setup({
+      blind: true,
+      folders: (host) => [{ host, path: "/srv/locked", problem: "unreadable" }],
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    // The listing could not say, so the row looks usable.
+    const locked = option("locked");
+    await expect.element(locked).not.toHaveAttribute("aria-disabled");
+    await locked.click();
+    await expect.element(locked).toHaveAttribute("aria-disabled", "true");
+    await expect.element(locked).toHaveAccessibleDescription("the folder cannot be read");
+    await expect.element(pathField()).toHaveValue("");
+    // A folder that opens is picked as before.
+    await option("app").click();
+    await expect.element(pathField()).toHaveValue("/srv/app");
+  });
+
+  it("asks again when a folder picked before became unreadable", async () => {
+    const { app, web, projects } = await setup({ windows: true });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("C:\\Srv")).toBeVisible();
+    const row = option("App");
+    await row.click();
+    await expect.element(pathField()).toHaveValue("C:\\Srv\\App");
+    // It loses its permissions after the first pick; the second pick asks again.
+    projects.setFolder({ host: web, path: "C:\\Srv\\App", problem: "unreadable" });
+    await option("This folder").click();
+    await expect.element(pathField()).toHaveValue("C:\\Srv");
+    await row.click();
+    await expect.element(row).toHaveAttribute("aria-disabled", "true");
+    await expect.element(row).toHaveAccessibleDescription("the folder cannot be read");
+    await expect.element(pathField()).toHaveValue("C:\\Srv");
+  });
+
+  it("offers Reconnect for another project's path in Change path once the host dropped", async () => {
+    const { app, web, projects, api } = await setup();
+    await projects.add({ host: web, path: "/srv/app", name: "app" });
+    await open(app, { kind: "path", project: api });
+    await expect.element(folders("/srv")).toBeVisible();
+    await expect.element(option("app")).toBeVisible();
+    projects.setReachable(web, false);
+    await pathField().fill("/srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    const reconnect = page.getByRole("button", { name: "Reconnect" });
+    await expect.element(reconnect).toBeVisible();
+    // The stale listing gives way, and Open it is not offered for a folder
+    // that could not be checked.
+    await expect.element(option("app")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Open it" })).not.toBeInTheDocument();
+    projects.setReachable(web, true);
+    await reconnect.click();
+    await expect.element(folders("/srv")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Open it" })).toBeVisible();
   });
 
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
