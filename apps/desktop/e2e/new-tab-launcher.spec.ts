@@ -116,8 +116,15 @@ test("the palette command opens the launcher and This computer's Terminal settin
   page,
 }) => {
   await page.goto("/");
-  await frame(page).ready();
-  await palette(page).run("New tab");
+  const ui = frame(page);
+  await ui.ready();
+  const search = palette(page);
+  await search.open();
+  await search.input.fill("New tab");
+  await expect(search.options.first()).toHaveAccessibleName("New tab");
+  await expect(search.options.first().locator("kbd")).toHaveCount(0);
+  await search.input.press("Enter");
+  await expect(ui.tabs).toHaveCount(1);
   const menu = page.getByRole("menu", { name: "New tab" });
   await expect(menu).toBeVisible();
   await menu.getByRole("menuitem", { name: "Host settings" }).click();

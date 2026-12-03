@@ -3,6 +3,8 @@
 
 import { type Locator, type Page } from "@playwright/test";
 
+import { PalettePage } from "./palette.ts";
+
 /** The Settings dialog, and the four ways to open it. */
 export class SettingsPage {
   readonly page: Page;
@@ -33,10 +35,7 @@ export class SettingsPage {
     await this.page.getByRole("menuitem", { name: "Settings" }).click();
   }
   async openFromPalette(): Promise<void> {
-    await this.page.keyboard.press("Control+Shift+P");
-    const input = this.page.getByPlaceholder("Type a command");
-    await input.fill("Settings");
-    await input.press("Enter");
+    await new PalettePage(this.page).run("Settings");
   }
 
   /** Picks `option` in the select that `field` labels (Theme, Density, Interface font). */
