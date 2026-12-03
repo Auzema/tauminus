@@ -387,6 +387,7 @@ export function HostsPanel({
         projects={projects.projects}
         tabs={tabRefs}
         tree={shell.tree}
+        avatars={shell.avatars}
         tmuxTabs={tmuxTabs}
         addProject={projects.status === "ready"}
         missingReason={

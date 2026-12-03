@@ -107,6 +107,7 @@ export {
 export {
   type AddOrigin,
   type AddedProjectView,
+  type ForgeView,
   type GitView,
   type ProblemKind,
   type ProblemView,
@@ -114,6 +115,7 @@ export {
   type ProjectCheck,
   type ProjectMoveResult,
   type ProjectMoveTarget,
+  type ProjectForge,
   type ProjectOriginView,
   type ProjectView,
   type ProjectsClient,

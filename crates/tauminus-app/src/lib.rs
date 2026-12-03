@@ -8,6 +8,7 @@
 //! commands. Nothing in this crate knows about Tauri or a specific transport
 //! library.
 
+pub mod avatars;
 pub mod cloud;
 mod connections;
 pub mod copy;
@@ -40,7 +41,7 @@ pub mod trust;
 pub mod vault;
 pub mod workspaces;
 
-pub use connections::{Connections, Login, LoginError};
+pub use connections::{Connections, LiveKey, Login, LoginError};
 pub use files::{
     Direction, Files, FilesError, MAX_QUEUED, MAX_SESSIONS, TransferEffect, TransferState,
     TransferStatus,
@@ -59,7 +60,7 @@ pub use preview::{
     PreviewHostError, PreviewId, PreviewListener, PreviewOpened, PreviewStarter, PreviewStatus,
     Previews,
 };
-pub use projects::{AddedProject, GitInfo, ProjectEntry, Projects, ProjectsError};
+pub use projects::{AddedProject, ForgeLookup, GitInfo, ProjectEntry, Projects, ProjectsError};
 pub use serial::SerialSessions;
 pub use session::{
     RECENT_OUTPUT, SessionConfig, SessionError, SessionManager, SessionSlot, TapKind,

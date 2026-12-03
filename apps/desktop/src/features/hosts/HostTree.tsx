@@ -79,6 +79,8 @@ import {
   treeRows,
 } from "./host-tree.ts";
 import { type MoveOutcome, reorderAnnouncement } from "./reorder.ts";
+import type { AvatarStore } from "./avatar-store.ts";
+import { ProjectIcon } from "./ProjectIcon.tsx";
 import type { TreeState } from "./tree-state.ts";
 import { useTreeReorder } from "./use-tree-reorder.ts";
 
@@ -165,6 +167,8 @@ export interface HostTreeProps {
   onStepProject?:
     | ((id: string, delta: -1 | 1) => Promise<MoveOutcome | undefined> | MoveOutcome | undefined)
     | undefined;
+  /** Each project's forge mark and owner avatar; absent: the folder icon. */
+  avatars?: AvatarStore;
 }
 
 const NO_TMUX: ReadonlySet<string> = new Set();
@@ -220,6 +224,7 @@ export function HostTree({
   onStepHost,
   onMoveProject,
   onStepProject,
+  avatars,
 }: HostTreeProps) {
   const open = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const index = useMemo(() => indexTree(projects, tabs), [projects, tabs]);
@@ -575,6 +580,7 @@ export function HostTree({
             {...(renderProjectMenu && {
               menu: (props: MenuPresentation) => renderProjectMenu(row.project, row.host, props),
             })}
+            avatars={avatars}
             onSelect={() => onSelectProject(row.project)}
             onToggle={() => tree.toggle(row.key)}
           />,
@@ -983,6 +989,7 @@ function ProjectRow({
   tmux,
   description,
   selected,
+  avatars,
   onSelect,
   onToggle,
   ...rest
@@ -993,6 +1000,7 @@ function ProjectRow({
   tmux: string | undefined;
   description: string | undefined;
   selected: boolean;
+  avatars: AvatarStore | undefined;
   onSelect: () => void;
   menu?: ItemProps["menu"];
   onToggle: () => void;
@@ -1019,7 +1027,7 @@ function ProjectRow({
       >
         <Chevron open={row.open} />
       </button>
-      <Folder className="shrink-0 text-muted" />
+      <ProjectIcon store={avatars} id={project.id} path={project.path} />
       <span className="min-w-0 truncate font-medium text-foreground">{project.name}</span>
       {herdr && (
         <Marker kind="herdr" text={herdr}>
