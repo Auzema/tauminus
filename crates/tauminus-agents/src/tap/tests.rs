@@ -361,6 +361,31 @@ async fn ending_the_tap_drains_the_queue_and_stops_the_worker() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn dropping_the_last_tap_drains_the_queue_and_stops_the_worker() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    tap.output(b"\x1b]7501;app=demo:state=idle\x07");
+    // As when set_tap fails on a session that ended: no end() call.
+    drop(tap);
+    let seen = tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await;
+    assert!(matches!(seen, Ok(Some(_))), "queued output was lost");
+    // The worker ended and dropped its sender.
+    let closed = tokio::time::timeout(Duration::from_secs(5), receiver.recv()).await;
+    assert!(matches!(closed, Ok(None)), "the worker still runs");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tap_still_held_keeps_the_worker() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    let held = Arc::clone(&tap);
+    drop(tap);
+    held.output(b"\x1b]7501;app=demo:state=idle\x07");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["osc:Idle"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_pane_closed_mid_evaluation_stops_the_worker() {
     let screens = screens();
     let (signals, receiver) = mpsc::channel(64);

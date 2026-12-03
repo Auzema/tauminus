@@ -188,10 +188,21 @@ struct Inlet {
     size: TerminalSize,
 }
 
-/// The tap on one agent pane's session.
+/// The tap on one agent pane's session. The worker shares [`Shared`] and
+/// with it the queue's sender, so the queue closes when the tap ends or
+/// when the last handle to it is dropped, whichever comes first.
 #[derive(Debug)]
 struct PaneTap {
     shared: Arc<Shared>,
+}
+
+impl Drop for PaneTap {
+    /// A tap dropped without [`OutputTap::end`], as when `set_tap` fails
+    /// on a session that already ended: the worker still reads what is
+    /// queued and stops.
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 impl PaneTap {

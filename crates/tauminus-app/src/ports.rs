@@ -630,7 +630,8 @@ pub trait OutputTap: Send + Sync + 'static {
 pub trait ScreenModel: Send + Sync + 'static {
     /// Starts watching one pane of `agent` on `host`, `size` large. The tap
     /// goes on the pane's session as [`crate::TapKind::Agent`]. Signals
-    /// arrive on `signals` until the tap ends or the receiver is dropped.
+    /// arrive on `signals` until the tap ends, the last handle to the tap
+    /// is dropped, or the receiver is dropped.
     /// The tap never waits: when the model falls behind it drops output and
     /// sends [`PaneSignal::Gap`].
     fn watch(
