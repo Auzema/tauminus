@@ -233,8 +233,9 @@ host id only, so that is safe. When a save loses to another window, this
 window takes the file's list: a revision the file holds above this window's
 stays as the other window gave it, and a revision this window must add goes
 on from the ones it handed out and is saved to the file before any frame
-carries it. A saved revision above 2^52 is refused on load, so
-the room left for later changes never runs out. For each change the desktop
+carries it. A saved revision must be 1 to 2^53 - 1, the same bound no change
+goes past, so every file a change saves loads again; a host at 2^53 - 1 loads,
+and a change to its policy is refused. For each change the desktop
 sends a `policy` frame and waits up to 5 s for `applied` with that revision. A write
 that fails, or no `applied` in 5 s, closes the channel, so every call on that
 host is denied until a new broker holds the new policy. The save then reports

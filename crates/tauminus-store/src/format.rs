@@ -333,18 +333,16 @@ pub(crate) type Parts = (
     Option<PolicyRevision>,
 );
 
-/// A stored revision, refused above [`PolicyRevision::MAX_LOADED`] so a
-/// hand-edited file cannot load with no room left for the next change.
+/// A stored revision: 1 to [`PolicyRevision::MAX`], the bound no change
+/// goes past, so every file a change saves loads again.
 fn stored_revision(what: &str, value: u64) -> Result<PolicyRevision, String> {
-    PolicyRevision::new(value)
-        .filter(|r| *r <= PolicyRevision::MAX_LOADED)
-        .ok_or_else(|| {
-            format!(
-                "{what}: {value} is not 1 to {}; set it to a lower value, \
-                 such as the highest other revision in the file, or remove it",
-                PolicyRevision::MAX_LOADED
-            )
-        })
+    PolicyRevision::new(value).ok_or_else(|| {
+        format!(
+            "{what}: {value} is not 1 to {}; set it to a lower value, \
+             such as the highest other revision in the file, or remove it",
+            PolicyRevision::MAX
+        )
+    })
 }
 
 /// The groups and hosts a file holds, each checked on its own, before the

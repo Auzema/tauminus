@@ -408,12 +408,46 @@ async fn policy_revisions_load_back_and_only_past_the_first_are_written() {
     assert_eq!(loaded, inventory);
     // The largest revision a file may hold reads back exactly.
     inventory
-        .set_policy_revision(&db, PolicyRevision::MAX_LOADED)
+        .set_policy_revision(&db, PolicyRevision::MAX)
         .unwrap();
     store.save(&inventory).await.unwrap();
     assert_eq!(
         store.load().await.unwrap().policy_revision(&db).unwrap(),
-        PolicyRevision::MAX_LOADED
+        PolicyRevision::MAX
+    );
+}
+
+/// A file one revision below the bound loads, a policy edit saves the
+/// bound, and the file opens again; the edit after that is refused.
+#[tokio::test]
+async fn a_file_at_the_revision_bound_opens_again_after_an_edit() {
+    use tauminus_domain::{HostsError, PolicyRevision};
+    let dir = Dir::new();
+    let db = HostId::parse("db1").unwrap();
+    let mut inventory = rich();
+    let below = PolicyRevision::new(PolicyRevision::MAX.get() - 1).unwrap();
+    inventory.set_policy_revision(&db, below).unwrap();
+    dir.store().save(&inventory).await.unwrap();
+    let guard = |pattern: &str| {
+        GuardSettings::new(Some(true), vec![], vec![Pattern::parse(pattern).unwrap()]).unwrap()
+    };
+    let edit = |before: &Inventory, pattern: &str| {
+        let mut next = before.clone();
+        let mut host = next.host(&db).unwrap().clone();
+        host.settings.guard = guard(pattern);
+        next.put_host(host).unwrap();
+        next.carry_policy_revisions(before).map(|_| next)
+    };
+    let store = dir.store();
+    let loaded = store.load().await.unwrap();
+    let next = edit(&loaded, "reboot").unwrap();
+    assert_eq!(next.policy_revision(&db).unwrap(), PolicyRevision::MAX);
+    store.save(&next).await.unwrap();
+    let reopened = dir.store().load().await.unwrap();
+    assert_eq!(reopened, next);
+    assert_eq!(
+        edit(&reopened, "halt"),
+        Err(HostsError::PolicyRevisions(db.clone()))
     );
 }
 
@@ -469,15 +503,8 @@ async fn a_policy_revision_out_of_range_is_reported_and_kept() {
     let dir = Dir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("hosts.json");
-    // 2^52 + 1, above the largest revision a file may hold, and 2^53 - 1.
-    for value in [
-        "0",
-        "9007199254740992",
-        "-1",
-        "\"2\"",
-        "4503599627370497",
-        "9007199254740991",
-    ] {
+    // 2^53, one past the largest revision a file may hold.
+    for value in ["0", "9007199254740992", "-1", "\"2\""] {
         let contents = format!(
             r#"{{"version": 15, "hosts": [{{"id": "a", "label": "a", "address": "a", "policyRevision": {value}}}]}}"#
         );
@@ -490,7 +517,7 @@ async fn a_policy_revision_out_of_range_is_reported_and_kept() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
     }
     // The high water has the same bounds, and the error says what to do.
-    for value in ["0", "4503599627370497"] {
+    for value in ["0", "9007199254740992"] {
         let contents = format!(
             r#"{{"version": 15, "hosts": [{{"id": "a", "label": "a", "address": "a"}}], "policyHighWater": {value}}}"#
         );
