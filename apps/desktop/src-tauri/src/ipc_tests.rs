@@ -914,6 +914,57 @@ fn a_local_project_opens_its_shell_in_its_folder() {
 }
 
 #[test]
+fn the_sidebar_loads_back_from_state_db_clamped() {
+    let (app, _dir) = app("sidebar-layout");
+    // Nothing saved yet.
+    assert_eq!(
+        call(&app, "layout_sidebar", json!({})).unwrap(),
+        Value::Null
+    );
+    call(
+        &app,
+        "layout_save_sidebar",
+        json!({"sidebar": {"form": "rail", "width": 300}}),
+    )
+    .unwrap();
+    // The tree's branches are saved beside it and keep it.
+    call(
+        &app,
+        "layout_save_open_branches",
+        json!({"branches": {"hostsOpen": true, "projectsOpen": false, "flipped": []}}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&app, "layout_sidebar", json!({})).unwrap(),
+        json!({"form": "rail", "width": 300})
+    );
+    // A width out of range is clamped, never refused.
+    call(
+        &app,
+        "layout_save_sidebar",
+        json!({"sidebar": {"form": "tree", "width": 5000}}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&app, "layout_sidebar", json!({})).unwrap(),
+        json!({"form": "tree", "width": 420})
+    );
+    // A form that does not exist is refused, and the saved one stays.
+    assert!(
+        call(
+            &app,
+            "layout_save_sidebar",
+            json!({"sidebar": {"form": "hidden", "width": 200}}),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        call(&app, "layout_sidebar", json!({})).unwrap(),
+        json!({"form": "tree", "width": 420})
+    );
+}
+
+#[test]
 fn the_open_tree_branches_load_back_from_state_db() {
     let (app, _dir) = app("tree-layout");
     // Nothing saved: hosts open, tab lists closed.
