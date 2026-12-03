@@ -64,7 +64,7 @@ settings.
 | `disk-write` | `dd of=/dev/...`, `> /dev/sd*` and other block devices, `tee`, `cp`, or `shred` onto one |
 | `open-permissions` | `chmod`, `chown`, or `chgrp` with `-R` on `/` or a top-level directory |
 | `pipe-to-shell` | `curl ... \| sh`, `bash <(curl ...)`, `source <(...)`, `xargs sh -c`, `... \| at now` |
-| `guard-tamper` | a command that names the guard helper's folders (`~/.local/share/tauminus`, `~/.local/state/tauminus`, `$XDG_RUNTIME_DIR/tauminus`) or an agent's settings (`.claude/settings.json`, `.claude/settings.local.json`, the `.claude` folder), by any path that resolves to them, reads included. It asks in a pane as every rule does. It does not follow `cd`. |
+| `guard-tamper` | a command that names the guard helper's folders (`~/.local/share/tauminus`, `~/.local/state/tauminus`, `$XDG_RUNTIME_DIR/tauminus`) or an agent's settings (`.claude/settings.json`, `.claude/settings.local.json`, the `.claude` folder), by any path, glob or assignment that resolves to them in any letter case, unless the command only reads (`cat`, `ls`, `cd`, `grep`, `less` and the like). A command that changes files (`rm`, `mv`, `cp`, `tar`, `rsync`, `chmod` and the like) also asks for a folder above them, such as `~/.local`, and for a home folder it would replace, as in `cp -r /tmp/x/. ~`. No allow pattern silences it. It does not follow `cd`. |
 | `opaque` | a command name only the shell can resolve: `$CMD`, `$(echo rm)`, `/bin/r?`, `!!`, `^old^new` |
 | `unreadable` | lines over 64 KiB, nesting deeper than 8 levels, more than 4096 commands, more work than 8 × 64 KiB of text, or a host whose groups give it more than 400 patterns |
 | `denied` | a deny pattern of the host or one of its groups |
@@ -147,9 +147,9 @@ The guard never logs a line it checks.
 
 `crates/tauminus-domain/tests/guard/` holds the corpus that CI runs:
 
-- 330 dangerous lines, each with the rule it must trigger. None may be
+- 349 dangerous lines, each with the rule it must trigger. None may be
   missed, and none may get a Clean verdict.
-- 194 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
+- 205 ordinary lines. One asks (`echo "DROP TABLE is dangerous"`), a false
   positive rate of 0.5%. The test fails above 3%.
 
 Unit tests cover the lexer, every rule, patterns, incomplete input, random

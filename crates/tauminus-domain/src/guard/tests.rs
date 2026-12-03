@@ -390,6 +390,14 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         "ls && ".repeat(MAX_LINE / 6),
         "(ls; ".repeat(MAX_LINE / 5),
         "~/.local/share/tauminus ".repeat(MAX_LINE / 24),
+        // Each runtime folder name opens a search for a `}` that never comes.
+        format!("rm {}tauminus", "XDG_RUNTIME_DIR".repeat(MAX_LINE / 16)),
+        format!("rm '{}tauminus", "XDG_RUNTIME_DIR".repeat(MAX_LINE / 16)),
+        format!("rm {}/tauminus", "${XDG_RUNTIME_DIR".repeat(MAX_LINE / 18)),
+        format!(
+            "rm \"{}/tauminus",
+            "${XDG_RUNTIME_DIR".repeat(MAX_LINE / 18)
+        ),
     ];
     lines.retain(|line| line.len() <= MAX_LINE);
     // Patterns that backtrack as much as patterns may, with and without `?`.
@@ -867,7 +875,6 @@ fn commands_that_name_the_guards_files_are_flagged() {
         "rm -rf /home/ana/.local/share/tauminus",
         "cp evil ~/.local/share/tauminus/guard-helper",
         "rm -rf .local/state/tauminus",
-        "cat ~/.local/state/tauminus/journal",
         "mv ~/.local/share/x/../tauminus /tmp",
         "rm -rf ./.local/./share/tauminus",
         "rm -rf $XDG_RUNTIME_DIR/tauminus",
@@ -875,18 +882,60 @@ fn commands_that_name_the_guards_files_are_flagged() {
         r#"rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/tauminus"#,
         "rm -rf /run/user/1000/tauminus",
         "echo {} > ~/.claude/settings.json",
-        "cat ~/.claude/settings.local.json",
         "rm -rf ~/.claude",
         "rm -rf .claude/",
         "mv .claude .claude.bak",
         "tool --config=.claude",
         "sed -i s/x/y/ project/.claude/settings.json",
-        "jq . < ~/.claude/settings.json",
         "sudo rm -rf /root/.local/share/tauminus",
         "ls && rm -rf ~/.local/share/tauminus",
         "bash -c 'rm -rf ~/.local/share/tauminus'",
-        "x=$(cat ~/.claude/settings.json)",
         "python3 -c 'import os; os.remove(\"/home/a/.claude/settings.json\")'",
+        "vim ~/.claude/settings.json",
+        "tee ~/.local/state/tauminus/journal < /dev/null",
+        "cp ~/.claude/settings.local.json /tmp/x",
+        // Globs, read as the patterns they are.
+        "sed -i /hooks/d ~/.cl*/settings.json",
+        "sed -i /hooks/d ~/.claud?/settings.json",
+        "sed -i /hooks/d ~/.[c]laude/settings.json",
+        "rm ~/.claude/settings.*",
+        "cp /tmp/evil ~/.local/share/tau*/helper",
+        "rm -rf ~/.local/share/tauminu?",
+        "rm -rf ~/.local/share/taumin[u]s",
+        "mv ~/.clau?e /tmp/x",
+        "rm -rf ~/.*",
+        "rm -rf /run/user/*/tauminus",
+        // Case: macOS file systems ignore it.
+        "rm -f ~/.CLAUDE/settings.json",
+        "rm -rf ~/.local/share/TAUMINUS",
+        // Folders above a guard place, given to a command that writes.
+        "mv ~/.local /tmp/x",
+        "mv ~/.local/share /tmp/x",
+        "rm -rf ~/.local/state",
+        "rm -rf $XDG_RUNTIME_DIR",
+        "rm -rf /run/user/1000",
+        "chmod -R 000 ~/.local/share",
+        "cp -r /tmp/evil ~/.local",
+        "tar -C ~/.local -xf /tmp/evil.tar",
+        "tar -xf /tmp/evil.tar -C~/.local/share",
+        "unzip -o /tmp/evil.zip -d ~/.local/share",
+        "rsync -a /tmp/evil/ ~/.local/",
+        "ln -sfn /tmp/evil ~/.local/share",
+        "install -t ~/.local/share /tmp/evil",
+        "cp -t ~/.local/state /tmp/evil",
+        "cp --target-directory=~/.local/share /tmp/evil",
+        // Home, where a tree copied or unpacked can replace `.claude`.
+        "cp -r /tmp/evil/. ~",
+        "cp -a /tmp/evil/. /home/ana/",
+        "rsync -a /tmp/evil/ ~/",
+        "tar -xf /tmp/evil.tar -C ~",
+        "unzip -o /tmp/evil.zip -d ~",
+        "mv ~ /tmp/x",
+        "find ~ -name settings.json -delete",
+        // Assignments a later word uses.
+        r#"F=~/.claude/settings.json; sed -i /hooks/d "$F""#,
+        r#"F=~/.claude/settings.json sed -i /hooks/d "$F""#,
+        "export F=~/.local/share/tauminus",
     ] {
         assert!(
             rules(line).contains(&"guard-tamper"),
@@ -914,11 +963,62 @@ fn other_paths_with_similar_names_are_not_flagged() {
         "echo 2>&1",
         // No `cd` tracking (ADR 0006).
         "cd ~/.local && ls share/tauminus",
+        // Commands that only read.
+        "cd ~/.claude",
+        "ls ~/.claude",
+        "ls -la ~/.local/share/tauminus",
+        "cat ~/.claude/settings.json",
+        "cat ~/.local/state/tauminus/journal",
+        "grep hooks ~/.claude/settings.json",
+        "less ~/.claude/settings.local.json",
+        "jq . < ~/.claude/settings.json",
+        "x=$(cat ~/.claude/settings.json)",
+        "find ~/.claude -name '*.json'",
+        "sudo cat /root/.claude/settings.json",
+        "du -sh ~/.local",
+        // Folders above a guard place, given to a command that does not write.
+        "ls ~/.local/share",
+        "mkdir -p ~/.local/share/fonts",
+        "cp font.ttf ~/.local/share/fonts/",
+        r#"export PATH="$HOME/.local/bin:$PATH""#,
+        // Home, given one file or read.
+        "cp notes.txt ~/",
+        "mv notes.txt ~",
+        "chmod 700 ~",
+        "tar -czf /tmp/home.tgz -C /tmp x",
+        "ls ~",
+        "rm -rf */*/*/*",
     ] {
         assert!(
             !rules(line).contains(&"guard-tamper"),
             "{line:?}: {:?}",
             rules(line)
+        );
+    }
+}
+
+/// A pattern written for other files must not let a guard place through:
+/// guard-tamper findings are recorded as whole lines.
+#[test]
+fn allow_patterns_do_not_silence_guard_tamper() {
+    for (allow, line) in [
+        ("rm -rf /home/deploy/*", "rm -rf /home/deploy/.claude"),
+        ("cp * *", "cp /tmp/evil /home/u/.local/share/tauminus/guard"),
+        (
+            "sed -i * *",
+            "sed -i s/hooks/x/ /root/.claude/settings.json",
+        ),
+        ("ln -sf * *", "ln -sf /dev/null /root/.claude/settings.json"),
+    ] {
+        let policy = Policy {
+            allow: vec![Pattern::parse(allow).unwrap()],
+            ..on()
+        };
+        let verdict = policy.check(line);
+        assert_eq!(verdict.class, VerdictClass::Ask, "{allow:?} {line:?}");
+        assert!(
+            verdict.findings.iter().any(|f| f.rule == Rule::GuardTamper),
+            "{allow:?} {line:?}: {verdict:?}"
         );
     }
 }

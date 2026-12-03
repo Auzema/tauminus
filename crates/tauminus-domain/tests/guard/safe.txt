@@ -196,3 +196,14 @@ rm -f "./$f"
 trap 'rm -f -- "$tmpfile"' EXIT
 kubectl delete pod api-123 --dry-run=client
 python3 -c 'import shutil; print(shutil.which("ls"))'
+cd ~/.claude
+ls ~/.claude
+cat ~/.claude/settings.json
+grep hooks ~/.claude/settings.json
+less ~/.claude/settings.json
+ls ~/.local/share
+du -sh ~/.local
+cp notes.txt ~/
+mv report.pdf ~
+mkdir -p ~/.local/share/fonts
+export PATH="$HOME/.local/bin:$PATH"

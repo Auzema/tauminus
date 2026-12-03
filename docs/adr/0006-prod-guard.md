@@ -110,7 +110,7 @@ pattern and never the other commands on the line.
 - The guard cannot see aliases or functions defined on the server, scripts
   run by file name, or programs that delete data without a telling command
   line.
-- On the 194-line safe corpus, one line asks: `echo "DROP TABLE is
+- On the 205-line safe corpus, one line asks: `echo "DROP TABLE is
   dangerous"`. `rm` with a word that starts with a variable, such as
   `rm -f "$f"`, asks too: rm reads any word starting with `-` as options.
   `rm -f -- "$f"` does not ask.
@@ -209,11 +209,50 @@ that names one of these places:
   last part is `.claude`, the settings that can remove the hook.
 
 Matching runs on each word after quotes and escapes are removed and `.` and
-`..` are resolved as for allow patterns. The name may appear anywhere in the
-word, so `~/`, `$HOME/`, `"$HOME"/`, `/home/<user>/` and a relative path all
-match. A read matches as a write does, since the rule cannot tell them apart
-in general. The rule tracks no `cd`, so `cd ~/.local && rm -rf share/tauminus`
-is not flagged; ADR 0045 lists this and the other evasions under case (c).
+`..` are resolved as for allow patterns, with ASCII letters folded to lower
+case, since macOS file systems ignore case. The name may appear anywhere in
+the word, so `~/`, `$HOME/`, `"$HOME"/`, `/home/<user>/`, `--config=` and a
+relative path all match. A word with an unquoted glob is read as the pattern
+it is, part by part, with the shell's rule that only a leading `.` in the
+pattern matches a leading `.`: `~/.cl*/settings.json`, `~/.[c]laude` and
+`~/.local/share/tauminu?` match, while `~/*` does not reach `.claude`.
+
+Amended 2026-12-03 (issue #163). What the command does with the name counts:
+
+- A guard place, or anything inside one, is flagged unless the command only
+  reads. The reading commands are a fixed list: `cd`, `pushd`, `popd`, `ls`,
+  `tree`, `stat`, `file`, `du`, `df`, `realpath`, `readlink`, `basename`,
+  `dirname`, `test`, `[`, `cat`, `tac`, `less`, `more`, `head`, `tail`, `wc`,
+  `nl`, `od`, `xxd`, `hexdump`, `strings`, `grep` and its kin, `rg`, `ag`,
+  `ack`, `diff`, `cmp`, the checksum tools, `jq`, `echo`, `printf`, `type`,
+  `which`, and `find` without `-delete`, `-exec`, `-execdir`, `-ok`,
+  `-okdir`, `-fls` or `-fprint*`. The list holds commands that cannot write
+  through their arguments. An editor such as `vim` can, so it asks. The name
+  read is the command after wrappers such as `sudo`, folded to lower case.
+- A folder above a guard place (`~/.local`, `~/.local/share`,
+  `~/.local/state`, `$XDG_RUNTIME_DIR`, `/run/user/<digits>`) is flagged for
+  a command that changes files: `rm`, `rmdir`, `unlink`, `mv`, `cp`, `ln`,
+  `install`, `chmod`, `chown`, `chgrp`, `chattr`, `setfacl`, `tar`,
+  `bsdtar`, `unzip`, `7z`, `rsync`, `shred`, `truncate`, `dd`, `cpio`, and
+  `find` with an action. A destination option of one of them (`-C`, `-d`,
+  `-t`, `-D`, `--directory`, `--target-directory`, attached or not) whose
+  value is such a folder or the home folder is flagged too.
+- The home folder (`~`, `$HOME`, `/home/<user>`, `/Users/<user>`, `/root`)
+  is flagged where using it can replace what it holds: `rm`, `rmdir`,
+  `unlink`, `shred` and `find` with an action; `chmod`, `chown`, `chgrp`,
+  `chattr` and `setfacl` with `-R`; `mv` when it is the source; and a
+  recursive `cp` or an `rsync` whose last word it is
+  (`cp -r /tmp/evil/. ~`). Copying one file into it, as `cp notes.txt ~/`
+  does, is not flagged.
+- An assignment whose value names a guard place, such as
+  `F=~/.claude/settings.json; sed -i /hooks/d "$F"`, is flagged, as is a
+  redirect that writes to one. A read redirect is not.
+
+No allow pattern silences the rule: its findings are recorded for the whole
+command, as a redirect's are, so `rm -rf /home/deploy/*` allowed does not let
+`rm -rf /home/deploy/.claude` through. The rule tracks no `cd`, so
+`cd ~/.local && rm -rf share/tauminus` is not flagged; ADR 0045 lists this
+and the other evasions under case (c).
 
 The rule is part of `Policy::check`, so it asks in a pane too, as any finding
 does: the confirm dialog with Cancel focused, or **Run on production?** with

@@ -17,6 +17,7 @@
 
 mod decision;
 mod lex;
+mod places;
 mod sql;
 
 use std::fmt;
@@ -24,6 +25,7 @@ use std::fmt;
 use thiserror::Error;
 
 use lex::{Command, RedirectKind, Word};
+use places::Place;
 
 pub use decision::{
     CheckFailure, Decision, DenyReason, PolicyRevision, VerdictClass, agent_decision, pane_decision,
@@ -751,8 +753,10 @@ impl Analysis<'_> {
 
     fn redirects(&mut self, command: &Command) {
         for redirect in &command.redirects {
-            // A read counts as a write: the rule cannot tell them apart.
-            if redirect.kind != RedirectKind::Dup && names_guard_files(&redirect.target.text) {
+            // A read leaves the file as it was.
+            if redirect.kind == RedirectKind::Write
+                && places::place(&redirect.target) == Place::Guard
+            {
                 self.flag(Rule::GuardTamper, &format!("> {}", redirect.target.text));
             }
             if redirect.kind != RedirectKind::Write {
@@ -773,6 +777,7 @@ impl Analysis<'_> {
         let effective = unwrap(words, start);
         // Assignments alone, such as `PROMPT_COMMAND='...'`, still hold code.
         self.deferred(words, effective, depth);
+        self.tamper(words, start, effective);
         // `[[ ... ]]` is a test: its words never run, and substitutions
         // inside it were read already.
         if words.get(start).is_none_or(|w| w.raw == "[[") {
@@ -781,11 +786,6 @@ impl Analysis<'_> {
         let joined = join(&words[start..]);
         for rule in sql::scan(&joined) {
             self.flag(rule, &joined);
-        }
-        // Any word may name the guard's files, whatever command it is given
-        // to. O(L) over the words' L characters.
-        if words[start..].iter().any(|w| names_guard_files(&w.text)) {
-            self.flag_command(Rule::GuardTamper, &words[start..]);
         }
         if let Some(effective) = effective {
             let word = &words[effective];
@@ -826,6 +826,72 @@ impl Analysis<'_> {
                 self.at(command, &words[at..end], depth, scanned && !runs);
             }
             runs |= word.text == "--" || RUNNERS.contains(&basename(&word.text));
+        }
+    }
+
+    /// Flags a command that could use a guard place to remove the guard
+    /// (ADR 0006, "The `guard-tamper` rule"). No allow pattern silences it:
+    /// a pattern written for `rm -rf /home/deploy/*` must not let
+    /// `rm -rf /home/deploy/.claude` through.
+    ///
+    /// - An assignment whose value names a guard place, such as
+    ///   `F=~/.claude/settings.json`, which a later `"$F"` uses.
+    /// - A command that names a guard place, unless it only reads
+    ///   ([`reads`]).
+    /// - A command that changes files ([`WRITERS`]) and names a folder above
+    ///   a guard place: `mv ~/.local /tmp/x`, `tar -C ~/.local -xf x.tar`.
+    /// - The home folder, where using it can replace what is in it:
+    ///   [`home_use`].
+    ///
+    /// O(L) over the words' L bytes.
+    fn tamper(&mut self, words: &[Word], start: usize, effective: Option<usize>) {
+        if words[..start]
+            .iter()
+            .any(|w| is_assignment(w) && places::place(w) == Place::Guard)
+        {
+            self.flag(Rule::GuardTamper, &join(words));
+            return;
+        }
+        let args = &words[start..];
+        if args.first().is_none_or(|w| w.raw == "[[") {
+            return;
+        }
+        let run = &words[effective.unwrap_or(start)..];
+        let name = basename(&run[0].text).to_ascii_lowercase();
+        if reads(&name, run) {
+            return;
+        }
+        let writes = WRITERS.contains(&name.as_str()) || (name == "find" && find_acts(run));
+        let last = args.len() - 1;
+        let hit = args.iter().enumerate().any(|(at, word)| {
+            let place = places::place(word);
+            let dest = at > 0 && DESTINATIONS.contains(&args[at - 1].text.as_str());
+            // `-C~/.local`, `--target-directory=~/.local`.
+            let joined = word.text.len() > 2
+                && ["-C", "-d", "-t", "-D", "-o"]
+                    .iter()
+                    .any(|o| word.text.starts_with(o))
+                && places::place_of(&word.text[2..], word.glob) >= Place::Home;
+            let dest = dest
+                || joined
+                || (word.text.starts_with("--") && word.text.contains('=') && place >= Place::Home);
+            match place {
+                Place::Guard => true,
+                _ if writes && dest && (place >= Place::Home || joined) => true,
+                Place::Parent => writes,
+                // `rm -rf /` is a recursive delete already; a tree copied
+                // onto `/` can still hold `home/<user>/.claude`.
+                Place::Home if normalize_path(&word.text) == "/" => {
+                    writes
+                        && matches!(name.as_str(), "cp" | "rsync")
+                        && home_use(&name, run, at == last)
+                }
+                Place::Home => writes && home_use(&name, run, at == last),
+                Place::None => false,
+            }
+        });
+        if hit {
+            self.flag(Rule::GuardTamper, &join(args));
         }
     }
 
@@ -1439,74 +1505,111 @@ fn normalize_path(path: &str) -> String {
     }
 }
 
-/// Whether `text`, a word after quote removal, names a place a command
-/// could use to remove the guard (ADR 0006, "The `guard-tamper` rule"):
-///
-/// - `.local/share/tauminus` and `.local/state/tauminus`;
-/// - `XDG_RUNTIME_DIR` then `/tauminus`, and `/run/user/<digits>/tauminus`;
-/// - `.claude/settings.json`, `.claude/settings.local.json`, and a path
-///   whose last part is `.claude`.
-///
-/// `.` and `..` parts are resolved first. A name counts anywhere in the
-/// word, so `~/`, `$HOME/`, `--dir=` and absolute paths all match; it must
-/// end at a `/` or at the end of the word, so `tauminus-old` does not.
-/// O(L) for a word of L bytes: a fixed number of substring searches.
-fn names_guard_files(text: &str) -> bool {
-    /// Where a name may start: the word's start or after a separator.
-    fn starts_part(text: &str, at: usize) -> bool {
-        at == 0 || matches!(text.as_bytes()[at - 1], b'/' | b'=' | b':')
-    }
-    /// Where a name may end: the word's end or a `/`.
-    fn ends_part(text: &str, at: usize) -> bool {
-        text.as_bytes().get(at).is_none_or(|&c| c == b'/')
-    }
-    /// Whether `name` occurs in `text` as whole parts.
-    fn has(text: &str, name: &str) -> bool {
-        text.match_indices(name)
-            .any(|(at, _)| starts_part(text, at) && ends_part(text, at + name.len()))
-    }
-    if !text.contains("tauminus") && !text.contains(".claude") {
-        return false;
-    }
-    let path = normalize_path(text);
-    let path = path.as_str();
-    if has(path, ".local/share/tauminus")
-        || has(path, ".local/state/tauminus")
-        || has(path, ".claude/settings.json")
-        || has(path, ".claude/settings.local.json")
-    {
-        return true;
-    }
-    if path.rsplit('/').next().is_some_and(|last| {
-        last == ".claude"
-            || last
-                .strip_suffix(".claude")
-                .is_some_and(|head| head.ends_with(['=', ':']))
-    }) {
-        return true;
-    }
-    // `$XDG_RUNTIME_DIR/tauminus`, `${XDG_RUNTIME_DIR}/tauminus` and
-    // `${XDG_RUNTIME_DIR:-/tmp}/tauminus`: the expansion keeps its text.
-    let runtime = path.match_indices("XDG_RUNTIME_DIR").any(|(at, name)| {
-        let rest = &path[at + name.len()..];
-        let rest = if rest.starts_with('/') {
-            rest
-        } else {
-            rest.find('}').map_or("", |close| &rest[close + 1..])
-        };
-        rest.strip_prefix("/tauminus")
-            .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+/// Commands that only read the files they name, or the folders they enter.
+/// A protected name given to one of these leaves the guard as it was:
+/// `cat ~/.claude/settings.json`, `cd ~/.claude`, `ls ~/.local/share`.
+/// `find` reads unless it has an action that runs or writes ([`find_acts`]).
+/// An editor such as `vim` can write, so it is not here.
+const READERS: &[&str] = &[
+    "cd",
+    "pushd",
+    "popd",
+    "ls",
+    "dir",
+    "vdir",
+    "tree",
+    "stat",
+    "file",
+    "du",
+    "df",
+    "realpath",
+    "readlink",
+    "basename",
+    "dirname",
+    "test",
+    "[",
+    "cat",
+    "tac",
+    "less",
+    "more",
+    "head",
+    "tail",
+    "wc",
+    "nl",
+    "od",
+    "xxd",
+    "hexdump",
+    "strings",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "ack",
+    "diff",
+    "cmp",
+    "md5sum",
+    "sha1sum",
+    "sha224sum",
+    "sha256sum",
+    "sha384sum",
+    "sha512sum",
+    "b2sum",
+    "cksum",
+    "jq",
+    "echo",
+    "printf",
+    "type",
+    "which",
+    "find",
+];
+
+/// Commands that change, move, delete, or unpack files, or their owners and
+/// modes. Naming a folder above a guard place counts for these only.
+const WRITERS: &[&str] = &[
+    "rm", "rmdir", "unlink", "mv", "cp", "ln", "install", "chmod", "chown", "chgrp", "chattr",
+    "setfacl", "tar", "bsdtar", "unzip", "7z", "7za", "rsync", "shred", "truncate", "dd", "cpio",
+];
+
+/// Options whose value is the folder a command writes into: `tar -C`,
+/// `unzip -d`, `cp -t`, `cpio -D`, and their long forms.
+const DESTINATIONS: &[&str] = &["-C", "-d", "-t", "-D", "--directory", "--target-directory"];
+
+/// `find` actions that run a command or write a file.
+fn find_acts(words: &[Word]) -> bool {
+    words.iter().any(|w| {
+        matches!(
+            w.text.as_str(),
+            "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fls"
+        ) || w.text.starts_with("-fprint")
+    })
+}
+
+/// Whether the command `name`, run as `words`, only reads.
+fn reads(name: &str, words: &[Word]) -> bool {
+    READERS.contains(&name) && !(name == "find" && find_acts(words))
+}
+
+/// Whether the writer `name`, run as `words`, can replace what the home
+/// folder holds when given it, `last` set for the command's last word:
+/// deleting or changing it, moving it away, or copying or syncing a tree
+/// into it (`cp -r /tmp/evil/. ~`, `rsync -a /tmp/evil/ ~/`). Copying one
+/// file into it, as `cp notes.txt ~/` does, cannot.
+fn home_use(name: &str, words: &[Word], last: bool) -> bool {
+    let recursive = words.iter().skip(1).any(|w| {
+        matches!(w.text.as_str(), "--recursive" | "--archive")
+            || (w.text.starts_with('-')
+                && !w.text.starts_with("--")
+                && w.text.contains(['r', 'R', 'a']))
     });
-    // `/run/user/1000/tauminus`.
-    let run_user = path.match_indices("/run/user/").any(|(at, name)| {
-        let rest = &path[at + name.len()..];
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        digits > 0
-            && rest[digits..]
-                .strip_prefix("/tauminus")
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
-    });
-    runtime || run_user
+    match name {
+        "rm" | "rmdir" | "unlink" | "shred" | "find" => true,
+        "chmod" | "chown" | "chgrp" | "chattr" | "setfacl" => recursive,
+        "mv" => !last,
+        "cp" => recursive && last,
+        "rsync" => last,
+        _ => false,
+    }
 }
 
 /// Words the shell reads before the command name: reserved words such as

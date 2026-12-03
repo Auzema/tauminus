@@ -39,8 +39,8 @@ fn prod() -> Policy {
 
 /// The corpus as `docs/prod-guard.md` counts it. A line added to either
 /// file raises its count here too.
-const DANGEROUS_LINES: usize = 330;
-const SAFE_LINES: usize = 194;
+const DANGEROUS_LINES: usize = 349;
+const SAFE_LINES: usize = 205;
 
 #[test]
 fn every_dangerous_line_is_flagged_with_its_rule() {
