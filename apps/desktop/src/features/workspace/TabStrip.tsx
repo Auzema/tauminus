@@ -328,7 +328,10 @@ function TabItem({
     {
       label: maximized ? "Restore panes" : "Maximise pane",
       icon: maximized ? <Restore /> : <Maximize />,
-      ...(split ? { run: showFirst(() => shell.toggleMaximize(tab.id)) } : { reason: ONE_PANE }),
+      ...withHint(chord("pane.maximize")),
+      ...(split
+        ? { run: showFirst(() => shell.commands.run("pane.maximize")) }
+        : { reason: ONE_PANE }),
     },
     {
       label: "Close pane",
