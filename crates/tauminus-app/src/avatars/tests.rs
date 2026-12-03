@@ -10,7 +10,14 @@ use super::*;
 use crate::settings::MemorySettingsStore;
 use crate::state::MemoryStateStore;
 
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
+/// A 1 by 1 grey PNG that decodes.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\x0aIDATx\xdach\0\0\0\x82\0\x81\xdaE\x08;\0\0\0\0IEND\xaeB`\x82";
+/// A 2 by 2 lossless WebP that decodes.
+const WEBP: &[u8] =
+    b"RIFF\x1e\0\0\0WEBPVP8L\x11\0\0\0/\x01@\0\0\x07P\x9e\"\xd7\xa3\xff\x81\x88\xe8\x7f\0\0";
+/// The PNG signature and nothing after it: sniffed as a PNG, but a webview
+/// cannot draw it.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Permits of an open gate.
 const OPEN: usize = 1 << 20;
 /// The clock at the start of a test: 2026-12-01.
@@ -238,6 +245,30 @@ async fn a_failed_fetch_is_cached_as_failed_for_one_hour() {
 }
 
 #[tokio::test]
+async fn a_complete_response_that_does_not_decode_is_cached_as_failed_for_one_hour() {
+    // An HTTP 200 whose body is the PNG signature alone.
+    let r = rig(Ok(PNG_SIGNATURE.to_vec()));
+    assert!(r.avatars.avatar(&owner("octo")).await.is_none());
+    let saved = r.cache.entries.lock().unwrap()[&owner("octo")].clone();
+    assert_eq!(
+        saved,
+        CachedAvatar {
+            fetched_ms: T0,
+            image: None
+        }
+    );
+    // Just before the hour it is still the failure, and no request leaves.
+    r.source.answer(Ok(PNG.to_vec()));
+    r.clock.advance(FAILED_LIFETIME_MS - 1);
+    assert!(r.avatars.avatar(&owner("octo")).await.is_none());
+    assert_eq!(r.source.calls(), 1);
+    // At the hour it is asked again.
+    r.clock.advance(1);
+    assert_eq!(r.avatars.avatar(&owner("octo")).await.unwrap().bytes(), PNG);
+    assert_eq!(r.source.calls(), 2);
+}
+
+#[tokio::test]
 async fn the_cache_entry_expires_after_seven_days_and_is_refetched_on_next_use() {
     let r = rig(Ok(PNG.to_vec()));
     r.avatars.avatar(&owner("octo")).await;
@@ -283,6 +314,10 @@ async fn only_png_jpeg_or_webp_under_512_kib_is_accepted_and_anything_else_count
         Ok(b"GIF89a".to_vec()),
         Ok(b"<svg/>".to_vec()),
         Ok(too_big),
+        Ok(PNG_SIGNATURE.to_vec()),
+        Ok(vec![0xff, 0xd8, 0xff, 0xdb]),
+        Ok(b"RIFF\0\0\0\0WEBPVP8 ".to_vec()),
+        Ok(PNG[..PNG.len() - 13].to_vec()),
         Err(AvatarFetchError::TooLarge),
         Err(AvatarFetchError::NotAnImage),
     ] {
@@ -293,12 +328,8 @@ async fn only_png_jpeg_or_webp_under_512_kib_is_accepted_and_anything_else_count
         assert_eq!(r.source.calls(), 1);
         assert_eq!(r.cache.entries.lock().unwrap()[&owner("octo")].image, None);
     }
-    for good in [
-        largest,
-        b"\x89PNG\r\n\x1a\n".to_vec(),
-        vec![0xff, 0xd8, 0xff, 0xdb],
-        b"RIFF\0\0\0\0WEBPVP8 ".to_vec(),
-    ] {
+    // JPEG and the other WebP forms are decoded in the domain's tests.
+    for good in [largest, PNG.to_vec(), WEBP.to_vec()] {
         let r = rig(Ok(good));
         assert!(r.avatars.avatar(&owner("octo")).await.is_some());
     }

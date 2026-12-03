@@ -19,6 +19,11 @@
 //! most 512 KiB, so memory is bounded by 2 000 times 512 KiB; a 64 px
 //! avatar is about 4 KiB.
 //!
+//! A fetched body is kept only when it decodes ([`AvatarImage::check`]):
+//! O(n + w h) for n bytes, at most 512 KiB, and sides of at most 1024 px,
+//! once per fetch, so at most once per owner per hour. A 64 px avatar
+//! decodes in microseconds, so it runs on the calling task.
+//!
 //! Shared state: the map sits behind a `std::sync::Mutex` held only to find
 //! or insert an owner's slot, never across an await. Each slot is a
 //! `tokio::sync::Mutex` held across the disk read and the fetch, so two
@@ -181,6 +186,8 @@ impl Avatars {
             return None;
         }
         let image = match self.source.fetch(owner).await {
+            // Decoded before it is kept: a body that only starts like an
+            // image is a failure, retried after the hour.
             Ok(bytes) => AvatarImage::check(bytes).map(Arc::new),
             Err(error) => {
                 tracing::debug!(%error, "avatar fetch failed");

@@ -114,7 +114,8 @@ mod tests {
 
     use super::*;
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
+    /// A 1 by 1 grey PNG that decodes.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\x0aIDATx\xdach\0\0\0\x82\0\x81\xdaE\x08;\0\0\0\0IEND\xaeB`\x82";
 
     fn dir() -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
@@ -165,7 +166,8 @@ mod tests {
             std::fs::write(dir.join(format!("gh-{name}.avatar")), bytes).unwrap();
             assert_eq!(cache.load(&owner(name)).await, None, "{name}");
         }
-        let mut big = b"tauminus-avatar 1 ok 5\n\x89PNG\r\n\x1a\n".to_vec();
+        let mut big = b"tauminus-avatar 1 ok 5\n".to_vec();
+        big.extend_from_slice(PNG);
         big.resize(MAX_AVATAR_BYTES + MAX_HEADER + 1, 0);
         std::fs::write(dir.join("gh-big.avatar"), big).unwrap();
         assert_eq!(cache.load(&owner("big")).await, None);

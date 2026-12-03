@@ -10,8 +10,16 @@
 //! yields an owner, and the owner must be a valid GitHub login, so it can
 //! never carry a path, a query or another host into the avatar request.
 //! Parsing is O(n) in the remote's length, at most [`MAX_REMOTE`] bytes.
+//!
+//! An avatar is kept only when it decodes: [`AvatarImage::check`] reads the
+//! headers, refuses a side over [`MAX_AVATAR_SIDE`] before any pixel buffer
+//! is allocated, then decodes every pixel. That is O(n + w h) time for n
+//! bytes, at most 512 KiB, and w by h pixels, at most 1024 by 1024, and
+//! O(w h) memory, at most 8 MiB for 16 bit RGBA, dropped when the check
+//! returns.
 
 use std::fmt;
+use std::io::Cursor;
 
 use data_encoding::BASE64;
 
@@ -22,6 +30,12 @@ pub const MAX_OWNER: usize = 39;
 /// The largest avatar image kept: one byte under 512 KiB, as issue #121
 /// sets images under 512 KiB.
 pub const MAX_AVATAR_BYTES: usize = 512 * 1024 - 1;
+/// The widest and tallest avatar decoded, in pixels. The backend asks for
+/// 64; a larger image only costs memory while it is checked.
+pub const MAX_AVATAR_SIDE: u32 = 1024;
+/// The decoded pixels of the largest avatar: 1024 by 1024 at 8 bytes, 16
+/// bit RGBA.
+const MAX_AVATAR_PIXEL_BYTES: usize = 8 * 1024 * 1024;
 /// How long a fetched avatar is used before it is fetched again: 7 days.
 pub const AVATAR_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// How long a failed fetch is remembered before it is tried again: 1 hour.
@@ -186,7 +200,8 @@ impl ImageKind {
 }
 
 /// An avatar image that passed the checks: PNG, JPEG or WebP by its bytes,
-/// and under 512 KiB, at most [`MAX_AVATAR_BYTES`].
+/// under 512 KiB, at most [`MAX_AVATAR_BYTES`], and decodable as that
+/// format with sides of 1 to [`MAX_AVATAR_SIDE`] pixels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvatarImage {
     kind: ImageKind,
@@ -194,14 +209,17 @@ pub struct AvatarImage {
 }
 
 impl AvatarImage {
-    /// `None` when the bytes are too large or not one of the three formats.
+    /// `None` when the bytes are too large, not one of the three formats,
+    /// or do not decode: a signature with nothing after it, a truncated or
+    /// corrupt body, or a side over [`MAX_AVATAR_SIDE`]. A webview shows a
+    /// broken image for those, so they count as a failed fetch.
     #[must_use]
     pub fn check(bytes: Vec<u8>) -> Option<Self> {
         if bytes.len() > MAX_AVATAR_BYTES {
             return None;
         }
         let kind = ImageKind::sniff(&bytes)?;
-        Some(Self { kind, bytes })
+        decodes(kind, &bytes).then_some(Self { kind, bytes })
     }
 
     #[must_use]
@@ -224,6 +242,84 @@ impl AvatarImage {
             BASE64.encode(&self.bytes)
         )
     }
+}
+
+/// Whether `bytes` decode as `kind` with sides of 1 to [`MAX_AVATAR_SIDE`].
+/// The sides are read from the headers before the pixel buffer exists.
+fn decodes(kind: ImageKind, bytes: &[u8]) -> bool {
+    match kind {
+        ImageKind::Png => decodes_png(bytes),
+        ImageKind::Jpeg => decodes_jpeg(bytes),
+        ImageKind::Webp => decodes_webp(bytes),
+    }
+}
+
+fn side_ok(width: u32, height: u32) -> bool {
+    (1..=MAX_AVATAR_SIDE).contains(&width) && (1..=MAX_AVATAR_SIDE).contains(&height)
+}
+
+fn pixel_buffer(size: Option<usize>) -> Option<Vec<u8>> {
+    size.filter(|n| *n <= MAX_AVATAR_PIXEL_BYTES)
+        .map(|n| vec![0; n])
+}
+
+fn decodes_png(bytes: &[u8]) -> bool {
+    let limits = png::Limits {
+        bytes: MAX_AVATAR_PIXEL_BYTES,
+    };
+    let Ok(mut reader) = png::Decoder::new_with_limits(Cursor::new(bytes), limits).read_info()
+    else {
+        return false;
+    };
+    let info = reader.info();
+    if !side_ok(info.width, info.height) {
+        return false;
+    }
+    let Some(mut pixels) = pixel_buffer(reader.output_buffer_size()) else {
+        return false;
+    };
+    // The first frame is the one a webview draws.
+    reader.next_frame(&mut pixels).is_ok()
+}
+
+fn decodes_jpeg(bytes: &[u8]) -> bool {
+    let side = MAX_AVATAR_SIDE as usize;
+    let options = zune_jpeg::zune_core::options::DecoderOptions::default()
+        .set_max_width(side)
+        .set_max_height(side)
+        .set_strict_mode(true);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
+    if decoder.decode_headers().is_err() {
+        return false;
+    }
+    let Some((width, height)) = decoder.dimensions() else {
+        return false;
+    };
+    let (Ok(width), Ok(height)) = (u32::try_from(width), u32::try_from(height)) else {
+        return false;
+    };
+    if !side_ok(width, height) {
+        return false;
+    }
+    let Some(mut pixels) = pixel_buffer(decoder.output_buffer_size()) else {
+        return false;
+    };
+    decoder.decode_into(&mut pixels).is_ok()
+}
+
+fn decodes_webp(bytes: &[u8]) -> bool {
+    let Ok(mut decoder) = image_webp::WebPDecoder::new(Cursor::new(bytes)) else {
+        return false;
+    };
+    let (width, height) = decoder.dimensions();
+    if !side_ok(width, height) {
+        return false;
+    }
+    let Some(mut pixels) = pixel_buffer(decoder.output_buffer_size()) else {
+        return false;
+    };
+    // The first frame of an animation is the one checked.
+    decoder.read_image(&mut pixels).is_ok()
 }
 
 /// Whether a cache entry written at `fetched_ms` still holds at `now_ms`:
@@ -320,14 +416,71 @@ mod tests {
         assert!(GithubOwner::parse("x/y").is_none());
     }
 
+    /// A 1 by 1 grey PNG.
+    const PNG_1PX: &[u8] = b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNoAAAAggCB2kUIOwAAAABJRU5ErkJggg==";
+    /// A 2 by 2 JPEG.
+    const JPEG_2PX: &[u8] = b"/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABQb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCAAaon/9k=";
+    /// A 1024 by 1 JPEG, and the same image 1025 wide.
+    const JPEG_1024: &[u8] = b"/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABBAADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAUG/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AgATWiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf/9k=";
+    const JPEG_1025: &[u8] = b"/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABBAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAUG/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AgATWiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf/Z";
+    /// A 2 by 2 lossy WebP and a lossless one.
+    const WEBP_LOSSY: &[u8] =
+        b"UklGRjYAAABXRUJQVlA4ICoAAACQAQCdASoCAAIAAsBMJaACdLoAA5gA/ug4v43m81s4//ln/vk98nCAAAA=";
+    const WEBP_LOSSLESS: &[u8] = b"UklGRh4AAABXRUJQVlA4TBEAAAAvAUAAAAdQniLXo/+BiOh/AAA=";
+
+    fn b64(text: &[u8]) -> Vec<u8> {
+        BASE64.decode(text).unwrap()
+    }
+
+    /// A grey 8 bit PNG of `width` by `height`.
+    fn png_of(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![128; (width * height) as usize])
+            .unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    /// A lossless grey WebP of `width` by `height`.
+    fn webp_of(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image_webp::WebPEncoder::new(&mut out)
+            .encode(
+                &vec![128; (width * height) as usize],
+                width,
+                height,
+                image_webp::ColorType::L8,
+            )
+            .unwrap();
+        out
+    }
+
+    fn passes(bytes: &[u8]) -> bool {
+        AvatarImage::check(bytes.to_vec()).is_some()
+    }
+
     #[test]
     fn only_png_jpeg_and_webp_under_512_kib_pass() {
-        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
-        let jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 0];
-        let webp = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
-        assert_eq!(AvatarImage::check(png).unwrap().kind(), ImageKind::Png);
-        assert_eq!(AvatarImage::check(jpeg).unwrap().kind(), ImageKind::Jpeg);
-        assert_eq!(AvatarImage::check(webp).unwrap().kind(), ImageKind::Webp);
+        let png = b64(PNG_1PX);
+        assert_eq!(
+            AvatarImage::check(png.clone()).unwrap().kind(),
+            ImageKind::Png
+        );
+        assert_eq!(
+            AvatarImage::check(b64(JPEG_2PX)).unwrap().kind(),
+            ImageKind::Jpeg
+        );
+        for webp in [WEBP_LOSSY, WEBP_LOSSLESS] {
+            assert_eq!(
+                AvatarImage::check(b64(webp)).unwrap().kind(),
+                ImageKind::Webp
+            );
+        }
         for bad in [
             b"GIF89a....".to_vec(),
             b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec(),
@@ -337,8 +490,9 @@ mod tests {
         ] {
             assert!(AvatarImage::check(bad).is_none());
         }
-        // Under 512 KiB: one byte less passes, exactly 512 KiB does not.
-        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        // Under 512 KiB: a decodable PNG padded after its end to one byte
+        // less passes, exactly 512 KiB does not.
+        let mut big = png;
         big.resize(512 * 1024 - 1, 0);
         assert!(AvatarImage::check(big.clone()).is_some());
         big.push(0);
@@ -347,9 +501,59 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_alone_or_a_damaged_body_does_not_pass() {
+        // Each format's signature with nothing after it.
+        for signature in [
+            &b"\x89PNG\r\n\x1a\n"[..],
+            &[0xff, 0xd8, 0xff, 0xe0, 0, 0],
+            b"RIFF\0\0\0\0WEBPVP8 ",
+            b"RIFF\0\0\0\0WEBPVP8L",
+        ] {
+            assert!(ImageKind::sniff(signature).is_some());
+            assert!(!passes(signature), "{signature:?}");
+        }
+        for image in [
+            b64(PNG_1PX),
+            b64(JPEG_2PX),
+            b64(WEBP_LOSSY),
+            b64(WEBP_LOSSLESS),
+        ] {
+            assert!(passes(&image));
+            // Cut before the image data ends.
+            let cut = image.len() - 13;
+            assert!(!passes(&image[..cut]), "{:?} cut", ImageKind::sniff(&image));
+        }
+        // A flipped bit in the PNG's compressed pixels breaks its checksum.
+        let mut png = b64(PNG_1PX);
+        png[45] ^= 1;
+        assert!(!passes(&png));
+    }
+
+    #[test]
+    fn a_side_over_1024_pixels_does_not_pass() {
+        assert!(passes(&png_of(MAX_AVATAR_SIDE, 1)));
+        assert!(passes(&png_of(1, MAX_AVATAR_SIDE)));
+        assert!(!passes(&png_of(MAX_AVATAR_SIDE + 1, 1)));
+        assert!(!passes(&png_of(1, MAX_AVATAR_SIDE + 1)));
+        assert!(passes(&webp_of(MAX_AVATAR_SIDE, 1)));
+        assert!(!passes(&webp_of(MAX_AVATAR_SIDE + 1, 1)));
+        assert!(!passes(&webp_of(1, MAX_AVATAR_SIDE + 1)));
+        assert!(passes(&b64(JPEG_1024)));
+        assert!(!passes(&b64(JPEG_1025)));
+        // The largest square fits the pixel budget.
+        assert!(passes(&png_of(MAX_AVATAR_SIDE, MAX_AVATAR_SIDE)));
+    }
+
+    #[test]
     fn a_data_url_names_the_sniffed_type() {
-        let image = AvatarImage::check(b"\x89PNG\r\n\x1a\n".to_vec()).unwrap();
-        assert_eq!(image.data_url(), "data:image/png;base64,iVBORw0KGgo=");
+        let image = AvatarImage::check(b64(PNG_1PX)).unwrap();
+        assert_eq!(
+            image.data_url(),
+            format!(
+                "data:image/png;base64,{}",
+                std::str::from_utf8(PNG_1PX).unwrap()
+            )
+        );
     }
 
     #[test]
