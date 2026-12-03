@@ -7,6 +7,7 @@ import { Button } from "@/design/Button.tsx";
 import { type MenuEntry } from "@/design/Menu.tsx";
 import { Power, Settings, StartScreen, TerminalMark } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
+import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
@@ -96,7 +97,7 @@ export function Root({ shell }: { shell: AppShell }) {
   ];
 
   return (
-    <>
+    <ToastProvider>
       <Frame
         status={statusHostOf(focusedSpec)}
         sidebarLayout={sidebar}
@@ -183,7 +184,8 @@ export function Root({ shell }: { shell: AppShell }) {
       <Palette shell={shell} />
       <LegacyDialogs shell={shell} />
       <TooltipLayer />
-    </>
+      <ShellToasts shell={shell} />
+    </ToastProvider>
   );
 }
 
@@ -346,4 +348,11 @@ function EmptyState({
       </div>
     </div>
   );
+}
+
+/** Shows the shell's workspace messages in the app-wide toast. */
+function ShellToasts({ shell }: { shell: AppShell }) {
+  const toast = useToast();
+  useEffect(() => shell.onToast((message) => toast(message)), [shell, toast]);
+  return null;
 }

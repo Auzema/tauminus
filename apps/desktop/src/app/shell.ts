@@ -551,6 +551,9 @@ export class AppShell {
   #maximizedPane: PaneId | undefined;
   /** Broadcast panes the maximised tab hid while their source was typed into. */
   readonly #missed = new Set<PaneId>();
+  readonly #toastListeners = new Set<(message: string) => void>();
+  /** Toast messages raised before a view listened. */
+  readonly #toastsHeld: string[] = [];
   /** The room the panes of the shown tab have, once a tab has been drawn. */
   #workArea: { width: number; height: number } | undefined;
   #stopScheme: (() => void) | undefined;
@@ -1626,7 +1629,7 @@ export class AppShell {
         (pane) => pane !== tab.focused && asksUser(this.workspace.terminal(pane)),
       );
       if (asking) {
-        this.hosts.notify("Another pane in this tab is waiting for an answer");
+        this.#toast("Another pane in this tab is waiting for an answer");
         return;
       }
       this.#maximizedPane = tab.focused;
@@ -1984,9 +1987,32 @@ export class AppShell {
     }
   }
 
+  /**
+   * Hands the app-wide toast a message about the workspace, which shows
+   * whatever form the sidebar has. Held until a view listens, the last
+   * four, as the toast shows. O(l) listeners.
+   */
+  #toast(message: string): void {
+    if (this.#toastListeners.size === 0) {
+      this.#toastsHeld.push(message);
+      this.#toastsHeld.splice(0, this.#toastsHeld.length - TOASTS_HELD);
+      return;
+    }
+    for (const listener of this.#toastListeners) listener(message);
+  }
+
+  /** Calls `listener` with each workspace message for the toast, held ones first. */
+  onToast = (listener: (message: string) => void): (() => void) => {
+    this.#toastListeners.add(listener);
+    for (const message of this.#toastsHeld.splice(0)) listener(message);
+    return () => {
+      this.#toastListeners.delete(listener);
+    };
+  };
+
   /** Says why an open was refused. */
   #say(opened: Opened): Opened {
-    if (!opened.ok) this.hosts.notify(opened.reason);
+    if (!opened.ok) this.#toast(opened.reason);
     return opened;
   }
 
@@ -2076,7 +2102,7 @@ export class AppShell {
       const open = [...this.#missed].filter((pane) => this.workspace.terminal(pane));
       if (open.length > 0) {
         const count = open.length;
-        this.hosts.notify(
+        this.#toast(
           `Broadcast resumed. Input lines differ in ${String(count)} pane${count === 1 ? "" : "s"}`,
         );
       }
@@ -2206,6 +2232,9 @@ function legacySidebar(storage: Storage | undefined): SidebarLayout {
     return DEFAULT_SIDEBAR;
   }
 }
+
+/** Toasts kept for a view that is not drawn yet: as many as the toast shows. */
+const TOASTS_HELD = 4;
 
 /** Why a split opens nothing when the panes would be under their minimum size. */
 const NO_ROOM: Record<Direction, string> = {

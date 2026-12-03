@@ -127,6 +127,9 @@ function screenOf(app: AppShell, paneId: string) {
   return lines.join("\n");
 }
 
+/** The app-wide toast that says `text`, announced politely. */
+const toast = (text: string) => page.getByRole("status").filter({ hasText: text });
+
 /** The first separator of the tab. */
 const firstSeparator = () => document.querySelector<HTMLElement>('[role="separator"]')!;
 
@@ -388,8 +391,11 @@ describe("separators", () => {
     }
   });
 
-  it("refuse a split the panes cannot fit, and say why", async () => {
+  it("refuse a split the panes cannot fit, and say why in a toast over the rail", async () => {
     const { app, view } = await opened();
+    // The tree is folded into the rail, where the hosts panel shows no notice.
+    app.setSidebarForm("rail");
+    await expect.poll(() => document.querySelector('[data-form="tree"]')).toBeNull();
     // The window narrows until the work area holds two panes side by side, not three.
     const chrome = 1400 - container().clientWidth;
     view.container.querySelector<HTMLElement>("[data-window]")!.style.width =
@@ -401,13 +407,13 @@ describe("separators", () => {
       ok: false,
       reason: "No room for another pane side by side",
     });
-    expect(app.hosts.getSnapshot().notice).toBe("No room for another pane side by side");
+    await expect.element(toast("No room for another pane side by side")).toBeVisible();
     expect(paneIds(tab(app).root)).toHaveLength(2);
     // Room for two stacked panes, not three.
     app.setWorkArea({ width: 542, height: 300 });
     await split(app, "column");
     expect(app.splitPane("column").ok).toBe(false);
-    expect(app.hosts.getSnapshot().notice).toBe("No room for another pane top and bottom");
+    await expect.element(toast("No room for another pane top and bottom")).toBeVisible();
     expect(paneIds(tab(app).root)).toHaveLength(3);
   });
 });
@@ -553,6 +559,7 @@ describe("maximise and restore", () => {
 
   it("types into the shown pane only while broadcasting", async () => {
     const { app, sessions, left, right } = await maximisedSplit();
+    app.setSidebarForm("rail");
     app.broadcast.set([left, right]);
     app.toggleMaximize();
     await expect
@@ -572,8 +579,9 @@ describe("maximise and restore", () => {
       .poll(() => section(right).querySelector('[data-testid="broadcast-badge"]')?.textContent)
       .toBe("Broadcast");
     // The hidden pane missed what was typed: the restore says so, once.
-    expect(app.hosts.getSnapshot().notice).toBe("Broadcast resumed. Input lines differ in 1 pane");
-    app.hosts.dismissNotice();
+    const resumed = toast("Broadcast resumed. Input lines differ in 1 pane");
+    await expect.element(resumed).toBeVisible();
+    expect(resumed.elements()).toHaveLength(1);
   });
 
   it("says nothing on restore when nothing was typed while broadcast paused", async () => {
@@ -581,7 +589,8 @@ describe("maximise and restore", () => {
     app.broadcast.set([left, right]);
     app.toggleMaximize();
     app.toggleMaximize();
-    expect(app.hosts.getSnapshot().notice).toBeUndefined();
+    await new Promise(requestAnimationFrame);
+    expect(page.getByRole("status").elements()).toHaveLength(0);
   });
 
   it("stops watching the hidden panes, so a bell there shows on the shown pane", async () => {
@@ -628,9 +637,7 @@ describe("maximise and restore", () => {
     app.workspace.focusPane(local!);
     app.toggleMaximize();
     expect(app.getState().maximized).toBeUndefined();
-    expect(app.hosts.getSnapshot().notice).toBe(
-      "Another pane in this tab is waiting for an answer",
-    );
+    await expect.element(toast("Another pane in this tab is waiting for an answer")).toBeVisible();
   });
 
   it("keeps the tab marked as production while the guarded pane is hidden", async () => {
