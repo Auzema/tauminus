@@ -14,6 +14,7 @@ import { isProd } from "@/features/hosts/hosts-store.ts";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
+import type { PaneId } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
 import { TabStrip } from "@/features/workspace/TabStrip.tsx";
@@ -25,7 +26,7 @@ import { Frame, useFrame } from "./Frame.tsx";
 import { statusHostOf } from "./frame.ts";
 import { Icon } from "./icons.tsx";
 import { LegacyDialogs } from "./LegacyDialogs.tsx";
-import { type AppShell, sessionHost } from "./shell.ts";
+import { type AppShell, paneProjectPath, sessionHost } from "./shell.ts";
 
 /** The reason the Inspector's toggle is off until the Inspector exists. */
 const NO_INSPECTOR = "The Inspector arrives with M7-03";
@@ -85,9 +86,10 @@ export function Root({ shell }: { shell: AppShell }) {
   const prod =
     focusedHost !== undefined &&
     hostSnapshot.view.hosts.some((h) => h.id === focusedHost && isProd(h));
-  const projectPath = active
-    ? projects.projects.find((p) => p.id === active.project)?.path || undefined
-    : undefined;
+  // Each pane names its own project in the guard's question: a split can
+  // hold panes of other projects. O(P) per pane that renders.
+  const projectOf = (pane: PaneId) =>
+    active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
   const settingsHosts = useMemo(
     () => hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label })),
     [hostSnapshot.view.hosts],
@@ -158,7 +160,7 @@ export function Root({ shell }: { shell: AppShell }) {
                 maximized={maximized === active.id}
                 onRestore={() => shell.toggleMaximize(active.id)}
                 onSpace={shell.setWorkArea}
-                project={projectPath}
+                projectOf={projectOf}
                 onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
                 {...(shell.sync
                   ? {

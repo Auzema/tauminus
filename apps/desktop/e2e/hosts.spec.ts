@@ -234,6 +234,8 @@ test.describe("saved hosts", () => {
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId("guard-text")).toHaveText("rm -rf /srv");
     await expect(dialog.getByTestId("guard-findings")).toContainText("Deletes files recursively");
+    // The pane's session is in no project of its Home tab, so no folder is named.
+    await expect(dialog).toContainText("It will run on db. This can stop");
     const run = dialog.getByRole("button", { name: "Run on db" });
     await expect(run).toHaveAttribute("aria-disabled", "true");
 

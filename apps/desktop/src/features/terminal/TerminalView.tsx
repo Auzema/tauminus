@@ -16,7 +16,7 @@ interface TerminalViewProps {
   onUnlockVault?: (retry: () => void) => void;
   /** Shows the review of the pane's saved host, then retries. */
   onReview?: (retry: () => void, host: string | undefined) => void;
-  /** The folder of the tab's project, for the prod guard's question. */
+  /** The folder of the pane's own project, for the prod guard's question. */
   project?: string | undefined;
 }
 

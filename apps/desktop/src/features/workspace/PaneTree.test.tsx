@@ -685,6 +685,96 @@ describe("maximise and restore", () => {
   });
 });
 
+/** The text of the production question open now, or undefined. */
+const question = () =>
+  document.querySelector<HTMLElement>('[role="dialog"] [data-testid="guard-dialog"]')
+    ?.textContent ?? undefined;
+
+/**
+ * Sends a delete to `paneId`, as a broadcast or a trigger would, reads the
+ * sentence that names where it lands, and cancels it.
+ */
+async function asked(app: AppShell, paneId: string) {
+  app.workspace.terminal(paneId)!.type("rm -rf /srv\r");
+  await expect.poll(question).toContain("This can stop or remove live data");
+  const text = question()!;
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.poll(question).toBeUndefined();
+  return text;
+}
+
+describe("the production question in a split", () => {
+  it("names the project of the pane that asks, never the tab's", async () => {
+    const vault = sharedFakeVault();
+    if (!vault.unlocked()) await vault.create("correct horse");
+    const hosts = fakeHosts();
+    // The fake signs both in to vault.test with the shared vault.
+    await hosts.saveHost({ label: "live", address: "vault.test", tags: ["prod"] });
+    await hosts.saveHost({ label: "edge", address: "vault.test", tags: ["prod"] });
+    const saved = (await hosts.list()).hosts;
+    const live = saved.find((h) => h.label === "live")!;
+    const edge = saved.find((h) => h.label === "edge")!;
+    const projects = fakeProjects({
+      home: "/home/me",
+      hosts: () => [live.id, edge.id],
+      folders: [
+        { host: null, path: "/home/me" },
+        { host: live.id, path: "/srv/app" },
+        { host: edge.id, path: "/srv/edge" },
+      ],
+    });
+    await projects.add({ host: live.id, path: "/srv/app", name: "app" });
+    await projects.add({ host: edge.id, path: "/srv/edge", name: "edge-app" });
+    const app = new AppShell({
+      sessions: fakeSessionsOver(projects),
+      projects,
+      hosts,
+      vault: fakeVault(),
+      userAgent: "test",
+      storage: localStorage,
+      root: document.documentElement,
+      clipboard: undefined,
+    });
+    shells.push(app);
+    await app.hosts.load();
+    await app.projects.load();
+    const project = app.projects.getSnapshot().projects.find((p) => p.name === "app")!;
+    const edgeHost = app.hosts.getSnapshot().view.hosts.find((h) => h.id === edge.id)!;
+    // A tab in live's project "app", split with a session on edge, which
+    // has its own project "edge-app" but no tab placed there.
+    expect(app.newTerminalIn(project).ok).toBe(true);
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    await running(app);
+    const [first] = paneIds(tab(app).root);
+    app.workspace.split("row", {
+      kind: "host",
+      hostId: edgeHost.id,
+      label: edgeHost.label,
+      target: edgeHost.target!,
+    });
+    await running(app);
+    const second = paneIds(tab(app).root).find((id) => id !== first)!;
+
+    const onLive = await asked(app, first!);
+    expect(onLive).toContain("into live (/srv/app).");
+    const onEdge = await asked(app, second);
+    // edge's session runs in no project of this tab: no folder is named.
+    expect(onEdge).toContain("into edge.");
+    expect(onEdge).not.toContain("/srv/app");
+  });
+
+  it("names no folder for a production pane in a tab of This computer", async () => {
+    const { app, live } = await guardedSplit();
+    const text = await asked(app, live);
+    expect(text).toContain("into live.");
+    expect(text).not.toContain("/home/me");
+  });
+});
+
 describe("the split ratios in state.db", () => {
   it("follow splits and closes, and come back at launch", async () => {
     const store = fakeWorkspace({ storage: localStorage });

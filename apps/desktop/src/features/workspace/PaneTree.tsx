@@ -41,8 +41,8 @@ interface PaneTreeProps {
   onRestore?: (() => void) | undefined;
   /** The room the panes have, in px, each time it changes. */
   onSpace?: ((space: { width: number; height: number }) => void) | undefined;
-  /** The folder of the tab's project, which the prod guard's question names. */
-  project?: string | undefined;
+  /** The folder of a pane's own project, which the prod guard's question names. */
+  projectOf?: ((paneId: PaneId) => string | undefined) | undefined;
 }
 
 /** What a separator says it moves, by the direction of its split. */
@@ -65,7 +65,7 @@ export function PaneTree({
   onReview,
   onRestore,
   onSpace,
-  project,
+  projectOf,
 }: PaneTreeProps) {
   const split = tab.root.kind === "split";
   const filling = maximized && split ? tab.focused : undefined;
@@ -97,7 +97,7 @@ export function PaneTree({
         broadcast={broadcast}
         onUnlockVault={onUnlockVault}
         onReview={onReview}
-        project={project}
+        projectOf={projectOf}
       />
       {filling !== undefined && (
         <HiddenMark
@@ -197,7 +197,7 @@ function Node({
   broadcast,
   onUnlockVault,
   onReview,
-  project,
+  projectOf,
 }: NodeProps) {
   if (node.kind === "pane") {
     return (
@@ -210,7 +210,7 @@ function Node({
         broadcast={broadcast}
         onUnlockVault={onUnlockVault}
         onReview={onReview}
-        project={project}
+        projectOf={projectOf}
       />
     );
   }
@@ -233,7 +233,7 @@ function Node({
       broadcast={broadcast}
       onUnlockVault={onUnlockVault}
       onReview={onReview}
-      project={project}
+      projectOf={projectOf}
       hidden={hidden}
       onLayoutChanged={onLayoutChanged}
     />
@@ -256,7 +256,7 @@ function SplitGroup({
   broadcast,
   onUnlockVault,
   onReview,
-  project,
+  projectOf,
   hidden,
   onLayoutChanged,
 }: NodeProps & {
@@ -296,7 +296,7 @@ function SplitGroup({
               broadcast={broadcast}
               onUnlockVault={onUnlockVault}
               onReview={onReview}
-              project={project}
+              projectOf={projectOf}
             />
           </Panel>
         </ChildPanel>
@@ -377,7 +377,7 @@ function TerminalPane({
   broadcast,
   onUnlockVault,
   onReview,
-  project,
+  projectOf,
 }: {
   workspace: Workspace<TerminalController, SessionSpec>;
   paneId: PaneId;
@@ -388,7 +388,7 @@ function TerminalPane({
   broadcast: Broadcast | undefined;
   onUnlockVault: ((retry: () => void) => void) | undefined;
   onReview: ((retry: () => void, host: string | undefined) => void) | undefined;
-  project: string | undefined;
+  projectOf: ((paneId: PaneId) => string | undefined) | undefined;
 }) {
   const controller = workspace.terminal(paneId);
   const title = useSyncExternalStore(
@@ -450,7 +450,7 @@ function TerminalPane({
         className="min-h-0 flex-1"
         {...(onUnlockVault ? { onUnlockVault } : {})}
         {...(onReview ? { onReview } : {})}
-        project={project}
+        project={projectOf?.(paneId)}
       />
       <PaneSize terminal={controller.terminal} />
     </section>
