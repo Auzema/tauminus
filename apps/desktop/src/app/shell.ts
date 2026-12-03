@@ -107,7 +107,7 @@ export type PaletteScope = "all" | "projects";
 interface ShellState {
   paletteOpen: boolean;
   paletteScope: PaletteScope;
-  tabLauncher: { opener: HTMLElement; place: TabPlace } | undefined;
+  tabLauncher: { opener: HTMLElement; place: TabPlace; menuId: string | undefined } | undefined;
   /** The sidebar's form and the tree's width, saved per device in `state.db`. */
   sidebar: SidebarLayout;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
@@ -1518,7 +1518,7 @@ export class AppShell {
   requestCloseTab(tabId: string): void {
     const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
     if (!tab) return;
-    const impact = closeImpact(paneIds(tab.root).map((id) => this.#closingPane(id)));
+    const impact = this.tabCloseImpact(tab);
     if (!impact.ask) {
       this.workspace.closeTab(tabId);
       this.focusActivePane();
@@ -1547,6 +1547,26 @@ export class AppShell {
       return;
     }
     this.#set({ ...this.#state, closing: { tabId: tab.id, paneId, impact } });
+  }
+
+  tabCloseImpact(tab: Tab): CloseImpact {
+    return closeImpact(paneIds(tab.root).map((id) => this.#closingPane(id)));
+  }
+
+  /** Saves the removal before closing the tabs the user confirmed. */
+  async removeProject(project: ProjectView, confirmedTabs: readonly string[]): Promise<void> {
+    await this.projects.remove(project.id);
+    for (const tab of this.workspace.getSnapshot().tabs) {
+      if (!confirmedTabs.includes(tab.id)) continue;
+      const place = this.tabPlace(tab);
+      if (place.host === project.host && place.project === project.id) {
+        this.workspace.closeTab(tab.id);
+      }
+    }
+    this.#lastTab.delete(placeKey(project.host, project.id));
+    if (this.#state.pickedProject === project.id) {
+      this.#set({ ...this.#state, pickedProject: undefined });
+    }
   }
 
   /** One pane as the close question sees it. O(1). */
@@ -1610,14 +1630,14 @@ export class AppShell {
     this.#tabLauncherButton = button;
   }
 
-  openTabLauncher(opener = this.#tabLauncherButton, project?: ProjectView): void {
+  openTabLauncher(opener = this.#tabLauncherButton, project?: ProjectView, menuId?: string): void {
     if (!opener?.isConnected) return;
     if (this.#state.tabLauncher?.opener === opener) {
       this.closeTabLauncher(true);
       return;
     }
     const place = project ? { host: project.host, project: project.id } : this.shownPlace();
-    this.#set({ ...this.#state, tabLauncher: { opener, place } });
+    this.#set({ ...this.#state, tabLauncher: { opener, place, menuId } });
   }
 
   closeTabLauncher(refocus: boolean): void {

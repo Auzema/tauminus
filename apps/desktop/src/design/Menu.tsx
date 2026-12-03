@@ -37,6 +37,7 @@ export interface MenuGroup {
 }
 
 export interface MenuProps {
+  id?: string;
   x: number;
   y: number;
   label: string;
@@ -62,6 +63,7 @@ const ITEM = '[role="menuitem"]:not([aria-disabled="true"])';
  * itself, so Escape still closes it. The box is clamped 8 px inside the window.
  */
 export function Menu({
+  id,
   x,
   y,
   label,
@@ -180,9 +182,14 @@ export function Menu({
         }}
       >
         {it.icon}
-        <span id={`${baseId}-l${i}`}>{it.label}</span>
+        <span
+          id={`${baseId}-l${i}`}
+          className={focusDisabled ? "max-w-[65%] shrink-0 wrap-break-word" : undefined}
+        >
+          {it.label}
+        </span>
         {reason || it.hint ? (
-          <span className="tm-menu-note">
+          <span className={cx("tm-menu-note", focusDisabled && "min-w-0 wrap-anywhere")}>
             {reason ? <small id={`${baseId}-${i}`}>{reason}</small> : null}
             {it.hint ? <small id={`${baseId}-h${i}`}>{it.hint}</small> : null}
           </span>
@@ -194,6 +201,7 @@ export function Menu({
   return createPortal(
     <div
       ref={ref}
+      id={id}
       className="tm-menu"
       role="menu"
       aria-label={label}

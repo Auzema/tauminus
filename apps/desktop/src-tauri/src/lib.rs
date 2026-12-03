@@ -83,6 +83,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         ssh::ssh_prompt_reply,
         hosts::hosts_list,
         hosts::host_save,
+        hosts::host_duplicate,
         hosts::host_delete,
         hosts::group_save,
         hosts::group_delete,

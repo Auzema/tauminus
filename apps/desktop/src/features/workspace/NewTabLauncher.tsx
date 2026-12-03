@@ -15,10 +15,10 @@ const LOGIN_ONLY = [LOGIN];
 
 export function NewTabLauncher({
   shell,
-  launcher: { opener, place },
+  launcher: { opener, place, menuId },
 }: {
   shell: AppShell;
-  launcher: { opener: HTMLElement; place: TabPlace };
+  launcher: { opener: HTMLElement; place: TabPlace; menuId: string | undefined };
 }) {
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
@@ -94,6 +94,7 @@ export function NewTabLauncher({
 
   return (
     <Menu
+      {...(menuId === undefined ? {} : { id: menuId })}
       x={0}
       y={0}
       opener={opener}

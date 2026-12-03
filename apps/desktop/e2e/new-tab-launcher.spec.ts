@@ -135,3 +135,20 @@ test("the palette command opens the launcher and This computer's Terminal settin
     "page",
   );
 });
+
+test("a project row opens the launcher for that project", async ({ page }) => {
+  await bootScenario(page, "ten-hosts");
+  const ui = frame(page);
+  const project = ui.project("tauminus");
+  await project.press("Shift+F10");
+  const rowMenu = page.getByRole("menu", { name: "Actions for tauminus" });
+  await rowMenu.getByRole("menuitem", { name: "New tab…" }).click();
+
+  const launcher = page.getByRole("menu", { name: "New tab" });
+  await expect(rowMenu).toBeHidden();
+  await expect(launcher).toContainText("C:\\work\\tauminus");
+  await launcher.getByRole("menuitem", { name: "sh", exact: true }).click();
+  await page.keyboard.type("pwd");
+  await page.keyboard.press("Enter");
+  await expect(ui.focusedScreen).toContainText("C:\\work\\tauminus");
+});
