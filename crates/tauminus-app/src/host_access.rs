@@ -43,7 +43,7 @@ use std::time::Duration;
 
 use tauminus_domain::{HostId, HostPath, HostRef, OsFamily, UserName};
 
-use crate::connections::{Connections, Login};
+use crate::connections::{Connections, LiveKey, Login};
 use crate::hosts::HostBook;
 use crate::ports::{
     Answer, BoxFuture, ConnectError, ControlChannel, EntryKind, ExecError, ExecOutput, ExecRequest,
@@ -75,6 +75,14 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// host book and the vault; tests give a fixed one.
 pub trait LoginSource: Send + Sync + 'static {
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, String>>;
+
+    /// What finds the host's live connection. It must not read the vault:
+    /// a live-only call runs in the background, and reading the vault would
+    /// count as use and keep it from locking. The default resolves the
+    /// whole login, for sources that hold no vault.
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        Box::pin(async move { self.login(host).await.map(|login| LiveKey::of(&login)) })
+    }
 }
 
 /// The logins of the host book, with the vault's identities.
@@ -100,6 +108,18 @@ impl LoginSource for BookLogins {
                 .as_ref()
                 .ok_or_else(|| "the local user name is unknown".to_owned())?;
             Login::resolve(&self.book, &self.vault, host, user)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        Box::pin(async move {
+            let user = self
+                .local_user
+                .as_ref()
+                .ok_or_else(|| "the local user name is unknown".to_owned())?;
+            LiveKey::resolve(&self.book, host, user)
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -153,12 +173,14 @@ impl SshHosts {
         let HostRef::Saved(id) = host else {
             return Err("This computer is not a saved host".to_owned());
         };
-        let login = self.logins.login(id).await?;
         let connection = if live_only {
+            // The book only: a background lookup leaves the vault alone.
+            let key = self.logins.live_key(id).await?;
             self.connections
-                .live(&login)
+                .live_by(&key)
                 .ok_or_else(|| "not connected".to_owned())?
         } else {
+            let login = self.logins.login(id).await?;
             self.connections
                 .acquire(&login, Arc::new(NoPrompts))
                 .await

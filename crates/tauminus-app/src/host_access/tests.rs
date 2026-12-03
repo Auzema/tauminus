@@ -1065,3 +1065,104 @@ async fn sets_of_dead_connections_are_dropped_on_lookup() {
         "only the live connection's set"
     );
 }
+
+/// Host `web` whose identity `deploy` (user `deploy`) sits in an unlocked
+/// vault, reached through the book's logins as the desktop wires them.
+struct BookRig {
+    hosts: SshHosts,
+    vault: Arc<Vault>,
+    conn: Arc<FakeConn>,
+    connector: Arc<FakeSsh>,
+    web: HostRef,
+}
+
+async fn book_rig() -> BookRig {
+    use crate::vault::IdentityInput;
+    use crate::vault::tests::{secret, vault};
+    let (_, vault) = vault();
+    vault.create(secret("correct horse")).await.unwrap();
+    let identity = vault
+        .save_identity(IdentityInput {
+            name: "deploy".into(),
+            user: Some("deploy".into()),
+            password: Some(secret("pw")),
+            ..IdentityInput::default()
+        })
+        .await
+        .unwrap();
+    let book = Arc::new(
+        HostBook::open(Arc::new(MemoryHosts::default()))
+            .await
+            .unwrap(),
+    );
+    let mut host = Host::new(
+        HostId::parse("web").unwrap(),
+        Label::parse("web").unwrap(),
+        HostName::parse("web.internal").unwrap(),
+    );
+    host.settings.identity = Some(tauminus_domain::IdentityId::parse(&identity).unwrap());
+    book.edit(|i| i.put_host(host)).await.unwrap();
+    let conn = Arc::new(FakeConn::default());
+    let connector = Arc::new(FakeSsh {
+        conn: StdMutex::new(Arc::clone(&conn)),
+        logins: AtomicUsize::new(0),
+    });
+    let connections = Arc::new(Connections::new(
+        Arc::clone(&connector) as Arc<dyn SshConnector>
+    ));
+    let logins = Arc::new(BookLogins {
+        book,
+        vault: Arc::clone(&vault),
+        local_user: Some(UserName::parse("me").unwrap()),
+    });
+    BookRig {
+        hosts: SshHosts::new(logins, connections),
+        vault,
+        conn,
+        connector,
+        web: HostRef::Saved(HostId::parse("web").unwrap()),
+    }
+}
+
+fn live_only(word: &str) -> ExecRequest {
+    let mut request = ExecRequest::new(vec![word.into()]);
+    request.live_only = true;
+    request
+}
+
+/// Tree rows ask for their forge mark in the background, every minute
+/// while a host is not connected. That must not keep the vault open.
+#[tokio::test(start_paused = true)]
+async fn live_only_lookups_leave_the_vault_to_lock_when_idle() {
+    let r = book_rig().await;
+    // 4 rows' re-asks over 40 minutes, every 10; the vault locks after 15.
+    for _ in 0..4 {
+        tokio::time::advance(Duration::from_mins(10)).await;
+        assert_eq!(
+            r.hosts.run(&r.web, live_only("remote")).await,
+            Err(ExecError::Unreachable("not connected".into()))
+        );
+    }
+    assert!(
+        !r.vault.status().await.unlocked,
+        "the vault stayed open after 40 idle minutes"
+    );
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_live_only_lookup_finds_an_identity_login_while_the_vault_is_locked() {
+    let r = book_rig().await;
+    r.conn
+        .reply_with("remote", Reply::Out("git@github.com:o/r.git\n", 0));
+    // A shell or another feature logged in as the identity's user.
+    r.hosts
+        .run(&r.web, ExecRequest::new(vec!["remote".into()]))
+        .await
+        .unwrap();
+    r.vault.lock().await;
+    let out = r.hosts.run(&r.web, live_only("remote")).await.unwrap();
+    assert_eq!(out.stdout, b"git@github.com:o/r.git\n");
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+    assert!(!r.vault.status().await.unlocked);
+}

@@ -89,6 +89,42 @@ impl Login {
     }
 }
 
+/// What finds a live connection without reading the vault: a saved host's
+/// target as the host book resolves it, and its identity. With an identity
+/// the vault may replace the user name, so the user is not compared then.
+#[derive(Debug, Clone)]
+pub struct LiveKey {
+    pub host: HostId,
+    pub target: SshTarget,
+    pub identity: Option<IdentityId>,
+}
+
+impl LiveKey {
+    /// The key a resolved login would be found under.
+    pub fn of(login: &Login) -> Self {
+        Self {
+            host: login.host.clone(),
+            target: login.target.clone(),
+            identity: login.identity.clone(),
+        }
+    }
+
+    /// Reads the host book only: a lookup that must not count as use of
+    /// the vault (a tree row asking for its forge mark) or must work while
+    /// it is locked.
+    pub async fn resolve(
+        book: &HostBook,
+        host: &HostId,
+        local_user: &UserName,
+    ) -> Result<Self, HostsError> {
+        Ok(Self {
+            host: host.clone(),
+            target: book.resolve(host, local_user).await?,
+            identity: book.identity(host).await?,
+        })
+    }
+}
+
 struct Live {
     target: SshTarget,
     identity: Option<IdentityId>,
@@ -98,6 +134,20 @@ struct Live {
 impl Live {
     fn serves(&self, login: &Login) -> Option<Arc<dyn SshConnection>> {
         if self.target != login.target || self.identity != login.identity {
+            return None;
+        }
+        self.connection.upgrade().filter(|c| c.is_open())
+    }
+
+    fn serves_key(&self, key: &LiveKey) -> Option<Arc<dyn SshConnection>> {
+        if self.identity != key.identity {
+            return None;
+        }
+        let mut wanted = key.target.clone();
+        if key.identity.is_some() {
+            wanted.destination.user = self.target.destination.user.clone();
+        }
+        if self.target != wanted {
             return None;
         }
         self.connection.upgrade().filter(|c| c.is_open())
@@ -164,6 +214,21 @@ impl Connections {
     /// and never asks the user anything.
     pub fn live(&self, login: &Login) -> Option<Arc<dyn SshConnection>> {
         self.find(login)
+    }
+
+    /// As [`Connections::live`], found by a [`LiveKey`]: no login is
+    /// resolved, so the vault is neither read nor kept open. O(1).
+    pub fn live_by(&self, key: &LiveKey) -> Option<Arc<dyn SshConnection>> {
+        let mut live = self.lock();
+        let found = live.get(&key.host).and_then(|l| l.serves_key(key));
+        if found.is_none()
+            && live
+                .get(&key.host)
+                .is_some_and(|l| l.connection.strong_count() == 0)
+        {
+            live.remove(&key.host);
+        }
+        found
     }
 
     /// Keeps `connection` for reuse; the newest one for a host wins.
