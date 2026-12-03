@@ -238,6 +238,10 @@ it holds its list with the file version that list came from, saves against
 that version, and changes both together. A load, reconciliation or repair
 save that fails leaves both as they were, so the next save conflicts and
 reloads again, and no edit saves over a file this window has not taken in.
+Every writer of `hosts.json` holds the writers' lock from its version check
+through its rename ([ADR 0005](0005-saved-hosts.md#atomic-writes-and-refusing-to-overwrite)),
+so two windows that read the same version cannot both save: one save lands,
+the other conflicts and reloads, and no revision names two policies.
 A saved revision must be 1 to 2^53 - 1, the same bound no change
 goes past, so every file a change saves loads again; a host at 2^53 - 1 loads,
 and a change to its policy is refused. For each change the desktop
