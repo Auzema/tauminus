@@ -153,6 +153,7 @@ export {
   MAX_FLIPPED,
   tauriLayout,
 } from "./layout.ts";
+export { type AgentsClient, tauriAgents } from "./agents.ts";
 export { type RecentsClient, tauriRecents } from "./recents.ts";
 export {
   type SkippedView,

@@ -4,6 +4,7 @@
 //! Composition root: builds the adapters, hands them to the use cases, and
 //! exposes the use cases to the webview as IPC commands.
 
+mod agents;
 mod clipboard;
 mod cloud;
 mod commands;
@@ -119,6 +120,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         projects::project_browse,
         projects::project_check_path,
         projects::project_connect,
+        agents::agent_capabilities,
         workspaces::workspace_load,
         workspaces::workspace_save,
         workspaces::workspace_import_legacy,

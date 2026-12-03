@@ -48,6 +48,7 @@
     "allow-project-browse",
     "allow-project-check-path",
     "allow-project-connect",
+    "allow-agent-capabilities",
     "allow-workspace-load",
     "allow-workspace-save",
     "allow-workspace-import-legacy",

@@ -57,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "project_browse",
     "project_check_path",
     "project_connect",
+    "agent_capabilities",
     "workspace_load",
     "workspace_save",
     "workspace_import_legacy",

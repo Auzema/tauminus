@@ -5532,6 +5532,7 @@ version = "0.0.0"
 dependencies = [
  "regex-automata",
  "serde",
+ "serde_json",
  "tauminus-app",
  "tauminus-domain",
  "thiserror 2.0.21",
@@ -5600,6 +5601,7 @@ dependencies = [
  "serde_json",
  "specta",
  "specta-typescript",
+ "tauminus-agents",
  "tauminus-app",
  "tauminus-cli",
  "tauminus-cloud",
