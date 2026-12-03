@@ -1010,6 +1010,82 @@ describe("ProjectDialog", () => {
       .toHaveAccessibleDescription("Use a full path such as /srv/app");
   });
 
+  it("keeps Add off while the field check is out, after it, and after the delayed listing", async () => {
+    const heldListing = new Map<string, () => void>();
+    const heldCheck: (() => void)[] = [];
+    let asked = 0;
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        checkPath: async (target, text) => {
+          if (text !== "/srv/app") return client.checkPath(target, text);
+          asked += 1;
+          // The first check is the row's, which passes. The second is the
+          // field's, sent when its debounce runs out: held, then it finds
+          // the folder removed.
+          if (asked === 1) return client.checkPath(target, text);
+          return new Promise<Awaited<ReturnType<typeof client.checkPath>>>((resolve) => {
+            heldCheck.push(() =>
+              resolve({
+                kind: "problem",
+                problem: { kind: "missing", message: "the folder does not exist" },
+              }),
+            );
+          });
+        },
+        browse: async (host, path) => {
+          const view = await client.browse(host, path);
+          if (path !== "/srv/app") return view;
+          return new Promise<typeof view>((resolve) => heldListing.set(path, () => resolve(view)));
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    // Type the path and press Enter on its row before the debounce runs out.
+    await pathField().fill("/srv/app");
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => heldListing.size).toBe(1);
+    // The row check passed and the listing is held: the field check is still out.
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.poll(() => heldCheck.length).toBe(1);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(pathField()).toHaveAccessibleDescription("Checking…");
+    // It reports the folder was removed: that wins over the row's older success.
+    heldCheck[0]?.();
+    await expect.element(pathField()).toHaveAccessibleDescription(/does not exist/u);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    // The delayed listing lands with the saved row success and does not lift it.
+    heldListing.get("/srv/app")?.();
+    await expect.element(folders("/srv/app")).toBeVisible();
+    await expect.element(pathField()).toHaveAccessibleDescription(/does not exist/u);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("disables This folder for the pointer and the keyboard once its check is refused", async () => {
+    const { app, web, projects } = await setup();
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(folders("/srv/app")).toBeVisible();
+    // Read access is revoked after the folder opened; the field holds another path.
+    projects.setFolder({ host: web, path: "/srv/app", problem: "unreadable" });
+    await pathField().fill("/srv/other");
+    const here = option("This folder");
+    await here.click();
+    await expect.element(here).toHaveAttribute("aria-disabled", "true");
+    await expect.element(here).toHaveAccessibleDescription(/cannot be read/u);
+    await expect.element(pathField()).toHaveValue("/srv/other");
+    // Neither the pointer, Enter nor Space selects it now.
+    await here.click({ force: true });
+    here.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(" ");
+    await expect.element(pathField()).toHaveValue("/srv/other");
+  });
+
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
     const { app } = await setup({
       wrap: (client) => ({

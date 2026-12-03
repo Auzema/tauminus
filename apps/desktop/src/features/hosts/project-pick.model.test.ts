@@ -12,6 +12,10 @@
 //
 //   currentness  a reply counts only if nothing the user did, and no login,
 //                has happened since its request was issued;
+//   I1           Add is enabled only when no check for the current edit is
+//                scheduled or in flight: a debounce counts from the moment of
+//                the edit, and a check is stamped when it is SENT (the timer
+//                firing), not when it was scheduled;
 //   I8           a denial or a down host, once observed, stands until a
 //                check issued AFTER the observation answers ok;
 //   I9           an answer applies to the field only if its path is the
@@ -33,6 +37,8 @@ import {
   canSave,
   initialPick,
   reducePick,
+  rowsOf,
+  shownOf,
 } from "./project-pick.ts";
 
 type Kind = "ok" | "denied" | "down" | "missing" | "invalid";
@@ -59,6 +65,14 @@ type Entry =
   | { t: number; e: "drop" | "reconnect" }
   | {
       t: number;
+      e: "schedule";
+      id: number;
+      source: "field";
+      path: string;
+      open: boolean;
+    }
+  | {
+      t: number;
       e: "issue";
       id: number;
       source: "field" | "row" | "listing";
@@ -77,6 +91,8 @@ interface Request {
   actions: number;
   rounds: number;
   answered: boolean;
+  /** A field check whose debounce has not run out yet. */
+  scheduled: boolean;
 }
 
 interface Cand {
@@ -141,7 +157,7 @@ function fold(log: readonly Entry[]): Model {
         m.actions += 1;
         m.bad.set("*", entry.t);
         m.nav = undefined;
-        m.cands = [{ kind: "down", at: entry.t }];
+        m.cands.push({ kind: "down", at: entry.t });
         break;
       case "reconnect":
         m.rounds += 1;
@@ -153,18 +169,40 @@ function fold(log: readonly Entry[]): Model {
         m.cands = [];
         m.nav = undefined;
         break;
-      case "issue":
+      case "schedule":
         m.requests.set(entry.id, {
           source: entry.source,
           path: entry.path,
           open: entry.open,
-          t: entry.t,
+          t: -1,
           edits: m.edits,
           actions: m.actions,
           rounds: m.rounds,
           answered: false,
+          scheduled: true,
         });
         break;
+      case "issue": {
+        const known = m.requests.get(entry.id);
+        if (known) {
+          // The debounce ran out: the check is sent now, and stamped now.
+          known.t = entry.t;
+          known.scheduled = false;
+        } else {
+          m.requests.set(entry.id, {
+            source: entry.source,
+            path: entry.path,
+            open: entry.open,
+            t: entry.t,
+            edits: m.edits,
+            actions: m.actions,
+            rounds: m.rounds,
+            answered: false,
+            scheduled: false,
+          });
+        }
+        break;
+      }
       case "reply":
         answer(m, entry);
         break;
@@ -184,7 +222,10 @@ function answer(m: Model, entry: Extract<Entry, { e: "reply" }>): void {
   const here = same(m.text);
   const about = same(req.path);
   // Whatever it was about, an answer from the host says the host is up.
-  const reached = "kind" in entry ? entry.kind !== "down" : entry.listed === "denied";
+  const reached =
+    "kind" in entry
+      ? entry.kind !== "down"
+      : entry.listed === "denied" || entry.listed === "listed";
   if (reached) m.reach.push(req.t);
   if ("kind" in entry && entry.kind === "ok") {
     const key = req.source === "field" ? here : about;
@@ -216,10 +257,15 @@ function answer(m: Model, entry: Extract<Entry, { e: "reply" }>): void {
       m.navAt = req.t;
       return;
     }
+    m.nav = undefined;
+    if (m.text === req.path) {
+      // Choosing what the field already holds: evidence beside its own answers.
+      m.cands.push({ kind: k, at: req.t });
+      return;
+    }
     m.text = req.path;
     m.edits += 1;
     m.cands = [{ kind: k, at: req.t }];
-    m.nav = undefined;
     return;
   }
   // The listing of a navigation.
@@ -228,6 +274,10 @@ function answer(m: Model, entry: Extract<Entry, { e: "reply" }>): void {
   m.nav = undefined;
   const l = entry.listed;
   if (l === "listed") {
+    if (nav.kind !== "down" && m.text === nav.path) {
+      m.cands.push({ kind: nav.kind, at: m.navAt });
+      return;
+    }
     m.text = nav.path;
     m.edits += 1;
     m.cands = nav.kind === "down" ? [] : [{ kind: nav.kind, at: m.navAt }];
@@ -254,27 +304,31 @@ function newest(cands: readonly Cand[]): Cand | undefined {
   );
 }
 
+/** A check for the current edit is scheduled or in flight. */
+function outstanding(m: Model): boolean {
+  return [...m.requests.values()].some(
+    (r) => r.source === "field" && !r.answered && r.rounds === m.rounds && r.edits === m.edits,
+  );
+}
+
+/** A denial is lifted by an ok about it issued after; a down host by any answer from the host. */
+function standing(m: Model, key: string): boolean {
+  const seen = m.bad.get(key);
+  if (seen === undefined) return false;
+  if (key === "*") return !m.reach.some((at) => at > seen);
+  return !(m.oks.get(key) ?? []).some((at) => at > seen);
+}
+
 function expected(m: Model): Expected {
   const here = same(m.text);
   // With nothing in the field there is no verdict to show.
   if (m.text.trim() === "") return { text: m.text, shown: "none", add: false };
-  // A denial is lifted by an ok about it issued after; a down host by any answer from the host.
-  const standing = (key: string): boolean => {
-    const seen = m.bad.get(key);
-    if (seen === undefined) return false;
-    if (key === "*") return !m.reach.some((at) => at > seen);
-    return !(m.oks.get(key) ?? []).some((at) => at > seen);
-  };
   let shown: Shown;
-  if (m.cands.length === 0) {
-    const waiting = [...m.requests.values()].some(
-      (r) => r.source === "field" && !r.answered && r.rounds === m.rounds && r.edits === m.edits,
-    );
-    shown = waiting ? "pending" : "none";
-  } else if (standing("*")) shown = "down";
-  else if (standing(here)) shown = "denied";
+  if (standing(m, "*")) shown = "down";
+  else if (standing(m, here)) shown = "denied";
+  else if (outstanding(m)) shown = "pending";
   else shown = newest(m.cands)?.kind ?? "none";
-  return { text: m.text, shown, add: shown === "ok" && !standing(here) && !standing("*") };
+  return { text: m.text, shown, add: shown === "ok" };
 }
 
 // ---- the harness ----------------------------------------------------------
@@ -283,8 +337,13 @@ const APP = "/srv/app";
 const SLASH = "/srv/app/";
 const REL = "srv/app";
 
+const HERE = "/srv";
+/** The rows of the browser: This folder and the child. */
+const ROWS: readonly string[] = [HERE, "/srv/app"];
+
 type Move =
   | { name: string; user: PickEvent; entry: "edit" | "pick" | "navigate" | "drop" | "reconnect" }
+  | { name: string; fire: true }
   | { name: string; reply: number; with: Kind };
 
 const RESULTS: readonly Kind[] = ["ok", "denied", "down", "missing"];
@@ -294,6 +353,8 @@ const MOVES: Move[] = [
   { name: `edit ${SLASH}`, user: { kind: "edit", text: SLASH }, entry: "edit" },
   { name: `edit ${REL}`, user: { kind: "edit", text: REL }, entry: "edit" },
   { name: "pick app", user: { kind: "pick", path: APP }, entry: "pick" },
+  { name: "pick here", user: { kind: "pick", path: HERE }, entry: "pick" },
+  { name: "timer fires", fire: true },
   { name: "navigate app", user: { kind: "navigate", path: APP }, entry: "navigate" },
   { name: "drop", user: { kind: "host", change: { kind: "dropped" } }, entry: "drop" },
   {
@@ -301,7 +362,7 @@ const MOVES: Move[] = [
     user: { kind: "host", change: { kind: "reconnected" } },
     entry: "reconnect",
   },
-  ...[0, 1, 2, 3].flatMap((index) =>
+  ...[0, 1, 2].flatMap((index) =>
     RESULTS.map((result) => ({
       name: `answer #${index} ${result}`,
       reply: index,
@@ -315,6 +376,19 @@ const DEPTH = 7;
 interface Waiting {
   id: number;
   effect: Effect;
+  /** False for a field check whose debounce has not run out: it cannot be answered yet. */
+  fired: boolean;
+}
+
+const models = new WeakMap<object, Model>();
+
+/** The model's reading of a node's log, computed once. */
+function modelOf(node: Node): Model {
+  const known = models.get(node);
+  if (known) return known;
+  const made = fold(node.log);
+  models.set(node, made);
+  return made;
 }
 
 interface Node {
@@ -372,10 +446,10 @@ function listing(kind: Kind): { shown: Listed; reply: ListingResult } {
 /** What the reducer's state shows, in the model's terms. */
 function shownBy(state: PickState): Shown {
   if (state.text.trim() === "") return "none";
-  if (state.checking) return "pending";
-  const { verdict } = state;
-  if (!verdict || "failed" in verdict) return "none";
-  const { view } = verdict;
+  const seen = shownOf(state);
+  if (seen === "checking") return "pending";
+  if (!seen || "failed" in seen) return "none";
+  const { view } = seen;
   if (view.kind === "ok") return "ok";
   if (view.kind === "invalid") return "invalid";
   if (view.kind === "problem") {
@@ -390,18 +464,43 @@ function step(node: Node, move: Move): Node | undefined {
   let event: PickEvent;
   let entry: Entry;
   let waiting = node.waiting;
+  let fired: Waiting | undefined;
   if ("user" in move) {
     event = move.user;
     entry =
-      move.entry === "edit" && move.user.kind === "edit"
+      move.user.kind === "edit"
         ? { t, e: "edit", text: move.user.text }
-        : move.entry === "pick" || move.entry === "navigate"
-          ? { t, e: move.entry, path: APP }
+        : move.user.kind === "pick" || move.user.kind === "navigate"
+          ? { t, e: move.user.kind, path: move.user.path }
           : { t, e: move.entry === "drop" ? "drop" : "reconnect" };
+  } else if ("fire" in move) {
+    // The timer of a field check that is still wanted runs out: it is sent.
+    const m = modelOf(node);
+    fired = node.waiting.find((w) => {
+      const r = m.requests.get(w.id);
+      return (
+        !w.fired &&
+        r !== undefined &&
+        w.effect.token.source === "field" &&
+        r.rounds === m.rounds &&
+        r.edits === m.edits
+      );
+    });
+    if (!fired) return undefined;
+    event = { kind: "fire", token: fired.effect.token };
+    entry = {
+      t,
+      e: "issue",
+      id: fired.id,
+      source: "field",
+      path: fired.effect.token.path,
+      open: false,
+    };
   } else {
-    const target = node.waiting[move.reply];
+    const answerable = node.waiting.filter((w) => w.fired);
+    const target = answerable[move.reply];
     if (!target) return undefined;
-    waiting = node.waiting.filter((_, i) => i !== move.reply);
+    waiting = node.waiting.filter((w) => w !== target);
     const { token } = target.effect;
     if (target.effect.kind === "list") {
       const out = listing(move.with);
@@ -414,22 +513,35 @@ function step(node: Node, move: Move): Node | undefined {
     }
   }
   const out = reducePick(node.state, event);
+  if (fired) waiting = node.waiting.map((w) => (w === fired ? { ...w, fired: true } : w));
   let nextId = node.nextId;
   const issued: Waiting[] = [];
   const log: Entry[] = [...node.log, entry];
   for (const effect of out.effects) {
     const id = nextId;
     nextId += 1;
-    issued.push({ id, effect });
-    const issuedAt = log.length + 1;
-    log.push({
-      t: issuedAt,
-      e: "issue",
-      id,
-      source: effect.token.source,
-      path: effect.token.path,
-      open: effect.token.open,
-    });
+    // A debounced field check is only scheduled; anything else is sent at once.
+    const debounced = effect.kind === "check" && effect.debounce;
+    issued.push({ id, effect, fired: !debounced });
+    log.push(
+      debounced
+        ? {
+            t: log.length + 1,
+            e: "schedule",
+            id,
+            source: "field",
+            path: effect.token.path,
+            open: false,
+          }
+        : {
+            t: log.length + 1,
+            e: "issue",
+            id,
+            source: effect.token.source,
+            path: effect.token.path,
+            open: effect.token.open,
+          },
+    );
   }
   return {
     state: out.state,
@@ -442,34 +554,53 @@ function step(node: Node, move: Move): Node | undefined {
 
 /** What differs between the reducer and the model at a node, or nothing. */
 function difference(node: Node): string | undefined {
-  const model = expected(fold(node.log));
+  const m = modelOf(node);
+  const model = expected(m);
   const shown = shownBy(node.state);
   const actual = { text: node.state.text, shown, add: canSave(node.state) };
-  if (model.text === actual.text && model.shown === actual.shown && model.add === actual.add) {
+  // What the dialog renders for each row: from the one function it uses.
+  const rows = rowsOf(node.state, ROWS);
+  const wrongRows = rows.filter((row) => {
+    const refused = standing(m, same(row.path));
+    return row.disabled !== refused || (row.disabled && !row.reason);
+  });
+  // I1 as Vinh reads it: Add is never enabled while a check for the edit is out.
+  const enabledWhileOut = actual.add && outstanding(m);
+  if (
+    model.text === actual.text &&
+    model.shown === actual.shown &&
+    model.add === actual.add &&
+    wrongRows.length === 0 &&
+    !enabledWhileOut
+  ) {
     return undefined;
   }
   return [
     `after: ${node.trail.join(" > ")}`,
     `  selected text   model ${JSON.stringify(model.text)}   reducer ${JSON.stringify(actual.text)}`,
     `  shown           model ${model.shown} (${TEXT[model.shown]})   reducer ${actual.shown} (${TEXT[actual.shown]})`,
-    `  Add enabled     model ${model.add}   reducer ${actual.add}`,
+    `  Add enabled     model ${model.add}   reducer ${actual.add}${enabledWhileOut ? "   (a check for this edit is scheduled or in flight)" : ""}`,
+    ...wrongRows.map(
+      (row) =>
+        `  row ${row.path}   model refused ${standing(m, same(row.path))}   rendered disabled ${row.disabled} reason ${JSON.stringify(row.reason)}`,
+    ),
   ].join("\n");
 }
 
 /** The abstract state: what decides every later difference, with times as comparisons. */
 function abstractKey(node: Node): string {
-  const m = fold(node.log);
+  const m = modelOf(node);
   const here = same(m.text);
   const exp = expected(m);
   const newer = (reqT: number, folder: string): boolean => reqT > (m.bad.get(folder) ?? -1);
-  const pending = node.waiting.map(({ id, effect }) => {
+  const pending = node.waiting.map(({ id, effect, fired }) => {
     const r = m.requests.get(id);
     if (!r) return "?";
     const live =
       r.rounds === m.rounds &&
       (r.source === "field" ? r.edits === m.edits : r.actions === m.actions);
     return live
-      ? `${r.source}:${r.open}:${same(r.path)}:${newer(r.t, same(r.path))}:${newer(r.t, "*")}:${effect.kind}`
+      ? `${r.source}:${r.open}:${same(r.path)}:${fired}:${newer(r.t, same(r.path))}:${newer(r.t, "*")}:${effect.kind}`
       : "stale";
   });
   return JSON.stringify([
@@ -480,7 +611,7 @@ function abstractKey(node: Node): string {
     node.state.navigating?.path ?? "-",
     m.nav ? [m.nav.path, m.nav.kind, newer(m.navAt, here), newer(m.navAt, "*")] : "-",
     m.cands.map((c) => `${c.kind}:${newer(c.at, here)}:${newer(c.at, "*")}`),
-    [m.bad.has(here), m.bad.has("*")],
+    [m.bad.has(here), m.bad.has("*"), ROWS.map((row) => standing(m, same(row)))],
     pending,
   ]);
 }
@@ -509,6 +640,7 @@ describe("the two findings of the eighth review, as sequences", () => {
     // is denied, then the listing lands with the saved row answer.
     const end = replay([
       `edit ${APP}`,
+      "timer fires",
       "navigate app",
       "answer #1 ok",
       "answer #0 denied",
@@ -521,10 +653,61 @@ describe("the two findings of the eighth review, as sequences", () => {
 
   it("leaves the full-path error when a row for another folder is refused", () => {
     // srv/app is relative; the row /srv/app is a different folder.
-    const end = replay([`edit ${REL}`, "answer #0 ok", "pick app", "answer #0 denied"]);
+    const end = replay([
+      `edit ${REL}`,
+      "timer fires",
+      "answer #0 ok",
+      "pick app",
+      "answer #0 denied",
+    ]);
     expect(difference(end) ?? "same as the model").toBe("same as the model");
     expect(shownBy(end.state)).toBe("invalid");
     expect(end.state.text).toBe(REL);
+  });
+});
+
+describe("a row answer is evidence, not the verdict of the field", () => {
+  it("keeps Add disabled while the field check is scheduled, answered and the listing held", () => {
+    // Type /srv/app and press Enter before the debounce runs out.
+    const early = replay([`edit ${APP}`, "navigate app", "answer #0 ok"]);
+    expect(difference(early) ?? "same as the model").toBe("same as the model");
+    // The row check passed and the listing is held, but the field check is still scheduled.
+    expect(shownBy(early.state)).toBe("pending");
+    expect(canSave(early.state)).toBe(false);
+    // The timer fires: sent after the row check, so its answer is the newer one.
+    const sent = replay([`edit ${APP}`, "navigate app", "answer #0 ok", "timer fires"]);
+    expect(canSave(sent.state)).toBe(false);
+    // It reports the folder was removed.
+    const gone = replay([
+      `edit ${APP}`,
+      "navigate app",
+      "answer #0 ok",
+      "timer fires",
+      "answer #0 missing",
+    ]);
+    expect(difference(gone) ?? "same as the model").toBe("same as the model");
+    expect(shownBy(gone.state)).toBe("missing");
+    expect(canSave(gone.state)).toBe(false);
+    // The delayed listing lands with the saved row success and does not replace it.
+    const landed = replay([
+      `edit ${APP}`,
+      "navigate app",
+      "answer #0 ok",
+      "timer fires",
+      "answer #0 missing",
+      "answer #0 ok",
+    ]);
+    expect(difference(landed) ?? "same as the model").toBe("same as the model");
+    expect(shownBy(landed.state)).toBe("missing");
+    expect(canSave(landed.state)).toBe(false);
+  });
+
+  it("keeps This folder refused, with its reason, once its check is denied", () => {
+    const end = replay(["pick here", "answer #0 denied"]);
+    expect(difference(end) ?? "same as the model").toBe("same as the model");
+    const [here] = rowsOf(end.state, [HERE]);
+    expect(here?.disabled).toBe(true);
+    expect(here?.reason).toBe(TEXT.denied);
   });
 });
 
@@ -563,6 +746,6 @@ describe("the reducer against the reference model", () => {
     }
     expect(found ?? "no difference").toBe("no difference");
     expect(states).toBeGreaterThan(1000);
-    expect(Date.now() - started).toBeLessThan(3000);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 });

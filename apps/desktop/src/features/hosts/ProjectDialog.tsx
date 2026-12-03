@@ -51,7 +51,8 @@ import {
   type PickState,
   type Token,
   canSave,
-  deniedFor,
+  rowsOf,
+  shownOf,
   initialPick,
   pathKey,
 } from "./project-pick.ts";
@@ -240,10 +241,11 @@ function FolderDialog({
   const touched = pick.dirty;
 
   // Nothing typed, or the check for this edit still out: no answer yet.
+  const fieldShows = shownOf(pick);
   const answer: Answer | undefined = text.trim()
-    ? pick.checking
+    ? fieldShows === "checking"
       ? undefined
-      : pick.verdict
+      : fieldShows
     : EMPTY_ANSWER;
   const words: FieldWords | undefined =
     answer === undefined
@@ -672,12 +674,22 @@ function FolderBrowser({
     );
   }
 
+  const folders = view?.folders ?? [];
+  // The rows the reducer refused, This folder and the children alike, from
+  // the one function the model of the reducer is checked against.
+  const refused =
+    view && pick.denied.size > 0
+      ? rowsOf(pick, [view.path, ...folders.map((folder) => folder.path ?? "")]).filter(
+          (row) => row.disabled,
+        )
+      : [];
+  const reasonAt = (path: string): string | null =>
+    refused.find((row) => row.path === path)?.reason ?? null;
   const deniedOf = (folder: FolderView): string | null => {
     if (folder.denied !== null) return folder.denied;
     if (folder.path === null) return "This name cannot be opened from here";
-    return deniedFor(pick, folder.path) ?? null;
+    return reasonAt(folder.path);
   };
-  const folders = view?.folders ?? [];
   // Two names the host wrote apart can read the same once decoded.
   const keys = uniqueKeys(folders.map((folder) => folder.name));
   const count = folders.length + (view ? 1 : 0);
@@ -693,7 +705,7 @@ function FolderBrowser({
   // The path a row picks or opens, or null for a denied row.
   const usableAt = (index: number): string | null => {
     if (!view) return null;
-    if (index === 0) return view.path;
+    if (index === 0) return reasonAt(view.path) === null ? view.path : null;
     const folder = folders[index - 1];
     return folder && deniedOf(folder) === null ? folder.path : null;
   };
@@ -739,13 +751,17 @@ function FolderBrowser({
         return move(count - 1);
       case " ":
         event.preventDefault();
-        if (active === 0) select(view.path);
-        else if (usable) select(usable);
+        if (active === 0) {
+          const here = usableAt(0);
+          if (here) select(here);
+        } else if (usable) select(usable);
         return;
       case "Enter":
         event.preventDefault();
-        if (active === 0) select(view.path);
-        else if (usable) select(usable, true);
+        if (active === 0) {
+          const here = usableAt(0);
+          if (here) select(here);
+        } else if (usable) select(usable, true);
         return;
       case "Backspace":
         event.preventDefault();
@@ -812,11 +828,13 @@ function FolderBrowser({
             index={0}
             active={active === 0}
             selected={pathKey(selected) === pathKey(view.path)}
+            denied={reasonAt(view.path)}
             name="This folder"
             note={
-              view.project
+              reasonAt(view.path) ??
+              (view.project
                 ? `${displayName(view.path)} (Project ${displayName(view.project.name)})`
-                : displayName(view.path)
+                : displayName(view.path))
             }
           />
         )}

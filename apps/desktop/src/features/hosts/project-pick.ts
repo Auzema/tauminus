@@ -21,6 +21,9 @@
 //   checking  a check for the current edit is out and not answered.
 //   denied    folders a check or listing refused, with the reason (the rows).
 //   dropped   the host is known to be disconnected: Reconnect is offered.
+//   fired     the clock when the field's check for the current edit was sent
+//             (the `fire` event), which is the stamp of its answer: a check
+//             is stamped when it is issued, not when it was scheduled.
 //   clock     counts requests issued and observations made, so that "issued
 //             after" is a comparison of numbers.
 //   seen      by path key (and "*" for the host), the clock at the newest
@@ -31,6 +34,7 @@
 //   pick(path)            click, Space or This folder on a row.
 //   navigate(path)        Enter, double click, Backspace, Up, a breadcrumb.
 //   host(changed|dropped|reconnected)
+//   fire(token)           the debounce of a field check ran out: it is sent.
 //   reply(token, result)  an answer to a check or a listing.
 //   unmount
 //
@@ -44,9 +48,13 @@
 // INVARIANTS (asserted over every sequence of up to 6 events in
 // project-pick.test.ts, and checked against an independent reference model
 // over every sequence of up to 7 events in project-pick.model.test.ts)
-//   I1  `canSave` holds only when the verdict for the current edit, host and
-//       text is ok, no denial is recorded for the text, no check for it is
-//       pending, and the host is not known to be down.
+//   I1  `canSave` holds only when no check for the current edit is outstanding
+//       (a debounce scheduled but not yet fired counts as outstanding, from
+//       the moment of the edit), the verdict for the current edit, host and
+//       text is ok, no denial is recorded for the text, and the host is not
+//       known to be down. A row answer is evidence, not a verdict for the
+//       field: it never clears `checking` and never replaces the field's own
+//       answers.
 //   I2  The selected path changes only for the newest user action. A reply
 //       from an older action, edit or round changes nothing.
 //   I3  A denial or unreachable answer that describes the current selection
@@ -110,6 +118,7 @@ export type PickEvent =
   | { readonly kind: "pick"; readonly path: string }
   | { readonly kind: "navigate"; readonly path: string }
   | { readonly kind: "host"; readonly change: HostChange }
+  | { readonly kind: "fire"; readonly token: Token }
   | { readonly kind: "reply"; readonly token: Token; readonly result: Result }
   | { readonly kind: "unmount" };
 
@@ -145,6 +154,8 @@ export interface PickState {
   /** The answers about the field's folder since it last changed, with when each request was issued. */
   readonly answers: readonly Given[];
   readonly checking: boolean;
+  /** The clock when the current edit's field check was sent, or -1 while it is only scheduled. */
+  readonly fired: number;
   readonly denied: ReadonlyMap<string, string>;
   /** The last refusal of a row or a listing, shown as a note until the next action. */
   readonly refusal: { readonly path: string; readonly message: string } | undefined;
@@ -212,6 +223,7 @@ export function initialPick(host: string | null, text: string): Step {
     verdict: undefined,
     answers: [],
     checking: text.trim() !== "",
+    fired: -1,
     denied: new Map(),
     refusal: undefined,
     navigating: undefined,
@@ -232,6 +244,34 @@ function isDenied(state: PickState): boolean {
     deniedFor(state, state.text) !== undefined ||
     (checked !== undefined && deniedFor(state, checked) !== undefined)
   );
+}
+
+/**
+ * What the field shows: a mark that still stands first (a denial or a host
+ * down is shown at once), then "checking" while its check is outstanding,
+ * otherwise its verdict.
+ */
+export function shownOf(state: PickState): Answer | "checking" | undefined {
+  if (state.text.trim() === "") return undefined;
+  const stands = standing(state, state.text);
+  if (stands) return stands;
+  return state.checking ? "checking" : state.verdict;
+}
+
+/** A row of the folder browser as the dialog renders it. */
+export interface RowState {
+  readonly path: string;
+  readonly disabled: boolean;
+  /** Why it is disabled: shown on the row and given to assistive technology. */
+  readonly reason: string | undefined;
+}
+
+/** The rows for these folders (This folder and the children): disabled with the reason when refused. */
+export function rowsOf(state: PickState, paths: readonly string[]): readonly RowState[] {
+  return paths.map((path) => {
+    const reason = deniedFor(state, path);
+    return { path, disabled: reason !== undefined, reason };
+  });
 }
 
 /** I1: the field may be saved. */
@@ -361,14 +401,24 @@ function settle(state: PickState): PickState {
   return verdict === state.verdict ? state : { ...state, verdict };
 }
 
-/** Gives the field an accepted answer about its folder, after `learnt`. */
-function give(state: PickState, answer: Answer, at: number): PickState {
-  return settle({ ...state, answers: [...state.answers, { answer, at }], checking: false });
+/**
+ * Gives the field an accepted answer about its folder, after `learnt`. Only
+ * the field's own check ends `checking` (`ends`): a row or a listing is
+ * evidence, and a check still scheduled or out is still to be answered.
+ */
+function give(state: PickState, answer: Answer, at: number, ends = false): PickState {
+  const next = { ...state, answers: [...state.answers, { answer, at }] };
+  return settle(ends ? { ...next, checking: false } : next);
 }
 
 /** Selects `path`: it becomes the field's text under a new edit, with its answer as the verdict. */
 function selected(state: PickState, path: string, answer: Answer, at: number): PickState {
   const next = learnt(state, path, answer, at);
+  // Choosing exactly what the field already holds changes nothing about it:
+  // the answer is evidence beside its own, and its own check goes on.
+  if (state.text === path) {
+    return give({ ...next, dirty: true, refusal: undefined, navigating: undefined }, answer, at);
+  }
   return give(
     {
       ...next,
@@ -378,6 +428,7 @@ function selected(state: PickState, path: string, answer: Answer, at: number): P
       verdict: undefined,
       answers: [],
       checking: false,
+      fired: -1,
       refusal: undefined,
       navigating: undefined,
     },
@@ -400,6 +451,7 @@ export function reducePick(state: PickState, event: PickEvent): Step {
         dirty: true,
         verdict: undefined,
         answers: [],
+        fired: -1,
         checking: event.text.trim() !== "",
         refusal: undefined,
         navigating: undefined,
@@ -425,6 +477,14 @@ export function reducePick(state: PickState, event: PickEvent): Step {
       };
       return { state: next, effects: [{ kind: "check", token, debounce: false }] };
     }
+    case "fire": {
+      // Only the field check of the current edit, and once.
+      if (event.token.source !== "field" || !isCurrent(state, event.token) || state.fired >= 0) {
+        return { state, effects: NO_EFFECTS };
+      }
+      const sent = tick(state);
+      return { state: { ...sent, fired: sent.clock }, effects: NO_EFFECTS };
+    }
     case "host":
       return hostChange(state, event.change);
     default:
@@ -447,6 +507,7 @@ function hostChange(state: PickState, change: HostChange): Step {
           action: state.action + 1,
           verdict: undefined,
           answers: [],
+          fired: -1,
           checking: false,
           denied: new Map(),
           refusal: undefined,
@@ -476,6 +537,7 @@ function hostChange(state: PickState, change: HostChange): Step {
         action: state.action + 1,
         verdict: undefined,
         answers: [],
+        fired: -1,
         checking: state.text.trim() !== "",
         denied: new Map(),
         refusal: undefined,
@@ -496,8 +558,10 @@ function reply(state: PickState, token: Token, result: Result): Step {
   }
   switch (token.source) {
     case "field": {
-      const known = learnt(state, state.text, result, token.at);
-      return { state: give(known, result, token.at), effects: NO_EFFECTS };
+      // Stamped when it was sent, not when it was scheduled.
+      const at = state.fired >= 0 ? state.fired : token.at;
+      const known = learnt(state, state.text, result, at);
+      return { state: give(known, result, at, true), effects: NO_EFFECTS };
     }
     case "row":
       return answeredRow(state, token, result);
@@ -512,25 +576,29 @@ function listed(state: PickState, token: Token, result: ListingResult): Step {
   const path = token.path;
   switch (result.listing) {
     case "listed": {
-      // The folder opened, so an answer of "not connected" from before the
-      // listing is stale: the selection has no verdict until it is checked.
+      // The folder opened, so the host answered: a "not connected" seen
+      // before this listing was asked is stale.
+      const up = token.at > (state.seen.get("*") ?? -1);
+      const opened = settle(up ? { ...state, dropped: false } : state);
+      // An answer of "not connected" from before the listing says nothing of
+      // the folder: the selection has no verdict until it is checked.
       if (problemOf(nav.answer, "unreachable") !== undefined) {
         const next: PickState = {
-          ...tick(state),
+          ...tick(opened),
           text: path,
           edit: state.edit + 1,
           dirty: true,
           verdict: undefined,
           answers: [],
+          fired: -1,
           checking: true,
           refusal: undefined,
           navigating: undefined,
-          dropped: false,
         };
         return { state: next, effects: [fieldCheck(next, true)] };
       }
       // The saved row answer cannot lift a denial seen after it was issued.
-      return { state: selected(state, path, nav.answer, nav.at), effects: NO_EFFECTS };
+      return { state: selected(opened, path, nav.answer, nav.at), effects: NO_EFFECTS };
     }
     case "denied": {
       const answer = problem("unreadable", result.message);

@@ -102,6 +102,8 @@ export class PickController {
       // An answer to this would be ignored: do not ask.
       if (!isCurrent(now, token)) return;
       if (!this.#checks(now.host)) return;
+      // The debounce ran out and the check is sent: that is when it is stamped.
+      if (token.source === "field") this.dispatch({ kind: "fire", token });
       const target: CheckFor =
         this.#changingId === undefined
           ? { kind: "host", host: now.host }
