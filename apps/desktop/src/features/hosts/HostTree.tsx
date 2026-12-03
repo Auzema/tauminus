@@ -129,7 +129,9 @@ export interface HostTreeProps {
   onSelectProject: (project: ProjectView) => void;
   onActivateTab: (tabId: string) => void;
   onNewTerminal: (project: ProjectView) => void;
-  /** A reveal asked for a tab that has no row, such as one on a host search hides. */
+  /** Clears any host filter before a reveal scrolls to the tab. */
+  onRevealStart?: () => void;
+  /** A reveal asked for a tab that has no row. */
   onRevealMissed?: (tabId: string) => void;
   renderHostMenu: (host: HostNode, menu: MenuPresentation) => ReactNode;
   renderProjectMenu?: (project: ProjectView, host: HostNode, menu: MenuPresentation) => ReactNode;
@@ -180,6 +182,7 @@ export function HostTree({
   onSelectProject,
   onActivateTab,
   onNewTerminal,
+  onRevealStart = noop,
   onRevealMissed = noop,
   renderHostMenu,
   renderProjectMenu,
@@ -264,9 +267,12 @@ export function HostTree({
    * row's offset and renders before it looks for the row. Returns whether
    * the row exists.
    */
-  const bringIntoView = (key: string, andFocus: boolean): boolean => {
+  const bringIntoView = (key: string, andFocus: boolean, before?: () => void): boolean => {
     // Renders any change of the tree first, such as the branches a reveal opened.
-    flushSync(() => setFocus((old) => ({ key, path: old?.key === key ? old.path : [] })));
+    flushSync(() => {
+      before?.();
+      setFocus((old) => ({ key, path: old?.key === key ? old.path : [] }));
+    });
     const el = box.current;
     const row = drawn.current.at.get(key);
     if (!el || row === undefined) return false;
@@ -288,7 +294,7 @@ export function HostTree({
   const onReveal = useRef((_tabId: string) => {});
   useLayoutEffect(() => {
     onReveal.current = (tabId) => {
-      if (!bringIntoView(`t:${tabId}`, false)) onRevealMissed(tabId);
+      if (!bringIntoView(`t:${tabId}`, false, onRevealStart)) onRevealMissed(tabId);
     };
   });
   useEffect(() => tree.onReveal((tabId) => onReveal.current(tabId)), [tree]);

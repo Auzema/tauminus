@@ -51,7 +51,7 @@ import type { AppShell } from "@/app/shell.ts";
 import { CloudImportDialog } from "./CloudImportDialog.tsx";
 import { type Editing, EditorDialog } from "./HostEditor.tsx";
 import { THIS_COMPUTER, hostNodes, useTabRefs } from "./host-nodes.ts";
-import { type HostNode, indexTree, revealOf } from "./host-tree.ts";
+import type { HostNode } from "./host-tree.ts";
 import { HostTree } from "./HostTree.tsx";
 import { messageOf } from "./hosts-store.ts";
 import { ImportMenu } from "./ImportMenu.tsx";
@@ -266,16 +266,7 @@ export function HostsPanel({
     {
       label: "Reveal active tab",
       icon: <Reveal />,
-      ...(active
-        ? {
-            // A search would hide the tab's host, so a reveal clears it first.
-            run: () => {
-              setQuery("");
-              const { host, project } = revealOf(indexTree(projects.projects, tabRefs), active);
-              shell.tree.reveal(host, project, active.id);
-            },
-          }
-        : { reason: NO_OPEN_TAB }),
+      ...(active ? { run: () => shell.revealTab(active.id) } : { reason: NO_OPEN_TAB }),
     },
   ];
 
@@ -421,6 +412,7 @@ export function HostsPanel({
           onDone();
         }}
         onNewTerminal={newTerminal}
+        onRevealStart={() => setQuery("")}
         onRevealMissed={() => store.notify(NO_TAB_ROW)}
         renderHostMenu={(host, props) => <Menu {...props} items={hostMenuEntries(host)} />}
         renderProjectMenu={(project, host, props) => (

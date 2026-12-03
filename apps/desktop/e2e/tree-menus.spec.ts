@@ -70,6 +70,31 @@ test("mouse and keyboard open the same actions and Escape returns to each row", 
   await expect(sidebar.tabs).toHaveCount(1);
 });
 
+test("maximises an inactive tab from its tree row and restores it from the strip", async ({
+  page,
+}) => {
+  const sidebar = frame(page);
+  await sidebar.project("Home").getByRole("button", { name: "Show tabs in Home" }).click();
+  await page.keyboard.press("Control+Shift+D");
+  await expect(sidebar.panes).toHaveCount(2);
+  await sidebar.newTabButton.click();
+  await expect(sidebar.tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+
+  const first = sidebar.hostTree.locator('[aria-level="3"]').first();
+  await first.press("Shift+F10");
+  const maximise = page.getByRole("menuitem", { name: "Maximise pane", exact: true });
+  await expect(maximise).toHaveAccessibleDescription("Ctrl+Shift+Enter");
+  await maximise.click();
+  await expect(sidebar.tabs.first()).toHaveAttribute("aria-selected", "true");
+  await expect(sidebar.panes).toHaveCount(1);
+
+  await sidebar.tabs.first().press("Shift+F10");
+  const restore = page.getByRole("menuitem", { name: "Restore panes", exact: true });
+  await expect(restore).toHaveAccessibleDescription("Ctrl+Shift+Enter");
+  await restore.click();
+  await expect(sidebar.panes).toHaveCount(2);
+});
+
 test("shows which actions are unavailable on This computer and Home", async ({ page }) => {
   const sidebar = frame(page);
   const local = await sidebar.openHostMenu("This computer");

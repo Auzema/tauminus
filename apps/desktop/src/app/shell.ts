@@ -27,6 +27,7 @@ import {
   type Tab,
   Workspace,
 } from "@/features/workspace/workspace.ts";
+import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
 import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import { TreeState } from "@/features/hosts/tree-state.ts";
@@ -101,8 +102,11 @@ const ENDS_SECRET = /[\r\n\u0003\u0004]/u;
  */
 const LEGACY_SIDEBAR_KEY = "tauminus.sidebar";
 
+export type PaletteScope = "all" | "projects";
+
 interface ShellState {
   paletteOpen: boolean;
+  paletteScope: PaletteScope;
   /** The sidebar's form and the tree's width, saved per device in `state.db`. */
   sidebar: SidebarLayout;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
@@ -339,6 +343,7 @@ export class AppShell {
     this.tmux = options.tmux;
     this.#state = {
       paletteOpen: false,
+      paletteScope: "all",
       sidebar: legacySidebar(options.storage),
       frameMode: "wide",
       navSheet: false,
@@ -545,10 +550,9 @@ export class AppShell {
     return true;
   }
 
-  setPaletteOpen(open: boolean): void {
-    if (this.#state.paletteOpen !== open) {
-      this.#set({ ...this.#state, paletteOpen: open });
-      if (!open) this.focusActivePane();
+  setPaletteOpen(open: boolean, scope: PaletteScope = "all"): void {
+    if (this.#state.paletteOpen !== open || this.#state.paletteScope !== scope) {
+      this.#set({ ...this.#state, paletteOpen: open, paletteScope: scope });
     }
   }
 
@@ -1467,6 +1471,22 @@ export class AppShell {
     this.focusActivePane();
   }
 
+  showTabFromPalette(tabId: string): void {
+    this.showTab(tabId);
+    if (this.workspace.activeTab?.id !== tabId) return;
+    this.revealTab(tabId);
+  }
+
+  /** Opens the branches containing the tab and scrolls its row into view. */
+  revealTab(tabId: string): void {
+    const tab = this.workspace.getSnapshot().tabs.find((entry) => entry.id === tabId);
+    if (!tab) return;
+    const place = this.tabPlace(tab);
+    const index = indexTree(this.projects.getSnapshot().projects, []);
+    const { host, project } = revealOf(index, { id: tabId, ...place });
+    this.tree.reveal(host, project, tabId);
+  }
+
   /**
    * Where a tab runs, as the close question and Session info say it: its
    * host, then its project's folder, else the project's name. O(H + P).
@@ -1921,7 +1941,7 @@ function tabCount(count: number): string {
   return `${count} tab${count === 1 ? "" : "s"}`;
 }
 
-function specFor(host: HostView): SessionSpec | string {
+export function specFor(host: HostView): SessionSpec | string {
   if (host.protocol === "telnet") {
     if (host.problem) return host.problem;
     return { kind: "telnet", hostId: host.id, label: host.label };
