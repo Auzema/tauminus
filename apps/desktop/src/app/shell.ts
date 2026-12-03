@@ -457,6 +457,7 @@ export class AppShell {
         // session starts at its own prompt.
         controller.subscribe(() => {
           if (controller.getStatus().kind !== "running") this.#forget(paneId);
+          this.#surface(paneId);
         });
         // Not over Telnet: it reports running once TCP connects, and the text
         // would go to the device's login prompt.
@@ -468,16 +469,7 @@ export class AppShell {
       (tab) => groupKey(this.tabPlace(tab)),
     );
     this.tabNames = new TabNames(this.workspace);
-    // Panes of the shown tab are watched; the others collect activity.
-    // O(P) per change, P ≤ 64.
-    this.workspace.subscribe(() => {
-      const { tabs, activeTabId } = this.workspace.getSnapshot();
-      for (const tab of tabs) {
-        for (const pane of paneIds(tab.root)) {
-          this.workspace.terminal(pane)?.setWatched(tab.id === activeTabId);
-        }
-      }
-    });
+    this.workspace.subscribe(() => this.#syncWatched());
     // A closed pane leaves the broadcast. Read from the layout, which
     // changes before the pane is disposed. O(P), P ≤ 64.
     this.workspace.subscribe(() => {
@@ -557,6 +549,8 @@ export class AppShell {
   #sidebarNext: SidebarLayout | undefined;
   /** The pane that fills the maximised tab: focus on another pane restores the tab. */
   #maximizedPane: PaneId | undefined;
+  /** Broadcast panes the maximised tab hid while their source was typed into. */
+  readonly #missed = new Set<PaneId>();
   /** The room the panes of the shown tab have, once a tab has been drawn. */
   #workArea: { width: number; height: number } | undefined;
   #stopScheme: (() => void) | undefined;
@@ -1020,7 +1014,9 @@ export class AppShell {
     const inTab = new Set(tab ? paneIds(tab.root) : []);
     // A maximised tab hides the other panes: input goes only where it shows.
     const shown = tab !== undefined && this.#state.maximized !== tab.id;
-    const targets = shown ? this.broadcast.targets(from).filter((pane) => inTab.has(pane)) : [];
+    const reached = this.broadcast.targets(from).filter((pane) => inTab.has(pane));
+    const targets = shown ? reached : [];
+    if (!shown) for (const pane of reached) this.#missed.add(pane);
     const interrupt = data === "\u0003";
     const ends = ENDS_SECRET.test(data);
     const source = this.workspace.terminal(from);
@@ -1625,6 +1621,14 @@ export class AppShell {
     if (this.#state.maximized === tabId) {
       this.#set({ ...this.#state, maximized: undefined });
     } else if (tab.root.kind === "split") {
+      // A question in a pane it would hide would go unseen.
+      const asking = paneIds(tab.root).some(
+        (pane) => pane !== tab.focused && asksUser(this.workspace.terminal(pane)),
+      );
+      if (asking) {
+        this.hosts.notify("Another pane in this tab is waiting for an answer");
+        return;
+      }
       this.#maximizedPane = tab.focused;
       this.#set({ ...this.#state, maximized: tabId });
     }
@@ -1949,6 +1953,37 @@ export class AppShell {
     this.#workArea = space;
   };
 
+  /**
+   * A pane is watched while the user can see it: in the shown tab, and not
+   * hidden by a maximised pane. The others collect activity. O(P), P ≤ 64.
+   */
+  #syncWatched(): void {
+    const { tabs, activeTabId } = this.workspace.getSnapshot();
+    const { maximized } = this.#state;
+    for (const tab of tabs) {
+      for (const pane of paneIds(tab.root)) {
+        this.workspace
+          .terminal(pane)
+          ?.setWatched(tab.id === activeTabId && (maximized !== tab.id || pane === tab.focused));
+      }
+    }
+  }
+
+  /**
+   * A pane hidden by a maximised tab that asks a question (a password, a
+   * failed connect, a production check) shows every pane again, so the
+   * question is seen and can take focus. Focus stays where it was. O(p).
+   */
+  #surface(paneId: PaneId): void {
+    const { maximized } = this.#state;
+    if (maximized === undefined) return;
+    const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === maximized);
+    if (!tab || tab.focused === paneId || !paneIds(tab.root).includes(paneId)) return;
+    if (asksUser(this.workspace.terminal(paneId))) {
+      this.#set({ ...this.#state, maximized: undefined });
+    }
+  }
+
   /** Says why an open was refused. */
   #say(opened: Opened): Opened {
     if (!opened.ok) this.hosts.notify(opened.reason);
@@ -2025,8 +2060,28 @@ export class AppShell {
   }
 
   #set(state: ShellState): void {
+    const before = this.#state.maximized;
     this.#state = state;
+    if (before !== state.maximized) this.#maximizeChanged(before);
     for (const listener of this.#listeners) listener();
+  }
+
+  /**
+   * Hidden panes stop or start being watched, and a restore says once when
+   * broadcast panes missed input while they were hidden. O(P).
+   */
+  #maximizeChanged(before: string | undefined): void {
+    this.#syncWatched();
+    if (before !== undefined) {
+      const open = [...this.#missed].filter((pane) => this.workspace.terminal(pane));
+      if (open.length > 0) {
+        const count = open.length;
+        this.hosts.notify(
+          `Broadcast resumed. Input lines differ in ${String(count)} pane${count === 1 ? "" : "s"}`,
+        );
+      }
+    }
+    this.#missed.clear();
   }
 }
 
@@ -2157,3 +2212,13 @@ const NO_ROOM: Record<Direction, string> = {
   row: "No room for another pane side by side",
   column: "No room for another pane top and bottom",
 };
+
+/** Whether a pane shows a question: a password or host key, a failed connect, a production check. */
+function asksUser(terminal: TerminalController | undefined): boolean {
+  if (!terminal) return false;
+  return (
+    terminal.getPrompt() !== undefined ||
+    terminal.getGuardRequest() !== undefined ||
+    terminal.getStatus().kind === "failed"
+  );
+}

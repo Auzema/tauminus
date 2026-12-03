@@ -134,6 +134,7 @@ export function Root({ shell }: { shell: AppShell }) {
                 broadcast={shell.broadcast}
                 tab={active}
                 maximized={maximized === active.id}
+                onRestore={() => shell.toggleMaximize(active.id)}
                 onSpace={shell.setWorkArea}
                 onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
                 {...(shell.sync

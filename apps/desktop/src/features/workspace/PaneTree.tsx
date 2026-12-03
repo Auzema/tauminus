@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Group,
   type Layout,
@@ -12,10 +12,14 @@ import {
 import type { SessionSpec } from "@/ipc/index.ts";
 
 import { cx } from "@/design/cx.ts";
-import type { TerminalController } from "@/features/terminal/controller.ts";
+import {
+  type Activity,
+  type TerminalController,
+  mostUrgent,
+} from "@/features/terminal/controller.ts";
 import { TerminalView } from "@/features/terminal/TerminalView.tsx";
 
-import { type Direction, type LayoutNode, type PaneId, minSpan } from "./layout.ts";
+import { type Direction, type LayoutNode, type PaneId, minSpan, paneIds } from "./layout.ts";
 import type { Broadcast } from "./broadcast.ts";
 import { PaneSize } from "./PaneSize.tsx";
 import type { Tab, Workspace } from "./workspace.ts";
@@ -33,6 +37,8 @@ interface PaneTreeProps {
   maximized?: boolean;
   onUnlockVault?: ((retry: () => void) => void) | undefined;
   onReview?: ((retry: () => void, host: string | undefined) => void) | undefined;
+  /** Shows every pane again; offered while a maximised tab hides one that needs the user. */
+  onRestore?: (() => void) | undefined;
   /** The room the panes have, in px, each time it changes. */
   onSpace?: ((space: { width: number; height: number }) => void) | undefined;
 }
@@ -55,6 +61,7 @@ export function PaneTree({
   maximized = false,
   onUnlockVault,
   onReview,
+  onRestore,
   onSpace,
 }: PaneTreeProps) {
   const split = tab.root.kind === "split";
@@ -88,7 +95,87 @@ export function PaneTree({
         onUnlockVault={onUnlockVault}
         onReview={onReview}
       />
+      {filling !== undefined && (
+        <HiddenMark
+          workspace={workspace}
+          hidden={paneIds(tab.root).filter((id) => id !== filling)}
+          onRestore={onRestore}
+        />
+      )}
     </div>
+  );
+}
+
+/** What the hidden panes of a maximised tab ask for, by how urgent it is. */
+const HIDDEN_TONE: Record<Exclude<Activity, "idle">, string> = {
+  unread: "border-line bg-surface-3 text-foreground",
+  waiting: "border-warn-line bg-warn-bg text-foreground",
+  error: "border-danger-line bg-danger-bg text-foreground",
+};
+
+function isActivity(value: string): value is Activity {
+  return value === "idle" || value === "unread" || value === "waiting" || value === "error";
+}
+
+/** "1 hidden pane needs you", or "New output in 2 hidden panes". */
+export function hiddenLabel(activity: Exclude<Activity, "idle">, count: number): string {
+  const panes = `${String(count)} hidden pane${count === 1 ? "" : "s"}`;
+  if (activity === "unread") return `New output in ${panes}`;
+  return `${panes} ${count === 1 ? "needs" : "need"} you`;
+}
+
+/**
+ * The most urgent mark of the panes a maximised tab hides, on the pane that
+ * fills it: the tab's own mark is not drawn while the tab is selected.
+ * Pressing it shows every pane. O(h) per change, h hidden panes.
+ */
+function HiddenMark({
+  workspace,
+  hidden,
+  onRestore,
+}: {
+  workspace: Workspace<TerminalController, SessionSpec>;
+  hidden: PaneId[];
+  onRestore: (() => void) | undefined;
+}) {
+  const key = hidden.join(",");
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops = key
+        .split(",")
+        .map((id) => workspace.terminal(id)?.subscribe(listener) ?? (() => {}));
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+    [workspace, key],
+  );
+  // A string snapshot: it compares equal while nothing changed.
+  const activities = useSyncExternalStore(subscribe, () =>
+    key
+      .split(",")
+      .map((id) => workspace.terminal(id)?.getActivity() ?? "idle")
+      .join(","),
+  );
+  const list = activities.split(",").filter(isActivity);
+  const most = mostUrgent(list);
+  if (most === "idle") return null;
+  const count = list.filter((activity) =>
+    most === "unread" ? activity !== "idle" : activity === "waiting" || activity === "error",
+  ).length;
+  return (
+    <button
+      type="button"
+      data-hidden-mark={most}
+      data-tip="Restore panes"
+      className={cx(
+        "absolute top-2 left-1/2 z-20 -translate-x-1/2 rounded-full border px-2 py-0.5 text-[length:var(--tm-fs-xs)] font-medium",
+        HIDDEN_TONE[most],
+      )}
+      onClick={onRestore}
+    >
+      {hiddenLabel(most, count)}
+    </button>
   );
 }
 

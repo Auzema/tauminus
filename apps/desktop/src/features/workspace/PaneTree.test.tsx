@@ -17,7 +17,7 @@ import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { GridSize, SessionClient } from "@/ipc/index.ts";
 
 import { type LayoutNode, MIN_PANE_HEIGHT, MIN_PANE_WIDTH, paneIds } from "./layout.ts";
-import { PaneTree, SEPARATOR_LABEL, fallbackMinimum } from "./PaneTree.tsx";
+import { PaneTree, SEPARATOR_LABEL, fallbackMinimum, hiddenLabel } from "./PaneTree.tsx";
 
 /** Where the fake workspace keeps its copy in storage. */
 const KEPT = "tauminus.e2e.workspace";
@@ -571,6 +571,74 @@ describe("maximise and restore", () => {
     await expect
       .poll(() => section(right).querySelector('[data-testid="broadcast-badge"]')?.textContent)
       .toBe("Broadcast");
+    // The hidden pane missed what was typed: the restore says so, once.
+    expect(app.hosts.getSnapshot().notice).toBe("Broadcast resumed. Input lines differ in 1 pane");
+    app.hosts.dismissNotice();
+  });
+
+  it("says nothing on restore when nothing was typed while broadcast paused", async () => {
+    const { app, left, right } = await maximisedSplit();
+    app.broadcast.set([left, right]);
+    app.toggleMaximize();
+    app.toggleMaximize();
+    expect(app.hosts.getSnapshot().notice).toBeUndefined();
+  });
+
+  it("stops watching the hidden panes, so a bell there shows on the shown pane", async () => {
+    const { app, left } = await maximisedSplit();
+    app.toggleMaximize();
+    const hidden = app.workspace.terminal(left)!;
+    hidden.terminal.write("\u0007");
+    await expect.poll(() => hidden.getActivity()).toBe("waiting");
+    const mark = page.getByRole("button", { name: hiddenLabel("waiting", 1) });
+    await expect.element(mark).toBeVisible();
+    expect(mark.element().textContent).toBe("1 hidden pane needs you");
+    // Pressing it shows every pane, and seeing the pane clears its mark.
+    await mark.click();
+    expect(app.getState().maximized).toBeUndefined();
+    await expect.poll(() => hidden.getActivity()).toBe("idle");
+    expect(document.querySelector("[data-hidden-mark]")).toBeNull();
+  });
+
+  it("counts new output in hidden panes apart from what needs the user", () => {
+    expect(hiddenLabel("unread", 2)).toBe("New output in 2 hidden panes");
+    expect(hiddenLabel("error", 2)).toBe("2 hidden panes need you");
+  });
+
+  it("shows every pane when a hidden one asks a production question", async () => {
+    const { app, live } = await guardedSplit();
+    app.toggleMaximize();
+    expect(app.getState().maximized).toBe(tab(app).id);
+    await expect.poll(() => section(live).hasAttribute("inert")).toBe(true);
+    // The hidden pane is on the production host: a broadcast or a trigger types a delete.
+    app.workspace.terminal(live)!.type("rm -rf /srv\r");
+    await expect.poll(() => app.getState().maximized).toBeUndefined();
+    const dialog = section(live).querySelector<HTMLElement>('[data-testid="guard-dialog"]');
+    expect(dialog).not.toBeNull();
+    await expect.element(dialog!).toBeVisible();
+    expect(section(live).hasAttribute("inert")).toBe(false);
+  });
+
+  it("does not hide a pane that waits for an answer", async () => {
+    const { app, live } = await guardedSplit();
+    const [, local] = paneIds(tab(app).root);
+    app.workspace.terminal(live)!.type("rm -rf /srv\r");
+    await expect.poll(() => app.workspace.terminal(live)!.getGuardRequest()).toBeDefined();
+    // The question took focus; the user goes back to the local pane and maximises it.
+    app.workspace.focusPane(local!);
+    app.toggleMaximize();
+    expect(app.getState().maximized).toBeUndefined();
+    expect(app.hosts.getSnapshot().notice).toBe(
+      "Another pane in this tab is waiting for an answer",
+    );
+  });
+
+  it("keeps the tab marked as production while the guarded pane is hidden", async () => {
+    const { app, live } = await guardedSplit();
+    app.toggleMaximize();
+    await expect.poll(() => section(live).hasAttribute("inert")).toBe(true);
+    const wrap = document.querySelector<HTMLElement>(`[data-tab-wrap="${tab(app).id}"]`)!;
+    expect(wrap.dataset["guarded"]).toBe("true");
   });
 });
 
