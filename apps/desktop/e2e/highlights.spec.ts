@@ -106,7 +106,8 @@ test("a group's set colours its hosts' panes and no other", async ({ page }) => 
   await run(page, "echo remote ERROR");
   await expect(coloured(page)).toHaveCount(2 * "ERROR".length);
 
-  await frame(page).tabs.first().click();
+  // Home's tab is in Home's strip.
+  await frame(page).project("Home").click();
   await expect(screen(page)).toContainText("local ERROR");
   // Give a scan time to run, then check it found nothing to colour.
   await page.waitForTimeout(500);

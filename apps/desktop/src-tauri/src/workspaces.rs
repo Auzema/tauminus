@@ -154,6 +154,8 @@ pub(crate) enum PaneTreeSpec {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SavedTabSpec {
     pub(crate) id: String,
+    /// The name the user gave the tab; empty while it is named by what
+    /// runs in it.
     pub(crate) title: String,
     /// The saved host the tab belongs to; `null` for This computer.
     pub(crate) host_id: Option<String>,

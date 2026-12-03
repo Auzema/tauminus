@@ -116,11 +116,16 @@ export class FramePage {
   get tabList(): Locator {
     return this.page.getByRole("tablist", { name: "Terminal tabs" });
   }
+  /** The tabs of the strip: those of the shown project only. */
   get tabs(): Locator {
-    return this.page.getByRole("tab");
+    return this.tabList.getByRole("tab");
   }
   tab(options?: Parameters<Page["getByRole"]>[1]): Locator {
-    return this.page.getByRole("tab", options);
+    return this.tabList.getByRole("tab", options);
+  }
+  /** The question before a tab closes, which a live session raises. */
+  get closeTabDialog(): Locator {
+    return this.page.getByRole("dialog", { name: /^Close .*\?$/u });
   }
   get newTabButton(): Locator {
     return this.page.getByRole("button", { name: "New tab" });
@@ -147,10 +152,6 @@ export class FramePage {
   }
   get terminalInput(): Locator {
     return this.page.getByRole("textbox", { name: "Terminal input" });
-  }
-  /** The tabs inside the tab list, for a count that ignores any other tab role. */
-  get tabsInList(): Locator {
-    return this.tabList.getByRole("tab");
   }
   /** The keyboard input of one pane's terminal. */
   inputOf(pane: Locator): Locator {

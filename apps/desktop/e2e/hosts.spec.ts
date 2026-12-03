@@ -194,7 +194,13 @@ test.describe("saved hosts", () => {
   }) => {
     await connectProd(page);
     await expect(frame(page).focusedPane).toHaveAttribute("data-guarded", "true");
-    await expect(frame(page).tab({ name: /^PROD db/ })).toBeVisible();
+    const strip = frame(page).tab({ name: "db", exact: true });
+    await expect(strip).toBeVisible();
+    // The strip's tab says prod too, by text and by name.
+    await expect(strip).toHaveAccessibleDescription(
+      "Production host, commands are checked before they run",
+    );
+    await expect(strip.getByText("prod", { exact: true })).toBeVisible();
     await expect(page.getByTestId("prod-status")).toContainText("PROD · db");
     // The connection sits under its saved host, prod tag in sight, and not under Home.
     const tree = frame(page).hostTree;
@@ -370,9 +376,9 @@ test.describe("host tree", () => {
     await expect(project).toHaveAttribute("aria-expanded", "true");
 
     // The empty project offers New terminal, which opens a tab in it.
-    const tabs = await frame(page).tabsInList.count();
+    const tabs = await frame(page).tabs.count();
     await tree(page).getByRole("treeitem", { name: "New terminal", exact: true }).click();
-    await expect(frame(page).tabsInList).toHaveCount(tabs + 1);
+    await expect(frame(page).tabs).toHaveCount(tabs + 1);
     await frame(page).ready();
     const tab = tree(page).locator('[aria-level="3"][aria-current="page"]');
     await expect(tab).toHaveCount(1);
@@ -382,7 +388,7 @@ test.describe("host tree", () => {
   test("collapses, expands and reveals without closing a tab, and keeps it after a reload", async ({
     page,
   }) => {
-    const tabs = await frame(page).tabsInList.count();
+    const tabs = await frame(page).tabs.count();
     await frame(page).host("dev-box").click();
     await expect(frame(page).project("cloudops-copilot")).toHaveCount(0);
 
@@ -391,7 +397,7 @@ test.describe("host tree", () => {
       .click();
     expect(await expanded(page)).toEqual([]);
     expect(await levels(page)).toHaveLength(HOSTS.length + 1);
-    await expect(frame(page).tabsInList).toHaveCount(tabs);
+    await expect(frame(page).tabs).toHaveCount(tabs);
 
     await hostActions(page, "Reveal active tab");
     // Exactly This computer and Home open, with the active tab in view.
@@ -406,7 +412,7 @@ test.describe("host tree", () => {
     await hostActions(page, "Expand all");
     await expect(frame(page).project("cloudops-copilot")).toBeVisible();
     await expect(frame(page).project("cloudops-copilot")).toHaveAttribute("aria-expanded", "true");
-    await expect(frame(page).tabsInList).toHaveCount(tabs);
+    await expect(frame(page).tabs).toHaveCount(tabs);
   });
 
   test("moves through the rows with the keyboard", async ({ page }) => {

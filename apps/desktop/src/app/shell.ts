@@ -16,6 +16,8 @@ import { formatEndpoint } from "@/features/ssh/destination.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
+import { type CloseImpact, closeImpact, isLive } from "@/features/workspace/close-tab.ts";
+import { TabNames } from "@/features/workspace/tab-names.ts";
 import { type Direction, type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import {
   HOME_PROJECT,
@@ -99,6 +101,23 @@ interface ShellState {
    * the active tab's project is the selected one. Never saved.
    */
   pickedProject: string | undefined;
+  /**
+   * The saved host whose tabs with no project all closed, so its strip
+   * stays empty and New tab connects to it. `label` is the host's name as
+   * its panes knew it. Never saved.
+   */
+  pickedHost: { readonly id: string; readonly label: string | undefined } | undefined;
+  /**
+   * The tab, or the one pane of it, whose close waits for the user's
+   * answer, with what it would end.
+   */
+  closing:
+    | { readonly tabId: string; readonly paneId?: PaneId; readonly impact: CloseImpact }
+    | undefined;
+  /** The tab whose focused pane fills the work area; its layout is kept. */
+  maximized: string | undefined;
+  /** The tab whose Session info shows. */
+  sessionInfo: string | undefined;
 }
 
 /**
@@ -126,6 +145,8 @@ export class AppShell {
   /** The old dialogs, until M9-12. */
   readonly legacy: LegacyBridge;
   readonly workspace: Workspace<TerminalController, SessionSpec>;
+  /** What each tab is called in the strip and the host tree. */
+  readonly tabNames: TabNames<TerminalController, SessionSpec>;
   readonly hosts: HostsStore;
   /** The projects the host tree shows. */
   readonly projects: ProjectsStore;
@@ -299,6 +320,10 @@ export class AppShell {
       frameMode: "wide",
       navSheet: false,
       pickedProject: undefined,
+      pickedHost: undefined,
+      closing: undefined,
+      maximized: undefined,
+      sessionInfo: undefined,
     };
     this.settings = new SettingsHub(options.settings, options.root, () =>
       this.workspace.forEachTerminal((terminal) => terminal.refreshTheme()),
@@ -332,57 +357,63 @@ export class AppShell {
       this.#stopScheme = () => scheme.removeEventListener("change", onScheme);
     }
 
-    this.workspace = new Workspace<TerminalController, SessionSpec>((paneId, spec) => {
-      const links = options.links;
-      // Set once the controller exists: triggers fire only after output.
-      let created: TerminalController | undefined;
-      const controller = new TerminalController(options.sessions, {
-        ...(options.renderer ? { renderer: options.renderer } : {}),
-        ...(spec ? { spec } : {}),
-        ...(savedHostId(spec) ? { guard: this.hosts.guardFor(savedHostId(spec) ?? "") } : {}),
-        ...(this.#history ? { record: this.#recorderFor(spec) } : {}),
-        ...(this.triggers
-          ? {
-              highlights: this.#highlightsFor(spec),
-              triggers: {
-                source: this.#highlightsFor(spec),
-                fired: (batch) => {
-                  if (created) this.#onTriggers(paneId, created, spec, batch);
+    this.workspace = new Workspace<TerminalController, SessionSpec>(
+      (paneId, spec) => {
+        const links = options.links;
+        // Set once the controller exists: triggers fire only after output.
+        let created: TerminalController | undefined;
+        const controller = new TerminalController(options.sessions, {
+          ...(options.renderer ? { renderer: options.renderer } : {}),
+          ...(spec ? { spec } : {}),
+          ...(savedHostId(spec) ? { guard: this.hosts.guardFor(savedHostId(spec) ?? "") } : {}),
+          ...(this.#history ? { record: this.#recorderFor(spec) } : {}),
+          ...(this.triggers
+            ? {
+                highlights: this.#highlightsFor(spec),
+                triggers: {
+                  source: this.#highlightsFor(spec),
+                  fired: (batch) => {
+                    if (created) this.#onTriggers(paneId, created, spec, batch);
+                  },
                 },
-              },
-            }
-          : {}),
-        mac: this.platform === "mac",
-        ...(this.zmodem ? { zmodem: this.zmodem } : {}),
-        ...(spec?.kind === "tmux" && spec.control === undefined
-          ? { tmux: this.#tmuxEvents(paneId, spec) }
-          : {}),
-        ...(links
-          ? {
-              openLink: (url: string) => {
-                links
-                  .open(url)
-                  .catch((error: unknown) => console.warn("could not open link", error));
-              },
-            }
-          : {}),
-      });
-      created = controller;
-      if (spec?.kind === "tmux" && spec.control !== undefined && spec.window !== undefined) {
-        this.#tmux.get(spec.control)?.windows.set(spec.window, paneId);
-      }
-      controller.setKeyHandler((event) => this.handleKey(event));
-      controller.setInputListener((data) => this.#broadcastFrom(paneId, data));
-      // A secret typed into a session that went away ends with it: the next
-      // session starts at its own prompt.
-      controller.subscribe(() => {
-        if (controller.getStatus().kind !== "running") this.#forget(paneId);
-      });
-      // Not over Telnet: it reports running once TCP connects, and the text
-      // would go to the device's login prompt.
-      if (spec?.kind === "host" || spec?.kind === "mosh") this.#startupOn(controller, spec.hostId);
-      return controller;
-    });
+              }
+            : {}),
+          mac: this.platform === "mac",
+          ...(this.zmodem ? { zmodem: this.zmodem } : {}),
+          ...(spec?.kind === "tmux" && spec.control === undefined
+            ? { tmux: this.#tmuxEvents(paneId, spec) }
+            : {}),
+          ...(links
+            ? {
+                openLink: (url: string) => {
+                  links
+                    .open(url)
+                    .catch((error: unknown) => console.warn("could not open link", error));
+                },
+              }
+            : {}),
+        });
+        created = controller;
+        if (spec?.kind === "tmux" && spec.control !== undefined && spec.window !== undefined) {
+          this.#tmux.get(spec.control)?.windows.set(spec.window, paneId);
+        }
+        controller.setKeyHandler((event) => this.handleKey(event));
+        controller.setInputListener((data) => this.#broadcastFrom(paneId, data));
+        // A secret typed into a session that went away ends with it: the next
+        // session starts at its own prompt.
+        controller.subscribe(() => {
+          if (controller.getStatus().kind !== "running") this.#forget(paneId);
+        });
+        // Not over Telnet: it reports running once TCP connects, and the text
+        // would go to the device's login prompt.
+        if (spec?.kind === "host" || spec?.kind === "mosh")
+          this.#startupOn(controller, spec.hostId);
+        return controller;
+      },
+      // A strip shows the tabs the host tree lists together (rule T1).
+      (tab) => groupKey(this.tabPlace(tab)),
+    );
+    this.tabNames = new TabNames(this.workspace);
     // Panes of the shown tab are watched; the others collect activity.
     // O(P) per change, P ≤ 64.
     this.workspace.subscribe(() => {
@@ -404,19 +435,57 @@ export class AppShell {
       for (const pane of this.#secret.keys()) if (!open.has(pane)) this.#secret.delete(pane);
     });
     // The tab each project showed last, and a picked project gives way to
-    // the active tab once another tab becomes active. O(1) per change.
+    // the active tab once another tab becomes active. Closing the last tab
+    // of a project leaves that project picked, so its strip stays empty
+    // instead of showing another project's tabs; closing the last tab a
+    // host lists with no project leaves that host picked. O(1) per change.
     let activeSeen: string | undefined;
+    let placeSeen: TabPlace | undefined;
     this.workspace.subscribe(() => {
       const active = this.workspace.activeTab;
       if (active?.id === activeSeen) return;
+      const left = this.workspace.getSnapshot().tabs.some((t) => t.id === activeSeen)
+        ? undefined
+        : placeSeen;
       activeSeen = active?.id;
       // Keyed by where the tree lists the tab, as selectProject looks it up.
       const place = active ? this.tabPlace(active) : undefined;
+      placeSeen = place;
       if (active && place && place.project !== null) {
         this.#lastTab.set(placeKey(place.host, place.project), active.id);
       }
-      if (this.#state.pickedProject !== undefined) {
-        this.#set({ ...this.#state, pickedProject: undefined });
+      const picked = active === undefined ? (left?.project ?? undefined) : undefined;
+      const host =
+        active === undefined && left?.project === null && left.host !== null
+          ? { id: left.host, label: left.hostLabel }
+          : undefined;
+      if (this.#state.pickedProject !== picked || this.#state.pickedHost?.id !== host?.id) {
+        this.#set({ ...this.#state, pickedProject: picked, pickedHost: host });
+      }
+    });
+    // A maximised pane, a close question or Session info ends with its tab,
+    // and a pane's close question with its pane; a maximised tab left with
+    // one pane shows it as it is. O(t + p) per change.
+    this.workspace.subscribe(() => {
+      const { closing, maximized, sessionInfo } = this.#state;
+      const tabOf = (id: string | undefined) =>
+        id === undefined ? undefined : this.workspace.getSnapshot().tabs.find((t) => t.id === id);
+      const max = tabOf(maximized);
+      const asked = closing && tabOf(closing.tabId);
+      const next = {
+        closing:
+          asked && (closing.paneId === undefined || paneIds(asked.root).includes(closing.paneId))
+            ? closing
+            : undefined,
+        maximized: max && max.root.kind === "split" ? maximized : undefined,
+        sessionInfo: tabOf(sessionInfo) ? sessionInfo : undefined,
+      };
+      if (
+        next.closing !== closing ||
+        next.maximized !== maximized ||
+        next.sessionInfo !== sessionInfo
+      ) {
+        this.#set({ ...this.#state, ...next });
       }
     });
     registerCommands(this);
@@ -1225,7 +1294,9 @@ export class AppShell {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
       const project = tab.hostId === null ? tab.projectId : HOME_PROJECT;
       const template = templateOf(tab.tree, (launch) => open(launch, project));
-      if (this.workspace.openTemplate(template, placement).ok) {
+      if (
+        this.workspace.openTemplate(template, placement, { name: tab.title, restored: true }).ok
+      ) {
         if (tab.id === loaded?.workspace.activeTab) active = this.workspace.activeTab?.id;
       } else {
         skipped += 1;
@@ -1270,11 +1341,7 @@ export class AppShell {
     }
     if (notes.length > 0) this.hosts.notify(`Restored tabs: ${notes.join("; ")}`);
     const saver = new WorkspaceSaver(client, () =>
-      workspaceSpecOf(
-        this.workspace.getSnapshot(),
-        (pane) => this.workspace.terminal(pane)?.spec,
-        (pane) => this.workspace.terminal(pane)?.defaultTitle ?? "Terminal",
-      ),
+      workspaceSpecOf(this.workspace.getSnapshot(), (pane) => this.workspace.terminal(pane)?.spec),
     );
     this.#stopSaving = this.workspace.subscribe(() => saver.changed());
     saver.changed();
@@ -1350,7 +1417,10 @@ export class AppShell {
       this.showTab(tab.id);
       return;
     }
-    this.#set({ ...this.#state, pickedProject: project.id });
+    // Its strip is empty, so no tab of another project stays shown, or
+    // takes the keys meant for the shown one.
+    this.workspace.deactivate();
+    this.#set({ ...this.#state, pickedProject: project.id, pickedHost: undefined });
   }
 
   /**
@@ -1365,6 +1435,102 @@ export class AppShell {
       this.#set({ ...this.#state, pickedProject: undefined });
     }
     this.focusActivePane();
+  }
+
+  /**
+   * Where a tab runs, as the close question and Session info say it: its
+   * host, then its project's folder, else the project's name. O(H + P).
+   */
+  placeLabel(tab: Tab): string {
+    const place = this.tabPlace(tab);
+    const host =
+      place.host === null
+        ? "This computer"
+        : (this.hosts.getSnapshot().view.hosts.find((h) => h.id === place.host)?.label ??
+          place.hostLabel ??
+          "Saved host");
+    const project = this.projects
+      .getSnapshot()
+      .projects.find((p) => p.id === place.project && p.host === place.host);
+    const where = project ? project.path || project.name : undefined;
+    return where ? `${host}: ${where}` : host;
+  }
+
+  /**
+   * Closes a tab, first asking when that ends or detaches what runs in it.
+   * A tab whose sessions all ended or never opened closes at once. O(p).
+   */
+  requestCloseTab(tabId: string): void {
+    const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    const impact = closeImpact(paneIds(tab.root).map((id) => this.#closingPane(id)));
+    if (!impact.ask) {
+      this.workspace.closeTab(tabId);
+      this.focusActivePane();
+      return;
+    }
+    this.#set({ ...this.#state, closing: { tabId, impact } });
+  }
+
+  /**
+   * Closes the focused pane of the active tab, first asking as Close tab
+   * does when that ends or detaches what runs in it. The last pane closes
+   * its tab, so that question is Close tab's. O(p).
+   */
+  requestClosePane(): void {
+    const tab = this.workspace.activeTab;
+    if (!tab) return;
+    if (tab.root.kind === "pane") {
+      this.requestCloseTab(tab.id);
+      return;
+    }
+    const paneId = tab.focused;
+    const impact = closeImpact([this.#closingPane(paneId)], "pane");
+    if (!impact.ask) {
+      this.workspace.closePane(paneId);
+      this.focusActivePane();
+      return;
+    }
+    this.#set({ ...this.#state, closing: { tabId: tab.id, paneId, impact } });
+  }
+
+  /** One pane as the close question sees it. O(1). */
+  #closingPane(paneId: PaneId): { spec: SessionSpec | undefined; live: boolean } {
+    const terminal = this.workspace.terminal(paneId);
+    return { spec: terminal?.spec, live: isLive(terminal?.getStatus().kind) };
+  }
+
+  /** Answers the close question: `close` ends the tab or pane, else it stays. */
+  answerCloseTab(close: boolean): void {
+    const closing = this.#state.closing;
+    if (!closing) return;
+    this.#set({ ...this.#state, closing: undefined });
+    if (close && closing.paneId !== undefined) this.workspace.closePane(closing.paneId);
+    else if (close) this.workspace.closeTab(closing.tabId);
+    this.focusActivePane();
+  }
+
+  /**
+   * Shows only the focused pane of a split tab, or all its panes again. The
+   * layout, its sizes and every session stay as they are. O(1).
+   */
+  toggleMaximize(tabId: string | undefined = this.workspace.activeTab?.id): void {
+    if (tabId === undefined) return;
+    const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    if (this.#state.maximized === tabId) {
+      this.#set({ ...this.#state, maximized: undefined });
+    } else if (tab.root.kind === "split") {
+      this.#set({ ...this.#state, maximized: tabId });
+    }
+    this.focusActivePane();
+  }
+
+  /** Shows the Session info of a tab, or hides it with `undefined`. */
+  showSessionInfo(tabId: string | undefined): void {
+    if (this.#state.sessionInfo === tabId) return;
+    this.#set({ ...this.#state, sessionInfo: tabId });
+    if (tabId === undefined) this.focusActivePane();
   }
 
   /**
@@ -1383,6 +1549,42 @@ export class AppShell {
       return this.#say(opened);
     }
     return this.#opened(this.workspace.newTab(placement, spec));
+  }
+
+  /**
+   * New tab in the strip's place: a terminal in the shown project, a new
+   * connection for a host's tabs listed with no project, also once the last
+   * of them closed, else a local terminal. Says why when it cannot open
+   * one. O(H + P).
+   */
+  async newTabHere(): Promise<Opened> {
+    const active = this.workspace.activeTab;
+    const { pickedProject: picked, pickedHost } = this.#state;
+    const projects = this.projects.getSnapshot().projects;
+    const shown = projects.find((p) => p.id === picked);
+    const place: TabPlace | undefined = active
+      ? this.tabPlace(active)
+      : shown
+        ? { host: shown.host, project: shown.id }
+        : pickedHost && {
+            host: pickedHost.id,
+            project: null,
+            ...(pickedHost.label === undefined ? {} : { hostLabel: pickedHost.label }),
+          };
+    const project =
+      place?.project === null
+        ? undefined
+        : projects.find((p) => p.id === place?.project && p.host === place.host);
+    if (project) return this.newTerminalIn(project);
+    if (place && place.project === null && place.host !== null) {
+      const host = this.hosts.getSnapshot().view.hosts.find((h) => h.id === place.host);
+      const spec = host ? specFor(host) : "the host was deleted";
+      if (typeof spec === "string") {
+        return this.#say({ ok: false, reason: `${host?.label ?? place.hostLabel}: ${spec}` });
+      }
+      return this.connect(spec);
+    }
+    return this.newLocalTerminal();
   }
 
   /** Connects to a saved host in a new tab, or says why it cannot. */
@@ -1480,6 +1682,8 @@ export class AppShell {
    * why.
    */
   splitPane(direction: Direction): Opened {
+    // The new pane shows beside the others, so a maximised pane gives way.
+    if (this.#state.maximized !== undefined) this.#set({ ...this.#state, maximized: undefined });
     return this.#opened(this.workspace.split(direction));
   }
 
@@ -1499,6 +1703,7 @@ export class AppShell {
     this.#stopSaving?.();
     clearInterval(this.#recordingWatch);
     this.#stopScheme?.();
+    this.tabNames.dispose();
     this.workspace.dispose();
     this.#listeners.clear();
   }
@@ -1566,6 +1771,11 @@ export class AppShell {
     this.#state = state;
     for (const listener of this.#listeners) listener();
   }
+}
+
+/** Which strip a tab shows in: where the host tree lists it. O(1). */
+function groupKey(place: TabPlace): string {
+  return `${place.host ?? ""}\u0000${place.project ?? ""}`;
 }
 
 /** A tab's host and project as one key. */

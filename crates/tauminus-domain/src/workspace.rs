@@ -141,6 +141,8 @@ impl TabKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedTab {
     pub id: String,
+    /// The name the user gave the tab; empty while it is named by what
+    /// runs in it.
     pub title: String,
     pub host: HostRef,
     pub project: ProjectId,

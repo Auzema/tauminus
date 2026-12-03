@@ -8,6 +8,7 @@ import {
   HOME_TERMINAL,
   MAX_PANES,
   MAX_PANES_PER_TAB,
+  MAX_TAB_NAME_BYTES,
   type PaneTerminal,
   type Placement,
   Workspace,
@@ -64,17 +65,70 @@ describe("Workspace tabs", () => {
     expect(activeTabId).toBe(tabs[1]?.id);
   });
 
-  it("closing the active tab activates the next one, or the previous at the end", () => {
+  it("closing the active tab shows the tab it was opened from, else the last tab", () => {
     const { workspace } = setup();
     workspace.newTab(HOME_TERMINAL);
     workspace.newTab(HOME_TERMINAL);
     workspace.newTab(HOME_TERMINAL);
     const [a, b, c] = tabIds(workspace);
+    // b was opened from a, c from b.
+    workspace.closeTab(c!);
+    expect(workspace.getSnapshot().activeTabId).toBe(b);
+    workspace.newTab(HOME_TERMINAL);
+    const [, , d] = tabIds(workspace);
+    workspace.activateTab(a!);
+    workspace.activateTab(d!);
+    // d's opener b is still open: it wins over the last tab.
+    workspace.closeTab(d!);
+    expect(workspace.getSnapshot().activeTabId).toBe(b);
+    // b's opener a is still open.
+    workspace.closeTab(b!);
+    expect(workspace.getSnapshot().activeTabId).toBe(a);
+  });
+
+  it("gives a restored tab no opener, so closing it shows the last tab", () => {
+    const { workspace } = setup();
+    workspace.newTab(HOME_TERMINAL, undefined, { restored: true });
+    workspace.newTab(HOME_TERMINAL, undefined, { restored: true });
+    workspace.newTab(HOME_TERMINAL, undefined, { restored: true });
+    expect(workspace.getSnapshot().tabs.map((t) => t.opener)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const [, b] = tabIds(workspace);
     workspace.activateTab(b!);
     workspace.closeTab(b!);
-    expect(workspace.getSnapshot().activeTabId).toBe(c);
+    expect(workspace.getSnapshot().activeTabId).toBe(tabIds(workspace)[1]);
+  });
+
+  it("closing the active tab whose opener is gone shows the last tab of its group", () => {
+    const { workspace } = setup();
+    const other: Placement = { host: null, project: "api", kind: "terminal" };
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(other);
+    const [a, b, c, d] = tabIds(workspace);
+    workspace.closeTab(b!);
+    workspace.activateTab(c!);
+    // c was opened from b, which is closed: the last Home tab, a, shows; d is another project.
+    workspace.moveTab(c!, 0);
     workspace.closeTab(c!);
     expect(workspace.getSnapshot().activeTabId).toBe(a);
+    // The last tab of a group leaves none active, never one of another project.
+    workspace.closeTab(a!);
+    expect(workspace.getSnapshot().activeTabId).toBeUndefined();
+    expect(tabIds(workspace)).toEqual([d]);
+  });
+
+  it("closing a tab that is not active keeps the active one", () => {
+    const { workspace } = setup();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
+    const [a, b] = tabIds(workspace);
+    workspace.closeTab(a!);
+    expect(workspace.getSnapshot().activeTabId).toBe(b);
   });
 
   it("closing a tab disposes each of its terminals once", () => {
@@ -115,6 +169,79 @@ describe("Workspace tabs", () => {
     expect(tabIds(workspace)).toEqual([a, c, b]);
     workspace.moveTab(a!, Number.NaN);
     expect(tabIds(workspace)).toEqual([a, c, b]);
+  });
+
+  it("cycles and moves among the tabs of the active tab's group only", () => {
+    const { workspace } = setup();
+    const api: Placement = { host: null, project: "api", kind: "terminal" };
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(api);
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(api);
+    const [h1, a1, h2, a2] = tabIds(workspace);
+    workspace.cycleTab(1);
+    expect(workspace.getSnapshot().activeTabId).toBe(a1);
+    workspace.cycleTab(1);
+    expect(workspace.getSnapshot().activeTabId).toBe(a2);
+    workspace.moveActiveTab(-1);
+    expect(tabIds(workspace)).toEqual([h1, a2, a1, h2]);
+    expect(workspace.groupOf(workspace.activeTab!).map((t) => t.id)).toEqual([a2, a1]);
+    // Already first in its group: it stays, and Home's tabs are not passed.
+    workspace.moveActiveTab(-1);
+    expect(tabIds(workspace)).toEqual([h1, a2, a1, h2]);
+    workspace.moveActiveTab(1);
+    expect(tabIds(workspace)).toEqual([h1, a1, a2, h2]);
+  });
+
+  it("moves a tab onto another of its group, and never into another group", () => {
+    const { workspace } = setup();
+    const api: Placement = { host: null, project: "api", kind: "terminal" };
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(api);
+    workspace.newTab(HOME_TERMINAL);
+    const [a, b, x, c] = tabIds(workspace);
+    workspace.moveTabTo(c!, a!);
+    expect(tabIds(workspace)).toEqual([c, a, b, x]);
+    workspace.moveTabTo(c!, b!);
+    expect(tabIds(workspace)).toEqual([a, b, c, x]);
+    const before = workspace.getSnapshot();
+    workspace.moveTabTo(a!, x!);
+    workspace.moveTabTo(a!, a!);
+    workspace.moveTabTo("missing", a!);
+    expect(workspace.getSnapshot()).toBe(before);
+  });
+
+  it("renames a tab, trims and bounds the name, and a blank name clears it", () => {
+    const { workspace } = setup();
+    workspace.newTab(HOME_TERMINAL);
+    const id = workspace.activeTab!.id;
+    workspace.renameTab(id, "  build  ");
+    expect(workspace.tab(id)?.name).toBe("build");
+    const before = workspace.getSnapshot();
+    workspace.renameTab(id, "build");
+    expect(workspace.getSnapshot()).toBe(before);
+    // "é" is 2 bytes; a family emoji is one character of 25 and is never split.
+    workspace.renameTab(id, "é".repeat(MAX_TAB_NAME_BYTES));
+    expect(workspace.tab(id)?.name).toBe("é".repeat(MAX_TAB_NAME_BYTES / 2));
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+    workspace.renameTab(id, family.repeat(50));
+    expect(workspace.tab(id)?.name).toBe(family.repeat(40));
+    workspace.renameTab(id, "   ");
+    expect(workspace.tab(id)).not.toHaveProperty("name");
+    workspace.newTab(HOME_TERMINAL, undefined, { name: " kept " });
+    expect(workspace.activeTab?.name).toBe("kept");
+  });
+
+  it("shows no tab after deactivate, and keeps every tab", () => {
+    const { workspace } = setup();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.deactivate();
+    expect(workspace.getSnapshot().activeTabId).toBeUndefined();
+    expect(workspace.getSnapshot().tabs).toHaveLength(1);
+    const before = workspace.getSnapshot();
+    workspace.deactivate();
+    expect(workspace.getSnapshot()).toBe(before);
   });
 
   it("publishes a new snapshot only when something changes", () => {

@@ -725,12 +725,12 @@ fn convert(
     let mut tabs = Vec::with_capacity(legacy.tabs.len());
     for (index, tab) in legacy.tabs.iter().enumerate() {
         let tree = tree_of(tab, &mut endpoints, 0)?;
-        let first = tree.launches().first().copied().cloned();
         // These tabs were opened outside any project, so they belong to the
         // Home project on This computer, as a tab opened so now does.
         tabs.push(SavedTab {
             id: format!("{workspace_id}-{index}"),
-            title: title_of(first.as_ref()),
+            // Named by what runs in it until the user renames it.
+            title: String::new(),
             host: HostRef::Local,
             project: ProjectId::home(),
             kind: TabKind::Terminal,
@@ -785,15 +785,6 @@ fn tree_of(
                 .collect::<Result<_, _>>()?,
         },
     })
-}
-
-fn title_of(first: Option<&PaneLaunch>) -> String {
-    match first {
-        Some(PaneLaunch::Serial(port)) => port.describe(),
-        Some(PaneLaunch::Unavailable { label, .. }) => label.clone(),
-        Some(PaneLaunch::Host { .. }) => "Saved host".to_owned(),
-        Some(PaneLaunch::Local { .. }) | None => "Terminal".to_owned(),
-    }
 }
 
 fn digest(raw: &str) -> String {
