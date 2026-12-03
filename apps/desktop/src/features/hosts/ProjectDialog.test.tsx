@@ -156,6 +156,37 @@ function holdRowCheck() {
   };
 }
 
+const blindSetup = () =>
+  setup({
+    blind: true,
+    folders: (host) => [{ host, path: "/srv/locked", problem: "unreadable" }],
+  });
+const nothingMoved = async (projects: FakeProjects, web: string) => {
+  await expect.element(folders("/srv")).toBeVisible();
+  await expect.element(pathField()).toHaveValue("");
+  expect(projects.browsed().filter((b) => b.includes("locked"))).toEqual([]);
+  void web;
+};
+
+/** Inside /srv/app, with its parent /srv no longer readable. */
+const insideWithLockedParent = async () => {
+  const made = await setup({ blind: true });
+  await open(made.app, { kind: "add", host: made.web });
+  await expect.element(folders("/srv")).toBeVisible();
+  await option("app").dblClick();
+  await expect.element(folders("/srv/app")).toBeVisible();
+  await expect.element(pathField()).toHaveValue("/srv/app");
+  made.projects.setFolder({ host: made.web, path: "/srv", problem: "unreadable" });
+  return made;
+};
+const stayed = async (projects: FakeProjects, web: string) => {
+  await expect.element(page.getByRole("alert").or(page.getByText(/^Cannot open /u))).toBeVisible();
+  await expect.element(folders("/srv/app")).toBeVisible();
+  await expect.element(pathField()).toHaveValue("/srv/app");
+  // The parent was listed once, when the dialog opened, and not again.
+  expect(projects.browsed().filter((b) => b === `${web}:/srv`)).toHaveLength(1);
+};
+
 describe("ProjectDialog", () => {
   it("names a project after the folder it picks, and keeps a name the user typed", async () => {
     const { app } = await setup();
@@ -609,6 +640,76 @@ describe("ProjectDialog", () => {
     await reconnect.click();
     await expect.element(folders("/srv")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Open it" })).toBeVisible();
+  });
+
+  it("replaces the field's verdict when the same row is picked again after the host dropped", async () => {
+    const { app, web, projects } = await setup();
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await option("app").click();
+    await expect.element(pathField()).toHaveValue("/srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+    await expect.element(add()).not.toHaveAttribute("aria-disabled");
+    // The host drops. The same text is picked again, and its fresh answer
+    // replaces the field's older one.
+    projects.setReachable(web, false);
+    await option("app").click();
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  });
+
+  describe("a folder that cannot be opened changes nothing, whichever way it is reached", () => {
+    it("with Enter", async () => {
+      const { app, web, projects } = await blindSetup();
+      await open(app, { kind: "add", host: web });
+      await expect.element(folders("/srv")).toBeVisible();
+      const locked = option("locked");
+      locked.element().focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(locked).toHaveAttribute("aria-disabled", "true");
+      await expect.element(locked).toHaveAccessibleDescription("the folder cannot be read");
+      await nothingMoved(projects, web);
+    });
+
+    it("with a double click", async () => {
+      const { app, web, projects } = await blindSetup();
+      await open(app, { kind: "add", host: web });
+      await expect.element(folders("/srv")).toBeVisible();
+      const locked = option("locked");
+      await locked.dblClick({ force: true });
+      await expect.element(locked).toHaveAttribute("aria-disabled", "true");
+      await nothingMoved(projects, web);
+    });
+
+    it("with Backspace to a parent", async () => {
+      const { projects, web } = await insideWithLockedParent();
+      page.getByRole("option", { name: "This folder" }).element().focus();
+      await userEvent.keyboard("{Backspace}");
+      await stayed(projects, web);
+      await expect.element(pathField()).toHaveValue("/srv/app");
+    });
+
+    it("with Up one folder", async () => {
+      const { projects, web } = await insideWithLockedParent();
+      await page.getByRole("button", { name: "Up one folder" }).click();
+      await stayed(projects, web);
+      await expect.element(pathField()).toHaveValue("/srv/app");
+    });
+
+    it("with a breadcrumb", async () => {
+      const { projects, web } = await insideWithLockedParent();
+      await page
+        .getByRole("navigation", { name: "Folder path" })
+        .getByRole("button", { name: "srv" })
+        .click();
+      await stayed(projects, web);
+      await expect.element(pathField()).toHaveValue("/srv/app");
+    });
   });
 
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {

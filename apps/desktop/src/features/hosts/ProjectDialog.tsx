@@ -292,11 +292,22 @@ function FolderDialog({
             ? "Choose another folder"
             : undefined;
 
-  const pick = (path: string) => {
+  // The one way the path changes, from the field and from the browser. A
+  // browser change brings the check it ran (`fresh`), and it replaces the
+  // field's verdict even when the text stays the same, so the field never
+  // keeps an older answer than the row that picked it.
+  const setPath = (path: string, fresh?: Verdict["answer"]) => {
     setText(path);
     setTouched(true);
     setErrors({});
+    if (fresh) setVerdict({ host, text: path, round: connected, answer: fresh });
   };
+  // The same check the field runs, for a path the browser is about to pick.
+  const check = (path: string) =>
+    store.checkPath(
+      changingId === undefined ? { kind: "host", host } : { kind: "project", id: changingId },
+      path,
+    );
 
   // Logs in to `to` with its questions shown here; a browse never asks.
   const connect = async (to: string): Promise<void> => {
@@ -426,11 +437,9 @@ function FolderDialog({
               typed={() => typing.current}
               connect={host === null ? null : connect}
               offline={disconnected}
-              onListed={(view, navigated) => {
-                setListed(view.family);
-                if (navigated) pick(view.path);
-              }}
-              onPick={pick}
+              check={check}
+              onListed={(view) => setListed(view.family)}
+              onPick={setPath}
             />
           )}
           <Field
@@ -471,7 +480,7 @@ function FolderDialog({
                 placeholder={examplePath(family)}
                 onChange={(e) => {
                   typing.current += 1;
-                  pick(e.target.value);
+                  setPath(e.target.value);
                 }}
               />
             )}
@@ -531,6 +540,7 @@ function FolderBrowser({
   typed,
   connect,
   offline,
+  check,
   onListed,
   onPick,
 }: {
@@ -546,9 +556,14 @@ function FolderBrowser({
   connect: ((host: string) => Promise<void>) | null;
   /** Why the path check found the host disconnected, after the folders were listed. */
   offline: string | undefined;
-  /** `navigated`: the user opened this folder and typed nothing since. */
-  onListed: (view: BrowseView, navigated: boolean) => void;
-  onPick: (path: string) => void;
+  /** The check the path field runs, so a row and the field agree. */
+  check: (path: string) => Promise<PathCheckView>;
+  onListed: (view: BrowseView) => void;
+  /** Selects `path` with the answer of the check that allowed it. */
+  onPick: (
+    path: string,
+    answer: { readonly view: PathCheckView } | { readonly failed: string },
+  ) => void;
 }) {
   const [listing, setListing] = useState<Listing>({ kind: "loading", at: null });
   const [active, setActive] = useState(0);
@@ -569,16 +584,15 @@ function FolderBrowser({
 
   const inList = () => list.current?.contains(document.activeElement) ?? false;
 
-  const go = (path: string | null, navigated: boolean) => {
+  const go = (path: string | null) => {
     setListing({ kind: "loading", at: path, ...(view && { view }) });
-    load(path, navigated, false);
+    load(path, false);
   };
 
-  function load(path: string | null, navigated: boolean, fallback: boolean): void {
+  function load(path: string | null, fallback: boolean): void {
     const ask = ++asked.current;
     // Moving to another folder ends a row check still out.
     picking.current += 1;
-    const edits = typed();
     // Focus follows the listing only while it stays in the list: a user who
     // moved to the path field and types there keeps the caret.
     const refocus = inList();
@@ -587,7 +601,7 @@ function FolderBrowser({
         if (ask !== asked.current) return;
         setListing({ kind: "ready", view: next });
         setActive(0);
-        onListed(next, navigated && typed() === edits);
+        onListed(next);
         if (refocus && inList()) {
           requestAnimationFrame(() => {
             // The row that held focus may be gone with the old rows.
@@ -605,7 +619,7 @@ function FolderBrowser({
           // Slow, not gone: the same listing may work when tried again.
           setListing({ kind: "failed", at: path, message });
         } else if (fallback) {
-          load(null, false, false);
+          load(null, false);
         } else if (view && path !== null) {
           setRefused((was) => new Map(was).set(path, message));
           setListing({ kind: "ready", view, note: `Cannot open ${displayName(path)}: ${message}` });
@@ -621,7 +635,7 @@ function FolderBrowser({
   // runs once per host.
   const openFirst = useEffectEvent(() => {
     const first = start ? parentOf(start, familyOfText(start)) : null;
-    load(first, false, first !== null);
+    load(first, first !== null);
   });
   useEffect(() => {
     openFirst();
@@ -640,7 +654,7 @@ function FolderBrowser({
     setListing({ kind: "offline", at, message: "", connecting: true });
     connect(host).then(
       () => {
-        if (ask === asked.current) go(at, false);
+        if (ask === asked.current) go(at);
       },
       (failure: unknown) => {
         if (ask === asked.current) setListing({ kind: "offline", at, message: bare(failure) });
@@ -675,7 +689,7 @@ function FolderBrowser({
         <p role="alert" className="flex-1">
           Cannot list folders on {hostLabel}: {listing.message}
         </p>
-        <Button size="sm" onClick={() => go(listing.at, false)}>
+        <Button size="sm" onClick={() => go(listing.at)}>
           Try again
         </Button>
       </div>
@@ -692,31 +706,44 @@ function FolderBrowser({
   const keys = uniqueKeys(folders.map((folder) => folder.name));
   const count = folders.length + (view ? 1 : 0);
 
-  // A pick that needs no check, such as This folder: it too ends one out.
-  const choose = (path: string) => {
-    picking.current += 1;
-    onPick(path);
+  // Why a folder is not selected, on its row when it has one and as a note
+  // when it is the folder above or the one open.
+  const refuse = (path: string, message: string) => {
+    setRefused((was) => new Map(was).set(path, message));
+    setListing((was) =>
+      was.kind === "ready" ? { ...was, note: `Cannot open ${displayName(path)}: ${message}` } : was,
+    );
   };
 
-  const pick = (path: string) => {
+  // The one way a folder becomes the selected path, whether it is clicked,
+  // picked with Space, opened with Enter or a double click, reached with
+  // Backspace, Up or a breadcrumb, or is This folder: the backend is asked
+  // first, with the check the path field runs. A refusal marks the folder
+  // and changes nothing. Any other answer selects it and replaces the
+  // field's verdict, and `open` then lists it (a host that cannot be asked
+  // is not listed: the field offers Reconnect). A reply lands only while
+  // nothing newer happened: a later selection, a typed edit, another
+  // folder opened, or the browser unmounted.
+  const select = (path: string, open = false) => {
     const ask = ++picking.current;
     const edits = typed();
-    // A reply lands only while nothing newer happened: a later pick, a
-    // typed edit, another folder opened, or the browser unmounted.
     const current = () => ask === picking.current && typed() === edits;
-    store.checkPath({ kind: "host", host }, path).then(
+    check(path).then(
       (result) => {
         if (!current()) return;
         if (result.kind === "problem" && result.problem.kind === "unreadable") {
-          const reason = result.problem.message;
-          setRefused((was) => new Map(was).set(path, reason));
-        } else {
-          onPick(path);
+          refuse(path, result.problem.message);
+          return;
+        }
+        onPick(path, { view: result });
+        if (open && !(result.kind === "problem" && result.problem.kind === "unreachable")) {
+          go(path);
         }
       },
-      () => {
-        // The path field's own check says why it could not be asked.
-        if (current()) onPick(path);
+      (failure: unknown) => {
+        if (!current()) return;
+        onPick(path, { failed: bare(failure) });
+        if (open) go(path);
       },
     );
   };
@@ -737,14 +764,13 @@ function FolderBrowser({
     const path = usableAt(index);
     if (path === null) return;
     if (index > 0 && event.target instanceof Element && event.target.closest("[data-open]")) {
-      go(path, true);
-    } else if (index === 0) choose(path);
-    else pick(path);
+      select(path, true);
+    } else select(path);
   };
   const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
     const index = rowOf(event);
     const path = index === null || index === 0 ? null : usableAt(index);
-    if (path !== null) go(path, true);
+    if (path !== null) select(path, true);
   };
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
     const index = rowOf(event);
@@ -771,17 +797,17 @@ function FolderBrowser({
         return move(count - 1);
       case " ":
         event.preventDefault();
-        if (active === 0) choose(view.path);
-        else if (usable) pick(usable);
+        if (active === 0) select(view.path);
+        else if (usable) select(usable);
         return;
       case "Enter":
         event.preventDefault();
-        if (active === 0) choose(view.path);
-        else if (usable) go(usable, true);
+        if (active === 0) select(view.path);
+        else if (usable) select(usable, true);
         return;
       case "Backspace":
         event.preventDefault();
-        if (view.parent !== null) go(view.parent, true);
+        if (view.parent !== null) select(view.parent, true);
         return;
     }
   };
@@ -797,7 +823,7 @@ function FolderBrowser({
           icon={<ArrowUp />}
           disabled={!view || view.parent === null}
           {...(view?.parent === null && { reason: "This is the top folder" })}
-          onClick={() => view?.parent && go(view.parent, true)}
+          onClick={() => view?.parent && select(view.parent, true)}
         />
         <nav
           aria-label="Folder path"
@@ -813,7 +839,7 @@ function FolderBrowser({
                   i === all.length - 1 ? "text-foreground" : "text-muted",
                 )}
                 {...(i === all.length - 1 && { "aria-current": "location" as const })}
-                onClick={() => go(crumb.path, true)}
+                onClick={() => select(crumb.path, true)}
               >
                 {displayName(crumb.name)}
               </button>
