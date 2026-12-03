@@ -469,3 +469,123 @@ fn reset_forgets_a_half_read_sequence() {
     s.feed(b"Hx");
     assert_eq!(s.row_text(0), "Hx");
 }
+
+/// A screen that joined the stream after lost output, fed `bytes`.
+fn joined(bytes: &[u8]) -> Screen {
+    let mut screen = Screen::after_loss(size(10, 5));
+    screen.feed(bytes);
+    screen
+}
+
+/// DECSTR, ED 2, CUP: the modes, the screen and the cursor.
+const RESYNC: &[u8] = b"\x1b[!p\x1b[2J\x1b[H";
+
+#[test]
+fn a_new_screen_is_in_sync_and_stays_so() {
+    let s = screen(10, 5, b"\x1b[?6h\x1b[3;4r\x1b8\x1b[?1049h\x1b[?1049lab\r\n");
+    assert!(s.in_sync());
+}
+
+#[test]
+fn after_a_loss_a_screen_is_out_of_sync() {
+    assert!(!joined(b"").in_sync());
+}
+
+#[test]
+fn after_a_loss_a_clear_and_an_absolute_cursor_with_the_modes_set_syncs() {
+    assert!(joined(RESYNC).in_sync());
+    // Each mode set on its own, in any order, does the same.
+    assert!(joined(b"\x1b[2J\x1b[?6l\x1b[?7h\x1b[4l\x1b[r\x1b[H").in_sync());
+    assert!(joined(b"\x1bc").in_sync());
+}
+
+#[test]
+fn after_a_loss_a_clear_alone_leaves_the_cursor_unknown() {
+    // ED 2 does not move the real cursor.
+    assert!(!joined(b"\x1b[!p\x1b[2J").in_sync());
+    // CUP with the modes unknown: origin mode may move it into the region.
+    assert!(!joined(b"\x1b[2J\x1b[H").in_sync());
+    // A relative move from an unknown cursor is still unknown.
+    assert!(!joined(b"\x1b[!p\x1b[2J\x1b[3B\r").in_sync());
+}
+
+#[test]
+fn after_a_loss_each_mode_must_be_set() {
+    let all = [&b"\x1b[?6l"[..], b"\x1b[?7h", b"\x1b[4l", b"\x1b[r"];
+    for left_out in 0..all.len() {
+        let mut bytes = b"\x1b[2J".to_vec();
+        for (index, mode) in all.iter().enumerate() {
+            if index != left_out {
+                bytes.extend_from_slice(mode);
+            }
+        }
+        bytes.extend_from_slice(b"\x1b[H");
+        assert!(!joined(&bytes).in_sync(), "mode {left_out} left out");
+    }
+}
+
+#[test]
+fn after_a_loss_origin_mode_on_needs_the_region_for_the_cursor() {
+    let modes = b"\x1b[?7h\x1b[4l\x1b[2J";
+    let mut s = joined(modes);
+    s.feed(b"\x1b[?6h\x1b[H");
+    assert!(!s.in_sync());
+    // DECSTBM homes the cursor inside the region it sets.
+    s.feed(b"\x1b[2;4r");
+    assert!(s.in_sync());
+}
+
+#[test]
+fn after_a_loss_text_written_before_the_cursor_is_known_needs_a_new_clear() {
+    // The prompt lands wherever the real cursor was.
+    let mut s = joined(b"\x1b[!p\x1b[2J> \x1b[H");
+    assert!(!s.in_sync());
+    s.feed(b"\x1b[2J");
+    assert!(s.in_sync());
+    // Erase in line and a line feed depend on the cursor too.
+    assert!(!joined(b"\x1b[!p\x1b[2J\x1b[K\x1b[H").in_sync());
+    assert!(!joined(b"\x1b[!p\x1b[2J\n\x1b[H").in_sync());
+}
+
+#[test]
+fn after_a_loss_ed_0_from_the_model_top_left_is_no_clear() {
+    // The model's cursor is at the top left; the real one is unknown.
+    assert!(!joined(b"\x1b[!p\x1b[J\x1b[H").in_sync());
+    // From a known top left it clears.
+    assert!(joined(b"\x1b[!p\x1b[H\x1b[J").in_sync());
+}
+
+#[test]
+fn after_a_loss_a_restored_cursor_saved_before_it_is_unknown() {
+    // The modes one by one: DECSTR would forget the saved cursor.
+    let mut s = joined(b"\x1b[2J\x1b[?6l\x1b[?7h\x1b[4l\x1b[r\x1b[H");
+    assert!(s.in_sync());
+    s.feed(b"\x1b8");
+    assert!(!s.in_sync());
+    // Saved while known: restoring it keeps the sync.
+    let mut s = joined(RESYNC);
+    s.feed(b"\x1b[3;3H\x1b7\x1b[H\x1b8");
+    assert!(s.in_sync());
+}
+
+#[test]
+fn after_a_loss_entering_the_alternate_screen_clears_it_but_keeps_the_cursor() {
+    let mut s = joined(b"\x1b[!p\x1b[?1049h");
+    assert!(!s.in_sync());
+    s.feed(b"\x1b[H");
+    assert!(s.in_sync());
+    // Leaving shows a primary screen the model never saw.
+    s.feed(b"\x1b[?1049l");
+    assert!(!s.in_sync());
+}
+
+#[test]
+fn after_a_loss_leaving_an_alternate_screen_the_model_never_saw_is_out_of_sync() {
+    let mut s = joined(RESYNC);
+    assert!(s.in_sync());
+    // The real terminal may have been on the alternate screen all along.
+    s.feed(b"\x1b[?1049l");
+    assert!(!s.in_sync());
+    s.feed(RESYNC);
+    assert!(s.in_sync());
+}

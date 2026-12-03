@@ -153,7 +153,7 @@ async fn output_past_the_queue_is_dropped_and_reported_as_a_gap() {
     settle().await;
     assert_eq!(drain(&mut receiver), NOTHING);
     // A full redraw ends the silence.
-    tap.output(b"\x1b[2J\x1b[H> ");
+    tap.output(REDRAW);
     settle().await;
     assert_eq!(drain(&mut receiver), ["ready:Idle"]);
 }
@@ -206,7 +206,7 @@ async fn a_resize_while_output_is_lost_reaches_the_gap() {
     tap.resize(wide);
     settle().await;
     assert_eq!(drain(&mut receiver), ["gap"]);
-    tap.output(b"\x1b[2J");
+    tap.output(b"\x1b[!p\x1b[2J\x1b[H");
     // 80 columns of text: at the old 40 the prompt would start a row.
     tap.output(&[b'a'; 80]);
     tap.output(b"> ");
@@ -240,6 +240,10 @@ async fn a_gap_queued_by_the_tap_is_sent_once_and_in_order() {
     assert_eq!(drain(&mut receiver), NOTHING);
 }
 
+/// A full redraw a screen that lost output can trust: DECSTR sets the
+/// modes, ED 2 clears, CUP sets the cursor, then the prompt.
+const REDRAW: &[u8] = b"\x1b[!p\x1b[2J\x1b[H> ";
+
 /// More than the queue's bytes in one chunk: always dropped.
 fn too_big() -> Vec<u8> {
     vec![b'x'; QUEUE_BYTES + 1]
@@ -252,7 +256,7 @@ async fn a_loss_after_queued_output_comes_after_that_output() {
     settle().await;
     // Queued before the loss: its clear is read before the gap, so the
     // rules stay quiet after it.
-    tap.output(b"\x1b[2J\x1b[H> ");
+    tap.output(REDRAW);
     tap.output(&too_big());
     settle().await;
     assert_eq!(drain(&mut receiver), ["gap"]);
@@ -268,7 +272,7 @@ async fn a_loss_before_queued_output_comes_before_that_output() {
     settle().await;
     tap.output(&too_big());
     // Queued after the loss: it carries the gap, and its clear counts.
-    tap.output(b"\x1b[2J\x1b[H> ");
+    tap.output(REDRAW);
     settle().await;
     assert_eq!(drain(&mut receiver), ["gap", "ready:Idle"]);
 }
@@ -283,7 +287,7 @@ async fn a_gap_needs_no_slot_of_its_own() {
     }
     tap.output(&too_big());
     // The last slot: the output and its gap both fit in it.
-    tap.output(b"\x1b[2J\x1b[H> ");
+    tap.output(REDRAW);
     settle().await;
     assert_eq!(drain(&mut receiver), ["gap", "ready:Idle"]);
 }

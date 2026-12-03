@@ -369,13 +369,66 @@ fn after_a_gap_rules_stay_quiet_until_the_screen_is_cleared() {
     feed(&mut pane, b"\x1b[5;1H> esc to interrupt");
     assert!(pane.due(Instant::now()).is_some());
     assert_eq!(evaluate(&mut pane, &rules), None);
-    // A full redraw: the rules speak again, and report even the outcome
-    // they reported before the gap.
+    // A full redraw with the modes set: the rules speak again, and report
+    // even the outcome they reported before the gap.
+    feed(&mut pane, b"\x1b[!p\x1b[2J\x1b[H> ");
+    assert_eq!(
+        evaluate(&mut pane, &rules),
+        Some(("ready".into(), ScreenReport::Idle))
+    );
+}
+
+#[test]
+fn after_a_gap_a_clear_leaves_the_real_cursor_where_it_was() {
+    let rules = rules();
+    let mut pane = pane();
+    // The real cursor is on row 7 when output is lost.
+    feed(&mut pane, b"\x1b[7;1Hworking");
+    pane.gap(size(40, 10));
+    // ED 2 does not move the cursor: the real terminal prints the prompt on
+    // row 7 and the model on row 1.
+    feed(&mut pane, b"\x1b[2J> ");
+    assert_eq!(evaluate(&mut pane, &rules), None);
+    // An absolute cursor now, but the prompt before it is where the model
+    // cannot tell, and the modes are unknown.
+    feed(&mut pane, b"\x1b[H> ");
+    assert_eq!(evaluate(&mut pane, &rules), None);
+    // DECSTR sets the modes; the screen is still not known whole.
+    feed(&mut pane, b"\x1b[!p\x1b[H> ");
+    assert_eq!(evaluate(&mut pane, &rules), None);
     feed(&mut pane, b"\x1b[2J\x1b[H> ");
     assert_eq!(
         evaluate(&mut pane, &rules),
         Some(("ready".into(), ScreenReport::Idle))
     );
+}
+
+#[test]
+fn after_a_gap_ris_ends_the_silence() {
+    let rules = rules();
+    let mut pane = pane();
+    pane.gap(size(40, 10));
+    feed(&mut pane, b"\x1bc> ");
+    assert_eq!(
+        evaluate(&mut pane, &rules),
+        Some(("ready".into(), ScreenReport::Idle))
+    );
+}
+
+#[test]
+fn a_screen_out_of_sync_forgets_the_last_outcome() {
+    let rules = rules();
+    let mut pane = pane();
+    pane.gap(size(40, 10));
+    // In sync, but which screen is shown is still unknown.
+    feed(&mut pane, b"\x1b[!p\x1b[2J\x1b[H> ");
+    assert!(evaluate(&mut pane, &rules).is_some());
+    // The program leaves an alternate screen the model never saw.
+    feed(&mut pane, b"\x1b[?1049l");
+    assert_eq!(evaluate(&mut pane, &rules), None);
+    // Back in sync on the same screen: the outcome is reported again.
+    feed(&mut pane, b"\x1b[!p\x1b[2J\x1b[H> ");
+    assert!(evaluate(&mut pane, &rules).is_some());
 }
 
 #[test]

@@ -286,8 +286,9 @@ fn offset(agent: &str, state: &str) -> usize {
         .unwrap()
 }
 
-/// Pins a known limit: after a gap the rules wait for a full redraw, and
-/// both agents clear their whole screen only when they start and exit. A
+/// Pins a known limit: after a gap the rules wait for a full redraw with
+/// the cursor and every mode set, and both agents clear their whole screen
+/// only when they start and exit, with no DECSTR or RIS. A
 /// gap mid-session silences the screen rules for the rest of it, until the
 /// consumer asks the program to redraw (issue #153).
 #[test]

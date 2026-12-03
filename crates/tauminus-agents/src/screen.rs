@@ -23,6 +23,33 @@
 //! reads `e`), left and right margins, double-width lines, and replies to
 //! queries. Mode 47 clears the alternate screen on entry like 1047.
 //!
+//! # Knowing the real terminal
+//!
+//! A model started with [`Screen::after_loss`] follows a stream it joined
+//! midway, so it does not know where the real cursor is, which modes are
+//! set, or what the screen shows. [`Screen::in_sync`] stays false until the
+//! stream has set each of these itself:
+//!
+//! - the visible screen: cleared whole by ED 2, by ED 0 from a known top
+//!   left cell, by entry to the alternate screen (47, 1047, 1049), RIS or
+//!   DECALN;
+//! - the cursor: an absolute CUP or HVP once origin mode and, with origin
+//!   mode on, the scroll region are known; or RIS, DECALN, DECSTBM, mode 6,
+//!   or a restore of a cursor saved while it was known;
+//! - origin mode (mode 6), autowrap (mode 7), insert mode (IRM) and the
+//!   scroll region (DECSTBM): each when the stream sets it, or all at once
+//!   by RIS or DECSTR.
+//!
+//! A write whose place depends on the cursor or a mode (printing, a line
+//! feed, erase in line, insert, delete, scroll, REP, ED 0 and ED 1) while
+//! one of them is unknown makes the visible screen unknown again: the text
+//! may sit elsewhere on the real screen. ED 2 does not move the cursor, and
+//! 1049 saves the cursor without moving it, so neither makes the cursor
+//! known. Leaving the alternate screen while the model does not know which
+//! screen was shown makes the primary screen unknown. A model made with
+//! [`Screen::new`] knows all of it from the start, since the pane starts
+//! with the program. The bookkeeping is one byte and O(1) per sequence.
+//!
 //! # Cost
 //!
 //! For a pane of `r` rows and `c` columns the primary screen holds `r * c`
@@ -77,11 +104,24 @@ impl std::fmt::Debug for Screen {
 }
 
 impl Screen {
-    /// A blank screen of `size`. O(rows * cols).
+    /// A blank screen of `size`, matching a terminal the program starts in.
+    /// O(rows * cols).
     pub fn new(size: TerminalSize) -> Self {
         Self {
             parser: Parser::new(),
             term: Term::new(size),
+        }
+    }
+
+    /// A blank screen of `size` for a stream that lost output: it knows
+    /// nothing of the real cursor, modes or screen until the stream sets
+    /// them, which [`Screen::in_sync`] reports. O(rows * cols).
+    pub fn after_loss(size: TerminalSize) -> Self {
+        let mut term = Term::new(size);
+        term.forget();
+        Self {
+            parser: Parser::new(),
+            term,
         }
     }
 
@@ -125,6 +165,14 @@ impl Screen {
     /// lost output, a clear means the screen is whole again.
     pub fn clears(&self) -> u64 {
         self.term.clears
+    }
+
+    /// Whether the grid matches the real terminal: the visible screen was
+    /// cleared whole and the cursor, origin mode, autowrap, insert mode and
+    /// the scroll region are all known (see the module docs). Always true
+    /// for a [`Screen::new`]. O(1).
+    pub fn in_sync(&self) -> bool {
+        self.term.known.in_sync(self.term.screen_index())
     }
 
     /// Row `row` (0 is the top) without trailing blanks. O(cols).
@@ -267,6 +315,53 @@ struct Saved {
     autowrap: bool,
     charsets: [Charset; 2],
     shift: usize,
+    /// The cursor, origin mode and autowrap were known when saved.
+    known: bool,
+}
+
+/// Which parts of the model are known to match the real terminal, one bit
+/// each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Known(u8);
+
+impl Known {
+    /// The primary screen was cleared whole; the alternate one is the next
+    /// bit.
+    const CLEARED: u8 = 1;
+    const CURSOR: u8 = 1 << 2;
+    const ORIGIN: u8 = 1 << 3;
+    const REGION: u8 = 1 << 4;
+    const AUTOWRAP: u8 = 1 << 5;
+    const INSERT: u8 = 1 << 6;
+    /// Which screen is shown. Unknown after lost output, so leaving the
+    /// alternate screen may show a primary screen the model never saw.
+    const SCREEN: u8 = 1 << 7;
+    const MODES: u8 = Self::ORIGIN | Self::REGION | Self::AUTOWRAP | Self::INSERT;
+    /// Where the next write lands.
+    const PLACEMENT: u8 = Self::CURSOR | Self::MODES;
+    const ALL: Self = Self(u8::MAX);
+    const NONE: Self = Self(0);
+
+    /// The cleared bit of the primary (0) or the alternate (1) screen.
+    fn cleared(screen: usize) -> u8 {
+        Self::CLEARED << screen
+    }
+
+    fn has(self, bits: u8) -> bool {
+        self.0 & bits == bits
+    }
+
+    fn set(&mut self, bits: u8, on: bool) {
+        if on {
+            self.0 |= bits;
+        } else {
+            self.0 &= !bits;
+        }
+    }
+
+    fn in_sync(self, screen: usize) -> bool {
+        self.has(Self::cleared(screen) | Self::PLACEMENT)
+    }
 }
 
 struct Term {
@@ -293,6 +388,7 @@ struct Term {
     title: String,
     last: Option<char>,
     clears: u64,
+    known: Known,
 }
 
 impl Term {
@@ -319,7 +415,37 @@ impl Term {
             title: String::new(),
             last: None,
             clears: 0,
+            known: Known::ALL,
         }
+    }
+
+    /// Forgets what the real terminal holds, for a stream joined midway.
+    /// The saved cursors are unknown too: a restore before a save brings
+    /// back a cursor the model never saw.
+    fn forget(&mut self) {
+        self.known = Known::NONE;
+        let unknown = Some(Saved {
+            known: false,
+            ..self.save()
+        });
+        self.saved = [unknown; 2];
+        self.saved_1049 = unknown;
+    }
+
+    /// A write whose place depends on the cursor or the modes: while one of
+    /// them is unknown, the visible screen is no longer known to be whole.
+    fn placed_write(&mut self) {
+        if !self.known.has(Known::PLACEMENT) {
+            self.known.set(Known::cleared(self.screen_index()), false);
+        }
+    }
+
+    /// An absolute cursor position is real once origin mode, and with it
+    /// on the scroll region, are known.
+    fn cursor_set_absolute(&mut self) {
+        let known =
+            self.known.has(Known::ORIGIN) && (!self.origin || self.known.has(Known::REGION));
+        self.known.set(Known::CURSOR, known);
     }
 
     fn reset(&mut self) {
@@ -605,14 +731,21 @@ impl Term {
             autowrap: self.autowrap,
             charsets: self.charsets,
             shift: self.shift,
+            known: self
+                .known
+                .has(Known::CURSOR | Known::ORIGIN | Known::AUTOWRAP),
         }
     }
 
     fn restore(&mut self, saved: Option<Saved>) {
+        // No save, or one DECSTR or RIS cleared: the defaults, known.
         let saved = saved.unwrap_or(Saved {
             autowrap: true,
+            known: true,
             ..Saved::default()
         });
+        self.known
+            .set(Known::CURSOR | Known::ORIGIN | Known::AUTOWRAP, saved.known);
         self.cursor = saved.cursor;
         self.cursor.row = self.cursor.row.min(self.rows - 1);
         self.cursor.col = self.cursor.col.min(self.cols - 1);
@@ -633,9 +766,19 @@ impl Term {
         }
         self.saved[1] = None;
         self.clears += 1;
+        self.known.set(Known::cleared(1) | Known::SCREEN, true);
     }
 
     fn leave_alternate(&mut self, restore_cursor: bool) {
+        if !self.known.has(Known::SCREEN) {
+            // The real terminal may have been on the alternate screen, and
+            // now shows a primary screen the model never saw.
+            self.known.set(Known::SCREEN, true);
+            self.known.set(Known::cleared(0), false);
+            if restore_cursor {
+                self.known.set(Known::CURSOR, false);
+            }
+        }
         if self.alternate.take().is_none() {
             return;
         }
@@ -649,9 +792,14 @@ impl Term {
         match mode {
             6 => {
                 self.origin = on;
+                self.known.set(Known::ORIGIN, true);
                 self.goto(0, 0);
+                self.cursor_set_absolute();
             }
-            7 => self.autowrap = on,
+            7 => {
+                self.autowrap = on;
+                self.known.set(Known::AUTOWRAP, true);
+            }
             47 | 1047 => {
                 if on {
                     self.enter_alternate(false);
@@ -688,6 +836,7 @@ impl Term {
         self.shift = 0;
         self.saved[self.screen_index()] = None;
         self.cursor.wrap = false;
+        self.known.set(Known::MODES, true);
     }
 
     fn resize(&mut self, size: TerminalSize) {
@@ -736,19 +885,25 @@ impl Term {
         let (row, col) = (self.cursor.row, self.cursor.col);
         match how {
             0 => {
+                self.placed_write();
                 if row == 0 && col == 0 {
                     self.clears += 1;
+                    if self.known.has(Known::CURSOR) {
+                        self.known.set(Known::cleared(self.screen_index()), true);
+                    }
                 }
                 self.erase_cells(row, col, self.cols);
                 self.erase_rows(row + 1, self.rows);
             }
             1 => {
+                self.placed_write();
                 self.erase_rows(0, row);
                 self.erase_cells(row, 0, col + 1);
             }
             2 => {
                 self.erase_rows(0, self.rows);
                 self.clears += 1;
+                self.known.set(Known::cleared(self.screen_index()), true);
             }
             // 3 erases scrollback, which there is none of.
             _ => {}
@@ -792,10 +947,15 @@ fn count(params: &Params, index: usize) -> usize {
 
 impl Perform for Term {
     fn print(&mut self, c: char) {
+        self.placed_write();
         self.print_char(c);
     }
 
     fn execute(&mut self, byte: u8) {
+        if matches!(byte, 0x0a..=0x0c) {
+            // A line feed on the bottom row scrolls.
+            self.placed_write();
+        }
         match byte {
             0x08 => self.left(1),
             0x09 => self.tab_forward(1),
@@ -813,6 +973,9 @@ impl Perform for Term {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
         if ignore {
             return;
+        }
+        if let ([], '@' | 'K' | 'L' | 'M' | 'P' | 'S' | 'T' | 'X' | 'b') = (intermediates, action) {
+            self.placed_write();
         }
         let (row, col) = (self.cursor.row, self.cursor.col);
         match (intermediates, action) {
@@ -833,7 +996,10 @@ impl Perform for Term {
                 self.cursor.col = (count(params, 0) - 1).min(self.cols - 1);
                 self.cursor.wrap = false;
             }
-            ([], 'H' | 'f') => self.goto(count(params, 0) - 1, count(params, 1) - 1),
+            ([], 'H' | 'f') => {
+                self.goto(count(params, 0) - 1, count(params, 1) - 1);
+                self.cursor_set_absolute();
+            }
             ([], 'I') => self.tab_forward(count(params, 0)),
             ([], 'J') => self.erase_display(param(params, 0, 0)),
             ([], 'K') => self.erase_line(param(params, 0, 0)),
@@ -876,6 +1042,7 @@ impl Perform for Term {
             ([], 'h' | 'l') => {
                 if params.iter().any(|p| p.first() == Some(&4)) {
                     self.insert = action == 'h';
+                    self.known.set(Known::INSERT, true);
                 }
             }
             ([b'?'], 'h' | 'l') => {
@@ -890,7 +1057,9 @@ impl Perform for Term {
                 if top < bottom {
                     self.top = top;
                     self.bottom = bottom;
+                    self.known.set(Known::REGION, true);
                     self.goto(0, 0);
+                    self.cursor_set_absolute();
                 }
             }
             ([], 's') => {
@@ -908,6 +1077,9 @@ impl Perform for Term {
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         if ignore {
             return;
+        }
+        if let ([], b'D' | b'E' | b'M') = (intermediates, byte) {
+            self.placed_write();
         }
         match (intermediates, byte) {
             ([], b'7') => self.saved[self.screen_index()] = Some(self.save()),
@@ -935,6 +1107,11 @@ impl Perform for Term {
                 }
                 self.cursor = Cursor::default();
                 self.clears += 1;
+                let cleared = Known::cleared(self.screen_index());
+                self.known.set(
+                    Known::REGION | Known::ORIGIN | Known::CURSOR | cleared,
+                    true,
+                );
             }
             ([set @ (b'(' | b')')], designation) => {
                 let charset = if designation == b'0' {

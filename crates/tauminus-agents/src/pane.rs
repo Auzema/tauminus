@@ -61,9 +61,6 @@ pub struct PaneScreen {
     /// Output, a resize or new rules since the last evaluation.
     dirty: bool,
     last_evaluated: Option<Instant>,
-    /// Output was lost: no screen evidence until the screen is cleared
-    /// whole, which [`Screen::clears`] counts.
-    blind: bool,
     reported: Option<Outcome>,
 }
 
@@ -78,7 +75,6 @@ impl PaneScreen {
             sequence,
             dirty: true,
             last_evaluated: None,
-            blind: false,
             reported: None,
         }
     }
@@ -112,9 +108,6 @@ impl PaneScreen {
         }
         self.screen.feed(bytes);
         self.dirty = true;
-        if self.blind && self.screen.clears() > 0 {
-            self.blind = false;
-        }
         let mut weak = false;
         // The last turn end, and the last report when it came after that.
         let mut end: Option<StatusState> = None;
@@ -161,13 +154,14 @@ impl PaneScreen {
     }
 
     /// Output was lost before it got here. The screen starts over blank at
-    /// `size`, and the rules stay quiet until the program clears its whole
-    /// screen: a partial redraw over a blank grid could match a rule the
-    /// real screen does not show.
+    /// `size`, knowing nothing of the real cursor and modes, and the rules
+    /// stay quiet until [`Screen::in_sync`]: the program cleared its whole
+    /// screen and set the cursor, origin mode, autowrap, insert mode and the
+    /// scroll region, or sent RIS. A redraw before that could land text
+    /// where the real screen does not show it and match a rule falsely.
     pub fn gap(&mut self, size: TerminalSize) {
-        self.screen = Screen::new(size);
+        self.screen = Screen::after_loss(size);
         self.osc = OscScanner::new();
-        self.blind = true;
         self.reported = None;
         self.dirty = true;
     }
@@ -203,7 +197,8 @@ impl PaneScreen {
     ) -> Option<PaneSignal> {
         self.dirty = false;
         self.last_evaluated = Some(now);
-        if self.blind {
+        if !self.screen.in_sync() {
+            self.reported = None;
             return None;
         }
         let Some((set, overridden)) = rules else {
