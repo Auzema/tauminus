@@ -135,6 +135,24 @@ const folders = (path: string) => page.getByRole("listbox", { name: `Folders in 
 const option = (name: string) => page.getByRole("option", { name, exact: true });
 const add = () => page.getByRole("button", { name: "Add project", exact: true });
 
+/** Holds the check of the row picked, which Windows asks before it picks. */
+function holdRowCheck() {
+  const waiting: (() => void)[] = [];
+  return {
+    waiting,
+    wrap: (client: ProjectsClient): ProjectsClient => ({
+      ...client,
+      checkPath: async (target, text) => {
+        const view = await client.checkPath(target, text);
+        if (target.kind !== "host" || text !== "C:\\Srv\\App" || waiting.length > 0) {
+          return view;
+        }
+        return new Promise<typeof view>((resolve) => waiting.push(() => resolve(view)));
+      },
+    }),
+  };
+}
+
 describe("ProjectDialog", () => {
   it("names a project after the folder it picks, and keeps a name the user typed", async () => {
     const { app } = await setup();
@@ -445,26 +463,8 @@ describe("ProjectDialog", () => {
   });
 
   describe("a row check that is still out when the user moves on", () => {
-    /** Holds the check of the row picked, which Windows asks before it picks. */
-    function held() {
-      const waiting: (() => void)[] = [];
-      return {
-        waiting,
-        wrap: (client: ProjectsClient): ProjectsClient => ({
-          ...client,
-          checkPath: async (target, text) => {
-            const view = await client.checkPath(target, text);
-            if (target.kind !== "host" || text !== "C:\\Srv\\App" || waiting.length > 0) {
-              return view;
-            }
-            return new Promise<typeof view>((resolve) => waiting.push(() => resolve(view)));
-          },
-        }),
-      };
-    }
-
     it("keeps a path typed meanwhile", async () => {
-      const hold = held();
+      const hold = holdRowCheck();
       const { app, web } = await setup({ windows: true, wrap: hold.wrap });
       await open(app, { kind: "add", host: web });
       await expect.element(folders("C:\\Srv")).toBeVisible();
@@ -477,7 +477,7 @@ describe("ProjectDialog", () => {
     });
 
     it("keeps This folder picked meanwhile", async () => {
-      const hold = held();
+      const hold = holdRowCheck();
       const { app, web } = await setup({ windows: true, wrap: hold.wrap });
       await open(app, { kind: "add", host: web });
       await expect.element(folders("C:\\Srv")).toBeVisible();
@@ -491,7 +491,7 @@ describe("ProjectDialog", () => {
     });
 
     it("keeps the folder opened meanwhile", async () => {
-      const hold = held();
+      const hold = holdRowCheck();
       const { app, web } = await setup({ windows: true, wrap: hold.wrap });
       await open(app, { kind: "add", host: web });
       await expect.element(folders("C:\\Srv")).toBeVisible();
@@ -508,7 +508,7 @@ describe("ProjectDialog", () => {
     });
 
     it("does not reach the dialog of another host", async () => {
-      const hold = held();
+      const hold = holdRowCheck();
       const { app, web } = await setup({ windows: true, wrap: hold.wrap });
       await open(app, { kind: "add", host: web });
       await expect.element(folders("C:\\Srv")).toBeVisible();
