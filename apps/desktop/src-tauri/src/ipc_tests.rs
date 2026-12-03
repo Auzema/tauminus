@@ -520,6 +520,23 @@ fn held_until_reviewed(b: &App<tauri::test::MockRuntime>, host: &str) {
     assert_eq!(recorded, json!("dropped"));
 }
 
+/// A project command on a host waiting for review: refused when it logs in
+/// to look at the folder, before any connection is made.
+fn project_refused_until_reviewed(b: &App<tauri::test::MockRuntime>, host: &str) {
+    let project = call(
+        b,
+        "project_add",
+        json!({"input": {"host": host, "path": "/srv/app"}}),
+    )
+    .unwrap_err();
+    assert!(
+        project["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("review it before it is used")),
+        "{project}"
+    );
+}
+
 #[test]
 fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     let (a, _dir_a) = app("sync-a");
@@ -567,6 +584,7 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     )
     .unwrap_err();
     assert_eq!(login["code"], "needs_review", "{login}");
+    project_refused_until_reviewed(&b, &host);
     held_until_reviewed(&b, &host);
     let page = call(&b, "sync_reviews", json!({})).unwrap();
     assert_eq!(page["noted"], 1);
