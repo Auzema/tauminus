@@ -124,16 +124,74 @@ describe("AvatarStore", () => {
     expect(owners).toEqual(["octo"]);
   });
 
-  it("drops an image that arrives after the setting changed", async () => {
+  it("drops an image that arrives after the setting changed, and sends no queued one", async () => {
     const { client, owners, forge, image } = held();
     const store = new AvatarStore(client);
     store.setEnabled(true);
+    for (let i = 0; i < 6; i += 1) store.request(`p${i}`, "/");
+    for (let i = 0; i < 6; i += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- each answer queues one image
+      await forge({ forge: "github", owner: `o${i}` });
+    }
+    expect(owners).toEqual(["o0", "o1", "o2", "o3"]);
+    store.setEnabled(false);
+    store.setEnabled(true);
+    store.request("p0", "/");
+    await image(PNG);
+    // o0 is asked again for the new setting; o4 and o5 from before are not sent.
+    expect(store.snapshot("p0", "/").image).toBeUndefined();
+    for (let i = 0; i < 3; i += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- each answer frees one slot
+      await image(PNG);
+    }
+    expect(owners).toEqual(["o0", "o1", "o2", "o3", "o0"]);
+    await image(PNG);
+    expect(store.snapshot("p0", "/").image).toBe(PNG);
+  });
+
+  it("keeps a known forge and image when a re-ask finds nothing", async () => {
+    const { client, forges, owners, forge, image } = held();
+    const time = clock();
+    const store = new AvatarStore(client, time.now);
+    store.setEnabled(true);
+    store.request("a", "/");
+    store.request("lab", "/");
+    await forge(OCTO);
+    await forge({ forge: "gitlab", owner: null });
+    await image(PNG);
+    time.advance(RECHECK_MS);
+    store.request("a", "/");
+    store.request("lab", "/");
+    // The host dropped off: both forges answer nothing.
+    await forge({ forge: null, owner: null });
+    await forge({ forge: null, owner: null });
+    expect(store.snapshot("a", "/")).toMatchObject({ forge: OCTO, image: PNG });
+    expect(store.snapshot("lab", "/").forge).toEqual({ forge: "gitlab", owner: null });
+    // The image re-ask fails: the image stays.
+    await image(null);
+    expect(store.snapshot("a", "/").image).toBe(PNG);
+    expect(owners).toEqual(["octo", "octo"]);
+    // Kept answers are asked again after a minute, as empty ones are.
+    time.advance(RETRY_MS);
+    store.request("lab", "/");
+    expect(forges).toEqual(["a", "lab", "a", "lab", "lab"]);
+  });
+
+  it("follows an owner that changed on a re-ask", async () => {
+    const { client, owners, forge, image } = held();
+    const time = clock();
+    const store = new AvatarStore(client, time.now);
+    store.setEnabled(true);
     store.request("a", "/");
     await forge(OCTO);
-    expect(owners).toEqual(["octo"]);
-    store.setEnabled(false);
     await image(PNG);
+    time.advance(RECHECK_MS);
+    store.request("a", "/");
+    await forge({ forge: "github", owner: "kat" });
+    expect(owners).toEqual(["octo", "kat"]);
     expect(store.snapshot("a", "/").image).toBeUndefined();
+    await image(PNG);
+    expect(store.snapshot("a", "/")).toMatchObject({ forge: { owner: "kat" }, image: PNG });
   });
 
   it("asks again after the answer went stale", async () => {

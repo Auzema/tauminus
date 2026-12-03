@@ -18,7 +18,7 @@ describe("SettingsHub.load", () => {
     expect(hub.showAvatars).toBe(false);
   });
 
-  it("tells the shell the defaults when the read fails", async () => {
+  it("tells the shell when the read fails, with avatars off as in the backend", async () => {
     const changed = vi.fn<() => void>();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const settings = { ...fakeSettings(), list: () => Promise.reject(new Error("no store")) };
@@ -26,6 +26,6 @@ describe("SettingsHub.load", () => {
     await hub.load();
     warn.mockRestore();
     expect(changed).toHaveBeenCalledOnce();
-    expect(hub.showAvatars).toBe(true);
+    expect(hub.showAvatars).toBe(false);
   });
 });

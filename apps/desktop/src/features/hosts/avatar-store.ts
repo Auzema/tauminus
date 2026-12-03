@@ -14,7 +14,8 @@
 //
 // An answer is asked again when a row asks after it went stale: a missing
 // forge (a host not connected yet) or a missing image after 1 minute,
-// anything else after 1 hour. The backend keeps its own cache, so a repeat
+// anything else after 1 hour. An empty answer never replaces a known one,
+// so a host that drops off keeps its rows' marks. The backend keeps its own cache, so a repeat
 // costs a lookup there, not a fetch.
 
 import type { ProjectForge, ProjectsClient } from "@/ipc/index.ts";
@@ -67,6 +68,26 @@ class Queue {
     }
   }
 }
+
+/**
+ * Records an answer. An empty one (a host not connected, a failed fetch)
+ * never replaces a known one: the row keeps its mark or image, and the
+ * empty answer counts as found nothing, so it is asked again sooner.
+ */
+function settle<T>(answer: Answer<T>, value: T, empty: (v: T) => boolean, now: number): void {
+  const known = answer.value;
+  answer.asking = false;
+  if (empty(value) && known !== undefined && !empty(known)) {
+    // Due again after RETRY_MS, as an empty answer would be.
+    answer.at = now - RECHECK_MS + RETRY_MS;
+    return;
+  }
+  answer.value = value;
+  answer.at = now;
+}
+
+const noForge = (view: ProjectForge) => view.forge === null;
+const noImage = (image: string | null) => image === null;
 
 /** A path holds no NUL, so the pair cannot collide. */
 function keyOf(id: string, path: string): string {
@@ -125,17 +146,16 @@ export class AvatarStore {
     if (!client) return;
     const key = keyOf(id, path);
     const forge = this.#forges.get(key);
-    if (this.#due(forge, (v) => v.forge === null)) {
+    if (this.#due(forge, noForge)) {
       const answer: Answer<ProjectForge> = forge ?? { value: undefined, at: 0, asking: true };
       answer.asking = true;
       this.#forges.set(key, answer);
       this.#forgeQueue.push(async () => {
         const value = await client.forge(id).catch(() => NO_FORGE);
-        answer.value = value;
-        answer.at = this.#now();
-        answer.asking = false;
+        settle(answer, value, noForge, this.#now());
         this.#notify();
-        if (value.owner) this.#askImage(value.owner);
+        const owner = answer.value?.owner;
+        if (owner) this.#askImage(owner);
       });
       return;
     }
@@ -156,17 +176,17 @@ export class AvatarStore {
     const client = this.#client;
     if (!client || this.#enabled !== true) return;
     const known = this.#images.get(owner);
-    if (!this.#due(known, (v) => v === null)) return;
+    if (!this.#due(known, noImage)) return;
     const answer: Answer<string | null> = known ?? { value: undefined, at: 0, asking: true };
     answer.asking = true;
     this.#images.set(owner, answer);
     const generation = this.#generation;
     this.#imageQueue.push(async () => {
+      // Queued before the setting changed: the answer was dropped already.
+      if (generation !== this.#generation) return;
       const value = await client.ownerAvatar(owner).catch(() => null);
       if (generation !== this.#generation) return;
-      answer.value = value;
-      answer.at = this.#now();
-      answer.asking = false;
+      settle(answer, value, noImage, this.#now());
       this.#notify();
     });
   }
