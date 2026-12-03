@@ -449,7 +449,12 @@ impl RuleBook {
     /// Replaces an agent's base set with a newer version, or adds one for
     /// an agent with none. A refused file leaves the active set in place.
     pub fn update(&mut self, src: &str) -> Result<Arc<RuleSet>, RuleBookError> {
-        let set = RuleSet::parse(src)?;
+        self.update_with(RuleSet::parse(src)?)
+    }
+
+    /// [`Self::update`] with a set parsed already, so a caller holding the
+    /// book behind a lock parses outside it. O(1) expected.
+    pub fn update_with(&mut self, set: RuleSet) -> Result<Arc<RuleSet>, RuleBookError> {
         if let Some(active) = self.base.get(&set.agent)
             && set.version <= active.version
         {
@@ -474,7 +479,16 @@ impl RuleBook {
         agent: &str,
         src: &str,
     ) -> Result<Change, RuleBookError> {
-        let set = RuleSet::parse(src)?;
+        self.set_override_with(host, agent, RuleSet::parse(src)?)
+    }
+
+    /// [`Self::set_override`] with a set parsed already. O(1) expected.
+    pub fn set_override_with(
+        &mut self,
+        host: HostRef,
+        agent: &str,
+        set: RuleSet,
+    ) -> Result<Change, RuleBookError> {
         if set.agent != agent {
             return Err(RuleBookError::WrongAgent {
                 expected: agent.to_owned(),

@@ -320,6 +320,43 @@ async fn an_invalid_update_changes_nothing_for_live_panes() {
     );
 }
 
+/// Runs `change` on another thread while this one holds the book's read
+/// lock. True when it finished: it parsed without the write lock.
+fn finishes_while_the_book_is_read(screens: &Arc<AgentScreens>, change: fn(&AgentScreens)) -> bool {
+    let _reading = read(&screens.book);
+    let (done, finished) = std::sync::mpsc::channel();
+    let screens = Arc::clone(screens);
+    std::thread::spawn(move || {
+        change(&screens);
+        let _ = done.send(());
+    });
+    finished.recv_timeout(Duration::from_secs(5)).is_ok()
+}
+
+#[test]
+fn an_invalid_set_is_refused_without_taking_the_write_lock() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut book = RuleBook::default();
+    book.update(SET).unwrap();
+    let screens = Arc::new(AgentScreens::new(book, runtime.handle().clone()));
+    assert!(finishes_while_the_book_is_read(&screens, |screens| {
+        let broken = SET
+            .replace("version = 1", "version = 2")
+            .replace("'^>'", "'(>'");
+        assert!(screens.update_rules(&broken).is_err());
+    }));
+    assert!(finishes_while_the_book_is_read(&screens, |screens| {
+        let broken = SET.replace("'^>'", "'(>'");
+        assert!(
+            screens
+                .set_override(HostRef::Local, "demo", &broken)
+                .is_err()
+        );
+    }));
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_override_reaches_only_panes_on_its_host() {
     let screens = screens();

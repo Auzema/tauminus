@@ -75,7 +75,10 @@ impl AgentScreens {
     /// See [`RuleBook::update`]. Live panes use the new set from their next
     /// evaluation.
     pub fn update_rules(&self, src: &str) -> Result<Arc<RuleSet>, RuleBookError> {
-        self.edit(|book| book.update(src))
+        // Parsed before the lock: compiling the patterns can take a while,
+        // and every pane's evaluation reads the book.
+        let set = RuleSet::parse(src)?;
+        self.edit(|book| book.update_with(set))
     }
 
     /// See [`RuleBook::set_override`].
@@ -85,7 +88,8 @@ impl AgentScreens {
         agent: &str,
         src: &str,
     ) -> Result<Change, RuleBookError> {
-        self.edit(|book| book.set_override(host, agent, src))
+        let set = RuleSet::parse(src)?;
+        self.edit(|book| book.set_override_with(host, agent, set))
     }
 
     /// See [`RuleBook::clear_override`].
