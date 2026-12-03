@@ -426,6 +426,11 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         format!("X={} ls", "[:".repeat((MAX_LINE - 6) / 2)),
         format!("X={} ls", "[".repeat(MAX_LINE - 6)),
         format!("touch {}", "[[:".repeat((MAX_LINE - 6) / 3)),
+        // Each home folder word asks again whether the command recurses.
+        format!("cp {}", "~ ".repeat((MAX_LINE - 3) / 2)),
+        format!("chmod {}", "~ ".repeat((MAX_LINE - 6) / 2)),
+        format!("cp {}", "/ ".repeat((MAX_LINE - 3) / 2)),
+        format!("rsync {}", "$HOME ".repeat((MAX_LINE - 6) / 6)),
     ];
     lines.retain(|line| line.len() <= MAX_LINE);
     // Patterns that backtrack as much as patterns may, with and without `?`.

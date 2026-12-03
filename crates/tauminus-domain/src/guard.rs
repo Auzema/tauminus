@@ -940,6 +940,9 @@ impl Analysis<'_> {
         }
         let writes = WRITERS.contains(&name.as_str()) || (name == "find" && find_acts(run));
         let last = args.len() - 1;
+        // Once per command: each home folder word asks whether the
+        // command uses it, so `cp ~ ~ ~ ...` stays O(L).
+        let recursive = recursive(run);
         let hit = args.iter().enumerate().any(|(at, word)| {
             let place = places::place(word);
             let dest = at > 0 && DESTINATIONS.contains(&args[at - 1].text.as_str());
@@ -961,9 +964,9 @@ impl Analysis<'_> {
                 Place::Home if normalize_path(&word.text) == "/" => {
                     writes
                         && matches!(name.as_str(), "cp" | "rsync")
-                        && home_use(&name, run, at == last)
+                        && home_use(&name, recursive, at == last)
                 }
-                Place::Home => writes && home_use(&name, run, at == last),
+                Place::Home => writes && home_use(&name, recursive, at == last),
                 Place::None => false,
             }
         });
@@ -1760,18 +1763,12 @@ fn reads(name: &str, words: &[Word]) -> bool {
     READERS.contains(&name) && !(name == "find" && find_acts(words))
 }
 
-/// Whether the writer `name`, run as `words`, can replace what the home
-/// folder holds when given it, `last` set for the command's last word:
-/// deleting or changing it, moving it away, or copying or syncing a tree
-/// into it (`cp -r /tmp/evil/. ~`, `rsync -a /tmp/evil/ ~/`). Copying one
+/// Whether the writer `name`, run with `recursive` from [`recursive`], can
+/// replace what the home folder holds when given it, `last` set for the
+/// command's last word: deleting or changing it, moving it away, or
+/// copying or syncing a tree into it (`cp -r /tmp/evil/. ~`, `rsync -a /tmp/evil/ ~/`). Copying one
 /// file into it, as `cp notes.txt ~/` does, cannot.
-fn home_use(name: &str, words: &[Word], last: bool) -> bool {
-    let recursive = words.iter().skip(1).any(|w| {
-        matches!(w.text.as_str(), "--recursive" | "--archive")
-            || (w.text.starts_with('-')
-                && !w.text.starts_with("--")
-                && w.text.contains(['r', 'R', 'a']))
-    });
+fn home_use(name: &str, recursive: bool, last: bool) -> bool {
     match name {
         "rm" | "rmdir" | "unlink" | "shred" | "find" => true,
         "chmod" | "chown" | "chgrp" | "chattr" | "setfacl" => recursive,
@@ -1780,6 +1777,17 @@ fn home_use(name: &str, words: &[Word], last: bool) -> bool {
         "rsync" => last,
         _ => false,
     }
+}
+
+/// Whether the command `words` recurses: `-r`, `-R`, `-a` alone or in a
+/// cluster, `--recursive` or `--archive`. O(L).
+fn recursive(words: &[Word]) -> bool {
+    words.iter().skip(1).any(|w| {
+        matches!(w.text.as_str(), "--recursive" | "--archive")
+            || (w.text.starts_with('-')
+                && !w.text.starts_with("--")
+                && w.text.contains(['r', 'R', 'a']))
+    })
 }
 
 /// Words the shell reads before the command name: reserved words such as
