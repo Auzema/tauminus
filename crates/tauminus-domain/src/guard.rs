@@ -182,6 +182,17 @@ pub struct Pattern {
     words: Vec<Vec<char>>,
 }
 
+impl Pattern {
+    /// Whether the pattern's first word is the literal command `name`,
+    /// compared by basename: `psql *` names `/usr/bin/psql`.
+    fn is_command(&self, name: &str) -> bool {
+        self.text
+            .split_whitespace()
+            .next()
+            .is_some_and(|first| !first.contains(['*', '?']) && basename(first) == basename(name))
+    }
+}
+
 impl PartialEq for Pattern {
     fn eq(&self, other: &Self) -> bool {
         self.text == other.text
@@ -807,13 +818,24 @@ impl Analysis<'_> {
                 self.flag(Rule::Opaque, &join(&words[effective..]));
             }
             let from = join(&words[effective..]);
-            // Without a wrapper the two are the same text: match it once.
-            let texts: &[&str] = if effective == start {
-                &[&joined]
-            } else {
-                &[&from, &joined]
-            };
-            if self.denied(texts) {
+            // The text as typed, then the command as it runs: its name
+            // reduced to the basename, paths resolved, and the options
+            // before its first operand dropped ([`deny_forms`]).
+            let mut texts = vec![from.clone()];
+            if effective != start {
+                texts.push(joined.clone());
+            }
+            for form in deny_forms(&words[effective..]) {
+                if !texts.contains(&form) {
+                    texts.push(form);
+                }
+            }
+            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+            // A word only the shell resolves, such as `$x`, may become
+            // anything a deny pattern for this command names.
+            let unknown = words[effective + 1..].iter().any(Word::opaque)
+                && self.policy.deny.iter().any(|p| p.is_command(&word.text));
+            if unknown || self.denied(&texts) {
                 self.flag(Rule::Denied, &from);
             }
         }
@@ -1289,6 +1311,44 @@ const RUNNERS: &[&str] = &[
     "systemd-run",
     "ip",
 ];
+
+/// The forms of the command `words` that deny patterns match besides the
+/// text as typed, at most three:
+///
+/// 1. the name reduced to its basename and each word with `.`, `..` and
+///    repeated `/` resolved: `/usr/bin/psql -c x` is `psql -c x`, and
+///    `rm -rf /tmp//secret` is `rm -rf /tmp/secret`;
+/// 2. that form without the options between the name and its first
+///    operand: `systemctl --no-block stop nginx` is `systemctl stop nginx`;
+/// 3. that form without those options and the word after each one, for
+///    options that take a value: `kubectl -n prod delete pod x` is
+///    `kubectl delete pod x`.
+///
+/// Options after the first operand stay, so a deny pattern such as
+/// `systemctl stop *` still matches `systemctl stop --now nginx`. O(L).
+fn deny_forms(words: &[Word]) -> Vec<String> {
+    let name = basename(&words[0].text).to_owned();
+    let rest: Vec<String> = words[1..].iter().map(|w| normalize_path(&w.text)).collect();
+    let option = |w: &String| w.starts_with('-') && w.len() > 1 && w != "--";
+    let lead = rest.iter().take_while(|w| option(w)).count();
+    let form = |words: &[String]| {
+        std::iter::once(name.as_str())
+            .chain(words.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut forms = vec![form(&rest)];
+    if lead > 0 {
+        forms.push(form(&rest[lead..]));
+        // Each option takes the next word unless it holds its value.
+        let mut at = 0;
+        while rest.get(at).is_some_and(option) {
+            at += if rest[at].contains('=') { 1 } else { 2 };
+        }
+        forms.push(form(&rest[at.min(rest.len())..]));
+    }
+    forms
+}
 
 /// Coding agents' CLIs, by command or package name.
 const AGENTS: &[&str] = &[

@@ -107,7 +107,13 @@ character. They match the command as it would run, with quotes removed and
 `sudo` and similar wrappers skipped:
 
 - **Always ask before** (deny): `systemctl stop *` asks for any unit. Deny
-  patterns match the whole command, so `*` may cross spaces.
+  patterns match the whole command, so `*` may cross spaces. They match the
+  text as typed and the command as it runs: the name reduced to its basename
+  (`/usr/bin/psql` is `psql`), paths resolved (`/tmp/./x` is `/tmp/x`), and
+  the options between the name and its first operand dropped, so
+  `systemctl --no-block stop nginx` matches too. Options after the first
+  operand stay. A command a deny pattern names asks when one of its words
+  holds a variable or glob, such as `rm -rf /tmp/$x`.
 - **Never ask before** (allow): `rm -rf /tmp/build/*` lets that cleanup run
   without a question. Allow patterns match word by word after paths are
   resolved, so the same pattern still asks for `rm -rf /tmp/build/x /` and

@@ -105,6 +105,21 @@ name, so `*` cannot turn every rule off. An allow
 pattern silences built-in rules for the command it matches, never a deny
 pattern and never the other commands on the line.
 
+Amended 2026-12-03 (issue #163). A deny pattern also matches the command in
+the form allow patterns see: the name reduced to its basename and each word's
+path resolved, so `rm -rf /tmp/secret*` matches `rm -rf /tmp/./secret` and
+`psql *` matches `/usr/bin/psql -c ...`. It also matches that form with the
+options between the name and the first operand dropped, once alone and once
+with the word after each option, so `systemctl stop *` matches
+`systemctl --no-block stop nginx` and `kubectl delete *` matches
+`kubectl -n prod delete pod x`. Skipping stops at the first operand: the
+guard knows no option table for an arbitrary command, and dropping options
+after it would let `rm -rf /tmp/x` match a deny pattern written for
+`rm /tmp/x`. When a deny pattern's first word is the command's name and
+another word holds a variable, glob or substitution (`rm -rf /tmp/$x`), the
+command counts as denied, since the shell may turn that word into what the
+pattern names.
+
 ## Consequences
 
 - The guard cannot see aliases or functions defined on the server, scripts

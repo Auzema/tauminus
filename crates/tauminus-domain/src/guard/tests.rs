@@ -1073,6 +1073,53 @@ fn allow_patterns_do_not_silence_agent_launches() {
     }
 }
 
+fn allow_and_deny(allow: &str, deny: &str) -> Policy {
+    Policy {
+        allow: vec![Pattern::parse(allow).unwrap()],
+        deny: vec![Pattern::parse(deny).unwrap()],
+        ..on()
+    }
+}
+
+#[test]
+fn deny_patterns_match_the_command_as_it_runs() {
+    for (deny, line) in [
+        ("rm -rf /tmp/secret*", "rm -rf /tmp/./secret"),
+        ("rm -rf /tmp/secret*", "rm -rf /tmp//secret"),
+        ("rm -rf /tmp/secret*", "rm -rf /tmp/x/../secret"),
+        ("psql *", "/usr/bin/psql -c 'select 1'"),
+        ("systemctl stop *", "systemctl --no-block stop nginx"),
+        (
+            "systemctl stop *",
+            "/bin/systemctl -q --no-block stop nginx",
+        ),
+        ("kubectl delete *", "kubectl -n prod delete pod api"),
+        ("kubectl delete *", "kubectl --context=prod delete pod api"),
+        // A word only the shell resolves may become what the pattern names.
+        ("rm -rf /tmp/secret*", "rm -rf /tmp/$x"),
+        ("rm -rf /tmp/secret*", "rm -rf /tmp/se*"),
+    ] {
+        let verdict = allow_and_deny("rm -rf /tmp/*", deny).check(line);
+        assert!(
+            verdict.findings.iter().any(|f| f.rule == Rule::Denied),
+            "{deny:?} {line:?}: {verdict:?}"
+        );
+        assert_eq!(verdict.class, VerdictClass::Ask, "{deny:?} {line:?}");
+    }
+    for (deny, line) in [
+        ("rm -rf /tmp/secret*", "rm -rf /tmp/build"),
+        ("systemctl stop *", "systemctl --no-block status nginx"),
+        ("psql *", "pg_dump -f x.sql"),
+        ("psql *", "echo $x"),
+    ] {
+        let verdict = allow_and_deny("rm -rf /tmp/*", deny).check(line);
+        assert!(
+            !verdict.findings.iter().any(|f| f.rule == Rule::Denied),
+            "{deny:?} {line:?}: {verdict:?}"
+        );
+    }
+}
+
 /// A pattern written for other files must not let a guard place through:
 /// guard-tamper findings are recorded as whole lines.
 #[test]
