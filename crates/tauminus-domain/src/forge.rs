@@ -83,7 +83,7 @@ impl Forge {
             return None;
         }
         match host.as_str() {
-            "github.com" | "www.github.com" => {
+            "github.com" | "www.github.com" | "ssh.github.com" => {
                 // owner/repo only: a deeper path is not a repository URL.
                 if segments.any(|s| !s.is_empty()) {
                     return None;
@@ -257,6 +257,7 @@ mod tests {
             "https://github.com:443/KKloudTarus/tauminus",
             "ssh://git@github.com/KKloudTarus/tauminus.git",
             "ssh://git@github.com:22/KKloudTarus/tauminus.git",
+            "ssh://git@ssh.github.com:443/KKloudTarus/tauminus.git",
             "git://github.com/KKloudTarus/tauminus",
             "git@github.com:KKloudTarus/tauminus.git",
             "git@github.com:KKloudTarus/tauminus",
