@@ -28,8 +28,8 @@
 
 import {
   type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
@@ -58,8 +58,9 @@ import {
   Warning,
   WindowsMark,
 } from "@/design/icons.tsx";
-import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
+import { type MenuProps, useMenu } from "@/design/Menu.tsx";
 import { Pill } from "@/design/Pill.tsx";
+import { TabRenameField } from "@/features/workspace/TabActions.tsx";
 import type { ProjectView } from "@/ipc/index.ts";
 import type { LocalOs } from "@/app/shell.ts";
 
@@ -130,7 +131,10 @@ export interface HostTreeProps {
   onNewTerminal: (project: ProjectView) => void;
   /** A reveal asked for a tab that has no row, such as one on a host search hides. */
   onRevealMissed?: (tabId: string) => void;
-  hostMenu: (host: HostNode) => readonly MenuEntry[];
+  renderHostMenu: (host: HostNode, menu: MenuPresentation) => ReactNode;
+  renderProjectMenu?: (project: ProjectView, host: HostNode, menu: MenuPresentation) => ReactNode;
+  renderTabMenu?: (tabId: string, menu: MenuPresentation, rename: () => void) => ReactNode;
+  onRenameTab?: (id: string, name: string, unchanged: boolean) => void;
 }
 
 const NO_TMUX: ReadonlySet<string> = new Set();
@@ -177,7 +181,10 @@ export function HostTree({
   onActivateTab,
   onNewTerminal,
   onRevealMissed = noop,
-  hostMenu,
+  renderHostMenu,
+  renderProjectMenu,
+  renderTabMenu,
+  onRenameTab,
 }: HostTreeProps) {
   const open = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const index = useMemo(() => indexTree(projects, tabs), [projects, tabs]);
@@ -371,7 +378,7 @@ export function HostTree({
             description={row.host.gone && note(`${noteId}-gone`, row.host.gone)}
             localOs={localOs}
             addProject={addProject}
-            menu={hostMenu}
+            menu={renderHostMenu}
             onToggle={() => tree.toggle(row.key)}
           />,
         );
@@ -392,6 +399,9 @@ export function HostTree({
               tmux && note(`${noteId}-tmux`, "Has tmux tabs"),
             )}
             selected={row.project.id === selectedProject}
+            {...(renderProjectMenu && {
+              menu: (props: MenuPresentation) => renderProjectMenu(row.project, row.host, props),
+            })}
             onSelect={() => onSelectProject(row.project)}
             onToggle={() => tree.toggle(row.key)}
           />,
@@ -433,6 +443,14 @@ export function HostTree({
             row={row}
             active={row.tab.id === activeTab}
             source={titleOf(row.tab.id)}
+            {...(renderTabMenu && {
+              menu: (props: MenuPresentation, rename: () => void) =>
+                renderTabMenu(row.tab.id, props, rename),
+            })}
+            {...(onRenameTab && {
+              onRename: (name: string, unchanged: boolean) =>
+                onRenameTab(row.tab.id, name, unchanged),
+            })}
             onActivate={() => onActivateTab(row.tab.id)}
           />,
         );
@@ -493,12 +511,7 @@ export function HostTree({
   );
 }
 
-/** Right-click and the menu keys of a row with a menu. */
-interface MenuTrigger {
-  "aria-haspopup": "menu";
-  onContextMenu: (event: MouseEvent<HTMLElement>) => void;
-  onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
-}
+export type MenuPresentation = Omit<MenuProps, "items">;
 
 interface RowProps {
   focusable: boolean;
@@ -521,7 +534,9 @@ interface ItemProps extends RowProps {
   /** The tab the workspace shows, which the selection does not move. */
   current?: boolean;
   className?: string;
-  menu?: MenuTrigger;
+  menu?: ((props: MenuPresentation) => ReactNode) | undefined;
+  rowRef?: RefObject<HTMLDivElement | null>;
+  rowActions?: ReactNode;
   children: ReactNode;
 }
 
@@ -547,11 +562,15 @@ function Item({
   current,
   className,
   menu,
+  rowRef,
+  rowActions,
   children,
 }: ItemProps) {
   const reasonId = useId();
+  const actions = useMenu();
   return (
     <div
+      ref={rowRef}
       role="treeitem"
       data-key={row.key}
       aria-level={row.level}
@@ -575,13 +594,16 @@ function Item({
       onClick={(event) => {
         if (inRow(event) && !onButton(event)) onActivate?.();
       }}
-      aria-haspopup={menu?.["aria-haspopup"]}
+      aria-haspopup={menu && actions.triggerProps["aria-haspopup"]}
       onContextMenu={(event) => {
-        if (inRow(event)) menu?.onContextMenu(event);
+        if (menu && inRow(event)) {
+          event.currentTarget.focus();
+          actions.triggerProps.onContextMenu(event);
+        }
       }}
       onKeyDown={(event) => {
         if (!inRow(event)) return;
-        menu?.onKeyDown(event);
+        if (menu) actions.triggerProps.onKeyDown(event);
         onKeyDown(event);
       }}
       className={cx(
@@ -603,6 +625,31 @@ function Item({
       {row.level > 1 && <Guide left={13} />}
       {row.level > 2 && <Guide left={29} />}
       {children}
+      {menu && (
+        <RowActions>
+          {rowActions}
+          <IconButton
+            size="sm"
+            tabIndex={-1}
+            label={`More actions for ${label}`}
+            icon={<More />}
+            {...actions.buttonProps}
+          />
+        </RowActions>
+      )}
+      {menu &&
+        actions.at &&
+        menu({
+          focusDisabled: true,
+          x: actions.at.x,
+          y: actions.at.y,
+          label: `Actions for ${label}`,
+          opener: actions.at.opener,
+          onClose: (refocus) => {
+            actions.close(false);
+            if (refocus) actions.at?.opener.closest<HTMLElement>('[role="treeitem"]')?.focus();
+          },
+        })}
       {disabledReason && (
         <span id={reasonId} className="tm-sr">
           {disabledReason}
@@ -686,11 +733,10 @@ function HostRow({
   localOs: LocalOs;
   /** Whether the row offers Add project; off while the projects are not in. */
   addProject: boolean;
-  menu: (host: HostNode) => readonly MenuEntry[];
+  menu: HostTreeProps["renderHostMenu"];
   onToggle: () => void;
 }) {
   const { host } = row;
-  const actions = useMenu();
   const label = host.label;
   const gone = host.gone !== undefined;
   return (
@@ -702,7 +748,19 @@ function HostRow({
       expanded={row.open}
       onActivate={onToggle}
       className="text-[14px]"
-      {...(gone ? {} : { menu: actions.triggerProps })}
+      {...(!gone && { menu: (props: MenuPresentation) => menu(host, props) })}
+      rowActions={
+        addProject && (
+          <IconButton
+            size="sm"
+            tabIndex={-1}
+            label={`Add project on ${label}`}
+            icon={<Plus />}
+            disabled
+            reason={NO_ADD_PROJECT}
+          />
+        )
+      }
     >
       <Chevron open={row.open} />
       {gone ? (
@@ -723,37 +781,6 @@ function HostRow({
           aria-hidden="true"
           data-status="unknown"
           className="size-1.5 shrink-0 rounded-full bg-faint"
-        />
-      )}
-      {!gone && (
-        <RowActions>
-          {addProject && (
-            <IconButton
-              size="sm"
-              tabIndex={-1}
-              label={`Add project on ${label}`}
-              icon={<Plus />}
-              disabled
-              reason={NO_ADD_PROJECT}
-            />
-          )}
-          <IconButton
-            size="sm"
-            tabIndex={-1}
-            label={`More actions for ${label}`}
-            icon={<More />}
-            {...actions.buttonProps}
-          />
-        </RowActions>
-      )}
-      {actions.at && (
-        <Menu
-          x={actions.at.x}
-          y={actions.at.y}
-          label={`Actions for ${label}`}
-          items={menu(host)}
-          onClose={actions.close}
-          opener={actions.at.opener}
         />
       )}
     </Item>
@@ -777,6 +804,7 @@ function ProjectRow({
   description: string | undefined;
   selected: boolean;
   onSelect: () => void;
+  menu?: ItemProps["menu"];
   onToggle: () => void;
 }) {
   const { project } = row;
@@ -830,12 +858,17 @@ function TabRow({
   row,
   active,
   source,
+  menu,
+  onRename,
   onActivate,
+  onKeyDown,
   ...rest
 }: RowProps & {
   row: Extract<Row, { kind: "tab" }>;
   active: boolean;
   source: TitleSource | undefined;
+  menu?: (props: MenuPresentation, rename: () => void) => ReactNode;
+  onRename?: (name: string, unchanged: boolean) => void;
   onActivate: () => void;
 }) {
   const title = useSyncExternalStore(
@@ -843,6 +876,9 @@ function TabRow({
     () => source?.title ?? "",
   );
   const label = title || source?.defaultTitle || "Terminal";
+  const [renaming, setRenaming] = useState(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const rename = () => setRenaming(true);
   return (
     <Item
       {...rest}
@@ -850,15 +886,37 @@ function TabRow({
       label={label}
       current={active}
       onActivate={onActivate}
+      onKeyDown={(event) => {
+        if (event.key === "F2" && onRename) {
+          event.preventDefault();
+          rename();
+        } else onKeyDown(event);
+      }}
+      rowRef={rowRef}
+      {...(menu && { menu: (props: MenuPresentation) => menu(props, rename) })}
       className="text-[13px] text-muted"
     >
       <TerminalMark size={15} className="shrink-0" />
-      <span
-        data-tab-id={row.tab.id}
-        className={cx("min-w-0 truncate", active && "text-foreground")}
-      >
-        {label}
-      </span>
+      {renaming ? (
+        <TabRenameField
+          className="w-full"
+          initial={label}
+          onDone={(name, unchanged) => {
+            if (name !== undefined) onRename?.(name, unchanged);
+            setRenaming(false);
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body) rowRef.current?.focus();
+            });
+          }}
+        />
+      ) : (
+        <span
+          data-tab-id={row.tab.id}
+          className={cx("min-w-0 truncate", active && "text-foreground")}
+        >
+          {label}
+        </span>
+      )}
     </Item>
   );
 }
