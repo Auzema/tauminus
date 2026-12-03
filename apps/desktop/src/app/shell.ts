@@ -103,6 +103,25 @@ const NOTICE_CHARS = 160;
 /** Enter, Ctrl+C, or Ctrl+D: the end of a secret typed at a prompt. */
 // oxlint-disable-next-line no-control-regex -- these keys are controls
 const ENDS_SECRET = /[\r\n\u0003\u0004]/u;
+
+/**
+ * Where a typed key may be mirrored, fixed when the key arrives: a key held
+ * past a restore or a broadcast change still goes only where it could go
+ * when it was typed.
+ */
+interface Route {
+  /** The panes the key may reach: none while a maximised tab pauses broadcast. */
+  readonly peers: ReadonlySet<PaneId>;
+  /** The source broadcasts to panes of its tab, shown or paused. */
+  readonly broadcasting: boolean;
+}
+
+/** A key held after a line went out, with the route it had when typed. */
+interface HeldKey {
+  readonly data: string;
+  readonly route: Route;
+}
+
 /**
  * The webview key an older build kept "sidebar hidden" in, read through
  * the settings as `layout.sidebarOpen`. Only a device with no saved sidebar
@@ -259,7 +278,6 @@ export class AppShell {
    * prompt does not.
    */
   readonly #secret = new Map<PaneId, number>();
-  /** Keys a source typed just after sending a line, waiting to be judged. */
   /**
    * Keys held after a line went out, with whether the source showed an
    * authentication prompt at any moment while they were held.
@@ -267,7 +285,7 @@ export class AppShell {
   readonly #held = new Map<
     PaneId,
     {
-      keys: string[];
+      keys: HeldKey[];
       timer: ReturnType<typeof setTimeout>;
       secret: boolean;
       stop: () => void;
@@ -990,7 +1008,27 @@ export class AppShell {
    * shows. Ctrl+C never waits, and drops what did.
    */
   #broadcastFrom(from: PaneId, data: string): void {
-    if (!typedByUser(data)) return;
+    if (typedByUser(data)) this.#route(from, data, this.#routeOf(from));
+  }
+
+  /**
+   * The route a key typed in `from` has now: its broadcast peers in its tab,
+   * none while that tab is maximised. Peers a maximised tab hides are
+   * marked as having missed input. O(P).
+   */
+  #routeOf(from: PaneId): Route {
+    const tab = this.workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(from));
+    if (!tab) return { peers: new Set(), broadcasting: false };
+    const inTab = new Set(paneIds(tab.root));
+    const reached = this.broadcast.targets(from).filter((pane) => inTab.has(pane));
+    // A maximised tab hides the other panes: input goes only where it shows.
+    const paused = this.#state.maximized === tab.id;
+    if (paused) for (const pane of reached) this.#missed.add(pane);
+    return { peers: new Set(paused ? [] : reached), broadcasting: reached.length > 0 };
+  }
+
+  /** Sends or holds `data` along `route`, the route it had when it was typed. */
+  #route(from: PaneId, data: string, route: Route): void {
     const held = this.#held.get(from);
     if (data === "\u0003") {
       if (held) {
@@ -1002,41 +1040,33 @@ export class AppShell {
       // Judged on arrival too: the screen before this key's echo may show a
       // prompt that is gone by the time the hold ends.
       if (this.#latched(from) || this.workspace.terminal(from)?.atSecretPrompt) held.secret = true;
-      held.keys.push(data);
+      held.keys.push({ data, route });
       return;
     }
-    this.#deliver(from, data);
+    this.#deliver(from, data, route);
   }
 
   /**
    * A prompt that echoes `*` may stop matching after the first key, so
    * authentication input stays local until the user finishes that line.
    */
-  #deliver(from: PaneId, data: string): void {
-    const tab = this.workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(from));
-    const inTab = new Set(tab ? paneIds(tab.root) : []);
-    // A maximised tab hides the other panes: input goes only where it shows.
-    const shown = tab !== undefined && this.#state.maximized !== tab.id;
-    const reached = this.broadcast.targets(from).filter((pane) => inTab.has(pane));
-    const targets = shown ? reached : [];
-    if (!shown) for (const pane of reached) this.#missed.add(pane);
+  #deliver(from: PaneId, data: string, route: Route): void {
+    // Only panes it could reach both when typed and now.
+    const targets = [...this.#routeOf(from).peers].filter((pane) => route.peers.has(pane));
+    const line = /[\r\n]/u.test(data);
     const interrupt = data === "\u0003";
     const ends = ENDS_SECRET.test(data);
     const source = this.workspace.terminal(from);
     const secret = this.#latched(from) || source?.atSecretPrompt === true;
     if (secret && !ends) this.#latch(from);
     if (ends) this.#secret.delete(from);
-    if (targets.length === 0) return;
-    if (secret) {
+    if (secret && targets.length > 0) {
       this.#authenticationHeldBack(
         "source",
         "Broadcast held a secret back: input stayed in its own pane",
       );
-      // A retry or a second factor may prompt next: hold what comes after.
-      if (/[\r\n]/u.test(data)) this.#hold(from);
-      return;
     }
-    for (const pane of targets) {
+    for (const pane of secret ? [] : targets) {
       const controller = this.workspace.terminal(pane);
       if (!controller) {
         this.broadcast.remove(pane);
@@ -1051,9 +1081,10 @@ export class AppShell {
         controller.typeShared(data);
       }
     }
-    // A line went out: what comes next may be a password for a prompt not
-    // drawn yet.
-    if (/[\r\n]/u.test(data)) this.#hold(from);
+    // A line went out, or would have but for a maximised tab: what comes
+    // next may be a password, a retry or a second factor for a prompt not
+    // drawn yet, and a restore can come before it.
+    if (line && route.broadcasting) this.#hold(from);
   }
 
   /**
@@ -1073,7 +1104,7 @@ export class AppShell {
       if (source.atSecretPrompt) held.secret = true;
     });
     const held = {
-      keys: prev?.keys ?? ([] as string[]),
+      keys: prev?.keys ?? ([] as HeldKey[]),
       secret: prev?.secret ?? false,
       stop: () => watch?.dispose(),
       timer: setTimeout(() => {
@@ -1081,21 +1112,23 @@ export class AppShell {
         held.stop();
         if (held.secret || this.workspace.terminal(from)?.atSecretPrompt) {
           if (held.keys.length === 0) return;
-          for (const key of held.keys) {
-            if (ENDS_SECRET.test(key)) this.#secret.delete(from);
+          for (const { data } of held.keys) {
+            if (ENDS_SECRET.test(data)) this.#secret.delete(from);
             else this.#latch(from);
           }
           this.#authenticationHeldBack(
             "source",
             "Broadcast held a secret back: a password prompt showed while keys were held",
           );
-          if (held.keys.some((key) => /[\r\n]/u.test(key))) this.#hold(from);
+          if (held.keys.some(({ data, route }) => route.broadcasting && /[\r\n]/u.test(data))) {
+            this.#hold(from);
+          }
           return;
         }
         const [next, ...rest] = held.keys;
         if (next === undefined) return;
-        this.#deliver(from, next);
-        for (const key of rest) this.#broadcastFrom(from, key);
+        this.#deliver(from, next.data, next.route);
+        for (const key of rest) this.#route(from, key.data, key.route);
       }, HOLD_MS),
     };
     this.#held.set(from, held);
