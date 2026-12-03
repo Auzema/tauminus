@@ -152,7 +152,6 @@ export function Root({ shell }: { shell: AppShell }) {
                       "a deleted host")
                 }`}
                 onOpen={() => void shell.newTerminalIn(picked)}
-                onNewTab={() => void shell.newTabHere()}
               />
             ) : pickedHost ? (
               <ProjectEmpty
@@ -260,19 +259,17 @@ function appEntry(shell: AppShell, id: string, icon: React.ReactNode): MenuEntry
 
 /**
  * A project picked in the host tree, or a host's tabs with no project, with
- * no open tab: its name, its folder and host, and the ways to open one. New
- * tab does what the strip's New tab does.
+ * no open tab: its name, its folder and host, and the way to open one. New
+ * tab joins Open terminal once the launcher (#115) gives it its own job.
  */
 function ProjectEmpty({
   message,
   place,
   onOpen,
-  onNewTab,
 }: {
   message: string;
   place?: string;
   onOpen: () => void;
-  onNewTab?: () => void;
 }) {
   return (
     <section
@@ -285,7 +282,6 @@ function ProjectEmpty({
         <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
           Open terminal
         </Button>
-        {onNewTab && <Button onClick={onNewTab}>New tab</Button>}
       </span>
     </section>
   );

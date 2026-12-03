@@ -513,13 +513,14 @@ async function empty() {
 }
 
 describe("a project with no tab", () => {
-  it("shows its name, its folder and host, and both ways to open a tab", async () => {
+  it("shows its name, its folder and host, and one way to open a tab", async () => {
     await empty();
     const state = page.getByRole("region", { name: "No open tabs in Home" });
     await expect.element(state.getByText("No open tabs in Home")).toBeVisible();
     await expect.element(state.getByText("/home/me on This computer")).toBeVisible();
     await expect.element(state.getByRole("button", { name: "Open terminal" })).toBeVisible();
-    await expect.element(state.getByRole("button", { name: "New tab" })).toBeVisible();
+    // New tab would do the same until the launcher gives it its own job.
+    expect(state.getByRole("button").elements()).toHaveLength(1);
   });
 
   it("opens a terminal from the keyboard with Open terminal", async () => {
@@ -527,16 +528,6 @@ describe("a project with no tab", () => {
     const state = page.getByRole("region", { name: "No open tabs in Home" });
     focusOn(state.getByRole("button", { name: "Open terminal" }));
     await userEvent.keyboard("{Enter}");
-    await expect.poll(() => app.workspace.activeTab?.project).toBe("home");
-  });
-
-  it("opens a tab from the keyboard with New tab, reached by Tab", async () => {
-    const { app } = await empty();
-    const state = page.getByRole("region", { name: "No open tabs in Home" });
-    focusOn(state.getByRole("button", { name: "Open terminal" }));
-    await userEvent.tab();
-    expect(document.activeElement).toBe(state.getByRole("button", { name: "New tab" }).element());
-    await userEvent.keyboard(" ");
     await expect.poll(() => app.workspace.activeTab?.project).toBe("home");
   });
 });
