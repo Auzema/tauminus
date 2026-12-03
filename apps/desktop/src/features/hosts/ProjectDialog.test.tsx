@@ -874,6 +874,74 @@ describe("ProjectDialog", () => {
     await expect.element(pathField()).toHaveAccessibleDescription(/permission denied/u);
   });
 
+  it("settles the field when a folder lists after its row check said not connected", async () => {
+    let first = true;
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        checkPath: async (target, text) => {
+          // The row check of /srv/app says the host is gone, once; the listing works.
+          if (text === "/srv/app" && first) {
+            first = false;
+            return {
+              kind: "problem",
+              problem: { kind: "unreachable", message: "web is not connected (test)" },
+            };
+          }
+          return client.checkPath(target, text);
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(folders("/srv/app")).toBeVisible();
+    await expect.element(pathField()).toHaveValue("/srv/app");
+    // Not left checking: a fresh check of the selection lands.
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+    await expect.element(add()).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("locks the validated folder when its listing is denied after a typed trailing slash", async () => {
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        browse: async (host, path) => {
+          if (path === "/srv/app") throw new Error("path: permission denied");
+          return client.browse(host, path);
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await pathField().fill("/srv/app/");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(option("app")).toHaveAttribute("aria-disabled", "true");
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(pathField()).toHaveAccessibleDescription(/permission denied/u);
+  });
+
+  it("closes an untouched form without asking after Reconnect", async () => {
+    const { app, web, projects } = await setup({ down: true });
+    const closed: string[] = [];
+    await open(app, { kind: "add", host: web }, closed);
+    const reconnect = page.getByRole("button", { name: "Reconnect" });
+    await expect.element(reconnect).toBeVisible();
+    projects.setReachable(web, true);
+    await reconnect.click();
+    await expect.element(folders("/srv")).toBeVisible();
+    // Reconnecting is not input: Escape closes at once.
+    await userEvent.keyboard("{Escape}");
+    expect(closed).toEqual(["closed"]);
+  });
+
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
     const { app } = await setup({
       wrap: (client) => ({

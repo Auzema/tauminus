@@ -44,6 +44,15 @@
 //       is applied to the field (its verdict) and to the row (`denied`).
 //   I4  After the host drops, the field offers Reconnect (`dropped`) and
 //       cannot be saved.
+//   I5  Liveness: no state is `checking` unless a check that would be
+//       accepted is in flight or scheduled; every answer or listing that
+//       leaves the verdict unknown asks again.
+//   I6  Path identity: paths are compared only through `pathKey`, so
+//       `/srv/app/`, `/srv/app` and the form the backend validated are one
+//       folder, and a denial for any of them describes the field.
+//   I7  `dirty` (unsaved input) changes only with the user's input: an
+//       edit, a selection, or a host change that resets it; never with an
+//       answer, a drop or a reconnect.
 
 import type { PathCheckView } from "@/ipc/index.ts";
 
@@ -101,8 +110,8 @@ export interface PickState {
   readonly edit: number;
   readonly action: number;
   readonly round: number;
-  /** `edit` at the last host change: nothing was typed before it. */
-  readonly base: number;
+  /** The user typed or selected something since the host was chosen. */
+  readonly dirty: boolean;
   readonly verdict: Answer | undefined;
   readonly checking: boolean;
   readonly denied: ReadonlyMap<string, string>;
@@ -156,7 +165,7 @@ export function initialPick(host: string | null, text: string): Step {
     edit: 0,
     action: 0,
     round: 0,
-    base: 0,
+    dirty: false,
     verdict: undefined,
     checking: text.trim() !== "",
     denied: new Map(),
@@ -168,6 +177,15 @@ export function initialPick(host: string | null, text: string): Step {
   return { state, effects: state.checking ? [fieldCheck(state, true)] : NO_EFFECTS };
 }
 
+/** A denial is recorded for the folder in the field, in any of its forms. */
+function isDenied(state: PickState): boolean {
+  const checked = validated(state);
+  return (
+    deniedFor(state, state.text) !== undefined ||
+    (checked !== undefined && deniedFor(state, checked) !== undefined)
+  );
+}
+
 /** I1: the field may be saved. */
 export function canSave(state: PickState): boolean {
   const { verdict } = state;
@@ -177,7 +195,7 @@ export function canSave(state: PickState): boolean {
     "view" in verdict &&
     verdict.view.kind === "ok" &&
     !state.checking &&
-    !state.denied.has(state.text) &&
+    !isDenied(state) &&
     !state.dropped
   );
 }
@@ -199,10 +217,49 @@ function applied(state: PickState, answer: Answer): PickState {
   return { ...state, edit: state.edit + 1, verdict: answer, checking: false };
 }
 
+/**
+ * The one way two paths are compared: what the backend would call the same
+ * folder. Repeated and trailing separators and `.` segments do not count;
+ * on a Windows path (a drive or a share) neither do case and the kind of
+ * separator. `..` is not resolved: the backend refuses it.
+ */
+export function pathKey(path: string): string {
+  const text = path.trim();
+  const windows = /^[A-Za-z]:(?:[\\/]|$)/u.test(text) || text.startsWith("\\\\");
+  if (windows) {
+    const share = text.startsWith("\\\\") ? "\\\\" : "";
+    const parts = text
+      .slice(share.length)
+      .split(/[\\/]+/u)
+      .filter((part) => part !== "" && part !== ".");
+    return (share + parts.join("\\")).toLowerCase();
+  }
+  const parts = text.split("/").filter((part) => part !== "" && part !== ".");
+  return `/${parts.join("/")}`;
+}
+
+/** The path the backend validated for the current verdict, if it did. */
+function validated(state: PickState): string | undefined {
+  const { verdict } = state;
+  return verdict && "view" in verdict && verdict.view.kind === "ok" ? verdict.view.path : undefined;
+}
+
+/** Whether `path` is the folder in the field: as typed, or as the backend validated it. */
+function isField(state: PickState, path: string): boolean {
+  const key = pathKey(path);
+  const checked = validated(state);
+  return pathKey(state.text) === key || (checked !== undefined && pathKey(checked) === key);
+}
+
+/** The reason a folder was refused, whichever way its path is written. */
+export function deniedFor(state: PickState, path: string): string | undefined {
+  return state.denied.get(pathKey(path));
+}
+
 function withDenied(state: PickState, path: string, message: string | undefined): PickState {
   const denied = new Map(state.denied);
-  if (message === undefined) denied.delete(path);
-  else denied.set(path, message);
+  if (message === undefined) denied.delete(pathKey(path));
+  else denied.set(pathKey(path), message);
   return { ...state, denied };
 }
 
@@ -228,6 +285,7 @@ function selected(state: PickState, path: string, answer: Answer): PickState {
     ...next,
     text: path,
     edit: state.edit + 1,
+    dirty: true,
     verdict: answer,
     checking: false,
     refusal: undefined,
@@ -246,6 +304,7 @@ export function reducePick(state: PickState, event: PickEvent): Step {
         text: event.text,
         edit: state.edit + 1,
         action: state.action + 1,
+        dirty: true,
         verdict: undefined,
         checking: event.text.trim() !== "",
         refusal: undefined,
@@ -288,7 +347,7 @@ function hostChange(state: PickState, change: HostChange): Step {
           host: change.host,
           text: "",
           edit,
-          base: edit,
+          dirty: false,
           action: state.action + 1,
           verdict: undefined,
           checking: false,
@@ -335,7 +394,7 @@ function reply(state: PickState, token: Token, result: Result): Step {
   if (!isCurrent(state, token)) return { state, effects: NO_EFFECTS };
   if (isListing(result)) {
     return token.source === "listing"
-      ? { state: listed(state, token, result), effects: NO_EFFECTS }
+      ? listed(state, token, result)
       : { state, effects: NO_EFFECTS };
   }
   switch (token.source) {
@@ -351,22 +410,29 @@ function reply(state: PickState, token: Token, result: Result): Step {
   }
 }
 
-function listed(state: PickState, token: Token, result: ListingResult): PickState {
+function listed(state: PickState, token: Token, result: ListingResult): Step {
   const nav = state.navigating;
-  if (!nav) return state;
+  if (!nav) return { state, effects: NO_EFFECTS };
   const path = token.path;
   switch (result.listing) {
     case "listed": {
-      // The folder opened, so a verdict of "not connected" from before is stale.
+      // The folder opened, so an answer of "not connected" from before the
+      // listing is stale: the selection has no verdict until it is checked.
       if (problemOf(nav.answer, "unreachable") !== undefined) {
-        return {
-          ...selected(state, path, nav.answer),
+        const next: PickState = {
+          ...state,
+          text: path,
+          edit: state.edit + 1,
+          dirty: true,
           verdict: undefined,
           checking: true,
+          refusal: undefined,
+          navigating: undefined,
           dropped: false,
         };
+        return { state: next, effects: [fieldCheck(next, true)] };
       }
-      return selected(state, path, nav.answer);
+      return { state: selected(state, path, nav.answer), effects: NO_EFFECTS };
     }
     case "denied": {
       const marked = withDenied(
@@ -374,17 +440,22 @@ function listed(state: PickState, token: Token, result: ListingResult): PickStat
         path,
         result.message,
       );
-      return state.text === path ? applied(marked, problem("unreadable", result.message)) : marked;
+      const next = isField(state, path)
+        ? applied(marked, problem("unreadable", result.message))
+        : marked;
+      return { state: next, effects: NO_EFFECTS };
     }
-    case "offline": {
-      return learnt(
-        { ...state, navigating: undefined },
-        path,
-        problem("unreachable", result.message),
-      );
-    }
+    case "offline":
+      return {
+        state: learnt(
+          { ...state, navigating: undefined },
+          path,
+          problem("unreachable", result.message),
+        ),
+        effects: NO_EFFECTS,
+      };
     default:
-      return { ...state, navigating: undefined };
+      return { state: { ...state, navigating: undefined }, effects: NO_EFFECTS };
   }
 }
 
@@ -398,7 +469,7 @@ function answeredRow(state: PickState, token: Token, answer: Answer): Step {
       path,
       denial,
     );
-    return { state: state.text === path ? applied(marked, answer) : marked, effects: NO_EFFECTS };
+    return { state: isField(state, path) ? applied(marked, answer) : marked, effects: NO_EFFECTS };
   }
   if (!token.open) return { state: selected(state, path, answer), effects: NO_EFFECTS };
   // A navigation selects only when its listing lands. A host that cannot be

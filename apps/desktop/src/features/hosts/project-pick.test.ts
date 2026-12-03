@@ -11,7 +11,9 @@ import {
   type PickState,
   type Token,
   canSave,
+  deniedFor,
   initialPick,
+  pathKey,
   isCurrent,
   reducePick,
 } from "./project-pick.ts";
@@ -89,12 +91,71 @@ describe("the reducer, for the three races found in review", () => {
   });
 });
 
+describe("the reducer, for the findings of the seventh round", () => {
+  it("asks again when a listing lands after an unreachable row check", () => {
+    let run = start(null, "");
+    run = send(run, { kind: "navigate", path: "/a" });
+    run = deliver(run, 0, DOWN); // the row check says not connected
+    expect(run.waiting[1]?.kind).toBe("list");
+    run = deliver(run, 1, LISTED); // and yet the folder lists
+    expect(run.state.checking).toBe(true);
+    // The selection is not left checking: a check for it is on its way.
+    expect(run.waiting[2]?.token.source).toBe("field");
+    run = deliver(run, 2, OK("/a"));
+    expect(run.state.checking).toBe(false);
+    expect(canSave(run.state)).toBe(true);
+  });
+
+  it("applies a listing denial to the folder the backend validated, not only the typed text", () => {
+    let run = start(null, "");
+    run = send(run, { kind: "edit", text: "/srv/app/" });
+    run = deliver(run, 0, OK("/srv/app")); // the backend wrote it without the slash
+    expect(canSave(run.state)).toBe(true);
+    run = send(run, { kind: "navigate", path: "/srv/app" });
+    run = deliver(run, 1, OK("/srv/app"));
+    run = deliver(run, 2, { listing: "denied", message: "no" });
+    expect(canSave(run.state)).toBe(false);
+    expect(run.state.verdict).toEqual(DENIED);
+    expect(deniedFor(run.state, "/srv/app/")).toBe("no");
+  });
+
+  it("compares paths as the backend does", () => {
+    expect(pathKey("/srv//app/./x/")).toBe(pathKey("/srv/app/x"));
+    expect(pathKey("/")).toBe(pathKey("//"));
+    expect(pathKey("/Srv")).not.toBe(pathKey("/srv"));
+    expect(pathKey("C:\\Work\\App\\")).toBe(pathKey("c:/work/app"));
+    expect(pathKey("C:\\")).toBe(pathKey("c:"));
+    expect(pathKey("\\\\Srv\\Share\\a")).toBe(pathKey("\\\\srv\\share\\A"));
+    expect(pathKey("C:\\a")).not.toBe(pathKey("D:\\a"));
+  });
+
+  it("marks the form dirty only for the user's input", () => {
+    let run = start(null, "");
+    expect(run.state.dirty).toBe(false);
+    run = send(run, { kind: "host", change: { kind: "dropped" } });
+    run = send(run, { kind: "host", change: { kind: "reconnected" } });
+    run = send(run, { kind: "pick", path: "/a" });
+    run = deliver(run, 0, DENIED); // a refusal selects nothing
+    expect(run.state.dirty).toBe(false);
+    run = send(run, { kind: "pick", path: "/b" });
+    run = deliver(run, 1, OK("/b"));
+    expect(run.state.dirty).toBe(true);
+    run = send(run, { kind: "host", change: { kind: "changed", host: "web" } });
+    expect(run.state.dirty).toBe(false);
+  });
+});
+
 // The invariants of the header of project-pick.ts, on every state reachable
-// by up to six events: edits (also back to the same text), picks, a
+// by up to six events: edits (also back to the same text and with a trailing
+// slash, answered with the form the backend validated), picks, a
 // navigation, a drop and a reconnect, and each outstanding request answered
 // early (the oldest) or late (the newest) with ok, a denial or unreachable.
 
+/** The folder as the backend writes it: no trailing separator. The oracle's own rule, apart from the reducer's. */
+const canon = (path: string): string => (path.length > 1 ? path.replace(/\/+$/u, "") : path);
+
 const A = "/a";
+const A_SLASH = "/a/";
 const B = "/b";
 const ROW1 = "/a";
 const ROW2 = "/c";
@@ -106,6 +167,7 @@ type Move =
 
 const MOVES: Move[] = [
   { name: "edit A", event: { kind: "edit", text: A } },
+  { name: "edit A/", event: { kind: "edit", text: A_SLASH } },
   { name: "edit B", event: { kind: "edit", text: B } },
   { name: "pick 1", event: { kind: "pick", path: ROW1 } },
   { name: "pick 2", event: { kind: "pick", path: ROW2 } },
@@ -129,7 +191,7 @@ function resultFor(effect: Effect, kind: "ok" | "denied" | "down"): Answer | Lis
         ? { listing: "denied", message: "no" }
         : { listing: "offline", message: "not connected" };
   }
-  return kind === "ok" ? OK(effect.token.path) : kind === "denied" ? DENIED : DOWN;
+  return kind === "ok" ? OK(canon(effect.token.path)) : kind === "denied" ? DENIED : DOWN;
 }
 
 /** A request the harness is holding, with what the oracle needs to judge its reply. */
@@ -162,7 +224,7 @@ const staleByOracle = (node: Node, req: Pending): boolean =>
   (req.effect.token.source === "field" ? req.edits !== node.edits : req.actions !== node.actions);
 
 const olderThanBad = (node: Node, req: Pending): boolean =>
-  req.start < Math.max(node.bad.get(req.effect.token.path) ?? -1, node.bad.get("*") ?? -1);
+  req.start < Math.max(node.bad.get(canon(req.effect.token.path)) ?? -1, node.bad.get("*") ?? -1);
 
 const summary = (answer: Answer | undefined): string =>
   answer === undefined
@@ -194,6 +256,7 @@ function key(node: Node): string {
     state.dropped,
     state.refusal?.path ?? "-",
     node.okEdit === state.edit,
+    state.dirty,
     flags,
   ]);
 }
@@ -240,7 +303,7 @@ function violations(
     !canSave(now) ||
       (summary(now.verdict) === "ok" &&
         !now.checking &&
-        !now.denied.has(now.text) &&
+        !now.denied.has(canon(now.text)) &&
         !now.dropped &&
         after.okEdit === now.edit),
     "I1 saved without an ok answer for this edit, or with a denial, a pending check or a down host",
@@ -263,7 +326,7 @@ function violations(
   // I3
   if (event.kind === "reply" && current) {
     const how = describes(event.result);
-    const forField = event.token.source === "field" || was.text === event.token.path;
+    const forField = event.token.source === "field" || canon(was.text) === canon(event.token.path);
     const marksRow = how === "denied" && event.token.source !== "field";
     need(how === undefined || !forField || !canSave(now), "I3 a denial left the field saveable");
     need(
@@ -272,9 +335,28 @@ function violations(
         summary(now.verdict) === (how === "denied" ? "unreadable" : "unreachable"),
       "I3 the verdict of the field is not the answer that describes it",
     );
-    need(!marksRow || now.denied.has(event.token.path), "I3 the row was not marked");
+    need(!marksRow || now.denied.has(canon(event.token.path)), "I3 the row was not marked");
     need(how !== "down" || now.dropped, "I3 an unreachable answer did not mark the host down");
   }
+  // I5: a state that is checking has a check that would be accepted on its way.
+  need(
+    !now.checking ||
+      after.waiting.some(
+        (waiting) =>
+          waiting.effect.kind === "check" &&
+          waiting.effect.token.source === "field" &&
+          isCurrent(now, waiting.effect.token) &&
+          !staleByOracle(after, waiting),
+      ),
+    "I5 checking with no check in flight or scheduled",
+  );
+  // I7: unsaved input changes only with the user's input.
+  const input =
+    event.kind === "edit" ||
+    (event.kind === "host" && event.change.kind === "changed") ||
+    (event.kind === "reply" && now.text !== was.text);
+  need(now.dirty === was.dirty || input, "I7 dirty changed without user input");
+  need(event.kind !== "edit" || now.dirty, "I7 an edit left the form clean");
   // I4
   const dropEvent = event.kind === "host" && event.change.kind === "dropped";
   need(!dropEvent || (now.dropped && !canSave(now)), "I4 after a drop Reconnect is not offered");
@@ -330,8 +412,10 @@ function step(
     bad.clear();
   } else if (event.kind === "reply" && current && req) {
     const how = describes(event.result);
-    if (how === "denied")
-      bad.set(event.token.path, Math.max(bad.get(event.token.path) ?? -1, req.start));
+    if (how === "denied") {
+      const at = canon(event.token.path);
+      bad.set(at, Math.max(bad.get(at) ?? -1, req.start));
+    }
     if (how === "down") bad.set("*", Math.max(bad.get("*") ?? -1, req.start));
   }
   const issued = out.effects.map((effect): Pending => ({
@@ -360,7 +444,7 @@ function step(
 }
 
 describe("the reducer, over every sequence of up to six events", () => {
-  it("keeps invariants I1 to I4 in every reachable state", () => {
+  it("keeps invariants I1 to I7 in every reachable state", () => {
     const started = Date.now();
     const first = start(null, "");
     const root: Node = {

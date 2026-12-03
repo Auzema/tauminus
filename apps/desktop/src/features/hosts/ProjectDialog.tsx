@@ -51,7 +51,9 @@ import {
   type PickState,
   type Token,
   canSave,
+  deniedFor,
   initialPick,
+  pathKey,
 } from "./project-pick.ts";
 import type { ProjectsStore } from "./projects-store.ts";
 import {
@@ -234,7 +236,8 @@ function FolderDialog({
   const family: FamilyView =
     listed ??
     (host === null ? (shell.localOs === "Windows" ? "windows" : "posix") : familyOfText(text));
-  const touched = pick.edit > pick.base;
+  // Unsaved input comes from the user's edits and selections, never from an answer.
+  const touched = pick.dirty;
 
   // Nothing typed, or the check for this edit still out: no answer yet.
   const answer: Answer | undefined = text.trim()
@@ -672,7 +675,7 @@ function FolderBrowser({
   const deniedOf = (folder: FolderView): string | null => {
     if (folder.denied !== null) return folder.denied;
     if (folder.path === null) return "This name cannot be opened from here";
-    return pick.denied.get(folder.path) ?? null;
+    return deniedFor(pick, folder.path) ?? null;
   };
   const folders = view?.folders ?? [];
   // Two names the host wrote apart can read the same once decoded.
@@ -808,7 +811,7 @@ function FolderBrowser({
           <Row
             index={0}
             active={active === 0}
-            selected={selected === view.path}
+            selected={pathKey(selected) === pathKey(view.path)}
             name="This folder"
             note={
               view.project
@@ -825,7 +828,7 @@ function FolderBrowser({
               key={keys[i]}
               index={i + 1}
               active={active === i + 1}
-              selected={path !== null && selected === path}
+              selected={path !== null && pathKey(selected) === pathKey(path)}
               denied={denied}
               name={displayName(folder.name)}
               note={
