@@ -29,7 +29,9 @@ impl Scratch {
             std::env::temp_dir().join(format!("tauminus-it-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        // Resolved once: a path the server or the system returns is rooted
+        // where it puts the folder, not under a link in the temp path.
+        Self(std::fs::canonicalize(&dir).unwrap())
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {

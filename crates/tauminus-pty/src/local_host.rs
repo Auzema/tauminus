@@ -1039,7 +1039,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tauminus-pty-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        // Resolved once, so a path the system returns is compared with one
+        // rooted where the system puts it (macOS keeps the temp folder under
+        // a link).
+        std::fs::canonicalize(&dir).unwrap()
     }
 
     fn at(dir: &Path) -> HostPath {
