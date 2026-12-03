@@ -136,15 +136,17 @@ fn runtime(text: &str) -> Cow<'_, str> {
 
 /// The paths a word holds: the whole word split at `=` and `:`, as in
 /// `--config=.claude` and `PATH=a:~/.local/share/tauminus`. In a glob, a
-/// `[...]` such as `[[:alpha:]]` stays whole. O(L).
+/// `[...]` such as `[[:alpha:]]` stays whole. O(L): where each `[`
+/// closes comes from one table built for the whole word.
 fn paths(text: &str, glob: bool) -> impl Iterator<Item = &str> {
     let bytes = text.as_bytes();
+    let closes = (glob && bytes.contains(&b'[')).then(|| Closes::new(bytes));
     let mut cuts = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
         match bytes[at] {
             b'[' if glob => {
-                if let Some(end) = bracket_end(bytes, at) {
+                if let Some(end) = closes.as_ref().and_then(|c| c.end(at)) {
                     at = end;
                 }
             }
@@ -270,14 +272,10 @@ fn atoms(pattern: &[u8]) -> Vec<Atom> {
 
 /// Where the `[` at `open` closes, as the shell reads it: a `]` right
 /// after `[` or `[!` is a member, and `[:name:]` holds its own `]`.
+/// O(L) for one bracket; [`Closes`] answers for every `[` of a word in
+/// O(L) all told.
 fn bracket_end(bytes: &[u8], open: usize) -> Option<usize> {
-    let mut at = open + 1;
-    if matches!(bytes.get(at), Some(b'!' | b'^')) {
-        at += 1;
-    }
-    if bytes.get(at) == Some(&b']') {
-        at += 1;
-    }
+    let mut at = body_start(bytes, open);
     while at < bytes.len() {
         match bytes[at] {
             b']' => return Some(at),
@@ -293,6 +291,72 @@ fn bracket_end(bytes: &[u8], open: usize) -> Option<usize> {
         at += 1;
     }
     None
+}
+
+/// Where the scan for the `]` closing the `[` at `open` starts: past a
+/// leading `!` or `^`, and past a `]` right after them, which is a member.
+fn body_start(bytes: &[u8], open: usize) -> usize {
+    let mut at = open + 1;
+    if matches!(bytes.get(at), Some(b'!' | b'^')) {
+        at += 1;
+    }
+    if bytes.get(at) == Some(&b']') {
+        at += 1;
+    }
+    at
+}
+
+/// Where a bracket closes for each place its scan could start, built from
+/// the end of the word: the scan of [`bracket_end`] from `at` either ends
+/// at a `]`, jumps past a `[:...:]` and goes on from there, or steps on,
+/// so its answer is that of a later place. O(L) to build, O(1) a query.
+struct Closes<'a> {
+    bytes: &'a [u8],
+    /// `from[at]`: where a scan from `at` ends, `usize::MAX` for none.
+    from: Vec<usize>,
+}
+
+impl<'a> Closes<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        let n = bytes.len();
+        let mut from = vec![usize::MAX; n + 2];
+        // The first `:]` at or after each place, and the one after it,
+        // for the `[:` before them: in `[:]` the first is too early.
+        let (mut colon_close, mut after) = (usize::MAX, usize::MAX);
+        for at in (0..n).rev() {
+            if bytes[at] == b':' && bytes.get(at + 1) == Some(&b']') {
+                after = colon_close;
+                colon_close = at;
+            }
+            from[at] = match bytes[at] {
+                b']' => at,
+                b'[' if bytes.get(at + 1) == Some(&b':') => {
+                    // The `:]` must start at or after `at + 2`.
+                    let close = if colon_close >= at + 2 {
+                        colon_close
+                    } else {
+                        after
+                    };
+                    if close == usize::MAX {
+                        from[at + 1]
+                    } else {
+                        from[close + 2]
+                    }
+                }
+                _ => from[at + 1],
+            };
+        }
+        Self { bytes, from }
+    }
+
+    /// Where the `[` at `open` closes. O(1).
+    fn end(&self, open: usize) -> Option<usize> {
+        let start = body_start(self.bytes, open);
+        self.from
+            .get(start)
+            .copied()
+            .filter(|&end| end != usize::MAX)
+    }
 }
 
 /// The bytes a bracket body (between `[` and `]`) matches. Character
@@ -439,6 +503,54 @@ mod tests {
         assert!(could_be_digits(b"1*"));
         assert!(could_be_digits(b"[0-9]*"));
         assert!(!could_be_digits(b"x*"));
+    }
+
+    /// The table answers where each `[` closes as a scan from it does,
+    /// over every word of up to 6 bytes from a small alphabet.
+    #[test]
+    fn closing_brackets_from_the_table_agree_with_the_scan() {
+        const ALPHABET: &[u8] = b"[]:!a";
+        for len in 0..=6u32 {
+            for mut n in 0..ALPHABET.len().pow(len) {
+                let mut bytes = Vec::new();
+                for _ in 0..len {
+                    bytes.push(ALPHABET[n % ALPHABET.len()]);
+                    n /= ALPHABET.len();
+                }
+                let closes = Closes::new(&bytes);
+                for open in (0..bytes.len()).filter(|&at| bytes[at] == b'[') {
+                    assert_eq!(
+                        closes.end(open),
+                        bracket_end(&bytes, open),
+                        "{:?} at {open}",
+                        String::from_utf8_lossy(&bytes)
+                    );
+                }
+            }
+        }
+    }
+
+    /// Each `[` or `[:` of a glob must not start a new search to the end
+    /// of the word: 4 KiB of `[:` took 1.7 s that way.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "times a release build")]
+    fn brackets_cost_linear_time() {
+        const BOUND: std::time::Duration = std::time::Duration::from_millis(5);
+        for text in [
+            "[:".repeat(32_768),
+            "[".repeat(65_536),
+            "[[:".repeat(21_845),
+        ] {
+            let took = (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(place_of(std::hint::black_box(&text), true));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap_or_default();
+            assert!(took < BOUND, "{took:?}");
+        }
     }
 
     /// Each runtime folder name with no `}` after it must not start a new

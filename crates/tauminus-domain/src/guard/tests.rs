@@ -417,6 +417,15 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
             "rm \"{}/tauminus",
             "${XDG_RUNTIME_DIR".repeat(MAX_LINE / 18)
         ),
+        // Each `[` and `[:` of a glob opens a search for where it closes,
+        // as an argument, a redirect target and an assignment.
+        format!("touch {}", "[:".repeat((MAX_LINE - 6) / 2)),
+        format!("touch {}", "[".repeat(MAX_LINE - 6)),
+        format!("echo >{}", "[:".repeat((MAX_LINE - 6) / 2)),
+        format!("echo >{}", "[".repeat(MAX_LINE - 6)),
+        format!("X={} ls", "[:".repeat((MAX_LINE - 6) / 2)),
+        format!("X={} ls", "[".repeat(MAX_LINE - 6)),
+        format!("touch {}", "[[:".repeat((MAX_LINE - 6) / 3)),
     ];
     lines.retain(|line| line.len() <= MAX_LINE);
     // Patterns that backtrack as much as patterns may, with and without `?`.
