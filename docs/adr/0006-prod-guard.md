@@ -108,26 +108,34 @@ pattern and never the other commands on the line.
 Amended 2026-12-03 (issue #163). A deny pattern also matches the command in
 the form allow patterns see: the name reduced to its basename and each word's
 path resolved, so `rm -rf /tmp/secret*` matches `rm -rf /tmp/./secret` and
-`psql *` matches `/usr/bin/psql -c ...`. It also matches that form with the
-options between the name and the first operand dropped, once alone and once
-with the word after each option, so `systemctl stop *` matches
-`systemctl --no-block stop nginx` and `kubectl delete *` matches
-`kubectl -n prod delete pod x`. Skipping stops at the first operand: the
-guard knows no option table for an arbitrary command, and dropping options
-after it would let `rm -rf /tmp/x` match a deny pattern written for
-`rm /tmp/x`. When a deny pattern's first word is the command's name and
+`psql *` matches `/usr/bin/psql -c ...`. The guard knows no option table
+for an arbitrary command, so it does not know which options take a value.
+The form is also matched once from each word where the operands may start,
+with the options before it dropped, up to the first word that follows
+neither an option nor `--`, and once with the first `--` left out. So
+`systemctl stop *` matches `systemctl --no-block -H web stop nginx`,
+`kubectl delete *` matches `kubectl -n prod delete pod x`, and `rm /tmp/x`
+matches `rm -- /tmp/x`. Options after the operands start stay: dropping them
+would let `rm -rf /tmp/x` match a deny pattern written for `rm /tmp/x`.
+Deny patterns whose first word names a command also meet it where another
+command runs it (`nsenter -t 1 -m systemctl stop nginx`,
+`docker exec web systemctl stop nginx`), over the same words the built-in
+rules read there. When a deny pattern's first word is the command's name and
 another word holds a variable, glob or substitution (`rm -rf /tmp/$x`), the
 command counts as denied, since the shell may turn that word into what the
-pattern names. An allow pattern does not apply to a command run by `xargs`
-or `parallel`, or one with a `{}` word, since those add words the line does
-not show.
+pattern names. An allow pattern does not apply to a command run by `xargs`,
+`parallel`, `rush`, `fd -x`, `entr`, `watchexec` or `find -exec`, or one with
+a `{}` word, since those add words the line does not show. Allow patterns
+match text and do not resolve symbolic links, so on a line that makes a link
+or moves a file (`ln -s`, `cp -s`, `mv`) none applies; a link made by an
+earlier line still leads where it points.
 
 ## Consequences
 
 - The guard cannot see aliases or functions defined on the server, scripts
   run by file name, or programs that delete data without a telling command
   line.
-- On the 208-line safe corpus, one line asks: `echo "DROP TABLE is
+- On the 215-line safe corpus, one line asks: `echo "DROP TABLE is
   dangerous"`. `rm` with a word that starts with a variable, such as
   `rm -f "$f"`, asks too: rm reads any word starting with `-` as options.
   `rm -f -- "$f"` does not ask.
