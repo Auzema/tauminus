@@ -10,6 +10,7 @@ import { layerOpen } from "@/design/focus.ts";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
+import { isProd } from "@/features/hosts/hosts-store.ts";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
@@ -24,7 +25,7 @@ import { Frame, useFrame } from "./Frame.tsx";
 import { statusHostOf } from "./frame.ts";
 import { Icon } from "./icons.tsx";
 import { LegacyDialogs } from "./LegacyDialogs.tsx";
-import type { AppShell } from "./shell.ts";
+import { type AppShell, sessionHost } from "./shell.ts";
 
 /** The reason the Inspector's toggle is off until the Inspector exists. */
 const NO_INSPECTOR = "The Inspector arrives with M7-03";
@@ -78,6 +79,15 @@ export function Root({ shell }: { shell: AppShell }) {
   }, [shell]);
 
   const hostSnapshot = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
+  // The production cue follows the host list: the focused pane's saved host
+  // carries the prod tag (ADR 0006, D30). O(H).
+  const focusedHost = sessionHost(focusedSpec)?.id;
+  const prod =
+    focusedHost !== undefined &&
+    hostSnapshot.view.hosts.some((h) => h.id === focusedHost && isProd(h));
+  const projectPath = active
+    ? projects.projects.find((p) => p.id === active.project)?.path || undefined
+    : undefined;
   const settingsHosts = useMemo(
     () => hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label })),
     [hostSnapshot.view.hosts],
@@ -125,7 +135,18 @@ export function Root({ shell }: { shell: AppShell }) {
         }
       >
         {/* The work area never scrolls sideways; only the tab strip does. */}
-        <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+        <div
+          data-prod={prod}
+          className="relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
+        >
+          {prod && (
+            // Over the strip's top edge, so showing it moves nothing.
+            <div
+              aria-hidden
+              data-testid="prod-line"
+              className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-prod"
+            />
+          )}
           <TabStrip shell={shell} />
           <div data-work-area className="min-h-0 min-w-0 flex-1 overflow-hidden p-2">
             {active ? (
@@ -137,6 +158,7 @@ export function Root({ shell }: { shell: AppShell }) {
                 maximized={maximized === active.id}
                 onRestore={() => shell.toggleMaximize(active.id)}
                 onSpace={shell.setWorkArea}
+                project={projectPath}
                 onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
                 {...(shell.sync
                   ? {

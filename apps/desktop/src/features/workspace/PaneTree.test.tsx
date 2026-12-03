@@ -175,6 +175,8 @@ async function guardedSplit() {
   return { ...made, live: live! };
 }
 
+const prodLine = () => document.querySelector<HTMLElement>('[data-testid="prod-line"]');
+
 describe("the look of a split", () => {
   it("draws no line and dims nothing while the tab holds one pane", async () => {
     const { app } = await opened();
@@ -214,14 +216,42 @@ describe("the look of a split", () => {
     expect(section(left!).classList.contains("pane-dim")).toBe(false);
   });
 
-  it("keeps a guarded pane named by its own bar, without a frame", async () => {
+  it("puts no frame and no bar on a guarded pane", async () => {
     const { app, live } = await guardedSplit();
     await expect.poll(() => section(live).dataset["guarded"]).toBe("true");
     expect(section(live).className).not.toMatch(/ring|border|outline/u);
     expect(getComputedStyle(section(live)).boxShadow).toBe("none");
-    const bar = () => section(live).querySelector('[data-testid="prod-status"]');
-    await expect.poll(() => bar()?.textContent).toMatch(/^PROD /u);
+    // Nothing is drawn into the terminal area (7.1-R6): the work area's line says it.
+    expect(section(live).querySelector('[data-testid="prod-status"]')).toBeNull();
+    expect(section(live).textContent).not.toContain("PROD");
     expect(tab(app).focused).not.toBe(live);
+  });
+
+  it("draws the 2 px production line over the work area while a prod pane has focus", async () => {
+    const { app, live } = await guardedSplit();
+    // The new local pane has focus: no line.
+    expect(prodLine()).toBeNull();
+    app.workspace.focusPane(live);
+    await expect.poll(prodLine).not.toBeNull();
+    const drawn = prodLine()!.getBoundingClientRect();
+    const area = prodLine()!.parentElement!.getBoundingClientRect();
+    expect(drawn.height).toBe(2);
+    expect(drawn.top).toBe(area.top);
+    expect(drawn.width).toBe(area.width);
+    // The prod colour, as the theme resolves it.
+    const probe = document.createElement("div");
+    probe.className = "bg-prod";
+    document.body.append(probe);
+    const prod = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    expect(prod).not.toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(prodLine()!).backgroundColor).toBe(prod);
+    // No pane carries a frame, the prod one included.
+    for (const id of paneIds(tab(app).root)) {
+      expect(getComputedStyle(section(id)).boxShadow).toBe("none");
+    }
+    app.workspace.focusPane(paneIds(tab(app).root).find((id) => id !== live)!);
+    await expect.poll(prodLine).toBeNull();
   });
 });
 
@@ -625,7 +655,10 @@ describe("maximise and restore", () => {
     // The hidden pane is on the production host: a broadcast or a trigger types a delete.
     app.workspace.terminal(live)!.type("rm -rf /srv\r");
     await expect.poll(() => app.getState().maximized).toBeUndefined();
-    const dialog = section(live).querySelector<HTMLElement>('[data-testid="guard-dialog"]');
+    // The question is a modal over the app, named for the pane's host.
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"] [data-testid="guard-dialog"]',
+    );
     expect(dialog).not.toBeNull();
     await expect.element(dialog!).toBeVisible();
     expect(section(live).hasAttribute("inert")).toBe(false);
