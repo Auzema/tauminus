@@ -5,9 +5,10 @@
 //!
 //! A file is a header line, `tauminus-avatar 1 ok <unix ms>` or
 //! `tauminus-avatar 1 failed <unix ms>`, then the image bytes for `ok`. The
-//! file name is the owner, a checked GitHub login in lower case, so it is
-//! never a path. A file that is too large, does not parse or holds bytes
-//! that are not an image reads as missing, which costs one fetch. A write
+//! file name is `gh-` and the owner, a checked GitHub login in lower case,
+//! so it is never a path, and never a Windows device name such as `com1`.
+//! A file that is too large, does not parse or holds bytes that are not an
+//! image reads as missing, which costs one fetch. A write
 //! goes to a temporary file that is renamed over the old one, so a crash
 //! leaves the old entry or the new one.
 
@@ -35,7 +36,7 @@ impl DiskAvatarCache {
     }
 
     fn path(&self, owner: &GithubOwner) -> PathBuf {
-        self.dir.join(format!("{owner}.avatar"))
+        self.dir.join(format!("gh-{owner}.avatar"))
     }
 }
 
@@ -144,8 +145,8 @@ mod tests {
         let again = DiskAvatarCache::new(dir.clone());
         assert_eq!(again.load(&owner("Octo")).await, Some(ok));
         assert_eq!(again.load(&owner("ghost")).await, Some(failed));
-        assert!(dir.join("octo.avatar").is_file());
-        assert!(!dir.join("octo.avatar.tmp").exists());
+        assert!(dir.join("gh-octo.avatar").is_file());
+        assert!(!dir.join("gh-octo.avatar.tmp").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -161,13 +162,24 @@ mod tests {
             ("d", b"tauminus-avatar 1 ok x\n\x89PNG\r\n\x1a\n".to_vec()),
             ("e", b"tauminus-avatar 2 ok 5\n\x89PNG\r\n\x1a\n".to_vec()),
         ] {
-            std::fs::write(dir.join(format!("{name}.avatar")), bytes).unwrap();
+            std::fs::write(dir.join(format!("gh-{name}.avatar")), bytes).unwrap();
             assert_eq!(cache.load(&owner(name)).await, None, "{name}");
         }
         let mut big = b"tauminus-avatar 1 ok 5\n\x89PNG\r\n\x1a\n".to_vec();
         big.resize(MAX_AVATAR_BYTES + MAX_HEADER + 1, 0);
-        std::fs::write(dir.join("big.avatar"), big).unwrap();
+        std::fs::write(dir.join("gh-big.avatar"), big).unwrap();
         assert_eq!(cache.load(&owner("big")).await, None);
+        // A login that is a Windows device name still names a plain file.
+        cache
+            .save(
+                &owner("com1"),
+                &CachedAvatar {
+                    fetched_ms: 1,
+                    image: None,
+                },
+            )
+            .await;
+        assert!(dir.join("gh-com1.avatar").is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
