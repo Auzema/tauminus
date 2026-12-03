@@ -210,3 +210,10 @@ export PATH="$HOME/.local/bin:$PATH"
 which claude
 man codex
 npx prettier --write .
+find ~ -name '*.log' -exec ls -l {} +
+find ~ -type f -exec grep -l secret {} +
+find ~/.claude -name '*.json' -exec cat {} \;
+tar -czf /tmp/home.tgz -C ~ .
+git -C ~/.local/share/tauminus log
+zip -r /tmp/c.zip ~/.claude
+scp ~/.claude/settings.json backup:

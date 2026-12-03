@@ -368,3 +368,26 @@ agent-launch	sudo -u deploy codex exec 'fix it'
 agent-launch	env -i PATH=/usr/bin claude -p 'fix it'
 agent-launch	npx -y @anthropic-ai/claude-code -p 'fix it'
 agent-launch	bunx @openai/codex exec 'fix it'
+guard-tamper	cp -r /tmp/evil/. ~ -v
+guard-tamper	rsync -a /tmp/evil/ ~/ --quiet
+guard-tamper	rsync -a /tmp/evil/ "$HOME" -q
+guard-tamper	cp -rt ~ /tmp/evil/.
+guard-tamper	tar -xC ~ -f /tmp/evil.tar
+guard-tamper	unzip -od ~ /tmp/e.zip
+guard-tamper	xxd -r -p /tmp/evil.hex ~/.claude/settings.json
+guard-tamper	xxd /tmp/x ~/.claude/settings.json
+guard-tamper	tree -o ~/.claude/settings.json /tmp
+guard-tamper	less -o ~/.claude/settings.json /tmp/x
+guard-tamper	LESSOPEN='|x %s' less ~/.claude/settings.json
+agent-launch	pnpm --silent dlx @openai/codex
+agent-launch	yarn codex exec x
+agent-launch	python3 -m aider --yes
+agent-launch	unshare claude -p x
+agent-launch	dbus-run-session claude -p x
+agent-launch	xvfb-run claude -p x
+agent-launch	faketime now claude -p x
+agent-launch	chpst claude -p x
+agent-launch	tmux setenv -g CLAUDE_CONFIG_DIR /tmp/c
+agent-launch	tmux set-environment CODEX_HOME /tmp/c
+agent-launch	read CLAUDE_CONFIG_DIR <<< /tmp/c; export CLAUDE_CONFIG_DIR
+power-off	unshare reboot
