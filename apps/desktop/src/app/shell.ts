@@ -1008,23 +1008,24 @@ export class AppShell {
    * shows. Ctrl+C never waits, and drops what did.
    */
   #broadcastFrom(from: PaneId, data: string): void {
-    if (typedByUser(data)) this.#route(from, data, this.#routeOf(from));
+    if (!typedByUser(data)) return;
+    const { reached, paused } = this.#reachOf(from);
+    // Panes a maximised tab hides miss this key: the restore says so.
+    if (paused) for (const pane of reached) this.#missed.add(pane);
+    const route = { peers: new Set(paused ? [] : reached), broadcasting: reached.length > 0 };
+    this.#route(from, data, route);
   }
 
   /**
-   * The route a key typed in `from` has now: its broadcast peers in its tab,
-   * none while that tab is maximised. Peers a maximised tab hides are
-   * marked as having missed input. O(P).
+   * The panes of `from`'s tab it broadcasts to now, and whether a maximised
+   * tab pauses them. No side effects. O(P).
    */
-  #routeOf(from: PaneId): Route {
+  #reachOf(from: PaneId): { reached: PaneId[]; paused: boolean } {
     const tab = this.workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(from));
-    if (!tab) return { peers: new Set(), broadcasting: false };
+    if (!tab) return { reached: [], paused: false };
     const inTab = new Set(paneIds(tab.root));
     const reached = this.broadcast.targets(from).filter((pane) => inTab.has(pane));
-    // A maximised tab hides the other panes: input goes only where it shows.
-    const paused = this.#state.maximized === tab.id;
-    if (paused) for (const pane of reached) this.#missed.add(pane);
-    return { peers: new Set(paused ? [] : reached), broadcasting: reached.length > 0 };
+    return { reached, paused: this.#state.maximized === tab.id };
   }
 
   /** Sends or holds `data` along `route`, the route it had when it was typed. */
@@ -1052,7 +1053,10 @@ export class AppShell {
    */
   #deliver(from: PaneId, data: string, route: Route): void {
     // Only panes it could reach both when typed and now.
-    const targets = [...this.#routeOf(from).peers].filter((pane) => route.peers.has(pane));
+    const { reached, paused } = this.#reachOf(from);
+    const targets = paused ? [] : reached.filter((pane) => route.peers.has(pane));
+    // A key held past a maximise misses the peers it could reach when typed.
+    if (paused) for (const pane of reached) if (route.peers.has(pane)) this.#missed.add(pane);
     const line = /[\r\n]/u.test(data);
     const interrupt = data === "\u0003";
     const ends = ENDS_SECRET.test(data);

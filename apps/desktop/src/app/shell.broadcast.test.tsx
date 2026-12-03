@@ -45,6 +45,39 @@ async function show(app: AppShell) {
   );
 }
 
+/**
+ * A split of two running panes, `one` the source, with `two`'s shared keys
+ * recorded and its prompt plain. Timers are fake: call inside try/finally.
+ */
+async function heldSplit() {
+  const app = shell();
+  app.workspace.newTab(HOME_TERMINAL);
+  app.commands.run("pane.splitRight");
+  const [left, right] = paneIds(app.workspace.activeTab!.root);
+  await show(app);
+  const one = app.workspace.terminal(left!)!;
+  const two = app.workspace.terminal(right!)!;
+  await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
+  const typed = vi.spyOn(two, "typeShared").mockImplementation(() => {});
+  vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(false);
+  // Only the screen speaks for the host, as sudo would: the fake shell
+  // must not run a password as a command.
+  vi.spyOn(one, "type").mockImplementation(() => {});
+  app.workspace.focusPane(left!);
+  // xterm drains writes on timers, which are fake: step them 1 ms at a time.
+  const write = async (text: string) => {
+    const pending = { done: false };
+    one.terminal.write(text, () => {
+      pending.done = true;
+    });
+    // oxlint-disable-next-line no-await-in-loop -- one fake millisecond per step
+    for (let i = 0; i < 100 && !pending.done; i++) await vi.advanceTimersByTimeAsync(1);
+  };
+  const on = () => app.broadcast.set([left!, right!]);
+  const sent = () => typed.mock.calls.map(([d]) => d);
+  return { app, one, write, on, sent };
+}
+
 describe("AppShell broadcast", () => {
   it("types into panes that run, in the same tab, and not into one still opening", async () => {
     const app = shell();
@@ -285,6 +318,38 @@ describe("AppShell broadcast", () => {
       await write("\r\n[sudo] password for me: ");
       await vi.advanceTimersByTimeAsync(600);
       expect(typed).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports drift on restore only for peers a key could reach when it was typed", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { app, one, on, sent } = await heldSplit();
+      const toasts: string[] = [];
+      app.onToast((message) => toasts.push(message));
+      on();
+      one.terminal.input("ls\r");
+      app.broadcast.clear();
+      // Queued while broadcast is off: no pane could get it.
+      one.terminal.input("p");
+      on();
+      app.toggleMaximize();
+      await vi.advanceTimersByTimeAsync(600);
+      app.toggleMaximize();
+      expect(toasts).toEqual([]);
+
+      // Queued while broadcast is on, released while maximised: the peer
+      // misses it, and the restore says so.
+      await vi.advanceTimersByTimeAsync(600);
+      one.terminal.input("ls\r");
+      one.terminal.input("q");
+      app.toggleMaximize();
+      await vi.advanceTimersByTimeAsync(600);
+      app.toggleMaximize();
+      expect(sent()).toEqual(["ls\r", "ls\r"]);
+      expect(toasts).toEqual(["Broadcast resumed. Input lines differ in 1 pane"]);
     } finally {
       vi.useRealTimers();
     }
