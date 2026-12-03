@@ -187,6 +187,26 @@ const stayed = async (projects: FakeProjects, web: string) => {
   expect(projects.browsed().filter((b) => b === `${web}:/srv`)).toHaveLength(1);
 };
 
+/** Holds the second check of `path`, the field's after a row's, until released. */
+function holdFieldCheck(path: string) {
+  let calls = 0;
+  const waiting: (() => void)[] = [];
+  return {
+    calls: () => calls,
+    release: () => waiting.splice(0).forEach((release) => release()),
+    wrap: (client: ProjectsClient): ProjectsClient => ({
+      ...client,
+      checkPath: async (target, text) => {
+        const view = await client.checkPath(target, text);
+        if (text !== path) return view;
+        calls += 1;
+        if (calls !== 2) return view;
+        return new Promise<typeof view>((resolve) => waiting.push(() => resolve(view)));
+      },
+    }),
+  };
+}
+
 describe("ProjectDialog", () => {
   it("names a project after the folder it picks, and keeps a name the user typed", async () => {
     const { app } = await setup();
@@ -712,6 +732,73 @@ describe("ProjectDialog", () => {
     });
   });
 
+  it("keeps the newest verdict when an older field check lands after a newer row check", async () => {
+    const hold = holdFieldCheck("/srv/app");
+    const { app, web, projects } = await setup({ wrap: hold.wrap });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await option("app").click();
+    // The row's check, then the field's own check, which is held.
+    await expect.poll(() => hold.calls()).toBe(2);
+    projects.setReachable(web, false);
+    await option("app").click();
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    // The older answer, that it was readable, lands last and is dropped.
+    hold.release();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  });
+
+  it("replaces the field's success with a refusal for the same path", async () => {
+    const { app, web, projects } = await setup();
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    const row = option("app");
+    await row.click();
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+    // The field's own check has run and agreed, so only the row's refusal can change it.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    projects.setFolder({ host: web, path: "/srv/app", problem: "unreadable" });
+    await row.click();
+    await expect.element(row).toHaveAttribute("aria-disabled", "true");
+    await expect.element(pathField()).toHaveAccessibleDescription(/cannot be read/u);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("selects a folder opened from the keyboard only once it listed", async () => {
+    const held = new Map<string, () => void>();
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        browse: async (host, path) => {
+          const view = await client.browse(host, path);
+          if (path !== "/srv/app") return view;
+          return new Promise<typeof view>((resolve) => held.set(path, () => resolve(view)));
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => held.size).toBe(1);
+    // Nothing is selected while the folder is still opening, and a path
+    // typed meanwhile is kept when it lands.
+    await expect.element(pathField()).toHaveValue("");
+    await pathField().fill("/srv/typed");
+    held.get("/srv/app")?.();
+    await expect.element(folders("/srv/app")).toBeVisible();
+    await expect.element(pathField()).toHaveValue("/srv/typed");
+  });
+
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
     const { app } = await setup({
       wrap: (client) => ({
@@ -723,12 +810,16 @@ describe("ProjectDialog", () => {
       }),
     });
     await open(app, { kind: "add", host: null });
-    await option("code").dblClick();
+    // From the keyboard: a click would select the folder before it opens.
+    option("code").element().focus();
+    await userEvent.keyboard("{Enter}");
     await expect
       .element(page.getByRole("alert"))
       .toHaveTextContent("Cannot open /home/me/code: permission denied");
     await expect.element(folders("/home/me")).toBeVisible();
     await expect.element(option("code")).toHaveAttribute("aria-disabled", "true");
+    // The folder that was refused is not left in the field.
+    await expect.element(pathField()).toHaveValue("");
   });
 
   it("shows the first 5 000 folders of a huge folder and counts the rest", async () => {
