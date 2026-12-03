@@ -1453,7 +1453,8 @@ export class TerminalController {
           if (lost && reconnects(this.spec)) {
             this.#lost();
           } else {
-            this.#setStatus({ kind: "exited", code, ...(lost ? { lost: true } : {}) });
+            const hostLinkLost = lost && (this.spec.kind === "mosh" || this.spec.kind === "tmux");
+            this.#setStatus({ kind: "exited", code, ...(hostLinkLost ? { lost: true } : {}) });
           }
         },
       })
