@@ -2236,6 +2236,32 @@ export function sessionHost(
   return undefined;
 }
 
+/**
+ * The folder of the project a pane's session runs in, for the prod guard's
+ * question. A shell of This computer records its project; a saved host's
+ * session is in the tab's project only when the tab is placed on that
+ * host. Any other pane has no project, and the tab's is never borrowed:
+ * a split can hold panes of other projects. O(P).
+ */
+export function paneProjectPath(
+  spec: SessionSpec | undefined,
+  tab: { readonly host: string | null; readonly project: string },
+  projects: readonly ProjectView[],
+): string | undefined {
+  let host: string | null;
+  let id: string;
+  if (spec?.kind === "local") {
+    host = null;
+    id = spec.project;
+  } else {
+    const saved = savedHostId(spec);
+    if (saved === undefined || saved !== tab.host) return undefined;
+    host = saved;
+    id = tab.project;
+  }
+  return projects.find((p) => p.host === host && p.id === id)?.path || undefined;
+}
+
 /** A restored pane that opens nothing and says why. */
 function unavailablePane(label: string, message: string, saved: PaneLaunchSpec): SessionSpec {
   return { kind: "unavailable", label, message, saved };
