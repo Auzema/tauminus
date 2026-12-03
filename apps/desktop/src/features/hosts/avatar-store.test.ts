@@ -198,6 +198,69 @@ describe("AvatarStore", () => {
     expect(store.snapshot("a", "/").image).toBeUndefined();
     await image(PNG);
     expect(store.snapshot("a", "/")).toMatchObject({ forge: { owner: "kat" }, image: PNG });
+    // No project names octo now: its image is gone.
+    expect(store.held().images).toBe(1);
+  });
+
+  it("keeps only the listed projects and paths, and the images they name", async () => {
+    const { client, forge, image } = held();
+    const store = new AvatarStore(client);
+    store.setEnabled(true);
+    store.request("a", "/w/a");
+    store.request("b", "/w/b");
+    await forge(OCTO);
+    await forge(github("kat"));
+    await image(PNG);
+    await image(PNG);
+    store.snapshot("a", "/w/a");
+    store.snapshot("b", "/w/b");
+    expect(store.held()).toEqual({ forges: 2, images: 2, snapshots: 2 });
+    // Project a moved to another folder: its old path and octo go.
+    store.retain([
+      { id: "a", path: "/w/a2" },
+      { id: "b", path: "/w/b" },
+    ]);
+    expect(store.held()).toEqual({ forges: 1, images: 1, snapshots: 1 });
+    expect(store.snapshot("b", "/w/b")).toMatchObject({ forge: { owner: "kat" }, image: PNG });
+    // b was removed.
+    store.retain([{ id: "a", path: "/w/a2" }]);
+    expect(store.held()).toEqual({ forges: 0, images: 0, snapshots: 0 });
+  });
+
+  it("stays at one entry per listed project over many path edits", async () => {
+    const { client, forge, image } = held();
+    const store = new AvatarStore(client);
+    store.setEnabled(true);
+    for (let i = 0; i < 50; i += 1) {
+      const path = `/w/a${i}`;
+      store.request("a", path);
+      store.snapshot("a", path);
+      // oxlint-disable-next-line no-await-in-loop -- each answer is released in turn
+      await forge(github(`owner${i}`));
+      // oxlint-disable-next-line no-await-in-loop -- each answer is released in turn
+      await image(PNG);
+      store.retain([{ id: "a", path }]);
+      expect(store.held()).toEqual({ forges: 1, images: 1, snapshots: 1 });
+    }
+  });
+
+  it("asks no image for a project dropped while its forge was asked", async () => {
+    const { client, owners, forges, forge } = held();
+    const store = new AvatarStore(client);
+    store.setEnabled(true);
+    store.request("a", "/w/a");
+    store.request("b", "/w/b");
+    for (let i = 0; i < AVATAR_REQUESTS; i += 1) store.request(`q${i}`, "/");
+    // a, b, q0 and q1 are asked; q2 and q3 wait in the queue.
+    store.retain([{ id: "b", path: "/w/b" }]);
+    await forge(OCTO);
+    expect(owners).toEqual([]);
+    expect(store.held()).toEqual({ forges: 1, images: 0, snapshots: 0 });
+    // b, q0 and q1 answer; the queued q2 and q3 were dropped and are not sent.
+    await forge(NONE);
+    await forge(NONE);
+    await forge(NONE);
+    expect(forges).toEqual(["a", "b", "q0", "q1"]);
   });
 
   it("asks again after the answer went stale", async () => {

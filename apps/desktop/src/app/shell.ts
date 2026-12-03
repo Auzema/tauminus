@@ -352,6 +352,12 @@ export class AppShell {
     this.hosts = new HostsStore(options.hosts);
     this.projects = new ProjectsStore(options.projects);
     this.avatars = new AvatarStore(options.projects);
+    // Each list the backend sends drops the avatars of projects and paths
+    // it no longer has. A list that failed shows Home only and keeps them.
+    this.projects.subscribe(() => {
+      const { status, projects } = this.projects.getSnapshot();
+      if (status === "ready") this.avatars.retain(projects);
+    });
     this.tree = new TreeState(options.layout, (message) => this.hosts.notify(message));
     this.localOs = localOsOf(options.userAgent);
     this.vault = new VaultStore(options.vault, undefined, options.storage);

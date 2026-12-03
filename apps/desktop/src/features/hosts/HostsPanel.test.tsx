@@ -371,6 +371,23 @@ describe("HostsPanel", () => {
       .toBeVisible();
   });
 
+  it("drops a removed project's avatar from the store", async () => {
+    const { app, api } = await setup({
+      repo: { forge: "github", owner: "octo" },
+      avatars: { octo: PNG },
+    });
+    await show(app);
+    const row = item("api");
+    await expect
+      .poll(() => row.element().querySelector("[data-avatar]")?.getAttribute("data-avatar"))
+      .toBe("loaded");
+    const before = app.avatars.held();
+    expect(before.images).toBe(1);
+    await app.projects.remove(api.id);
+    await expect.poll(() => app.avatars.held().images).toBe(0);
+    expect(app.avatars.held().forges).toBe(before.forges - 1);
+  });
+
   it("preserves project tabs when removal fails", async () => {
     const { app, api } = await setup({
       remove: () => Promise.reject(new Error("Workspace could not be saved")),
