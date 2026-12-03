@@ -1732,8 +1732,9 @@ fn skip_options(args: &[Word], values: &[&str]) -> usize {
         let last = (!text.starts_with("--") && text.len() > 2)
             .then(|| text.chars().last().map(|c| format!("-{c}")))
             .flatten();
-        let takes_value =
-            values.contains(&text) || last.is_some_and(|last| values.contains(&last.as_str()));
+        let takes_value = values.contains(&text)
+            || long_option_before_value(text, values)
+            || last.is_some_and(|last| values.contains(&last.as_str()));
         at += if takes_value { 2 } else { 1 };
     }
     at
@@ -1744,9 +1745,22 @@ fn subcommand<'a>(args: &'a [Word], values: &[&str]) -> Option<&'a Word> {
 }
 
 /// The value of an option given as `-c value`, `--command value`, or
-/// `--command=value`.
+/// `--command=value`, with the long name abbreviated or not (`--comm`).
 fn option_value(args: &[Word], names: &[&str], joined: &str) -> Option<Word> {
     for (at, word) in args.iter().enumerate() {
+        let long = word.text.starts_with("--")
+            && names
+                .iter()
+                .any(|n| n.starts_with("--") && long_option(&word.text, n));
+        if long {
+            return match word.text.split_once('=') {
+                Some((_, value)) => Some(Word {
+                    text: value.to_owned(),
+                    ..word.clone()
+                }),
+                None => args.get(at + 1).cloned(),
+            };
+        }
         if names.contains(&word.text.as_str()) {
             return args.get(at + 1).cloned();
         }
@@ -1811,7 +1825,7 @@ fn rm_recursive(args: &[Word]) -> bool {
         if word.split || word.history || leads_with_expansion(word) {
             return true;
         }
-        if long_option(text, "--recursive", 3) || long_option(text, "--no-preserve-root", 4) {
+        if long_option(text, "--recursive") || long_option(text, "--no-preserve-root") {
             return true;
         }
         if text.starts_with('-')
@@ -1829,10 +1843,10 @@ fn opens_permissions(args: &[Word]) -> bool {
     let mut root = false;
     for word in args {
         let text = word.text.as_str();
-        if long_option(text, "--no-preserve-root", 4) {
+        if long_option(text, "--no-preserve-root") {
             return true;
         }
-        if long_option(text, "--recursive", 5)
+        if long_option(text, "--recursive")
             || (text.len() > 1
                 && text.starts_with('-')
                 && !text.starts_with("--")
@@ -1850,10 +1864,30 @@ fn opens_permissions(args: &[Word]) -> bool {
     recursive && root
 }
 
-/// `text` abbreviates `option` as GNU getopt allows, with at least `min`
-/// characters: `--recur` is `--recursive`.
-fn long_option(text: &str, option: &str, min: usize) -> bool {
-    text.len() >= min && option.starts_with(text.split('=').next().unwrap_or(text))
+/// Whether `text` names the long option `option` (`--symbolic`) as GNU
+/// `getopt_long` reads it: the whole name or any prefix of it (`--symb`),
+/// then nothing or `=value`, in either case. A prefix counts even when the
+/// command finds it ambiguous among its own options: that line fails to
+/// run, so counting it only asks more. Every check of a long option goes
+/// through here. O(|option|).
+fn long_option(text: &str, option: &str) -> bool {
+    let (Some(name), Some(option)) = (text.strip_prefix("--"), option.strip_prefix("--")) else {
+        return false;
+    };
+    let name = name.split('=').next().unwrap_or(name);
+    !name.is_empty()
+        && option
+            .get(..name.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(name))
+}
+
+/// Whether `text` is one of the long options in `options` given without
+/// `=value`, so its value is the next word.
+fn long_option_before_value(text: &str, options: &[&str]) -> bool {
+    !text.contains('=')
+        && options
+            .iter()
+            .any(|o| o.starts_with("--") && long_option(text, o))
 }
 
 /// `/`, `/*`, or a directory right under it such as `/etc`.
@@ -2050,8 +2084,8 @@ fn git_reads(words: &[Word]) -> bool {
         };
         match word.text.as_str() {
             "-C" | "--git-dir" | "--work-tree" | "--namespace" => at += 2,
-            "-c" | "--exec-path" => return false,
-            text if text.starts_with("--config-env") || text.starts_with("--exec-path") => {
+            "-c" => return false,
+            text if long_option(text, "--config-env") || long_option(text, "--exec-path") => {
                 return false;
             }
             text if text.starts_with('-') => at += 1,
@@ -2060,9 +2094,9 @@ fn git_reads(words: &[Word]) -> bool {
     };
     GIT_READERS.contains(&sub)
         && !words[at + 1..].iter().any(|w| {
-            w.text.starts_with("--output")
+            long_option(&w.text, "--output")
                 || (sub == "grep"
-                    && (w.text.starts_with("-O") || w.text.starts_with("--open-files-in-pager")))
+                    && (w.text.starts_with("-O") || long_option(&w.text, "--open-files-in-pager")))
         })
 }
 
@@ -2074,12 +2108,10 @@ fn tar_extracts(words: &[Word]) -> bool {
     words.iter().enumerate().skip(1).any(|(at, w)| {
         let text = w.text.as_str();
         w.opaque()
-            || match text.strip_prefix("--") {
-                Some(long) => {
-                    let long = long.split('=').next().unwrap_or(long);
-                    !long.is_empty() && ("extract".starts_with(long) || "get".starts_with(long))
-                }
-                None => (text.starts_with('-') || at == 1) && text.contains('x'),
+            || if text.starts_with("--") {
+                long_option(text, "--extract") || long_option(text, "--get")
+            } else {
+                (text.starts_with('-') || at == 1) && text.contains('x')
             }
     })
 }
@@ -2090,11 +2122,18 @@ fn tar_extracts(words: &[Word]) -> bool {
 fn zip_reads(words: &[Word]) -> bool {
     !words.iter().skip(1).any(|w| {
         let text = w.text.as_str();
-        match text.strip_prefix("--") {
-            Some(long) => ["move", "test", "unzip-command", "temp-path", "output-file"]
-                .iter()
-                .any(|o| long.starts_with(o)),
-            None => text.starts_with('-') && text.contains(['m', 'T', 'b', 'O']),
+        if text.starts_with("--") {
+            [
+                "--move",
+                "--test",
+                "--unzip-command",
+                "--temp-path",
+                "--output-file",
+            ]
+            .iter()
+            .any(|o| long_option(text, o))
+        } else {
+            text.starts_with('-') && text.contains(['m', 'T', 'b', 'O'])
         }
     })
 }
@@ -2132,11 +2171,6 @@ fn scp_reads(words: &[Word]) -> bool {
 /// such as `tree -o`, `less -o` or `rg --pre`. O(L).
 fn reads(name: &str, words: &[Word]) -> bool {
     let args = || words.iter().skip(1).map(|w| w.text.as_str());
-    let long = |w: &str, name: &str| {
-        w.strip_prefix("--")
-            .and_then(|o| o.split('=').next())
-            .is_some_and(|o| !o.is_empty() && name.starts_with(&o.to_ascii_lowercase()))
-    };
     let short = |w: &str, letters: &[char]| {
         w.starts_with('-') && !w.starts_with("--") && w[1..].contains(letters)
     };
@@ -2146,12 +2180,12 @@ fn reads(name: &str, words: &[Word]) -> bool {
     READERS.contains(&name)
         && !match name {
             "find" => !find_reads(words),
-            "tree" => args().any(|w| short(w, &['o']) || long(w, "output")),
+            "tree" => args().any(|w| short(w, &['o']) || long_option(w, "--output")),
             // `+` runs less commands at start, such as `!` or `s`.
-            "less" => {
-                args().any(|w| short(w, &['o', 'O']) || long(w, "log-file") || w.starts_with('+'))
-            }
-            "rg" => args().any(|w| long(w, "pre")),
+            "less" => args().any(|w| {
+                short(w, &['o', 'O']) || long_option(w, "--log-file") || w.starts_with('+')
+            }),
+            "rg" => args().any(|w| long_option(w, "--pre")),
             _ => false,
         }
 }
@@ -2176,7 +2210,7 @@ fn feeds(words: &[Word]) -> bool {
 fn links(name: &str, args: &[Word]) -> bool {
     let symbolic = |long: &str| {
         args.iter().any(|w| {
-            w.text == long
+            long_option(&w.text, long)
                 || (w.text.starts_with('-') && !w.text.starts_with("--") && w.text.contains('s'))
         })
     };
@@ -2193,6 +2227,7 @@ fn links(name: &str, args: &[Word]) -> bool {
 /// their letters (`cp -rt ~`, `tar -xC ~`, `unzip -od ~`).
 fn takes_destination(option: &str) -> bool {
     DESTINATIONS.contains(&option)
+        || long_option_before_value(option, DESTINATIONS)
         || option.len() > 2
             && option.starts_with('-')
             && option[1..].bytes().all(|b| b.is_ascii_alphabetic())
@@ -2241,7 +2276,8 @@ fn home_use(name: &str, recursive: bool, last: bool, operand: bool) -> bool {
 /// cluster, `--recursive` or `--archive`. O(L).
 fn recursive(words: &[Word]) -> bool {
     words.iter().skip(1).any(|w| {
-        matches!(w.text.as_str(), "--recursive" | "--archive")
+        long_option(&w.text, "--recursive")
+            || long_option(&w.text, "--archive")
             || (w.text.starts_with('-')
                 && !w.text.starts_with("--")
                 && w.text.contains(['r', 'R', 'a']))

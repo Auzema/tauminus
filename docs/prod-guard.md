@@ -130,7 +130,9 @@ character. They match the command as it would run, with quotes removed and
   match text and do not resolve symbolic links: `/tmp/build/x` may be a
   link to `/`. On a line that makes a link or moves a file (`ln -s`,
   `cp -s`, `mv`) no allow pattern applies, but a link made earlier still
-  leads where it points.
+  leads where it points. Long options count in any abbreviated form GNU
+  tools accept, such as `ln --symb` for `ln --symbolic`, and in any letter
+  case.
 
 Patterns from the host and every group above it add up, at most 100 of each
 kind per host or group. Removing a group whose patterns would push a member

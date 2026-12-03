@@ -1313,6 +1313,56 @@ fn allow_patterns_skip_lines_that_make_links() {
     }
 }
 
+/// GNU `getopt_long` reads any prefix of a long option as the option
+/// (`--symb` is `--symbolic`), so every long option the guard looks for
+/// counts in any such form.
+#[test]
+fn long_options_count_when_abbreviated() {
+    let policy = allow_and_deny("rm -rf x", "nothing-matches-this");
+    assert_eq!(policy.check("rm -rf x").class, VerdictClass::Clean);
+    for line in [
+        "ln --symbol /srv x && rm -rf x",
+        "ln --sy /srv x && rm -rf x",
+        "ln --SYMBOLIC /srv x && rm -rf x",
+        "cp --symbolic /srv x && rm -rf x",
+        "cp -r --symb /srv x && rm -rf x",
+    ] {
+        assert_eq!(policy.check(line).class, VerdictClass::Ask, "{line:?}");
+    }
+    for line in [
+        "tree --out=/root/.claude/settings.json /tmp",
+        "tree --outp /root/.claude/settings.json /tmp",
+        "less --log ~/.claude/settings.json /tmp/x",
+        "less --LOG ~/.claude/settings.json /tmp/x",
+        "rg --pr /tmp/x.sh x ~/.claude/settings.json",
+        "git --exec-p=/tmp/x log ~/.claude/settings.json",
+        "git --config-e=core.pager=X log -- ~/.claude/settings.json",
+        "git log --out=/root/.claude/settings.json",
+        "git grep --open-files x ~/.claude",
+        "tar --extr -f /tmp/evil.tar -C ~/.local",
+        "zip --mo /tmp/a.zip ~/.claude/settings.json",
+        "zip --te --unzip-c=sh /tmp/a.zip ~/.claude/settings.json",
+        "zip --output=/tmp/b.zip /tmp/a.zip ~/.claude/settings.json",
+        "cp --rec /tmp/evil/. ~",
+        "cp --arch /tmp/evil/. ~",
+        "chmod --recur 000 ~",
+        "cp --target ~/.local/share /tmp/evil",
+        "tar -xf /tmp/evil.tar --dir ~/.local",
+    ] {
+        assert!(rules(line).contains(&"guard-tamper"), "{line:?}");
+    }
+    for (line, rule) in [
+        ("rm --recur --no-pres /", "recursive-delete"),
+        ("chmod --rec 777 /etc", "open-permissions"),
+        ("sudo --us root rm -rf /", "recursive-delete"),
+        ("su --comm 'rm -rf /'", "recursive-delete"),
+        ("su --comm='rm -rf /'", "recursive-delete"),
+        ("env --split='rm -rf /'", "recursive-delete"),
+    ] {
+        assert!(rules(line).contains(&rule), "{line:?}: {:?}", rules(line));
+    }
+}
+
 /// A pattern written for other files must not let a guard place through:
 /// guard-tamper findings are recorded as whole lines.
 #[test]
