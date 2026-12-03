@@ -338,6 +338,8 @@ fn list_dir(path: &Path, cap: usize, links: &Links) -> Result<FolderScan, Folder
             } else {
                 (links.access)(&full)
             },
+            // The operating system answered, so there is nothing to guess.
+            likely_denied: None,
         });
     }
     Ok(scan)

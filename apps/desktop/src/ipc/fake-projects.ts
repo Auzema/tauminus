@@ -39,6 +39,8 @@ export interface FakeFolder {
   path: string;
   /** Absent: it exists and can be listed. */
   problem?: Exclude<ProblemKind, "unreachable"> | undefined;
+  /** Its listing carries a mode-bit hint of no access although the check allows it (an ACL). */
+  modeHint?: boolean | undefined;
 }
 
 export interface FakeRepo {
@@ -454,16 +456,29 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
         name,
         path: child,
         link: false,
-        // As the backend: only a POSIX listing of a host whose account is
-        // known can say who may open a folder; any other leaves rows unmarked.
+        // As the backend: This computer's operating system says who may open
+        // a folder, so a refused one is shown denied. A saved host's mode bits
+        // are only a hint (`likelyDenied`), given when its account is known;
+        // a hint can also be set on a folder that opens (`modeHint`), as an
+        // ACL grants what the bits do not. Windows leaves rows unmarked.
         denied:
-          own && f.problem === "unreadable" && family === "posix" && !blind.has(host ?? "")
+          own && f.problem === "unreadable" && family === "posix" && host === null
             ? "permission denied"
+            : null,
+        likelyDenied:
+          own &&
+          family === "posix" &&
+          host !== null &&
+          !blind.has(host) &&
+          (f.problem === "unreadable" || f.modeHint === true)
+            ? "the mode bits hint no access"
             : null,
         project: projects.get(key(family, child)) ?? null,
       };
       const known = found.get(key(family, child));
-      if (known === undefined || entry.denied !== null) found.set(key(family, child), entry);
+      if (known === undefined || entry.denied !== null || entry.likelyDenied !== null) {
+        found.set(key(family, child), entry);
+      }
     }
     const sorted = [...found.values()].toSorted((a, b) => {
       const [x, y] = [a.name.toLowerCase(), b.name.toLowerCase()];

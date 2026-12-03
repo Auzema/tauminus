@@ -1603,8 +1603,14 @@ pub struct SubFolder {
     pub exact_name: bool,
     /// A symbolic link that resolves to a folder.
     pub link: bool,
-    /// Why the account cannot open it, when the host says so up front.
+    /// Why the account cannot open it, when the host's own answer says so up
+    /// front (the operating system on This computer). Such a folder is shown
+    /// locked and is not picked or opened.
     pub denied: Option<String>,
+    /// Why it probably cannot be opened, from the mode bits alone. A hint:
+    /// an ACL or a group the account has that was not read can grant what the
+    /// bits do not, so the row stays usable and the live check decides.
+    pub likely_denied: Option<String>,
 }
 
 impl SubFolder {
@@ -1615,6 +1621,7 @@ impl SubFolder {
             exact_name: true,
             link: false,
             denied: None,
+            likely_denied: None,
         }
     }
 }

@@ -463,7 +463,7 @@ describe("fake folder browsing", () => {
       homes: { web: "/srv" },
     });
 
-  it("lists the folders one level down, marks projects and denied ones, and starts at home", async () => {
+  it("lists the folders one level down, marks projects and hints, and starts at home", async () => {
     const client = make();
     await client.add({ host: "web", path: "/srv/api", name: "API" });
     const view = await client.browse("web", null);
@@ -473,10 +473,13 @@ describe("fake folder browsing", () => {
       { name: "/", path: "/" },
       { name: "srv", path: "/srv" },
     ]);
-    expect(view.folders.map((f) => [f.name, f.denied, f.project?.name ?? null])).toEqual([
-      ["api", null, "API"],
-      ["root", "permission denied", null],
-      ["web", null, null],
+    // A saved host's mode bits are only a hint: nothing is denied up front.
+    expect(
+      view.folders.map((f) => [f.name, f.denied, f.likelyDenied, f.project?.name ?? null]),
+    ).toEqual([
+      ["api", null, null, "API"],
+      ["root", null, "the mode bits hint no access", null],
+      ["web", null, null, null],
     ]);
     expect(client.browsed()).toEqual(["web:/srv"]);
   });

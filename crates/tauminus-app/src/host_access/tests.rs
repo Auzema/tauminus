@@ -2391,7 +2391,7 @@ async fn a_connection_is_held_while_used_and_let_go_when_idle() {
 }
 
 #[tokio::test]
-async fn a_remote_listing_marks_the_folders_the_account_cannot_open() {
+async fn a_remote_listing_hints_at_the_folders_the_account_probably_cannot_open() {
     let r = connected().await;
     r.entries(
         "/srv",
@@ -2423,14 +2423,16 @@ async fn a_remote_listing_marks_the_folders_the_account_cannot_open() {
         .list(&r.web, &path(OsFamily::Posix, "/srv"))
         .await
         .unwrap();
-    let mut denied: Vec<_> = scan
+    let mut hinted: Vec<_> = scan
         .folders
         .iter()
-        .filter(|f| f.denied.is_some())
+        .filter(|f| f.likely_denied.is_some())
         .map(|f| f.name.as_str())
         .collect();
-    denied.sort_unstable();
-    assert_eq!(denied, ["other-team", "root-only", "to-root-only"]);
+    hinted.sort_unstable();
+    assert_eq!(hinted, ["other-team", "root-only", "to-root-only"]);
+    // The bits are only a hint: nothing is reported as denied.
+    assert!(scan.folders.iter().all(|f| f.denied.is_none()));
     // The account is asked once per connection.
     r.hosts
         .list(&r.web, &path(OsFamily::Posix, "/srv"))
@@ -2482,7 +2484,11 @@ async fn a_later_login_as_another_account_is_asked_again_after_the_idle_drop() {
     r.hosts.connect(&r.web, Arc::new(NoPrompts)).await.unwrap();
     let srv = path(OsFamily::Posix, "/srv");
     let scan = r.hosts.list(&r.web, &srv).await.unwrap();
-    assert!(scan.folders[0].denied.is_some(), "uid 1000 cannot open it");
+    assert!(
+        scan.folders[0].likely_denied.is_some(),
+        "uid 1000 probably cannot open it"
+    );
+    assert_eq!(scan.folders[0].denied, None, "the bits alone deny nothing");
     // The held connection is let go; the next login is uid 2000.
     tokio::time::sleep(HOLD_IDLE + Duration::from_secs(1)).await;
     assert!(r.hosts.held.lock().unwrap().is_empty());
@@ -2492,7 +2498,7 @@ async fn a_later_login_as_another_account_is_asked_again_after_the_idle_drop() {
     r.hosts.connect(&r.web, Arc::new(NoPrompts)).await.unwrap();
     let scan = r.hosts.list(&r.web, &srv).await.unwrap();
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 2);
-    assert_eq!(scan.folders[0].denied, None, "uid 2000 owns it");
+    assert_eq!(scan.folders[0].likely_denied, None, "uid 2000 owns it");
     let asked = |c: &FakeConn| {
         c.commands
             .lock()
@@ -2534,6 +2540,7 @@ async fn an_account_that_runs_no_commands_sees_no_folder_marked() {
         .await
         .unwrap();
     assert_eq!(scan.folders[0].denied, None);
+    assert_eq!(scan.folders[0].likely_denied, None);
     // The parent lists, the child refuses: only asking the child says so,
     // which is why the dialog asks before it picks a row.
     r.dir("/srv/root-only");
@@ -2548,6 +2555,59 @@ async fn an_account_that_runs_no_commands_sees_no_folder_marked() {
             .probe(&r.web, &path(OsFamily::Posix, "/srv/root-only"))
             .await,
         Err(FolderProblem::Unreadable(why)) if why.contains("Permission denied")
+    ));
+}
+
+#[tokio::test]
+async fn mode_bits_that_deny_do_not_lock_a_folder_the_live_check_allows() {
+    // A named-user ACL grants the account what the mode bits do not: the
+    // folder is owned by root, mode 0700, and the account is in no group of it.
+    let r = connected().await;
+    r.entries("/srv", &[("acl", EntryKind::Dir)]);
+    r.conn
+        .sftp
+        .perms
+        .lock()
+        .unwrap()
+        .insert("/srv/acl".to_owned(), (0o700, 0, 0));
+    r.dir("/srv/acl");
+    r.reply("id -u", Reply::Out("1000\n1000\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:ok\n", 0));
+    let scan = r
+        .hosts
+        .list(&r.web, &path(OsFamily::Posix, "/srv"))
+        .await
+        .unwrap();
+    // A hint only: the row is not reported denied.
+    assert_eq!(scan.folders[0].denied, None);
+    assert!(scan.folders[0].likely_denied.is_some());
+    // The live check allows it.
+    assert_eq!(probe_posix(&r, "/srv/acl").await, Ok(()));
+}
+
+#[tokio::test]
+async fn a_live_refusal_decides_even_when_the_mode_bits_allow() {
+    let r = connected().await;
+    r.entries("/srv", &[("shut", EntryKind::Dir)]);
+    r.conn
+        .sftp
+        .perms
+        .lock()
+        .unwrap()
+        .insert("/srv/shut".to_owned(), (0o755, 0, 0));
+    r.dir("/srv/shut");
+    r.reply("id -u", Reply::Out("1000\n1000\n", 0));
+    r.reply("cd --", Reply::Out("tauminus-folder-check:no-search\n", 0));
+    let scan = r
+        .hosts
+        .list(&r.web, &path(OsFamily::Posix, "/srv"))
+        .await
+        .unwrap();
+    assert_eq!(scan.folders[0].denied, None);
+    assert_eq!(scan.folders[0].likely_denied, None);
+    assert!(matches!(
+        probe_posix(&r, "/srv/shut").await,
+        Err(FolderProblem::Unreadable(_))
     ));
 }
 

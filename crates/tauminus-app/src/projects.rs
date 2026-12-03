@@ -136,8 +136,12 @@ pub struct BrowsedFolder {
     /// why.
     pub path: Option<HostPath>,
     pub link: bool,
-    /// Why it cannot be opened or chosen, when known before trying.
+    /// Why it cannot be opened or chosen, when the host's own answer says so
+    /// before trying.
     pub denied: Option<String>,
+    /// Why it probably cannot be opened, from mode bits alone: a hint. The
+    /// folder stays usable; the check when it is picked decides.
+    pub likely_denied: Option<String>,
     pub project: Option<ProjectMark>,
 }
 
@@ -453,12 +457,14 @@ impl Projects {
                 Ok(p) => (Some(p), found.denied),
                 Err(why) => (None, Some(why)),
             };
+            let likely_denied = found.likely_denied;
             folders.push(BrowsedFolder {
                 project: at.as_ref().and_then(|p| projects.get(p).cloned()),
                 name: found.name,
                 path: at,
                 link: found.link,
                 denied,
+                likely_denied,
             });
         }
         Browse {

@@ -102,6 +102,7 @@ fn a_browse_view_names_each_crumb_and_counts_what_is_not_shown() {
                 path: Some(at(r"C:\Work\App")),
                 link: true,
                 denied: None,
+                likely_denied: Some("the mode bits hint no access".into()),
                 project: Some(mark),
             },
             BrowsedFolder {
@@ -109,6 +110,7 @@ fn a_browse_view_names_each_crumb_and_counts_what_is_not_shown() {
                 path: None,
                 link: false,
                 denied: Some("not text".into()),
+                likely_denied: None,
                 project: None,
             },
         ],
@@ -134,6 +136,11 @@ fn a_browse_view_names_each_crumb_and_counts_what_is_not_shown() {
     );
     assert_eq!(view.folders[0].project.as_ref().unwrap().id, "p1");
     assert!(view.folders[0].link);
+    assert_eq!(
+        view.folders[0].likely_denied.as_deref(),
+        Some("the mode bits hint no access")
+    );
+    assert_eq!(view.folders[0].denied, None);
     assert_eq!(view.folders[1].path, None);
     assert_eq!(view.more, 12);
     assert!(!view.complete);

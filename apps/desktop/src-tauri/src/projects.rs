@@ -214,6 +214,9 @@ pub(crate) struct FolderView {
     pub(crate) path: Option<String>,
     pub(crate) link: bool,
     pub(crate) denied: Option<String>,
+    /// Why it probably cannot be opened, from mode bits alone. A hint: the
+    /// folder stays usable and the check when it is picked decides.
+    pub(crate) likely_denied: Option<String>,
     pub(crate) project: Option<ProjectMarkView>,
 }
 
@@ -374,6 +377,7 @@ fn folder_view(folder: &BrowsedFolder) -> FolderView {
         path: folder.path.as_ref().map(|p| p.as_str().to_owned()),
         link: folder.link,
         denied: folder.denied.clone(),
+        likely_denied: folder.likely_denied.clone(),
         project: folder.project.as_ref().map(mark_view),
     }
 }

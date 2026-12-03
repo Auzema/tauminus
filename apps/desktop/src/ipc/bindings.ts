@@ -983,6 +983,11 @@ export type FolderView = {
 	path: string | null,
 	link: boolean,
 	denied: string | null,
+	/**
+	 *  Why it probably cannot be opened, from mode bits alone. A hint: the
+	 *  folder stays usable and the check when it is picked decides.
+	 */
+	likelyDenied: string | null,
 	project: ProjectMarkView | null,
 };
 

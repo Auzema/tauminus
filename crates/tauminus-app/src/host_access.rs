@@ -687,15 +687,20 @@ fn sub_folder(entry: &RemoteEntry, link: bool, account: Option<&Account>) -> Sub
         exact_name: !entry.name.contains('\u{fffd}'),
         name: entry.name.clone(),
         link,
-        denied: account.and_then(|a| denied_by_mode(entry, a)),
+        // The mode bits are a hint, never a denial: see `denied_by_mode`.
+        denied: None,
+        likely_denied: account.and_then(|a| denied_by_mode(entry, a)),
     }
 }
 
-/// Why `account` cannot open a folder, from its mode bits and owner: it
-/// needs read to list and search to enter. `None` when it may, or when the
-/// server sent no mode or owner. Root may open any folder. An ACL can
-/// grant or deny more than the bits say; the check when the folder is
-/// picked still has the last word.
+/// Why `account` probably cannot open a folder, from its mode bits and
+/// owner: it needs read to list and search to enter. `None` when it may, or
+/// when the server sent no mode or owner. Root may open any folder.
+///
+/// This is a hint and is never reported as a denial. A named-user ACL, or a
+/// supplementary group of the account that `id -G` did not give, can grant
+/// what the bits do not. Only the live check (the shell marker or the SFTP
+/// open) when the folder is picked has the last word.
 fn denied_by_mode(entry: &RemoteEntry, account: &Account) -> Option<String> {
     let (Some(mode), Some(owner), Some(group)) = (entry.mode, entry.owner, entry.group) else {
         return None;
