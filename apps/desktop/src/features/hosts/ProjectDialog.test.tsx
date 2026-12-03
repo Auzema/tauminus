@@ -1312,6 +1312,45 @@ describe("ProjectDialog", () => {
     expect(projects.prompts()).toEqual([{ kind: "password", endpoint: `ops@${db}` }]);
   });
 
+  it("lists the folders in the browser mounted by the time the login succeeds", async () => {
+    const gate = gated();
+    let calls = 0;
+    const { app, web } = await setup({
+      second: true,
+      password: true,
+      wrap: (client) => ({
+        ...client,
+        // The first login (web's) reaches its question only when released.
+        connect: async (host, onPrompt) => {
+          calls += 1;
+          if (calls === 1) await gate.promise;
+          return client.connect(host, onPrompt);
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(page.getByText(/^Cannot browse folders on web: /u)).toBeVisible();
+    await page.getByRole("button", { name: "Reconnect" }).click();
+    await expect.element(page.getByText("Connecting to web…")).toBeVisible();
+    // Away to db and back to web before web's question arrives: the browser
+    // that started the login is gone, and a new one lists web.
+    await page.getByRole("button", { name: "Host" }).click();
+    await page.getByRole("option", { name: "db" }).click();
+    await expect.element(page.getByText(/^Cannot browse folders on db: /u)).toBeVisible();
+    await page.getByRole("button", { name: "Host" }).click();
+    await page.getByRole("option", { name: "web" }).click();
+    await expect.element(page.getByText("Connecting to web…")).toBeVisible();
+    gate.resolve();
+    const password = page.getByLabelText("Password", { exact: true });
+    await expect.element(password).toBeVisible();
+    await password.fill("secret");
+    await userEvent.keyboard("{Enter}");
+    // The login belongs to web, not to the browser that asked: the browser
+    // now mounted lists again, with no second Reconnect.
+    await expect.element(folders("/srv")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+  });
+
   it("offers Reconnect while the first listing is still loading when the host disconnects", async () => {
     const { app, web, projects } = await setup({
       wrap: (client) => ({

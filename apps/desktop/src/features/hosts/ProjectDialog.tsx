@@ -41,6 +41,7 @@ import {
   errorField,
 } from "@/ipc/index.ts";
 
+import { HostLinks, NO_LINK, relistFor } from "./host-links.ts";
 import { THIS_COMPUTER } from "./host-nodes.ts";
 import { messageOf } from "./hosts-store.ts";
 import { PickController } from "./project-pick-controller.ts";
@@ -244,8 +245,7 @@ function FolderDialog({
   // another host's attempt running (its question waits, parked, until that
   // host is selected again); a newer attempt on the same host replaces the
   // older one, which is declined.
-  const attemptCount = useRef(0);
-  const latest = useRef(new Map<string, number>());
+  const [links] = useState(() => new HostLinks());
   const [asking, setAsking] = useState<readonly Asking[]>([]);
   const prompt = asking.find((open) => open.host === host);
   // Open questions of every attempt, to decline them all when the dialog closes.
@@ -318,15 +318,14 @@ function FolderDialog({
             ? "Choose another folder"
             : undefined;
 
-  // Logs in to `to` with its questions shown here; a browse never asks.
+  // Logs in to `to` with its questions shown here; a browse never asks. The
+  // outcome is the host's (`links`): whichever browser is mounted for `to`
+  // reads it, so this does not depend on the one that asked.
   const connect = async (to: string): Promise<void> => {
-    attemptCount.current += 1;
-    const attempt = attemptCount.current;
-    const before = latest.current.get(to);
-    latest.current.set(to, attempt);
+    const { id: attempt, replaced } = links.begin(to);
     // The attempt this one replaces is declined, and its login ends.
-    if (before !== undefined) openAnswers.current.get(before)?.({ kind: "cancel" });
-    const mine = () => latest.current.get(to) === attempt;
+    if (replaced !== undefined) openAnswers.current.get(replaced)?.({ kind: "cancel" });
+    const mine = () => links.isCurrent(to, attempt);
     try {
       await store.connect(
         to,
@@ -351,15 +350,17 @@ function FolderDialog({
             ]);
           }),
       );
-      // A login that finished after a newer attempt, or after the dialog moved
-      // to another host, says nothing about the host the dialog shows now.
-      if (mine() && controller.snapshot().host === to) {
+      // A login that finished after a newer attempt says nothing. Otherwise
+      // the host's epoch moves, and a browser listing under an older one lists
+      // again; the field is told only when the dialog is still on this host.
+      if (links.succeed(to, attempt) && controller.snapshot().host === to) {
         controller.dispatch({ kind: "host", change: { kind: "reconnected" } });
       }
+    } catch (failure) {
+      links.fail(to, attempt, bare(failure));
     } finally {
       openAnswers.current.delete(attempt);
       setAsking((list) => list.filter((open) => open.attempt !== attempt));
-      if (mine()) latest.current.delete(to);
     }
   };
 
@@ -466,6 +467,7 @@ function FolderDialog({
               pick={pick}
               dispatch={controller.dispatch}
               register={controller.onList}
+              links={links}
               connect={host === null ? null : connect}
               offline={disconnected}
               onListed={(view) => setListed(view.family)}
@@ -550,7 +552,6 @@ type Listing =
       readonly kind: "offline";
       readonly at: string | null;
       readonly message: string;
-      readonly connecting?: boolean;
     }
   | { readonly kind: "failed"; readonly at: string | null; readonly message: string };
 
@@ -570,6 +571,7 @@ function FolderBrowser({
   pick,
   dispatch,
   register,
+  links,
   connect,
   offline,
   onListed,
@@ -586,6 +588,8 @@ function FolderBrowser({
   dispatch: (event: PickEvent) => void;
   /** Gives the controller the way to list the folder of a navigation. */
   register: (handler: (token: Token) => void) => void;
+  /** The connection record of each host: its epoch, attempt and last failure. */
+  links: HostLinks;
   /** Logs in to the saved host, asking what it needs; `null` on This computer. */
   connect: ((host: string) => Promise<void>) | null;
   /** Why the path check found the host disconnected, after the folders were listed. */
@@ -596,7 +600,11 @@ function FolderBrowser({
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const asked = useRef(0);
-  const tried = useRef(0);
+  const link = useSyncExternalStore(links.subscribe, () =>
+    host === null ? NO_LINK : links.link(host),
+  );
+  // The epoch this browser's listing was asked under.
+  const listedUnder = useRef(link.epoch);
   const view = listing.kind === "ready" || listing.kind === "loading" ? listing.view : undefined;
 
   const focusRow = (index: number) => {
@@ -672,24 +680,27 @@ function FolderBrowser({
     };
   }, [register]);
 
-  // Logs in with the questions shown, then lists again. Browsing alone
-  // never asks, so a host that needs a password stays offline until this.
-  const reconnect = (at: string | null) => {
+  // The host's login moved on since this browser listed: it lists again, from
+  // the folder it showed. A browser mounted later starts from the epoch it
+  // finds, so it never lists under an older one.
+  const relist = useEffectEvent(() => {
+    const at = listing.kind === "ready" ? listing.view.path : listing.at;
+    go(at);
+  });
+  useEffect(() => {
+    if (!relistFor(listedUnder.current, link.epoch)) return;
+    listedUnder.current = link.epoch;
+    relist();
+  }, [link.epoch]);
+  const connecting = link.attempt !== undefined;
+
+  // Logs in with the questions shown. Browsing alone never asks, so a host
+  // that needs a password stays offline until this. The result is the host's:
+  // a success moves its epoch, and the effect above lists again, in this
+  // browser or in the one mounted by then.
+  const reconnect = () => {
     if (host === null || connect === null) return;
-    const ask = asked.current;
-    tried.current += 1;
-    const attempt = tried.current;
-    setListing({ kind: "offline", at, message: "", connecting: true });
-    connect(host).then(
-      () => {
-        if (ask === asked.current && attempt === tried.current) go(at);
-      },
-      (failure: unknown) => {
-        if (ask === asked.current && attempt === tried.current) {
-          setListing({ kind: "offline", at, message: bare(failure) });
-        }
-      },
-    );
+    void connect(host);
   };
 
   // A host confirmed disconnected, by any source, replaces whatever the
@@ -708,11 +719,11 @@ function FolderBrowser({
       <div className="flex items-center gap-2 rounded-lg border border-line bg-surface-2 p-3 text-muted">
         <Offline className="shrink-0" />
         <p role="alert" className="flex-1">
-          {shown.connecting
+          {connecting
             ? `Connecting to ${hostLabel}…`
-            : `Cannot browse folders on ${hostLabel}: ${shown.message}`}
+            : `Cannot browse folders on ${hostLabel}: ${link.failure ?? shown.message}`}
         </p>
-        <Button size="sm" busy={shown.connecting ?? false} onClick={() => reconnect(shown.at)}>
+        <Button size="sm" busy={connecting} onClick={reconnect}>
           Reconnect
         </Button>
       </div>
