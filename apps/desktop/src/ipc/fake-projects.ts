@@ -451,7 +451,10 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
         name,
         path: child,
         link: false,
-        denied: own && f.problem === "unreadable" ? "permission denied" : null,
+        // As the backend: only a POSIX listing can say who may open a folder;
+        // a Windows one leaves the rows unmarked.
+        denied:
+          own && f.problem === "unreadable" && family === "posix" ? "permission denied" : null,
         project: projects.get(key(family, child)) ?? null,
       };
       const known = found.get(key(family, child));

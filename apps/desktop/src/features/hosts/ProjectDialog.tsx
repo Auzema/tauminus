@@ -540,6 +540,11 @@ function FolderBrowser({
   const [active, setActive] = useState(0);
   // Folders the host refused to open while browsing, with its reason.
   const [refused, setRefused] = useState<ReadonlyMap<string, string>>(new Map());
+  // A Windows listing marks no folder: it cannot tell who may open one
+  // without opening it. So a folder is asked of the backend, which opens it,
+  // before it is picked; one it refuses is marked and not picked.
+  const opened = useRef(new Set<string>());
+  const picking = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const asked = useRef(0);
   const view = listing.kind === "ready" || listing.kind === "loading" ? listing.view : undefined;
@@ -663,6 +668,30 @@ function FolderBrowser({
   const keys = uniqueKeys(folders.map((folder) => folder.name));
   const count = folders.length + (view ? 1 : 0);
 
+  const pick = (path: string) => {
+    const ask = ++picking.current;
+    if (view?.family !== "windows" || opened.current.has(path)) {
+      onPick(path);
+      return;
+    }
+    store.checkPath({ kind: "host", host }, path).then(
+      (result) => {
+        if (ask !== picking.current) return;
+        if (result.kind === "problem" && result.problem.kind === "unreadable") {
+          const reason = result.problem.message;
+          setRefused((was) => new Map(was).set(path, reason));
+        } else {
+          opened.current.add(path);
+          onPick(path);
+        }
+      },
+      () => {
+        // The path field's own check says why it could not be asked.
+        if (ask === picking.current) onPick(path);
+      },
+    );
+  };
+
   // The path a row picks or opens, or null for a denied row.
   const usableAt = (index: number): string | null => {
     if (!view) return null;
@@ -680,7 +709,8 @@ function FolderBrowser({
     if (path === null) return;
     if (index > 0 && event.target instanceof Element && event.target.closest("[data-open]")) {
       go(path, true);
-    } else onPick(path);
+    } else if (index === 0) onPick(path);
+    else pick(path);
   };
   const onDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
     const index = rowOf(event);
@@ -713,7 +743,7 @@ function FolderBrowser({
       case " ":
         event.preventDefault();
         if (active === 0) onPick(view.path);
-        else if (usable) onPick(usable);
+        else if (usable) pick(usable);
         return;
       case "Enter":
         event.preventDefault();

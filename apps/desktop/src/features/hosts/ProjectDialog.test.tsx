@@ -397,6 +397,29 @@ describe("ProjectDialog", () => {
     expect(projects.browsed()).toEqual([":/home/me"]);
   });
 
+  it("asks a Windows host to open a folder before picking it, and marks one it refuses", async () => {
+    const { app, web } = await setup({
+      windows: true,
+      folders: (host) => [{ host, path: "C:\\Srv\\Locked", problem: "unreadable" }],
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("C:\\Srv")).toBeVisible();
+    // The listing of a Windows host marks nothing, so the row looks usable.
+    const locked = option("Locked");
+    await expect.element(locked).not.toHaveAttribute("aria-disabled");
+    await option("App").click();
+    await expect.element(pathField()).toHaveValue("C:\\Srv\\App");
+    // Picking it opens it first: refused, the row shows the lock and the
+    // reason, and the path field keeps the folder picked before.
+    await locked.click();
+    await expect.element(locked).toHaveAttribute("aria-disabled", "true");
+    await expect.element(locked).toHaveAccessibleDescription("the folder cannot be read");
+    await expect.element(pathField()).toHaveValue("C:\\Srv\\App");
+    // The row stays out of reach of the keyboard and a double click too.
+    await locked.dblClick({ force: true });
+    await expect.element(pathField()).toHaveValue("C:\\Srv\\App");
+  });
+
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
     const { app } = await setup({
       wrap: (client) => ({
