@@ -1294,8 +1294,8 @@ export class AppShell {
    * change. A pane of a saved host opens as the host is saved now; one
    * whose host is gone, or that cannot be opened again, shows why and
    * opens nothing, never a local shell in its place. Each tab opens where it
-   * was placed; a local pane opens in its tab's project when the tab is on
-   * This computer, else in Home. With nothing kept, or the backend out of
+   * was placed. A pane of that host starts in the tab's project, and a local
+   * pane in a remote tab starts in Home. With nothing kept, or the backend out of
    * reach, one terminal tab opens in Home. A tab that did not load stays in
    * the store, which writes it back on every save, so saving goes on. When
    * other kept tabs did not come back (the load failed, a tab did not read,
@@ -1316,10 +1316,13 @@ export class AppShell {
     const hosts = this.hosts.getSnapshot().view.hosts;
     const missing = new Set(loaded?.missingHosts ?? []);
     const gone = new Set<string>();
-    const open = (launch: PaneLaunchSpec, project: string): SessionSpec => {
+    const open = (launch: PaneLaunchSpec, placement: Placement): SessionSpec => {
       switch (launch.kind) {
         case "local":
-          return { kind: "local", project };
+          return {
+            kind: "local",
+            project: placement.host === null ? (placement.project ?? HOME_PROJECT) : HOME_PROJECT,
+          };
         case "serial":
           return { kind: "serial", port: launch.port };
         case "unavailable":
@@ -1346,7 +1349,15 @@ export class AppShell {
             );
           }
           const spec = specFor(host);
-          return typeof spec === "string" ? unavailablePane(host.label, spec, launch) : spec;
+          if (typeof spec === "string") return unavailablePane(host.label, spec, launch);
+          if (
+            spec.kind === "host" &&
+            placement.host === spec.hostId &&
+            placement.project !== null
+          ) {
+            return { ...spec, project: placement.project };
+          }
+          return spec;
         }
       }
     };
@@ -1354,8 +1365,7 @@ export class AppShell {
     let skipped = 0;
     for (const tab of loaded?.workspace.tabs ?? []) {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
-      const project = tab.hostId === null ? tab.projectId : HOME_PROJECT;
-      const template = templateOf(tab.tree, (launch) => open(launch, project));
+      const template = templateOf(tab.tree, (launch) => open(launch, placement));
       if (
         this.workspace.openTemplate(template, placement, { name: tab.title, restored: true }).ok
       ) {

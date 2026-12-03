@@ -268,7 +268,9 @@ fn project_shell(folder: &HostPath) -> String {
             write!(encoded, "\\0{byte:03o}").expect("formatting a String cannot fail");
         }
     }
-    format!(r#"sh -c 'cd -- "$(printf %b "$1")" && exec "${{SHELL:-/bin/sh}}" -l' sh '{encoded}'"#)
+    format!(
+        r#"sh -c 'if cd -- "$(printf %b "$1")"; then exec "${{SHELL:-/bin/sh}}" -l; fi; printf "%s\n" "Could not open the project folder." >&2; exit 1' sh '{encoded}'"#
+    )
 }
 
 #[cfg(all(unix, test))]

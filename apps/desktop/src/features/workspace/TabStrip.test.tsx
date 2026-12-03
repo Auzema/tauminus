@@ -36,9 +36,11 @@ interface Setup {
 /** This computer with Home, and host web with project api; no tab open. */
 async function setup({
   localShells,
+  projectPath = "/srv/api",
   settings,
 }: {
   localShells?: () => Promise<LocalShellView[]>;
+  projectPath?: string;
   settings?: SettingsClient;
 } = {}): Promise<Setup> {
   const hosts = fakeHosts();
@@ -61,11 +63,12 @@ async function setup({
     home: "/home/me",
     folders: [
       { host: null, path: "/home/me" },
-      { host: saved.id, path: "/srv/api" },
+      { host: saved.id, path: projectPath },
     ],
     hosts: () => [saved.id],
+    windowsHosts: projectPath.startsWith("/") ? [] : [saved.id],
   });
-  await projects.add({ host: saved.id, path: "/srv/api", name: "api" });
+  await projects.add({ host: saved.id, path: projectPath, name: "api" });
   const app = new AppShell({
     sessions: { ...fakeSessionsOver(projects), ...(localShells ? { localShells } : {}) },
     projects,
@@ -943,6 +946,16 @@ describe("New tab launcher", () => {
         .map(rowName)
         .filter((n) => /file|diff/iu.test(n ?? "")),
     ).toEqual([]);
+  });
+
+  it("explains where the login shell opens for a Windows SSH project", async () => {
+    const { app, api } = await setup({ projectPath: "C:\\work\\api" });
+    app.selectProject(api);
+    await show(app);
+    await openLauncher();
+    const menu = page.getByRole("menu", { name: "New tab on web" });
+    await expect.element(menu).toHaveAccessibleDescription(/host's default folder/u);
+    await expect.element(menu.getByRole("menuitem", { name: "Login shell" })).not.toBeDisabled();
   });
 
   it("disables the terminal rows with '<host> is deleted' when the host is gone", async () => {

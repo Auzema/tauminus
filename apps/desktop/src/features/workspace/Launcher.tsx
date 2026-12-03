@@ -87,6 +87,7 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
   useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const place = shell.launchPlace(target);
   const { hostId } = place;
+  const windowsProject = hostId !== null && place.path !== undefined && !place.path.startsWith("/");
   const subscribe = (listener: () => void) => {
     const stops: (() => void)[] = [];
     if (hostId !== null) {
@@ -128,6 +129,7 @@ export function Launcher({ shell, launcher }: { shell: AppShell; launcher: TabLa
         <>
           <strong>{place.host}</strong>
           <span>{place.path ?? "No project"}</span>
+          {windowsProject && <span>Terminals start in the host's default folder</span>}
         </>
       }
       items={launcherEntries(place, shells, actions)}

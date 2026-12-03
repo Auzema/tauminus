@@ -1014,7 +1014,7 @@ fn shell_for(
 
 #[test]
 fn ssh_project_folder_is_resolved_from_the_selected_saved_host() {
-    use tauminus_domain::HostId;
+    use tauminus_domain::{AuthOptions, Endpoint, HostId, HostName, Route, SshTarget, UserName};
 
     let dir = Scratch(
         std::env::temp_dir().join(format!("tauminus-300-ssh-project-{}", std::process::id())),
@@ -1033,17 +1033,51 @@ fn ssh_project_folder_is_resolved_from_the_selected_saved_host() {
     .unwrap();
     let app = projects_with(&dir.0, None);
     let projects = tauri::Manager::state::<crate::projects::ProjectsState>(&app);
-    let folder = |host: &str, project: &str| {
-        crate::ssh::saved_project_folder(&projects, &HostId::parse(host).unwrap(), project)
+    let login = |host: &str| tauminus_app::Login {
+        host: HostId::parse(host).unwrap(),
+        target: SshTarget::new(
+            Endpoint::new(
+                UserName::parse("ops").unwrap(),
+                HostName::parse("host.test").unwrap(),
+                22,
+            )
+            .unwrap(),
+            vec![],
+            Route::Direct,
+            AuthOptions::default(),
+        )
+        .unwrap(),
+        identity: None,
+        credentials: Arc::default(),
     };
-    assert_eq!(folder("web", "api").unwrap().unwrap().as_str(), path);
-    assert!(folder("windows", "reports").unwrap().is_none());
+    let web = login("web");
+    let in_project = |saved, id| crate::ssh::login_in_project(&projects, saved, id);
+    assert_eq!(
+        in_project(&web, "api")
+            .unwrap()
+            .target
+            .session
+            .folder
+            .unwrap()
+            .as_str(),
+        path
+    );
+    assert!(web.target.session.folder.is_none());
+    let windows = login("windows");
+    assert!(
+        in_project(&windows, "reports")
+            .unwrap()
+            .target
+            .session
+            .folder
+            .is_none()
+    );
     assert!(matches!(
-        folder("windows", "api").unwrap_err().code,
+        in_project(&windows, "api").unwrap_err().code,
         crate::ipc::ErrorCode::InvalidArgument
     ));
     assert!(matches!(
-        folder("web", "missing").unwrap_err().code,
+        in_project(&web, "missing").unwrap_err().code,
         crate::ipc::ErrorCode::NotFound
     ));
 }

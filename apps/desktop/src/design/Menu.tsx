@@ -14,7 +14,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { cx, uniqueKeys } from "./cx.ts";
-import { composing, FOCUSABLE, LAYER_ATTR } from "./focus.ts";
+import { composing, FOCUSABLE, LAYER_ATTR, PRESS_FOCUS_ATTR } from "./focus.ts";
 import { clampToWindow } from "./position.ts";
 import { describedBy } from "./reason.tsx";
 
@@ -53,7 +53,13 @@ export interface MenuProps {
 }
 
 const ITEM = '[role="menuitem"]';
-const PRESS_FOCUSABLE = `:is(${FOCUSABLE},[tabindex],[contenteditable]:not([contenteditable="false"]),summary):not(:disabled)`;
+const PRESS_FOCUSABLE = `:is(${FOCUSABLE},[tabindex],[contenteditable]:not([contenteditable="false"]),summary,[${PRESS_FOCUS_ATTR}]):not(:disabled)`;
+const pressesRestoringFocus = new WeakSet<PointerEvent>();
+
+/** A parent flyout should stay open when its menu returns focus to an opener inside it. */
+export function menuRestoredFocus(event: PointerEvent): boolean {
+  return pressesRestoringFocus.has(event);
+}
 
 const entryKey = (it: MenuEntry): string =>
   it === "sep" ? "\u0000sep" : "heading" in it ? `\u0000${it.heading}` : it.label;
@@ -119,7 +125,10 @@ export function Menu({
       const takesFocus = t instanceof Element && t.closest(PRESS_FOCUSABLE);
       const control = t instanceof Element ? t.closest("label")?.control : null;
       const refocus = refocusOnOutside && !takesFocus && !control?.matches(PRESS_FOCUSABLE);
-      if (refocus) e.preventDefault();
+      if (refocus) {
+        pressesRestoringFocus.add(e);
+        e.preventDefault();
+      }
       onClose(refocus);
     };
     const blur = () => onClose(false);

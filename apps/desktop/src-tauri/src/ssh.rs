@@ -14,8 +14,8 @@ use specta::Type;
 use tauminus_app::ports::{Answer, BoxFuture, ConnectError, Credentials, Prompt, Prompter};
 use tauminus_app::{Forwards, Login, LoginError, SshOpenError, SshSessions};
 use tauminus_domain::{
-    AuthMethod, AuthOptions, Endpoint, HostId, HostName, HostPath, HostRef, IdentityAgent,
-    OsFamily, ProjectId, Route, SshTarget, UserName,
+    AuthMethod, AuthOptions, Endpoint, HostId, HostName, HostRef, IdentityAgent, OsFamily,
+    ProjectId, Route, SshTarget, UserName,
 };
 use tauri::State;
 use tauri::ipc::Channel;
@@ -576,15 +576,10 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
         .ok()
         .map(|host| forwards.host_mark(&host));
     let login = login(&hosts, &vault, &gate, &id).await?;
-    let project_login = if let Some(project) = project {
-        // Forward restoration compares the saved targets, so keep the project on this terminal only.
-        let mut for_shell = login.clone();
-        for_shell.target.session.folder =
-            saved_project_folder(&app.state::<ProjectsState>(), &login.host, &project)?;
-        Some(for_shell)
-    } else {
-        None
-    };
+    let project_login = project
+        .as_deref()
+        .map(|id| login_in_project(&app.state::<ProjectsState>(), &login, id))
+        .transpose()?;
     let prompter = prompter(&broker, on_prompt);
     let sink = ChannelSink {
         output: on_output,
@@ -604,21 +599,24 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
     SessionHandle::try_from(session)
 }
 
-/// Reads the folder by project id; the webview never provides the path to launch in.
-pub(crate) fn saved_project_folder(
+/// Applies the stored folder to one terminal. Forward restoration keeps the saved login.
+pub(crate) fn login_in_project(
     projects: &ProjectsState,
-    host: &HostId,
+    login: &Login,
     project: &str,
-) -> Result<Option<HostPath>, CommandError> {
+) -> Result<Login, CommandError> {
     let id = ProjectId::parse(project).map_err(crate::projects::invalid)?;
     let project = projects.projects()?.find(&id)?;
-    if project.host != HostRef::Saved(host.clone()) {
+    if project.host != HostRef::Saved(login.host.clone()) {
         return Err(CommandError::new(
             ErrorCode::InvalidArgument,
             "This project belongs to another host",
         ));
     }
-    Ok((project.path.family() == OsFamily::Posix).then_some(project.path))
+    let mut for_shell = login.clone();
+    for_shell.target.session.folder =
+        (project.path.family() == OsFamily::Posix).then_some(project.path);
+    Ok(for_shell)
 }
 
 /// A saved host resolved for one login. A host with an identity needs the

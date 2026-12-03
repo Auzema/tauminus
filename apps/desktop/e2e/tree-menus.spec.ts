@@ -234,6 +234,11 @@ test("opens New tab for the project row in the tree and the rail flyout", async 
   await expect(flyoutProject).toBeFocused();
 
   await openFrom(flyoutProject);
+  await sidebar.sidebarEdge.click();
+  await expect(launcher).toHaveCount(0);
+  await expect(flyout).toHaveCount(0);
+  await rail.getByRole("button", { name: "This computer, local", exact: true }).click();
+  await openFrom(flyoutProject);
   await launcher.getByRole("menuitem", { name: "zsh", exact: true }).click();
   await expect(sidebar.tabs).toHaveCount(1);
   await expect(sidebar.screenOf(sidebar.focusedPane)).toContainText("Started /bin/zsh");
