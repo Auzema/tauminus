@@ -7,11 +7,13 @@
 //!
 //! The tap runs on the session pump and never waits. It queues at most
 //! [`QUEUE_BYTES`] of output in at most [`QUEUE_MESSAGES`] messages; past
-//! that it drops output, and the worker hears of the loss before anything
-//! newer, sends [`PaneSignal::Gap`] and starts a blank screen. Memory per
+//! that it drops output and marks the loss. The worker hears of it before
+//! anything newer: in the queue ahead of the next message that fits, or,
+//! when nothing more comes, from a wake-up once it has read the queue. It
+//! then sends [`PaneSignal::Gap`] and starts a blank screen. Memory per
 //! pane: the queue, plus one [`PaneScreen`].
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +21,7 @@ use tauminus_app::ports::{OutputTap, PaneSignal, ScreenModel};
 use tauminus_domain::agent_status::HostTime;
 use tauminus_domain::{HostRef, TerminalSize};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 use tracing::debug;
 
@@ -119,7 +121,12 @@ impl AgentScreens {
         signals: mpsc::Sender<PaneSignal>,
     ) -> Arc<PaneTap> {
         let (queue, messages) = mpsc::channel(QUEUE_MESSAGES);
-        let queued = Arc::new(AtomicUsize::new(0));
+        let shared = Arc::new(Shared {
+            queued: AtomicUsize::new(0),
+            lost: AtomicBool::new(false),
+            wake: Notify::new(),
+            size: Mutex::new(size),
+        });
         let worker = Worker {
             pane: PaneScreen::new(size, Arc::clone(&self.sequence)),
             host: host.clone(),
@@ -127,17 +134,13 @@ impl AgentScreens {
             book: Arc::clone(&self.book),
             changed: self.changed.subscribe(),
             messages,
-            queued: Arc::clone(&queued),
+            shared: Arc::clone(&shared),
             signals,
         };
         self.runtime.spawn(worker.run());
         Arc::new(PaneTap {
-            state: Mutex::new(TapState {
-                queue: Some(queue),
-                size,
-                lost: false,
-            }),
-            queued,
+            queue: Mutex::new(Some(queue)),
+            shared,
         })
     }
 }
@@ -150,50 +153,62 @@ enum Message {
     Gap(TerminalSize),
 }
 
+/// What the tap and the worker share for one pane.
+#[derive(Debug)]
+struct Shared {
+    /// Output bytes in the queue; the worker takes off what it reads.
+    queued: AtomicUsize,
+    /// Output was dropped and no gap has been sent for it yet. Whoever
+    /// swaps it to false sends the gap: the tap in the queue, or the worker
+    /// once the queue is empty.
+    lost: AtomicBool,
+    /// Tells an idle worker about a loss.
+    wake: Notify,
+    /// The latest size, for the gap.
+    size: Mutex<TerminalSize>,
+}
+
 /// The tap on one agent pane's session.
 #[derive(Debug)]
 struct PaneTap {
-    state: Mutex<TapState>,
-    /// Output bytes in the queue; the worker takes off what it reads.
-    queued: Arc<AtomicUsize>,
-}
-
-#[derive(Debug)]
-struct TapState {
     /// `None` once ended.
-    queue: Option<mpsc::Sender<Message>>,
-    /// The latest size, for the gap message.
-    size: TerminalSize,
-    /// Something was dropped and the worker has not heard yet.
-    lost: bool,
+    queue: Mutex<Option<mpsc::Sender<Message>>>,
+    shared: Arc<Shared>,
 }
 
 impl PaneTap {
     /// Queues `message` behind a gap when one is owed, or marks the loss.
-    /// The worker hears of a loss with the next output or resize that fits.
     /// Never waits. O(1) plus the copy of the batch.
     fn offer(&self, message: Message, bytes: usize) {
-        let mut state = lock(&self.state);
+        let queue = lock(&self.queue);
         // Borrowed: a cloned sender would add a slot to the channel.
-        let TapState { queue, size, lost } = &mut *state;
         let Some(queue) = queue.as_ref() else {
             return;
         };
-        if *lost {
-            if queue.try_send(Message::Gap(*size)).is_err() {
+        let shared = &self.shared;
+        if shared.lost.swap(false, Ordering::AcqRel) {
+            let size = *lock(&shared.size);
+            if queue.try_send(Message::Gap(size)).is_err() {
+                // Still full: the worker sends the gap once it has read
+                // what is queued.
+                shared.lost.store(true, Ordering::Release);
                 return;
             }
-            *lost = false;
         }
-        if self.queued.load(Ordering::Relaxed) + bytes > QUEUE_BYTES {
-            *lost = true;
+        if shared.queued.load(Ordering::Relaxed) + bytes > QUEUE_BYTES {
+            self.lose();
             return;
         }
-        self.queued.fetch_add(bytes, Ordering::Relaxed);
+        shared.queued.fetch_add(bytes, Ordering::Relaxed);
         if queue.try_send(message).is_err() {
-            self.queued.fetch_sub(bytes, Ordering::Relaxed);
-            *lost = true;
+            shared.queued.fetch_sub(bytes, Ordering::Relaxed);
+            self.lose();
         }
+    }
+
+    fn lose(&self) {
+        self.shared.lost.store(true, Ordering::Release);
+        self.shared.wake.notify_one();
     }
 }
 
@@ -206,13 +221,13 @@ impl OutputTap for PaneTap {
     }
 
     fn resize(&self, size: TerminalSize) {
-        lock(&self.state).size = size;
+        *lock(&self.shared.size) = size;
         self.offer(Message::Resize(size), 0);
     }
 
     /// Closes the queue: the worker reads what is in it and stops.
     fn end(&self) {
-        lock(&self.state).queue = None;
+        *lock(&self.queue) = None;
     }
 }
 
@@ -223,7 +238,7 @@ struct Worker {
     book: Arc<RwLock<RuleBook>>,
     changed: watch::Receiver<u64>,
     messages: mpsc::Receiver<Message>,
-    queued: Arc<AtomicUsize>,
+    shared: Arc<Shared>,
     signals: mpsc::Sender<PaneSignal>,
 }
 
@@ -250,11 +265,15 @@ impl Worker {
                         break;
                     };
                     self.apply(message, &mut out);
-                    for signal in out.drain(..) {
-                        if self.signals.send(signal).await.is_err() {
-                            debug!(agent = %self.agent, "agent pane signals dropped");
-                            return;
-                        }
+                    self.claim_loss(&mut out);
+                    if !self.send(&mut out).await {
+                        return;
+                    }
+                }
+                () = self.shared.wake.notified() => {
+                    self.claim_loss(&mut out);
+                    if !self.send(&mut out).await {
+                        return;
                     }
                 }
                 changed = self.changed.changed(), if book_open => {
@@ -270,10 +289,31 @@ impl Worker {
         debug!(agent = %self.agent, "agent pane watch ended");
     }
 
+    /// Sends `out`; false when the consumer is gone.
+    async fn send(&self, out: &mut Vec<PaneSignal>) -> bool {
+        for signal in out.drain(..) {
+            if self.signals.send(signal).await.is_err() {
+                debug!(agent = %self.agent, "agent pane signals dropped");
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Sends the gap for a loss the tap could not queue, once everything
+    /// queued before the loss has been read.
+    fn claim_loss(&mut self, out: &mut Vec<PaneSignal>) {
+        if self.messages.is_empty() && self.shared.lost.swap(false, Ordering::AcqRel) {
+            let size = *lock(&self.shared.size);
+            self.pane.gap(size);
+            out.push(PaneSignal::Gap);
+        }
+    }
+
     fn apply(&mut self, message: Message, out: &mut Vec<PaneSignal>) {
         match message {
             Message::Output(bytes) => {
-                self.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
+                self.shared.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
                 self.pane.feed(&bytes, now(), out);
             }
             Message::Resize(size) => self.pane.resize(size),

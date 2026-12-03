@@ -145,14 +145,13 @@ async fn output_past_the_queue_is_dropped_and_reported_as_a_gap() {
     for _ in 0..5 {
         tap.output(&chunk);
     }
-    settle().await;
-    // The screen of x matches nothing.
-    assert_eq!(drain(&mut receiver), NOTHING);
-    // The gap goes out ahead of the next output, which redraws part of the
-    // screen only: the rules stay quiet.
-    tap.output(b"\x1b[3;1H> esc to interrupt");
+    // The worker reads the queue, then hears of the loss.
     settle().await;
     assert_eq!(drain(&mut receiver), ["gap"]);
+    // Output that redraws part of the screen only: the rules stay quiet.
+    tap.output(b"\x1b[3;1H> esc to interrupt");
+    settle().await;
+    assert_eq!(drain(&mut receiver), NOTHING);
     // A full redraw ends the silence.
     tap.output(b"\x1b[2J\x1b[H> ");
     settle().await;
@@ -167,11 +166,29 @@ async fn more_messages_than_the_queue_holds_is_a_gap_too() {
     for _ in 0..=QUEUE_MESSAGES {
         tap.output(b"x");
     }
-    // Still full: the gap waits too.
+    // Still full: the gap cannot be queued either.
     tap.output(b"y");
     settle().await;
-    assert_eq!(drain(&mut receiver), NOTHING);
+    assert_eq!(drain(&mut receiver), ["gap"]);
+    // One gap per loss.
     tap.output(b"z");
+    settle().await;
+    assert_eq!(drain(&mut receiver), NOTHING);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_last_output_is_a_gap_with_nothing_after_it() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    tap.output(b"> esc to interrupt");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["busy:Working"]);
+    // A full queue before the worker runs, then the turn ends: the idle
+    // prompt is dropped and nothing more comes.
+    for _ in 0..QUEUE_MESSAGES {
+        tap.output(b"\r> esc to interrupt");
+    }
+    tap.output(b"\r\x1b[K> ");
     settle().await;
     assert_eq!(drain(&mut receiver), ["gap"]);
 }
@@ -188,9 +205,8 @@ async fn a_resize_while_output_is_lost_reaches_the_gap() {
     // Dropped, but remembered for the gap.
     tap.resize(wide);
     settle().await;
-    tap.output(b"\x1b[2J");
-    settle().await;
     assert_eq!(drain(&mut receiver), ["gap"]);
+    tap.output(b"\x1b[2J");
     // 80 columns of text: at the old 40 the prompt would start a row.
     tap.output(&[b'a'; 80]);
     tap.output(b"> ");
@@ -199,6 +215,29 @@ async fn a_resize_while_output_is_lost_reaches_the_gap() {
     tap.output(b"\r\n> ");
     settle().await;
     assert_eq!(drain(&mut receiver), ["ready:Idle"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gap_queued_by_the_tap_is_sent_once_and_in_order() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    settle().await;
+    // Past the bytes, with message slots left: the resize queues the gap
+    // ahead of itself.
+    let chunk = vec![b'x'; 64 * 1024];
+    for _ in 0..5 {
+        tap.output(&chunk);
+    }
+    tap.resize(TerminalSize::new(120, 30).unwrap());
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["gap"]);
+    // The resize after the gap reached the new screen: at 40 columns the
+    // prompt would start a row.
+    tap.output(b"\x1b[2J\x1b[H");
+    tap.output(&[b'a'; 80]);
+    tap.output(b"> ");
+    settle().await;
+    assert_eq!(drain(&mut receiver), NOTHING);
 }
 
 #[tokio::test(start_paused = true)]
@@ -238,7 +277,7 @@ async fn a_pane_closed_mid_evaluation_stops_the_worker() {
     drop(receiver);
     settle().await;
     // The worker is gone: its end of the queue is closed.
-    assert!(lock(&tap.state).queue.as_ref().unwrap().is_closed());
+    assert!(lock(&tap.queue).as_ref().unwrap().is_closed());
     // The tap still never waits or fails.
     tap.output(b"more");
 }
