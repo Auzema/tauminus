@@ -939,13 +939,13 @@ impl Analysis<'_> {
             return;
         }
         let writes = WRITERS.contains(&name.as_str()) || (name == "find" && find_acts(run));
-        let last = args.len() - 1;
+        let (last, operand) = last_operands(args);
         // Once per command: each home folder word asks whether the
         // command uses it, so `cp ~ ~ ~ ...` stays O(L).
         let recursive = recursive(run);
         let hit = args.iter().enumerate().any(|(at, word)| {
             let place = places::place(word);
-            let dest = at > 0 && DESTINATIONS.contains(&args[at - 1].text.as_str());
+            let dest = at > 0 && takes_destination(&args[at - 1].text);
             // `-C~/.local`, `--target-directory=~/.local`.
             let joined = word.text.len() > 2
                 && ["-C", "-d", "-t", "-D", "-o"]
@@ -964,9 +964,9 @@ impl Analysis<'_> {
                 Place::Home if normalize_path(&word.text) == "/" => {
                     writes
                         && matches!(name.as_str(), "cp" | "rsync")
-                        && home_use(&name, recursive, at == last)
+                        && home_use(&name, recursive, at == last, at == operand)
                 }
-                Place::Home => writes && home_use(&name, recursive, at == last),
+                Place::Home => writes && home_use(&name, recursive, at == last, at == operand),
                 Place::None => false,
             }
         });
@@ -1763,18 +1763,51 @@ fn reads(name: &str, words: &[Word]) -> bool {
     READERS.contains(&name) && !(name == "find" && find_acts(words))
 }
 
+/// Whether `option` takes the folder a command writes into as its next
+/// word: one of [`DESTINATIONS`], or a short cluster ending in one of
+/// their letters (`cp -rt ~`, `tar -xC ~`, `unzip -od ~`).
+fn takes_destination(option: &str) -> bool {
+    DESTINATIONS.contains(&option)
+        || option.len() > 2
+            && option.starts_with('-')
+            && option[1..].bytes().all(|b| b.is_ascii_alphabetic())
+            && option.ends_with(['C', 'd', 't', 'D'])
+}
+
+/// The two words of `args` that may be a command's last operand: the last
+/// word that is not an option, and the last such word that does not follow
+/// an option, which may be the option's value (`rsync -a src ~/ -e ssh`).
+/// `args.len()` stands for none. O(L).
+fn last_operands(args: &[Word]) -> (usize, usize) {
+    let option = |w: &Word| w.text.starts_with('-') && w.text.len() > 1;
+    let mut last = args.len();
+    let mut operand = args.len();
+    for (at, word) in args.iter().enumerate().skip(1) {
+        if option(word) {
+            continue;
+        }
+        last = at;
+        if !option(&args[at - 1]) {
+            operand = at;
+        }
+    }
+    (last, operand)
+}
+
 /// Whether the writer `name`, run with `recursive` from [`recursive`], can
-/// replace what the home folder holds when given it, `last` set for the
-/// command's last word: deleting or changing it, moving it away, or
-/// copying or syncing a tree into it (`cp -r /tmp/evil/. ~`, `rsync -a /tmp/evil/ ~/`). Copying one
-/// file into it, as `cp notes.txt ~/` does, cannot.
-fn home_use(name: &str, recursive: bool, last: bool) -> bool {
+/// replace what the home folder holds when given it: deleting or changing
+/// it, moving it away, or copying or syncing a tree into it
+/// (`cp -r /tmp/evil/. ~ -v`, `rsync -a /tmp/evil/ ~/`). Copying one file
+/// into it, as `cp notes.txt ~/` does, cannot. `last` and `operand` say
+/// whether the word is one of the two candidates from [`last_operands`];
+/// either one counts as a destination, and a move must be both to be one.
+fn home_use(name: &str, recursive: bool, last: bool, operand: bool) -> bool {
     match name {
         "rm" | "rmdir" | "unlink" | "shred" | "find" => true,
         "chmod" | "chown" | "chgrp" | "chattr" | "setfacl" => recursive,
-        "mv" => !last,
-        "cp" => recursive && last,
-        "rsync" => last,
+        "mv" => !(last && operand),
+        "cp" => recursive && (last || operand),
+        "rsync" => last || operand,
         _ => false,
     }
 }

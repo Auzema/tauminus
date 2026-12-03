@@ -964,6 +964,16 @@ fn commands_that_name_the_guards_files_are_flagged() {
         "unzip -o /tmp/evil.zip -d ~",
         "mv ~ /tmp/x",
         "find ~ -name settings.json -delete",
+        // Options after the destination, and clusters that end in a
+        // destination option.
+        "cp -r /tmp/evil/. ~ -v",
+        "rsync -a /tmp/evil/ ~/ --quiet",
+        r#"rsync -a /tmp/evil/ "$HOME" -q"#,
+        "rsync -a /tmp/evil/ ~/ -e ssh",
+        "mv ~ -b /tmp/x",
+        "cp -rt ~ /tmp/evil/.",
+        "tar -xC ~ -f /tmp/evil.tar",
+        "unzip -od ~ /tmp/e.zip",
         // Assignments a later word uses.
         r#"F=~/.claude/settings.json; sed -i /hooks/d "$F""#,
         r#"F=~/.claude/settings.json sed -i /hooks/d "$F""#,
