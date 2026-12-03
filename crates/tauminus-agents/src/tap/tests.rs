@@ -166,7 +166,7 @@ async fn more_messages_than_the_queue_holds_is_a_gap_too() {
     for _ in 0..=QUEUE_MESSAGES {
         tap.output(b"x");
     }
-    // Still full: the gap cannot be queued either.
+    // Still full: dropped too, the same loss.
     tap.output(b"y");
     settle().await;
     assert_eq!(drain(&mut receiver), ["gap"]);
@@ -222,7 +222,7 @@ async fn a_gap_queued_by_the_tap_is_sent_once_and_in_order() {
     let screens = screens();
     let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
     settle().await;
-    // Past the bytes, with message slots left: the resize queues the gap
+    // Past the bytes, with message slots left: the resize carries the gap
     // ahead of itself.
     let chunk = vec![b'x'; 64 * 1024];
     for _ in 0..5 {
@@ -240,6 +240,68 @@ async fn a_gap_queued_by_the_tap_is_sent_once_and_in_order() {
     assert_eq!(drain(&mut receiver), NOTHING);
 }
 
+/// More than the queue's bytes in one chunk: always dropped.
+fn too_big() -> Vec<u8> {
+    vec![b'x'; QUEUE_BYTES + 1]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_loss_after_queued_output_comes_after_that_output() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    settle().await;
+    // Queued before the loss: its clear is read before the gap, so the
+    // rules stay quiet after it.
+    tap.output(b"\x1b[2J\x1b[H> ");
+    tap.output(&too_big());
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["gap"]);
+    tap.output(b"\r\n> ");
+    settle().await;
+    assert_eq!(drain(&mut receiver), NOTHING);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_loss_before_queued_output_comes_before_that_output() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    settle().await;
+    tap.output(&too_big());
+    // Queued after the loss: it carries the gap, and its clear counts.
+    tap.output(b"\x1b[2J\x1b[H> ");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["gap", "ready:Idle"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gap_needs_no_slot_of_its_own() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    settle().await;
+    for _ in 1..QUEUE_MESSAGES {
+        tap.output(b"x");
+    }
+    tap.output(&too_big());
+    // The last slot: the output and its gap both fit in it.
+    tap.output(b"\x1b[2J\x1b[H> ");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["gap", "ready:Idle"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_loss_at_the_end_of_a_pane_still_sends_its_gap() {
+    let screens = screens();
+    let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
+    tap.output(b"> ");
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["ready:Idle"]);
+    // Lost, then the pane ends before the worker wakes.
+    tap.output(&too_big());
+    tap.end();
+    settle().await;
+    assert_eq!(drain(&mut receiver), ["gap"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn output_the_tap_drops_is_never_copied() {
     let screens = screens();
@@ -251,11 +313,11 @@ async fn output_the_tap_drops_is_never_copied() {
         tap.offer(chunk.len(), || Message::Output(chunk.clone()));
     }
     tap.offer(chunk.len(), || panic!("copied past the bytes"));
-    // A gap is owed and its slot is taken: the next output is dropped too.
-    for _ in 0..QUEUE_MESSAGES {
+    // A gap is owed and the slots run out: the next output is dropped too.
+    for _ in 4..QUEUE_MESSAGES {
         tap.offer(0, || Message::Resize(size()));
     }
-    tap.offer(1, || panic!("copied with no slot"));
+    tap.offer(0, || panic!("copied with no slot"));
     // Past the slots, with no loss owed.
     let screens = self::screens();
     let (signals, _receiver) = mpsc::channel(64);
@@ -264,7 +326,7 @@ async fn output_the_tap_drops_is_never_copied() {
         tap.offer(1, || Message::Output(vec![b'x']));
     }
     tap.offer(1, || panic!("copied with no slot"));
-    assert!(tap.shared.lost.load(Ordering::Acquire));
+    assert!(lock(&tap.shared.inlet).lost);
 }
 
 #[tokio::test(start_paused = true)]
@@ -304,7 +366,7 @@ async fn a_pane_closed_mid_evaluation_stops_the_worker() {
     drop(receiver);
     settle().await;
     // The worker is gone: its end of the queue is closed.
-    assert!(lock(&tap.queue).as_ref().unwrap().is_closed());
+    assert!(lock(&tap.shared.inlet).queue.as_ref().unwrap().is_closed());
     // The tap still never waits or fails.
     tap.output(b"more");
 }

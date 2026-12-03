@@ -13,7 +13,7 @@
 //! then sends [`PaneSignal::Gap`] and starts a blank screen. Memory per
 //! pane: the queue, plus one [`PaneScreen`].
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -127,9 +127,12 @@ impl AgentScreens {
         let (queue, messages) = mpsc::channel(QUEUE_MESSAGES);
         let shared = Arc::new(Shared {
             queued: AtomicUsize::new(0),
-            lost: AtomicBool::new(false),
+            inlet: Mutex::new(Inlet {
+                queue: Some(queue),
+                lost: false,
+                size,
+            }),
             wake: Notify::new(),
-            size: Mutex::new(size),
         });
         let worker = Worker {
             pane: PaneScreen::new(size, agent, Arc::clone(&self.sequence)),
@@ -142,10 +145,7 @@ impl AgentScreens {
             signals,
         };
         self.runtime.spawn(worker.run());
-        Arc::new(PaneTap {
-            queue: Mutex::new(Some(queue)),
-            shared,
-        })
+        Arc::new(PaneTap { shared })
     }
 }
 
@@ -153,8 +153,15 @@ impl AgentScreens {
 enum Message {
     Output(Vec<u8>),
     Resize(TerminalSize),
-    /// Output was dropped; the pane is now this size.
-    Gap(TerminalSize),
+}
+
+/// One message in the queue.
+#[derive(Debug)]
+struct Queued {
+    /// Output was dropped just before this message: the pane starts over
+    /// blank at this size first.
+    gap: Option<TerminalSize>,
+    message: Message,
 }
 
 /// What the tap and the worker share for one pane.
@@ -162,60 +169,61 @@ enum Message {
 struct Shared {
     /// Output bytes in the queue; the worker takes off what it reads.
     queued: AtomicUsize,
-    /// Output was dropped and no gap has been sent for it yet. Whoever
-    /// swaps it to false sends the gap: the tap in the queue, or the worker
-    /// once the queue is empty.
-    lost: AtomicBool,
+    inlet: Mutex<Inlet>,
     /// Tells an idle worker about a loss.
     wake: Notify,
+}
+
+/// The sending end and the loss, under one lock. The tap queues and marks
+/// losses under it, and the worker claims a loss under it, so a loss has
+/// one place in the stream: before the next message queued after it, or,
+/// when none follows, after every message queued before it.
+#[derive(Debug)]
+struct Inlet {
+    /// `None` once ended.
+    queue: Option<mpsc::Sender<Queued>>,
+    /// Output was dropped and no gap carries it yet.
+    lost: bool,
     /// The latest size, for the gap.
-    size: Mutex<TerminalSize>,
+    size: TerminalSize,
 }
 
 /// The tap on one agent pane's session.
 #[derive(Debug)]
 struct PaneTap {
-    /// `None` once ended.
-    queue: Mutex<Option<mpsc::Sender<Message>>>,
     shared: Arc<Shared>,
 }
 
 impl PaneTap {
-    /// Queues the message `make` builds, of `bytes` output bytes, behind a
-    /// gap when one is owed, or marks the loss. `make` runs only once the
-    /// message has a slot and fits the byte budget, so output that is
-    /// dropped is never copied. Never waits. O(1) plus what `make` costs.
+    /// Queues the message `make` builds, of `bytes` output bytes, carrying
+    /// the gap when one is owed, or marks the loss. `make` runs only once
+    /// the message has a slot and fits the byte budget, so output that is
+    /// dropped is never copied. Never waits on the worker: the lock is held
+    /// for O(1) by either side. O(1) plus what `make` costs.
     fn offer(&self, bytes: usize, make: impl FnOnce() -> Message) {
-        let queue = lock(&self.queue);
-        // Borrowed: a cloned sender would add a slot to the channel.
-        let Some(queue) = queue.as_ref() else {
+        let shared = &self.shared;
+        let mut guard = lock(&shared.inlet);
+        // Through a plain reference, so its fields borrow apart.
+        let inlet = &mut *guard;
+        let Some(queue) = inlet.queue.as_ref() else {
             return;
         };
-        let shared = &self.shared;
-        if shared.lost.swap(false, Ordering::AcqRel) {
-            let size = *lock(&shared.size);
-            if queue.try_send(Message::Gap(size)).is_err() {
-                // Still full: the worker sends the gap once it has read
-                // what is queued.
-                shared.lost.store(true, Ordering::Release);
-                return;
-            }
-        }
-        if shared.queued.load(Ordering::Relaxed) + bytes > QUEUE_BYTES {
-            self.lose();
-            return;
-        }
-        let Ok(slot) = queue.try_reserve() else {
-            self.lose();
+        let slot = if shared.queued.load(Ordering::Relaxed) + bytes > QUEUE_BYTES {
+            None
+        } else {
+            queue.try_reserve().ok()
+        };
+        let Some(slot) = slot else {
+            inlet.lost = true;
+            shared.wake.notify_one();
             return;
         };
         shared.queued.fetch_add(bytes, Ordering::Relaxed);
-        slot.send(make());
-    }
-
-    fn lose(&self) {
-        self.shared.lost.store(true, Ordering::Release);
-        self.shared.wake.notify_one();
+        let gap = std::mem::take(&mut inlet.lost).then_some(inlet.size);
+        slot.send(Queued {
+            gap,
+            message: make(),
+        });
     }
 }
 
@@ -228,13 +236,14 @@ impl OutputTap for PaneTap {
     }
 
     fn resize(&self, size: TerminalSize) {
-        *lock(&self.shared.size) = size;
+        lock(&self.shared.inlet).size = size;
         self.offer(0, || Message::Resize(size));
     }
 
-    /// Closes the queue: the worker reads what is in it and stops.
+    /// Closes the queue: the worker reads what is in it, sends a gap still
+    /// owed, and stops.
     fn end(&self) {
-        *lock(&self.queue) = None;
+        lock(&self.shared.inlet).queue = None;
     }
 }
 
@@ -244,7 +253,7 @@ struct Worker {
     agent: String,
     book: Arc<RwLock<RuleBook>>,
     changed: watch::Receiver<u64>,
-    messages: mpsc::Receiver<Message>,
+    messages: mpsc::Receiver<Queued>,
     shared: Arc<Shared>,
     signals: mpsc::Sender<PaneSignal>,
 }
@@ -269,6 +278,10 @@ impl Worker {
                 }
                 message = self.messages.recv() => {
                     let Some(message) = message else {
+                        // Closed and read to the end: a loss after the
+                        // last message still gets its gap.
+                        self.claim_loss(&mut out);
+                        self.send(&mut out).await;
                         break;
                     };
                     self.apply(message, &mut out);
@@ -307,27 +320,36 @@ impl Worker {
         true
     }
 
-    /// Sends the gap for a loss the tap could not queue, once everything
-    /// queued before the loss has been read.
+    /// Takes a loss no queued message carries, once every message queued
+    /// before it has been read. The queue is checked under the tap's lock,
+    /// so no message can be queued between the check and the claim.
     fn claim_loss(&mut self, out: &mut Vec<PaneSignal>) {
-        if self.messages.is_empty() && self.shared.lost.swap(false, Ordering::AcqRel) {
-            let size = *lock(&self.shared.size);
-            self.pane.gap(size);
-            out.push(PaneSignal::Gap);
-        }
+        let size = {
+            let mut inlet = lock(&self.shared.inlet);
+            if !inlet.lost || !self.messages.is_empty() {
+                return;
+            }
+            inlet.lost = false;
+            inlet.size
+        };
+        self.gap(size, out);
     }
 
-    fn apply(&mut self, message: Message, out: &mut Vec<PaneSignal>) {
+    fn gap(&mut self, size: TerminalSize, out: &mut Vec<PaneSignal>) {
+        self.pane.gap(size);
+        out.push(PaneSignal::Gap);
+    }
+
+    fn apply(&mut self, Queued { gap, message }: Queued, out: &mut Vec<PaneSignal>) {
+        if let Some(size) = gap {
+            self.gap(size, out);
+        }
         match message {
             Message::Output(bytes) => {
                 self.shared.queued.fetch_sub(bytes.len(), Ordering::Relaxed);
                 self.pane.feed(&bytes, now(), out);
             }
             Message::Resize(size) => self.pane.resize(size),
-            Message::Gap(size) => {
-                self.pane.gap(size);
-                out.push(PaneSignal::Gap);
-            }
         }
     }
 }
