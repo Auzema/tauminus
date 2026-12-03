@@ -379,6 +379,19 @@ fn survives_arbitrary_input() {
 
 /// Lines and policies that cost the guard the most: brace bombs, nesting
 /// chains, and patterns that backtrack as much as patterns may.
+/// ` f1 f2 f3 ...`, at most `len` bytes.
+fn operands(head: &str, len: usize) -> String {
+    let mut out = String::new();
+    for n in 1.. {
+        let word = format!(" {head}{n}");
+        if out.len() + word.len() > len {
+            break;
+        }
+        out.push_str(&word);
+    }
+    out
+}
+
 fn adversarial() -> (Vec<String>, [Policy; 3]) {
     let mut lines = vec![
         "{".repeat(MAX_LINE),
@@ -433,6 +446,12 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         format!("chmod {}", "~ ".repeat((MAX_LINE - 6) / 2)),
         format!("cp {}", "/ ".repeat((MAX_LINE - 3) / 2)),
         format!("rsync {}", "$HOME ".repeat((MAX_LINE - 6) / 6)),
+        // Each file zip packs or scp sends asks whether the options leave
+        // it alone.
+        format!("zip a.zip{}", operands("f", MAX_LINE - 9)),
+        format!("scp{} h:", operands("f", MAX_LINE - 6)),
+        format!("zip a.zip{}", operands("~/f", MAX_LINE - 9)),
+        format!("scp{} h:", operands("~/.claude/f", MAX_LINE - 6)),
     ];
     lines.retain(|line| line.len() <= MAX_LINE);
     // Patterns that backtrack as much as patterns may, with and without `?`.

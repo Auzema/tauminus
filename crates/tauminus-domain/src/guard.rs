@@ -1032,13 +1032,23 @@ impl Analysis<'_> {
         };
         let (last, operand) = last_operands(args);
         // Words `zip` and `scp` only read: what they pack or send, after
-        // the archive or before the destination.
+        // the archive or before the destination. Whether their options
+        // leave those files alone is decided once per command, so a long
+        // operand list stays O(L).
         let lead = args.len() - run.len();
         let archive = lead + zip_archive(run);
-        let source = |at: usize| match name.as_str() {
-            "zip" => !set && zip_reads(run) && at > archive && archive < args.len(),
-            "scp" => !set && scp_reads(run) && at > lead && at != last && at != operand,
-            _ => false,
+        let packs = !set
+            && match name.as_str() {
+                "zip" => archive < args.len() && zip_reads(run),
+                "scp" => scp_reads(run),
+                _ => false,
+            };
+        let source = |at: usize| {
+            packs
+                && match name.as_str() {
+                    "zip" => at > archive,
+                    _ => at > lead && at != last && at != operand,
+                }
         };
         // Once per command: each home folder word asks whether the
         // command uses it, so `cp ~ ~ ~ ...` stays O(L).
