@@ -885,6 +885,44 @@ fn settings_commands_run_against_the_managed_state() {
     );
     assert_eq!(setting(&list, "appearance.theme")["source"], "app");
 
+    // A conditional write lands on the value it read and refuses after a
+    // change it did not read.
+    let list = call(
+        &app,
+        "settings_set_if",
+        json!({"id": "appearance.theme", "expected": {"text": "dark"}, "value": {"text": "light"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        setting(&list, "appearance.theme")["value"],
+        json!({"text": "light"})
+    );
+    let stale = call(
+        &app,
+        "settings_set_if",
+        json!({"id": "appearance.theme", "expected": {"text": "dark"}, "value": null}),
+    )
+    .unwrap_err();
+    assert_eq!(stale["code"], "stale");
+    let list = call(&app, "settings_list", json!({"host": null})).unwrap();
+    assert_eq!(
+        setting(&list, "appearance.theme")["value"],
+        json!({"text": "light"})
+    );
+    let list = call(
+        &app,
+        "settings_set_if",
+        json!({"id": "appearance.theme", "expected": {"text": "light"}, "value": null}),
+    )
+    .unwrap();
+    assert_eq!(setting(&list, "appearance.theme")["source"], "default");
+    call(
+        &app,
+        "settings_set",
+        json!({"id": "appearance.theme", "value": {"text": "dark"}}),
+    )
+    .unwrap();
+
     // An override needs a saved host.
     let gone = call(
         &app,

@@ -531,6 +531,13 @@ export const commands = {
 	/**  Sets a value in the App scope. A device setting is kept on this device. */
 	settingsSet: (id: string, value: SettingValueSpec) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_set", { id, value })),
 	/**
+	 *  Sets a value in the App scope, or removes it when `value` is absent, only
+	 *  when the App value is `expected` now: a compare-and-set, so a view that
+	 *  builds the new value from the one it read never overwrites a change saved
+	 *  in between. Answers `Stale` and saves nothing when the value differs.
+	 */
+	settingsSetIf: (id: string, expected: SettingValueSpec, value: ({ bool: boolean }) & { int?: never; text?: never } | ({ int: number }) & { bool?: never; text?: never } | ({ text: string }) & { bool?: never; int?: never } | null) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_set_if", { id, expected, value })),
+	/**
 	 *  Removes the App value of one setting, so it reads its default again.
 	 *  Host overrides stay.
 	 */
@@ -799,6 +806,11 @@ export type ErrorCode = "invalid_argument" | "not_found" | "limit_reached" | "la
  *  host. Ask, then call again with the confirmation set.
  */
 "needs_confirmation" | 
+/**
+ *  The value changed since the view read it, so a conditional write
+ *  saved nothing. Read it again and retry.
+ */
+"stale" | 
 /**
  *  The preview is off on this platform until its engine's isolation
  *  checks were run. The message says so.
