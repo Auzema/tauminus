@@ -12,7 +12,7 @@ use tauminus_domain::{
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
 
-use crate::ports::{ConfigHost, HostStore, SshConfigSource, StoreError};
+use crate::ports::{ConfigHost, HostStore, SshConfigSource, StoreError, StoreVersion};
 
 #[derive(Debug, Error)]
 pub enum HostBookError {
@@ -68,9 +68,19 @@ impl<T> std::ops::Deref for Reading<'_, T> {
 /// The saved hosts. Every change is saved before it becomes visible, so a
 /// failed write leaves the list as it was. Changes are serialized; each
 /// costs O(H + G) to copy and save, H ≤ 10 000.
+///
+/// The book holds the list with the store version it was loaded from or
+/// saved as, and every save checks against that version. Both change
+/// together, under the list's lock, and only once a save or a reload
+/// has finished: the version the book saves against never moves past
+/// the list it holds, so a save that would replace a file the book has
+/// not taken in conflicts.
 pub struct HostBook {
     store: Arc<dyn HostStore>,
     inventory: Mutex<Inventory>,
+    /// The version `inventory` came from. Read and written only while
+    /// `inventory`'s lock is held.
+    version: std::sync::Mutex<StoreVersion>,
     revision: watch::Sender<u64>,
 }
 
@@ -82,12 +92,61 @@ impl std::fmt::Debug for HostBook {
 
 impl HostBook {
     pub async fn open(store: Arc<dyn HostStore>) -> Result<Self, StoreError> {
-        let inventory = store.load().await?;
+        let (inventory, version) = store.load().await?;
         Ok(Self {
             store,
             inventory: Mutex::new(inventory),
+            version: std::sync::Mutex::new(version),
             revision: watch::Sender::new(0),
         })
+    }
+
+    /// The version the list came from. Call with the list's lock held.
+    fn version(&self) -> StoreVersion {
+        *self
+            .version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Takes `inventory` as the list at `version`, and returns the list
+    /// it replaces. Call with the list's lock held, with the list it
+    /// guards.
+    fn hold(
+        &self,
+        current: &mut Inventory,
+        inventory: Inventory,
+        version: StoreVersion,
+    ) -> Inventory {
+        let before = std::mem::replace(current, inventory);
+        *self
+            .version
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = version;
+        self.revision.send_modify(|r| *r += 1);
+        before
+    }
+
+    /// Takes the other window's list after a save lost to it, so the next
+    /// try builds on it. A revision the file holds above this window's
+    /// stays, and one this window must add goes on from the ones it handed
+    /// out; it is saved before it is published, so the other window
+    /// cannot hand it out for another policy.
+    ///
+    /// The list and its version change only at the end, together. A load,
+    /// reconciliation or save that fails leaves both as they were, so the
+    /// next save conflicts again and runs this again: no edit saves until
+    /// a reload has been reconciled and saved. O(H + G) plus the
+    /// reconciliation's cost.
+    async fn reload(&self, current: &mut Inventory) -> Result<(), HostBookError> {
+        let (mut loaded, mut version) = self.store.load().await?;
+        let as_read = loaded.clone();
+        loaded.adopt_policy_revisions(current)?;
+        if loaded != as_read {
+            version = self.store.save(&loaded, version).await?;
+        }
+        self.hold(current, loaded, version);
+        Ok(())
     }
 
     pub async fn snapshot(&self) -> Inventory {
@@ -199,28 +258,15 @@ impl HostBook {
         let mut next = current.clone();
         change(&mut next)?;
         next.carry_policy_revisions(&current)?;
-        match self.store.save(&next).await {
-            Ok(()) => {}
+        let version = match self.store.save(&next, self.version()).await {
+            Ok(version) => version,
             Err(StoreError::Conflict) => {
-                // Take the other window's list, so the next try builds on it.
-                // A revision the file holds above this window's stays, and
-                // one this window must add goes on from the ones it handed
-                // out; it is saved before it is published, so the other
-                // window cannot hand it out for another policy.
-                let mut loaded = self.store.load().await?;
-                let read = loaded.clone();
-                loaded.adopt_policy_revisions(&current)?;
-                if loaded != read {
-                    self.store.save(&loaded).await?;
-                }
-                *current = loaded;
-                self.revision.send_modify(|r| *r += 1);
+                self.reload(&mut current).await?;
                 return Err(StoreError::Conflict.into());
             }
             Err(e) => return Err(e.into()),
-        }
-        let before = std::mem::replace(&mut *current, next.clone());
-        self.revision.send_modify(|r| *r += 1);
+        };
+        let before = self.hold(&mut current, next.clone(), version);
         Ok((before, next))
     }
 
@@ -240,9 +286,8 @@ impl HostBook {
         }
         next.carry_policy_revisions(&current)?;
         if *current != next {
-            self.store.save(&next).await?;
-            *current = next;
-            self.revision.send_modify(|r| *r += 1);
+            let version = self.store.save(&next, self.version()).await?;
+            self.hold(&mut current, next, version);
         }
         Ok(true)
     }

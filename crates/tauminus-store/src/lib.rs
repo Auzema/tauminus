@@ -148,6 +148,64 @@ impl JsonFile {
     }
 }
 
+impl JsonFile {
+    /// Parses the file with `parse`, or gives `empty` when it does not
+    /// exist, with the version read. Keeps no baseline of its own: the
+    /// caller holds the version with what it parsed, and hands it back to
+    /// [`JsonFile::save_at`].
+    async fn load_at<T: Send + 'static>(
+        &self,
+        empty: impl FnOnce() -> T + Send + 'static,
+        parse: impl FnOnce(&[u8]) -> Result<T, String> + Send + 'static,
+    ) -> Result<(T, StoreVersion), StoreError> {
+        let path = self.path.clone();
+        let (what, strict) = (self.what, self.strict);
+        blocking(move || {
+            let bytes = read_with(&path, strict)?;
+            let version = StoreVersion(bytes.as_deref().map(fingerprint));
+            let parsed = match bytes {
+                None => empty(),
+                Some(bytes) => parse(&bytes)
+                    .map_err(|why| StoreError::Corrupt(format!("the {what}: {why}")))?,
+            };
+            Ok((parsed, version))
+        })
+        .await
+    }
+
+    /// Writes `bytes` if the file is still at version `read`, and returns
+    /// the version written. A check against the version the caller read,
+    /// never the last any caller read: a load in between that the caller
+    /// did not take in must not let a stale write pass. One read of the
+    /// file per save.
+    async fn save_at(
+        &self,
+        bytes: Result<Vec<u8>, serde_json::Error>,
+        read: StoreVersion,
+    ) -> Result<StoreVersion, StoreError> {
+        let bytes = bytes.map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(StoreError::Io(std::io::Error::other(format!(
+                "the {} would take {} MiB; the limit is {} MiB",
+                self.what,
+                bytes.len() / 1024 / 1024,
+                MAX_FILE / 1024 / 1024
+            ))));
+        }
+        let path = self.path.clone();
+        let temp_name = new_id();
+        let strict = self.strict;
+        blocking(move || {
+            if StoreVersion(read_with(&path, strict)?.as_deref().map(fingerprint)) != read {
+                return Err(StoreError::Conflict);
+            }
+            write_atomic(&path, &bytes, &temp_name)?;
+            Ok(StoreVersion(Some(fingerprint(&bytes))))
+        })
+        .await
+    }
+}
+
 /// Hosts kept in `path`, usually `hosts.json` in the app's config directory.
 #[derive(Debug, Clone)]
 pub struct JsonHostStore(JsonFile);
@@ -159,14 +217,18 @@ impl JsonHostStore {
 }
 
 impl HostStore for JsonHostStore {
-    fn load(&self) -> BoxFuture<'_, Result<Inventory, StoreError>> {
-        Box::pin(self.0.load(Inventory::default, format::from_json))
+    fn load(&self) -> BoxFuture<'_, Result<(Inventory, StoreVersion), StoreError>> {
+        Box::pin(self.0.load_at(Inventory::default, format::from_json))
     }
 
-    fn save<'a>(&'a self, inventory: &'a Inventory) -> BoxFuture<'a, Result<(), StoreError>> {
+    fn save<'a>(
+        &'a self,
+        inventory: &'a Inventory,
+        read: StoreVersion,
+    ) -> BoxFuture<'a, Result<StoreVersion, StoreError>> {
         // Serialize here, write on the blocking pool. O(H + G).
         let bytes = format::to_json(inventory);
-        Box::pin(self.0.save(bytes))
+        Box::pin(self.0.save_at(bytes, read))
     }
 
     fn new_id(&self) -> String {

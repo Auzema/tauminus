@@ -22,8 +22,37 @@ impl Dir {
         Self(dir)
     }
 
-    fn store(&self) -> JsonHostStore {
-        JsonHostStore::new(self.0.join("hosts.json"))
+    fn store(&self) -> Window {
+        Window::new(JsonHostStore::new(self.0.join("hosts.json")))
+    }
+}
+
+/// The host store as a window uses it: each save is checked against the
+/// version this window last loaded or saved, as `HostBook` keeps it.
+struct Window {
+    store: JsonHostStore,
+    version: Mutex<StoreVersion>,
+}
+
+impl Window {
+    fn new(store: JsonHostStore) -> Self {
+        Self {
+            store,
+            version: Mutex::new(StoreVersion(None)),
+        }
+    }
+
+    async fn load(&self) -> Result<Inventory, StoreError> {
+        let (inventory, version) = self.store.load().await?;
+        *self.version.lock().unwrap() = version;
+        Ok(inventory)
+    }
+
+    async fn save(&self, inventory: &Inventory) -> Result<(), StoreError> {
+        let read = *self.version.lock().unwrap();
+        let written = self.store.save(inventory, read).await?;
+        *self.version.lock().unwrap() = written;
+        Ok(())
     }
 }
 
@@ -760,12 +789,50 @@ async fn a_change_made_elsewhere_is_not_overwritten() {
     second.save(&Inventory::default()).await.unwrap();
 }
 
+/// A save is checked against the version its caller read: a load the
+/// caller did not take in, here one by another caller of the same store,
+/// lets no stale save through.
+#[tokio::test]
+async fn a_save_checks_the_version_its_caller_read() {
+    let dir = Dir::new();
+    let store = JsonHostStore::new(dir.0.join("hosts.json"));
+    let (_, read) = store.load().await.unwrap();
+    let other = dir.store();
+    other.load().await.unwrap();
+    other.save(&rich()).await.unwrap();
+    // The same store reads the new file, and the caller that read the
+    // empty one saves against what it read.
+    let (newer, _) = store.load().await.unwrap();
+    assert_eq!(newer, rich());
+    let result = store.save(&Inventory::default(), read).await;
+    assert!(matches!(result, Err(StoreError::Conflict)), "{result:?}");
+    assert_eq!(dir.store().load().await.unwrap(), rich());
+}
+
+/// A file that does not parse is never replaced by a save made against
+/// the version read before it.
+#[tokio::test]
+async fn a_file_that_does_not_parse_is_not_saved_over() {
+    let dir = Dir::new();
+    let store = JsonHostStore::new(dir.0.join("hosts.json"));
+    let (_, read) = store.load().await.unwrap();
+    let written = store.save(&rich(), read).await.unwrap();
+    std::fs::write(dir.0.join("hosts.json"), b"{ not json").unwrap();
+    assert!(matches!(store.load().await, Err(StoreError::Corrupt(_))));
+    let result = store.save(&Inventory::default(), written).await;
+    assert!(matches!(result, Err(StoreError::Conflict)), "{result:?}");
+    assert_eq!(
+        std::fs::read(dir.0.join("hosts.json")).unwrap(),
+        b"{ not json"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_directory_is_private_too() {
     use std::os::unix::fs::PermissionsExt;
     let dir = Dir::new();
-    let store = JsonHostStore::new(dir.0.join("nested/hosts.json"));
+    let store = Window::new(JsonHostStore::new(dir.0.join("nested/hosts.json")));
     store.save(&rich()).await.unwrap();
     let mode = std::fs::metadata(dir.0.join("nested"))
         .unwrap()
