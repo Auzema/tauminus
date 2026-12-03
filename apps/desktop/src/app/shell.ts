@@ -356,10 +356,11 @@ export class AppShell {
       ? new ForwardsStore(options.forwards, (retry) => this.unlockVaultThen(retry))
       : undefined;
     this.snippets = options.snippets ? new SnippetsStore(options.snippets) : undefined;
-    // A sync may have brought other devices' hosts and snippets.
+    // A sync may have brought other devices' hosts, projects and snippets.
     this.sync = options.sync
       ? new SyncStore(options.sync, () => {
           void this.hosts.load();
+          void this.projects.load();
           void this.snippets?.load();
         })
       : undefined;

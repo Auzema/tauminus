@@ -62,6 +62,7 @@ import {
   ProjectRowMenu,
   RemoveProjectDialog,
 } from "./ProjectRowMenu.tsx";
+import { orderHosts } from "./reorder.ts";
 import { searchHosts } from "./search.ts";
 
 export { THIS_COMPUTER };
@@ -122,16 +123,17 @@ export function HostsPanel({
   const deferred = useDeferredValue(query);
   // Clearing the search shows every host at once, so a reveal finds its row.
   const deferredQuery = query.trim() ? deferred : "";
-  const { hosts: saved } = state.view;
+  const { hosts: saved, order: hostOrder } = state.view;
+  const canReorder = query.trim() === "";
 
-  // Search narrows the hosts, best match first; without one they go by name.
-  // O(H log H) per change of hosts or query.
+  // Search narrows the hosts, best match first; without one they follow saved order.
+  // O(H) without search, O(H log H) with search.
   const matches = useMemo(
     () =>
       deferredQuery.trim()
         ? searchHosts(saved, deferredQuery, store.groupName).map((m) => m.host)
-        : saved.toSorted((a, b) => a.label.localeCompare(b.label)),
-    [saved, deferredQuery, store],
+        : orderHosts(saved, hostOrder),
+    [saved, hostOrder, deferredQuery, store],
   );
   // Each tab goes where the shell places it (rule H1), the place a
   // project's selection follows too. O(panes).
@@ -438,6 +440,42 @@ export function HostsPanel({
         onRenameTab={(id, name, unchanged) => {
           if (!unchanged) shell.workspace.renameTab(id, name);
         }}
+        onMoveHost={
+          canReorder
+            ? (id, target) =>
+                store.moveHost(id, target).catch((error: unknown) => {
+                  store.notify(`Could not save host order: ${messageOf(error)}`);
+                  return undefined;
+                })
+            : undefined
+        }
+        onStepHost={
+          canReorder
+            ? (id, delta) =>
+                store.stepHost(id, delta).catch((error: unknown) => {
+                  store.notify(`Could not save host order: ${messageOf(error)}`);
+                  return undefined;
+                })
+            : undefined
+        }
+        onMoveProject={
+          canReorder
+            ? (id, targetId, after) =>
+                shell.projects.moveRelative(id, targetId, after).catch((error: unknown) => {
+                  store.notify(`Could not save project order: ${messageOf(error)}`);
+                  return undefined;
+                })
+            : undefined
+        }
+        onStepProject={
+          canReorder
+            ? (id, delta) =>
+                shell.projects.step(id, delta).catch((error: unknown) => {
+                  store.notify(`Could not save project order: ${messageOf(error)}`);
+                  return undefined;
+                })
+            : undefined
+        }
       />
       {empty && !query.trim() && (
         <div className="px-1.5 pb-2">

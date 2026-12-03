@@ -23,6 +23,7 @@ import { ProjectRowMenu, RemoveProjectDialog } from "@/features/hosts/ProjectRow
 import { tabActions } from "@/features/workspace/TabActions.tsx";
 import { useKeymap } from "@/app/use-keymap.ts";
 import { OsMark } from "@/features/hosts/HostTree.tsx";
+import { orderHosts } from "@/features/hosts/reorder.ts";
 import type { ProjectView } from "@/ipc/index.ts";
 
 import { HostFlyout } from "./HostFlyout.tsx";
@@ -65,7 +66,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
   // The shown names; read per tab, so the flyout follows a retitle.
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
   const { tabRefs, hostLabels } = useTabRefs(shell);
-  const saved = hostsState.view.hosts;
+  const { hosts: saved, order: hostOrder } = hostsState.view;
 
   const index = useMemo(() => indexTree(projects.projects, tabRefs), [projects.projects, tabRefs]);
   const hosts = useMemo(
@@ -73,7 +74,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
       railHosts(
         hostNodes({
           local: true,
-          listed: saved.toSorted((a, b) => a.label.localeCompare(b.label)),
+          listed: orderHosts(saved, hostOrder),
           saved,
           tabs: tabRefs,
           hostLabels,
@@ -82,7 +83,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
         }),
         index,
       ),
-    [saved, tabRefs, hostLabels, hostsState.status, hostsState.error, index],
+    [saved, hostOrder, tabRefs, hostLabels, hostsState.status, hostsState.error, index],
   );
 
   // The host of what the work area shows: the active tab's, else the picked project's or host's.
