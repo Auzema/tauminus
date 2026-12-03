@@ -11,7 +11,7 @@ use std::time::Duration;
 use tauminus_app::ports::{PaneSignal, RuleRef};
 use tauminus_domain::TerminalSize;
 use tauminus_domain::agent_status::{Evidence, HostTime, ScreenReport, Stamp};
-use tauminus_domain::osc_status::{OscScanner, OscSignal};
+use tauminus_domain::osc_status::{OscScanner, OscSignal, StatusState};
 use tokio::time::Instant;
 
 use crate::rules::{MAX_ROWS, RuleSet, Verdict};
@@ -94,11 +94,13 @@ impl PaneScreen {
         }
     }
 
-    /// Reads output. Of the OSC 7501 reports in one chunk only the last that
-    /// is evidence comes back, as the state the program ended the chunk in;
-    /// OSC 9, OSC 777 and BEL in one chunk come back as one weak report. So
-    /// a chunk gives at most two signals, however many sequences it holds.
-    /// O(n) for n bytes plus the grid work the bytes ask for.
+    /// Reads output. Of the OSC 7501 reports in one chunk, the last turn end
+    /// (`done` or `error`) and the last report come back, in output order:
+    /// the turn end is kept even when a later report, such as `idle`, follows
+    /// it in the same chunk. OSC 9, OSC 777 and BEL in one chunk come back as
+    /// one weak report. So a chunk gives at most two OSC 7501 signals and one
+    /// weak signal, however many sequences it holds. O(n) for n bytes plus
+    /// the grid work the bytes ask for.
     ///
     /// An OSC 7501 report whose `app` is missing or names another agent is
     /// dropped. Any program in the pane can write the sequence, such as a
@@ -114,7 +116,9 @@ impl PaneScreen {
             self.blind = false;
         }
         let mut weak = false;
-        let mut status = None;
+        // The last turn end, and the last report when it came after that.
+        let mut end: Option<StatusState> = None;
+        let mut last: Option<StatusState> = None;
         for signal in self.osc.feed(bytes) {
             match &signal {
                 OscSignal::Notification(_) | OscSignal::Bell => {
@@ -126,12 +130,17 @@ impl PaneScreen {
                 }
                 OscSignal::Status(_) => {}
             }
-            // The stamp is a placeholder; the one kept is stamped below.
-            if let Some(evidence) = signal.evidence(Stamp { seq: 0, at }) {
-                status = Some(evidence);
+            // The stamp is a placeholder; the ones kept are stamped below.
+            if let Some(Evidence::Osc7501(_, state)) = signal.evidence(Stamp { seq: 0, at }) {
+                if matches!(state, StatusState::Done | StatusState::Error) {
+                    end = Some(state);
+                    last = None;
+                } else {
+                    last = Some(state);
+                }
             }
         }
-        if let Some(Evidence::Osc7501(_, state)) = status {
+        for state in [end, last].into_iter().flatten() {
             out.push(PaneSignal::Evidence {
                 evidence: Evidence::Osc7501(self.stamp(at), state),
                 rule: None,

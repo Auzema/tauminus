@@ -18,6 +18,7 @@ use tauminus_agents::rules::{MAX_ROWS, Verdict};
 use tauminus_agents::{RuleBook, Screen, Tail};
 use tauminus_app::ports::PaneSignal;
 use tauminus_domain::agent_status::{Evidence, HostTime, InputKind, ScreenReport};
+use tauminus_domain::osc_status::StatusState;
 use tauminus_domain::{HostRef, TerminalSize};
 
 const PERMISSION: ScreenReport = ScreenReport::NeedsInput(Some(InputKind::Permission));
@@ -326,4 +327,26 @@ fn after_a_gap_mid_session_the_rules_stay_quiet() {
             );
         }
     }
+}
+
+/// Codex reports `done` and then `idle` as a turn ends. Read as one chunk,
+/// the turn end still comes through, before the idle.
+#[test]
+fn the_codex_turn_end_survives_a_replay_read_as_one_chunk() {
+    let stream = std::fs::read(dir("codex").join("stream.bin")).unwrap();
+    let size = TerminalSize::new(200, 50).unwrap();
+    let mut pane = PaneScreen::new(size, "codex", Arc::new(Sequence::new(1)));
+    let mut out = Vec::new();
+    pane.feed(&stream, HostTime(1), &mut out);
+    let states: Vec<StatusState> = out
+        .iter()
+        .filter_map(|signal| match signal {
+            PaneSignal::Evidence {
+                evidence: Evidence::Osc7501(_, state),
+                ..
+            } => Some(*state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, [StatusState::Done, StatusState::Idle]);
 }

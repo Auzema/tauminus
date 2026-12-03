@@ -211,6 +211,61 @@ fn osc_7501_reports_in_one_chunk_come_back_as_the_last() {
     assert_eq!(states, [StatusState::Blocked(Some(InputKind::Permission))]);
 }
 
+/// The OSC 7501 states and stamps `out` holds, in order.
+fn osc_states(out: &[PaneSignal]) -> Vec<(StatusState, u64)> {
+    out.iter()
+        .filter_map(|signal| match signal {
+            PaneSignal::Evidence {
+                evidence: Evidence::Osc7501(stamp, state),
+                ..
+            } => Some((*state, stamp.seq)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_turn_end_followed_by_idle_in_one_chunk_keeps_both_in_order() {
+    // As the codex replay sends them at the end of a turn.
+    for (end, bytes) in [
+        (
+            StatusState::Done,
+            &b"\x1b]7501;app=demo:state=working\x07\x1b]7501;app=demo:state=done\x07\x1b]7501;app=demo:state=idle\x07"[..],
+        ),
+        (
+            StatusState::Error,
+            b"\x1b]7501;app=demo:state=error\x07\x1b]7501;app=demo:state=working\x07\x1b]7501;app=demo:state=idle\x07",
+        ),
+    ] {
+        let states = osc_states(&feed(&mut pane(), bytes));
+        assert_eq!(
+            states.iter().map(|s| s.0).collect::<Vec<_>>(),
+            [end, StatusState::Idle]
+        );
+        assert!(states[0].1 < states[1].1);
+    }
+    // A turn end that is the last report comes back once.
+    let states = osc_states(&feed(
+        &mut pane(),
+        b"\x1b]7501;app=demo:state=idle\x07\x1b]7501;app=demo:state=done\x07",
+    ));
+    assert_eq!(
+        states.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [StatusState::Done]
+    );
+}
+
+#[test]
+fn a_flood_of_turn_ends_and_states_in_one_chunk_is_two_osc_signals() {
+    let chunk =
+        b"\x1b]7501;app=demo:state=done\x07\x1b]7501;app=demo:state=working\x07".repeat(1_000);
+    let states = osc_states(&feed(&mut pane(), &chunk));
+    assert_eq!(
+        states.iter().map(|s| s.0).collect::<Vec<_>>(),
+        [StatusState::Done, StatusState::Working]
+    );
+}
+
 #[test]
 fn a_flood_of_osc_7501_reports_in_one_chunk_is_one_signal() {
     let mut pane = pane();
