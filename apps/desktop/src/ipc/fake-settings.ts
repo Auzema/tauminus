@@ -126,7 +126,7 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     group: "input",
     kind: { type: "text", max: 16384 },
     default: "{}",
-    apply: "restart",
+    apply: "now",
     host: false,
     device: true,
   },
