@@ -144,8 +144,15 @@ export function Root({ shell }: { shell: AppShell }) {
               />
             ) : picked ? (
               <ProjectEmpty
-                message={`No open tabs in ${picked.name}.`}
-                onOpen={() => void shell.newTabHere()}
+                message={`No open tabs in ${picked.name}`}
+                place={`${picked.path} on ${
+                  picked.host === null
+                    ? "This computer"
+                    : (hostSnapshot.view.hosts.find((h) => h.id === picked.host)?.label ??
+                      "a deleted host")
+                }`}
+                onOpen={() => void shell.newTerminalIn(picked)}
+                onNewTab={() => void shell.newTabHere()}
               />
             ) : pickedHost ? (
               <ProjectEmpty
@@ -153,7 +160,7 @@ export function Root({ shell }: { shell: AppShell }) {
                   hostSnapshot.view.hosts.find((h) => h.id === pickedHost.id)?.label ??
                   pickedHost.label ??
                   "Saved host"
-                }.`}
+                }`}
                 onOpen={() => void shell.newTabHere()}
               />
             ) : (
@@ -251,15 +258,36 @@ function appEntry(shell: AppShell, id: string, icon: React.ReactNode): MenuEntry
   };
 }
 
-/** A project picked in the host tree, or a host's tabs with no project, with no open tab. */
-function ProjectEmpty({ message, onOpen }: { message: string; onOpen: () => void }) {
+/**
+ * A project picked in the host tree, or a host's tabs with no project, with
+ * no open tab: its name, its folder and host, and the ways to open one. New
+ * tab does what the strip's New tab does.
+ */
+function ProjectEmpty({
+  message,
+  place,
+  onOpen,
+  onNewTab,
+}: {
+  message: string;
+  place?: string;
+  onOpen: () => void;
+  onNewTab?: () => void;
+}) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-      <p className="font-semibold">{message}</p>
-      <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
-        Open terminal
-      </Button>
-    </div>
+    <section
+      aria-label={message}
+      className="flex h-full flex-col items-center justify-center gap-1.5 p-6 text-center text-muted"
+    >
+      <p className="text-[length:var(--tm-fs-md)] font-medium text-foreground">{message}</p>
+      {place && <p className="text-[length:var(--tm-fs-sm)]">{place}</p>}
+      <span className="mt-3 flex items-center gap-2">
+        <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
+          Open terminal
+        </Button>
+        {onNewTab && <Button onClick={onNewTab}>New tab</Button>}
+      </span>
+    </section>
   );
 }
 

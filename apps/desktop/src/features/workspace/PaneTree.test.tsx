@@ -496,3 +496,47 @@ describe("the split ratios in state.db", () => {
     expect(later.getState().maximized).toBeUndefined();
   });
 });
+
+async function empty() {
+  const made = setup();
+  await made.app.projects.load();
+  const home = made.app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
+  made.app.newTerminalIn(home);
+  await render(
+    <div style={{ width: 1400, height: 700 }}>
+      <Root shell={made.app} />
+    </div>,
+  );
+  made.app.workspace.closeTab(tab(made.app).id);
+  expect(made.app.getState().pickedProject).toBe("home");
+  return made;
+}
+
+describe("a project with no tab", () => {
+  it("shows its name, its folder and host, and both ways to open a tab", async () => {
+    await empty();
+    const state = page.getByRole("region", { name: "No open tabs in Home" });
+    await expect.element(state.getByText("No open tabs in Home")).toBeVisible();
+    await expect.element(state.getByText("/home/me on This computer")).toBeVisible();
+    await expect.element(state.getByRole("button", { name: "Open terminal" })).toBeVisible();
+    await expect.element(state.getByRole("button", { name: "New tab" })).toBeVisible();
+  });
+
+  it("opens a terminal from the keyboard with Open terminal", async () => {
+    const { app } = await empty();
+    const state = page.getByRole("region", { name: "No open tabs in Home" });
+    focusOn(state.getByRole("button", { name: "Open terminal" }));
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => app.workspace.activeTab?.project).toBe("home");
+  });
+
+  it("opens a tab from the keyboard with New tab, reached by Tab", async () => {
+    const { app } = await empty();
+    const state = page.getByRole("region", { name: "No open tabs in Home" });
+    focusOn(state.getByRole("button", { name: "Open terminal" }));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(state.getByRole("button", { name: "New tab" }).element());
+    await userEvent.keyboard(" ");
+    await expect.poll(() => app.workspace.activeTab?.project).toBe("home");
+  });
+});

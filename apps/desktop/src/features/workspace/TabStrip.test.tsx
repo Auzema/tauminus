@@ -286,7 +286,7 @@ describe("TabStrip", () => {
     expect(app.workspace.activeTab).toBeUndefined();
     expect(app.getState().pickedProject).toBe(home.id);
     await expect.poll(tabNames).toEqual([]);
-    await expect.element(page.getByText("No open tabs in Home.")).toBeVisible();
+    await expect.element(page.getByText("No open tabs in Home")).toBeVisible();
     await page.getByRole("button", { name: "Open terminal" }).click();
     expect(app.workspace.activeTab).toMatchObject({ project: home.id });
   });
@@ -711,7 +711,7 @@ describe("TabStrip", () => {
     expect(app.workspace.activeTab).toBeUndefined();
     expect(app.getState().pickedHost).toMatchObject({ label: "web" });
     await expect.poll(tabNames).toEqual([]);
-    await expect.element(page.getByText("No open tabs on web.")).toBeVisible();
+    await expect.element(page.getByText("No open tabs on web")).toBeVisible();
     expect(page.getByText("No open terminals.").query()).toBeNull();
 
     await page.getByRole("button", { name: "New tab" }).click();
