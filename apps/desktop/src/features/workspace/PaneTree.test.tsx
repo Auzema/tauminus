@@ -1,0 +1,498 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import "@/app/styles.css";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type Locator, page, userEvent } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+import { Root } from "@/app/Root.tsx";
+import { AppShell } from "@/app/shell.ts";
+import { fakeSessionsOver } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeProjects } from "@/ipc/fake-projects.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
+import type { GridSize, SessionClient } from "@/ipc/index.ts";
+
+import { type LayoutNode, MIN_PANE_HEIGHT, MIN_PANE_WIDTH, paneIds } from "./layout.ts";
+import { PaneTree, SEPARATOR_LABEL } from "./PaneTree.tsx";
+
+/** Where the fake workspace keeps its copy in storage. */
+const KEPT = "tauminus.e2e.workspace";
+
+const shells: AppShell[] = [];
+afterEach(() => {
+  for (const made of shells.splice(0)) made.dispose();
+  localStorage.removeItem(KEPT);
+});
+
+/** Sessions that record the sizes they were given and what was written to them, by session id. */
+function recording(base: SessionClient) {
+  const sizes = new Map<number, GridSize[]>();
+  const writes = new Map<number, string[]>();
+  const client: SessionClient = {
+    async open(spec, size, events) {
+      const session = await base.open(spec, size, events);
+      sizes.set(session.id, [size]);
+      writes.set(session.id, []);
+      const resize = session.resize.bind(session);
+      const write = session.write.bind(session);
+      Object.assign(session, {
+        resize: (next: GridSize) => {
+          sizes.get(session.id)?.push(next);
+          return resize(next);
+        },
+        write: (data: string) => {
+          writes.get(session.id)?.push(data);
+          return write(data);
+        },
+      });
+      return session;
+    },
+  };
+  return { client, sizes, writes };
+}
+
+function setup() {
+  const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
+  const sessions = recording(fakeSessionsOver(projects));
+  const app = new AppShell({
+    sessions: sessions.client,
+    projects,
+    hosts: fakeHosts(),
+    vault: fakeVault(),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  shells.push(app);
+  return { app, projects, sessions };
+}
+
+/** The app with one terminal tab in Home, shown in a window of the given size. */
+async function opened(width = 1400, height = 700) {
+  const made = setup();
+  await made.app.projects.load();
+  const home = made.app.projects.getSnapshot().projects.find((p) => p.id === "home");
+  if (!home) throw new Error("no Home");
+  expect(made.app.newTerminalIn(home).ok).toBe(true);
+  await render(
+    <div style={{ width, height }}>
+      <Root shell={made.app} />
+    </div>,
+  );
+  await running(made.app);
+  return made;
+}
+
+const tab = (app: AppShell) => {
+  const active = app.workspace.activeTab;
+  if (!active) throw new Error("no tab");
+  return active;
+};
+const section = (id: string) =>
+  document.querySelector<HTMLElement>(`section[data-pane-id="${id}"]`)!;
+const container = () => document.querySelector<HTMLElement>("[data-split-root]")!;
+const sizesOf = (root: LayoutNode) => (root.kind === "split" ? root.sizes : []);
+
+/** Every pane of the active tab has its session running. */
+const running = (app: AppShell) =>
+  vi.waitFor(() => {
+    for (const id of paneIds(tab(app).root)) {
+      expect(app.workspace.terminal(id)?.getStatus().kind).toBe("running");
+    }
+  });
+
+/** The size the session of `paneId` was last given. */
+function sessionSize(app: AppShell, sizes: Map<number, GridSize[]>, paneId: string) {
+  const id = app.workspace.terminal(paneId)?.sessionId;
+  return id === undefined ? undefined : sizes.get(id)?.at(-1);
+}
+
+/** The grid the terminal of `paneId` shows. */
+function gridOf(app: AppShell, paneId: string) {
+  const { cols, rows } = app.workspace.terminal(paneId)!.terminal;
+  return { cols, rows };
+}
+
+/** Every line the terminal of `paneId` holds. */
+function screenOf(app: AppShell, paneId: string) {
+  const buffer = app.workspace.terminal(paneId)!.terminal.buffer.active;
+  const lines: string[] = [];
+  for (let y = 0; y < buffer.length; y += 1)
+    lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
+  return lines.join("\n");
+}
+
+/** Moves focus to what `locator` finds, as Tab would. */
+function focusOn(locator: Locator) {
+  const element = locator.element();
+  if (!(element instanceof HTMLElement)) throw new Error("not an HTML element");
+  element.focus();
+}
+
+async function split(app: AppShell, direction: "row" | "column") {
+  expect(app.splitPane(direction).ok).toBe(true);
+  await running(app);
+}
+
+describe("the look of a split", () => {
+  it("draws no line and dims nothing while the tab holds one pane", async () => {
+    const { app } = await opened();
+    const [only] = paneIds(tab(app).root);
+    expect(section(only!).classList.contains("pane-dim")).toBe(false);
+    expect(getComputedStyle(container()).borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    expect(document.querySelector('[role="separator"]')).toBeNull();
+  });
+
+  it("dims the panes without focus to 62% and frames none, the focused one included", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const [left, right] = paneIds(tab(app).root);
+    expect(tab(app).focused).toBe(right);
+    await expect.poll(() => section(left!).classList.contains("pane-dim")).toBe(true);
+    expect(section(right!).classList.contains("pane-dim")).toBe(false);
+    await expect
+      .poll(() => getComputedStyle(section(left!).querySelector(".terminal-host")!).opacity)
+      .toBe("0.62");
+    expect(getComputedStyle(section(right!).querySelector(".terminal-host")!).opacity).toBe("1");
+    for (const id of [left!, right!]) {
+      const style = getComputedStyle(section(id));
+      expect(style.boxShadow).toBe("none");
+      expect(style.borderTopWidth).toBe("0px");
+      expect(style.outlineStyle).toBe("none");
+    }
+    // One rounded container with a 1 px line round it, square panes inside.
+    const outer = getComputedStyle(container());
+    expect(outer.borderTopWidth).toBe("1px");
+    expect(outer.borderTopLeftRadius).toBe("6px");
+    expect(outer.overflow).toBe("hidden");
+    expect(getComputedStyle(section(left!)).borderTopLeftRadius).toBe("0px");
+
+    // Focus moves the dim.
+    app.workspace.focusPane(left!);
+    await expect.poll(() => section(right!).classList.contains("pane-dim")).toBe(true);
+    expect(section(left!).classList.contains("pane-dim")).toBe(false);
+  });
+
+  it("keeps a guarded pane named by its own bar, without a frame", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const [left] = paneIds(tab(app).root);
+    expect(section(left!).className).not.toMatch(/ring/u);
+  });
+});
+
+describe("separators", () => {
+  it("are separators with a name and a value that arrow keys move", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const separator = page.getByRole("separator", { name: SEPARATOR_LABEL.row });
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "50");
+    await expect.element(separator).toHaveAttribute("aria-orientation", "vertical");
+    focusOn(separator);
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "55");
+    expect(sizesOf(tab(app).root)).toEqual([55, 45]);
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "45");
+    expect(sizesOf(tab(app).root)).toEqual([45, 55]);
+  });
+
+  it("move up and down between stacked panes", async () => {
+    const { app } = await opened();
+    await split(app, "column");
+    const separator = page.getByRole("separator", { name: SEPARATOR_LABEL.column });
+    await expect.element(separator).toHaveAttribute("aria-orientation", "horizontal");
+    focusOn(separator);
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(separator).toHaveAttribute("aria-valuenow", "55");
+    expect(sizesOf(tab(app).root)).toEqual([55, 45]);
+  });
+
+  it("stop at 260 px for panes side by side", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const [left, right] = paneIds(tab(app).root);
+    const separator = page.getByRole("separator", { name: SEPARATOR_LABEL.row });
+    focusOn(separator);
+    await userEvent.keyboard("{End}");
+    await expect
+      .poll(() => section(right!).getBoundingClientRect().width)
+      .toBeLessThan(MIN_PANE_WIDTH + 1);
+    expect(section(right!).getBoundingClientRect().width).toBeGreaterThanOrEqual(
+      MIN_PANE_WIDTH - 0.5,
+    );
+    // At the stop, more presses change nothing.
+    const kept = sizesOf(tab(app).root);
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(sizesOf(tab(app).root)).toEqual(kept);
+    await userEvent.keyboard("{Home}");
+    await expect
+      .poll(() => section(left!).getBoundingClientRect().width)
+      .toBeLessThan(MIN_PANE_WIDTH + 1);
+    expect(section(left!).getBoundingClientRect().width).toBeGreaterThanOrEqual(
+      MIN_PANE_WIDTH - 0.5,
+    );
+  });
+
+  it("stop at 120 px for stacked panes", async () => {
+    const { app } = await opened();
+    await split(app, "column");
+    const [, bottom] = paneIds(tab(app).root);
+    const separator = page.getByRole("separator", { name: SEPARATOR_LABEL.column });
+    focusOn(separator);
+    await userEvent.keyboard("{End}");
+    await expect
+      .poll(() => section(bottom!).getBoundingClientRect().height)
+      .toBeLessThan(MIN_PANE_HEIGHT + 1);
+    expect(section(bottom!).getBoundingClientRect().height).toBeGreaterThanOrEqual(
+      MIN_PANE_HEIGHT - 0.5,
+    );
+  });
+
+  it("keep every pane of a nested split at its minimum", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    // The right pane splits again side by side inside a stack: left | ((a | b) over c).
+    await split(app, "column");
+    const [, top] = paneIds(tab(app).root);
+    app.workspace.focusPane(top!);
+    await split(app, "row");
+    const [first, a, b] = paneIds(tab(app).root);
+    const outer = document.querySelector<HTMLElement>(
+      `[role="separator"][aria-controls="${first}"]`,
+    )!;
+    outer.focus();
+    await userEvent.keyboard("{End}");
+    await expect
+      .poll(() => section(b!).getBoundingClientRect().width)
+      .toBeLessThan(MIN_PANE_WIDTH + 2);
+    for (const id of [a!, b!]) {
+      expect(section(id).getBoundingClientRect().width).toBeGreaterThanOrEqual(
+        MIN_PANE_WIDTH - 0.5,
+      );
+    }
+  });
+
+  it("leave the saved ratios alone when the window is too small for the minimums", async () => {
+    const { app } = setup();
+    await app.projects.load();
+    const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
+    app.newTerminalIn(home);
+    app.splitPane("row");
+    app.splitPane("row");
+    const before = sizesOf(tab(app).root);
+    await render(
+      <div style={{ width: 400, height: 200 }}>
+        <PaneTree workspace={app.workspace} tab={tab(app)} />
+      </div>,
+    );
+    await running(app);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(document.querySelectorAll("section[data-pane-id]")).toHaveLength(3);
+    expect(sizesOf(tab(app).root)).toEqual(before);
+  });
+});
+
+describe("a resize", () => {
+  it("reports the new grid to the session", async () => {
+    const { app, sessions } = await opened();
+    await split(app, "row");
+    const [left, right] = paneIds(tab(app).root);
+    await expect.poll(() => sessionSize(app, sessions.sizes, left!)).toEqual(gridOf(app, left!));
+    const before = gridOf(app, left!);
+    focusOn(page.getByRole("separator", { name: SEPARATOR_LABEL.row }));
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    await expect.poll(() => gridOf(app, left!).cols).toBeGreaterThan(before.cols);
+    await expect.poll(() => sessionSize(app, sessions.sizes, left!)).toEqual(gridOf(app, left!));
+    await expect.poll(() => sessionSize(app, sessions.sizes, right!)).toEqual(gridOf(app, right!));
+  });
+
+  it("shows columns by rows in the pane for 900 ms", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const [left] = paneIds(tab(app).root);
+    const badge = () => section(left!).querySelector<HTMLElement>("[data-pane-size]")!;
+    expect(badge().dataset["shown"]).toBe("false");
+    focusOn(page.getByRole("separator", { name: SEPARATOR_LABEL.row }));
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.poll(() => badge().dataset["shown"]).toBe("true");
+    const { cols, rows } = gridOf(app, left!);
+    expect(badge().textContent).toBe(`${cols}×${rows}`);
+    await expect.poll(() => badge().dataset["shown"], { timeout: 3000 }).toBe("false");
+  });
+});
+
+async function maximisedSplit() {
+  const made = await opened();
+  const { app } = made;
+  await split(app, "row");
+  const [left, right] = paneIds(tab(app).root);
+  focusOn(page.getByRole("separator", { name: SEPARATOR_LABEL.row }));
+  await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+  expect(sizesOf(tab(app).root)).toEqual([60, 40]);
+  app.workspace.focusPane(right!);
+  return { ...made, left: left!, right: right! };
+}
+
+describe("maximise and restore", () => {
+  it("keeps the split ratio, the selected tab, the content and the focus", async () => {
+    const { app, sessions, left, right } = await maximisedSplit();
+    const tabId = tab(app).id;
+    const root = tab(app).root;
+    await userEvent.keyboard("echo kept{Enter}");
+    await expect.poll(() => screenOf(app, right)).toContain("kept");
+    await expect.poll(() => sessionSize(app, sessions.sizes, right)).toEqual(gridOf(app, right));
+    const small = gridOf(app, right);
+    const leftSizes = sessions.sizes.get(app.workspace.terminal(left)!.sessionId!)!.length;
+
+    app.toggleMaximize();
+    expect(app.getState().maximized).toBe(tabId);
+    // The pane fills the tab; the other stays mounted, inert and hidden.
+    await expect.poll(() => section(right).dataset["maximized"]).toBe("true");
+    const box = container().getBoundingClientRect();
+    await expect.poll(() => section(right).getBoundingClientRect().width).toBe(box.width - 2);
+    expect(section(left).hasAttribute("inert")).toBe(true);
+    expect(getComputedStyle(section(left)).visibility).toBe("hidden");
+    expect(section(right).hasAttribute("inert")).toBe(false);
+    expect(section(right).classList.contains("pane-dim")).toBe(false);
+    // The shown pane's session takes the larger grid, the hidden one's nothing.
+    await expect.poll(() => gridOf(app, right).cols).toBeGreaterThan(small.cols);
+    await expect.poll(() => sessionSize(app, sessions.sizes, right)).toEqual(gridOf(app, right));
+    expect(sessions.sizes.get(app.workspace.terminal(left)!.sessionId!)).toHaveLength(leftSizes);
+    expect(tab(app).root).toBe(root);
+    // The separator neither moves nor takes focus.
+    const separator = document.querySelector<HTMLElement>('[role="separator"]')!;
+    expect(separator.hasAttribute("inert")).toBe(true);
+    expect(separator.getAttribute("aria-disabled")).toBe("true");
+
+    app.toggleMaximize();
+    expect(app.getState().maximized).toBeUndefined();
+    await expect.poll(() => section(left).hasAttribute("inert")).toBe(false);
+    expect(tab(app).root).toBe(root);
+    expect(sizesOf(tab(app).root)).toEqual([60, 40]);
+    expect(app.workspace.getSnapshot().activeTabId).toBe(tabId);
+    expect(section(right).contains(document.activeElement)).toBe(true);
+    expect(screenOf(app, right)).toContain("kept");
+    // The viewport fits again and tells the session.
+    await expect.poll(() => gridOf(app, right)).toEqual(small);
+    await expect.poll(() => sessionSize(app, sessions.sizes, right)).toEqual(small);
+  });
+
+  it("does nothing on a tab of one pane", async () => {
+    const { app } = await opened();
+    app.toggleMaximize();
+    expect(app.getState().maximized).toBeUndefined();
+    expect(container().dataset["maximized"]).toBe("false");
+  });
+
+  it("restores the panes when focus moves to a pane it hides", async () => {
+    const { app, left, right } = await maximisedSplit();
+    app.toggleMaximize();
+    expect(app.commands.run("pane.focusLeft")).not.toBe(false);
+    expect(app.getState().maximized).toBeUndefined();
+    expect(tab(app).focused).toBe(left);
+    await expect.poll(() => section(left).hasAttribute("inert")).toBe(false);
+    await expect.poll(() => section(left).contains(document.activeElement)).toBe(true);
+    expect(section(right).classList.contains("pane-dim")).toBe(true);
+  });
+
+  it("restores the panes for a split, which shows the new pane", async () => {
+    const { app } = await maximisedSplit();
+    app.toggleMaximize();
+    await split(app, "column");
+    expect(app.getState().maximized).toBeUndefined();
+    expect(paneIds(tab(app).root)).toHaveLength(3);
+    await expect.poll(() => document.querySelectorAll("section[inert]").length).toBe(0);
+  });
+
+  it("restores the panes when the shown pane closes, and stays when a hidden one does", async () => {
+    const { app, left, right } = await maximisedSplit();
+    await split(app, "row");
+    const third = tab(app).focused;
+    app.toggleMaximize();
+    // A hidden pane whose shell exits cleanly closes; the shown one stays maximised.
+    app.workspace.closePane(left);
+    expect(app.getState().maximized).toBe(tab(app).id);
+    // Closing the shown pane shows what is left.
+    app.workspace.closePane(third);
+    expect(app.getState().maximized).toBeUndefined();
+    expect(paneIds(tab(app).root)).toEqual([right]);
+  });
+
+  it("stays with its tab across a tab switch and ends when the tab closes", async () => {
+    const { app } = await maximisedSplit();
+    const first = tab(app).id;
+    app.toggleMaximize();
+    const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
+    app.newTerminalIn(home);
+    expect(container().dataset["maximized"]).not.toBe("true");
+    app.workspace.activateTab(first);
+    await expect.poll(() => container().dataset["maximized"]).toBe("true");
+    app.workspace.closeTab(first);
+    expect(app.getState().maximized).toBeUndefined();
+  });
+
+  it("types into the shown pane only while broadcasting", async () => {
+    const { app, sessions, left, right } = await maximisedSplit();
+    app.broadcast.set([left, right]);
+    app.toggleMaximize();
+    await expect
+      .poll(() => section(right).querySelector('[data-testid="broadcast-badge"]')?.textContent)
+      .toBe("Broadcast paused");
+    const hidden = sessions.writes.get(app.workspace.terminal(left)!.sessionId!)!;
+    const before = hidden.length;
+    await userEvent.keyboard("ls");
+    await expect
+      .poll(() => sessions.writes.get(app.workspace.terminal(right)!.sessionId!)!.join(""))
+      .toContain("ls");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(hidden.slice(before).join("")).not.toContain("l");
+
+    app.toggleMaximize();
+    await expect
+      .poll(() => section(right).querySelector('[data-testid="broadcast-badge"]')?.textContent)
+      .toBe("Broadcast");
+  });
+});
+
+describe("the split ratios in state.db", () => {
+  it("are kept per tab and restored at launch, without the maximised pane", async () => {
+    const store = fakeWorkspace({ storage: localStorage });
+    const { app } = setup();
+    await app.projects.load();
+    await app.restoreWorkspace(store);
+    expect(app.splitPane("row").ok).toBe(true);
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    await running(app);
+    focusOn(page.getByRole("separator", { name: SEPARATOR_LABEL.row }));
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}{ArrowLeft}");
+    app.toggleMaximize();
+    await expect
+      .poll(() => {
+        const tree = store.saved?.tabs[0]?.tree;
+        return tree?.kind === "split" ? tree.sizes : undefined;
+      })
+      .toEqual([35, 65]);
+    // The second tab keeps its own layout.
+    const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
+    app.newTerminalIn(home);
+    await expect.poll(() => store.saved?.tabs.map((t) => t.tree.kind)).toEqual(["split", "pane"]);
+
+    const later = setup().app;
+    await later.projects.load();
+    await later.restoreWorkspace(fakeWorkspace({ storage: localStorage }));
+    const [first, second] = later.workspace.getSnapshot().tabs;
+    expect(sizesOf(first!.root)).toEqual([35, 65]);
+    expect(second!.root.kind).toBe("pane");
+    expect(later.getState().maximized).toBeUndefined();
+  });
+});

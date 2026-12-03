@@ -10,6 +10,9 @@ import {
   assertValid,
   balanced,
   closePane,
+  MIN_PANE_HEIGHT,
+  MIN_PANE_WIDTH,
+  minSpan,
   neighbor,
   pane,
   paneIds,
@@ -225,6 +228,37 @@ function prng(seed: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+describe("minSpan", () => {
+  it("is 260 px wide and 120 px high for one pane", () => {
+    expect(MIN_PANE_WIDTH).toBe(260);
+    expect(MIN_PANE_HEIGHT).toBe(120);
+    expect(minSpan(pane("a"), "row")).toBe(260);
+    expect(minSpan(pane("a"), "column")).toBe(120);
+  });
+
+  it("adds panes side by side and their lines, and takes the widest stack", () => {
+    // p1 | (p2 over p3) | p4
+    const root = build([
+      ["p1", "row"],
+      ["p2", "column"],
+      ["p2", "row"],
+    ]);
+    // p1 | (p2 | p4) over p3: p1, then a column whose top row holds two panes.
+    expect(paneIds(root)).toEqual(["p1", "p2", "p4", "p3"]);
+    expect(minSpan(root, "row")).toBe(260 + 1 + (260 + 1 + 260));
+    expect(minSpan(root, "column")).toBe(120 + 1 + 120);
+  });
+
+  it("needs as much along a split as its children and lines need", () => {
+    const root = build([
+      ["p1", "column"],
+      ["p2", "column"],
+    ]);
+    expect(minSpan(root, "column")).toBe(3 * 120 + 2);
+    expect(minSpan(root, "row")).toBe(260);
+  });
+});
 
 describe("random operation sequences", () => {
   it("keep every invariant and the pane set across 2000 sequences", () => {

@@ -5,7 +5,7 @@
 // rail with the tree as a sheet in a narrow window, dialogs that fit the window, touch target sizes, and the
 // theme switch.
 
-import { type Page, expect, test } from "@playwright/test";
+import { type Locator, type Page, expect, test } from "@playwright/test";
 import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
 const sidebar = (page: Page) => frame(page).sidebar;
@@ -179,15 +179,34 @@ test("names hosts as written, whatever their typeface", async ({ page }) => {
   expect(names).not.toContain("THIS COMPUTER");
 });
 
-test("marks the focused pane only once a tab is split", async ({ page }) => {
+/** A pane's frame and how far its terminal is dimmed. */
+const look = (pane: Locator) =>
+  pane.evaluate((element) => ({
+    ring: getComputedStyle(element).boxShadow,
+    opacity: getComputedStyle(element.querySelector(".terminal-host")!).opacity,
+  }));
+
+test("dims the panes without focus once a tab is split, and frames none", async ({ page }) => {
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
-  const ring = () =>
-    frame(page).focusedPane.evaluate((element) => getComputedStyle(element).boxShadow);
-  expect(await ring()).toBe("none");
+  expect(await look(frame(page).focusedPane)).toEqual({ ring: "none", opacity: "1" });
   await page.locator("body").press("Control+Shift+D");
   await expect(frame(page).panes).toHaveCount(2);
-  await expect.poll(ring).not.toBe("none");
+  const other = frame(page).panes.and(page.locator('[data-focused="false"]'));
+  await expect.poll(() => look(other)).toEqual({ ring: "none", opacity: "0.62" });
+  expect(await look(frame(page).focusedPane)).toEqual({ ring: "none", opacity: "1" });
+});
+
+test("dims without a fade when motion is reduced", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await expect(focusedScreen(page)).toContainText("$");
+  await page.locator("body").press("Control+Shift+D");
+  await expect(frame(page).panes).toHaveCount(2);
+  const fade = await frame(page)
+    .focusedPane.locator(".terminal-host")
+    .evaluate((element) => getComputedStyle(element).transitionDuration);
+  expect(fade).toBe("0s");
 });
 
 test.describe("on a touch screen", () => {

@@ -513,7 +513,8 @@ export class AppShell {
     });
     // A maximised pane, a close question or Session info ends with its tab,
     // and a pane's close question with its pane; a maximised tab left with
-    // one pane shows it as it is. O(t + p) per change.
+    // one pane shows it as it is, and one whose focus moved to another pane
+    // shows all its panes again. O(t + p) per change.
     this.workspace.subscribe(() => {
       const { closing, maximized, sessionInfo } = this.#state;
       const tabOf = (id: string | undefined) =>
@@ -525,7 +526,10 @@ export class AppShell {
           asked && (closing.paneId === undefined || paneIds(asked.root).includes(closing.paneId))
             ? closing
             : undefined,
-        maximized: max && max.root.kind === "split" ? maximized : undefined,
+        maximized:
+          max && max.root.kind === "split" && max.focused === this.#maximizedPane
+            ? maximized
+            : undefined,
         sessionInfo: tabOf(sessionInfo) ? sessionInfo : undefined,
       };
       if (
@@ -545,6 +549,8 @@ export class AppShell {
   /** The sidebar a save is writing, and the one to write after it. */
   #sidebarSaving: Promise<void> | undefined;
   #sidebarNext: SidebarLayout | undefined;
+  /** The pane that fills the maximised tab: focus on another pane restores the tab. */
+  #maximizedPane: PaneId | undefined;
   #stopScheme: (() => void) | undefined;
   readonly #clipboard: TextClipboard | undefined;
   readonly #history: HistoryClient | undefined;
@@ -1004,7 +1010,9 @@ export class AppShell {
   #deliver(from: PaneId, data: string): void {
     const tab = this.workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(from));
     const inTab = new Set(tab ? paneIds(tab.root) : []);
-    const targets = this.broadcast.targets(from).filter((pane) => inTab.has(pane));
+    // A maximised tab hides the other panes: input goes only where it shows.
+    const shown = tab !== undefined && this.#state.maximized !== tab.id;
+    const targets = shown ? this.broadcast.targets(from).filter((pane) => inTab.has(pane)) : [];
     const interrupt = data === "\u0003";
     const ends = ENDS_SECRET.test(data);
     const source = this.workspace.terminal(from);
@@ -1609,6 +1617,7 @@ export class AppShell {
     if (this.#state.maximized === tabId) {
       this.#set({ ...this.#state, maximized: undefined });
     } else if (tab.root.kind === "split") {
+      this.#maximizedPane = tab.focused;
       this.#set({ ...this.#state, maximized: tabId });
     }
     this.focusActivePane();

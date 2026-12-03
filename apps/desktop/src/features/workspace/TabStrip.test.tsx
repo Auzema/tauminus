@@ -355,12 +355,18 @@ describe("TabStrip", () => {
     await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
     await page.getByRole("menuitem", { name: /Maximise pane/u }).click();
-    await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(1);
-    expect(document.querySelector('[data-maximized="true"]')).not.toBeNull();
+    // The other pane stays mounted, inert and hidden.
+    await expect
+      .poll(() => document.querySelectorAll("[data-pane-id]:not([inert])").length)
+      .toBe(1);
+    expect(document.querySelectorAll("[data-pane-id]")).toHaveLength(2);
+    expect(document.querySelector('[data-pane-id][data-maximized="true"]')).not.toBeNull();
     expect(app.workspace.getSnapshot().tabs[0]?.root.kind).toBe("split");
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
     await page.getByRole("menuitem", { name: /Restore panes/u }).click();
-    await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
+    await expect
+      .poll(() => document.querySelectorAll("[data-pane-id]:not([inert])").length)
+      .toBe(2);
   });
 
   it("shows Session info from the menu", async () => {

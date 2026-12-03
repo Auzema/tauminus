@@ -58,7 +58,7 @@ export function TerminalView({
       */}
       <div
         ref={hostRef}
-        className={`min-h-0 flex-1 ${HOST_PAD} pb-1`}
+        className={`terminal-host min-h-0 flex-1 ${HOST_PAD} pb-1`}
         style={{ minWidth: 0, contain: "strict" }}
         data-testid="terminal-host"
       />

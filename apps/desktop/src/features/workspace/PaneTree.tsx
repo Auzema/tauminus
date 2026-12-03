@@ -2,14 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useSyncExternalStore } from "react";
-import { Group, type Layout, Panel, Separator } from "react-resizable-panels";
+import {
+  Group,
+  type Layout,
+  type LayoutChangedMeta,
+  Panel,
+  Separator,
+} from "react-resizable-panels";
 import type { SessionSpec } from "@/ipc/index.ts";
 
+import { cx } from "@/design/cx.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { TerminalView } from "@/features/terminal/TerminalView.tsx";
 
-import type { LayoutNode, PaneId } from "./layout.ts";
+import { type LayoutNode, type PaneId, minSpan } from "./layout.ts";
 import type { Broadcast } from "./broadcast.ts";
+import { PaneSize } from "./PaneSize.tsx";
 import type { Tab, Workspace } from "./workspace.ts";
 
 interface PaneTreeProps {
@@ -18,15 +26,26 @@ interface PaneTreeProps {
   /** The panes that type together; without it none are marked. */
   broadcast?: Broadcast | undefined;
   /**
-   * Only the focused pane shows, filling the tab. The layout and its sizes
-   * are kept, and every terminal keeps its session and screen.
+   * The focused pane fills the tab. The other panes stay mounted with their
+   * sizes, inert and hidden, so every terminal keeps its session, screen and
+   * grid, and the saved ratios do not change.
    */
   maximized?: boolean;
   onUnlockVault?: ((retry: () => void) => void) | undefined;
   onReview?: ((retry: () => void, host: string | undefined) => void) | undefined;
 }
 
-/** Renders one tab's layout: nested resizable groups with a terminal in each leaf. */
+/** What a separator says it moves, by the direction of its split. */
+export const SEPARATOR_LABEL = {
+  row: "Resize panes side by side",
+  column: "Resize panes top and bottom",
+} as const;
+
+/**
+ * Renders one tab's layout in one rounded container: nested resizable
+ * groups joined by 1 px lines, with a terminal in each leaf. Panes without
+ * focus are dimmed once the tab holds more than one.
+ */
 export function PaneTree({
   workspace,
   tab,
@@ -35,41 +54,37 @@ export function PaneTree({
   onUnlockVault,
   onReview,
 }: PaneTreeProps) {
-  if (maximized && tab.root.kind === "split") {
-    return (
-      <div className="h-full w-full" data-maximized="true">
-        <TerminalPane
-          workspace={workspace}
-          paneId={tab.focused}
-          focused
-          split={false}
-          broadcast={broadcast}
-          onUnlockVault={onUnlockVault}
-          onReview={onReview}
-        />
-      </div>
-    );
-  }
+  const split = tab.root.kind === "split";
+  const filling = maximized && split ? tab.focused : undefined;
   return (
-    <Node
-      workspace={workspace}
-      tab={tab}
-      node={tab.root}
-      broadcast={broadcast}
-      onUnlockVault={onUnlockVault}
-      onReview={onReview}
-    />
+    <div
+      data-split-root
+      data-maximized={filling !== undefined}
+      className={cx(
+        "relative h-full w-full overflow-hidden rounded-[var(--tm-radius)] border bg-terminal",
+        split ? "border-line" : "border-transparent",
+      )}
+    >
+      <Node
+        workspace={workspace}
+        tab={tab}
+        node={tab.root}
+        filling={filling}
+        broadcast={broadcast}
+        onUnlockVault={onUnlockVault}
+        onReview={onReview}
+      />
+    </div>
   );
 }
 
-function Node({
-  workspace,
-  tab,
-  node,
-  broadcast,
-  onUnlockVault,
-  onReview,
-}: PaneTreeProps & { node: LayoutNode }) {
+type NodeProps = Omit<PaneTreeProps, "maximized"> & {
+  node: LayoutNode;
+  /** The pane that fills the tab, when one is maximised. */
+  filling: PaneId | undefined;
+};
+
+function Node({ workspace, tab, node, filling, broadcast, onUnlockVault, onReview }: NodeProps) {
   if (node.kind === "pane") {
     return (
       <TerminalPane
@@ -77,32 +92,48 @@ function Node({
         paneId={node.id}
         focused={tab.focused === node.id}
         split={tab.root.kind !== "pane"}
+        filling={filling}
         broadcast={broadcast}
         onUnlockVault={onUnlockVault}
         onReview={onReview}
       />
     );
   }
-  const onLayoutChange = (layout: Layout) => {
+  // Only what the user does is kept: a window too small for the minimum
+  // sizes, or a group mounting, reflows the panes but leaves the ratios.
+  const onLayoutChanged = (layout: Layout, meta: LayoutChangedMeta) => {
+    if (!meta.isUserInteraction) return;
     const sizes = node.children.map((child) => layout[child.id] ?? 0);
     workspace.resize(tab.id, node.id, sizes);
   };
+  const hidden = filling !== undefined;
   return (
     <Group
       // A new child set remounts the group so it picks up the tree's sizes.
       key={node.children.map((child) => child.id).join(",")}
       id={node.id}
       orientation={node.direction === "row" ? "horizontal" : "vertical"}
-      onLayoutChange={onLayoutChange}
+      onLayoutChanged={onLayoutChanged}
       className="h-full w-full"
     >
       {node.children.map((child, index) => (
-        <ChildPanel key={child.id} index={index}>
-          <Panel id={child.id} defaultSize={`${node.sizes[index] ?? 0}%`} minSize="8%">
+        <ChildPanel
+          key={child.id}
+          index={index}
+          label={SEPARATOR_LABEL[node.direction]}
+          hidden={hidden}
+        >
+          <Panel
+            id={child.id}
+            defaultSize={`${node.sizes[index] ?? 0}%`}
+            // Pixels: 260 per pane side by side, 120 stacked, summed through nested splits.
+            minSize={minSpan(child, node.direction)}
+          >
             <Node
               workspace={workspace}
               tab={tab}
               node={child}
+              filling={filling}
               broadcast={broadcast}
               onUnlockVault={onUnlockVault}
               onReview={onReview}
@@ -114,12 +145,31 @@ function Node({
   );
 }
 
-/** A separator before every panel but the first. Fragments keep panels direct children of the group. */
-function ChildPanel({ index, children }: { index: number; children: React.ReactNode }) {
+/**
+ * A separator before every panel but the first. Fragments keep panels direct
+ * children of the group. While a pane is maximised the separators neither
+ * move nor take focus.
+ */
+function ChildPanel({
+  index,
+  label,
+  hidden,
+  children,
+}: {
+  index: number;
+  label: string;
+  hidden: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <>
       {index > 0 && (
-        <Separator className="w-px bg-line-strong transition-colors hover:bg-accent data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-auto data-[separator=active]:bg-accent" />
+        <Separator
+          className={cx("pane-sep", hidden && "invisible")}
+          aria-label={label}
+          disabled={hidden}
+          inert={hidden}
+        />
       )}
       {children}
     </>
@@ -131,6 +181,7 @@ function TerminalPane({
   paneId,
   focused,
   split,
+  filling,
   broadcast,
   onUnlockVault,
   onReview,
@@ -138,8 +189,9 @@ function TerminalPane({
   workspace: Workspace<TerminalController, SessionSpec>;
   paneId: PaneId;
   focused: boolean;
-  /** Whether the tab holds more than this pane; only then is focus marked. */
+  /** Whether the tab holds more than this pane; only then are panes dimmed. */
   split: boolean;
+  filling: PaneId | undefined;
   broadcast: Broadcast | undefined;
   onUnlockVault: ((retry: () => void) => void) | undefined;
   onReview: ((retry: () => void, host: string | undefined) => void) | undefined;
@@ -167,6 +219,8 @@ function TerminalPane({
   if (!controller) {
     return null;
   }
+  const fills = filling === paneId;
+  const hidden = filling !== undefined && !fills;
   return (
     <section
       aria-label={title || "Terminal"}
@@ -174,15 +228,15 @@ function TerminalPane({
       data-focused={focused}
       data-guarded={guarded}
       data-broadcast={broadcasting}
-      className={`relative flex h-full min-h-0 min-w-0 flex-col bg-terminal ${
-        guarded
-          ? `ring-inset ring-prod ${focused ? "ring-2" : "ring-1"}`
-          : broadcasting
-            ? `ring-inset ring-warn ${focused ? "ring-2" : "ring-1"}`
-            : focused && split
-              ? "ring-1 ring-accent/60 ring-inset"
-              : ""
-      }`}
+      data-maximized={fills}
+      inert={hidden}
+      className={cx(
+        "flex min-h-0 min-w-0 flex-col bg-terminal",
+        // The containing block is the tab's container: the groups between are static.
+        fills ? "absolute inset-0 z-10" : "relative h-full",
+        hidden && "invisible",
+        split && !focused && !fills && "pane-dim",
+      )}
       onPointerDown={() => workspace.focusPane(paneId)}
       onFocusCapture={() => {
         if (!focused) workspace.focusPane(paneId);
@@ -193,7 +247,8 @@ function TerminalPane({
           data-testid="broadcast-badge"
           className="pointer-events-none absolute top-2 right-3 z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold text-black"
         >
-          Broadcast
+          {/* The panes it types to are hidden, so it types to none. */}
+          {fills ? "Broadcast paused" : "Broadcast"}
         </span>
       )}
       <TerminalView
@@ -202,6 +257,7 @@ function TerminalPane({
         {...(onUnlockVault ? { onUnlockVault } : {})}
         {...(onReview ? { onReview } : {})}
       />
+      <PaneSize terminal={controller.terminal} />
     </section>
   );
 }

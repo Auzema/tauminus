@@ -126,7 +126,7 @@ export function Root({ shell }: { shell: AppShell }) {
         {/* The work area never scrolls sideways; only the tab strip does. */}
         <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
           <TabStrip shell={shell} />
-          <div data-work-area className="min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div data-work-area className="min-h-0 min-w-0 flex-1 overflow-hidden p-2">
             {active ? (
               <PaneTree
                 key={active.id}
