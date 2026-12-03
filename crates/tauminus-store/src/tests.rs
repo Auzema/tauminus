@@ -789,6 +789,117 @@ async fn a_change_made_elsewhere_is_not_overwritten() {
     second.save(&Inventory::default()).await.unwrap();
 }
 
+/// Where racing saves meet: how many reached the point after their
+/// version check.
+type Meeting = Arc<(Mutex<usize>, std::sync::Condvar)>;
+
+/// A store whose saves stop after their version check until another save
+/// reaches `at` too, or `wait` passes.
+fn paused(path: PathBuf, at: &Meeting, wait: std::time::Duration) -> JsonHostStore {
+    let mut store = JsonHostStore::new(path);
+    let at = Arc::clone(at);
+    store.0.pause = Pause(Some(Arc::new(move || {
+        let (count, arrived) = &*at;
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        arrived.notify_all();
+        let _ = arrived.wait_timeout_while(count, wait, |n| *n < 2).unwrap();
+    })));
+    store
+}
+
+/// Two stores on one file, each holding its save between the version
+/// check and the rename until the other's save gets there too. The
+/// writers' lock keeps the second out until the first has renamed, so it
+/// sees the new file and fails: one save lands, at the version both read.
+#[tokio::test]
+async fn two_stores_saving_at_once_land_one_save() {
+    let wait = std::time::Duration::from_millis(100);
+    for round in 0..20 {
+        let dir = Dir::new();
+        let path = dir.0.join("hosts.json");
+        let at = Meeting::default();
+        let first = Window::new(paused(path.clone(), &at, wait));
+        let second = Window::new(paused(path.clone(), &at, wait));
+        first.load().await.unwrap();
+        second.load().await.unwrap();
+        let (one, two) = (rich(), Inventory::default());
+        let (a, b) = tokio::join!(first.save(&one), second.save(&two));
+        let landed = match (&a, &b) {
+            (Ok(()), Err(StoreError::Conflict)) => one,
+            (Err(StoreError::Conflict), Ok(())) => two,
+            _ => panic!("round {round}: {a:?} and {b:?}"),
+        };
+        assert_eq!(dir.store().load().await.unwrap(), landed, "round {round}");
+        // The losing save never got past its check.
+        assert_eq!(*at.0.lock().unwrap(), 1, "round {round}");
+    }
+}
+
+/// A save waits for a writer holding the lock and goes on once it drops.
+#[tokio::test]
+async fn a_save_waits_for_the_writer_holding_the_lock() {
+    let dir = Dir::new();
+    let path = dir.0.join("hosts.json");
+    let store = dir.store();
+    store.load().await.unwrap();
+    let held = lock_writers(&path, "host list").unwrap();
+    let pause = std::time::Duration::from_millis(150);
+    let release = std::thread::spawn(move || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a plain thread, never an async worker"
+        )]
+        std::thread::sleep(pause);
+        drop(held);
+    });
+    let started = std::time::Instant::now();
+    store.save(&rich()).await.unwrap();
+    assert!(started.elapsed() >= pause, "{:?}", started.elapsed());
+    release.join().unwrap();
+    assert_eq!(dir.store().load().await.unwrap(), rich());
+}
+
+/// A lock held past the wait fails the save with a time-out and writes
+/// nothing.
+#[tokio::test]
+async fn a_save_gives_up_when_the_lock_stays_held() {
+    let dir = Dir::new();
+    let path = dir.0.join("hosts.json");
+    let store = dir.store();
+    store.load().await.unwrap();
+    let held = lock_writers(&path, "host list").unwrap();
+    let started = std::time::Instant::now();
+    let result = store.save(&rich()).await;
+    let waited = started.elapsed();
+    assert!(
+        matches!(&result, Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut),
+        "{result:?}"
+    );
+    // At least the wait, and bounded; loaded CI runners oversleep.
+    assert!(waited >= LOCK_WAIT && waited < LOCK_WAIT * 10, "{waited:?}");
+    assert!(!path.exists(), "nothing was written");
+    drop(held);
+    store.save(&rich()).await.unwrap();
+}
+
+/// The sync review list takes the same lock.
+#[tokio::test]
+async fn the_trust_store_waits_for_the_lock_too() {
+    let dir = Dir::new();
+    let path = dir.0.join("trust.json");
+    let store = JsonTrustStore::new(path.clone());
+    let (approvals, read) = store.load().await.unwrap();
+    let held = lock_writers(&path, "sync review list").unwrap();
+    let result = store.save(&approvals, read).await;
+    assert!(
+        matches!(&result, Err(StoreError::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut),
+        "{result:?}"
+    );
+    drop(held);
+    store.save(&approvals, read).await.unwrap();
+}
+
 /// A save is checked against the version its caller read: a load the
 /// caller did not take in, here one by another caller of the same store,
 /// lets no stale save through.
@@ -1286,11 +1397,13 @@ mod project_file {
         store.load().await.unwrap();
         store.save(&sample()).await.unwrap();
         store.save(&ProjectList::default()).await.unwrap();
-        let names: Vec<_> = std::fs::read_dir(&dir.0)
+        let mut names: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, ["projects.json"]);
+        names.sort();
+        // The file and the writers' lock beside it.
+        assert_eq!(names, ["projects.json", "projects.json.lock"]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
