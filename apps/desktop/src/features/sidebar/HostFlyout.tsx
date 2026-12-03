@@ -49,7 +49,7 @@ export interface HostFlyoutProps {
 /**
  * One host's projects and tabs beside its rail button (spec 7.4-R6). It is
  * a dialog the size of its list, clamped 8 px inside the window and kept
- * there as the window resizes. Focus starts on the first row; Up, Down,
+ * there as the window or its content resizes. Focus starts on the first row; Up, Down,
  * Home and End move it, Tab stays inside. Escape closes and gives the
  * opener focus back; a press outside closes it. Picking a row closes it.
  */
@@ -69,7 +69,9 @@ export function HostFlyout({
 }: HostFlyoutProps) {
   const ref = useRef<HTMLDialogElement>(null);
 
-  // Placed beside the opener, then kept in the window. O(1) per resize.
+  // Placed beside the opener, then kept in the window as the window or the
+  // flyout's own size changes, such as a list that grows or an error that
+  // wraps. O(1) per resize.
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return undefined;
@@ -90,9 +92,15 @@ export function HostFlyout({
     };
     place();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a list that grows or shrinks moves the box
-  }, [opener, entries.length]);
+    // Moving the box leaves its size alone and the max height only changes
+    // with the window, so the observer settles after one placement.
+    const grown = new ResizeObserver(place);
+    grown.observe(el);
+    return () => {
+      window.removeEventListener("resize", place);
+      grown.disconnect();
+    };
+  }, [opener]);
 
   // Focus moves in once, to the row of what shows, else the first row.
   useLayoutEffect(() => {

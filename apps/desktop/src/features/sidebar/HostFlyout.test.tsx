@@ -152,4 +152,39 @@ describe("HostFlyout", () => {
       button.remove();
     }
   });
+
+  it("stays inside the window as its content grows with the same entries", async () => {
+    await page.viewport(1000, 700);
+    const button = opener(600);
+    const flyout = (note: string | undefined) => (
+      <HostFlyout
+        host={web}
+        opener={button}
+        entries={[]}
+        activeTab={undefined}
+        selectedProject={undefined}
+        projectsNote={note}
+        titleOf={() => ""}
+        onPickProject={() => {}}
+        onPickTab={() => {}}
+        onPin={() => {}}
+        onClose={() => {}}
+      />
+    );
+    try {
+      const view = await render(flyout(undefined));
+      const before = await box();
+      expect(before.bottom).toBeLessThanOrEqual(700 - 8 + 0.5);
+      // A retried load that fails again with a long error: the entry count
+      // and the window stay the same, only the flyout gets taller.
+      await view.rerender(flyout("Could not load projects: connection reset. ".repeat(12)));
+      await vi.waitFor(async () => {
+        const at = await box();
+        expect(at.height).toBeGreaterThan(before.height + 100);
+        expect(at.bottom).toBeLessThanOrEqual(700 - 8 + 0.5);
+      });
+    } finally {
+      button.remove();
+    }
+  });
 });

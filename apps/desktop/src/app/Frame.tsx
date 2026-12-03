@@ -26,7 +26,7 @@ import {
   clampWidth,
   dragTo,
   keyTo,
-  MIN_WIDTH,
+  MAX_WIDTH,
 } from "@/features/sidebar/sidebar-layout.ts";
 
 import {
@@ -158,8 +158,9 @@ export function Frame({
   // again must not bring the modal back without a click.
   if (mode === "wide" && inspectorSheet) setInspectorSheet(false);
   const inspectorDocked = mode === "wide" && inspectorOpen && inspector !== undefined;
-  // The widest tree that leaves the work area its minimum.
-  const maxTree = Math.max(MIN_WIDTH, width - MAIN_MIN - (inspectorDocked ? INSPECTOR_WIDTH : 0));
+  // The widest tree: the window's room after the work area's minimum, capped
+  // at the tree's own widest. The edge advertises, drags and keys to this one value.
+  const maxTree = clampWidth(MAX_WIDTH, width - MAIN_MIN - (inspectorDocked ? INSPECTOR_WIDTH : 0));
   // A drag shows its sidebar live and saves it once, on release.
   const [drag, setDrag] = useState<SidebarLayout | undefined>();
   // A narrow window takes the edge away mid-drag, with no release to end
@@ -326,9 +327,10 @@ function SidebarEdge({
   const dragging = useRef<{ pointer: number; layout: SidebarLayout; keep: number } | undefined>(
     undefined,
   );
-  const end = (el: HTMLElement, commit: boolean) => {
+  /** Ends the drag; `pointer` limits it to the drag's own pointer. */
+  const end = (el: HTMLElement, commit: boolean, pointer?: number) => {
     const was = dragging.current;
-    if (!was) return;
+    if (!was || (pointer !== undefined && pointer !== was.pointer)) return;
     dragging.current = undefined;
     if (el.hasPointerCapture(was.pointer)) el.releasePointerCapture(was.pointer);
     if (commit) onCommit(was.layout);
@@ -348,7 +350,8 @@ function SidebarEdge({
       data-form={layout.form}
       className="tm-sidebar-edge"
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        // One pointer owns a drag; a second one pressed meanwhile is ignored.
+        if (e.button !== 0 || dragging.current) return;
         e.preventDefault();
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -367,10 +370,10 @@ function SidebarEdge({
         dragging.current = { ...was, layout: next };
         onDrag(next);
       }}
-      onPointerUp={(e) => end(e.currentTarget, true)}
-      onPointerCancel={(e) => end(e.currentTarget, false)}
+      onPointerUp={(e) => end(e.currentTarget, true, e.pointerId)}
+      onPointerCancel={(e) => end(e.currentTarget, false, e.pointerId)}
       // Capture lost with no release, as when the window loses focus: the drag is dropped.
-      onLostPointerCapture={(e) => end(e.currentTarget, false)}
+      onLostPointerCapture={(e) => end(e.currentTarget, false, e.pointerId)}
       onKeyDown={(e) => {
         if (dragging.current) {
           if (e.key === "Escape") {

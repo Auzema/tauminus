@@ -61,7 +61,7 @@ const treeWidth = () => tree()?.parentElement?.parentElement?.getBoundingClientR
 const edge = () => document.querySelector<HTMLElement>("hr.tm-sidebar-edge");
 
 /** Sends a pointer event to the sidebar's edge at `x` px from the body's left. */
-function pointer(type: string, x: number) {
+function pointer(type: string, x: number, pointerId = 1) {
   const el = edge();
   if (!el) throw new Error("no sidebar edge");
   const left = el.parentElement?.getBoundingClientRect().left ?? 0;
@@ -69,7 +69,7 @@ function pointer(type: string, x: number) {
     new PointerEvent(type, {
       bubbles: true,
       cancelable: true,
-      pointerId: 1,
+      pointerId,
       pointerType: "mouse",
       button: 0,
       buttons: type === "pointerup" ? 0 : 1,
@@ -265,6 +265,25 @@ describe("Frame", () => {
     expect(changes).toEqual([]);
   });
 
+  it("keeps a drag on its own pointer while a second pointer presses, moves and lets go", async () => {
+    const changes: SidebarLayout[] = [];
+    await at(1200, { onSidebarLayoutChange: (next) => changes.push(next) });
+    pointer("pointerdown", 256, 1);
+    pointer("pointermove", 300, 1);
+    await vi.waitFor(() => expect(treeWidth()).toBe(300));
+    // A second pointer neither takes the drag over nor ends it.
+    pointer("pointerdown", 350, 2);
+    pointer("pointermove", 380, 2);
+    pointer("pointerup", 380, 2);
+    pointer("pointercancel", 380, 2);
+    pointer("lostpointercapture", 380, 2);
+    expect(changes).toEqual([]);
+    pointer("pointermove", 320, 1);
+    await vi.waitFor(() => expect(treeWidth()).toBe(320));
+    pointer("pointerup", 320, 1);
+    expect(changes).toEqual([{ form: "tree", width: 320 }]);
+  });
+
   it("puts a drag back on Escape and saves nothing", async () => {
     const changes: SidebarLayout[] = [];
     await at(1200, { onSidebarLayoutChange: (next) => changes.push(next) });
@@ -323,6 +342,18 @@ describe("Frame", () => {
     await userEvent.keyboard("{ArrowLeft}");
     expect(changes).toEqual([{ form: "tree", width: 264 }]);
     await vi.waitFor(() => expect(treeWidth()).toBe(264));
+  });
+
+  it("advertises as its maximum the width End reaches, the tree's widest in a roomy window", async () => {
+    const changes: SidebarLayout[] = [];
+    // 1280 px leaves 760 px after the work area, more than the tree's 420.
+    await at(1280, { onSidebarLayoutChange: (next) => changes.push(next) });
+    expect(edge()?.getAttribute("aria-valuemax")).toBe("420");
+    edge()?.focus();
+    await userEvent.keyboard("{End}");
+    expect(changes).toEqual([{ form: "tree", width: 420 }]);
+    await vi.waitFor(() => expect(edge()?.getAttribute("aria-valuenow")).toBe("420"));
+    expect(edge()?.getAttribute("aria-valuemax")).toBe(edge()?.getAttribute("aria-valuenow"));
   });
 
   it("clamps a saved width that does not fit to the tree's bounds and the window", async () => {
