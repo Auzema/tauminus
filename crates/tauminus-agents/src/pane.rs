@@ -94,8 +94,10 @@ impl PaneScreen {
         }
     }
 
-    /// Reads output. OSC 7501 reports come back at once, in output order;
-    /// OSC 9, OSC 777 and BEL in one chunk come back as one weak report.
+    /// Reads output. Of the OSC 7501 reports in one chunk only the last that
+    /// is evidence comes back, as the state the program ended the chunk in;
+    /// OSC 9, OSC 777 and BEL in one chunk come back as one weak report. So
+    /// a chunk gives at most two signals, however many sequences it holds.
     /// O(n) for n bytes plus the grid work the bytes ask for.
     ///
     /// An OSC 7501 report whose `app` is missing or names another agent is
@@ -112,6 +114,7 @@ impl PaneScreen {
             self.blind = false;
         }
         let mut weak = false;
+        let mut status = None;
         for signal in self.osc.feed(bytes) {
             match &signal {
                 OscSignal::Notification(_) | OscSignal::Bell => {
@@ -123,12 +126,16 @@ impl PaneScreen {
                 }
                 OscSignal::Status(_) => {}
             }
-            if let Some(evidence) = signal.evidence(self.stamp(at)) {
-                out.push(PaneSignal::Evidence {
-                    evidence,
-                    rule: None,
-                });
+            // The stamp is a placeholder; the one kept is stamped below.
+            if let Some(evidence) = signal.evidence(Stamp { seq: 0, at }) {
+                status = Some(evidence);
             }
+        }
+        if let Some(Evidence::Osc7501(_, state)) = status {
+            out.push(PaneSignal::Evidence {
+                evidence: Evidence::Osc7501(self.stamp(at), state),
+                rule: None,
+            });
         }
         if weak {
             out.push(PaneSignal::Evidence {

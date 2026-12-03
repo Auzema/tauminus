@@ -191,7 +191,7 @@ fn a_resize_is_evaluated_again() {
 }
 
 #[test]
-fn osc_7501_reports_come_at_once_and_in_order() {
+fn osc_7501_reports_in_one_chunk_come_back_as_the_last() {
     let mut pane = pane();
     let out = feed(
         &mut pane,
@@ -207,14 +207,29 @@ fn osc_7501_reports_come_at_once_and_in_order() {
             other => panic!("{other:?}"),
         })
         .collect();
-    // The child report is no evidence.
-    assert_eq!(
-        states,
+    // The child report is no evidence, so the last root report stands.
+    assert_eq!(states, [StatusState::Blocked(Some(InputKind::Permission))]);
+}
+
+#[test]
+fn a_flood_of_osc_7501_reports_in_one_chunk_is_one_signal() {
+    let mut pane = pane();
+    let mut chunk = b"\x1b]7501;app=demo:state=working\x07\x07".repeat(1_000);
+    chunk.extend_from_slice(b"\x1b]7501;app=demo:state=idle\x07");
+    let out = feed(&mut pane, &chunk);
+    assert!(matches!(
+        out[..],
         [
-            StatusState::Working,
-            StatusState::Blocked(Some(InputKind::Permission))
+            PaneSignal::Evidence {
+                evidence: Evidence::Osc7501(_, StatusState::Idle),
+                ..
+            },
+            PaneSignal::Evidence {
+                evidence: Evidence::Weak(_),
+                ..
+            }
         ]
-    );
+    ));
 }
 
 #[test]
