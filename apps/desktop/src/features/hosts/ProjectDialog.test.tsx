@@ -187,7 +187,7 @@ const stayed = async (projects: FakeProjects, web: string) => {
   expect(projects.browsed().filter((b) => b === `${web}:/srv`)).toHaveLength(1);
 };
 
-/** Holds the second check of `path`, the field's after a row's, until released. */
+/** Holds the first check of `path`, the field's after typing it, until released. */
 function holdFieldCheck(path: string) {
   let calls = 0;
   const waiting: (() => void)[] = [];
@@ -200,7 +200,7 @@ function holdFieldCheck(path: string) {
         const view = await client.checkPath(target, text);
         if (text !== path) return view;
         calls += 1;
-        if (calls !== 2) return view;
+        if (calls !== 1) return view;
         return new Promise<typeof view>((resolve) => waiting.push(() => resolve(view)));
       },
     }),
@@ -737,10 +737,11 @@ describe("ProjectDialog", () => {
     const { app, web, projects } = await setup({ wrap: hold.wrap });
     await open(app, { kind: "add", host: web });
     await expect.element(folders("/srv")).toBeVisible();
-    await option("app").click();
-    // The row's check, then the field's own check, which is held.
-    await expect.poll(() => hold.calls()).toBe(2);
+    // The field's own check of the typed path starts, and is held.
+    await pathField().fill("/srv/app");
+    await expect.poll(() => hold.calls()).toBe(1);
     projects.setReachable(web, false);
+    // The row's newer check finds the host gone.
     await option("app").click();
     await expect
       .element(pathField())
@@ -797,6 +798,80 @@ describe("ProjectDialog", () => {
     held.get("/srv/app")?.();
     await expect.element(folders("/srv/app")).toBeVisible();
     await expect.element(pathField()).toHaveValue("/srv/typed");
+  });
+
+  it("keeps a row picked later when an earlier navigation lists late", async () => {
+    const held = new Map<string, () => void>();
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        browse: async (host, path) => {
+          const view = await client.browse(host, path);
+          if (path !== "/srv/app") return view;
+          return new Promise<typeof view>((resolve) => held.set(path, () => resolve(view)));
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    // Enter on A starts its listing, which is held.
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => held.size).toBe(1);
+    // The user clicks B meanwhile; B is selected.
+    await option("api").click();
+    await expect.element(pathField()).toHaveValue("/srv/api");
+    // A's listing lands afterwards and does not replace B.
+    held.get("/srv/app")?.();
+    await expect.element(folders("/srv/app")).toBeVisible();
+    await expect.element(pathField()).toHaveValue("/srv/api");
+  });
+
+  it("does not accept the answer of an earlier edit after returning to the same text", async () => {
+    const hold = holdFieldCheck("/srv/app");
+    const { app, web } = await setup({ wrap: hold.wrap });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await pathField().fill("/srv/app");
+    await expect.poll(() => hold.calls()).toBe(1);
+    // Away and back to the same text, before the new check starts.
+    await pathField().fill("/srv/other");
+    await pathField().fill("/srv/app");
+    hold.release();
+    // Long enough for the old answer to land, short of the new check.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(pathField()).toHaveAccessibleDescription("Checking…");
+    // Only the check of this edit enables it.
+    await expect.element(add()).not.toHaveAttribute("aria-disabled");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+  });
+
+  it("applies a listing denial to the field when that folder is the selection", async () => {
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        browse: async (host, path) => {
+          // Access is revoked after the row check passed, before the listing.
+          if (path === "/srv/app") throw new Error("path: permission denied");
+          return client.browse(host, path);
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await option("app").click();
+    await expect.element(pathField()).toHaveValue("/srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(option("app")).toHaveAttribute("aria-disabled", "true");
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(pathField()).toHaveAccessibleDescription(/permission denied/u);
   });
 
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {

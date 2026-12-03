@@ -33,10 +33,8 @@ import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import {
   type AnswerSpec,
   type BrowseView,
-  type CheckFor,
   type FamilyView,
   type FolderView,
-  type PathCheckView,
   type ProjectView,
   type PromptKind,
   SessionCommandError,
@@ -45,9 +43,18 @@ import {
 
 import { THIS_COMPUTER } from "./host-nodes.ts";
 import { messageOf } from "./hosts-store.ts";
+import { PickController } from "./project-pick-controller.ts";
+import {
+  type Answer,
+  NOT_CONNECTED,
+  type PickEvent,
+  type PickState,
+  type Token,
+  canSave,
+  initialPick,
+} from "./project-pick.ts";
 import type { ProjectsStore } from "./projects-store.ts";
 import {
-  CHECK_DELAY_MS,
   type FieldWords,
   checkWords,
   displayName,
@@ -164,22 +171,17 @@ function RenameDialog({
   );
 }
 
-/** The backend's answer for one text on one host, or why it gave none. */
-interface Verdict {
-  readonly host: string | null;
-  readonly text: string;
-  /** The logins made in the dialog before it was asked. */
-  readonly round: number;
-  readonly answer: { readonly view: PathCheckView } | { readonly failed: string };
-}
+/** What the path field says when nothing is typed. */
+const EMPTY_ANSWER: Answer = { view: { kind: "invalid", reason: "empty", message: "" } };
 
-/** A check in flight: who asked, about which path, and when. */
-interface Ticket {
-  readonly host: string | null;
-  readonly path: string;
-  readonly g: number;
-  readonly round: number;
+/** Errors the backend gave on submit, for the edit they were about. */
+interface Errors {
+  readonly at: number;
+  readonly path?: string;
+  readonly name?: string;
+  readonly form?: string;
 }
+const NO_ERRORS: Errors = { at: -1 };
 
 function FolderDialog({
   shell,
@@ -193,23 +195,31 @@ function FolderDialog({
   const store = shell.projects;
   const { hosts } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot).view;
   const changing = mode.kind === "path" ? mode.project : undefined;
-  const [host, setHost] = useState<string | null>(
-    mode.kind === "path" ? mode.project.host : mode.host,
+  // The path, its verdict and every way of changing them: see project-pick.ts.
+  const [controller] = useState(
+    () =>
+      new PickController(
+        store,
+        changing?.id,
+        initialPick(mode.kind === "path" ? mode.project.host : mode.host, changing?.path ?? ""),
+        (host) =>
+          shell.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.protocol !== "telnet",
+        bare,
+      ),
   );
-  const [text, setText] = useState(changing?.path ?? "");
-  const [touched, setTouched] = useState(false);
+  useEffect(() => {
+    controller.start();
+    return () => controller.stop();
+  }, [controller]);
+  const pick = useSyncExternalStore(controller.subscribe, controller.snapshot);
+  const { host, text } = pick;
   const [typedName, setTypedName] = useState<string>();
   const [listed, setListed] = useState<FamilyView>();
-  const [verdict, setVerdict] = useState<Verdict>();
   const [pending, setPending] = useState(false);
-  const [errors, setErrors] = useState<{ path?: string; name?: string; form?: string }>({});
+  const [errorsAt, setErrors] = useState<Errors>(NO_ERRORS);
+  const errors = errorsAt.at === pick.edit ? errorsAt : NO_ERRORS;
   const formId = useId();
   const hostLabelId = useId();
-  // Edits typed in the path field: a listing that lands after one leaves
-  // the typed path alone.
-  const typing = useRef(0);
-  // Logins made with Reconnect: a check from before one is stale.
-  const [connected, setConnected] = useState(0);
   const [prompt, setPrompt] = useState<
     { readonly prompt: PromptKind; readonly answer: (answer: AnswerSpec) => void } | undefined
   >();
@@ -224,71 +234,14 @@ function FolderDialog({
   const family: FamilyView =
     listed ??
     (host === null ? (shell.localOs === "Windows" ? "windows" : "posix") : familyOfText(text));
+  const touched = pick.edit > pick.base;
 
-  // THE PATH AND ITS VERDICT: ONE MECHANISM
-  //
-  // State: `text` (the Folder field), `verdict` (the backend's answer for one
-  // host, text and login round), the browser's listing and its row marks.
-  //
-  // Events that change the path: an edit in the field; a pick (click, Space,
-  // This folder); a navigation (Enter, double click, Backspace, Up, a
-  // breadcrumb); a host switch; an unmount.
-  //
-  // Verdict sources: the field's own check (after typing pauses), a row
-  // check (before any pick or navigation, see `select` in the browser), and a
-  // listing (it commits a navigation's pick when it lands).
-  //
-  // Rule: every request, from any source, takes a generation from one
-  // counter when it starts, and the newest generation started for a host and
-  // path wins. A reply applies only if its generation is still the newest
-  // for that path, the host and text it was asked about are still the ones
-  // in the field, and no login round has passed since it started. A refusal
-  // for the path in the field replaces the field's verdict like any other
-  // answer, so a success never outlives a newer denial or disconnection.
-  // The browser changes the selected path only through `setPath`, after its
-  // row check and (for a navigation) after the listing landed.
-  const changingId = changing?.id;
-  const generation = useRef(0);
-  const newest = useRef(new Map<string, number>());
-  // The host and text the field holds now, updated when they change rather
-  // than when they render, so a reply that follows a pick sees the pick.
-  const now = useRef({ host, text, round: 0 });
-  const begin = (path: string, round = now.current.round): Ticket => {
-    const g = ++generation.current;
-    newest.current.set(`${now.current.host ?? ""}\0${path}`, g);
-    return { host: now.current.host, path, g, round };
-  };
-  const deliver = (ticket: Ticket, reply: Verdict["answer"]) => {
-    if (newest.current.get(`${ticket.host ?? ""}\0${ticket.path}`) !== ticket.g) return;
-    if (now.current.host !== ticket.host || now.current.text !== ticket.path) return;
-    setVerdict({ host: ticket.host, text: ticket.path, round: ticket.round, answer: reply });
-  };
-  useEffect(() => {
-    now.current.round = connected;
-  }, [connected]);
-  // Asks about the text after typing paused; reads the refs of the one
-  // mechanism above, so it is an effect event, not a dependency.
-  const askField = useEffectEvent((path: string, target: CheckFor, round: number) => {
-    const ticket = begin(path, round);
-    store.checkPath(target, path).then(
-      (view) => deliver(ticket, { view }),
-      (failure: unknown) => deliver(ticket, { failed: bare(failure) }),
-    );
-  });
-  useEffect(() => {
-    if (telnet || !text.trim()) return undefined;
-    const target: CheckFor =
-      changingId === undefined ? { kind: "host", host } : { kind: "project", id: changingId };
-    const timer = setTimeout(() => askField(text, target, connected), CHECK_DELAY_MS);
-    return () => clearTimeout(timer);
-    // A login (`connected`) restarts the check: an answer from before it is stale.
-  }, [changingId, host, text, telnet, connected]);
-
-  const answer = text.trim()
-    ? verdict?.host === host && verdict.text === text && verdict.round === connected
-      ? verdict.answer
-      : undefined
-    : ({ view: { kind: "invalid", reason: "empty", message: "" } } as const);
+  // Nothing typed, or the check for this edit still out: no answer yet.
+  const answer: Answer | undefined = text.trim()
+    ? pick.checking
+      ? undefined
+      : pick.verdict
+    : EMPTY_ANSWER;
   const words: FieldWords | undefined =
     answer === undefined
       ? undefined
@@ -296,8 +249,11 @@ function FolderDialog({
         ? { kind: "error", error: answer.failed }
         : checkWords(answer.view, hostLabel, family);
   const current = words && { words };
+  // I1: only a verdict ok for this edit, with no denial and no pending check.
   const okPath =
-    answer && "view" in answer && answer.view.kind === "ok" ? answer.view.path : undefined;
+    canSave(pick) && pick.verdict && "view" in pick.verdict && pick.verdict.view.kind === "ok"
+      ? pick.verdict.view.path
+      : undefined;
   const name = typedName ?? projectNameFrom(okPath ?? text, family);
   const shown = touched || Boolean(changing);
   const pathError =
@@ -308,16 +264,16 @@ function FolderDialog({
         ? current.words.error
         : undefined);
   const takenBy = current?.words.kind === "taken" ? current.words.project : undefined;
-  // The check of the path in the field found the saved host disconnected,
-  // maybe after its folders were listed: the browser offers Reconnect.
-  const disconnected =
-    host !== null &&
-    answer !== undefined &&
-    "view" in answer &&
-    answer.view.kind === "problem" &&
-    answer.view.problem.kind === "unreachable"
-      ? answer.view.problem.message
-      : undefined;
+  // I4: a host known to be disconnected, maybe after its folders were listed:
+  // the browser offers Reconnect.
+  const disconnected = pick.dropped
+    ? pick.verdict &&
+      "view" in pick.verdict &&
+      pick.verdict.view.kind === "problem" &&
+      pick.verdict.view.problem.kind === "unreachable"
+      ? pick.verdict.view.problem.message
+      : NOT_CONNECTED
+    : undefined;
 
   const reason = telnet
     ? TELNET_NO_FOLDERS
@@ -330,20 +286,6 @@ function FolderDialog({
           : changing && okPath === changing.path
             ? "Choose another folder"
             : undefined;
-
-  // The one way the path changes, from the field and from the browser.
-  const setPath = (path: string) => {
-    now.current.text = path;
-    setText(path);
-    setTouched(true);
-    setErrors({});
-  };
-  // The same check the field runs, for a path the browser is about to pick.
-  const check = (path: string) =>
-    store.checkPath(
-      changingId === undefined ? { kind: "host", host } : { kind: "project", id: changingId },
-      path,
-    );
 
   // Logs in to `to` with its questions shown here; a browse never asks.
   const connect = async (to: string): Promise<void> => {
@@ -364,7 +306,7 @@ function FolderDialog({
             setPrompt({ prompt: question, answer: respond });
           }),
       );
-      setConnected((n) => n + 1);
+      controller.dispatch({ kind: "host", change: { kind: "reconnected" } });
     } finally {
       promptOpen.current = undefined;
       setPrompt(undefined);
@@ -395,7 +337,7 @@ function FolderDialog({
       onClose();
     } catch (failure) {
       const field = errorField(failure);
-      setErrors({ [field ?? "form"]: bare(failure) });
+      setErrors({ at: pick.edit, [field ?? "form"]: bare(failure) });
       setPending(false);
     }
   };
@@ -452,14 +394,13 @@ function FolderDialog({
                 value={host ?? LOCAL}
                 options={options}
                 onChange={(value) => {
-                  now.current.host = value === LOCAL ? null : value;
-                  now.current.text = "";
-                  setHost(value === LOCAL ? null : value);
+                  controller.dispatch({
+                    kind: "host",
+                    change: { kind: "changed", host: value === LOCAL ? null : value },
+                  });
                   setListed(undefined);
-                  setText("");
-                  setTouched(false);
                   setTypedName(undefined);
-                  setErrors({});
+                  setErrors(NO_ERRORS);
                 }}
               />
             </div>
@@ -472,14 +413,12 @@ function FolderDialog({
               hostLabel={hostLabel}
               start={changing ? changing.path : null}
               selected={okPath ?? text}
-              typed={() => typing.current}
+              pick={pick}
+              dispatch={controller.dispatch}
+              register={controller.onList}
               connect={host === null ? null : connect}
               offline={disconnected}
-              check={check}
-              begin={begin}
-              deliver={deliver}
               onListed={(view) => setListed(view.family)}
-              onPick={setPath}
             />
           )}
           <Field
@@ -519,8 +458,7 @@ function FolderDialog({
                 value={text}
                 placeholder={examplePath(family)}
                 onChange={(e) => {
-                  typing.current += 1;
-                  setPath(e.target.value);
+                  controller.dispatch({ kind: "edit", text: e.target.value });
                 }}
               />
             )}
@@ -534,7 +472,7 @@ function FolderDialog({
                   placeholder="Folder name"
                   onChange={(e) => {
                     setTypedName(e.target.value);
-                    setErrors({});
+                    setErrors(NO_ERRORS);
                   }}
                 />
               )}
@@ -577,14 +515,12 @@ function FolderBrowser({
   hostLabel,
   start,
   selected,
-  typed,
+  pick,
+  dispatch,
+  register,
   connect,
   offline,
-  check,
-  begin,
-  deliver,
   onListed,
-  onPick,
 }: {
   store: ProjectsStore;
   host: string | null;
@@ -592,31 +528,20 @@ function FolderBrowser({
   /** The project's own path for Change path (its parent opens); `null` for the host's home. */
   start: string | null;
   selected: string;
-  /** How many edits the path field has had. */
-  typed: () => number;
+  /** The path state: refused rows, the last refusal. Changed only by `dispatch`. */
+  pick: PickState;
+  /** Every way of changing the path is an event; see project-pick.ts. */
+  dispatch: (event: PickEvent) => void;
+  /** Gives the controller the way to list the folder of a navigation. */
+  register: (handler: (token: Token) => void) => void;
   /** Logs in to the saved host, asking what it needs; `null` on This computer. */
   connect: ((host: string) => Promise<void>) | null;
   /** Why the path check found the host disconnected, after the folders were listed. */
   offline: string | undefined;
-  /** The check the path field runs, so a row and the field agree. */
-  check: (path: string) => Promise<PathCheckView>;
   onListed: (view: BrowseView) => void;
-  /** Starts a check of `path` and takes its generation. */
-  begin: (path: string) => Ticket;
-  /** Gives the field an answer; it applies only while its generation is the newest. */
-  deliver: (ticket: Ticket, reply: Verdict["answer"]) => void;
-  /** Selects `path`, after its check and, for a navigation, its listing. */
-  onPick: (path: string) => void;
 }) {
   const [listing, setListing] = useState<Listing>({ kind: "loading", at: null });
   const [active, setActive] = useState(0);
-  // Folders the host refused to open while browsing, with its reason.
-  const [refused, setRefused] = useState<ReadonlyMap<string, string>>(new Map());
-  // A listing cannot always tell who may open a folder: a Windows host marks
-  // none, and a POSIX host whose account is unknown marks none either. So a
-  // folder is asked of the backend, which opens it, every time it is picked,
-  // also a second time; one it refuses is marked and not picked.
-  const picking = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const asked = useRef(0);
   const view = listing.kind === "ready" || listing.kind === "loading" ? listing.view : undefined;
@@ -627,15 +552,14 @@ function FolderBrowser({
 
   const inList = () => list.current?.contains(document.activeElement) ?? false;
 
-  const go = (path: string | null, commit?: () => void) => {
+  // `token`: the listing of a navigation, whose outcome is an event.
+  const go = (path: string | null, token?: Token) => {
     setListing({ kind: "loading", at: path, ...(view && { view }) });
-    load(path, false, commit);
+    load(path, false, token);
   };
 
-  function load(path: string | null, fallback: boolean, commit?: () => void): void {
+  function load(path: string | null, fallback: boolean, token?: Token): void {
     const ask = ++asked.current;
-    // Moving to another folder ends a row check still out.
-    picking.current += 1;
     // Focus follows the listing only while it stays in the list: a user who
     // moved to the path field and types there keeps the caret.
     const refocus = inList();
@@ -645,8 +569,7 @@ function FolderBrowser({
         setListing({ kind: "ready", view: next });
         setActive(0);
         onListed(next);
-        // A navigation's pick is made once the folder has listed.
-        commit?.();
+        if (token) dispatch({ kind: "reply", token, result: { listing: "listed" } });
         if (refocus && inList()) {
           requestAnimationFrame(() => {
             // The row that held focus may be gone with the old rows.
@@ -660,16 +583,21 @@ function FolderBrowser({
         const code = failure instanceof SessionCommandError ? failure.code : undefined;
         if (code === "unavailable" && host !== null) {
           setListing({ kind: "offline", at: path, message });
+          if (token) dispatch({ kind: "reply", token, result: { listing: "offline", message } });
         } else if (code === "timed_out") {
           // Slow, not gone: the same listing may work when tried again.
           setListing({ kind: "failed", at: path, message });
+          if (token) dispatch({ kind: "reply", token, result: { listing: "failed" } });
         } else if (fallback) {
           load(null, false);
         } else if (view && path !== null) {
-          setRefused((was) => new Map(was).set(path, message));
-          setListing({ kind: "ready", view, note: `Cannot open ${displayName(path)}: ${message}` });
+          // The folder refused to open: the rows keep showing, and the
+          // denial is an event, so it reaches the row and the field alike.
+          setListing({ kind: "ready", view });
+          if (token) dispatch({ kind: "reply", token, result: { listing: "denied", message } });
         } else {
           setListing({ kind: "failed", at: path, message });
+          if (token) dispatch({ kind: "reply", token, result: { listing: "failed" } });
         }
       },
     );
@@ -682,14 +610,14 @@ function FolderBrowser({
     const first = start ? parentOf(start, familyOfText(start)) : null;
     load(first, first !== null);
   });
+  const listFor = useEffectEvent((token: Token) => go(token.path, token));
   useEffect(() => {
+    register(listFor);
     openFirst();
     return () => {
       asked.current += 1;
-      // A row check still out must not reach the dialog of another host.
-      picking.current += 1;
     };
-  }, []);
+  }, [register]);
 
   // Logs in with the questions shown, then lists again. Browsing alone
   // never asks, so a host that needs a password stays offline until this.
@@ -744,62 +672,20 @@ function FolderBrowser({
   const deniedOf = (folder: FolderView): string | null => {
     if (folder.denied !== null) return folder.denied;
     if (folder.path === null) return "This name cannot be opened from here";
-    return refused.get(folder.path) ?? null;
+    return pick.denied.get(folder.path) ?? null;
   };
   const folders = view?.folders ?? [];
   // Two names the host wrote apart can read the same once decoded.
   const keys = uniqueKeys(folders.map((folder) => folder.name));
   const count = folders.length + (view ? 1 : 0);
 
-  // Why a folder is not selected, on its row when it has one and as a note
-  // when it is the folder above or the one open.
-  const refuse = (path: string, message: string) => {
-    setRefused((was) => new Map(was).set(path, message));
-    setListing((was) =>
-      was.kind === "ready" ? { ...was, note: `Cannot open ${displayName(path)}: ${message}` } : was,
-    );
-  };
-
-  // The one way a folder becomes the selected path, whether it is clicked,
-  // picked with Space, opened with Enter or a double click, reached with
-  // Backspace, Up or a breadcrumb, or is This folder: the backend is asked
-  // first, with the check the path field runs, and the answer goes to the
-  // field under the dialog's one generation rule (see `deliver`), whatever
-  // it says. A refusal marks the folder and selects nothing. A click, Space
-  // or This folder selects it at once. A navigation lists the folder first
-  // and selects it only if the listing lands and the user typed nothing
-  // meanwhile; one that fails leaves the field as it was. A host that cannot
-  // be asked is still listed, which shows it offline. A reply lands only
-  // while nothing newer happened: a later selection, a typed edit, another
-  // folder opened, or the browser unmounted.
-  const select = (path: string, open = false) => {
-    const ask = ++picking.current;
-    const edits = typed();
-    const current = () => ask === picking.current && typed() === edits;
-    const ticket = begin(path);
-    const land = (reply: Verdict["answer"]) => {
-      deliver(ticket, reply);
-      if (!current()) return;
-      if (
-        "view" in reply &&
-        reply.view.kind === "problem" &&
-        reply.view.problem.kind === "unreadable"
-      ) {
-        refuse(path, reply.view.problem.message);
-        return;
-      }
-      const choose = () => {
-        onPick(path);
-        deliver(ticket, reply);
-      };
-      if (open) go(path, () => typed() === edits && choose());
-      else choose();
-    };
-    check(path).then(
-      (result) => land({ view: result }),
-      (failure: unknown) => land({ failed: bare(failure) }),
-    );
-  };
+  // Every way a folder becomes the selected path (click, Space, This folder,
+  // Enter, a double click, Backspace, Up, a breadcrumb) is one event. The
+  // controller asks the backend, applies the answer to the row and the field
+  // under the rules of project-pick.ts, and for a navigation asks this
+  // browser to list the folder, selecting it only if the listing lands.
+  const select = (path: string, open = false) =>
+    dispatch({ kind: open ? "navigate" : "pick", path });
 
   // The path a row picks or opens, or null for a denied row.
   const usableAt = (index: number): string | null => {
@@ -866,7 +752,12 @@ function FolderBrowser({
   };
 
   const loading = listing.kind === "loading";
-  const note = listing.kind === "ready" ? listing.note : undefined;
+  const note =
+    listing.kind !== "ready"
+      ? undefined
+      : pick.refusal
+        ? `Cannot open ${displayName(pick.refusal.path)}: ${pick.refusal.message}`
+        : listing.note;
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-surface-2">
       <div className="flex h-[34px] items-center gap-1 border-b border-line px-1.5">
