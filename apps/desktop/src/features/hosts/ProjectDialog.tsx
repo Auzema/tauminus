@@ -186,6 +186,12 @@ interface Errors {
 }
 const NO_ERRORS: Errors = { at: -1 };
 
+/** A row's note from its parts: the project that uses it, and the mode-bit hint. */
+function noteOf(project: string | undefined, hint: string | null): string | undefined {
+  if (project && hint) return `${project}, ${hint}`;
+  return project ?? hint ?? undefined;
+}
+
 function FolderDialog({
   shell,
   mode,
@@ -640,11 +646,16 @@ function FolderBrowser({
     );
   };
 
-  // A listing that was fine when it loaded is stale once the host is found
-  // disconnected: it gives way to the same Reconnect a failed listing shows.
+  // A host confirmed disconnected, by any source, replaces whatever the
+  // listing state is (ready, loading, timed out, failed) with Reconnect:
+  // see project-browser.ts.
   const shown: Listing =
-    offline !== undefined && listing.kind === "ready"
-      ? { kind: "offline", at: listing.view.path, message: offline }
+    offline !== undefined && listing.kind !== "offline"
+      ? {
+          kind: "offline",
+          at: listing.kind === "ready" ? listing.view.path : listing.at,
+          message: offline,
+        }
       : listing;
   if (shown.kind === "offline") {
     return (
@@ -848,10 +859,14 @@ function FolderBrowser({
               active={active === i + 1}
               selected={path !== null && pathKey(selected) === pathKey(path)}
               denied={denied}
+              hint={folder.likelyDenied}
               name={displayName(folder.name)}
               note={
                 denied ??
-                (folder.project ? `Project ${displayName(folder.project.name)}` : undefined)
+                noteOf(
+                  folder.project ? `Project ${displayName(folder.project.name)}` : undefined,
+                  folder.likelyDenied,
+                )
               }
               opens={path !== null}
             />
@@ -899,6 +914,7 @@ const Row = memo(function Row({
   active,
   selected,
   denied = null,
+  hint = null,
   name,
   note,
   opens = false,
@@ -907,6 +923,8 @@ const Row = memo(function Row({
   active: boolean;
   selected: boolean;
   denied?: string | null;
+  /** The mode bits hint at no access: only a hint, so the row stays usable. */
+  hint?: string | null;
   name: string;
   note?: string | undefined;
   opens?: boolean;
@@ -921,6 +939,7 @@ const Row = memo(function Row({
       aria-label={name}
       aria-selected={selected}
       aria-disabled={denied !== null || undefined}
+      data-hint={hint !== null || undefined}
       aria-describedby={note ? noteId : undefined}
       className={cx(
         "flex h-[30px] cursor-default items-center gap-2 rounded pr-1.5 pl-2 text-[13px] outline-none hover:bg-hover focus-visible:shadow-[inset_0_0_0_1px_var(--color-muted)]",

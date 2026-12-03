@@ -269,13 +269,20 @@ export interface RowState {
   readonly disabled: boolean;
   /** Why it is disabled: shown on the row and given to assistive technology. */
   readonly reason: string | undefined;
+  /** The listing's mode-bit hint, if any. A hint never disables a row. */
+  readonly hint: string | undefined;
 }
 
 /** The rows for these folders (This folder and the children): disabled with the reason when refused. */
-export function rowsOf(state: PickState, paths: readonly string[]): readonly RowState[] {
+export function rowsOf(
+  state: PickState,
+  paths: readonly string[],
+  hints: ReadonlyMap<string, string> = new Map(),
+): readonly RowState[] {
   return paths.map((path) => {
     const reason = deniedFor(state, path);
-    return { path, disabled: reason !== undefined, reason };
+    // Only a refusal recorded by a live check disables a row; a hint does not.
+    return { path, disabled: reason !== undefined, reason, hint: hints.get(path) };
   });
 }
 

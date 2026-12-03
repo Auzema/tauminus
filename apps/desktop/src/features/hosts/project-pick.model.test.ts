@@ -28,6 +28,7 @@
 
 import { describe, expect, it } from "vitest";
 
+import { LISTING_KINDS, panelOf } from "./project-browser.ts";
 import {
   type Answer,
   type Effect,
@@ -355,6 +356,8 @@ const REL = "srv/app";
 const HERE = "/srv";
 /** The rows of the browser: This folder and the child. */
 const ROWS: readonly string[] = [HERE, "/srv/app"];
+/** The listing's mode-bit hint on the child row: it must never block activation. */
+const HINTS: ReadonlyMap<string, string> = new Map([["/srv/app", "the mode bits hint no access"]]);
 
 type Move =
   | { name: string; user: PickEvent; entry: "edit" | "pick" | "navigate" | "drop" | "reconnect" }
@@ -611,23 +614,30 @@ function difference(node: Node): string | undefined {
   const shown = shownBy(node.state);
   const actual = { text: node.state.text, shown, add: canSave(node.state) };
   // What the dialog renders for each row: from the one function it uses.
-  const rows = rowsOf(node.state, ROWS);
+  const rows = rowsOf(node.state, ROWS, HINTS);
   const wrongRows = rows.filter((row) => {
     const refused = standing(m, same(row.path));
-    return row.disabled !== refused || (row.disabled && !row.reason);
+    const hintKept = HINTS.get(row.path) === row.hint;
+    return row.disabled !== refused || (row.disabled && !row.reason) || !hintKept;
   });
   // I1 as Vinh reads it: Add is never enabled while a check for the edit is out.
   const enabledWhileOut = actual.add && outstanding(m);
   // I10: the browser's flags and the field's verdict do not contradict each
   // other when no check is scheduled or in flight.
   const contradiction = contradicts(node.state);
+  // The browser: a host known to be disconnected gives Reconnect in every
+  // listing state, never one whose only action is Try again.
+  const trapped = LISTING_KINDS.filter(
+    (kind) => node.state.dropped && panelOf(kind, true) !== "reconnect",
+  );
   if (
     model.text === actual.text &&
     model.shown === actual.shown &&
     model.add === actual.add &&
     wrongRows.length === 0 &&
     !enabledWhileOut &&
-    contradiction === undefined
+    contradiction === undefined &&
+    trapped.length === 0
   ) {
     return undefined;
   }
@@ -637,6 +647,7 @@ function difference(node: Node): string | undefined {
     `  shown           model ${model.shown} (${TEXT[model.shown]})   reducer ${actual.shown} (${TEXT[actual.shown]})`,
     `  Add enabled     model ${model.add}   reducer ${actual.add}${enabledWhileOut ? "   (a check for this edit is scheduled or in flight)" : ""}`,
     ...(contradiction ? [`  I10             ${contradiction}`] : []),
+    ...trapped.map((kind) => `  browser         listing state ${kind} does not offer Reconnect`),
     ...wrongRows.map(
       (row) =>
         `  row ${row.path}   model refused ${standing(m, same(row.path))}   rendered disabled ${row.disabled} reason ${JSON.stringify(row.reason)}`,

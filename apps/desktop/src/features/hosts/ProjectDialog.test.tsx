@@ -1199,6 +1199,88 @@ describe("ProjectDialog", () => {
     await expect.element(add()).not.toHaveAttribute("aria-disabled");
   });
 
+  it("offers Reconnect, not only Try again, when the host disconnects after the listing timed out", async () => {
+    const { app, web, projects } = await setup();
+    projects.setSlow(web, true);
+    await open(app, { kind: "add", host: web });
+    const retry = page.getByRole("button", { name: "Try again" });
+    await expect.element(retry).toBeVisible();
+    projects.setSlow(web, false);
+    projects.setReachable(web, false);
+    await pathField().fill("/srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    // The confirmed disconnect replaces the timed out listing.
+    const reconnect = page.getByRole("button", { name: "Reconnect" });
+    await expect.element(reconnect).toBeVisible();
+    await expect.element(retry).not.toBeInTheDocument();
+    projects.setReachable(web, true);
+    await reconnect.click();
+    await expect.element(folders("/srv")).toBeVisible();
+  });
+
+  it("offers Reconnect while the first listing is still loading when the host disconnects", async () => {
+    const { app, web, projects } = await setup({
+      wrap: (client) => ({
+        ...client,
+        // The listing of the saved host never answers.
+        browse: (host, path) =>
+          host === null ? client.browse(host, path) : new Promise(() => undefined),
+      }),
+    });
+    projects.setReachable(web, false);
+    await open(app, { kind: "add", host: web });
+    await pathField().fill("/srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    await expect.element(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a folder with a mode-bit hint usable: it is clicked and opened with Enter", async () => {
+    const { app, web } = await setup({
+      folders: (host) => [{ host, path: "/srv/acl", modeHint: true }],
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    const row = option("acl");
+    // The bits hint at no access, an ACL grants it: the row is not locked.
+    await expect.element(row).toHaveAttribute("data-hint", "true");
+    await expect.element(row).not.toHaveAttribute("aria-disabled");
+    await expect.element(row).toHaveAccessibleDescription(/mode bits hint/u);
+    await row.click();
+    await expect.element(pathField()).toHaveValue("/srv/acl");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+    row.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(folders("/srv/acl")).toBeVisible();
+  });
+
+  it("locks a folder with a mode-bit hint only once a live check refuses it", async () => {
+    const { app, web, projects } = await setup({
+      folders: (host) => [{ host, path: "/srv/acl", modeHint: true }],
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await pathField().fill("/srv/other");
+    // The live check now refuses it.
+    projects.setFolder({ host: web, path: "/srv/acl", problem: "unreadable", modeHint: true });
+    const row = option("acl");
+    await expect.element(row).not.toHaveAttribute("aria-disabled");
+    await row.click();
+    await expect.element(row).toHaveAttribute("aria-disabled", "true");
+    await expect.element(pathField()).toHaveValue("/srv/other");
+    // Neither a click nor Enter selects it now.
+    await row.click({ force: true });
+    row.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(pathField()).toHaveValue("/srv/other");
+  });
+
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
     const { app } = await setup({
       wrap: (client) => ({
