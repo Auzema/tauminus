@@ -1120,6 +1120,21 @@ fn deny_patterns_match_the_command_as_it_runs() {
     }
 }
 
+#[test]
+fn allow_patterns_skip_commands_fed_their_arguments() {
+    let policy = allow_and_deny("rm -rf /tmp/*", "nothing-matches-this");
+    assert_eq!(policy.check("rm -rf /tmp/x").class, VerdictClass::Clean);
+    for line in [
+        "echo /srv | xargs rm -rf /tmp/x",
+        "ls | xargs -I{} rm -rf /tmp/{}",
+        "xargs -a list rm -rf /tmp/x",
+        "ls | parallel rm -rf /tmp/x",
+        "find /tmp -name x -exec rm -rf /tmp/{} +",
+    ] {
+        assert_eq!(policy.check(line).class, VerdictClass::Ask, "{line:?}");
+    }
+}
+
 /// A pattern written for other files must not let a guard place through:
 /// guard-tamper findings are recorded as whole lines.
 #[test]

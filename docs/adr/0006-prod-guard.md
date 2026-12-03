@@ -118,7 +118,9 @@ after it would let `rm -rf /tmp/x` match a deny pattern written for
 `rm /tmp/x`. When a deny pattern's first word is the command's name and
 another word holds a variable, glob or substitution (`rm -rf /tmp/$x`), the
 command counts as denied, since the shell may turn that word into what the
-pattern names.
+pattern names. An allow pattern does not apply to a command run by `xargs`
+or `parallel`, or one with a `{}` word, since those add words the line does
+not show.
 
 ## Consequences
 

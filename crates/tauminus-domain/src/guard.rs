@@ -514,6 +514,7 @@ impl Policy {
             commands: 0,
             quoted: false,
             lenient: false,
+            fed: false,
             work: 0,
             matching: 0,
             done: false,
@@ -542,6 +543,10 @@ impl Policy {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate mode of the reading that a different rule reads"
+)]
 struct Analysis<'a> {
     policy: &'a Policy,
     findings: Vec<Finding>,
@@ -552,6 +557,9 @@ struct Analysis<'a> {
     /// Reading code whose words may be expansions by design, such as an awk
     /// program or a hook: a name the shell expands is not flagged there.
     lenient: bool,
+    /// Reading a command run by `xargs` or `parallel`, which add arguments
+    /// the line does not show: no allow pattern applies.
+    fed: bool,
     /// Characters lexed so far, against `MAX_WORK`.
     work: usize,
     /// Characters compared by pattern matching, against `MAX_MATCH_WORK`.
@@ -598,7 +606,11 @@ impl Analysis<'_> {
                 .map(|p| len.saturating_mul(p.chars.len()))
                 .fold(0, usize::saturating_add)
         });
+        // `xargs rm -rf /tmp/x` and `find -exec rm -rf {}` run the command
+        // with words the line does not hold.
+        let fed = self.fed || words.is_some_and(|w| w.iter().any(|w| w.text.contains("{}")));
         let allowed = !matches!(rule, Rule::Denied | Rule::Unreadable)
+            && !fed
             && fits
             && self.charge(allow_cost)
             && words.is_some_and(|words| {
@@ -812,6 +824,11 @@ impl Analysis<'_> {
         for rule in sql::scan(&joined) {
             self.flag(rule, &joined);
         }
+        let fed = words[start..]
+            .iter()
+            .any(|w| matches!(basename(&w.text), "xargs" | "parallel"));
+        let outer = self.fed;
+        self.fed |= fed;
         if let Some(effective) = effective {
             let word = &words[effective];
             if names_unknown(word) && !self.quoted && !self.lenient {
@@ -847,7 +864,7 @@ impl Analysis<'_> {
         let mut runs = false;
         for at in start..words.len() {
             if self.done {
-                return;
+                break;
             }
             let word = &words[at];
             let scanned = Some(at) != effective;
@@ -863,6 +880,7 @@ impl Analysis<'_> {
             }
             runs |= word.text == "--" || RUNNERS.contains(&basename(&word.text));
         }
+        self.fed = outer;
     }
 
     /// Flags a command that could use a guard place to remove the guard

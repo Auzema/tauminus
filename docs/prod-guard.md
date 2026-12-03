@@ -120,7 +120,9 @@ character. They match the command as it would run, with quotes removed and
   `rm -rf /tmp/build/../../etc`. Only literal words match: a variable, a
   glob, a leading `~`, or a `..` part keeps asking. An allow pattern must
   start with a command name. It never silences a deny pattern or the other
-  commands on the line.
+  commands on the line, and it does not apply to a command run by `xargs`
+  or `parallel` or one with a `{}` word, which get words the line does not
+  show.
 
 Patterns from the host and every group above it add up, at most 100 of each
 kind per host or group. Removing a group whose patterns would push a member
