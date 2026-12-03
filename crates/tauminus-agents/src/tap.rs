@@ -132,7 +132,7 @@ impl AgentScreens {
             size: Mutex::new(size),
         });
         let worker = Worker {
-            pane: PaneScreen::new(size, Arc::clone(&self.sequence)),
+            pane: PaneScreen::new(size, agent, Arc::clone(&self.sequence)),
             host: host.clone(),
             agent: agent.to_owned(),
             book: Arc::clone(&self.book),

@@ -299,7 +299,7 @@ fn after_a_gap_mid_session_the_rules_stay_quiet() {
         let rules = book.rules_for(&HostRef::Local, agent).unwrap();
         let stream = std::fs::read(dir(agent).join("stream.bin")).unwrap();
         let size = TerminalSize::new(200, 50).unwrap();
-        let mut pane = PaneScreen::new(size, Arc::new(Sequence::new(1)));
+        let mut pane = PaneScreen::new(size, agent, Arc::new(Sequence::new(1)));
         let mut out = Vec::new();
         let mut at = offset(agent, before);
         pane.feed(&stream[..at], HostTime(1), &mut out);

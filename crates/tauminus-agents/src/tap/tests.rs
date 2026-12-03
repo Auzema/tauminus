@@ -89,7 +89,7 @@ fn drain(receiver: &mut mpsc::Receiver<PaneSignal>) -> Vec<String> {
 async fn output_through_the_tap_yields_screen_and_osc_evidence() {
     let screens = screens();
     let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
-    tap.output(b"\x1b]7501;state=working\x07> esc to interrupt");
+    tap.output(b"\x1b]7501;app=demo:state=working\x07> esc to interrupt");
     settle().await;
     assert_eq!(drain(&mut receiver), ["osc:Working", "busy:Working"]);
     tap.output(b"\r\x1b[K> ");
@@ -248,7 +248,7 @@ async fn the_tap_never_waits_on_a_stalled_consumer() {
     let tap = screens.watch(&HostRef::Local, "demo", size(), signals);
     let started = std::time::Instant::now();
     for n in 0..10_000 {
-        tap.output(format!("\x1b]7501;state=working\x07line {n}\r\n").as_bytes());
+        tap.output(format!("\x1b]7501;app=demo:state=working\x07line {n}\r\n").as_bytes());
     }
     assert!(started.elapsed() < Duration::from_secs(5));
 }
@@ -257,10 +257,10 @@ async fn the_tap_never_waits_on_a_stalled_consumer() {
 async fn ending_the_tap_drains_the_queue_and_stops_the_worker() {
     let screens = screens();
     let (tap, mut receiver) = watch(&screens, &HostRef::Local, "demo");
-    tap.output(b"\x1b]7501;state=idle\x07");
+    tap.output(b"\x1b]7501;app=demo:state=idle\x07");
     tap.end();
     // Nothing more goes in.
-    tap.output(b"\x1b]7501;state=working\x07");
+    tap.output(b"\x1b]7501;app=demo:state=working\x07");
     settle().await;
     assert_eq!(receiver.recv().await.map(|_| ()), Some(()));
     // The worker ended and dropped its sender.
@@ -382,7 +382,7 @@ async fn an_override_reaches_only_panes_on_its_host() {
 async fn an_agent_with_no_rules_still_gets_osc_evidence() {
     let screens = screens();
     let (tap, mut receiver) = watch(&screens, &HostRef::Local, "unknown-agent");
-    tap.output(b"> esc to interrupt\x07\x1b]7501;state=blocked\x07");
+    tap.output(b"> esc to interrupt\x07\x1b]7501;app=unknown-agent:state=blocked\x07");
     settle().await;
     assert_eq!(drain(&mut receiver), ["osc:Blocked(None)", "weak"]);
 }

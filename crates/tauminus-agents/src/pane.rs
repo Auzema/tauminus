@@ -52,6 +52,8 @@ struct Outcome {
 /// the pane's width.
 #[derive(Debug)]
 pub struct PaneScreen {
+    /// The agent this pane runs, which an OSC 7501 report must name.
+    agent: Box<str>,
     screen: Screen,
     osc: OscScanner,
     tail: Tail,
@@ -66,8 +68,10 @@ pub struct PaneScreen {
 }
 
 impl PaneScreen {
-    pub fn new(size: TerminalSize, sequence: Arc<Sequence>) -> Self {
+    /// A pane running `agent`, the id its OSC 7501 reports carry in `app`.
+    pub fn new(size: TerminalSize, agent: &str, sequence: Arc<Sequence>) -> Self {
         Self {
+            agent: agent.into(),
             screen: Screen::new(size),
             osc: OscScanner::new(),
             tail: Tail::default(),
@@ -93,6 +97,11 @@ impl PaneScreen {
     /// Reads output. OSC 7501 reports come back at once, in output order;
     /// OSC 9, OSC 777 and BEL in one chunk come back as one weak report.
     /// O(n) for n bytes plus the grid work the bytes ask for.
+    ///
+    /// An OSC 7501 report whose `app` is missing or names another agent is
+    /// dropped. Any program in the pane can write the sequence, such as a
+    /// file the agent prints or a command it runs; both built-in agents send
+    /// their own id. Output that copies the agent's own id still passes.
     pub fn feed(&mut self, bytes: &[u8], at: HostTime, out: &mut Vec<PaneSignal>) {
         if bytes.is_empty() {
             return;
@@ -104,9 +113,15 @@ impl PaneScreen {
         }
         let mut weak = false;
         for signal in self.osc.feed(bytes) {
-            if matches!(signal, OscSignal::Notification(_) | OscSignal::Bell) {
-                weak = true;
-                continue;
+            match &signal {
+                OscSignal::Notification(_) | OscSignal::Bell => {
+                    weak = true;
+                    continue;
+                }
+                OscSignal::Status(report) if report.app.as_deref() != Some(&*self.agent) => {
+                    continue;
+                }
+                OscSignal::Status(_) => {}
             }
             if let Some(evidence) = signal.evidence(self.stamp(at)) {
                 out.push(PaneSignal::Evidence {

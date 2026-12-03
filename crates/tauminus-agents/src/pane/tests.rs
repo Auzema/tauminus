@@ -13,7 +13,7 @@ fn size(cols: u16, rows: u16) -> TerminalSize {
 }
 
 fn pane() -> PaneScreen {
-    PaneScreen::new(size(40, 10), Arc::new(Sequence::new(1)))
+    PaneScreen::new(size(40, 10), "demo", Arc::new(Sequence::new(1)))
 }
 
 const SET: &str = r#"
@@ -195,7 +195,7 @@ fn osc_7501_reports_come_at_once_and_in_order() {
     let mut pane = pane();
     let out = feed(
         &mut pane,
-        b"\x1b]7501;state=working\x07text\x1b]7501;state=blocked:kind=permission\x1b\\\x1b]7501;state=idle:id=child\x07",
+        b"\x1b]7501;app=demo:state=working\x07text\x1b]7501;app=demo:state=blocked:kind=permission\x1b\\\x1b]7501;app=demo:state=idle:id=child\x07",
     );
     let states: Vec<StatusState> = out
         .iter()
@@ -215,6 +215,27 @@ fn osc_7501_reports_come_at_once_and_in_order() {
             StatusState::Blocked(Some(InputKind::Permission))
         ]
     );
+}
+
+#[test]
+fn an_osc_7501_report_counts_only_when_it_names_the_panes_agent() {
+    let mut pane = pane();
+    for forged in [
+        &b"\x1b]7501;state=blocked:kind=permission\x07"[..],
+        b"\x1b]7501;app=codex:state=blocked:kind=permission\x07",
+        b"\x1b]7501;app=demox:state=idle\x07",
+        b"\x1b]7501;app=:state=idle\x07",
+    ] {
+        assert_eq!(feed(&mut pane, forged).len(), 0, "{forged:?}");
+    }
+    let out = feed(&mut pane, b"\x1b]7501;state=working:app=demo\x07");
+    assert!(matches!(
+        out[..],
+        [PaneSignal::Evidence {
+            evidence: Evidence::Osc7501(_, StatusState::Working),
+            rule: None
+        }]
+    ));
 }
 
 #[test]
@@ -238,15 +259,15 @@ fn bells_and_notifications_in_one_chunk_are_one_weak_report() {
 #[test]
 fn an_osc_split_across_chunks_is_reported_once_complete() {
     let mut pane = pane();
-    assert_eq!(feed(&mut pane, b"\x1b]7501;state=wor").len(), 0);
+    assert_eq!(feed(&mut pane, b"\x1b]7501;app=demo:state=wor").len(), 0);
     assert_eq!(feed(&mut pane, b"king\x07").len(), 1);
 }
 
 #[test]
 fn stamps_increase_across_sources_and_panes() {
     let sequence = Arc::new(Sequence::new(10));
-    let mut one = PaneScreen::new(size(40, 10), Arc::clone(&sequence));
-    let mut two = PaneScreen::new(size(40, 10), Arc::clone(&sequence));
+    let mut one = PaneScreen::new(size(40, 10), "demo", Arc::clone(&sequence));
+    let mut two = PaneScreen::new(size(40, 10), "demo", Arc::clone(&sequence));
     let rules = rules();
     let mut seqs = Vec::new();
     let mut take = |signal: &PaneSignal| match signal {
@@ -259,7 +280,7 @@ fn stamps_increase_across_sources_and_panes() {
         PaneSignal::Gap => panic!("gap"),
     };
     let mut out = Vec::new();
-    one.feed(b"\x1b]7501;state=working\x07> ", AT, &mut out);
+    one.feed(b"\x1b]7501;app=demo:state=working\x07> ", AT, &mut out);
     two.feed(b"\x07", AT, &mut out);
     out.iter().for_each(&mut take);
     take(&one.evaluate(Instant::now(), AT, Some(&rules)).unwrap());
@@ -291,7 +312,10 @@ fn after_a_gap_rules_stay_quiet_until_the_screen_is_cleared() {
 fn after_a_gap_osc_reports_still_come() {
     let mut pane = pane();
     pane.gap(size(40, 10));
-    assert_eq!(feed(&mut pane, b"\x1b]7501;state=idle\x07").len(), 1);
+    assert_eq!(
+        feed(&mut pane, b"\x1b]7501;app=demo:state=idle\x07").len(),
+        1
+    );
 }
 
 #[test]
