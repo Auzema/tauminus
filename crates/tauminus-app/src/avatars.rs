@@ -8,11 +8,16 @@
 //! and hands the webview the bytes. The webview never contacts the forge.
 //! With the setting Show repository avatars off, nothing is read or fetched.
 //!
+//! Only owners a project's remote named are served: the project lookup
+//! notes them ([`Avatars::note`]), and an owner the webview names on its own
+//! gets nothing. The webview cannot make the backend contact the forge for
+//! a login of its choosing.
+//!
 //! Complexity: a lookup is O(1) on average, one hash map probe keyed by the
-//! owner. The map holds one slot per owner asked for, at most one per
-//! project (2 000). An image is at most 512 KiB, so the memory bound is the
-//! number of GitHub owners among the projects times 512 KiB; a 64 px avatar
-//! is about 4 KiB.
+//! owner. The map holds one slot per noted owner, at most [`MAX_OWNERS`];
+//! noting one more drops the owner noted first, in O(1). An image is at
+//! most 512 KiB, so memory is bounded by 2 000 times 512 KiB; a 64 px
+//! avatar is about 4 KiB.
 //!
 //! Shared state: the map sits behind a `std::sync::Mutex` held only to find
 //! or insert an owner's slot, never across an await. Each slot is a
@@ -20,7 +25,7 @@
 //! requests for one owner make one fetch: the second waits for the first
 //! and then finds its result.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 use tauminus_domain::forge::{AvatarImage, GithubOwner, avatar_fresh};
@@ -87,13 +92,24 @@ impl AvatarSwitch for SettingsBook {
 /// One owner's slot: the entry last known, `None` until it is read.
 type Slot = Arc<Mutex<Option<CachedAvatar>>>;
 
+/// Owners kept at once: one per project at most (`MAX_PROJECTS`).
+pub const MAX_OWNERS: usize = 2_000;
+
+/// The noted owners' slots, and the order they were noted in. `order`
+/// holds exactly the keys of `slots`.
+#[derive(Default)]
+struct Noted {
+    slots: HashMap<GithubOwner, Slot>,
+    order: VecDeque<GithubOwner>,
+}
+
 /// The avatars of GitHub owners, in memory, on disk and from the forge.
 pub struct Avatars {
     source: Arc<dyn AvatarSource>,
     cache: Arc<dyn AvatarCache>,
     clock: Arc<dyn Clock>,
     switch: Arc<dyn AvatarSwitch>,
-    slots: StdMutex<HashMap<GithubOwner, Slot>>,
+    noted: StdMutex<Noted>,
 }
 
 impl std::fmt::Debug for Avatars {
@@ -114,23 +130,40 @@ impl Avatars {
             cache,
             clock,
             switch,
-            slots: StdMutex::default(),
+            noted: StdMutex::default(),
         }
     }
 
-    /// The owner's avatar, or `None` when the setting is off or the last
-    /// fetch failed within the hour. A fresh entry in memory or on disk is
+    /// Records that a project's remote names `owner`, so its avatar may be
+    /// served. Past [`MAX_OWNERS`], the owner noted first is dropped with
+    /// its image. O(1) amortised.
+    pub fn note(&self, owner: &GithubOwner) {
+        let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
+        if noted.slots.contains_key(owner) {
+            return;
+        }
+        if noted.order.len() >= MAX_OWNERS
+            && let Some(oldest) = noted.order.pop_front()
+        {
+            noted.slots.remove(&oldest);
+        }
+        noted.slots.insert(owner.clone(), Slot::default());
+        noted.order.push_back(owner.clone());
+    }
+
+    /// The owner's avatar, or `None` when the owner was not noted, the
+    /// setting is off or the last fetch failed within the hour. A fresh entry in memory or on disk is
     /// used as it is; a stale or missing one is fetched again.
     pub async fn avatar(&self, owner: &GithubOwner) -> Option<Arc<AvatarImage>> {
         if !self.switch.enabled() {
             return None;
         }
         let slot = Arc::clone(
-            self.slots
+            self.noted
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .entry(owner.clone())
-                .or_default(),
+                .slots
+                .get(owner)?,
         );
         // Held across the disk read and the fetch: one fetch per owner.
         let mut entry = slot.lock().await;

@@ -431,26 +431,30 @@ pub(crate) struct ProjectForge {
 }
 
 /// The forge of the project's `origin` remote, and the owner for GitHub.
-/// On a saved host it asks only over a connection already open.
+/// On a saved host it asks only over a connection already open. A GitHub
+/// owner is noted, so [`forge_avatar`] serves it.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn project_forge(
     state: State<'_, ProjectsState>,
+    avatars: State<'_, Arc<Avatars>>,
     id: String,
 ) -> Result<ProjectForge, CommandError> {
     let forge = state.projects()?.forge_of(&project_id(&id)?).await?;
+    let owner = forge.as_ref().and_then(Forge::github_owner);
+    if let Some(owner) = owner {
+        avatars.note(owner);
+    }
     Ok(ProjectForge {
         forge: forge.as_ref().map(ForgeView::from),
-        owner: forge
-            .as_ref()
-            .and_then(Forge::github_owner)
-            .map(ToString::to_string),
+        owner: owner.map(ToString::to_string),
     })
 }
 
 /// A GitHub owner's avatar as a `data:` URL, fetched and cached by the
-/// backend; `null` with Show repository avatars off or while a failed fetch
-/// is remembered. The webview never contacts the forge.
+/// backend; `null` for an owner no project's remote named, with Show
+/// repository avatars off, or while a failed fetch is remembered. The
+/// webview never contacts the forge.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn forge_avatar(

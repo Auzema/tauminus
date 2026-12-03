@@ -1390,8 +1390,55 @@ fn an_avatar_is_asked_for_a_github_login_only() {
 }
 
 #[test]
+fn an_owner_no_project_named_is_refused_without_a_fetch() {
+    let (app, dir) = app("avatar-unnamed");
+    // The setting is on; the webview names an owner of its own choosing.
+    let avatar = call(&app, "forge_avatar", json!({"owner": "someone-else"})).unwrap();
+    assert_eq!(avatar, json!(null));
+    assert!(!dir.0.join("cache/avatars").exists());
+}
+
+#[test]
+fn unreadable_settings_turn_avatars_off() {
+    let dir = std::env::temp_dir().join(format!(
+        "tauminus-ipc-avatars-unreadable-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
+    std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
+    std::fs::write(dir.join("config/settings.json"), "{ not json").unwrap();
+    let scratch = Scratch(dir.clone());
+    let app = mock_builder()
+        .invoke_handler(specta_builder().invoke_handler())
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    install(
+        &app,
+        Paths {
+            config_dir: dir.join("config"),
+            local_data_dir: dir.join("local"),
+            cache_dir: dir.join("cache"),
+            home: Some(dir.join("home")),
+            downloads: None,
+        },
+    );
+    assert!(call(&app, "settings_list", json!({})).is_err());
+    let id = project_with_remote(&app, &scratch, "git@github.com:KKloudTarus/tauminus.git");
+    let forge = call(&app, "project_forge", json!({"id": id})).unwrap();
+    assert_eq!(forge["owner"], "kkloudtarus");
+    let avatar = call(&app, "forge_avatar", json!({"owner": "kkloudtarus"})).unwrap();
+    assert_eq!(avatar, json!(null));
+    assert!(!dir.join("cache/avatars").exists());
+}
+
+#[test]
 fn with_the_setting_off_no_avatar_is_fetched() {
     let (app, dir) = app("avatars-off");
+    // The owner is one a project's remote named, so only the setting stops it.
+    let id = project_with_remote(&app, &dir, "git@github.com:KKloudTarus/tauminus.git");
+    call(&app, "project_forge", json!({"id": id})).unwrap();
     call(
         &app,
         "settings_set",

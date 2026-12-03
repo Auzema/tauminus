@@ -121,6 +121,10 @@ fn rig(answer: Result<Vec<u8>, AvatarFetchError>) -> Rig {
         clock.clone(),
         switch.clone(),
     ));
+    // The owners these tests ask for, as project lookups would note them.
+    for name in ["octo", "a", "b"] {
+        avatars.note(&owner(name));
+    }
     Rig {
         source,
         cache,
@@ -205,6 +209,8 @@ async fn with_the_setting_off_no_request_leaves_the_backend() {
         Arc::new(ManualClock::default()),
         book.clone(),
     );
+    avatars.note(&owner("a"));
+    avatars.note(&owner("b"));
     // On by default.
     assert!(avatars.avatar(&owner("a")).await.is_some());
     assert_eq!(source.calls(), 1);
@@ -291,4 +297,38 @@ async fn only_png_jpeg_or_webp_under_512_kib_is_accepted_and_anything_else_count
         let r = rig(Ok(good));
         assert!(r.avatars.avatar(&owner("octo")).await.is_some());
     }
+}
+
+#[tokio::test]
+async fn an_owner_no_project_named_gets_nothing_and_causes_no_request() {
+    let r = rig(Ok(PNG.to_vec()));
+    assert!(r.avatars.avatar(&owner("someone-else")).await.is_none());
+    assert_eq!(r.source.calls(), 0);
+    assert_eq!(r.cache.loads.load(Ordering::SeqCst), 0);
+    r.avatars.note(&owner("someone-else"));
+    assert!(r.avatars.avatar(&owner("someone-else")).await.is_some());
+    assert_eq!(r.source.calls(), 1);
+}
+
+#[tokio::test]
+async fn at_most_max_owners_are_kept_and_the_first_noted_goes_first() {
+    let r = rig(Ok(PNG.to_vec()));
+    // The rig noted octo, a and b; fill up to the cap.
+    for i in 3..MAX_OWNERS {
+        r.avatars.note(&owner(&format!("o{i}")));
+    }
+    assert!(r.avatars.avatar(&owner("octo")).await.is_some());
+    // Noting octo again does not move it or add a slot.
+    r.avatars.note(&owner("octo"));
+    r.avatars.note(&owner("newcomer"));
+    {
+        let noted = r.avatars.noted.lock().unwrap();
+        assert_eq!(noted.slots.len(), MAX_OWNERS);
+        assert_eq!(noted.order.len(), MAX_OWNERS);
+    }
+    // octo was noted first, so it went, with its image.
+    let calls = r.source.calls();
+    assert!(r.avatars.avatar(&owner("octo")).await.is_none());
+    assert_eq!(r.source.calls(), calls);
+    assert!(r.avatars.avatar(&owner("newcomer")).await.is_some());
 }
