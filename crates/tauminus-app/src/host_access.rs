@@ -78,11 +78,9 @@ pub trait LoginSource: Send + Sync + 'static {
 
     /// What finds the host's live connection. It must not read the vault:
     /// a live-only call runs in the background, and reading the vault would
-    /// count as use and keep it from locking. The default resolves the
-    /// whole login, for sources that hold no vault.
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
-        Box::pin(async move { self.login(host).await.map(|login| LiveKey::of(&login)) })
-    }
+    /// count as use and keep it from locking. No default: a source that
+    /// wraps another must pass this on, not fall back to [`login`](Self::login).
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>>;
 }
 
 /// The logins of the host book, with the vault's identities.

@@ -1881,3 +1881,58 @@ fn the_open_tree_branches_load_back_from_state_db() {
         saved
     );
 }
+
+/// A tree row asks a host's forge only over a live connection. Finding it
+/// must not read the vault, which would keep the vault from locking.
+#[test]
+fn a_project_finds_a_live_connection_without_the_vault() {
+    use tauminus_app::{BookLogins, LoginSource};
+    let (app, _dir) = app("gated-live-key");
+    call(
+        &app,
+        "vault_create",
+        json!({"password": "vault password 1"}),
+    )
+    .unwrap();
+    let identity = call(
+        &app,
+        "identity_save",
+        json!({"identity": {"name": "deploy", "user": "ops", "password": "pw"}}),
+    )
+    .unwrap();
+    call(
+        &app,
+        "host_save",
+        json!({"host": {"label": "db", "address": "db.internal", "settings": {"identity": identity}}}),
+    )
+    .unwrap();
+    call(&app, "vault_lock", json!({})).unwrap();
+    let hosts = tauri::Manager::state::<crate::hosts::Hosts>(&app);
+    let book = match &*hosts {
+        crate::hosts::Hosts::Ready(book) => Arc::clone(book),
+        crate::hosts::Hosts::Unavailable(why) => panic!("{why}"),
+    };
+    let listed = call(&app, "hosts_list", json!({})).unwrap();
+    let host = tauminus_domain::HostId::parse(listed["hosts"][0]["id"].as_str().unwrap()).unwrap();
+    let gated = crate::projects::GatedLogins {
+        logins: BookLogins {
+            book,
+            vault: Arc::clone(&tauri::Manager::state::<Arc<tauminus_app::vault::Vault>>(
+                &app,
+            )),
+            local_user: Some(tauminus_domain::UserName::parse("me").unwrap()),
+        },
+        gate: tauri::Manager::state::<crate::sync::Gate>(&app)
+            .inner()
+            .clone(),
+    };
+    tauri::async_runtime::block_on(async {
+        // The login needs the identity's secrets; the key does not.
+        assert!(gated.login(&host).await.is_err());
+        let key = gated.live_key(&host).await.unwrap();
+        assert_eq!(
+            key.identity.unwrap().to_string(),
+            identity.as_str().unwrap()
+        );
+    });
+}

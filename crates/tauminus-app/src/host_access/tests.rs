@@ -360,6 +360,11 @@ impl LoginSource for FixedLogins {
             Ok(login(&id, "web.internal"))
         })
     }
+
+    /// No vault here: the whole login is the key.
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        Box::pin(async move { self.login(host).await.map(|login| LiveKey::of(&login)) })
+    }
 }
 
 struct Rig {

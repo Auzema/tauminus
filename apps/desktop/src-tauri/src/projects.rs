@@ -11,7 +11,8 @@ use specta::Type;
 use tauminus_app::avatars::Avatars;
 use tauminus_app::ports::{BoxFuture, FolderProblem};
 use tauminus_app::{
-    BookLogins, ForgeLookup, GitInfo, Login, LoginSource, ProjectEntry, Projects, ProjectsError,
+    BookLogins, ForgeLookup, GitInfo, LiveKey, Login, LoginSource, ProjectEntry, Projects,
+    ProjectsError,
 };
 use tauminus_domain::forge::{Forge, GithubOwner};
 use tauminus_domain::{HostId, HostRef, ProjectError, ProjectId, ProjectMoveTarget, ProjectOrigin};
@@ -39,6 +40,19 @@ impl LoginSource for GatedLogins {
                 .await
                 .map_err(|error| error.message)?;
             Ok(login)
+        })
+    }
+
+    /// The book's key, which reads no vault, checked as a login is: a live
+    /// connection to a host changed since is not used until it is reviewed.
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        Box::pin(async move {
+            let key = self.logins.live_key(host).await?;
+            self.gate
+                .check_in(&self.logins.book, host)
+                .await
+                .map_err(|error| error.message)?;
+            Ok(key)
         })
     }
 }
