@@ -1363,9 +1363,15 @@ fn a_project_names_its_forge_and_the_remote_stays_in_the_backend() {
     let (app, dir) = app("forge");
     let id = project_with_remote(&app, &dir, "https://token@gitlab.com/acme/api.git");
     let forge = call(&app, "project_forge", json!({"id": id})).unwrap();
-    assert_eq!(forge, json!({"forge": "gitlab", "owner": null}));
+    assert_eq!(
+        forge,
+        json!({"forge": "gitlab", "owner": null, "reachable": true})
+    );
     let home = call(&app, "project_forge", json!({"id": "home"})).unwrap();
-    assert_eq!(home, json!({"forge": null, "owner": null}));
+    assert_eq!(
+        home,
+        json!({"forge": null, "owner": null, "reachable": true})
+    );
 }
 
 #[test]
@@ -1377,7 +1383,10 @@ fn a_github_project_names_its_owner_and_nothing_of_the_remote() {
         "https://x:secret@github.com/KKloudTarus/tauminus.git",
     );
     let forge = call(&app, "project_forge", json!({"id": id})).unwrap();
-    assert_eq!(forge, json!({"forge": "github", "owner": "kkloudtarus"}));
+    assert_eq!(
+        forge,
+        json!({"forge": "github", "owner": "kkloudtarus", "reachable": true})
+    );
 }
 
 #[test]

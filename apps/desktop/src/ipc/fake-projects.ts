@@ -540,9 +540,10 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       const repo = options.repos?.find(
         (r) => r.host === project.host && within(family, project.path, r.root),
       );
+      // Every saved host here counts as connected.
       const forge = repo?.forge ?? null;
       const owner = forge === "github" ? (repo?.owner ?? null) : null;
-      return { forge, owner };
+      return { forge, owner, reachable: true };
     },
     ownerAvatar: async (owner) => avatarOf(owner),
   };

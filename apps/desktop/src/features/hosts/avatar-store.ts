@@ -12,17 +12,19 @@
 // mark. A lookup is one map probe, O(1). The maps hold one entry per
 // project asked for (at most 2 000) and one per owner.
 //
-// An answer is asked again when a row asks after it went stale: a missing
-// forge (a host not connected yet) or a missing image after 1 minute,
-// anything else after 1 hour. An empty answer never replaces a known one,
-// so a host that drops off keeps its rows' marks. The backend keeps its own cache, so a repeat
-// costs a lookup there, not a fetch.
+// An answer is asked again when a row asks after it went stale: an
+// unknown forge (a host not connected) or a missing image after 1 minute,
+// anything else after 1 hour. An unknown answer never replaces a known
+// one, so a host that drops off keeps its rows' marks. A host that answers
+// replaces it, so a remote moved off GitHub drops the owner and its image.
+// The backend keeps its own cache, so a repeat costs a lookup there, not a
+// fetch.
 
 import type { ProjectForge, ProjectsClient } from "@/ipc/index.ts";
 
 /** Requests in flight at once, per queue. */
 export const AVATAR_REQUESTS = 4;
-/** When an answer that found nothing is asked again. */
+/** When an answer that told nothing is asked again. */
 export const RETRY_MS = 60_000;
 /** When any other answer is asked again. */
 export const RECHECK_MS = 3_600_000;
@@ -44,7 +46,8 @@ interface Answer<T> {
   asking: boolean;
 }
 
-const NO_FORGE: ProjectForge = { forge: null, owner: null };
+/** A failed request: the forge is unknown, as from a host not connected. */
+const UNKNOWN_FORGE: ProjectForge = { forge: null, owner: null, reachable: false };
 
 /** At most `AVATAR_REQUESTS` jobs at once, the rest in order. */
 class Queue {
@@ -70,15 +73,15 @@ class Queue {
 }
 
 /**
- * Records an answer. An empty one (a host not connected, a failed fetch)
- * never replaces a known one: the row keeps its mark or image, and the
- * empty answer counts as found nothing, so it is asked again sooner.
+ * Records an answer. An unknown one (a host not connected, a failed fetch)
+ * never replaces a known one: the row keeps its mark or image, and it is
+ * asked again sooner.
  */
-function settle<T>(answer: Answer<T>, value: T, empty: (v: T) => boolean, now: number): void {
+function settle<T>(answer: Answer<T>, value: T, unknown: (v: T) => boolean, now: number): void {
   const known = answer.value;
   answer.asking = false;
-  if (empty(value) && known !== undefined && !empty(known)) {
-    // Due again after RETRY_MS, as an empty answer would be.
+  if (unknown(value) && known !== undefined && !unknown(known)) {
+    // Due again after RETRY_MS, as an unknown answer would be.
     answer.at = now - RECHECK_MS + RETRY_MS;
     return;
   }
@@ -86,7 +89,8 @@ function settle<T>(answer: Answer<T>, value: T, empty: (v: T) => boolean, now: n
   answer.at = now;
 }
 
-const noForge = (view: ProjectForge) => view.forge === null;
+/** The host was not asked; a reachable `forge: null` is a real answer. */
+const unknownForge = (view: ProjectForge) => !view.reachable;
 const noImage = (image: string | null) => image === null;
 
 /** A path holds no NUL, so the pair cannot collide. */
@@ -146,13 +150,13 @@ export class AvatarStore {
     if (!client) return;
     const key = keyOf(id, path);
     const forge = this.#forges.get(key);
-    if (this.#due(forge, noForge)) {
+    if (this.#due(forge, unknownForge)) {
       const answer: Answer<ProjectForge> = forge ?? { value: undefined, at: 0, asking: true };
       answer.asking = true;
       this.#forges.set(key, answer);
       this.#forgeQueue.push(async () => {
-        const value = await client.forge(id).catch(() => NO_FORGE);
-        settle(answer, value, noForge, this.#now());
+        const value = await client.forge(id).catch(() => UNKNOWN_FORGE);
+        settle(answer, value, unknownForge, this.#now());
         this.#notify();
         const owner = answer.value?.owner;
         if (owner) this.#askImage(owner);
@@ -192,11 +196,11 @@ export class AvatarStore {
   }
 
   /** Not asked yet, or answered long enough ago; never while it is asked. */
-  #due<T>(answer: Answer<T> | undefined, empty: (value: T) => boolean): boolean {
+  #due<T>(answer: Answer<T> | undefined, unknown: (value: T) => boolean): boolean {
     if (answer === undefined) return true;
     if (answer.asking || answer.value === undefined) return false;
     const age = this.#now() - answer.at;
-    return age >= (empty(answer.value) ? RETRY_MS : RECHECK_MS);
+    return age >= (unknown(answer.value) ? RETRY_MS : RECHECK_MS);
   }
 
   #notify(): void {

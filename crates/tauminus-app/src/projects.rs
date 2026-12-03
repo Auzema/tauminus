@@ -13,7 +13,9 @@ use thiserror::Error;
 use tokio::sync::{Mutex, watch};
 
 use crate::hosts::HostBook;
-use crate::ports::{ExecRequest, FolderProblem, HostExec, HostFolders, ProjectStore, StoreError};
+use crate::ports::{
+    ExecError, ExecRequest, FolderProblem, HostExec, HostFolders, ProjectStore, StoreError,
+};
 
 /// Output cap of the two `git` calls: a path and a branch name.
 const GIT_OUTPUT: usize = 16 * 1024;
@@ -405,20 +407,24 @@ impl Projects {
     /// The forge of the project's `origin` remote, read from the
     /// repository's own config. On a saved host the call runs only over a
     /// connection already open: a tree row asking for its mark never logs
-    /// in (EPIC rule N1). `None` for no remote, another host, Git missing or
-    /// a host that is not connected.
-    pub async fn forge_of(&self, id: &ProjectId) -> Result<Option<Forge>, ProjectsError> {
+    /// in (EPIC rule N1). `Found(None)` for no remote, another host or Git
+    /// missing; `Unreachable` for a host that is not connected or did not
+    /// answer, where the forge is unknown.
+    pub async fn forge_of(&self, id: &ProjectId) -> Result<ForgeLookup, ProjectsError> {
         let project = self.find(id)?;
         let live_only = project.host != HostRef::Local;
         let remote = self
-            .git_line_with(
+            .git_line_or_unreachable(
                 &project.host,
                 &project.path,
                 &["config", "--local", "--get", "remote.origin.url"],
                 live_only,
             )
             .await;
-        Ok(remote.as_deref().and_then(Forge::of_remote))
+        Ok(match remote {
+            Ok(line) => ForgeLookup::Found(line.as_deref().and_then(Forge::of_remote)),
+            Err(_) => ForgeLookup::Unreachable,
+        })
     }
 
     /// Reads the current stored project without probing its folder.
@@ -525,6 +531,21 @@ impl Projects {
         git_args: &[&str],
         live_only: bool,
     ) -> Option<String> {
+        self.git_line_or_unreachable(host, path, git_args, live_only)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// As [`git_line_with`](Self::git_line_with), telling a host that did
+    /// not answer (`Err`) from a command that printed no line (`Ok(None)`).
+    async fn git_line_or_unreachable(
+        &self,
+        host: &HostRef,
+        path: &HostPath,
+        git_args: &[&str],
+        live_only: bool,
+    ) -> Result<Option<String>, ExecError> {
         let null = match path.family() {
             OsFamily::Posix => "/dev/null",
             OsFamily::Windows => "NUL",
@@ -551,14 +572,27 @@ impl Projects {
         ];
         request.env_remove = GIT_SCRUB.iter().map(|n| (*n).to_owned()).collect();
         request.live_only = live_only;
-        let output = self.exec.run(host, request).await.ok()?;
+        let output = self.exec.run(host, request).await?;
         if output.code != Some(0) || output.truncated {
-            return None;
+            return Ok(None);
         }
-        let text = std::str::from_utf8(&output.stdout).ok()?;
-        let line = text.lines().next()?.trim_end_matches('\r');
-        (!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.to_owned())
+        let Ok(text) = std::str::from_utf8(&output.stdout) else {
+            return Ok(None);
+        };
+        let Some(line) = text.lines().next().map(|l| l.trim_end_matches('\r')) else {
+            return Ok(None);
+        };
+        Ok((!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.to_owned()))
     }
+}
+
+/// What [`Projects::forge_of`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForgeLookup {
+    /// The forge of the `origin` remote; `None` for none or another forge.
+    Found(Option<Forge>),
+    /// The host did not answer: the forge is unknown.
+    Unreachable,
 }
 
 /// Inherited variables that move git's repository, config or helpers.

@@ -1434,6 +1434,11 @@ export type ProjectForge = {
 	forge: ForgeView | null,
 	/**  The GitHub owner, lower case, for a `github` forge. */
 	owner: string | null,
+	/**
+	 *  `false` when a saved host is not connected: `forge` is then unknown,
+	 *  not absent.
+	 */
+	reachable: boolean,
 };
 
 export type ProjectOriginView = { kind: "manual" } | { kind: "herdr"; space: string } | { kind: "assignSession" };

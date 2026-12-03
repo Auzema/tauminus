@@ -11,7 +11,7 @@ use specta::Type;
 use tauminus_app::avatars::Avatars;
 use tauminus_app::ports::{BoxFuture, FolderProblem};
 use tauminus_app::{
-    BookLogins, GitInfo, Login, LoginSource, ProjectEntry, Projects, ProjectsError,
+    BookLogins, ForgeLookup, GitInfo, Login, LoginSource, ProjectEntry, Projects, ProjectsError,
 };
 use tauminus_domain::forge::{Forge, GithubOwner};
 use tauminus_domain::{HostId, HostRef, ProjectError, ProjectId, ProjectMoveTarget, ProjectOrigin};
@@ -428,6 +428,9 @@ pub(crate) struct ProjectForge {
     pub(crate) forge: Option<ForgeView>,
     /// The GitHub owner, lower case, for a `github` forge.
     pub(crate) owner: Option<String>,
+    /// `false` when a saved host is not connected: `forge` is then unknown,
+    /// not absent.
+    pub(crate) reachable: bool,
 }
 
 /// The forge of the project's `origin` remote, and the owner for GitHub.
@@ -440,7 +443,11 @@ pub(crate) async fn project_forge(
     avatars: State<'_, Arc<Avatars>>,
     id: String,
 ) -> Result<ProjectForge, CommandError> {
-    let forge = state.projects()?.forge_of(&project_id(&id)?).await?;
+    let found = state.projects()?.forge_of(&project_id(&id)?).await?;
+    let (forge, reachable) = match found {
+        ForgeLookup::Found(forge) => (forge, true),
+        ForgeLookup::Unreachable => (None, false),
+    };
     let owner = forge.as_ref().and_then(Forge::github_owner);
     if let Some(owner) = owner {
         avatars.note(owner);
@@ -448,6 +455,7 @@ pub(crate) async fn project_forge(
     Ok(ProjectForge {
         forge: forge.as_ref().map(ForgeView::from),
         owner: owner.map(ToString::to_string),
+        reachable,
     })
 }
 

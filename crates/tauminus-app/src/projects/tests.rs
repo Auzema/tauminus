@@ -1113,7 +1113,9 @@ async fn the_forge_comes_from_the_origin_remote_in_the_repository_config() {
         "config",
         Ok(ok(0, "git@github.com:KKloudTarus/tauminus.git\n")),
     );
-    let forge = r.projects.forge_of(&local.project.id).await.unwrap();
+    let ForgeLookup::Found(forge) = r.projects.forge_of(&local.project.id).await.unwrap() else {
+        panic!("This computer answers");
+    };
     assert_eq!(
         forge.and_then(|f| f.github_owner().map(|o| o.as_str().to_owned())),
         Some("kkloudtarus".to_owned())
@@ -1131,11 +1133,14 @@ async fn the_forge_comes_from_the_origin_remote_in_the_repository_config() {
         .answer("config", Ok(ok(0, "https://gitlab.com/team/app.git\n")));
     assert_eq!(
         r.projects.forge_of(&local.project.id).await.unwrap(),
-        Some(Forge::GitLab)
+        ForgeLookup::Found(Some(Forge::GitLab))
     );
     // No remote: git exits 1.
     r.exec.answer("config", Ok(ok(1, "")));
-    assert_eq!(r.projects.forge_of(&local.project.id).await.unwrap(), None);
+    assert_eq!(
+        r.projects.forge_of(&local.project.id).await.unwrap(),
+        ForgeLookup::Found(None)
+    );
 }
 
 #[tokio::test]
@@ -1144,14 +1149,32 @@ async fn a_saved_host_is_asked_for_its_remote_only_over_an_open_connection() {
     let remote = add(&r, &r.web, "/srv/api").await.unwrap();
     r.exec
         .answer("config", Ok(ok(0, "git@github.com:octo/app.git\n")));
-    assert!(
-        r.projects
-            .forge_of(&remote.project.id)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(matches!(
+        r.projects.forge_of(&remote.project.id).await.unwrap(),
+        ForgeLookup::Found(Some(_))
+    ));
     let (host, request) = r.exec.calls.lock().unwrap().last().cloned().unwrap();
     assert_eq!(host, r.web);
     assert!(request.live_only);
+}
+
+#[tokio::test]
+async fn a_host_that_does_not_answer_leaves_the_forge_unknown() {
+    let r = rig().await;
+    let remote = add(&r, &r.web, "/srv/api").await.unwrap();
+    r.exec.answer(
+        "config",
+        Err(ExecError::Unreachable("not connected".into())),
+    );
+    assert_eq!(
+        r.projects.forge_of(&remote.project.id).await.unwrap(),
+        ForgeLookup::Unreachable
+    );
+    // Connected, the remote left GitHub for another host: known, none.
+    r.exec
+        .answer("config", Ok(ok(0, "https://git.example.com/a/b.git\n")));
+    assert_eq!(
+        r.projects.forge_of(&remote.project.id).await.unwrap(),
+        ForgeLookup::Found(None)
+    );
 }

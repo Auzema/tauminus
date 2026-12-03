@@ -49,7 +49,13 @@ function clock() {
   };
 }
 
-const OCTO: ProjectForge = { forge: "github", owner: "octo" };
+const OCTO: ProjectForge = { forge: "github", owner: "octo", reachable: true };
+/** The host answered: no remote, or a forge with no mark. */
+const NONE: ProjectForge = { forge: null, owner: null, reachable: true };
+/** The host was not asked: not connected. */
+const UNKNOWN: ProjectForge = { forge: null, owner: null, reachable: false };
+const github = (owner: string): ProjectForge => ({ forge: "github", owner, reachable: true });
+const GITLAB: ProjectForge = { forge: "gitlab", owner: null, reachable: true };
 const PNG = "data:image/png;base64,AA==";
 
 describe("AvatarStore", () => {
@@ -85,11 +91,11 @@ describe("AvatarStore", () => {
     const store = new AvatarStore(client);
     for (let i = 0; i < 10; i += 1) store.request(`p${i}`, "/");
     expect(forges).toHaveLength(AVATAR_REQUESTS);
-    await forge({ forge: null, owner: null });
+    await forge(NONE);
     expect(forges).toHaveLength(AVATAR_REQUESTS + 1);
     for (let i = 0; i < 9; i += 1) {
       // oxlint-disable-next-line no-await-in-loop -- each release frees one slot in turn
-      await forge({ forge: null, owner: null });
+      await forge(NONE);
     }
     expect(forges).toHaveLength(10);
   });
@@ -101,13 +107,13 @@ describe("AvatarStore", () => {
     for (let i = 0; i < 6; i += 1) store.request(`p${i}`, "/");
     for (let i = 0; i < 4; i += 1) {
       // oxlint-disable-next-line no-await-in-loop -- each answer starts one image
-      await forge({ forge: "github", owner: `o${i}` });
+      await forge(github(`o${i}`));
     }
     // Four images hang; the remaining forges are still asked and answered.
     expect(owners).toEqual(["o0", "o1", "o2", "o3"]);
     expect(forges).toHaveLength(6);
-    await forge({ forge: "gitlab", owner: null });
-    expect(store.snapshot("p4", "/").forge).toEqual({ forge: "gitlab", owner: null });
+    await forge(GITLAB);
+    expect(store.snapshot("p4", "/").forge).toEqual(GITLAB);
   });
 
   it("asks for no image while the setting is off or not read yet", async () => {
@@ -131,7 +137,7 @@ describe("AvatarStore", () => {
     for (let i = 0; i < 6; i += 1) store.request(`p${i}`, "/");
     for (let i = 0; i < 6; i += 1) {
       // oxlint-disable-next-line no-await-in-loop -- each answer queues one image
-      await forge({ forge: "github", owner: `o${i}` });
+      await forge(github(`o${i}`));
     }
     expect(owners).toEqual(["o0", "o1", "o2", "o3"]);
     store.setEnabled(false);
@@ -149,7 +155,7 @@ describe("AvatarStore", () => {
     expect(store.snapshot("p0", "/").image).toBe(PNG);
   });
 
-  it("keeps a known forge and image when a re-ask finds nothing", async () => {
+  it("keeps a known forge and image while the host is not connected", async () => {
     const { client, forges, owners, forge, image } = held();
     const time = clock();
     const store = new AvatarStore(client, time.now);
@@ -157,21 +163,21 @@ describe("AvatarStore", () => {
     store.request("a", "/");
     store.request("lab", "/");
     await forge(OCTO);
-    await forge({ forge: "gitlab", owner: null });
+    await forge(GITLAB);
     await image(PNG);
     time.advance(RECHECK_MS);
     store.request("a", "/");
     store.request("lab", "/");
-    // The host dropped off: both forges answer nothing.
-    await forge({ forge: null, owner: null });
-    await forge({ forge: null, owner: null });
+    // The host dropped off: neither forge is known now.
+    await forge(UNKNOWN);
+    await forge(UNKNOWN);
     expect(store.snapshot("a", "/")).toMatchObject({ forge: OCTO, image: PNG });
-    expect(store.snapshot("lab", "/").forge).toEqual({ forge: "gitlab", owner: null });
+    expect(store.snapshot("lab", "/").forge).toEqual(GITLAB);
     // The image re-ask fails: the image stays.
     await image(null);
     expect(store.snapshot("a", "/").image).toBe(PNG);
     expect(owners).toEqual(["octo", "octo"]);
-    // Kept answers are asked again after a minute, as empty ones are.
+    // Kept answers are asked again after a minute, as unknown ones are.
     time.advance(RETRY_MS);
     store.request("lab", "/");
     expect(forges).toEqual(["a", "lab", "a", "lab", "lab"]);
@@ -187,7 +193,7 @@ describe("AvatarStore", () => {
     await image(PNG);
     time.advance(RECHECK_MS);
     store.request("a", "/");
-    await forge({ forge: "github", owner: "kat" });
+    await forge(github("kat"));
     expect(owners).toEqual(["octo", "kat"]);
     expect(store.snapshot("a", "/").image).toBeUndefined();
     await image(PNG);
@@ -222,18 +228,45 @@ describe("AvatarStore", () => {
     expect(forges).toEqual(["a", "a"]);
   });
 
-  it("asks a forge that found nothing again after a minute", async () => {
+  it("drops the owner and its image when the remote moves off GitHub", async () => {
+    const { client, owners, forge, image } = held();
+    const time = clock();
+    const store = new AvatarStore(client, time.now);
+    store.setEnabled(true);
+    store.request("a", "/");
+    store.request("b", "/");
+    await forge(OCTO);
+    await forge(OCTO);
+    await image(PNG);
+    time.advance(RECHECK_MS);
+    store.request("a", "/");
+    store.request("b", "/");
+    // origin now points at another forge, or at a forge with no mark.
+    await forge(GITLAB);
+    await forge(NONE);
+    expect(store.snapshot("a", "/")).toMatchObject({ forge: GITLAB, image: undefined });
+    expect(store.snapshot("b", "/")).toMatchObject({ forge: NONE, image: undefined });
+    expect(owners).toEqual(["octo"]);
+  });
+
+  it("asks an unknown forge again after a minute, a known one after an hour", async () => {
     const { client, forges, forge } = held();
     const time = clock();
     const store = new AvatarStore(client, time.now);
     store.request("a", "/");
-    await forge({ forge: null, owner: null });
+    store.request("b", "/");
+    await forge(UNKNOWN);
+    await forge(NONE);
     time.advance(RETRY_MS);
     store.request("a", "/");
-    expect(forges).toEqual(["a", "a"]);
+    store.request("b", "/");
+    expect(forges).toEqual(["a", "b", "a"]);
+    time.advance(RECHECK_MS - RETRY_MS);
+    store.request("b", "/");
+    expect(forges).toEqual(["a", "b", "a", "b"]);
   });
 
-  it("treats a failed command as nothing found", async () => {
+  it("treats a failed command as an unknown forge", async () => {
     const store = new AvatarStore({
       forge: () => Promise.reject(new Error("host not connected")),
       ownerAvatar: () => Promise.reject(new Error("unreachable")),
@@ -241,7 +274,7 @@ describe("AvatarStore", () => {
     store.setEnabled(true);
     store.request("a", "/");
     await new Promise((r) => setTimeout(r, 0));
-    expect(store.snapshot("a", "/").forge).toEqual({ forge: null, owner: null });
+    expect(store.snapshot("a", "/").forge).toEqual(UNKNOWN);
   });
 
   it("asks nothing without a client", () => {
