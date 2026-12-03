@@ -10,11 +10,14 @@ agent = "claude-code"
 version = 1
 
 # The tool permission dialog: the question, the numbered choices, the footer.
+# A live dialog is the last thing on screen; the same text quoted in the
+# transcript has the input box or its hint below it.
 [[rule]]
 name = "tool-permission"
 region = "rows"
 rows = 16
 pattern = '^ *Do you want to [^\n]*\?\n *(?:❯ +)?1\. Yes(?:\n.*){1,12}\n *Esc to cancel'
+unless = ['^─{20,}\n❯', '\? for shortcuts']
 priority = 30
 activity = "needs-input"
 kind = "permission"
@@ -25,6 +28,7 @@ name = "folder-trust"
 region = "rows"
 rows = 16
 pattern = 'Is this a project you created or one you trust\?.*(?:\n.*){1,12}\n *Enter to confirm · Esc to cancel'
+unless = ['^─{20,}\n❯', '\? for shortcuts']
 priority = 30
 activity = "needs-input"
 kind = "permission"

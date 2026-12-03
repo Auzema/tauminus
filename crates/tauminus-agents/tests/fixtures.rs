@@ -140,6 +140,90 @@ fn a_shell_screen_matches_no_built_in_rule() {
     }
 }
 
+/// The rule that matches a 200 x 50 screen showing `text`, and its report.
+fn verdict_on(agent: &str, text: &str) -> (String, ScreenReport) {
+    let book = RuleBook::built_in();
+    let (set, _) = book.rules_for(&HostRef::Local, agent).unwrap();
+    let mut screen = Screen::new(TerminalSize::new(200, 50).unwrap());
+    screen.feed(text.as_bytes());
+    let mut tail = Tail::default();
+    screen.tail(MAX_ROWS, &mut tail);
+    match set.evaluate(screen.title(), &tail) {
+        Verdict::Matched(rule) => (rule.name().to_owned(), rule.report()),
+        other => panic!("{agent}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_permission_dialog_quoted_above_the_idle_box_is_idle() {
+    let line = "─".repeat(200);
+    let claude = format!(
+        "❯ what does the permission dialog look like?\r\n● It looks like this:\r\n  Do you want to proceed?\r\n  ❯ 1. Yes\r\n    2. No\r\n  Esc to cancel\r\n\r\n{line}\r\n❯\u{a0}\r\n{line}\r\n  ? for shortcuts"
+    );
+    assert_eq!(verdict_on("claude-code", &claude).1, ScreenReport::Idle);
+    // The input box alone, with no hint under it.
+    let boxed = format!(
+        "  Do you want to proceed?\r\n  ❯ 1. Yes\r\n    2. No\r\n  Esc to cancel\r\n\r\n{line}\r\n❯\u{a0}draft\r\n{line}"
+    );
+    assert_eq!(
+        verdict_on("claude-code", &boxed),
+        ("prompt".to_owned(), ScreenReport::Idle)
+    );
+    let codex = "• The approval dialog reads:\r\n  Would you like to run the following command?\r\n  $ ls\r\n  Press enter to confirm or esc to cancel\r\n\r\n› \r\n\r\n  ? for shortcuts";
+    assert_eq!(
+        verdict_on("codex", codex),
+        ("shortcuts-hint".to_owned(), ScreenReport::Idle)
+    );
+    // The composer with a draft hides the hint; its status line remains.
+    let drafted = "  Would you like to run the following command?\r\n  $ ls\r\n  Press enter to confirm or esc to cancel\r\n\r\n› run it\r\n  model low · ~/work";
+    assert_eq!(
+        verdict_on("codex", drafted),
+        ("composer".to_owned(), ScreenReport::Idle)
+    );
+}
+
+/// Needs input rules matched while the session replays, in order, with
+/// repeats folded and other screens as "-". Evaluated after every 256
+/// bytes.
+fn outcomes(agent: &str) -> Vec<String> {
+    let book = RuleBook::built_in();
+    let (set, _) = book.rules_for(&HostRef::Local, agent).unwrap();
+    let stream = std::fs::read(dir(agent).join("stream.bin")).unwrap();
+    let mut screen = Screen::new(TerminalSize::new(200, 50).unwrap());
+    let mut tail = Tail::default();
+    let mut seen: Vec<String> = Vec::new();
+    for chunk in stream.chunks(256) {
+        screen.feed(chunk);
+        screen.tail(MAX_ROWS, &mut tail);
+        let now = match set.evaluate(screen.title(), &tail) {
+            Verdict::Matched(rule) if matches!(rule.report(), ScreenReport::NeedsInput(_)) => {
+                rule.name()
+            }
+            _ => "-",
+        };
+        if seen.last().map_or(now != "-", |last| last != now) {
+            seen.push(now.to_owned());
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_replayed_session_needs_input_only_while_a_dialog_is_up() {
+    // Each run of Needs input in the recorded sessions, with the gaps
+    // between them as "-": the live dialogs still match, and nothing else
+    // does. Codex puts "Action Required" in the title a moment before it
+    // draws the dialog.
+    assert_eq!(
+        outcomes("claude-code"),
+        ["folder-trust", "-", "tool-permission", "-"]
+    );
+    assert_eq!(
+        outcomes("codex"),
+        ["action-required-title", "command-approval", "-"]
+    );
+}
+
 #[test]
 fn a_permission_dialog_quoted_in_the_transcript_is_no_prompt() {
     // The dialog text scrolled up into the transcript, and the footer below

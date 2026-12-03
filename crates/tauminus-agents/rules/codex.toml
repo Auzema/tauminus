@@ -10,11 +10,16 @@ agent = "codex"
 version = 1
 
 # The command approval dialog: the question, the choices, the footer.
+# The same text quoted in the transcript has the composer (its prompt line
+# over the model and folder line) or the shortcuts hint below it. The
+# dialog's own first choice also starts with the prompt sign, but the line
+# under it holds no " · ".
 [[rule]]
 name = "command-approval"
 region = "rows"
 rows = 16
 pattern = '^ *Would you like to [^\n]*\?(?:\n.*){1,12}\n *Press enter to confirm or esc to cancel'
+unless = ['\? for shortcuts', '^› [^\n]*\n  [^\n]* · ']
 priority = 30
 activity = "needs-input"
 kind = "permission"
