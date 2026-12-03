@@ -12,6 +12,7 @@ import {
   AppWindow as PhAppWindow,
   ArrowCounterClockwise as PhArrowCounterClockwise,
   ArrowLeft as PhArrowLeft,
+  ArrowUp as PhArrowUp,
   ArrowsIn as PhArrowsIn,
   ArrowsOut as PhArrowsOut,
   ArrowsInLineVertical as PhArrowsInLineVertical,
@@ -40,6 +41,7 @@ import {
   HardDrives as PhHardDrives,
   Info as PhInfo,
   Layout as PhLayout,
+  LockKey as PhLockKey,
   LinuxLogo as PhLinuxLogo,
   MagnifyingGlass as PhMagnifyingGlass,
   Minus as PhMinus,
@@ -55,6 +57,7 @@ import {
   Trash as PhTrash,
   Warning as PhWarning,
   WarningCircle as PhWarningCircle,
+  WifiSlash as PhWifiSlash,
   WindowsLogo as PhWindowsLogo,
   X as PhX,
   type Icon as PhosphorIcon,
@@ -112,6 +115,12 @@ export const FolderPlus = adapt(PhFolderPlus);
 export const FolderOpen = adapt(PhFolderOpen);
 /** A workspace saved earlier, as Restore session. */
 export const History = adapt(PhClockCounterClockwise);
+/** Up one folder, in the folder browser. */
+export const ArrowUp = adapt(PhArrowUp);
+/** A folder that cannot be opened. */
+export const Locked = adapt(PhLockKey);
+/** A host that could not be reached. */
+export const Offline = adapt(PhWifiSlash);
 /** A saved host whose system is not known yet. */
 export const Server = adapt(PhHardDrives);
 /** Tabs that hold tmux panes. */

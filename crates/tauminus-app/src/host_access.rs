@@ -6,10 +6,14 @@
 //! sends This computer to a local adapter and a saved host to this one.
 //!
 //! The login is the same as for a shell: the host's group settings and
-//! identity, and a connection already open is reused. A prompt (an unknown
-//! host key, a password) is declined, because a project command has no
-//! dialog to show it in. A host that needs one works while a session to it
-//! is open, or when its key or agent signs in without asking.
+//! identity. A folder lookup (family, home, list, check) uses a connection
+//! that is already open and never logs in, so opening the dialog on a host
+//! that is not connected asks nothing of it and says "not connected".
+//! [`SshHosts::connect`] is the one way in: the dialog's Reconnect button
+//! calls it with the view's prompter, which can ask for a password. A
+//! connection it opens is held while it is used and dropped after
+//! [`HOLD_IDLE`] without use. A command run without `live_only` still logs
+//! in without asking; no project code runs commands that way.
 //!
 //! Limit: a terminal opens its own connection (see `connections.rs`), and
 //! the project adapter only reuses a live one for the same login. A host
@@ -32,14 +36,16 @@
 //!
 //! Every call is bounded as a whole. One deadline covers the login, the
 //! discovery of the host's OS, the channel open and the command, so a stalled
-//! step cannot hold the caller: a folder check gives up after 15 s with
-//! `Unreachable("did not answer")`, a command after its own `timeout` with
-//! `TimedOut`, and a family lookup after 15 s.
+//! step cannot hold the caller: a folder check, a listing and a family
+//! lookup give up after 15 s with [`FolderProblem::TimedOut`], a command
+//! after its own `timeout` with `TimedOut`.
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
+
+use tokio::time::Instant;
 
 use tauminus_domain::{HostId, HostPath, HostRef, OsFamily, UserName};
 
@@ -48,8 +54,8 @@ use crate::host_links::{HerdrScan, JournalCursor};
 use crate::hosts::HostBook;
 use crate::ports::{
     BoxFuture, ConnectError, ControlChannel, EntryKind, ExecError, ExecOutput, ExecRequest,
-    FolderProblem, HostExec, HostFolders, SftpError, SftpPort, SshConnection, TerminalEvent,
-    TerminalStream,
+    FolderProblem, FolderScan, HostExec, HostFolders, Prompter, RemoteEntry, SftpError, SftpPort,
+    SshConnection, SubFolder, TerminalEvent, TerminalStream,
 };
 use crate::vault::Vault;
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -60,7 +66,7 @@ use tokio::sync::{Semaphore, oneshot, watch};
 const OPENS_PER_HOST: usize = 4;
 /// The open slots of one connection, with the connection they belong to.
 struct Opens {
-    connection: std::sync::Weak<dyn SshConnection>,
+    connection: Weak<dyn SshConnection>,
     slots: Arc<Semaphore>,
 }
 
@@ -71,6 +77,33 @@ fn same_connection(a: &Arc<dyn SshConnection>, b: &Arc<dyn SshConnection>) -> bo
 
 /// How long a folder check may take in all.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Symbolic links one listing follows (one `stat` each), and how many of
+/// those stats run at once on the SFTP session. Links past it are left out
+/// and the listing is reported incomplete.
+const MAX_LINKS: usize = 256;
+const LINK_STATS: usize = 16;
+/// What the folder check script prints: the folder can be entered and read.
+const CHECK_OK: &str = "tauminus-folder-check:ok";
+/// What it prints when `cd` into the folder fails.
+const CHECK_NO_SEARCH: &str = "tauminus-folder-check:no-search";
+/// What it prints when the folder can be entered but not read.
+const CHECK_NO_READ: &str = "tauminus-folder-check:no-read";
+/// How long a connection this adapter opened stays open without use.
+pub(crate) const HOLD_IDLE: Duration = Duration::from_secs(300);
+
+/// A connection this adapter keeps open, and when it was last used.
+struct Held {
+    connection: Arc<dyn SshConnection>,
+    used: Instant,
+}
+
+/// The account a connection logs in as, read once with `id`: what decides
+/// whether it may open a folder from its mode bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Account {
+    uid: u32,
+    groups: Vec<u32>,
+}
 
 /// Resolves a saved host to a login. The desktop's implementation reads the
 /// host book and the vault; tests give a fixed one.
@@ -170,14 +203,65 @@ impl SnapshotEnv {
     }
 }
 
+/// Why [`SshHosts::connect`] did not log in.
+#[derive(Debug, thiserror::Error)]
+pub enum HostLoginError {
+    /// The saved host cannot be turned into a login: gone, or under review.
+    #[error("{0}")]
+    Login(String),
+    #[error(transparent)]
+    Connect(#[from] ConnectError),
+}
+
 /// Runs argvs and looks at folders on saved hosts. Answers
 /// [`ExecError::Unreachable`] and [`FolderProblem::Unreachable`] for This
 /// computer: the router never sends it there.
 pub struct SshHosts {
     logins: Arc<dyn LoginSource>,
     connections: Arc<Connections>,
-    families: Mutex<HashMap<HostId, OsFamily>>,
+    families: Mutex<HashMap<HostId, Learnt<OsFamily>>>,
     opens: Mutex<HashMap<HostId, Vec<Opens>>>,
+    held: Arc<Mutex<HashMap<HostId, Held>>>,
+    /// `None` inside: the host runs no commands, so it is not known.
+    accounts: Mutex<HashMap<HostId, Learnt<Option<Account>>>>,
+}
+
+/// What one connection told about its host. It holds for that connection
+/// only: a later login, after the old one closed or the host was repointed,
+/// may be another account or another machine. The weak pointer keeps the
+/// old connection's address from being reused while the entry exists.
+struct Learnt<T> {
+    connection: Weak<dyn SshConnection>,
+    value: T,
+}
+
+/// What `connection` told about host `id`, if it was asked. O(1).
+fn learnt<T: Clone>(
+    map: &Mutex<HashMap<HostId, Learnt<T>>>,
+    id: &HostId,
+    connection: &Arc<dyn SshConnection>,
+) -> Option<T> {
+    let map = map.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = map.get(id)?;
+    let from = known.connection.upgrade()?;
+    same_connection(&from, connection).then(|| known.value.clone())
+}
+
+/// Remembers what `connection` told about host `id`, replacing what an
+/// earlier connection told. O(1).
+fn learn<T>(
+    map: &Mutex<HashMap<HostId, Learnt<T>>>,
+    id: &HostId,
+    connection: &Arc<dyn SshConnection>,
+    value: T,
+) {
+    map.lock().unwrap_or_else(PoisonError::into_inner).insert(
+        id.clone(),
+        Learnt {
+            connection: Arc::downgrade(connection),
+            value,
+        },
+    );
 }
 
 impl std::fmt::Debug for SshHosts {
@@ -193,7 +277,43 @@ impl SshHosts {
             connections,
             families: Mutex::default(),
             opens: Mutex::default(),
+            held: Arc::default(),
+            accounts: Mutex::default(),
         }
+    }
+
+    /// Logs in to a saved host, asking `prompter` whatever the login needs,
+    /// and holds the connection for the calls that follow. A connection
+    /// already open is reused without asking.
+    ///
+    /// # Errors
+    /// The host has no login, or the login failed or was declined.
+    pub async fn connect(
+        &self,
+        host: &HostRef,
+        prompter: Arc<dyn Prompter>,
+    ) -> Result<(), HostLoginError> {
+        let HostRef::Saved(id) = host else {
+            return Ok(());
+        };
+        let login = self.logins.login(id).await.map_err(HostLoginError::Login)?;
+        let connection = self.connections.acquire(&login, prompter).await?;
+        self.hold(id, connection);
+        Ok(())
+    }
+
+    /// The connection a folder lookup uses: one that is already open. It
+    /// never logs in, so opening the project dialog on a host that is not
+    /// connected asks nothing of it; `project_connect` (Reconnect) is where
+    /// a login happens. A use keeps the connection for another
+    /// [`HOLD_IDLE`].
+    async fn open_connection(
+        &self,
+        host: &HostRef,
+    ) -> Result<(HostId, Arc<dyn SshConnection>), String> {
+        let (id, connection) = self.connection_with(host, true).await?;
+        self.hold(&id, Arc::clone(&connection));
+        Ok((id, connection))
     }
 
     /// Reads the default Herdr inventory and journal cursor on the same lease.
@@ -225,7 +345,7 @@ impl SshHosts {
                 &slots,
                 OpenClass::Regular,
                 connection,
-                &remote_command(&request),
+                &remote_command(&request)?,
                 16_400,
                 PROBE_TIMEOUT,
             )
@@ -253,10 +373,6 @@ impl SshHosts {
             .unwrap_or(Err(ExecError::TimedOut))
     }
 
-    async fn connection(&self, host: &HostRef) -> Result<(HostId, Arc<dyn SshConnection>), String> {
-        self.connection_with(host, false).await
-    }
-
     /// With `live_only`, a connection already open or an error: no login.
     async fn connection_with(
         &self,
@@ -281,6 +397,75 @@ impl SshHosts {
                 .map_err(|e| e.to_string())?
         };
         Ok((id.clone(), connection))
+    }
+
+    /// Keeps `connection` open for [`HOLD_IDLE`] after its last use. One
+    /// task per held host drops it once that passes. O(1).
+    fn hold(&self, id: &HostId, connection: Arc<dyn SshConnection>) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        if let Some(known) = held.get_mut(id) {
+            if !same_connection(&known.connection, &connection) {
+                known.connection = connection;
+            }
+            known.used = now;
+            return;
+        }
+        held.insert(
+            id.clone(),
+            Held {
+                connection,
+                used: now,
+            },
+        );
+        drop(held);
+        let held = Arc::downgrade(&self.held);
+        let id = id.clone();
+        tokio::spawn(async move {
+            let mut until = now + HOLD_IDLE;
+            loop {
+                tokio::time::sleep_until(until).await;
+                let Some(held) = held.upgrade() else { return };
+                let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+                match held.get(&id) {
+                    Some(known) if known.used + HOLD_IDLE > Instant::now() => {
+                        until = known.used + HOLD_IDLE;
+                    }
+                    Some(_) => {
+                        held.remove(&id);
+                        return;
+                    }
+                    None => return,
+                }
+            }
+        });
+    }
+
+    /// The account the connection logs in as, asked once per connection.
+    /// `None` when the host runs no commands.
+    async fn account(
+        &self,
+        id: &HostId,
+        slots: &Arc<Semaphore>,
+        connection: &Arc<dyn SshConnection>,
+    ) -> Option<Account> {
+        if let Some(known) = learnt(&self.accounts, id, connection) {
+            return known;
+        }
+        let account = run_command(
+            slots,
+            OpenClass::Regular,
+            connection,
+            "sh -c 'id -u && id -G'",
+            4096,
+            Duration::from_secs(10),
+        )
+        .await
+        .ok()
+        .filter(|out| out.code == Some(0))
+        .and_then(|out| parse_account(&String::from_utf8_lossy(&out.stdout)));
+        learn(&self.accounts, id, connection, account.clone());
+        account
     }
 
     /// The open slots of the connection a host is reached through: at most
@@ -314,34 +499,26 @@ impl SshHosts {
     }
 
     /// Windows when the login directory has a drive (OpenSSH for Windows
-    /// answers `/C:/Users/me`), else POSIX. Remembered per host.
+    /// answers `/C:/Users/me`), else POSIX. Remembered per connection.
     async fn family_of(
         &self,
         id: &HostId,
         connection: &Arc<dyn SshConnection>,
         class: OpenClass,
     ) -> Result<OsFamily, String> {
-        if let Some(family) = self
-            .families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(id)
-        {
-            return Ok(*family);
+        if let Some(family) = learnt(&self.families, id, connection) {
+            return Ok(family);
         }
         let sftp = open_sftp(&self.slots(id, connection), class, connection).await?;
         let home = sftp.canonicalize(".").await.map_err(|e| e.to_string())?;
         let family = family_of_login_dir(&home);
-        self.families
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.clone(), family);
+        learn(&self.families, id, connection, family);
         Ok(family)
     }
 
     async fn check(&self, host: &HostRef, path: &HostPath) -> Result<(), FolderProblem> {
         let unreachable = FolderProblem::Unreachable;
-        let (id, connection) = self.connection(host).await.map_err(unreachable)?;
+        let (id, connection) = self.open_connection(host).await.map_err(unreachable)?;
         let slots = self.slots(&id, &connection);
         let sftp = open_sftp(&slots, OpenClass::Regular, &connection)
             .await
@@ -351,16 +528,26 @@ impl SshHosts {
         if entry.kind != EntryKind::Dir {
             return Err(FolderProblem::NotADirectory);
         }
-        match sftp.list(&remote).await {
-            // Too big to list is still a folder one can list.
-            Ok(_) | Err(SftpError::TooMany(_)) => {}
-            Err(e) => return Err(sftp_problem(&e)),
-        }
-        if path.family() == OsFamily::Posix {
-            // Listing needs read permission; a shell also needs search
-            // permission to enter, which only `cd` proves. A host that
-            // allows no commands (an SFTP-only account) skips this.
-            let command = format!("sh -c 'cd -- \"$1\" && pwd' sh {}", sh_quote(path.as_str()));
+        if path.family() == OsFamily::Posix && shell_safe(path.as_str()) {
+            // A shell proves both permissions in one round trip: search to
+            // enter, read to list. O(1) whatever the folder holds. SFTP is
+            // asked too below: the browser lists through it, and a server
+            // can allow the shell and refuse SFTP the folder.
+            //
+            // A denial is taken from what the script prints, never from an
+            // exit status: an account restricted to internal-sftp can have
+            // its shell request rejected with a status while SFTP lists the
+            // folder. The script always exits 0 and prints one marker line
+            // ([`CHECK_OK`], [`CHECK_NO_SEARCH`] or [`CHECK_NO_READ`]). A
+            // login banner or an rc file can print lines of its own, before
+            // the script or after it, so the marker is read as a line by
+            // itself, the last one wins, and any other output is ignored.
+            // No marker leaves SFTP to decide.
+            let command = format!(
+                "sh -c 'if cd -- \"$1\" 2>/dev/null; then if test -r .; then echo {CHECK_OK}; \
+                 else echo {CHECK_NO_READ}; fi; else echo {CHECK_NO_SEARCH}; fi' sh {}",
+                sh_quote(path.as_str())
+            );
             if let Ok(out) = run_command(
                 &slots,
                 OpenClass::Regular,
@@ -370,15 +557,191 @@ impl SshHosts {
                 Duration::from_secs(10),
             )
             .await
-                && out.code != Some(0)
+                && out.code == Some(0)
             {
-                return Err(FolderProblem::Unreadable(
-                    "the folder cannot be entered (no search permission)".to_owned(),
-                ));
+                match check_marker(&String::from_utf8_lossy(&out.stdout)) {
+                    Some(CHECK_NO_SEARCH) => {
+                        return Err(FolderProblem::Unreadable(
+                            "the folder cannot be entered (no search permission)".to_owned(),
+                        ));
+                    }
+                    Some(CHECK_NO_READ) => {
+                        return Err(FolderProblem::Unreadable(
+                            "the folder cannot be read (no read permission)".to_owned(),
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
-        Ok(())
+        // Opening the folder for a listing needs read permission. Nothing is
+        // read from it, so a huge folder costs the same as an empty one.
+        sftp.open_dir(&remote).await.map_err(|e| sftp_problem(&e))
     }
+}
+
+impl SshHosts {
+    async fn session(&self, host: &HostRef) -> Result<Arc<dyn SftpPort>, FolderProblem> {
+        let unreachable = FolderProblem::Unreachable;
+        let (id, connection) = self.open_connection(host).await.map_err(unreachable)?;
+        open_sftp(
+            &self.slots(&id, &connection),
+            OpenClass::Regular,
+            &connection,
+        )
+        .await
+        .map_err(unreachable)
+    }
+
+    async fn home_of(&self, host: &HostRef) -> Result<HostPath, FolderProblem> {
+        let family = self.family(host).await?;
+        let sftp = self.session(host).await?;
+        let home = sftp.canonicalize(".").await.map_err(|e| sftp_problem(&e))?;
+        host_path(family, &home)
+    }
+
+    async fn list_of(&self, host: &HostRef, path: &HostPath) -> Result<FolderScan, FolderProblem> {
+        let unreachable = FolderProblem::Unreachable;
+        let (id, connection) = self.open_connection(host).await.map_err(unreachable)?;
+        let slots = self.slots(&id, &connection);
+        let sftp = open_sftp(&slots, OpenClass::Regular, &connection)
+            .await
+            .map_err(unreachable)?;
+        let remote = sftp_path(path);
+        let entry = sftp.stat(&remote).await.map_err(|e| sftp_problem(&e))?;
+        if entry.kind != EntryKind::Dir {
+            return Err(FolderProblem::NotADirectory);
+        }
+        // Past the cap the entries read so far still show, marked incomplete.
+        let (entries, complete) = sftp
+            .list_partial(&remote)
+            .await
+            .map_err(|e| sftp_problem(&e))?;
+        let account = if path.family() == OsFamily::Posix {
+            self.account(&id, &slots, &connection).await
+        } else {
+            None
+        };
+        let mut scan = FolderScan {
+            folders: Vec::new(),
+            complete,
+            links_skipped: 0,
+        };
+        let mut links = Vec::new();
+        for entry in entries {
+            match entry.kind {
+                EntryKind::Dir => scan
+                    .folders
+                    .push(sub_folder(&entry, false, account.as_ref())),
+                EntryKind::Link if links.len() < MAX_LINKS => links.push(entry.name),
+                EntryKind::Link => scan.links_skipped += 1,
+                EntryKind::File | EntryKind::Other => {}
+            }
+        }
+        scan.folders
+            .extend(follow_links(&sftp, &remote, links, account.as_ref()).await);
+        Ok(scan)
+    }
+}
+
+/// Stats each link (`stat` follows it) at most [`LINK_STATS`] at a time and
+/// keeps those that lead to a folder. A broken link, or one to a file, is
+/// left out. O(links) round trips, [`LINK_STATS`] deep.
+async fn follow_links(
+    sftp: &Arc<dyn SftpPort>,
+    dir: &str,
+    names: Vec<String>,
+    account: Option<&Account>,
+) -> Vec<SubFolder> {
+    let mut found = Vec::new();
+    let mut running = tokio::task::JoinSet::new();
+    let mut names = names.into_iter();
+    loop {
+        while running.len() < LINK_STATS {
+            let Some(name) = names.next() else { break };
+            let sftp = Arc::clone(sftp);
+            let target = format!("{}/{name}", dir.trim_end_matches('/'));
+            running.spawn(async move {
+                let target = sftp
+                    .stat(&target)
+                    .await
+                    .ok()
+                    .filter(|e| e.kind == EntryKind::Dir);
+                (name, target)
+            });
+        }
+        let Some(done) = running.join_next().await else {
+            break;
+        };
+        if let Ok((name, Some(target))) = done {
+            found.push(sub_folder(&RemoteEntry { name, ..target }, true, account));
+        }
+    }
+    found
+}
+
+/// The SFTP client decodes names lossily: a replacement character means the
+/// host's bytes were not text, and the name would open another folder.
+fn sub_folder(entry: &RemoteEntry, link: bool, account: Option<&Account>) -> SubFolder {
+    SubFolder {
+        exact_name: !entry.name.contains('\u{fffd}'),
+        name: entry.name.clone(),
+        link,
+        // The mode bits are a hint, never a denial: see `denied_by_mode`.
+        denied: None,
+        likely_denied: account.and_then(|a| denied_by_mode(entry, a)),
+    }
+}
+
+/// Why `account` probably cannot open a folder, from its mode bits and
+/// owner: it needs read to list and search to enter. `None` when it may, or
+/// when the server sent no mode or owner. Root may open any folder.
+///
+/// This is a hint and is never reported as a denial. A named-user ACL, or a
+/// supplementary group of the account that `id -G` did not give, can grant
+/// what the bits do not. Only the live check (the shell marker or the SFTP
+/// open) when the folder is picked has the last word.
+fn denied_by_mode(entry: &RemoteEntry, account: &Account) -> Option<String> {
+    let (Some(mode), Some(owner), Some(group)) = (entry.mode, entry.owner, entry.group) else {
+        return None;
+    };
+    if account.uid == 0 {
+        return None;
+    }
+    let bits = if owner == account.uid {
+        mode >> 6
+    } else if account.groups.contains(&group) {
+        mode >> 3
+    } else {
+        mode
+    };
+    (bits & 0o5 != 0o5).then(|| "your account has no read and search permission here".to_owned())
+}
+
+/// `id -u`, then `id -G`, one per line.
+fn parse_account(out: &str) -> Option<Account> {
+    let mut lines = out.lines();
+    let uid = lines.next()?.trim().parse().ok()?;
+    let groups = lines
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|g| g.parse().ok())
+        .collect();
+    Some(Account { uid, groups })
+}
+
+/// A path as an SFTP server writes it, read back: `/C:/Users/me` is
+/// `C:\Users\me` on a Windows host.
+fn host_path(family: OsFamily, remote: &str) -> Result<HostPath, FolderProblem> {
+    let text = match family {
+        OsFamily::Posix => remote.to_owned(),
+        OsFamily::Windows => remote
+            .strip_prefix('/')
+            .unwrap_or(remote)
+            .replace('/', "\\"),
+    };
+    HostPath::parse(family, &text).map_err(|e| FolderProblem::Unreadable(e.to_string()))
 }
 
 /// `/C:/Users/me` or `C:/Users/me` is Windows.
@@ -409,10 +772,59 @@ fn sftp_problem(error: &SftpError) -> FolderProblem {
     }
 }
 
-/// One argument for a POSIX shell, every login shell included (`sh`, bash,
-/// zsh, fish and tcsh read this the same).
+/// One argument as every common login shell reads it: `sh`, dash, bash,
+/// zsh, ksh, fish, csh and tcsh read back `text`, and PowerShell reads one
+/// word that runs nothing.
+///
+/// Plain runs go in single quotes. Three kinds of character leave them:
+/// - `'`, and U+2018 to U+201B, which PowerShell also takes as single
+///   quotes, go in double quotes: `"'"`.
+/// - A backslash goes out bare as `\\`: fish reads `\\` and `\'` inside
+///   single quotes as escapes, so a name ending in a backslash would close
+///   the quote under fish.
+/// - `!` goes out as `\!`: tcsh expands history even under `-c`, also in
+///   single quotes.
+///
+/// Every shell above reads `\\`, `\!` and a double-quoted quote as that
+/// one character. PowerShell keeps the backslash of `\\` and `\!`, so a
+/// word with either reaches the command changed, but still as one word. A
+/// control character (a newline breaks a csh word) is refused by the
+/// callers. O(text length).
 fn sh_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    let mut out = String::with_capacity(text.len() + 2);
+    let mut open = false;
+    for c in text.chars() {
+        let bare = match c {
+            '\'' | '\u{2018}'..='\u{201B}' => Some(format!("\"{c}\"")),
+            '\\' => Some("\\\\".to_owned()),
+            '!' => Some("\\!".to_owned()),
+            _ => None,
+        };
+        if let Some(piece) = bare {
+            if open {
+                out.push('\'');
+                open = false;
+            }
+            out.push_str(&piece);
+        } else {
+            if !open {
+                out.push('\'');
+                open = true;
+            }
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        out.push_str("''");
+    } else if open {
+        out.push('\'');
+    }
+    out
+}
+
+/// Whether `text` can go to a login shell as a word: no control character.
+fn shell_safe(text: &str) -> bool {
+    !text.chars().any(char::is_control)
 }
 
 #[derive(Clone, Copy)]
@@ -669,7 +1081,7 @@ impl SshHosts {
             &self.slots(&id, &connection),
             class,
             &connection,
-            &remote_command(request),
+            &remote_command(request)?,
             request.max_output,
             request.timeout,
         )
@@ -677,12 +1089,26 @@ impl SshHosts {
     }
 }
 
+/// The result line of the folder check in `stdout`: the last line that is
+/// exactly one of the markers, whatever else the shell printed. A marker
+/// inside a longer line is part of that line and does not count.
+fn check_marker(stdout: &str) -> Option<&'static str> {
+    stdout.lines().rev().find_map(|line| match line.trim() {
+        CHECK_OK => Some(CHECK_OK),
+        CHECK_NO_SEARCH => Some(CHECK_NO_SEARCH),
+        CHECK_NO_READ => Some(CHECK_NO_READ),
+        _ => None,
+    })
+}
+
 /// `sh -c 'exec "$@" 2>/dev/null' sh env [-u NAME] [NAME=value] argv...`:
 /// the login shell only has to read single-quoted words, and stderr (which
 /// an exec channel merges into the output) is dropped. A removal rule
 /// ending in `*` removes the bare prefix name; the remote environment is the
 /// account's own, so this is not a defence against its owner.
-fn remote_command(request: &ExecRequest) -> String {
+///
+/// A word with a control character is refused: csh cannot quote a newline.
+fn remote_command(request: &ExecRequest) -> Result<String, ExecError> {
     let mut words: Vec<String> = vec!["env".to_owned()];
     for name in &request.env_remove {
         words.push("-u".to_owned());
@@ -692,8 +1118,16 @@ fn remote_command(request: &ExecRequest) -> String {
         words.push(format!("{name}={value}"));
     }
     words.extend(request.argv.iter().cloned());
+    if !words.iter().all(|w| shell_safe(w)) {
+        return Err(ExecError::Spawn(
+            "an argument holds a control character, which a login shell may misread".to_owned(),
+        ));
+    }
     let quoted: Vec<String> = words.iter().map(|w| sh_quote(w)).collect();
-    format!("sh -c 'exec \"$@\" 2>/dev/null' sh {}", quoted.join(" "))
+    Ok(format!(
+        "sh -c 'exec \"$@\" 2>/dev/null' sh {}",
+        quoted.join(" ")
+    ))
 }
 
 impl HostFolders for SshHosts {
@@ -701,7 +1135,7 @@ impl HostFolders for SshHosts {
         Box::pin(async move {
             let discover = async {
                 let (id, connection) = self
-                    .connection(host)
+                    .open_connection(host)
                     .await
                     .map_err(FolderProblem::Unreachable)?;
                 self.family_of(&id, &connection, OpenClass::Regular)
@@ -710,7 +1144,7 @@ impl HostFolders for SshHosts {
             };
             tokio::time::timeout(PROBE_TIMEOUT, discover)
                 .await
-                .unwrap_or_else(|_| Err(FolderProblem::Unreachable("did not answer".to_owned())))
+                .unwrap_or(Err(FolderProblem::TimedOut))
         })
     }
 
@@ -722,7 +1156,27 @@ impl HostFolders for SshHosts {
         Box::pin(async move {
             tokio::time::timeout(PROBE_TIMEOUT, self.check(host, path))
                 .await
-                .unwrap_or_else(|_| Err(FolderProblem::Unreachable("did not answer".to_owned())))
+                .unwrap_or(Err(FolderProblem::TimedOut))
+        })
+    }
+
+    fn home<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<HostPath, FolderProblem>> {
+        Box::pin(async move {
+            tokio::time::timeout(PROBE_TIMEOUT, self.home_of(host))
+                .await
+                .unwrap_or(Err(FolderProblem::TimedOut))
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        host: &'a HostRef,
+        path: &'a HostPath,
+    ) -> BoxFuture<'a, Result<FolderScan, FolderProblem>> {
+        Box::pin(async move {
+            tokio::time::timeout(PROBE_TIMEOUT, self.list_of(host, path))
+                .await
+                .unwrap_or(Err(FolderProblem::TimedOut))
         })
     }
 }
@@ -768,6 +1222,24 @@ impl<L: HostFolders, S: HostFolders> HostFolders for Routed<L, S> {
         match host {
             HostRef::Local => self.local.probe(host, path),
             HostRef::Saved(_) => self.saved.probe(host, path),
+        }
+    }
+
+    fn home<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<HostPath, FolderProblem>> {
+        match host {
+            HostRef::Local => self.local.home(host),
+            HostRef::Saved(_) => self.saved.home(host),
+        }
+    }
+
+    fn list<'a>(
+        &'a self,
+        host: &'a HostRef,
+        path: &'a HostPath,
+    ) -> BoxFuture<'a, Result<FolderScan, FolderProblem>> {
+        match host {
+            HostRef::Local => self.local.list(host, path),
+            HostRef::Saved(_) => self.saved.list(host, path),
         }
     }
 }

@@ -5,6 +5,14 @@ import {
   type AddOrigin,
   type AddedProjectView,
   type ForgeView,
+  type BrowseView,
+  type CheckFor,
+  type CrumbView,
+  type FamilyView,
+  type FolderView,
+  type PathCheckView,
+  type PathReason,
+  type ProjectMarkView,
   type GitView,
   type ProblemKind,
   type ProblemView,
@@ -17,12 +25,20 @@ import {
   type ProjectView,
   commands,
 } from "./bindings.ts";
-import { SessionCommandError } from "./sessions.ts";
+import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
 export type {
   AddOrigin,
   AddedProjectView,
   ForgeView,
+  BrowseView,
+  CheckFor,
+  CrumbView,
+  FamilyView,
+  FolderView,
+  PathCheckView,
+  PathReason,
+  ProjectMarkView,
   GitView,
   ProblemKind,
   ProblemView,
@@ -39,6 +55,8 @@ export type {
 export const MAX_PROJECTS = 2000;
 export const MAX_PROJECTS_PER_HOST = 512;
 export const MAX_PATH_BYTES = 4096;
+/** Folders one browse returns; the rest are counted in `more`. */
+export const BROWSE_LIMIT = 5000;
 
 /**
  * Projects: a folder on a host. Every change returns the whole list, Home
@@ -72,6 +90,20 @@ export interface ProjectsClient {
    * webview never contacts the forge.
    */
   ownerAvatar(owner: string): Promise<string | null>;
+  /**
+   * The folders inside `path` on a host (`null`: This computer), or inside
+   * the account's home folder when `path` is `null`. One listing per call.
+   * A host that cannot be reached throws `unavailable`.
+   */
+  browse(host: string | null, path: string | null): Promise<BrowseView>;
+  /** Checks a typed folder without saving anything. */
+  checkPath(target: CheckFor, path: string): Promise<PathCheckView>;
+  /**
+   * Logs in to saved host `host` for browsing, asking `onPrompt` whatever
+   * the login needs. A browse or check never asks: a host that needs a
+   * password is `unavailable` until this succeeds.
+   */
+  connect(host: string, onPrompt: PromptHandler): Promise<void>;
 }
 
 /** The form field a failed command belongs to, when its message names one. */
@@ -104,4 +136,8 @@ export const tauriProjects: ProjectsClient = {
   check: (id) => unwrap(commands.projectCheck(id)),
   forge: (id) => unwrap(commands.projectForge(id)),
   ownerAvatar: (owner) => unwrap(commands.forgeAvatar(owner)),
+  browse: (host, path) => unwrap(commands.projectBrowse(host, path)),
+  checkPath: (target, path) => unwrap(commands.projectCheckPath(target, path)),
+  connect: (host, onPrompt) =>
+    unwrap(commands.projectConnect(host, promptChannel(onPrompt))).then(() => {}),
 };

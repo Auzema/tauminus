@@ -91,9 +91,6 @@ const OVERSCAN = 10;
 /** The view's height before it is measured. */
 const FALLBACK_HEIGHT = 800;
 
-/** Why Add project is unavailable until the project dialog exists. */
-export const NO_ADD_PROJECT = "Adding a project is not available yet";
-
 /** The names of the place rows under a host. */
 export const PLACE_LABEL: Readonly<Record<PlaceKind, string>> = {
   none: "No project",
@@ -136,6 +133,8 @@ export interface HostTreeProps {
   onSelectProject: (project: ProjectView) => void;
   onActivateTab: (tabId: string) => void;
   onNewTerminal: (project: ProjectView) => void;
+  /** Opens Add project with the host chosen. */
+  onAddProject: (host: HostNode) => void;
   /** Clears any host filter before a reveal scrolls to the tab. */
   onRevealStart?: () => void;
   /** A reveal asked for a tab that has no row. */
@@ -215,6 +214,7 @@ export function HostTree({
   onSelectProject,
   onActivateTab,
   onNewTerminal,
+  onAddProject,
   onRevealStart = noop,
   onRevealMissed = noop,
   renderHostMenu,
@@ -425,6 +425,8 @@ export function HostTree({
         onNewTerminal(row.project);
         return;
       case "addProject":
+        onAddProject(row.host);
+        return;
       case "place":
         return;
     }
@@ -563,6 +565,7 @@ export function HostTree({
             )}
             localOs={localOs}
             addProject={addProject}
+            onAddProject={() => onAddProject(row.host)}
             menu={renderHostMenu}
             status={status}
             onToggle={() => tree.toggle(row.key)}
@@ -645,7 +648,7 @@ export function HostTree({
         break;
       case "addProject":
         items.push(
-          <Item key={row.key} {...common} label="Add project" disabledReason={NO_ADD_PROJECT}>
+          <Item key={row.key} {...common} label="Add project" onActivate={() => activate(row)}>
             <FolderPlus className="shrink-0" />
             <span className="truncate">Add project</span>
           </Item>,
@@ -929,6 +932,7 @@ function HostRow({
   description,
   localOs,
   addProject,
+  onAddProject,
   menu,
   status,
   onToggle,
@@ -939,6 +943,7 @@ function HostRow({
   localOs: LocalOs;
   /** Whether the row offers Add project; off while the projects are not in. */
   addProject: boolean;
+  onAddProject: () => void;
   menu: HostTreeProps["renderHostMenu"];
   status: ReactNode;
   onToggle: () => void;
@@ -957,14 +962,14 @@ function HostRow({
       className="text-[14px]"
       {...(!gone && { menu: (props: MenuPresentation) => menu(host, props) })}
       rowActions={
-        addProject && (
+        addProject &&
+        !gone && (
           <IconButton
             size="sm"
             tabIndex={-1}
             label={`Add project on ${label}`}
             icon={<Plus />}
-            disabled
-            reason={NO_ADD_PROJECT}
+            onClick={onAddProject}
           />
         )
       }

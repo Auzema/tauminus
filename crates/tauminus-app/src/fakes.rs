@@ -650,6 +650,8 @@ impl crate::ports::SftpPort for FakeSftp {
                     size: file.data.len() as u64,
                     modified: file.modified,
                     mode: file.mode,
+                    owner: None,
+                    group: None,
                 }),
                 None => Err(crate::ports::SftpError::Server(format!("no {path}"))),
             }
@@ -683,6 +685,8 @@ impl crate::ports::SftpPort for FakeSftp {
                     size: file.data.len() as u64,
                     modified: file.modified,
                     mode: file.mode,
+                    owner: None,
+                    group: None,
                 },
             }) as Arc<dyn crate::ports::RemoteRead>)
         })

@@ -1072,6 +1072,9 @@ pub struct RemoteEntry {
     pub modified: Option<u64>,
     /// Permission bits, as `chmod` takes them.
     pub mode: Option<u32>,
+    /// The owner's user and group ids, when the server sends them.
+    pub owner: Option<u32>,
+    pub group: Option<u32>,
 }
 
 /// File attributes as reported by SFTP, including absent fields.
@@ -1257,6 +1260,27 @@ pub trait RemoteWrite: Send + Sync + 'static {
 pub trait SftpPort: Send + Sync + 'static {
     /// At most 100 000 entries, without `.` and `..`.
     fn list<'a>(&'a self, dir: &'a str) -> BoxFuture<'a, Result<Vec<RemoteEntry>, SftpError>>;
+    /// As [`Self::list`], but a folder with more entries than the cap gives
+    /// the entries read up to it and `false`, in place of
+    /// [`SftpError::TooMany`].
+    fn list_partial<'a>(
+        &'a self,
+        dir: &'a str,
+    ) -> BoxFuture<'a, Result<(Vec<RemoteEntry>, bool), SftpError>> {
+        Box::pin(async move {
+            match self.list(dir).await {
+                Ok(entries) => Ok((entries, true)),
+                Err(SftpError::TooMany(_)) => Ok((Vec::new(), false)),
+                Err(e) => Err(e),
+            }
+        })
+    }
+    /// Opens `dir` for listing and closes it, reading no entry: the
+    /// server refuses a folder its account cannot read. The default lists
+    /// the folder; an adapter overrides it with one open and one close.
+    fn open_dir<'a>(&'a self, dir: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(async move { self.list_partial(dir).await.map(drop) })
+    }
     /// Follows links; `name` is the last component.
     fn stat<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<RemoteEntry, SftpError>>;
 
@@ -1520,6 +1544,10 @@ pub enum FolderProblem {
     Unreadable(String),
     #[error("the host could not be asked: {0}")]
     Unreachable(String),
+    /// The host, or a slow file system, did not answer in time. Asking
+    /// again may work; the host may well be connected.
+    #[error("the host did not answer in time")]
+    TimedOut,
 }
 
 /// Looks at folders on a host. Read-only: nothing is created or changed.
@@ -1535,6 +1563,67 @@ pub trait HostFolders: Send + Sync + 'static {
         host: &'a HostRef,
         path: &'a tauminus_domain::HostPath,
     ) -> BoxFuture<'a, Result<(), FolderProblem>>;
+    /// The account's home folder, where browsing starts.
+    fn home<'a>(
+        &'a self,
+        host: &'a HostRef,
+    ) -> BoxFuture<'a, Result<tauminus_domain::HostPath, FolderProblem>>;
+    /// The folders directly inside `path`, one call per opened folder. At
+    /// most [`MAX_SCAN`] entries are read; files are left out.
+    fn list<'a>(
+        &'a self,
+        host: &'a HostRef,
+        path: &'a tauminus_domain::HostPath,
+    ) -> BoxFuture<'a, Result<FolderScan, FolderProblem>>;
+}
+
+/// Entries one [`HostFolders::list`] call reads at most, files included. A
+/// folder with more is reported incomplete. Bounds memory and host time (E5).
+pub const MAX_SCAN: usize = 100_000;
+
+/// The folders found inside one folder, unsorted, as the host named them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FolderScan {
+    pub folders: Vec<SubFolder>,
+    /// `false` when the host held more than [`MAX_SCAN`] entries, so
+    /// folders may be missing.
+    pub complete: bool,
+    /// Symbolic links left unfollowed past the adapter's cap: some of them
+    /// may lead to folders that are not listed.
+    pub links_skipped: usize,
+}
+
+/// One folder inside a listed folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubFolder {
+    /// The name as text. Host-written: hostile input (X7).
+    pub name: String,
+    /// `false` when the host's bytes were not valid text and `name` holds a
+    /// replacement character, so joining it would name a different folder.
+    pub exact_name: bool,
+    /// A symbolic link that resolves to a folder.
+    pub link: bool,
+    /// Why the account cannot open it, when the host's own answer says so up
+    /// front (the operating system on This computer). Such a folder is shown
+    /// locked and is not picked or opened.
+    pub denied: Option<String>,
+    /// Why it probably cannot be opened, from the mode bits alone. A hint:
+    /// an ACL or a group the account has that was not read can grant what the
+    /// bits do not, so the row stays usable and the live check decides.
+    pub likely_denied: Option<String>,
+}
+
+impl SubFolder {
+    #[must_use]
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            exact_name: true,
+            link: false,
+            denied: None,
+            likely_denied: None,
+        }
+    }
 }
 
 /// An agent CLI preflight found on a host (4.5-R3).

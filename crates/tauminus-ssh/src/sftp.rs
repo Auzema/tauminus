@@ -172,6 +172,8 @@ pub(crate) fn entry(name: String, attrs: &FileAttributes) -> RemoteEntry {
         size: attrs.size.unwrap_or(0),
         modified: attrs.mtime.map(u64::from),
         mode: attrs.permissions.map(|p| p & 0o7777),
+        owner: attrs.uid,
+        group: attrs.gid,
     }
 }
 
@@ -190,15 +192,32 @@ fn ssh_string(out: &mut Vec<u8>, text: &str) {
 
 impl Sftp {
     async fn list_dir(&self, dir: &str) -> Result<Vec<RemoteEntry>, SftpError> {
+        match self.list_some(dir).await? {
+            (entries, true) => Ok(entries),
+            (_, false) => Err(SftpError::TooMany(MAX_ENTRIES)),
+        }
+    }
+
+    /// The entries of `dir`, and `false` when the cap cut the listing short.
+    async fn list_some(&self, dir: &str) -> Result<(Vec<RemoteEntry>, bool), SftpError> {
         let handle = self.raw.opendir(dir).await.map_err(server_error)?.handle;
+        // A listing dropped at its deadline still closes its handle.
+        let mut guard = CloseOnDrop {
+            requests: Arc::clone(&self.raw),
+            handle: Some(handle.clone()),
+            wait: CLOSE_WAIT,
+        };
         let result = self.read_entries(&handle).await;
         let _ = self.raw.close(handle).await;
+        guard.handle = None;
         result
     }
 
     /// Keeps [`LIST_AHEAD`] READDIR requests going on `handle`, taking the
-    /// replies in order; once one says the end, the rest are drained.
-    async fn read_entries(&self, handle: &str) -> Result<Vec<RemoteEntry>, SftpError> {
+    /// replies in order; once one says the end, the rest are drained. Past
+    /// the caps it stops and gives what it read, with `false`.
+    async fn read_entries(&self, handle: &str) -> Result<(Vec<RemoteEntry>, bool), SftpError> {
+        let mut capped = false;
         let mut entries = Vec::new();
         let mut bytes = 0;
         let mut empty = 0;
@@ -236,7 +255,7 @@ impl Sftp {
                     // sending only skipped ones still reaches the end.
                     seen += name.files.len();
                     if seen > 2 * MAX_ENTRIES {
-                        outcome = Err(SftpError::TooMany(MAX_ENTRIES));
+                        capped = true;
                         ended = true;
                         continue;
                     }
@@ -250,7 +269,7 @@ impl Sftp {
                         }
                         bytes += file.filename.len();
                         if entries.len() == MAX_ENTRIES || bytes > MAX_NAME_BYTES {
-                            outcome = Err(SftpError::TooMany(MAX_ENTRIES));
+                            capped = true;
                             ended = true;
                             break;
                         }
@@ -264,7 +283,13 @@ impl Sftp {
                 }
             }
         }
-        outcome.map(|()| entries)
+        outcome.map(|()| (entries, !capped))
+    }
+
+    /// One OPENDIR, one READDIR and one CLOSE: O(1) whatever the folder
+    /// holds, each request bounded by the session's own timeout.
+    async fn open_close(&self, dir: &str) -> Result<(), SftpError> {
+        check_listable(&self.raw, dir).await
     }
 
     async fn stat_path(&self, path: &str) -> Result<RemoteEntry, SftpError> {
@@ -302,6 +327,16 @@ impl Sftp {
 impl SftpPort for Sftp {
     fn list<'a>(&'a self, dir: &'a str) -> BoxFuture<'a, Result<Vec<RemoteEntry>, SftpError>> {
         Box::pin(self.list_dir(dir))
+    }
+    fn list_partial<'a>(
+        &'a self,
+        dir: &'a str,
+    ) -> BoxFuture<'a, Result<(Vec<RemoteEntry>, bool), SftpError>> {
+        Box::pin(self.list_some(dir))
+    }
+
+    fn open_dir<'a>(&'a self, dir: &'a str) -> BoxFuture<'a, Result<(), SftpError>> {
+        Box::pin(self.open_close(dir))
     }
 
     fn snapshot_metadata<'a>(
@@ -422,6 +457,89 @@ impl SftpPort for Sftp {
     }
 }
 
+/// The three requests that tell whether a folder can be listed.
+trait DirRequests: Send + Sync + 'static {
+    fn opendir(&self, dir: &str) -> impl Future<Output = Result<String, RawError>> + Send;
+    /// Asks for one batch of names; only whether it was answered matters.
+    fn readdir(&self, handle: &str) -> impl Future<Output = Result<(), RawError>> + Send;
+    fn close(&self, handle: &str) -> impl Future<Output = ()> + Send;
+}
+
+impl DirRequests for RawSftpSession {
+    async fn opendir(&self, dir: &str) -> Result<String, RawError> {
+        Ok(RawSftpSession::opendir(self, dir).await?.handle)
+    }
+
+    async fn readdir(&self, handle: &str) -> Result<(), RawError> {
+        RawSftpSession::readdir(self, handle).await.map(drop)
+    }
+
+    async fn close(&self, handle: &str) {
+        let _ = RawSftpSession::close(self, handle).await;
+    }
+}
+
+/// How long a handle's CLOSE may take after the check that opened it was
+/// dropped. Past it the CLOSE is abandoned and the session's own end
+/// releases the handle.
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Closes a handle that the check dropped before it could. Dropping the
+/// check future must not leave the handle open on a session that stays in
+/// use (the connection is kept), so the CLOSE is sent from a task that holds
+/// the session, and it is bounded by `wait`.
+struct CloseOnDrop<R: DirRequests> {
+    requests: Arc<R>,
+    handle: Option<String>,
+    wait: std::time::Duration,
+}
+
+impl<R: DirRequests> Drop for CloseOnDrop<R> {
+    fn drop(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        // Outside a runtime nothing can send it: the session ends with it.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let requests = Arc::clone(&self.requests);
+        let wait = self.wait;
+        runtime.spawn(async move {
+            let _ = tokio::time::timeout(wait, requests.close(&handle)).await;
+        });
+    }
+}
+
+/// A server can allow OPENDIR and refuse READDIR, so opening is no proof
+/// that a listing works: one READDIR is asked too. The end of the listing
+/// means an empty folder, which lists. The handle is closed on every path,
+/// including the future being dropped while a request waits.
+async fn check_listable<R: DirRequests>(requests: &Arc<R>, dir: &str) -> Result<(), SftpError> {
+    check_listable_within(requests, dir, CLOSE_WAIT).await
+}
+
+async fn check_listable_within<R: DirRequests>(
+    requests: &Arc<R>,
+    dir: &str,
+    close_wait: std::time::Duration,
+) -> Result<(), SftpError> {
+    let handle = requests.opendir(dir).await.map_err(server_error)?;
+    let mut guard = CloseOnDrop {
+        requests: Arc::clone(requests),
+        handle: Some(handle),
+        wait: close_wait,
+    };
+    let open = guard.handle.clone().unwrap_or_default();
+    let read = requests.readdir(&open).await;
+    requests.close(&open).await;
+    guard.handle = None;
+    match read {
+        Err(error) if !is_eof(&error) => Err(server_error(error)),
+        _ => Ok(()),
+    }
+}
+
 /// Requests in flight, answered in the order they went out.
 type InFlight<T> = VecDeque<tokio::task::JoinHandle<T>>;
 
@@ -436,5 +554,166 @@ mod tests {
         let mut out = Vec::new();
         ssh_string(&mut out, "ab");
         assert_eq!(out, [0, 0, 0, 2, b'a', b'b']);
+    }
+
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// A server that answers as told, records what it was asked and counts
+    /// the handles it holds open.
+    struct Script {
+        open: Result<(), &'static str>,
+        read: Result<(), &'static str>,
+        eof: bool,
+        /// READDIR and CLOSE never answer.
+        stall_read: bool,
+        stall_close: bool,
+        handles: AtomicUsize,
+        asked: Mutex<Vec<String>>,
+    }
+
+    fn refused(words: &str) -> RawError {
+        RawError::Status(russh_sftp::protocol::Status {
+            id: 1,
+            status_code: StatusCode::PermissionDenied,
+            error_message: words.to_owned(),
+            language_tag: String::new(),
+        })
+    }
+
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "the fake answers at once; the trait method is async"
+    )]
+    impl DirRequests for Script {
+        async fn opendir(&self, _dir: &str) -> Result<String, RawError> {
+            self.asked.lock().unwrap().push("opendir".into());
+            self.open.map_err(refused)?;
+            self.handles.fetch_add(1, Ordering::SeqCst);
+            Ok("h".to_owned())
+        }
+
+        async fn readdir(&self, _handle: &str) -> Result<(), RawError> {
+            self.asked.lock().unwrap().push("readdir".into());
+            if self.stall_read {
+                std::future::pending::<()>().await;
+            }
+            if self.eof {
+                return Err(RawError::Status(russh_sftp::protocol::Status {
+                    id: 2,
+                    status_code: StatusCode::Eof,
+                    error_message: String::new(),
+                    language_tag: String::new(),
+                }));
+            }
+            self.read.map_err(refused)
+        }
+
+        async fn close(&self, _handle: &str) {
+            self.asked.lock().unwrap().push("close".into());
+            if self.stall_close {
+                std::future::pending::<()>().await;
+            }
+            self.handles.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn script(open: Result<(), &'static str>, read: Result<(), &'static str>, eof: bool) -> Script {
+        Script {
+            open,
+            read,
+            eof,
+            stall_read: false,
+            stall_close: false,
+            handles: AtomicUsize::new(0),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_opens_but_cannot_be_read_is_not_listable() {
+        let server = Arc::new(script(Ok(()), Err("no readdir"), false));
+        let outcome = check_listable(&server, "/srv/a").await;
+        assert!(matches!(outcome, Err(SftpError::Server(why)) if why == "no readdir"));
+        // One of each, and the handle is closed after the refused read.
+        assert_eq!(
+            *server.asked.lock().unwrap(),
+            ["opendir", "readdir", "close"]
+        );
+        assert_eq!(server.handles.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_reads_or_is_empty_is_listable_and_a_refused_open_stops_at_once() {
+        let server = Arc::new(script(Ok(()), Ok(()), false));
+        assert!(check_listable(&server, "/srv/a").await.is_ok());
+        // The end of the listing is an empty folder.
+        let empty = Arc::new(script(Ok(()), Ok(()), true));
+        assert!(check_listable(&empty, "/srv/a").await.is_ok());
+        assert_eq!(
+            *empty.asked.lock().unwrap(),
+            ["opendir", "readdir", "close"]
+        );
+        let shut = Arc::new(script(Err("denied"), Ok(()), false));
+        assert!(matches!(
+            check_listable(&shut, "/srv/a").await,
+            Err(SftpError::Server(why)) if why == "denied"
+        ));
+        assert_eq!(*shut.asked.lock().unwrap(), ["opendir"]);
+    }
+
+    /// Waits until `holds` is true, or fails after a second.
+    async fn until(holds: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if holds() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the condition never held");
+    }
+
+    #[tokio::test]
+    async fn a_check_dropped_while_the_read_waits_closes_its_handle_and_the_session_is_reusable() {
+        let mut stalled = script(Ok(()), Ok(()), false);
+        stalled.stall_read = true;
+        let server = Arc::new(stalled);
+        // The folder-check deadline expires while READDIR waits.
+        let expired =
+            tokio::time::timeout(Duration::from_millis(50), check_listable(&server, "/srv/a"))
+                .await;
+        assert!(expired.is_err());
+        // The handle was open when the future was dropped, and is closed
+        // by the guard, not left for the session to end.
+        until(|| server.handles.load(Ordering::SeqCst) == 0).await;
+        assert_eq!(
+            *server.asked.lock().unwrap(),
+            ["opendir", "readdir", "close"]
+        );
+        // A retry on the same session finds no handle left behind.
+        let mut ready = script(Ok(()), Ok(()), false);
+        ready.handles = AtomicUsize::new(server.handles.load(Ordering::SeqCst));
+        let again = Arc::new(ready);
+        assert!(check_listable(&again, "/srv/a").await.is_ok());
+        assert_eq!(again.handles.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_close_that_also_stalls_is_given_up_after_its_bound() {
+        let mut stalled = script(Ok(()), Ok(()), false);
+        stalled.stall_read = true;
+        stalled.stall_close = true;
+        let server = Arc::new(stalled);
+        let expired = tokio::time::timeout(
+            Duration::from_millis(50),
+            check_listable_within(&server, "/srv/a", Duration::from_millis(50)),
+        )
+        .await;
+        assert!(expired.is_err());
+        // The task that holds the session ends at its bound: nothing
+        // keeps the session alive afterwards.
+        until(|| Arc::strong_count(&server) == 1).await;
+        assert_eq!(server.handles.load(Ordering::SeqCst), 1);
     }
 }

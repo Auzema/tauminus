@@ -60,6 +60,13 @@ fn errors_map_to_codes_and_field_errors_name_their_field() {
     let down: CommandError =
         ProjectsError::Folder(FolderProblem::Unreachable("offline".into())).into();
     assert_eq!(down.code, ErrorCode::Unavailable);
+    // A slow host is its own case: the form offers Try again, not Reconnect.
+    let slow: CommandError = ProjectsError::Folder(FolderProblem::TimedOut).into();
+    assert_eq!(slow.code, ErrorCode::TimedOut);
+    assert_eq!(
+        problem_view(&FolderProblem::TimedOut).kind,
+        ProblemKind::TimedOut
+    );
 }
 
 #[test]
@@ -75,4 +82,104 @@ fn a_deleted_host_is_unavailable_and_carries_no_field() {
     assert_eq!(gone.code, ErrorCode::Unavailable);
     assert!(gone.message.contains("web"));
     assert!(!gone.message.starts_with("path: "));
+}
+
+#[test]
+fn a_browse_view_names_each_crumb_and_counts_what_is_not_shown() {
+    let at = |t: &str| HostPath::parse(OsFamily::Windows, t).unwrap();
+    let path = at(r"C:\Work");
+    let mark = ProjectMark {
+        id: ProjectId::parse("p1").unwrap(),
+        name: "App".into(),
+    };
+    let view = browse_view(&Browse {
+        parent: path.parent(),
+        crumbs: path.ancestors(),
+        project: None,
+        folders: vec![
+            BrowsedFolder {
+                name: "App".into(),
+                path: Some(at(r"C:\Work\App")),
+                link: true,
+                denied: None,
+                likely_denied: Some("the mode bits hint no access".into()),
+                project: Some(mark),
+            },
+            BrowsedFolder {
+                name: "bad\u{fffd}".into(),
+                path: None,
+                link: false,
+                denied: Some("not text".into()),
+                likely_denied: None,
+                project: None,
+            },
+        ],
+        more: 12,
+        complete: false,
+        links_skipped: 3,
+        path,
+    });
+    assert_eq!(view.family, FamilyView::Windows);
+    assert_eq!(view.parent.as_deref(), Some(r"C:\"));
+    assert_eq!(
+        view.crumbs,
+        [
+            CrumbView {
+                name: r"C:\".into(),
+                path: r"C:\".into()
+            },
+            CrumbView {
+                name: "Work".into(),
+                path: r"C:\Work".into()
+            },
+        ]
+    );
+    assert_eq!(view.folders[0].project.as_ref().unwrap().id, "p1");
+    assert!(view.folders[0].link);
+    assert_eq!(
+        view.folders[0].likely_denied.as_deref(),
+        Some("the mode bits hint no access")
+    );
+    assert_eq!(view.folders[0].denied, None);
+    assert_eq!(view.folders[1].path, None);
+    assert_eq!(view.more, 12);
+    assert!(!view.complete);
+    assert_eq!(view.links_skipped, 3);
+}
+
+#[test]
+fn a_path_check_is_a_verdict_for_the_field_and_an_error_for_the_rest() {
+    let path = HostPath::parse(OsFamily::Posix, "/srv/api").unwrap();
+    assert_eq!(
+        check_view(Ok(path)).unwrap(),
+        PathCheckView::Ok {
+            path: "/srv/api".into()
+        }
+    );
+    let reason = |e: PathError| match check_view(Err(e.into())).unwrap() {
+        PathCheckView::Invalid { reason, .. } => reason,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(reason(PathError::Empty), PathReason::Empty);
+    assert_eq!(reason(PathError::NotAbsolute), PathReason::NotAbsolute);
+    assert_eq!(reason(PathError::Parent), PathReason::Other);
+    let taken = check_view(Err(PathRefusal::Taken(ProjectMark {
+        id: ProjectId::parse("p1").unwrap(),
+        name: "api".into(),
+    })))
+    .unwrap();
+    assert!(matches!(taken, PathCheckView::Taken { project } if project.name == "api"));
+    let down = check_view(Err(PathRefusal::Folder(FolderProblem::Unreachable(
+        "offline".into(),
+    ))))
+    .unwrap();
+    assert!(matches!(
+        down,
+        PathCheckView::Problem { problem } if problem.kind == ProblemKind::Unreachable
+    ));
+    let gone = check_view(Err(PathRefusal::Projects(Box::new(
+        ProjectsError::NoSuchHost(HostId::parse("web").unwrap()),
+    ))))
+    .unwrap_err();
+    assert_eq!(gone.code, ErrorCode::NotFound);
 }

@@ -49,7 +49,7 @@ impl SshHosts {
                 "tmux scanning is unavailable on Windows hosts".into(),
             ));
         }
-        let command = default_tmux_command(["list-sessions", "-F", IDENTITY_FORMAT]);
+        let command = default_tmux_command(["list-sessions", "-F", IDENTITY_FORMAT])?;
         let output = run_command(
             &slots,
             OpenClass::Regular,
@@ -73,7 +73,8 @@ impl SshHosts {
         let slots = self.slots(host, connection);
         let name = name.as_str().replace('.', "_");
         let filter = format!("#{{==:#{{session_name}},{name}}}");
-        let command = default_tmux_command(["list-sessions", "-f", &filter, "-F", IDENTITY_FORMAT]);
+        let command =
+            default_tmux_command(["list-sessions", "-f", &filter, "-F", IDENTITY_FORMAT])?;
         let output = tokio::time::timeout(
             SCAN_TIMEOUT,
             run_command(
@@ -101,7 +102,7 @@ impl SshHosts {
     }
 }
 
-fn default_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> String {
+fn default_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<String, ExecError> {
     let mut request = ExecRequest::new(
         [
             "sh",
@@ -146,7 +147,7 @@ pub(crate) fn verified_tmux_attach(identity: &TmuxSessionIdentity) -> Option<Str
     let session =
         format!("#{{&&:#{{==:#{{session_id}},{id}}},#{{==:#{{session_created}},{created}}}}}");
     let guard = format!("#{{&&:{server},{session}}}");
-    Some(default_tmux_command([
+    default_tmux_command([
         "-u",
         "-C",
         "if-shell",
@@ -156,7 +157,8 @@ pub(crate) fn verified_tmux_attach(identity: &TmuxSessionIdentity) -> Option<Str
         &guard,
         &format!("attach-session -t '{id}'"),
         "display-message -p MISMATCH",
-    ]))
+    ])
+    .ok()
 }
 
 fn parse(host: &HostId, output: &ExecOutput) -> Result<TmuxSessionScan, ExecError> {
