@@ -20,8 +20,8 @@ A host tagged `prod` shows:
 
 No pane gets a coloured frame. Adding or removing the tag changes the cue
 from the next render and guards the next Enter. Until issue #164 ships, the
-build still shows the red frame, the `PROD` badge on the tab and the red
-status bar.
+build still shows the `PROD` badge on the tab, the `PROD` bar inside each
+guarded pane and the red status bar.
 
 ## The typed host name
 
