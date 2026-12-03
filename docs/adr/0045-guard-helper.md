@@ -593,12 +593,12 @@ All deadlines use the monotonic clock.
 
 | Deadline | Value | Who enforces it | On expiry |
 |---|---|---|---|
-| Connect | 2 s | check: from the hook input read to the request written. The folder and owner checks and the `connect` run in one thread under this deadline, so a slow folder cannot pass it | deny `connect-timeout` |
+| Connect | 2 s | check: from the hook input read to the request written. The folder and owner checks and the `connect` run in one thread under this deadline, so a slow folder cannot pass it. The window ends 200 ms early, at 1.8 s, so that the check has printed its denial and exited by 2 s | deny `connect-timeout` |
 | Request read | 2 s | broker: from accept to the full request read | the broker writes `verdict` deny `bad-request` and closes; the check spools it (see the `bad-request` row of the failure table) |
 | Evaluation | 3 s | broker: from the request read to the verdict sent or the `held` frame written, queue time and a second evaluation included | deny `check-timeout` |
 | Hold | 300 s | broker: from the `held` frame written | deny `no-answer` |
 | Check total | 310 s | check: from start to the verdict read | deny `no-verdict` |
-| Spool write | 1 s | check: from the deny decision. The write runs in a thread, and the check stops waiting for it at 1 s, so a hung home folder cannot hold the denial back. A denial made before the verdict was awaited stops waiting at the connect deadline at the latest, so the check exits by 2 s after the input read whatever the lookup and the spool did | the record is lost uncounted; the check still prints its denial and exits 2 |
+| Spool write | 1 s | check: from the deny decision. The write runs in a thread, and the check stops waiting for it at 1 s, so a hung home folder cannot hold the denial back. A denial made before the verdict was awaited stops waiting at the end of the connect window at the latest, so the check exits by 2 s after the input read whatever the lookup and the spool did. A denial that comes out of the verdict wait (`no-verdict`, and the `broker-full` and `bad-request` verdicts, which the check spools) keeps its own 1 s, however late it arrives | the record is lost uncounted; the check still prints its denial and exits 2 |
 | CLI hook timeout | 330 s | Claude Code, from the hook's `timeout` | the CLI blocks the call (`"onFailure": "block"`, see "Claude Code on a guarded host") |
 | Heartbeat | 5 s | desktop sends `heartbeat` every 5 s | none on its own |
 | Loss | 15 s | broker: no frame from the desktop; desktop: no frame from the broker | broker denies every held call and exits; desktop closes the channel |
