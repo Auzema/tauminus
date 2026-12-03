@@ -1480,3 +1480,114 @@ fn same_lists_ignores_policy_revisions_and_nothing_else() {
     edited.put_host(host("new", None)).unwrap();
     assert!(!edited.same_lists(&plain));
 }
+
+/// A group pattern a host already holds changes no merged policy; one it
+/// does not hold changes it; with the host's own patterns edited in the
+/// same change, the merged lists decide.
+#[test]
+fn a_group_pattern_moves_only_the_hosts_it_changes() {
+    let mut inventory = revisions_inventory();
+    carried(&mut inventory, |i| {
+        let mut db = i.host(&hid("db")).unwrap().clone();
+        db.settings.guard = guard(None, &[], &["halt"]);
+        i.put_host(db).unwrap();
+    })
+    .unwrap();
+    assert_eq!(revision(&inventory, "db"), 2);
+    let root = |i: &mut Inventory, deny: &[&str]| {
+        let mut g = i.group(&gid("root")).unwrap().clone();
+        g.settings.guard = guard(None, &[], deny);
+        i.put_group(g).unwrap();
+    };
+    let changed = carried(&mut inventory, |i| root(i, &["halt"])).unwrap();
+    assert_eq!(changed, [hid("web")]);
+    let changed = carried(&mut inventory, |i| root(i, &["halt", "reboot"])).unwrap();
+    assert_eq!(changed, [hid("db"), hid("web")]);
+    // db drops "halt" from its own list as root keeps it: the same policy.
+    let changed = carried(&mut inventory, |i| {
+        let mut db = i.host(&hid("db")).unwrap().clone();
+        db.settings.guard = guard(None, &[], &[]);
+        i.put_host(db).unwrap();
+    })
+    .unwrap();
+    assert!(changed.is_empty(), "{changed:?}");
+    // Turning the guard on at the root moves every host it reaches.
+    let changed = carried(&mut inventory, |i| {
+        let mut g = i.group(&gid("root")).unwrap().clone();
+        g.settings.guard = guard(Some(true), &[], &["halt", "reboot"]);
+        i.put_group(g).unwrap();
+    })
+    .unwrap();
+    assert_eq!(changed, [hid("db"), hid("web")]);
+}
+
+/// The largest list a carry may face: [`MAX_HOSTS`] hosts under a chain
+/// of [`MAX_GROUP_DEPTH`] groups, every host holding [`MAX_PATTERNS`]
+/// allow and deny patterns and every group one fewer, so the root has
+/// room for one more.
+fn largest_inventory() -> Inventory {
+    use crate::guard::MAX_PATTERNS;
+    let level = |name: &str, count: usize| {
+        let list = |kind: &str| -> Vec<String> {
+            (0..count).map(|i| format!("{name}-{kind}-{i} *")).collect()
+        };
+        let patterns = |kind: &str| -> Vec<Pattern> {
+            list(kind)
+                .iter()
+                .map(|p| Pattern::parse(p).unwrap())
+                .collect()
+        };
+        GuardSettings::new(None, patterns("allow"), patterns("deny")).unwrap()
+    };
+    let groups = (0..MAX_GROUP_DEPTH)
+        .map(|d| {
+            let parent = (d > 0).then(|| format!("g{}", d - 1));
+            let mut g = group(&format!("g{d}"), parent.as_deref());
+            g.settings.guard = level(&format!("g{d}"), MAX_PATTERNS - 1);
+            g
+        })
+        .collect();
+    let leaf = format!("g{}", MAX_GROUP_DEPTH - 1);
+    let hosts = (0..MAX_HOSTS)
+        .map(|i| {
+            let mut h = host(&format!("h{i}"), Some(&leaf));
+            h.settings.guard = level(&format!("h{i}"), MAX_PATTERNS);
+            h
+        })
+        .collect();
+    Inventory::new(groups, hosts).unwrap()
+}
+
+/// Two root edits on the largest list: one adds a deny pattern another
+/// level already holds, so every merged policy stays as it was and each
+/// must be compared in full; the other adds a new one and moves every
+/// host on. Each carry stays within the bound `docs/prod-guard.md`
+/// gives. Run with
+///
+/// ```text
+/// cargo test --release -p tauminus-domain --lib a_root_edit_on_the_largest
+/// ```
+#[test]
+#[cfg_attr(debug_assertions, ignore = "times a release build")]
+fn a_root_edit_on_the_largest_list_carries_within_the_bound() {
+    const BOUND: std::time::Duration = std::time::Duration::from_millis(100);
+    let before = largest_inventory();
+    for (added, moved) in [("g15-deny-0 *", 0), ("other *", MAX_HOSTS)] {
+        let mut edited = before.clone();
+        let mut root = edited.group(&gid("g0")).unwrap().clone();
+        let mut deny = root.settings.guard.deny().to_vec();
+        deny.push(Pattern::parse(added).unwrap());
+        let allow = root.settings.guard.allow().to_vec();
+        root.settings.guard = GuardSettings::new(None, allow, deny).unwrap();
+        edited.put_group(root).unwrap();
+        let mut took = std::time::Duration::MAX;
+        for _ in 0..3 {
+            let mut next = edited.clone();
+            let started = std::time::Instant::now();
+            let changed = next.carry_policy_revisions(&before).unwrap();
+            took = took.min(started.elapsed());
+            assert_eq!(changed.len(), moved, "{added}");
+        }
+        assert!(took < BOUND, "{added}: {took:?}");
+    }
+}

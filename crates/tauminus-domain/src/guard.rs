@@ -21,6 +21,7 @@ mod places;
 mod sql;
 
 use std::fmt;
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -346,16 +347,27 @@ impl fmt::Display for Pattern {
     }
 }
 
-/// Guard settings a host or group may set.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Guard settings a host or group may set. The lists are shared: a
+/// clone of an inventory shares them, so comparing a level with its
+/// clone checks two pointers, O(1), instead of up to 200 patterns.
+#[derive(Debug, Clone, Default, Eq)]
 pub struct GuardSettings {
     /// `None` inherits; with no level setting it, the guard is on for
     /// hosts tagged `prod`.
     pub enabled: Option<bool>,
     /// Commands that never need confirmation from the built-in rules.
-    allow: Vec<Pattern>,
+    allow: Arc<[Pattern]>,
     /// Commands that always need confirmation.
-    deny: Vec<Pattern>,
+    deny: Arc<[Pattern]>,
+}
+
+impl PartialEq for GuardSettings {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: &Arc<[Pattern]>, b: &Arc<[Pattern]>| Arc::ptr_eq(a, b) || a == b;
+        self.enabled == other.enabled
+            && same(&self.allow, &other.allow)
+            && same(&self.deny, &other.deny)
+    }
 }
 
 impl GuardSettings {
@@ -379,8 +391,8 @@ impl GuardSettings {
         }
         Ok(Self {
             enabled,
-            allow,
-            deny,
+            allow: allow.into(),
+            deny: deny.into(),
         })
     }
 
@@ -412,8 +424,8 @@ impl GuardSettings {
         };
         let allow = merge(&self.allow, &parent.allow)?;
         let deny = merge(&self.deny, &parent.deny)?;
-        self.allow = allow;
-        self.deny = deny;
+        self.allow = allow.into();
+        self.deny = deny.into();
         if self.enabled.is_none() {
             self.enabled = parent.enabled;
         }

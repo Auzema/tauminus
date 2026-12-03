@@ -18,10 +18,11 @@
 //! the same id, starts above it. An approval bound to a removed host's
 //! revision then never applies to the policy of the host that replaces it.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use super::{GuardSettings, Host, HostId, HostsError, Inventory, PROD_TAG};
-use crate::guard::PolicyRevision;
+use super::{GroupId, GuardSettings, Host, HostId, HostsError, Inventory, PROD_TAG};
+use crate::guard::{Pattern, PolicyRevision};
 
 impl Inventory {
     /// The revision of a host's policy. O(log H).
@@ -88,19 +89,26 @@ impl Inventory {
     /// change with [`HostsError::PolicyRevisions`]: a revision never wraps
     /// or repeats.
     ///
-    /// O(H·d·p) for H hosts, d ≤ 16 levels and p patterns per level, to
-    /// compare each host's levels; a host whose levels differ also costs
-    /// O(P log P) to compare its P merged patterns.
+    /// The work is done per group, not per host: for H hosts in G groups,
+    /// d ≤ 16 levels and p ≤ 100 patterns a level, each pair of a group
+    /// here and the group its hosts had in `before` compares its levels
+    /// once, O(d·p), and when they differ merges both chains once, O(d·p)
+    /// each, into the patterns one chain holds and the other does not
+    /// (Δ). A host whose own settings did not change then costs
+    /// O(|Δ|·log p); one whose settings changed merges its patterns with
+    /// the chains, O(d·p). O(G·d·p + H·(|Δ|·log p + log H)) for a group
+    /// edit, the most a root edit costs.
     pub fn carry_policy_revisions(&mut self, before: &Self) -> Result<Vec<HostId>, HostsError> {
         let mut revisions = BTreeMap::new();
         let mut changed = Vec::new();
         let mark = before.policy_high_water();
+        let mut compare = Compare::new(self, before);
         for (id, host) in &self.hosts {
             let own = self.revision_of(id);
             let revision = match before.hosts.get(id) {
                 Some(old) => {
                     let revision = own.max(before.revision_of(id));
-                    if self.same_policy(host, before, old) {
+                    if compare.same_policy(host, old) {
                         revision
                     } else {
                         revision
@@ -148,30 +156,191 @@ impl Inventory {
             .copied()
             .unwrap_or(PolicyRevision::FIRST)
     }
+}
 
-    /// The guard settings that make up a host's policy, its own first.
-    fn guard_levels<'a>(&'a self, host: &'a Host) -> impl Iterator<Item = &'a GuardSettings> {
-        std::iter::once(&host.settings.guard).chain(
-            self.ancestry(host.group.as_ref())
-                .map(|g| &g.settings.guard),
-        )
-    }
+/// A group chain's guard settings merged: the nearest `enabled`, and the
+/// patterns of every level, sorted and without repeats.
+#[derive(Default)]
+struct Chain<'a> {
+    enabled: Option<bool>,
+    allow: Vec<&'a Pattern>,
+    deny: Vec<&'a Pattern>,
+}
 
-    /// Whether `host` here has the policy `old` had in `before`. The same
-    /// levels and tag give the same policy; otherwise the merged policies
-    /// decide, so patterns a removed group hands to its members change
-    /// nothing.
-    fn same_policy(&self, host: &Host, before: &Self, old: &Host) -> bool {
-        let prod = |h: &Host| h.tags.iter().any(|t| t.as_str() == PROD_TAG);
-        if prod(host) == prod(old) && self.guard_levels(host).eq(before.guard_levels(old)) {
-            return true;
+/// The merged chain of each group in one inventory, built on first use.
+/// A group merges its own patterns into its parent's chain: O(P) for the
+/// P ≤ d·p patterns the chain holds, once per group.
+struct Chains<'a> {
+    inventory: &'a Inventory,
+    merged: BTreeMap<&'a GroupId, Chain<'a>>,
+    empty: Chain<'a>,
+}
+
+impl<'a> Chains<'a> {
+    fn new(inventory: &'a Inventory) -> Self {
+        Self {
+            inventory,
+            merged: BTreeMap::new(),
+            empty: Chain::default(),
         }
-        let rules = |inventory: &Self, id: &HostId| {
-            inventory
-                .guard_policy(id)
-                .ok()
-                .map(|p| (p.active, p.prod, p.allow, p.deny))
-        };
-        rules(self, &host.id) == rules(before, &old.id)
     }
+
+    fn get(&mut self, group: Option<&'a GroupId>) -> &Chain<'a> {
+        let Some(id) = group else {
+            return &self.empty;
+        };
+        let missing: Vec<_> = self
+            .inventory
+            .ancestry(Some(id))
+            .take_while(|g| !self.merged.contains_key(&g.id))
+            .collect();
+        for group in missing.into_iter().rev() {
+            let parent = group
+                .parent
+                .as_ref()
+                .and_then(|p| self.merged.get(p))
+                .unwrap_or(&self.empty);
+            let own = &group.settings.guard;
+            let chain = Chain {
+                enabled: own.enabled.or(parent.enabled),
+                allow: union(own.allow().iter(), parent.allow.iter().copied()).collect(),
+                deny: union(own.deny().iter(), parent.deny.iter().copied()).collect(),
+            };
+            self.merged.insert(&group.id, chain);
+        }
+        self.merged.get(id).unwrap_or(&self.empty)
+    }
+}
+
+/// How the chain of a group here differs from that of a group in
+/// `before`: each side's `enabled`, and the patterns one side holds and
+/// the other does not.
+struct Delta<'a> {
+    enabled: (Option<bool>, Option<bool>),
+    allow: Vec<&'a Pattern>,
+    deny: Vec<&'a Pattern>,
+}
+
+/// Compares hosts' policies across a change, each pair of groups once.
+struct Compare<'a> {
+    now: Chains<'a>,
+    before: Chains<'a>,
+    deltas: BTreeMap<(Option<&'a GroupId>, Option<&'a GroupId>), Delta<'a>>,
+}
+
+impl<'a> Compare<'a> {
+    fn new(now: &'a Inventory, before: &'a Inventory) -> Self {
+        Self {
+            now: Chains::new(now),
+            before: Chains::new(before),
+            deltas: BTreeMap::new(),
+        }
+    }
+
+    /// The delta between `now`'s chain from `group` and `before`'s from
+    /// `old`. Equal levels give an empty delta without merging: O(d·p).
+    fn delta(&mut self, group: Option<&'a GroupId>, old: Option<&'a GroupId>) -> &Delta<'a> {
+        self.deltas.entry((group, old)).or_insert_with(|| {
+            let levels = |inventory: &'a Inventory, start: Option<&'a GroupId>| {
+                inventory.ancestry(start).map(|g| &g.settings.guard)
+            };
+            let (now, before) = (self.now.inventory, self.before.inventory);
+            if levels(now, group).eq(levels(before, old)) {
+                let enabled = levels(now, group).find_map(|g| g.enabled);
+                return Delta {
+                    enabled: (enabled, enabled),
+                    allow: Vec::new(),
+                    deny: Vec::new(),
+                };
+            }
+            let a = self.now.get(group);
+            let (a_enabled, a_allow, a_deny) = (a.enabled, a.allow.clone(), a.deny.clone());
+            let b = self.before.get(old);
+            Delta {
+                enabled: (a_enabled, b.enabled),
+                allow: apart(&a_allow, &b.allow),
+                deny: apart(&a_deny, &b.deny),
+            }
+        })
+    }
+
+    /// Whether `host` here has the policy `old` had in `before`: the same
+    /// `prod` tag, the same `active`, and the same merged patterns, so
+    /// patterns a removed group hands to its members change nothing.
+    fn same_policy(&mut self, host: &'a Host, old: &'a Host) -> bool {
+        let prod = |h: &Host| h.tags.iter().any(|t| t.as_str() == PROD_TAG);
+        if prod(host) != prod(old) {
+            return false;
+        }
+        let (mine, theirs) = (&host.settings.guard, &old.settings.guard);
+        let delta = self.delta(host.group.as_ref(), old.group.as_ref());
+        let active =
+            |own: &GuardSettings, chain: Option<bool>| own.enabled.or(chain).unwrap_or(prod(host));
+        if active(mine, delta.enabled.0) != active(theirs, delta.enabled.1) {
+            return false;
+        }
+        if mine == theirs {
+            // The host's own patterns cover the patterns only one chain
+            // holds, or the merged lists differ.
+            let covered = |list: &[&Pattern], own: &[Pattern]| {
+                list.iter().all(|p| own.binary_search(p).is_ok())
+            };
+            return covered(&delta.allow, mine.allow()) && covered(&delta.deny, mine.deny());
+        }
+        let (a_allow, a_deny) = {
+            let a = self.now.get(host.group.as_ref());
+            (a.allow.clone(), a.deny.clone())
+        };
+        let b = self.before.get(old.group.as_ref());
+        let merged = |own: &'a [Pattern], chain: &[&'a Pattern]| {
+            union(own.iter(), chain.iter().copied()).collect::<Vec<_>>()
+        };
+        merged(mine.allow(), &a_allow) == merged(theirs.allow(), &b.allow)
+            && merged(mine.deny(), &a_deny) == merged(theirs.deny(), &b.deny)
+    }
+}
+
+/// The union of two sorted lists without repeats, sorted. O(a + b).
+fn union<'a>(
+    a: impl Iterator<Item = &'a Pattern>,
+    b: impl Iterator<Item = &'a Pattern>,
+) -> impl Iterator<Item = &'a Pattern> {
+    let (mut a, mut b) = (a.peekable(), b.peekable());
+    std::iter::from_fn(move || match (a.peek(), b.peek()) {
+        (Some(x), Some(y)) => match x.cmp(y) {
+            Ordering::Less => a.next(),
+            Ordering::Greater => b.next(),
+            Ordering::Equal => {
+                b.next();
+                a.next()
+            }
+        },
+        (Some(_), None) => a.next(),
+        (None, _) => b.next(),
+    })
+}
+
+/// The patterns in exactly one of two sorted lists without repeats.
+/// O(a + b).
+fn apart<'a>(a: &[&'a Pattern], b: &[&'a Pattern]) -> Vec<&'a Pattern> {
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(b[j]) {
+            Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
 }

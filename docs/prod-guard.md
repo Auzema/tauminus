@@ -171,3 +171,18 @@ only in release:
 ```sh
 cargo test --release -p tauminus-domain --lib slowest_adversarial_line
 ```
+
+Each saved edit to hosts or groups works out which hosts' policies changed,
+so their policy revisions move on. It compares each pair of groups once, then
+each host against that result: a root edit costs O(G·d·p + H·|Δ|·log p) for
+G groups, H hosts, d ≤ 16 levels, p ≤ 100 patterns a level and |Δ| patterns
+the edit added or removed. The bound is 100 ms for the largest list: 10,000
+hosts under 16 groups, every level holding close to 100 allow and 100 deny
+patterns. A root edit that leaves every policy as it was took 8.8 ms, and one
+that moves all 10,000 hosts on took 27.8 ms (release build, Xeon Platinum
+8168). A host whose own patterns changed in the same edit is compared in
+full, O(d·p). The test that holds the bound runs only in release:
+
+```sh
+cargo test --release -p tauminus-domain --lib a_root_edit_on_the_largest
+```
