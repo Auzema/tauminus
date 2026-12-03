@@ -13,6 +13,11 @@
 //            result for a replaced attempt is ignored.
 //   failure  how the last attempt ended, when it did not succeed.
 //
+// M4 (status honesty): rows shown are the result of a successful listing
+// under the host's current epoch. A listing that fails under a newer epoch
+// replaces the rows with the failure; it never falls back to rows of an older
+// epoch. Every row set therefore carries the epoch it was listed under.
+//
 // Complexity: every operation is O(1) in the number of hosts (a Map lookup);
 // a change notifies each subscriber once, so a login costs O(subscribers),
 // which is the mounted browser and the dialog.
@@ -28,6 +33,29 @@ export const NO_LINK: HostLink = { epoch: 0, attempt: undefined, failure: undefi
 /** Whether a browser that listed under `listedUnder` must list again for `epoch`. */
 export function relistFor(listedUnder: number, epoch: number): boolean {
   return epoch > listedUnder;
+}
+
+/** What a listing that failed leaves on show. */
+export type FailedListing = "offline" | "parent" | "keep" | "failed";
+
+/**
+ * The failure of a listing, as the browser shows it. Rows stay only for a
+ * navigation whose folder refused to open, and only rows (`keepable`) that
+ * were listed under the host's current epoch; a refresh and everything else
+ * shows the failure with its reason (the panel `panelOf` gives it).
+ */
+export function failedListing(failure: {
+  readonly unavailable: boolean;
+  readonly timedOut: boolean;
+  readonly fallback: boolean;
+  readonly refresh: boolean;
+  readonly keepable: boolean;
+}): FailedListing {
+  if (failure.unavailable) return "offline";
+  if (failure.timedOut) return "failed";
+  if (failure.fallback) return "parent";
+  if (failure.refresh) return "failed";
+  return failure.keepable ? "keep" : "failed";
 }
 
 export class HostLinks {

@@ -1351,6 +1351,32 @@ describe("ProjectDialog", () => {
     await expect.element(page.getByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
   });
 
+  it("shows the failure, not the old rows, when the listing after Reconnect is refused", async () => {
+    const { app, web, projects } = await setup();
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await expect.element(option("app")).toBeVisible();
+    // A check of another path finds the host disconnected.
+    projects.setReachable(web, false);
+    await pathField().fill("/srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    const reconnect = page.getByRole("button", { name: "Reconnect" });
+    await expect.element(reconnect).toBeVisible();
+    // The access to /srv is revoked before the login.
+    projects.setFolder({ host: web, path: "/srv", problem: "unreadable" });
+    projects.setReachable(web, true);
+    await reconnect.click();
+    await expect
+      .element(page.getByText(/^Cannot list folders on web: /u))
+      .toHaveAttribute("role", "alert");
+    await expect.element(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    // The rows of the earlier connection are not shown as current.
+    await expect.element(option("app")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+  });
+
   it("offers Reconnect while the first listing is still loading when the host disconnects", async () => {
     const { app, web, projects } = await setup({
       wrap: (client) => ({

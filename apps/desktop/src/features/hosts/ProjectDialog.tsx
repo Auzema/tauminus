@@ -41,7 +41,7 @@ import {
   errorField,
 } from "@/ipc/index.ts";
 
-import { HostLinks, NO_LINK, relistFor } from "./host-links.ts";
+import { HostLinks, NO_LINK, failedListing, relistFor } from "./host-links.ts";
 import { THIS_COMPUTER } from "./host-nodes.ts";
 import { messageOf } from "./hosts-store.ts";
 import { PickController } from "./project-pick-controller.ts";
@@ -546,8 +546,20 @@ function FolderDialog({
 }
 
 type Listing =
-  | { readonly kind: "loading"; readonly view?: BrowseView; readonly at: string | null }
-  | { readonly kind: "ready"; readonly view: BrowseView; readonly note?: string }
+  | {
+      readonly kind: "loading";
+      readonly view?: BrowseView;
+      /** The host epoch the rows of `view` were listed under. */
+      readonly epoch?: number;
+      readonly at: string | null;
+    }
+  | {
+      readonly kind: "ready";
+      readonly view: BrowseView;
+      /** The host epoch the rows were listed under. */
+      readonly epoch: number;
+      readonly note?: string;
+    }
   | {
       readonly kind: "offline";
       readonly at: string | null;
@@ -605,7 +617,16 @@ function FolderBrowser({
   );
   // The epoch this browser's listing was asked under.
   const listedUnder = useRef(link.epoch);
-  const view = listing.kind === "ready" || listing.kind === "loading" ? listing.view : undefined;
+  const held = listing.kind === "ready" || listing.kind === "loading" ? listing.view : undefined;
+  // Rows count as current only when they were listed under the host's current
+  // epoch (M4): after a login they are the answer of a connection that is gone.
+  const view =
+    held !== undefined &&
+    listing.kind !== "offline" &&
+    listing.kind !== "failed" &&
+    listing.epoch === link.epoch
+      ? held
+      : undefined;
 
   const focusRow = (index: number) => {
     list.current?.querySelector<HTMLElement>(`[data-row="${index}"]`)?.focus();
@@ -614,12 +635,19 @@ function FolderBrowser({
   const inList = () => list.current?.contains(document.activeElement) ?? false;
 
   // `token`: the listing of a navigation, whose outcome is an event.
-  const go = (path: string | null, token?: Token) => {
-    setListing({ kind: "loading", at: path, ...(view && { view }) });
-    load(path, false, token);
+  // `refresh`: the same folder asked again after the host's login moved on;
+  // the rows of the earlier epoch are dropped, and a failure is the answer.
+  const go = (path: string | null, token?: Token, refresh = false) => {
+    setListing({
+      kind: "loading",
+      at: path,
+      ...(view && !refresh && { view, epoch: link.epoch }),
+    });
+    load(path, false, token, refresh);
   };
 
-  function load(path: string | null, fallback: boolean, token?: Token): void {
+  function load(path: string | null, fallback: boolean, token?: Token, refresh = false): void {
+    const under = listedUnder.current;
     const ask = ++asked.current;
     // Focus follows the listing only while it stays in the list: a user who
     // moved to the path field and types there keeps the caret.
@@ -627,7 +655,7 @@ function FolderBrowser({
     store.browse(host, path).then(
       (next) => {
         if (ask !== asked.current) return;
-        setListing({ kind: "ready", view: next });
+        setListing({ kind: "ready", view: next, epoch: under });
         setActive(0);
         onListed(next);
         if (token) dispatch({ kind: "reply", token, result: { listing: "listed" } });
@@ -642,21 +670,26 @@ function FolderBrowser({
         if (ask !== asked.current) return;
         const message = bare(failure);
         const code = failure instanceof SessionCommandError ? failure.code : undefined;
-        if (code === "unavailable" && host !== null) {
+        const outcome = failedListing({
+          unavailable: code === "unavailable" && host !== null,
+          timedOut: code === "timed_out",
+          fallback,
+          refresh,
+          keepable: view !== undefined && path !== null,
+        });
+        if (outcome === "offline") {
           setListing({ kind: "offline", at: path, message });
           if (token) dispatch({ kind: "reply", token, result: { listing: "offline", message } });
-        } else if (code === "timed_out") {
-          // Slow, not gone: the same listing may work when tried again.
-          setListing({ kind: "failed", at: path, message });
-          if (token) dispatch({ kind: "reply", token, result: { listing: "failed" } });
-        } else if (fallback) {
+        } else if (outcome === "parent") {
           load(null, false);
-        } else if (view && path !== null) {
-          // The folder refused to open: the rows keep showing, and the
-          // denial is an event, so it reaches the row and the field alike.
-          setListing({ kind: "ready", view });
+        } else if (outcome === "keep" && view) {
+          // The folder refused to open: the rows of this epoch keep showing,
+          // and the denial is an event, so it reaches the row and the field alike.
+          setListing({ kind: "ready", view, epoch: under });
           if (token) dispatch({ kind: "reply", token, result: { listing: "denied", message } });
         } else {
+          // Slow, a refused refresh or nothing to keep: the failure panel,
+          // with the server's reason and Try again.
           setListing({ kind: "failed", at: path, message });
           if (token) dispatch({ kind: "reply", token, result: { listing: "failed" } });
         }
@@ -684,14 +717,15 @@ function FolderBrowser({
   // the folder it showed. A browser mounted later starts from the epoch it
   // finds, so it never lists under an older one.
   const relist = useEffectEvent(() => {
-    const at = listing.kind === "ready" ? listing.view.path : listing.at;
-    go(at);
+    const at = held !== undefined ? held.path : listing.kind === "ready" ? null : listing.at;
+    go(at, undefined, true);
   });
   useEffect(() => {
-    if (!relistFor(listedUnder.current, link.epoch)) return;
-    listedUnder.current = link.epoch;
+    const { epoch } = link;
+    if (!relistFor(listedUnder.current, epoch)) return;
+    listedUnder.current = epoch;
     relist();
-  }, [link.epoch]);
+  }, [link, listedUnder]);
   const connecting = link.attempt !== undefined;
 
   // Logs in with the questions shown. Browsing alone never asks, so a host
@@ -710,7 +744,7 @@ function FolderBrowser({
     offline !== undefined && listing.kind !== "offline"
       ? {
           kind: "offline",
-          at: listing.kind === "ready" ? listing.view.path : listing.at,
+          at: held !== undefined ? held.path : listing.kind === "ready" ? null : listing.at,
           message: offline,
         }
       : listing;
