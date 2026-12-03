@@ -288,7 +288,7 @@ function FolderDialog({
         ? "Checking the folder"
         : current.words.kind !== "ok"
           ? current.words.error
-          : changing && okPath === changing.path
+          : changing && okPath !== undefined && pathKey(okPath) === pathKey(changing.path)
             ? "Choose another folder"
             : undefined;
 

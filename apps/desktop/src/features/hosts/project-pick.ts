@@ -80,6 +80,11 @@
 //       field's path key. A relative path and an absolute one are different
 //       keys, and an answer about a different key never replaces the
 //       field's own verdict or error (a full-path error, not found, ...).
+//   I10 Consistency: when no check is scheduled or in flight, the browser's
+//       flags and the field's verdict never contradict each other. A host
+//       not known to be down never goes with a "not connected" verdict (the
+//       field is checked again), a host known to be down never with an ok,
+//       and a folder marked denied never with an ok.
 
 import type { PathCheckView } from "@/ipc/index.ts";
 
@@ -411,12 +416,13 @@ function give(state: PickState, answer: Answer, at: number, ends = false): PickS
   return settle(ends ? { ...next, checking: false } : next);
 }
 
-/** Selects `path`: it becomes the field's text under a new edit, with its answer as the verdict. */
+/** Selects `path`: it becomes the field's text under a new edit, with its answer as the verdict (when it is another folder). */
 function selected(state: PickState, path: string, answer: Answer, at: number): PickState {
   const next = learnt(state, path, answer, at);
-  // Choosing exactly what the field already holds changes nothing about it:
-  // the answer is evidence beside its own, and its own check goes on.
-  if (state.text === path) {
+  // Choosing the folder the field already holds (the same folder, however
+  // either is written) changes nothing about it: the answer is evidence beside
+  // its own, and its own check goes on.
+  if (pathKey(state.text) === pathKey(path)) {
     return give({ ...next, dirty: true, refusal: undefined, navigating: undefined }, answer, at);
   }
   return give(
@@ -437,7 +443,29 @@ function selected(state: PickState, path: string, answer: Answer, at: number): P
   );
 }
 
+/**
+ * One event, and then I10: the browser and the field must not contradict each
+ * other. When the host is not known to be down and the field still holds a
+ * "not connected" verdict with no check on its way (a listing opened, or any
+ * answer from the host, took the flag away), the field is checked again at
+ * once: it must not keep a verdict that the browser's state contradicts.
+ */
 export function reducePick(state: PickState, event: PickEvent): Step {
+  const step = reduceCore(state, event);
+  const after = step.state;
+  const contradicted =
+    !after.dropped &&
+    after.alive &&
+    !after.checking &&
+    after.text.trim() !== "" &&
+    after.verdict !== undefined &&
+    problemOf(after.verdict, "unreachable") !== undefined;
+  if (!contradicted) return step;
+  const again: PickState = { ...tick(after), edit: after.edit + 1, fired: -1, checking: true };
+  return { state: again, effects: [...step.effects, fieldCheck(again, false)] };
+}
+
+function reduceCore(state: PickState, event: PickEvent): Step {
   if (!state.alive) return { state, effects: NO_EFFECTS };
   switch (event.kind) {
     case "unmount":

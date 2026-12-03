@@ -1086,6 +1086,119 @@ describe("ProjectDialog", () => {
     await expect.element(pathField()).toHaveValue("/srv/other");
   });
 
+  it("keeps Add off for a path typed with a trailing slash while the listing is held", async () => {
+    const heldListing = new Map<string, () => void>();
+    const heldCheck: (() => void)[] = [];
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        checkPath: async (target, text) => {
+          // The row checks /srv/app and passes; the field checks what was typed.
+          if (text !== "/srv/app/") return client.checkPath(target, text);
+          return new Promise<Awaited<ReturnType<typeof client.checkPath>>>((resolve) => {
+            heldCheck.push(() =>
+              resolve({
+                kind: "problem",
+                problem: { kind: "missing", message: "the folder does not exist" },
+              }),
+            );
+          });
+        },
+        browse: async (host, path) => {
+          const view = await client.browse(host, path);
+          if (path !== "/srv/app") return view;
+          return new Promise<typeof view>((resolve) => heldListing.set(path, () => resolve(view)));
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await pathField().fill("/srv/app/");
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => heldListing.size).toBe(1);
+    await expect.poll(() => heldCheck.length).toBe(1);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    // The field check finds the folder gone, then the delayed listing lands.
+    heldCheck[0]?.();
+    await expect.element(pathField()).toHaveAccessibleDescription(/does not exist/u);
+    heldListing.get("/srv/app")?.();
+    await expect.element(folders("/srv/app")).toBeVisible();
+    await expect.element(pathField()).toHaveValue("/srv/app/");
+    await expect.element(pathField()).toHaveAccessibleDescription(/does not exist/u);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("keeps Add off for a path typed with a trailing slash when the listing lands first", async () => {
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        checkPath: async (target, text) =>
+          text === "/srv/app/"
+            ? {
+                kind: "problem",
+                problem: { kind: "missing", message: "the folder does not exist" },
+              }
+            : client.checkPath(target, text),
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await pathField().fill("/srv/app/");
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    // The listing lands before the debounce runs out: the field check is still due.
+    await expect.element(folders("/srv/app")).toBeVisible();
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(pathField()).toHaveAccessibleDescription("Checking…");
+    // It then runs and finds the folder gone.
+    await expect.element(pathField()).toHaveAccessibleDescription(/does not exist/u);
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("checks the field again when a folder opens after the field was told the host is down", async () => {
+    let asked = 0;
+    let releaseRow: (() => void) | undefined;
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        checkPath: async (target, text) => {
+          if (text !== "/srv/app") return client.checkPath(target, text);
+          asked += 1;
+          if (asked === 1) {
+            // The row's check: held until the field has been told the host is down.
+            const view = await client.checkPath(target, text);
+            return new Promise<typeof view>((resolve) => {
+              releaseRow = () => resolve(view);
+            });
+          }
+          if (asked === 2) {
+            return {
+              kind: "problem",
+              problem: { kind: "unreachable", message: "web is not connected (test)" },
+            };
+          }
+          return client.checkPath(target, text);
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await pathField().fill("/srv/app");
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    // The field's own check reports the host is down before the row's success arrives.
+    await expect.element(pathField()).toHaveAccessibleDescription(/not connected/u);
+    releaseRow?.();
+    // The folder lists, so the browser is connected again: the field must say so too.
+    await expect.element(folders("/srv/app")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on web and readable");
+    await expect.element(add()).not.toHaveAttribute("aria-disabled");
+  });
+
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
     const { app } = await setup({
       wrap: (client) => ({

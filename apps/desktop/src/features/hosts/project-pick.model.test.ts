@@ -35,6 +35,7 @@ import {
   type PickEvent,
   type PickState,
   canSave,
+  deniedFor,
   initialPick,
   reducePick,
   rowsOf,
@@ -203,9 +204,23 @@ function fold(log: readonly Entry[]): Model {
         }
         break;
       }
-      case "reply":
+      case "reply": {
         answer(m, entry);
+        // The host is not known down while the field still says "not
+        // connected" with no check on its way: the field is checked again,
+        // which starts a new edit for the check (it is logged right after).
+        const here = same(m.text);
+        if (
+          !standing(m, "*") &&
+          m.text.trim() !== "" &&
+          !standing(m, here) &&
+          !outstanding(m) &&
+          newest(m.cands)?.kind === "down"
+        ) {
+          m.edits += 1;
+        }
         break;
+      }
     }
   }
   return m;
@@ -258,7 +273,7 @@ function answer(m: Model, entry: Extract<Entry, { e: "reply" }>): void {
       return;
     }
     m.nav = undefined;
-    if (m.text === req.path) {
+    if (same(m.text) === about) {
       // Choosing what the field already holds: evidence beside its own answers.
       m.cands.push({ kind: k, at: req.t });
       return;
@@ -274,7 +289,7 @@ function answer(m: Model, entry: Extract<Entry, { e: "reply" }>): void {
   m.nav = undefined;
   const l = entry.listed;
   if (l === "listed") {
-    if (nav.kind !== "down" && m.text === nav.path) {
+    if (nav.kind !== "down" && same(m.text) === about) {
       m.cands.push({ kind: nav.kind, at: m.navAt });
       return;
     }
@@ -348,30 +363,51 @@ type Move =
 
 const RESULTS: readonly Kind[] = ["ok", "denied", "down", "missing"];
 
-const MOVES: Move[] = [
-  { name: `edit ${APP}`, user: { kind: "edit", text: APP }, entry: "edit" },
-  { name: `edit ${SLASH}`, user: { kind: "edit", text: SLASH }, entry: "edit" },
-  { name: `edit ${REL}`, user: { kind: "edit", text: REL }, entry: "edit" },
-  { name: "pick app", user: { kind: "pick", path: APP }, entry: "pick" },
-  { name: "pick here", user: { kind: "pick", path: HERE }, entry: "pick" },
-  { name: "timer fires", fire: true },
-  { name: "navigate app", user: { kind: "navigate", path: APP }, entry: "navigate" },
-  { name: "drop", user: { kind: "host", change: { kind: "dropped" } }, entry: "drop" },
-  {
-    name: "reconnect",
-    user: { kind: "host", change: { kind: "reconnected" } },
-    entry: "reconnect",
-  },
-  ...[0, 1, 2].flatMap((index) =>
-    RESULTS.map((result) => ({
-      name: `answer #${index} ${result}`,
-      reply: index,
-      with: result,
+/**
+ * The moves over a set of paths. Every event that carries a path (a field
+ * edit, a row pick, a navigation) is generic over the set, so each way of
+ * writing the folder meets each other way.
+ */
+function movesOver(paths: readonly string[]): Move[] {
+  return [
+    ...paths.map((path): Move => ({
+      name: `edit ${path}`,
+      user: { kind: "edit", text: path },
+      entry: "edit",
     })),
-  ),
-];
+    ...paths.map((path): Move => ({
+      name: `pick ${path}`,
+      user: { kind: "pick", path },
+      entry: "pick",
+    })),
+    ...paths.map((path): Move => ({
+      name: `navigate ${path}`,
+      user: { kind: "navigate", path },
+      entry: "navigate",
+    })),
+    { name: "pick here", user: { kind: "pick", path: HERE }, entry: "pick" },
+    { name: "timer fires", fire: true },
+    { name: "drop", user: { kind: "host", change: { kind: "dropped" } }, entry: "drop" },
+    {
+      name: "reconnect",
+      user: { kind: "host", change: { kind: "reconnected" } },
+      entry: "reconnect",
+    },
+    ...[0, 1, 2].flatMap((index) =>
+      RESULTS.map((result) => ({
+        name: `answer #${index} ${result}`,
+        reply: index,
+        with: result,
+      })),
+    ),
+  ];
+}
 
-const DEPTH = 7;
+/** The folder written two ways, searched deeply. */
+const TWO_WAYS = movesOver([APP, SLASH]);
+/** All three ways, including the relative one, searched less deeply. */
+const THREE_WAYS = movesOver([APP, SLASH, REL]);
+const MOVES: Move[] = THREE_WAYS;
 
 interface Waiting {
   id: number;
@@ -552,6 +588,22 @@ function step(node: Node, move: Move): Node | undefined {
   };
 }
 
+/** I10: what the browser's flags say against what the field holds, when no check is out. */
+function contradicts(state: PickState): string | undefined {
+  if (state.text.trim() === "" || state.checking) return undefined;
+  const { verdict } = state;
+  const down =
+    verdict &&
+    "view" in verdict &&
+    verdict.view.kind === "problem" &&
+    verdict.view.problem.kind === "unreachable";
+  const ok = verdict && "view" in verdict && verdict.view.kind === "ok";
+  if (down && !state.dropped) return "the browser says connected, the field says not connected";
+  if (ok && state.dropped) return "the browser says disconnected, the field says ok";
+  if (ok && deniedFor(state, state.text) !== undefined) return "a row is denied, the field says ok";
+  return undefined;
+}
+
 /** What differs between the reducer and the model at a node, or nothing. */
 function difference(node: Node): string | undefined {
   const m = modelOf(node);
@@ -566,12 +618,16 @@ function difference(node: Node): string | undefined {
   });
   // I1 as Vinh reads it: Add is never enabled while a check for the edit is out.
   const enabledWhileOut = actual.add && outstanding(m);
+  // I10: the browser's flags and the field's verdict do not contradict each
+  // other when no check is scheduled or in flight.
+  const contradiction = contradicts(node.state);
   if (
     model.text === actual.text &&
     model.shown === actual.shown &&
     model.add === actual.add &&
     wrongRows.length === 0 &&
-    !enabledWhileOut
+    !enabledWhileOut &&
+    contradiction === undefined
   ) {
     return undefined;
   }
@@ -580,6 +636,7 @@ function difference(node: Node): string | undefined {
     `  selected text   model ${JSON.stringify(model.text)}   reducer ${JSON.stringify(actual.text)}`,
     `  shown           model ${model.shown} (${TEXT[model.shown]})   reducer ${actual.shown} (${TEXT[actual.shown]})`,
     `  Add enabled     model ${model.add}   reducer ${actual.add}${enabledWhileOut ? "   (a check for this edit is scheduled or in flight)" : ""}`,
+    ...(contradiction ? [`  I10             ${contradiction}`] : []),
     ...wrongRows.map(
       (row) =>
         `  row ${row.path}   model refused ${standing(m, same(row.path))}   rendered disabled ${row.disabled} reason ${JSON.stringify(row.reason)}`,
@@ -641,7 +698,7 @@ describe("the two findings of the eighth review, as sequences", () => {
     const end = replay([
       `edit ${APP}`,
       "timer fires",
-      "navigate app",
+      `navigate ${APP}`,
       "answer #1 ok",
       "answer #0 denied",
       "answer #0 ok",
@@ -657,7 +714,7 @@ describe("the two findings of the eighth review, as sequences", () => {
       `edit ${REL}`,
       "timer fires",
       "answer #0 ok",
-      "pick app",
+      `pick ${APP}`,
       "answer #0 denied",
     ]);
     expect(difference(end) ?? "same as the model").toBe("same as the model");
@@ -669,18 +726,18 @@ describe("the two findings of the eighth review, as sequences", () => {
 describe("a row answer is evidence, not the verdict of the field", () => {
   it("keeps Add disabled while the field check is scheduled, answered and the listing held", () => {
     // Type /srv/app and press Enter before the debounce runs out.
-    const early = replay([`edit ${APP}`, "navigate app", "answer #0 ok"]);
+    const early = replay([`edit ${APP}`, `navigate ${APP}`, "answer #0 ok"]);
     expect(difference(early) ?? "same as the model").toBe("same as the model");
     // The row check passed and the listing is held, but the field check is still scheduled.
     expect(shownBy(early.state)).toBe("pending");
     expect(canSave(early.state)).toBe(false);
     // The timer fires: sent after the row check, so its answer is the newer one.
-    const sent = replay([`edit ${APP}`, "navigate app", "answer #0 ok", "timer fires"]);
+    const sent = replay([`edit ${APP}`, `navigate ${APP}`, "answer #0 ok", "timer fires"]);
     expect(canSave(sent.state)).toBe(false);
     // It reports the folder was removed.
     const gone = replay([
       `edit ${APP}`,
-      "navigate app",
+      `navigate ${APP}`,
       "answer #0 ok",
       "timer fires",
       "answer #0 missing",
@@ -691,7 +748,7 @@ describe("a row answer is evidence, not the verdict of the field", () => {
     // The delayed listing lands with the saved row success and does not replace it.
     const landed = replay([
       `edit ${APP}`,
-      "navigate app",
+      `navigate ${APP}`,
       "answer #0 ok",
       "timer fires",
       "answer #0 missing",
@@ -711,41 +768,131 @@ describe("a row answer is evidence, not the verdict of the field", () => {
   });
 });
 
-describe("the reducer against the reference model", () => {
-  it("shows what the model shows in every state reachable by up to seven events", () => {
-    const started = Date.now();
-    const first = initialPick(null, "");
-    const root: Node = {
-      state: first.state,
-      waiting: [],
-      log: [],
-      nextId: 1,
-      trail: [],
-    };
-    const seen = new Set<string>([abstractKey(root)]);
-    let frontier: Node[] = [root];
-    let states = 1;
-    let found: string | undefined;
-    for (let depth = 0; depth < DEPTH && found === undefined; depth += 1) {
-      const next: Node[] = [];
-      for (const node of frontier) {
-        for (const move of MOVES) {
-          const out = step(node, move);
-          if (!out) continue;
-          found ??= difference(out);
-          if (found !== undefined) break;
-          const id = abstractKey(out);
-          if (seen.has(id)) continue;
-          seen.add(id);
-          states += 1;
-          next.push(out);
-        }
+/** Every state reachable by up to `depth` moves, compared with the model; the first difference. */
+function explore(
+  moves: readonly Move[],
+  depth: number,
+): { found: string | undefined; states: number } {
+  const root: Node = {
+    state: initialPick(null, "").state,
+    waiting: [],
+    log: [],
+    nextId: 1,
+    trail: [],
+  };
+  const seen = new Set<string>([abstractKey(root)]);
+  let frontier: Node[] = [root];
+  let states = 1;
+  let found: string | undefined;
+  for (let level = 0; level < depth && found === undefined; level += 1) {
+    const next: Node[] = [];
+    for (const node of frontier) {
+      for (const move of moves) {
+        const out = step(node, move);
+        if (!out) continue;
+        found ??= difference(out);
         if (found !== undefined) break;
+        const id = abstractKey(out);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        states += 1;
+        next.push(out);
       }
-      frontier = next;
+      if (found !== undefined) break;
     }
+    frontier = next;
+  }
+  return { found, states };
+}
+
+describe("the same folder written two ways, and the browser against the field", () => {
+  it("keeps the field check and its answer when the listing lands after the debounce", () => {
+    // /srv/app/ in the field, Enter on the row /srv/app, the field check reports the folder gone.
+    const gone = replay([
+      `edit ${SLASH}`,
+      `navigate ${APP}`,
+      "answer #0 ok",
+      "timer fires",
+      "answer #0 missing",
+    ]);
+    expect(shownBy(gone.state)).toBe("missing");
+    const landed = replay([
+      `edit ${SLASH}`,
+      `navigate ${APP}`,
+      "answer #0 ok",
+      "timer fires",
+      "answer #0 missing",
+      "answer #0 ok",
+    ]);
+    expect(difference(landed) ?? "same as the model").toBe("same as the model");
+    expect(shownBy(landed.state)).toBe("missing");
+    expect(canSave(landed.state)).toBe(false);
+  });
+
+  it("keeps the scheduled field check when the listing lands before the debounce", () => {
+    const early = replay([`edit ${SLASH}`, `navigate ${APP}`, "answer #0 ok", "answer #0 ok"]);
+    expect(difference(early) ?? "same as the model").toBe("same as the model");
+    // The listing landed, and the field's own check is still scheduled.
+    expect(shownBy(early.state)).toBe("pending");
+    expect(canSave(early.state)).toBe(false);
+    const end = replay([
+      `edit ${SLASH}`,
+      `navigate ${APP}`,
+      "answer #0 ok",
+      "answer #0 ok",
+      "timer fires",
+      "answer #0 missing",
+    ]);
+    expect(difference(end) ?? "same as the model").toBe("same as the model");
+    expect(shownBy(end.state)).toBe("missing");
+    expect(canSave(end.state)).toBe(false);
+  });
+
+  it("checks the field again when a listing opens after the field was told the host is down", () => {
+    // The later field request reports not connected before the earlier row success arrives.
+    const opened = replay([
+      `edit ${APP}`,
+      `navigate ${APP}`,
+      "timer fires",
+      "answer #0 down",
+      "answer #0 ok",
+      "answer #0 ok",
+    ]);
+    expect(difference(opened) ?? "same as the model").toBe("same as the model");
+    // The browser is connected again, so the field must not keep saying otherwise.
+    expect(opened.state.dropped).toBe(false);
+    expect(shownBy(opened.state)).toBe("pending");
+    expect(canSave(opened.state)).toBe(false);
+    // The fresh result updates the field and Add.
+    const checked = replay([
+      `edit ${APP}`,
+      `navigate ${APP}`,
+      "timer fires",
+      "answer #0 down",
+      "answer #0 ok",
+      "answer #0 ok",
+      "answer #0 ok",
+    ]);
+    expect(difference(checked) ?? "same as the model").toBe("same as the model");
+    expect(shownBy(checked.state)).toBe("ok");
+    expect(canSave(checked.state)).toBe(true);
+  });
+});
+
+describe("the reducer against the reference model", () => {
+  it("shows what the model shows with the folder written two ways, up to seven events", () => {
+    const started = Date.now();
+    const { found, states } = explore(TWO_WAYS, 7);
     expect(found ?? "no difference").toBe("no difference");
     expect(states).toBeGreaterThan(1000);
-    expect(Date.now() - started).toBeLessThan(5000);
+    expect(Date.now() - started).toBeLessThan(8000);
+  });
+
+  it("shows what the model shows with all three ways, up to five events", () => {
+    const started = Date.now();
+    const { found, states } = explore(THREE_WAYS, 5);
+    expect(found ?? "no difference").toBe("no difference");
+    expect(states).toBeGreaterThan(1000);
+    expect(Date.now() - started).toBeLessThan(8000);
   });
 });
