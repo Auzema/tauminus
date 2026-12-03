@@ -113,17 +113,22 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
 
   /**
    * Saves `chords` for `action`, planned again against the saved text the
-   * write reads, so a change made meanwhile is not undone. A clash with an
-   * action the person was not shown (`agreed`) stops the write.
+   * write reads, so a change made meanwhile is not undone. Every clash of
+   * that fresh plan must be one the person was shown and agreed to, the
+   * same chord taken from the same owner (`agreed`); any other clash stops
+   * the write. O(c * k) for c fresh clashes and k agreed ones, both at most
+   * the chords of one action.
    */
-  const commit = async (action: Action, chords: readonly string[], agreed: ReadonlySet<Action>) => {
+  const commit = async (action: Action, chords: readonly string[], agreed: Plan["clashes"]) => {
     setError(action, undefined);
     let done: { before: readonly string[]; plan: Plan } | undefined;
     try {
       await update((saved) => {
         const now = loadKeymap(saved, platform).keymap;
         const fresh = plan(now, platform, action, chords);
-        const unseen = fresh.clashes.find((c) => !agreed.has(c.owner));
+        const unseen = fresh.clashes.find(
+          (c) => !agreed.some((a) => a.chord === c.chord && a.owner === c.owner),
+        );
         if (unseen) {
           throw new Error(`${show(unseen.chord)} is now used by ${labelOf(unseen.owner)}.`);
         }
@@ -164,7 +169,7 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
       setStatus("");
       return;
     }
-    void commit(action, chords, new Set());
+    void commit(action, chords, []);
   };
 
   const startRecording = (action: Action) => {
@@ -223,7 +228,7 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
       setStatus("Nothing changed.");
       return;
     }
-    await commit(asked.action, asked.chords, new Set(asked.clashes.map((c) => c.owner)));
+    await commit(asked.action, asked.chords, asked.clashes);
   };
 
   const resetAll = async () => {

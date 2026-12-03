@@ -17,6 +17,7 @@ import type { ShortcutsSetup } from "./ShortcutsPage.tsx";
 const LABELS: Partial<Record<Action, string>> = {
   "tab.new": "New local terminal",
   "tab.close": "Close tab",
+  "tab.next": "Next tab",
   "vault.open": "Open the vault",
   "vault.lock": "Lock the vault",
   "terminal.clear": "Clear scrollback",
@@ -176,7 +177,7 @@ describe("the Keyboard shortcuts group", () => {
     await record(screen, "Open the vault", "{Control>}{Tab}{/Control}");
     await screen.getByRole("button", { name: "Use here, unassign other" }).click();
     await expect
-      .element(screen.getByText("Ctrl+Tab now runs Open the vault. tab.next keeps Ctrl+PgDn."))
+      .element(screen.getByText("Ctrl+Tab now runs Open the vault. Next tab keeps Ctrl+PgDn."))
       .toBeVisible();
     await expect
       .poll(() => saved(client))
@@ -231,6 +232,30 @@ describe("the Keyboard shortcuts group", () => {
     await screen.getByRole("button", { name: "Use here, unassign other" }).click();
     await expect
       .element(screen.getByText("Not saved. Ctrl+Shift+T is now used by Close tab."))
+      .toBeVisible();
+    expect(await saved(client)).toEqual(JSON.parse(meanwhile));
+  });
+
+  it("refuses a clash with the same owner on a key the prompt did not show", async () => {
+    const client = fakeSettings();
+    // Ctrl+Tab went from Next tab to Open the vault; Next tab keeps Ctrl+PgDn.
+    await client.set(
+      "input.keymap",
+      JSON.stringify({ other: { "tab.next": ["ctrl+pagedown"], "vault.open": ["ctrl+tab"] } }),
+    );
+    const screen = await open(client);
+    await screen.getByRole("button", { name: /^Reset Next tab to / }).click();
+    const alert = screen.getByRole("alert");
+    await expect.element(alert).toHaveTextContent("Ctrl+Tab is already used by Open the vault.");
+    await expect.element(alert).not.toHaveTextContent("Ctrl+PgDn");
+    // Another save moves Open the vault to Ctrl+PgDn before the reset commits.
+    const meanwhile = JSON.stringify({
+      other: { "tab.next": [], "vault.open": ["ctrl+pagedown"] },
+    });
+    await client.set("input.keymap", meanwhile);
+    await screen.getByRole("button", { name: "Use here, unassign other" }).click();
+    await expect
+      .element(screen.getByText("Not saved. Ctrl+PgDn is now used by Open the vault."))
       .toBeVisible();
     expect(await saved(client)).toEqual(JSON.parse(meanwhile));
   });
