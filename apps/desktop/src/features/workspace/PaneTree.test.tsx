@@ -55,8 +55,11 @@ function recording(base: SessionClient) {
   return { client, sizes, writes };
 }
 
-function setup(hosts = fakeHosts()) {
-  const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
+function setup(hosts = fakeHosts(), folders: string[] = []) {
+  const projects = fakeProjects({
+    home: "/home/me",
+    folders: [{ host: null, path: "/home/me" }, ...folders.map((path) => ({ host: null, path }))],
+  });
   const sessions = recording(fakeSessionsOver(projects));
   const app = new AppShell({
     sessions: sessions.client,
@@ -712,37 +715,58 @@ describe("the split ratios in state.db", () => {
   });
 });
 
+/**
+ * The project "api", not Home, picked with its last tab closed: a tab that
+ * opened in Home or nowhere would show.
+ */
 async function empty() {
-  const made = setup();
+  const made = setup(undefined, ["/work/api"]);
+  const { added } = await made.projects.add({ path: "/work/api", name: "api" });
   await made.app.projects.load();
-  const home = made.app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
-  made.app.newTerminalIn(home);
+  const api = made.app.projects.getSnapshot().projects.find((p) => p.id === added.id)!;
+  made.app.newTerminalIn(api);
   await render(
     <div style={{ width: 1400, height: 700 }}>
       <Root shell={made.app} />
     </div>,
   );
   made.app.workspace.closeTab(tab(made.app).id);
-  expect(made.app.getState().pickedProject).toBe("home");
-  return made;
+  expect(made.app.getState().pickedProject).toBe(api.id);
+  return { ...made, api };
 }
 
 describe("a project with no tab", () => {
-  it("shows its name, its folder and host, and one way to open a tab", async () => {
+  it("shows its name, its folder and host, and both ways to open a tab", async () => {
     await empty();
-    const state = page.getByRole("region", { name: "No open tabs in Home" });
-    await expect.element(state.getByText("No open tabs in Home")).toBeVisible();
-    await expect.element(state.getByText("/home/me on This computer")).toBeVisible();
-    await expect.element(state.getByRole("button", { name: "Open terminal" })).toBeVisible();
-    // New tab would do the same until the launcher gives it its own job.
-    expect(state.getByRole("button").elements()).toHaveLength(1);
+    const state = page.getByRole("region", { name: "No open tabs in api" });
+    await expect.element(state.getByText("No open tabs in api")).toBeVisible();
+    await expect.element(state.getByText("/work/api on This computer")).toBeVisible();
+    const buttons = state
+      .getByRole("button")
+      .elements()
+      .map((b) => b.textContent);
+    expect(buttons).toEqual(["Open terminal", "New tab"]);
   });
 
   it("opens a terminal from the keyboard with Open terminal", async () => {
-    const { app } = await empty();
-    const state = page.getByRole("region", { name: "No open tabs in Home" });
+    const { app, api } = await empty();
+    const state = page.getByRole("region", { name: "No open tabs in api" });
     focusOn(state.getByRole("button", { name: "Open terminal" }));
     await userEvent.keyboard("{Enter}");
-    await expect.poll(() => app.workspace.activeTab?.project).toBe("home");
+    await expect.poll(() => app.workspace.activeTab?.project).toBe(api.id);
+    expect(app.workspace.activeTab?.host).toBeNull();
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
+  });
+
+  it("opens a tab from the keyboard with New tab, reached by Tab", async () => {
+    const { app, api } = await empty();
+    const state = page.getByRole("region", { name: "No open tabs in api" });
+    focusOn(state.getByRole("button", { name: "Open terminal" }));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(state.getByRole("button", { name: "New tab" }).element());
+    await userEvent.keyboard(" ");
+    await expect.poll(() => app.workspace.activeTab?.project).toBe(api.id);
+    expect(app.workspace.activeTab?.host).toBeNull();
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
   });
 });
