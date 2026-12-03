@@ -14,6 +14,13 @@ use super::{Rule, Verdict};
 /// [`PolicyRevision::FIRST`] and only grows: each change of the host's
 /// effective policy takes the next one, so an approval bound to one
 /// revision never applies to another policy (27-R5).
+///
+/// It has no `Default`: a host with no stored revision is at
+/// [`PolicyRevision::FIRST`] by name, never by a silent default.
+///
+/// ```compile_fail
+/// let _ = tauminus_domain::PolicyRevision::default();
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PolicyRevision(u64);
 
@@ -42,12 +49,6 @@ impl PolicyRevision {
     #[must_use]
     pub fn next(self) -> Option<Self> {
         Self::new(self.0 + 1)
-    }
-}
-
-impl Default for PolicyRevision {
-    fn default() -> Self {
-        Self::FIRST
     }
 }
 

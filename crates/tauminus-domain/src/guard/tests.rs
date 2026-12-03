@@ -4,10 +4,21 @@
 use super::lex::lex;
 use super::*;
 
+/// The guard off, with no patterns, at the first revision.
+fn off() -> Policy {
+    Policy {
+        active: false,
+        allow: Vec::new(),
+        deny: Vec::new(),
+        prod: false,
+        revision: PolicyRevision::FIRST,
+    }
+}
+
 fn on() -> Policy {
     Policy {
         active: true,
-        ..Policy::default()
+        ..off()
     }
 }
 
@@ -111,7 +122,15 @@ fn lexer_reads_heredocs_and_redirections() {
 
 #[test]
 fn inactive_policy_never_asks() {
-    assert_eq!(Policy::default().check("rm -rf /"), Verdict::default());
+    assert_eq!(
+        off().check("rm -rf /"),
+        Verdict {
+            findings: Vec::new(),
+            incomplete: false,
+            class: VerdictClass::Clean,
+            revision: PolicyRevision::FIRST,
+        }
+    );
 }
 
 #[test]
@@ -197,7 +216,7 @@ fn allow_patterns_skip_built_in_rules_and_deny_patterns_add() {
         active: true,
         allow: vec![Pattern::parse("rm -rf /tmp/build*").unwrap()],
         deny: vec![Pattern::parse("systemctl stop *").unwrap()],
-        ..Policy::default()
+        ..on()
     };
     assert_eq!(policy.check("sudo rm -rf /tmp/build/out").findings, []);
     assert_eq!(
@@ -227,7 +246,7 @@ fn allow_patterns_match_word_by_word_after_paths_are_resolved() {
         active: true,
         allow: vec![Pattern::parse("rm -rf /tmp/build/*").unwrap()],
         deny: vec![],
-        ..Policy::default()
+        ..on()
     };
     assert_eq!(policy.check("rm -rf /tmp/build/out").findings, []);
     for line in [
@@ -243,7 +262,7 @@ fn allow_patterns_match_word_by_word_after_paths_are_resolved() {
     }
     let relative = Policy {
         allow: vec![Pattern::parse("rm -rf build/*").unwrap()],
-        ..Policy::default()
+        ..on()
     };
     let relative = Policy {
         active: true,
@@ -411,7 +430,7 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         active: true,
         allow: adversarial.clone(),
         deny: adversarial,
-        ..Policy::default()
+        ..on()
     };
     // Allow patterns with long wildcard words, and deny patterns many short
     // texts each pay a search for.
@@ -423,7 +442,7 @@ fn adversarial() -> (Vec<String>, [Policy; 3]) {
         deny: (0..MAX_PATTERNS)
             .map(|n| Pattern::parse(&format!("*systemctl stop service{n}*")).unwrap())
             .collect(),
-        ..Policy::default()
+        ..on()
     };
     (lines, [on(), patterned, wordy])
 }
@@ -499,7 +518,7 @@ fn a_policy_with_too_many_patterns_always_asks() {
         active: true,
         allow: vec![],
         deny: many,
-        ..Policy::default()
+        ..on()
     };
     assert_eq!(rules_with(&policy, "ls"), ["unreadable"]);
 }
@@ -714,7 +733,6 @@ fn deny_beats_allow_for_the_same_command() {
 
 #[test]
 fn policy_revisions_start_at_one_and_never_repeat() {
-    assert_eq!(PolicyRevision::default(), PolicyRevision::FIRST);
     assert_eq!(PolicyRevision::FIRST.get(), 1);
     assert_eq!(PolicyRevision::new(0), None);
     assert_eq!(PolicyRevision::new(1), Some(PolicyRevision::FIRST));

@@ -94,7 +94,10 @@ impl Inventory {
     }
 
     pub(super) fn revision_of(&self, id: &HostId) -> PolicyRevision {
-        self.revisions.get(id).copied().unwrap_or_default()
+        self.revisions
+            .get(id)
+            .copied()
+            .unwrap_or(PolicyRevision::FIRST)
     }
 
     /// The guard settings that make up a host's policy, its own first.

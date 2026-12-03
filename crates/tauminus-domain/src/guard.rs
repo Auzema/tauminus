@@ -424,8 +424,13 @@ impl GuardSettings {
 /// The guard as it applies to one host: whether it is on, and the patterns
 /// of the host and all its groups. A snapshot of one revision: the backend
 /// hands it out with the revision it was read at, and every verdict it
-/// gives carries that revision.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// gives carries that revision. It has no `Default`: a policy built
+/// without its revision would carry one it was never read at.
+///
+/// ```compile_fail
+/// let _ = tauminus_domain::Policy::default();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
     pub active: bool,
     pub allow: Vec<Pattern>,
@@ -444,7 +449,13 @@ pub struct Finding {
     pub command: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// A check's result. It has no `Default`: every verdict carries the
+/// revision of the policy that made it.
+///
+/// ```compile_fail
+/// let _ = tauminus_domain::Verdict::default();
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     /// Empty when the line may run without asking.
     pub findings: Vec<Finding>,

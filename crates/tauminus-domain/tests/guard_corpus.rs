@@ -12,7 +12,7 @@
     reason = "the test reports the false positive rate"
 )]
 
-use tauminus_domain::{Policy, VerdictClass};
+use tauminus_domain::{Policy, PolicyRevision, VerdictClass};
 
 /// False positives allowed on the safe corpus, in percent.
 const MAX_FALSE_POSITIVE_PERCENT: usize = 3;
@@ -26,7 +26,10 @@ fn entries(text: &str) -> impl Iterator<Item = String> + '_ {
 fn policy() -> Policy {
     Policy {
         active: true,
-        ..Policy::default()
+        allow: Vec::new(),
+        deny: Vec::new(),
+        prod: false,
+        revision: PolicyRevision::FIRST,
     }
 }
 
