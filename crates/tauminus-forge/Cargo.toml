@@ -23,7 +23,8 @@ tokio = { workspace = true, features = ["fs", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# `net` and `io-util` serve the end-to-end tests a local HTTP server.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 
 [lints]
 workspace = true

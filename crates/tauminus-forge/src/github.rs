@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::{Client, StatusCode, Url, header, redirect};
+use reqwest::{Client, ClientBuilder, StatusCode, Url, header, redirect};
 use rustls::ClientConfig;
 use rustls_platform_verifier::BuilderVerifierExt;
 use tauminus_app::avatars::{AvatarFetchError, AvatarSource};
@@ -34,7 +34,11 @@ const SIZE: u32 = 64;
 /// path segment, query or host.
 #[must_use]
 pub fn avatar_url(owner: &GithubOwner) -> String {
-    format!("https://{FORGE_HOST}/{owner}.png?size={SIZE}")
+    avatar_url_at(&format!("https://{FORGE_HOST}"), owner)
+}
+
+fn avatar_url_at(base: &str, owner: &GithubOwner) -> String {
+    format!("{base}/{owner}.png?size={SIZE}")
 }
 
 /// Whether a redirect to `url` may be followed: `https` on the default port
@@ -52,6 +56,10 @@ pub fn redirect_allowed(url: &Url) -> bool {
 #[derive(Debug)]
 pub struct GithubAvatars {
     client: Result<Client, String>,
+    /// `https://github.com`; a local server in tests.
+    base: String,
+    /// Where a redirect may go: [`redirect_allowed`].
+    allowed: fn(&Url) -> bool,
 }
 
 impl Default for GithubAvatars {
@@ -65,20 +73,24 @@ impl GithubAvatars {
     /// shows its icons.
     #[must_use]
     pub fn new() -> Self {
-        Self { client: client() }
+        Self {
+            client: client(),
+            base: format!("https://{FORGE_HOST}"),
+            allowed: redirect_allowed,
+        }
     }
 
     async fn get(&self, owner: &GithubOwner) -> Result<Vec<u8>, AvatarFetchError> {
         let client = self.client.as_ref().map_err(|e| failed(e.clone()))?;
         let mut response = client
-            .get(avatar_url(owner))
+            .get(avatar_url_at(&self.base, owner))
             .header(header::ACCEPT, "image/png, image/jpeg, image/webp")
             .send()
             .await
             .map_err(|e| request_failed(&e))?;
         // The redirect policy already refused any other place; checked
         // again on the URL the body comes from.
-        if !redirect_allowed(response.url()) {
+        if !(self.allowed)(response.url()) {
             return Err(failed("redirected away from GitHub"));
         }
         if response.status() != StatusCode::OK {
@@ -195,18 +207,32 @@ impl Capped {
 /// HTTPS with the OS's certificates, no proxy, no cookies, no referrer, and
 /// the redirect rule above.
 fn client() -> Result<Client, String> {
+    finish(
+        Client::builder()
+            .tls_backend_preconfigured(tls()?)
+            .https_only(true),
+        redirect_allowed,
+    )
+}
+
+/// rustls with ring and the platform verifier.
+fn tls() -> Result<ClientConfig, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = ClientConfig::builder_with_provider(provider)
+    Ok(ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .and_then(BuilderVerifierExt::with_platform_verifier)
         .map_err(|e| format!("TLS: {e}"))?
-        .with_no_client_auth();
-    Client::builder()
-        .tls_backend_preconfigured(tls)
-        .redirect(redirect::Policy::custom(|attempt| {
+        .with_no_client_auth())
+}
+
+/// The settings every avatar client shares; `allowed` says where a
+/// redirect may go.
+fn finish(builder: ClientBuilder, allowed: fn(&Url) -> bool) -> Result<Client, String> {
+    builder
+        .redirect(redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= MAX_REDIRECTS {
                 attempt.error("too many redirects")
-            } else if redirect_allowed(attempt.url()) {
+            } else if allowed(attempt.url()) {
                 attempt.follow()
             } else {
                 attempt.stop()
@@ -214,7 +240,6 @@ fn client() -> Result<Client, String> {
         }))
         .referer(false)
         .no_proxy()
-        .https_only(true)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(FETCH_TIMEOUT)
         .user_agent("Tauminus")
@@ -330,5 +355,227 @@ mod tests {
     #[test]
     fn the_client_builds() {
         assert!(GithubAvatars::new().client.is_ok());
+    }
+
+    mod end_to_end {
+        //! `get` against a local HTTP server. The TLS layer is the one part
+        //! left out: a local HTTPS server would need a certificate the
+        //! platform verifier trusts. Loopback by IP stands in for GitHub,
+        //! and `localhost` for any other place.
+
+        use std::sync::Mutex;
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use super::*;
+
+        fn loopback_ip(url: &Url) -> bool {
+            url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+        }
+
+        fn any_loopback(url: &Url) -> bool {
+            url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        }
+
+        /// Serves each request by its path, and keeps the hosts it was asked
+        /// on in `seen`.
+        async fn serve(seen: &'static Mutex<Vec<String>>) -> u16 {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    tokio::spawn(async move {
+                        let mut head = Vec::new();
+                        let mut buf = [0; 1024];
+                        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match stream.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => head.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let head = String::from_utf8_lossy(&head).to_lowercase();
+                        let path = head.split(' ').nth(1).unwrap_or_default().to_owned();
+                        let host = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("host: "))
+                            .unwrap_or_default()
+                            .to_owned();
+                        seen.lock().unwrap().push(format!("{host}{path}"));
+                        let name = path
+                            .trim_start_matches('/')
+                            .split('.')
+                            .next()
+                            .unwrap_or_default();
+                        let png = "content-type: image/png\r\n";
+                        let (head, body): (String, Vec<u8>) = match name {
+                            "ok" => (format!("200 OK\r\n{png}content-length: 8"), PNG.to_vec()),
+                            "missing" => ("404 Not Found\r\ncontent-length: 0".into(), Vec::new()),
+                            "hop" => (
+                                "302 Found\r\nlocation: /ok.png\r\ncontent-length: 0".into(),
+                                Vec::new(),
+                            ),
+                            "away" => (
+                                format!(
+                                    "302 Found\r\nlocation: http://localhost:{port}/ok.png\r\ncontent-length: 0"
+                                ),
+                                Vec::new(),
+                            ),
+                            "astray" => (
+                                format!(
+                                    "302 Found\r\nlocation: http://localhost:{port}/missing.png\r\ncontent-length: 0"
+                                ),
+                                Vec::new(),
+                            ),
+                            "loop" => (
+                                "302 Found\r\nlocation: /loop.png\r\ncontent-length: 0".into(),
+                                Vec::new(),
+                            ),
+                            "html" => (
+                                "200 OK\r\ncontent-type: text/html\r\ncontent-length: 6".into(),
+                                b"<html>".to_vec(),
+                            ),
+                            "declared" => (
+                                format!("200 OK\r\n{png}content-length: {}", MAX_AVATAR_BYTES + 1),
+                                Vec::new(),
+                            ),
+                            "endless" => {
+                                // No length: the body runs until the client hangs up.
+                                let _ = stream
+                                    .write_all(
+                                        format!(
+                                            "HTTP/1.1 200 OK\r\n{png}connection: close\r\n\r\n"
+                                        )
+                                        .as_bytes(),
+                                    )
+                                    .await;
+                                let _ = stream.write_all(PNG).await;
+                                let chunk = vec![0; 64 * 1024];
+                                for _ in 0..64 {
+                                    if stream.write_all(&chunk).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                return;
+                            }
+                            _ => (
+                                "500 Internal Server Error\r\ncontent-length: 0".into(),
+                                Vec::new(),
+                            ),
+                        };
+                        let _ = stream
+                            .write_all(
+                                format!("HTTP/1.1 {head}\r\nconnection: close\r\n\r\n").as_bytes(),
+                            )
+                            .await;
+                        let _ = stream.write_all(&body).await;
+                    });
+                }
+            });
+            port
+        }
+
+        /// A source on the local server: redirects may go where `follows`
+        /// says, and the body may come only from where `allowed` says.
+        fn local(port: u16, follows: fn(&Url) -> bool, allowed: fn(&Url) -> bool) -> GithubAvatars {
+            GithubAvatars {
+                // The same client without `https_only`.
+                client: finish(
+                    Client::builder().tls_backend_preconfigured(tls().unwrap()),
+                    follows,
+                ),
+                base: format!("http://127.0.0.1:{port}"),
+                allowed,
+            }
+        }
+
+        fn owner(name: &str) -> GithubOwner {
+            GithubOwner::parse(name).unwrap()
+        }
+
+        #[tokio::test]
+        async fn an_image_comes_back_and_a_redirect_on_the_forge_is_followed() {
+            static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+            let port = serve(&SEEN).await;
+            let source = local(port, loopback_ip, loopback_ip);
+            assert_eq!(source.fetch(&owner("ok")).await.unwrap(), PNG);
+            assert_eq!(source.fetch(&owner("hop")).await.unwrap(), PNG);
+            let seen = SEEN.lock().unwrap().clone();
+            assert_eq!(seen[0], format!("127.0.0.1:{port}/ok.png?size=64"));
+            assert_eq!(seen.len(), 3);
+        }
+
+        #[tokio::test]
+        async fn a_redirect_elsewhere_is_not_followed() {
+            static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+            let port = serve(&SEEN).await;
+            let source = local(port, loopback_ip, loopback_ip);
+            assert_eq!(
+                source.fetch(&owner("away")).await,
+                Err(failed("status 302"))
+            );
+            assert!(
+                SEEN.lock()
+                    .unwrap()
+                    .iter()
+                    .all(|s| s.starts_with("127.0.0.1"))
+            );
+            assert_eq!(
+                source.fetch(&owner("loop")).await,
+                Err(failed("too many redirects"))
+            );
+        }
+
+        #[tokio::test]
+        async fn the_final_url_is_checked_before_the_status_and_the_body() {
+            static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+            let port = serve(&SEEN).await;
+            // A redirect policy that let localhost through: the second check
+            // still refuses the image it served.
+            let source = local(port, any_loopback, loopback_ip);
+            assert_eq!(
+                source.fetch(&owner("away")).await,
+                Err(failed("redirected away from GitHub"))
+            );
+            // A 404 from elsewhere is reported as elsewhere: the place is
+            // checked before the status.
+            assert_eq!(
+                source.fetch(&owner("astray")).await,
+                Err(failed("redirected away from GitHub"))
+            );
+            assert!(
+                SEEN.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.starts_with("localhost"))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_status_type_or_size_out_of_bounds_is_refused() {
+            static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+            let port = serve(&SEEN).await;
+            let source = local(port, loopback_ip, loopback_ip);
+            assert_eq!(
+                source.fetch(&owner("missing")).await,
+                Err(failed("status 404"))
+            );
+            assert_eq!(
+                source.fetch(&owner("html")).await,
+                Err(AvatarFetchError::NotAnImage)
+            );
+            assert_eq!(
+                source.fetch(&owner("declared")).await,
+                Err(AvatarFetchError::TooLarge)
+            );
+            // 4 MiB offered with no length: the read stops at the cap.
+            assert_eq!(
+                source.fetch(&owner("endless")).await,
+                Err(AvatarFetchError::TooLarge)
+            );
+        }
     }
 }
