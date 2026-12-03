@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The built-in rule sets against real screens.
+//!
+//! Each agent directory under `tests/fixtures` holds `stream.bin`, the bytes
+//! the agent wrote to a 200 x 50 tmux pane in one session, and one
+//! `<state>.screen` file per moment captured: the byte offset reached, the
+//! pane title, and the rows tmux showed. Captured from Claude Code 2.1.334
+//! and codex-cli 0.173.0; paths were rewritten to equal-length stand-ins.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use tauminus_agents::rules::{MAX_ROWS, Verdict};
+use tauminus_agents::{RuleBook, Screen, Tail};
+use tauminus_domain::agent_status::{InputKind, ScreenReport};
+use tauminus_domain::{HostRef, TerminalSize};
+
+const PERMISSION: ScreenReport = ScreenReport::NeedsInput(Some(InputKind::Permission));
+
+/// The state, the rule expected to match, and its activity.
+const CLAUDE: [(&str, &str, ScreenReport); 8] = [
+    ("start", "folder-trust", PERMISSION),
+    ("idle", "prompt", ScreenReport::Idle),
+    ("typed", "prompt", ScreenReport::Idle),
+    ("working", "working", ScreenReport::Working),
+    ("permission", "tool-permission", PERMISSION),
+    ("denied", "prompt", ScreenReport::Idle),
+    ("working2", "working", ScreenReport::Working),
+    ("answered", "prompt", ScreenReport::Idle),
+];
+
+const CODEX: [(&str, &str, ScreenReport); 6] = [
+    ("start", "shortcuts-hint", ScreenReport::Idle),
+    ("typed", "composer", ScreenReport::Idle),
+    ("working", "working", ScreenReport::Working),
+    ("permission", "command-approval", PERMISSION),
+    ("denied", "shortcuts-hint", ScreenReport::Idle),
+    ("answered", "shortcuts-hint", ScreenReport::Idle),
+];
+
+struct Fixture {
+    name: String,
+    screen: Screen,
+    /// The rows tmux showed.
+    rows: Vec<String>,
+    title: String,
+}
+
+fn dir(agent: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(agent)
+}
+
+fn load(agent: &str, state: &str) -> Fixture {
+    let stream = std::fs::read(dir(agent).join("stream.bin")).unwrap();
+    let file = std::fs::read_to_string(dir(agent).join(format!("{state}.screen"))).unwrap();
+    let mut lines = file.lines();
+    let offset: usize = lines
+        .next()
+        .and_then(|l| l.strip_prefix("offset: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let title = lines
+        .next()
+        .and_then(|l| l.strip_prefix("title: "))
+        .unwrap();
+    assert_eq!(lines.next(), Some(""));
+    let rows = lines.map(|l| l.trim_end().to_owned()).collect();
+    let mut screen = Screen::new(TerminalSize::new(200, 50).unwrap());
+    screen.feed(&stream[..offset]);
+    Fixture {
+        name: format!("{agent}/{state}"),
+        screen,
+        rows,
+        title: title.to_owned(),
+    }
+}
+
+fn fixtures() -> Vec<(Fixture, &'static str, &'static str, ScreenReport)> {
+    let claude = CLAUDE
+        .map(|(state, rule, report)| (load("claude-code", state), "claude-code", rule, report));
+    let codex = CODEX.map(|(state, rule, report)| (load("codex", state), "codex", rule, report));
+    claude.into_iter().chain(codex).collect()
+}
+
+#[test]
+fn the_grid_shows_what_tmux_showed() {
+    for (fixture, ..) in fixtures() {
+        for row in 0..50 {
+            // tmux prints a no-break space as a space in some rows only.
+            let ours = fixture.screen.row_text(row).replace('\u{a0}', " ");
+            let ours = ours.trim_end();
+            let theirs = fixture
+                .rows
+                .get(row)
+                .map_or(String::new(), |r| r.replace('\u{a0}', " "));
+            let theirs = theirs.trim_end();
+            assert_eq!(ours, theirs, "{} row {row}", fixture.name);
+        }
+        assert_eq!(fixture.screen.title(), fixture.title, "{}", fixture.name);
+    }
+}
+
+#[test]
+fn saved_screens_match_the_expected_rule_and_activity() {
+    let book = RuleBook::built_in();
+    let mut tail = Tail::default();
+    for (fixture, agent, rule, report) in fixtures() {
+        let (set, _) = book.rules_for(&HostRef::Local, agent).unwrap();
+        fixture.screen.tail(MAX_ROWS, &mut tail);
+        match set.evaluate(fixture.screen.title(), &tail) {
+            Verdict::Matched(found) => {
+                assert_eq!(
+                    (found.name(), found.report()),
+                    (rule, report),
+                    "{}",
+                    fixture.name
+                );
+            }
+            other => panic!("{}: {other:?}", fixture.name),
+        }
+    }
+}
+
+#[test]
+fn a_shell_screen_matches_no_built_in_rule() {
+    let book = RuleBook::built_in();
+    let mut screen = Screen::new(TerminalSize::new(200, 50).unwrap());
+    screen.feed(b"\x1b]2;user@host: ~\x07$ ls\r\nCargo.toml  src\r\n$ echo 'Do you want to proceed?'\r\nDo you want to proceed?\r\n$ ");
+    let mut tail = Tail::default();
+    screen.tail(MAX_ROWS, &mut tail);
+    for agent in ["claude-code", "codex"] {
+        let (set, _) = book.rules_for(&HostRef::Local, agent).unwrap();
+        let verdict = set.evaluate(screen.title(), &tail);
+        assert!(matches!(verdict, Verdict::NoMatch), "{agent}: {verdict:?}");
+    }
+}
+
+#[test]
+fn a_permission_dialog_quoted_in_the_transcript_is_no_prompt() {
+    // The dialog text scrolled up into the transcript, and the footer below
+    // says the turn runs: the rule needs the choices and the footer right
+    // under the question.
+    let book = RuleBook::built_in();
+    let (set, _) = book.rules_for(&HostRef::Local, "claude-code").unwrap();
+    let mut screen = Screen::new(TerminalSize::new(200, 50).unwrap());
+    screen.feed(
+        "❯ what does \"Do you want to proceed?\" mean\r\n● It is the permission dialog.\r\n· Thinking…\r\n  ⏸ manual mode on · esc to interrupt\r\n"
+            .as_bytes(),
+    );
+    let mut tail = Tail::default();
+    screen.tail(MAX_ROWS, &mut tail);
+    let Verdict::Matched(rule) = set.evaluate("", &tail) else {
+        panic!("no match");
+    };
+    assert_eq!(rule.report(), ScreenReport::Working);
+}
+
+/// Spec: evaluation takes under 1 ms on the fixture screens. Covers reading
+/// the last 24 rows and every rule of the agent's set.
+#[test]
+#[expect(clippy::print_stderr, reason = "a measure to read")]
+fn evaluation_takes_under_a_millisecond() {
+    const RUNS: u32 = 200;
+    let book = RuleBook::built_in();
+    let mut tail = Tail::default();
+    let mut slowest = (Duration::ZERO, String::new());
+    for (fixture, agent, ..) in fixtures() {
+        let (set, _) = book.rules_for(&HostRef::Local, agent).unwrap();
+        let started = Instant::now();
+        for _ in 0..RUNS {
+            fixture.screen.tail(MAX_ROWS, &mut tail);
+            std::hint::black_box(set.evaluate(fixture.screen.title(), &tail));
+        }
+        let each = started.elapsed() / RUNS;
+        if each > slowest.0 {
+            slowest = (each, fixture.name.clone());
+        }
+    }
+    // Debug builds run the regex engine about 20 times slower.
+    let bound = Duration::from_millis(if cfg!(debug_assertions) { 20 } else { 1 });
+    eprintln!("slowest evaluation: {:?} on {}", slowest.0, slowest.1);
+    assert!(slowest.0 < bound, "{slowest:?}");
+}
