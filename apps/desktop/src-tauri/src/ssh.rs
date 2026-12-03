@@ -580,9 +580,6 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
         .ok()
         .map(|host| forwards.host_mark(&host));
     let mut login = login(&hosts, &vault, &gate, &id).await?;
-    if shell.is_some() {
-        login.target.session.tmux = None;
-    }
     if let Some(project) = shell.and_then(|shell| shell.project) {
         let projects = app.state::<crate::projects::ProjectsState>();
         let project_id = ProjectId::parse(&project).map_err(crate::projects::invalid)?;
@@ -600,6 +597,7 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
             ));
         }
         login.target.session.folder = Some(project.path);
+        login.target.session.tmux = None;
     }
     let prompter = prompter(&broker, on_prompt);
     let sink = ChannelSink {

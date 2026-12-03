@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import { type AppShell, type TabPlace, launcherConnection } from "@/app/shell.ts";
+import { type AppShell, type TabPlace, launcherConnection, launcherSpecFor } from "@/app/shell.ts";
 import { AsksInput, RemoteMark, Settings, TerminalMark } from "@/design/icons.tsx";
 import { Menu, type MenuItem } from "@/design/Menu.tsx";
 import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
@@ -59,20 +59,35 @@ export function NewTabLauncher({
   );
   const label =
     place.host === null ? THIS_COMPUTER : (host?.label ?? place.hostLabel ?? "Saved host");
+  const remoteSpec = host ? launcherSpecFor(host, project) : "The saved host is unavailable";
   const remoteReason =
     place.host === null
       ? undefined
       : connection !== "connected"
         ? `${label} is ${connection}`
-        : !host?.target || host.protocol !== "ssh"
-          ? (host?.problem ?? "Login shells need SSH")
-          : project && !project.path.startsWith("/")
-            ? "Opening a shell in a Windows project needs host shell inventory (M3-04)"
+        : place.project !== null && !project
+          ? "The project is unavailable"
+          : typeof remoteSpec === "string"
+            ? remoteSpec
             : undefined;
+  const remoteName =
+    host?.protocol === "telnet"
+      ? "Telnet"
+      : host?.protocol === "mosh"
+        ? "Mosh"
+        : host?.joinsTmux || host?.tmuxTabs
+          ? "tmux"
+          : LOGIN.name;
+  const usesHostFolder =
+    project !== undefined &&
+    typeof remoteSpec !== "string" &&
+    (remoteSpec.kind !== "host" || remoteSpec.project === undefined);
+  const defaultHint = usesHostFolder ? "default. The host chooses the working folder." : "default";
+  const options = place.host === null ? shells : [{ name: remoteName, default: true }];
 
-  const terminalsGroup = (place.host === null ? shells : LOGIN_ONLY).map((option): MenuItem => {
+  const terminalsGroup = options.map((option): MenuItem => {
     const row: MenuItem = { label: option.name, icon: <TerminalMark /> };
-    if (option.default) row.hint = "default";
+    if (option.default) row.hint = defaultHint;
     if (remoteReason) row.reason = remoteReason;
     else row.run = () => shell.launchShell(place, option.default ? undefined : option.name);
     return row;

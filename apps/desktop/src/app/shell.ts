@@ -1687,21 +1687,20 @@ export class AppShell {
     const label = host?.label ?? place.hostLabel ?? "Saved host";
     const status = launcherConnection(this.hostTerminals(place.host));
     if (status !== "connected") return this.#say({ ok: false, reason: `${label} is ${status}` });
-    if (!host?.target || host.protocol !== "ssh") {
-      return this.#say({ ok: false, reason: host?.problem ?? "Login shells need SSH" });
+    if (!host) return this.#say({ ok: false, reason: "The saved host is unavailable" });
+    const project = this.projects
+      .getSnapshot()
+      .projects.find((entry) => entry.id === place.project && entry.host === place.host);
+    if (place.project !== null && !project) {
+      return this.#say({ ok: false, reason: "The project is unavailable" });
     }
-    const spec: SessionSpec = {
-      kind: "host",
-      hostId: host.id,
-      label,
-      target: host.target,
-      project: place.project,
-    };
-    return place.project === null
-      ? this.connect(spec)
-      : this.#opened(
-          this.workspace.newTab({ ...place, project: place.project, kind: "terminal" }, spec),
-        );
+    const spec = launcherSpecFor(host, project);
+    if (typeof spec === "string") return this.#say({ ok: false, reason: spec });
+    return project
+      ? this.#opened(
+          this.workspace.newTab({ host: place.host, project: project.id, kind: "terminal" }, spec),
+        )
+      : this.connect(spec);
   }
 
   /** Opens a terminal from an empty project or saved host view. */
@@ -2027,6 +2026,20 @@ export function specFor(host: HostView): SessionSpec | string {
     label: host.label,
     target: host.target,
   };
+}
+
+export function launcherSpecFor(
+  host: HostView,
+  project: ProjectView | undefined,
+): SessionSpec | string {
+  const spec = specFor(host);
+  if (!project || typeof spec === "string" || spec.kind !== "host" || host.joinsTmux) {
+    return spec;
+  }
+  if (!project.path.startsWith("/")) {
+    return "Opening a shell in a Windows project needs host shell inventory (M3-04)";
+  }
+  return { ...spec, project: project.id };
 }
 
 /** Connection evidence available before host inventory lands. */

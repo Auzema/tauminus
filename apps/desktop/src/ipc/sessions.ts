@@ -45,7 +45,7 @@ export type SessionSpec =
   /** `project` is a project of This computer; `home` is Home. */
   | { kind: "local"; project: string; program?: string }
   | { kind: "ssh"; target: SshTargetSpec }
-  | { kind: "host"; hostId: string; label: string; target: SshTargetSpec; project?: string | null }
+  | { kind: "host"; hostId: string; label: string; target: SshTargetSpec; project?: string }
   /** A saved Telnet host: clear text, no host key, no prompts. */
   | { kind: "telnet"; hostId: string; label: string }
   /** A saved host signed in to over SSH, its terminal carried by Mosh. */

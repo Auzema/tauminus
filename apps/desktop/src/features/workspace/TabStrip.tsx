@@ -11,6 +11,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -109,6 +110,7 @@ export function TabStrip({ shell }: TabStripProps) {
   const [dragged, setDragged] = useState<string | undefined>();
   const list = useRef<HTMLDivElement>(null);
   const newTab = useRef<HTMLButtonElement>(null);
+  const newTabId = useId();
   useEffect(() => {
     shell.setTabLauncherButton(newTab.current);
     return () => shell.setTabLauncherButton(null);
@@ -207,9 +209,9 @@ export function TabStrip({ shell }: TabStripProps) {
           label="New tab"
           icon={<Plus />}
           ref={newTab}
-          id="new-tab"
+          id={newTabId}
           aria-haspopup="menu"
-          aria-expanded={tabLauncher?.opener.id === "new-tab"}
+          aria-expanded={tabLauncher?.opener.id === newTabId}
           onClick={(event) => shell.openTabLauncher(event.currentTarget)}
         />
         <IconButton

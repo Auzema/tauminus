@@ -13,7 +13,7 @@ import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
-import type { ProjectView, SessionSpec } from "@/ipc/index.ts";
+import type { HostInput, ProjectView, SessionSpec } from "@/ipc/index.ts";
 
 import { paneIds } from "./layout.ts";
 import { NO_RELAY } from "./TabActions.tsx";
@@ -32,9 +32,13 @@ interface Setup {
 }
 
 /** This computer with Home, and host web with project api; no tab open. */
-async function setup(webAddress = "web.test", remotePath = "/srv/api"): Promise<Setup> {
+async function setup(
+  webAddress = "web.test",
+  remotePath = "/srv/api",
+  webOptions: Pick<HostInput, "protocol" | "settings"> = {},
+): Promise<Setup> {
   const hosts = fakeHosts();
-  await hosts.saveHost({ label: "web", address: webAddress, tags: [] });
+  await hosts.saveHost({ label: "web", address: webAddress, tags: [], ...webOptions });
   // The fake signs in to vault.test with the shared vault.
   await hosts.saveHost({ label: "secure", address: "vault.test", tags: [] });
   await hosts.saveHost({ label: "router", address: "10.0.0.1", tags: [], protocol: "telnet" });
@@ -713,6 +717,40 @@ describe("TabStrip", () => {
     });
     await running(app, tab.id);
     expect(focusedOf(app, existing).getStatus().kind).toBe("running");
+  });
+
+  it.each([
+    { name: "Telnet", kind: "telnet", options: { protocol: "telnet" } },
+    { name: "Mosh", kind: "mosh", options: { protocol: "mosh" } },
+    { name: "tmux", kind: "tmux", options: { settings: { tmux: "main", tmuxTabs: true } } },
+    { name: "tmux", kind: "host", options: { settings: { tmux: "main" } } },
+  ] as const)("keeps the $name saved-host default ($kind)", async ({ name, kind, options }) => {
+    const { app, api } = await setup("vault.test", "/srv/api", options);
+    const vault = sharedFakeVault();
+    if (!vault.unlocked()) await vault.create("correct horse");
+    const existing = connect(app, "web");
+    await show(app);
+    await running(app, existing);
+
+    const opener = page.getByRole("button", { name: "New tab" });
+    const launch = page.getByRole("menuitem", { name, exact: true });
+    await opener.click();
+    await expect.element(launch).toHaveAccessibleDescription("default");
+    await launch.click();
+    const unplaced = app.workspace.activeTab!;
+    expect(focusedOf(app, unplaced.id).spec).toMatchObject({ kind, hostId: api.host });
+    expect(focusedOf(app, unplaced.id).spec).not.toHaveProperty("project");
+
+    app.selectProject(api);
+    await opener.click();
+    await expect
+      .element(launch)
+      .toHaveAccessibleDescription("default. The host chooses the working folder.");
+    await launch.click();
+    const placed = app.workspace.activeTab!;
+    expect(placed).toMatchObject({ host: api.host, project: api.id });
+    expect(focusedOf(app, placed.id).spec).toMatchObject({ kind, hostId: api.host });
+    expect(focusedOf(app, placed.id).spec).not.toHaveProperty("project");
   });
 
   it("explains why a connected Windows project's login shell is unavailable", async () => {

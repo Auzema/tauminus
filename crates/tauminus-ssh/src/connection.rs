@@ -7,6 +7,7 @@
 //! disconnect innermost first, on the runtime the connection was made on,
 //! so a tunnel closes before the hop that carries it.
 
+use std::fmt::Write as _;
 use std::sync::{Arc, Weak};
 
 use russh::Disconnect;
@@ -260,34 +261,64 @@ impl Drop for Alarm {
 }
 
 fn project_shell(folder: &HostPath) -> String {
-    let quoted = folder.as_str().replace('\'', "'\\''");
-    format!(r#"sh -c 'cd -- "$1" && exec "${{SHELL:-/bin/sh}}" -l' sh '{quoted}'"#)
+    // The login shell parses the exec request first. Pass only portable
+    // literal bytes and generated octal escapes until the inner sh decodes them.
+    let mut encoded = String::new();
+    for byte in folder.as_str().bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-') {
+            encoded.push(char::from(byte));
+        } else {
+            write!(encoded, "\\0{byte:03o}").expect("formatting a String cannot fail");
+        }
+    }
+    format!(r#"sh -c 'cd -- "$(printf %b "$1")" && exec "${{SHELL:-/bin/sh}}" -l' sh '{encoded}'"#)
 }
 
 #[cfg(all(unix, test))]
 #[test]
-fn project_shell_starts_the_login_shell_in_a_folder_with_spaces_and_quotes() {
-    use std::io::Write as _;
+fn project_shell_keeps_the_folder_literal_across_login_shells() {
+    use std::io::{ErrorKind, Write as _};
     use std::process::{Command, Stdio};
     use tauminus_domain::OsFamily;
 
-    let folder = std::env::temp_dir().join(format!("tauminus {}'s project", std::process::id()));
+    let folder = std::env::temp_dir().join(format!(
+        r"tauminus {}'s \\ review project [draft] café",
+        std::process::id()
+    ));
     std::fs::create_dir(&folder).unwrap();
     let path = HostPath::parse(OsFamily::Posix, folder.to_str().unwrap()).unwrap();
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", &project_shell(&path)])
-        .env("SHELL", "/bin/sh")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(b"pwd -P\n").unwrap();
-    let output = child.wait_with_output().unwrap();
     let canonical = folder.canonicalize().unwrap();
+    for (outer, args) in [
+        ("/bin/sh", &[][..]),
+        ("fish", &["--no-config"][..]),
+        ("tcsh", &["-f"][..]),
+        ("zsh", &["-f"][..]),
+    ] {
+        let mut child = match Command::new(outer)
+            .args(args)
+            .args(["-c", &project_shell(&path)])
+            .env("SHELL", "/bin/sh")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) if outer != "/bin/sh" && error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => panic!("could not start {outer}: {error}"),
+        };
+        child.stdin.take().unwrap().write_all(b"pwd -P\n").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{outer}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            canonical.display().to_string(),
+            "{outer}"
+        );
+    }
     std::fs::remove_dir(folder).unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        canonical.display().to_string()
-    );
 }
