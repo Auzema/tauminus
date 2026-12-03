@@ -692,7 +692,7 @@ async fn a_folder_the_shell_enters_but_sftp_cannot_open_is_unreadable() {
     let r = connected().await;
     // The shell may enter and read it; SFTP, which the browser lists
     // through, refuses it (a chroot, a ForceCommand, an ACL on sftp-server).
-    r.reply("cd --", Reply::Out("/srv/api\n", 0));
+    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
     r.dir("/srv/api");
     r.conn
         .sftp
@@ -722,7 +722,7 @@ async fn a_folder_the_shell_enters_but_sftp_cannot_open_is_unreadable() {
 #[tokio::test]
 async fn a_folder_is_missing_a_file_unreadable_or_fine() {
     let r = connected().await;
-    r.reply("cd --", Reply::Out("/srv/api\n", 0));
+    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
     r.dir("/srv/api");
     let p = path(OsFamily::Posix, "/srv/api");
     assert_eq!(r.hosts.probe(&r.web, &p).await, Ok(()));
@@ -762,21 +762,73 @@ async fn a_folder_is_missing_a_file_unreadable_or_fine() {
     );
 }
 
+/// The folder check as it is sent, up to the quoted path.
+const CHECK: &str = "sh -c 'if cd -- \"$1\" 2>/dev/null; then if test -r .; then echo \
+     tauminus:ok; else echo tauminus:no-read; fi; else echo tauminus:no-search; fi' sh";
+
 #[tokio::test]
 async fn a_folder_that_lists_but_cannot_be_entered_is_unreadable() {
     let r = connected().await;
     r.dir("/srv/noexec");
-    r.reply("cd --", Reply::Out("", 1));
+    r.reply("cd --", Reply::Out("tauminus:no-search\n", 0));
     let out = r
         .hosts
         .probe(&r.web, &path(OsFamily::Posix, "/srv/noexec"))
         .await;
     assert!(matches!(out, Err(FolderProblem::Unreadable(m)) if m.contains("search")));
     let commands = r.conn.commands.lock().unwrap().clone();
-    assert_eq!(
-        commands,
-        ["sh -c 'cd -- \"$1\" && test -r . && pwd' sh '/srv/noexec'"]
+    assert_eq!(commands, [format!("{CHECK} '/srv/noexec'")]);
+}
+
+async fn probe_posix(r: &Rig, p: &str) -> Result<(), FolderProblem> {
+    r.hosts.probe(&r.web, &path(OsFamily::Posix, p)).await
+}
+
+#[tokio::test]
+async fn only_a_marker_the_check_prints_is_a_permission_denial() {
+    // An account restricted to internal-sftp: the shell request is rejected
+    // with a status and a message, while SFTP lists the folder.
+    let r = connected().await;
+    r.dir("/srv/child");
+    r.reply(
+        "cd --",
+        Reply::Out("This service allows sftp connections only.\n", 1),
     );
+    assert_eq!(probe_posix(&r, "/srv/child").await, Ok(()));
+    // A status alone says nothing, even with a marker on it.
+    let r = connected().await;
+    r.dir("/srv/child");
+    r.reply("cd --", Reply::Out("tauminus:no-search\n", 1));
+    assert_eq!(probe_posix(&r, "/srv/child").await, Ok(()));
+    // An unrecognizable result from a script that ran leaves SFTP to decide,
+    // and SFTP can still refuse.
+    let r = connected().await;
+    r.dir("/srv/child");
+    r.reply("cd --", Reply::Out("welcome back\n", 0));
+    assert_eq!(probe_posix(&r, "/srv/child").await, Ok(()));
+    r.conn
+        .sftp
+        .lists
+        .lock()
+        .unwrap()
+        .insert("/srv/child".to_owned(), "Permission denied");
+    assert!(matches!(
+        probe_posix(&r, "/srv/child").await,
+        Err(FolderProblem::Unreadable(why)) if why.contains("Permission denied")
+    ));
+    // The real denials, each from its marker.
+    for (marker, said) in [
+        ("tauminus:no-search\n", "search"),
+        ("tauminus:no-read\n", "read"),
+    ] {
+        let r = connected().await;
+        r.dir("/srv/child");
+        r.reply("cd --", Reply::Out(marker, 0));
+        assert!(matches!(
+            probe_posix(&r, "/srv/child").await,
+            Err(FolderProblem::Unreadable(why)) if why.contains(said)
+        ));
+    }
 }
 
 #[tokio::test]
@@ -796,16 +848,13 @@ async fn an_sftp_only_account_skips_the_enter_check() {
 async fn a_path_with_a_quote_reaches_the_shell_as_one_word() {
     let r = connected().await;
     r.dir("/srv/it's");
-    r.reply("cd --", Reply::Out("", 0));
+    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
     r.hosts
         .probe(&r.web, &path(OsFamily::Posix, "/srv/it's"))
         .await
         .unwrap();
     let commands = r.conn.commands.lock().unwrap().clone();
-    assert_eq!(
-        commands[0],
-        r#"sh -c 'cd -- "$1" && test -r . && pwd' sh '/srv/it'"'"'s'"#
-    );
+    assert_eq!(commands[0], format!(r#"{CHECK} '/srv/it'"'"'s'"#));
 }
 
 #[tokio::test]
@@ -1455,7 +1504,7 @@ impl ProjectStore for MemoryProjects {
 async fn a_project_is_added_on_a_saved_host_end_to_end() {
     let r = connected().await;
     r.dir("/srv/api");
-    r.reply("cd --", Reply::Out("/srv/api\n", 0));
+    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
     r.reply("rev-parse", Reply::Out("/srv/api\n", 0));
     r.reply("symbolic-ref", Reply::Out("main\n", 0));
     let book = Arc::new(
@@ -1552,7 +1601,7 @@ async fn an_add_whose_git_never_answers_still_ends_saved_with_no_git() {
     let r = connected().await;
     r.dir("/srv/api");
     // The folder check passes; both git calls then stall at the channel.
-    r.reply("cd --", Reply::Out("/srv/api\n", 0));
+    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
     // The cd check's channel opens; the two git channels never do.
     r.conn.normal_opens.store(1, Ordering::SeqCst);
     r.conn.set_mode(OpenMode::Stall);
@@ -2185,16 +2234,13 @@ async fn a_command_word_with_a_control_character_is_refused_before_it_is_sent() 
 async fn a_path_ending_in_a_backslash_stays_one_word_in_the_enter_check() {
     let r = connected().await;
     r.dir("/srv/a\\");
-    r.reply("cd --", Reply::Out("", 0));
+    r.reply("cd --", Reply::Out("tauminus:ok\n", 0));
     r.hosts
         .probe(&r.web, &path(OsFamily::Posix, "/srv/a\\"))
         .await
         .unwrap();
     let commands = r.conn.commands.lock().unwrap().clone();
-    assert_eq!(
-        commands[0],
-        r#"sh -c 'cd -- "$1" && test -r . && pwd' sh '/srv/a'\\"#
-    );
+    assert_eq!(commands[0], format!(r"{CHECK} '/srv/a'\\"));
 }
 
 /// Declines every question: a login that needs none still works.

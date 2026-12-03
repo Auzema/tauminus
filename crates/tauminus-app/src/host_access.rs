@@ -82,6 +82,12 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// and the listing is reported incomplete.
 const MAX_LINKS: usize = 256;
 const LINK_STATS: usize = 16;
+/// What the folder check script prints: the folder can be entered and read.
+const CHECK_OK: &str = "tauminus:ok";
+/// What it prints when `cd` into the folder fails.
+const CHECK_NO_SEARCH: &str = "tauminus:no-search";
+/// What it prints when the folder can be entered but not read.
+const CHECK_NO_READ: &str = "tauminus:no-read";
 /// How long a connection this adapter opened stays open without use.
 pub(crate) const HOLD_IDLE: Duration = Duration::from_secs(300);
 
@@ -527,11 +533,19 @@ impl SshHosts {
             // enter, read to list. O(1) whatever the folder holds. SFTP is
             // asked too below: the browser lists through it, and a server
             // can allow the shell and refuse SFTP the folder.
+            //
+            // A denial is taken from what the script prints, never from an
+            // exit status: an account restricted to internal-sftp can have
+            // its shell request rejected with a status while SFTP lists the
+            // folder. The script always exits 0 and prints one marker line
+            // ([`CHECK_OK`], [`CHECK_NO_SEARCH`] or [`CHECK_NO_READ`]); any
+            // other result, or no result, leaves SFTP to decide.
             let command = format!(
-                "sh -c 'cd -- \"$1\" && test -r . && pwd' sh {}",
+                "sh -c 'if cd -- \"$1\" 2>/dev/null; then if test -r .; then echo {CHECK_OK}; \
+                 else echo {CHECK_NO_READ}; fi; else echo {CHECK_NO_SEARCH}; fi' sh {}",
                 sh_quote(path.as_str())
             );
-            match run_command(
+            if let Ok(out) = run_command(
                 &slots,
                 OpenClass::Regular,
                 &connection,
@@ -540,15 +554,21 @@ impl SshHosts {
                 Duration::from_secs(10),
             )
             .await
+                && out.code == Some(0)
             {
-                Ok(out) if out.code == Some(0) => {}
-                Ok(out) if out.code.is_some() => {
-                    return Err(FolderProblem::Unreadable(
-                        "the folder cannot be opened (no read or search permission)".to_owned(),
-                    ));
+                match String::from_utf8_lossy(&out.stdout).trim() {
+                    CHECK_NO_SEARCH => {
+                        return Err(FolderProblem::Unreadable(
+                            "the folder cannot be entered (no search permission)".to_owned(),
+                        ));
+                    }
+                    CHECK_NO_READ => {
+                        return Err(FolderProblem::Unreadable(
+                            "the folder cannot be read (no read permission)".to_owned(),
+                        ));
+                    }
+                    _ => {}
                 }
-                // No commands here (an SFTP-only account): SFTP alone decides.
-                _ => {}
             }
         }
         // Opening the folder for a listing needs read permission. Nothing is
