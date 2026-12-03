@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
-import { layerOpen } from "@/design/focus.ts";
 import type { SettingsClient, SettingView } from "@/ipc/index.ts";
 
 import type { GroupId } from "./catalog.ts";
@@ -50,24 +49,11 @@ export class SettingsController {
   }
 }
 
-/** True for the Settings shortcut: Ctrl+comma, or Command+comma on macOS (ADR 0040, D6). */
-export function isSettingsShortcut(
-  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey">,
-  mac: boolean,
-): boolean {
-  const mod = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-  return mod && !e.shiftKey && !e.altKey && e.key === ",";
-}
-
-const isMac = () => /mac/iu.test(navigator.platform);
-
 export interface SettingsMountProps {
   controller: SettingsController;
   client: SettingsClient;
   hosts: readonly HostChoice[];
   onChange?: (views: readonly SettingView[], host: string | undefined) => void;
-  /** Bind Ctrl+comma here. Turn off when the command layer owns the shortcut. */
-  shortcut?: boolean;
   /** What the Keyboard shortcuts group needs. */
   shortcuts?: ShortcutsSetup;
 }
@@ -78,21 +64,9 @@ export function SettingsMount({
   client,
   hosts,
   onChange,
-  shortcut = true,
   shortcuts,
 }: SettingsMountProps) {
   const request = useSyncExternalStore(controller.subscribe, () => controller.request);
-  const [mac] = useState(isMac);
-  useEffect(() => {
-    if (!shortcut) return undefined;
-    const onKey = (e: KeyboardEvent) => {
-      if (!isSettingsShortcut(e, mac) || layerOpen()) return;
-      e.preventDefault();
-      controller.open();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [controller, mac, shortcut]);
   if (!request) return null;
   return (
     <SettingsDialog

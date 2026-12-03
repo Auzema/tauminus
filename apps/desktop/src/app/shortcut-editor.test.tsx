@@ -86,6 +86,17 @@ describe("a binding recorded in Settings", () => {
 });
 
 describe("the keymap the shell matches", () => {
+  it("opens Settings with the key bound to it and no other", async () => {
+    const settings = fakeSettings();
+    await settings.set("input.keymap", JSON.stringify({ other: { "app.settings": ["f9"] } }));
+    const app = await shell(settings);
+    const screen = await render(<Root shell={app} />);
+    await userEvent.keyboard("{Control>},{/Control}");
+    expect(app.settings.controller.request).toBeUndefined();
+    await userEvent.keyboard("{F9}");
+    await expect.element(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+  });
+
   it("starts with the bindings the store holds", async () => {
     const settings = fakeSettings();
     await settings.set("input.keymap", JSON.stringify({ other: { "tab.new": ["f7"] } }));

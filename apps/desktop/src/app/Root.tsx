@@ -204,7 +204,6 @@ export function Root({ shell }: { shell: AppShell }) {
           client={shell.settings.client}
           hosts={settingsHosts}
           onChange={(views, host) => shell.settings.take(views, host)}
-          shortcut={false}
           shortcuts={{
             platform: shell.platform,
             labelOf: (id) => shell.commands.get(id)?.label ?? id,
