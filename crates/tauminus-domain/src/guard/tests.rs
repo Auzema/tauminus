@@ -1177,6 +1177,27 @@ fn deny_patterns_match_the_command_as_it_runs() {
     }
 }
 
+/// A command another runs, at any word, meets the deny patterns too.
+#[test]
+fn deny_patterns_match_commands_other_commands_run() {
+    for line in [
+        "nsenter -t 1 -m systemctl stop nginx",
+        "runuser -u root -- systemctl stop nginx",
+        "docker exec web systemctl stop nginx",
+        "unshare systemctl stop nginx",
+        "ssh web sudo systemctl --no-block stop nginx",
+    ] {
+        let verdict = allow_and_deny("systemctl *", "systemctl stop *").check(line);
+        assert!(
+            verdict.findings.iter().any(|f| f.rule == Rule::Denied),
+            "{line:?}: {verdict:?}"
+        );
+    }
+    let verdict = allow_and_deny("docker *", "systemctl stop *")
+        .check("docker exec web systemctl status nginx");
+    assert_eq!(verdict.class, VerdictClass::Clean, "{verdict:?}");
+}
+
 #[test]
 fn allow_patterns_skip_commands_fed_their_arguments() {
     let policy = allow_and_deny("rm -rf /tmp/*", "nothing-matches-this");

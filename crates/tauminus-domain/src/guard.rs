@@ -951,7 +951,13 @@ impl Analysis<'_> {
                 } else {
                     words.len()
                 };
-                self.at(command, &words[at..end], depth, scanned && !runs);
+                let words = &words[at..end];
+                // `nsenter -t 1 -m systemctl stop nginx` runs what a deny
+                // pattern for `systemctl stop *` names.
+                if scanned && self.denied_forms(words, false) {
+                    self.flag(Rule::Denied, &join(words));
+                }
+                self.at(command, words, depth, scanned && !runs);
             }
             runs |= word.text == "--" || RUNNERS.contains(&basename(&word.text));
         }
