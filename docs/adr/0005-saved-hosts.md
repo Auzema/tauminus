@@ -27,8 +27,10 @@ A save writes a temporary file with an unguessable name, created exclusively
 (so a planted symlink is not followed), flushes it, renames it over the old
 file, and flushes the directory. A file that does not parse is reported and
 never overwritten. Before writing, the store checks that the file still
-holds what it last read; a change from another window makes the save fail
-and the list reload, instead of the last writer winning.
+holds the version the caller read or wrote last; a change from another
+window makes the save fail and the list reload, instead of the last writer
+winning. The host list's caller keeps that version with its list, so a load
+it could not take in moves neither.
 
 ### Nearest setting wins; the route is one setting
 

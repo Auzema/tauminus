@@ -233,7 +233,12 @@ host id only, so that is safe. When a save loses to another window, this
 window takes the file's list: a revision the file holds above this window's
 stays as the other window gave it, and a revision this window must add goes
 on from the ones it handed out and is saved to the file before any frame
-carries it. A saved revision must be 1 to 2^53 - 1, the same bound no change
+carries it. The window takes the file's list only once that save succeeds:
+it holds its list with the file version that list came from, saves against
+that version, and changes both together. A load, reconciliation or repair
+save that fails leaves both as they were, so the next save conflicts and
+reloads again, and no edit saves over a file this window has not taken in.
+A saved revision must be 1 to 2^53 - 1, the same bound no change
 goes past, so every file a change saves loads again; a host at 2^53 - 1 loads,
 and a change to its policy is refused. For each change the desktop
 sends a `policy` frame and waits up to 5 s for `applied` with that revision. A write
