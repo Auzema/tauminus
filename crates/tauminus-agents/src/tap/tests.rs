@@ -241,6 +241,33 @@ async fn a_gap_queued_by_the_tap_is_sent_once_and_in_order() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn output_the_tap_drops_is_never_copied() {
+    let screens = screens();
+    let (signals, _receiver) = mpsc::channel(64);
+    let tap = screens.open(&HostRef::Local, "demo", size(), signals);
+    // Past the bytes.
+    let chunk = vec![b'x'; 64 * 1024];
+    for _ in 0..4 {
+        tap.offer(chunk.len(), || Message::Output(chunk.clone()));
+    }
+    tap.offer(chunk.len(), || panic!("copied past the bytes"));
+    // A gap is owed and its slot is taken: the next output is dropped too.
+    for _ in 0..QUEUE_MESSAGES {
+        tap.offer(0, || Message::Resize(size()));
+    }
+    tap.offer(1, || panic!("copied with no slot"));
+    // Past the slots, with no loss owed.
+    let screens = self::screens();
+    let (signals, _receiver) = mpsc::channel(64);
+    let tap = screens.open(&HostRef::Local, "demo", size(), signals);
+    for _ in 0..QUEUE_MESSAGES {
+        tap.offer(1, || Message::Output(vec![b'x']));
+    }
+    tap.offer(1, || panic!("copied with no slot"));
+    assert!(tap.shared.lost.load(Ordering::Acquire));
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_tap_never_waits_on_a_stalled_consumer() {
     let screens = screens();
     // Nobody reads the signals; one fits.

@@ -181,9 +181,11 @@ struct PaneTap {
 }
 
 impl PaneTap {
-    /// Queues `message` behind a gap when one is owed, or marks the loss.
-    /// Never waits. O(1) plus the copy of the batch.
-    fn offer(&self, message: Message, bytes: usize) {
+    /// Queues the message `make` builds, of `bytes` output bytes, behind a
+    /// gap when one is owed, or marks the loss. `make` runs only once the
+    /// message has a slot and fits the byte budget, so output that is
+    /// dropped is never copied. Never waits. O(1) plus what `make` costs.
+    fn offer(&self, bytes: usize, make: impl FnOnce() -> Message) {
         let queue = lock(&self.queue);
         // Borrowed: a cloned sender would add a slot to the channel.
         let Some(queue) = queue.as_ref() else {
@@ -203,11 +205,12 @@ impl PaneTap {
             self.lose();
             return;
         }
-        shared.queued.fetch_add(bytes, Ordering::Relaxed);
-        if queue.try_send(message).is_err() {
-            shared.queued.fetch_sub(bytes, Ordering::Relaxed);
+        let Ok(slot) = queue.try_reserve() else {
             self.lose();
-        }
+            return;
+        };
+        shared.queued.fetch_add(bytes, Ordering::Relaxed);
+        slot.send(make());
     }
 
     fn lose(&self) {
@@ -221,12 +224,12 @@ impl OutputTap for PaneTap {
         if bytes.is_empty() {
             return;
         }
-        self.offer(Message::Output(bytes.to_vec()), bytes.len());
+        self.offer(bytes.len(), || Message::Output(bytes.to_vec()));
     }
 
     fn resize(&self, size: TerminalSize) {
         *lock(&self.shared.size) = size;
-        self.offer(Message::Resize(size), 0);
+        self.offer(0, || Message::Resize(size));
     }
 
     /// Closes the queue: the worker reads what is in it and stops.
