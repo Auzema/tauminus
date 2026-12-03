@@ -643,6 +643,32 @@ describe("maximise and restore", () => {
 });
 
 describe("the split ratios in state.db", () => {
+  it("follow splits and closes, and come back at launch", async () => {
+    const store = fakeWorkspace({ storage: localStorage });
+    const { app } = setup();
+    await app.projects.load();
+    await app.restoreWorkspace(store);
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    await split(app, "row");
+    await split(app, "row");
+    const saved = () => {
+      const tree = store.saved?.tabs[0]?.tree;
+      return tree?.kind === "split" ? tree.sizes : undefined;
+    };
+    await expect.poll(saved).toEqual([50, 25, 25]);
+    app.workspace.closePane(tab(app).focused);
+    await expect.poll(saved).toEqual([50, 50]);
+
+    const later = setup().app;
+    await later.projects.load();
+    await later.restoreWorkspace(fakeWorkspace({ storage: localStorage }));
+    expect(sizesOf(later.workspace.getSnapshot().tabs[0]!.root)).toEqual([50, 50]);
+  });
+
   it("are kept per tab and restored at launch, without the maximised pane", async () => {
     const store = fakeWorkspace({ storage: localStorage });
     const { app } = setup();

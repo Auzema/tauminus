@@ -225,6 +225,11 @@ test("dims without a fade when motion is reduced", async ({ page }) => {
     .focusedPane.locator(".terminal-host")
     .evaluate((element) => getComputedStyle(element).transitionDuration);
   expect(fade).toBe("0s");
+  // The size badge appears and goes without a fade too.
+  const badge = await frame(page)
+    .focusedPane.locator(".pane-size")
+    .evaluate((element) => getComputedStyle(element).transitionDuration);
+  expect(badge).toBe("0s");
 });
 
 test.describe("on a touch screen", () => {
