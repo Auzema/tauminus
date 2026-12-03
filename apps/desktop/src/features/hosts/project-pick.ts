@@ -113,6 +113,21 @@ export type ListingResult =
 
 export type Result = Answer | ListingResult;
 
+/**
+ * Whether the host took part in a reply. A relative path, an empty one or bad
+ * syntax is refused before any host call (the backend parses the text first),
+ * and a failed call says nothing about the host: neither may change what is
+ * known about the connection or a folder. Everything else came from the host,
+ * including "not found", "denied", "taken" (which probes first) and a listing.
+ */
+export type Evidence = "host" | "local";
+
+export function evidenceOf(result: Result): Evidence {
+  if ("failed" in result) return "local";
+  if ("view" in result) return result.view.kind === "invalid" ? "local" : "host";
+  return "host";
+}
+
 export type HostChange =
   | { readonly kind: "changed"; readonly host: string | null }
   | { readonly kind: "dropped" }
@@ -372,6 +387,8 @@ function learnt(state: PickState, path: string, answer: Answer, at: number): Pic
 }
 
 function learning(state: PickState, path: string, answer: Answer, at: number): PickState {
+  // A reply the host had no part in changes nothing about the host or a folder.
+  if (evidenceOf(answer) === "local") return state;
   const key = pathKey(path);
   const downAt = state.seen.get("*") ?? -1;
   const denial = problemOf(answer, "unreadable");
@@ -383,7 +400,6 @@ function learning(state: PickState, path: string, answer: Answer, at: number): P
   if (problemOf(answer, "unreachable") !== undefined) {
     return observe({ ...state, dropped: true }, "*");
   }
-  if ("failed" in answer) return state;
   let next = state;
   // Only an ok lifts a denial; any answer from the host lifts a down mark.
   const ok = "view" in answer && answer.view.kind === "ok";

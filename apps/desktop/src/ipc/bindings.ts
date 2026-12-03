@@ -1446,7 +1446,10 @@ export type ParitySpec = "none" | "odd" | "even";
 export type PathCheckView = 
 /**  The folder can be used; `path` is how the host writes it. */
 { kind: "ok"; path: string } | 
-/**  The text is not a path for this host. */
+/**
+ *  The text is not a path for this host. Refused before any host call
+ *  (the text is parsed first), so it says nothing about the host.
+ */
 { kind: "invalid"; reason: PathReason; message: string } | 
 /**  Another project uses the folder. */
 { kind: "taken"; project: ProjectMarkView } | 

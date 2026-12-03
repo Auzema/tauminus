@@ -19,6 +19,7 @@ import { type ProjectView, type ProjectsClient, SessionCommandError } from "@/ip
 
 import { HostsPanel } from "./HostsPanel.tsx";
 import { ProjectDialog, type ProjectDialogMode, TELNET_NO_FOLDERS } from "./ProjectDialog.tsx";
+import { CHECK_DELAY_MS } from "./project-dialog.ts";
 import { hostKey } from "./tree-state.ts";
 
 const shells: AppShell[] = [];
@@ -38,6 +39,8 @@ interface Options {
   down?: boolean;
   /** web's login asks for a password. */
   password?: boolean;
+  /** A second saved host, db, that cannot be reached and whose login asks for a password. */
+  second?: boolean;
   /** Collects the folder each local shell starts in. */
   started?: (string | null)[];
   /** Wraps the projects client, such as to hold its answers. */
@@ -51,6 +54,8 @@ interface Setup {
   projects: FakeProjects;
   web: string;
   telnet: string;
+  /** The second host, when asked for. */
+  db: string;
   api: ProjectView;
 }
 
@@ -62,6 +67,10 @@ async function setup(options: Options = {}): Promise<Setup> {
   const listed = (await hosts.list()).hosts;
   const web = listed.find((h) => h.label === "web")?.id ?? "";
   const telnet = listed.find((h) => h.label === "switch")?.id ?? "";
+  if (options.second) await hosts.saveHost({ label: "db", address: "db.test", tags: [] });
+  const second = options.second
+    ? ((await hosts.list()).hosts.find((h) => h.label === "db")?.id ?? "")
+    : "";
   const root = options.windows ? "C:\\Srv" : "/srv";
   const projects = fakeProjects({
     home: "/home/me",
@@ -73,8 +82,8 @@ async function setup(options: Options = {}): Promise<Setup> {
       { host: web, path: options.windows ? "C:\\Srv\\App" : "/srv/app" },
       ...(options.folders?.(web) ?? []),
     ],
-    hosts: () => [web, telnet],
-    homes: { [web]: root },
+    hosts: () => (second ? [web, telnet, second] : [web, telnet]),
+    homes: { [web]: root, ...(second && { [second]: root }) },
     ...(options.windows && { windowsHosts: [web] }),
     ...(options.blind && { blindHosts: [web] }),
   });
@@ -86,6 +95,10 @@ async function setup(options: Options = {}): Promise<Setup> {
   });
   if (options.down) projects.setReachable(web, false);
   if (options.password) projects.requirePassword(web);
+  if (second) {
+    projects.setReachable(second, false);
+    projects.requirePassword(second);
+  }
   const over = fakeSessionsOver(projects);
   const sessions: typeof over = started
     ? {
@@ -125,7 +138,16 @@ async function setup(options: Options = {}): Promise<Setup> {
   await app.hosts.load();
   await app.restoreWorkspace(fakeWorkspace());
   await Promise.all([app.projects.load(), app.tree.load()]);
-  return { app, projects, web, telnet, api };
+  return { app, projects, web, telnet, db: second, api };
+}
+
+/** A promise that settles when `open` is called. */
+function gated(): { promise: Promise<void>; resolve: () => void } {
+  let done: (() => void) | undefined;
+  const promise = new Promise<void>((settle) => {
+    done = settle;
+  });
+  return { promise, resolve: () => done?.() };
 }
 
 async function open(app: AppShell, mode: ProjectDialogMode, closed: string[] = []) {
@@ -1218,6 +1240,76 @@ describe("ProjectDialog", () => {
     projects.setReachable(web, true);
     await reconnect.click();
     await expect.element(folders("/srv")).toBeVisible();
+  });
+
+  it("keeps the disconnect when a relative path is refused in Change path", async () => {
+    const { app, web, projects, api } = await setup();
+    // The first listing times out, then the host disconnects.
+    projects.setSlow(web, true);
+    await open(app, { kind: "path", project: api });
+    const retry = page.getByRole("button", { name: "Try again" });
+    await expect.element(retry).toBeVisible();
+    projects.setSlow(web, false);
+    projects.setReachable(web, false);
+    await pathField().fill("/srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    const reconnect = page.getByRole("button", { name: "Reconnect" });
+    await expect.element(reconnect).toBeVisible();
+    // A relative path is refused before the host is asked: it says nothing
+    // about the connection, so Reconnect stays.
+    await pathField().fill("srv/app");
+    // Wait for the check of the relative path to be sent and answered.
+    await new Promise((resolve) => setTimeout(resolve, CHECK_DELAY_MS + 200));
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription(/^Cannot check the folder: web is not connected \(/u);
+    await expect.element(reconnect).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    projects.setReachable(web, true);
+    await reconnect.click();
+    await expect.element(page.getByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+  });
+
+  it("lets a login on another host finish when the first host's login ends meanwhile", async () => {
+    const gate = gated();
+    let calls = 0;
+    const { app, web, db, projects } = await setup({
+      second: true,
+      down: true,
+      wrap: (client) => ({
+        ...client,
+        // The first login (web's) answers only when released.
+        connect: async (host, onPrompt) => {
+          calls += 1;
+          if (calls === 1) await gate.promise;
+          return client.connect(host, onPrompt);
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await page.getByRole("button", { name: "Reconnect" }).click();
+    await expect.element(page.getByText("Connecting to web…")).toBeVisible();
+    // Switch to db while web's login is pending, and start db's.
+    await page.getByRole("button", { name: "Host" }).click();
+    await page.getByRole("option", { name: "db" }).click();
+    await expect.element(page.getByText(/^Cannot browse folders on db: /u)).toBeVisible();
+    projects.setReachable(db, true);
+    await page.getByRole("button", { name: "Reconnect" }).click();
+    const password = page.getByLabelText("Password", { exact: true });
+    await expect.element(password).toBeVisible();
+    // web's login ends now. It takes only its own question away.
+    projects.setReachable(web, true);
+    gate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect.element(password).toBeVisible();
+    await password.fill("secret");
+    await userEvent.keyboard("{Enter}");
+    // db's login completed: the answer reached it, and Reconnect is gone.
+    await expect.element(password).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+    expect(projects.prompts()).toEqual([{ kind: "password", endpoint: `ops@${db}` }]);
   });
 
   it("offers Reconnect while the first listing is still loading when the host disconnects", async () => {

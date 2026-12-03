@@ -257,7 +257,8 @@ pub(crate) enum PathReason {
 pub(crate) enum PathCheckView {
     /// The folder can be used; `path` is how the host writes it.
     Ok { path: String },
-    /// The text is not a path for this host.
+    /// The text is not a path for this host. Refused before any host call
+    /// (the text is parsed first), so it says nothing about the host.
     Invalid { reason: PathReason, message: String },
     /// Another project uses the folder.
     Taken { project: ProjectMarkView },

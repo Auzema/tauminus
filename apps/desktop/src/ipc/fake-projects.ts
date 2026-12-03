@@ -514,23 +514,33 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       host = target.host ?? null;
       knownHost(host);
     }
+    const family = familyOf(host);
+    // As the backend: a new folder for a project knows its family already,
+    // so the text is parsed before the host is asked. A new project of a host
+    // asks the host for its family first.
+    const parse = (): { path: string } | PathCheckView => {
+      try {
+        return { path: normalisePath(family, text) };
+      } catch (error) {
+        const message = (error instanceof Error ? error.message : String(error)).replace(
+          /^path: /u,
+          "",
+        );
+        const reason =
+          text === "" ? "empty" : message.includes("absolute") ? "notAbsolute" : "other";
+        return { kind: "invalid", reason, message };
+      }
+    };
+    const early = target.kind === "project" ? parse() : undefined;
+    if (early !== undefined && "kind" in early) return early;
     const cannot = unusable(host);
     if (cannot !== null) {
       const kind = cannot[0] === "timed_out" ? "timedOut" : "unreachable";
       return { kind: "problem", problem: { kind, message: problemMessage(kind) } };
     }
-    const family = familyOf(host);
-    let path: string;
-    try {
-      path = normalisePath(family, text);
-    } catch (error) {
-      const message = (error instanceof Error ? error.message : String(error)).replace(
-        /^path: /u,
-        "",
-      );
-      const reason = text === "" ? "empty" : message.includes("absolute") ? "notAbsolute" : "other";
-      return { kind: "invalid", reason, message };
-    }
+    const parsed = early ?? parse();
+    if ("kind" in parsed) return parsed;
+    const { path } = parsed;
     if (host === null && path.startsWith("\\\\")) {
       return {
         kind: "invalid",

@@ -12,6 +12,7 @@ import {
   type Token,
   canSave,
   deniedFor,
+  evidenceOf,
   initialPick,
   pathKey,
   isCurrent,
@@ -508,5 +509,39 @@ describe("the reducer, over every sequence of up to six events", () => {
     };
     run = send(run, { kind: "reply", token, result: OK("/a") });
     expect(run.state).toBe(before);
+  });
+});
+
+const INVALID: Answer = {
+  view: { kind: "invalid", reason: "notAbsolute", message: "Use a full path" },
+};
+
+describe("a reply the host had no part in (I11)", () => {
+  it("classifies each kind of reply", () => {
+    expect(evidenceOf(INVALID)).toBe("local");
+    expect(evidenceOf({ failed: "boom" })).toBe("local");
+    expect(evidenceOf(OK("/a"))).toBe("host");
+    expect(evidenceOf(DENIED)).toBe("host");
+    expect(evidenceOf(DOWN)).toBe("host");
+    expect(
+      evidenceOf({ view: { kind: "problem", problem: { kind: "missing", message: "" } } }),
+    ).toBe("host");
+    expect(evidenceOf(LISTED)).toBe("host");
+    expect(evidenceOf({ listing: "offline", message: "" })).toBe("host");
+  });
+
+  it("keeps the disconnect when a relative path is refused", () => {
+    let run = start("web", "/a");
+    run = send(run, { kind: "host", change: { kind: "dropped" } });
+    expect(run.state.dropped).toBe(true);
+    run = send(run, { kind: "edit", text: "srv/app" });
+    const check = run.waiting.at(-1);
+    if (check?.kind !== "check") throw new Error("the edit asked for no check");
+    run = send(run, { kind: "fire", token: check.token });
+    run = send(run, { kind: "reply", token: check.token, result: INVALID });
+    expect(run.state.dropped).toBe(true);
+    expect(canSave(run.state)).toBe(false);
+    run = send(run, { kind: "host", change: { kind: "reconnected" } });
+    expect(run.state.dropped).toBe(false);
   });
 });

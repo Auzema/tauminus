@@ -237,10 +237,11 @@ function answer(m: Model, entry: Extract<Entry, { e: "reply" }>): void {
   if (!live) return;
   const here = same(m.text);
   const about = same(req.path);
-  // Whatever it was about, an answer from the host says the host is up.
+  // Whatever it was about, an answer from the host says the host is up. A
+  // refusal before any host call (a relative path) says nothing (I11).
   const reached =
     "kind" in entry
-      ? entry.kind !== "down"
+      ? entry.kind !== "down" && entry.kind !== "invalid"
       : entry.listed === "denied" || entry.listed === "listed";
   if (reached) m.reach.push(req.t);
   if ("kind" in entry && entry.kind === "ok") {

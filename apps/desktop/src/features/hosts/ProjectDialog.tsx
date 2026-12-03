@@ -192,6 +192,14 @@ function noteOf(project: string | undefined, hint: string | null): string | unde
   return project ?? hint ?? undefined;
 }
 
+/** The question an attempt to log in to `host` has open. */
+interface Asking {
+  readonly attempt: number;
+  readonly host: string;
+  readonly prompt: PromptKind;
+  readonly answer: (answer: AnswerSpec) => void;
+}
+
 function FolderDialog({
   shell,
   mode,
@@ -229,13 +237,25 @@ function FolderDialog({
   const errors = errorsAt.at === pick.edit ? errorsAt : NO_ERRORS;
   const formId = useId();
   const hostLabelId = useId();
-  const [prompt, setPrompt] = useState<
-    { readonly prompt: PromptKind; readonly answer: (answer: AnswerSpec) => void } | undefined
-  >();
-  // A login question left open when the dialog closes is declined, so the
-  // login ends instead of waiting for its timeout.
-  const promptOpen = useRef<((answer: AnswerSpec) => void) | undefined>(undefined);
-  useEffect(() => () => promptOpen.current?.({ kind: "cancel" }), []);
+  // Every Reconnect is an attempt: a number from one counter, the host it
+  // logs in to, and the question it has open. A question belongs to its
+  // attempt, so a login that ends takes only its own question away, and the
+  // dialog shows the question of the host it is on. Switching hosts leaves
+  // another host's attempt running (its question waits, parked, until that
+  // host is selected again); a newer attempt on the same host replaces the
+  // older one, which is declined.
+  const attemptCount = useRef(0);
+  const latest = useRef(new Map<string, number>());
+  const [asking, setAsking] = useState<readonly Asking[]>([]);
+  const prompt = asking.find((open) => open.host === host);
+  // Open questions of every attempt, to decline them all when the dialog closes.
+  const openAnswers = useRef(new Map<number, (answer: AnswerSpec) => void>());
+  useEffect(
+    () => () => {
+      for (const respond of openAnswers.current.values()) respond({ kind: "cancel" });
+    },
+    [],
+  );
 
   const saved = hosts.find((h) => h.id === host);
   const hostLabel = host === null ? THIS_COMPUTER : (saved?.label ?? host);
@@ -300,27 +320,46 @@ function FolderDialog({
 
   // Logs in to `to` with its questions shown here; a browse never asks.
   const connect = async (to: string): Promise<void> => {
+    attemptCount.current += 1;
+    const attempt = attemptCount.current;
+    const before = latest.current.get(to);
+    latest.current.set(to, attempt);
+    // The attempt this one replaces is declined, and its login ends.
+    if (before !== undefined) openAnswers.current.get(before)?.({ kind: "cancel" });
+    const mine = () => latest.current.get(to) === attempt;
     try {
       await store.connect(
         to,
         (question, withdrawn) =>
           new Promise<AnswerSpec>((resolve) => {
+            if (!mine()) {
+              resolve({ kind: "cancel" });
+              return;
+            }
             const respond = (reply: AnswerSpec) => {
-              promptOpen.current = undefined;
-              setPrompt(undefined);
+              openAnswers.current.delete(attempt);
+              setAsking((list) => list.filter((open) => open.attempt !== attempt));
               resolve(reply);
             };
-            promptOpen.current = respond;
+            openAnswers.current.set(attempt, respond);
             withdrawn?.addEventListener("abort", () => respond({ kind: "cancel" }), {
               once: true,
             });
-            setPrompt({ prompt: question, answer: respond });
+            setAsking((list) => [
+              ...list.filter((open) => open.attempt !== attempt),
+              { attempt, host: to, prompt: question, answer: respond },
+            ]);
           }),
       );
-      controller.dispatch({ kind: "host", change: { kind: "reconnected" } });
+      // A login that finished after a newer attempt, or after the dialog moved
+      // to another host, says nothing about the host the dialog shows now.
+      if (mine() && controller.snapshot().host === to) {
+        controller.dispatch({ kind: "host", change: { kind: "reconnected" } });
+      }
     } finally {
-      promptOpen.current = undefined;
-      setPrompt(undefined);
+      openAnswers.current.delete(attempt);
+      setAsking((list) => list.filter((open) => open.attempt !== attempt));
+      if (mine()) latest.current.delete(to);
     }
   };
 
@@ -496,7 +535,9 @@ function FolderDialog({
           )}
         </form>
         {/* Outside the form: the prompt has a form of its own. */}
-        {prompt && <PromptDialog prompt={prompt.prompt} onAnswer={prompt.answer} />}
+        {prompt && (
+          <PromptDialog key={prompt.attempt} prompt={prompt.prompt} onAnswer={prompt.answer} />
+        )}
       </div>
     </Dialog>
   );
@@ -555,6 +596,7 @@ function FolderBrowser({
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const asked = useRef(0);
+  const tried = useRef(0);
   const view = listing.kind === "ready" || listing.kind === "loading" ? listing.view : undefined;
 
   const focusRow = (index: number) => {
@@ -635,13 +677,17 @@ function FolderBrowser({
   const reconnect = (at: string | null) => {
     if (host === null || connect === null) return;
     const ask = asked.current;
+    tried.current += 1;
+    const attempt = tried.current;
     setListing({ kind: "offline", at, message: "", connecting: true });
     connect(host).then(
       () => {
-        if (ask === asked.current) go(at);
+        if (ask === asked.current && attempt === tried.current) go(at);
       },
       (failure: unknown) => {
-        if (ask === asked.current) setListing({ kind: "offline", at, message: bare(failure) });
+        if (ask === asked.current && attempt === tried.current) {
+          setListing({ kind: "offline", at, message: bare(failure) });
+        }
       },
     );
   };
