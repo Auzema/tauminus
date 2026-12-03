@@ -179,11 +179,27 @@ pub struct Pattern {
     /// the pattern has no `?`.
     segments: Vec<String>,
     question: bool,
+    /// The basename of the first word when it holds no wildcard, for
+    /// [`Pattern::may_name`].
+    name: Option<String>,
+    /// The pattern starts with `*`.
+    leading: bool,
     /// The pattern split at spaces, for matching word by word.
     words: Vec<Vec<char>>,
 }
 
 impl Pattern {
+    /// Whether the pattern may match a command named `name`: its first word
+    /// is `name` by basename, or holds a wildcard. One that starts with `*`
+    /// counts only when `leading` is set.
+    fn may_name(&self, name: &str, leading: bool) -> bool {
+        if self.leading {
+            leading
+        } else {
+            self.name.as_deref().is_none_or(|first| first == name)
+        }
+    }
+
     /// Whether the pattern's first word is the literal command `name`,
     /// compared by basename: `psql *` names `/usr/bin/psql`.
     fn is_command(&self, name: &str) -> bool {
@@ -235,6 +251,12 @@ impl Pattern {
             chars: text.chars().collect(),
             segments: text.split('*').map(str::to_owned).collect(),
             question: text.contains('?'),
+            name: text
+                .split_whitespace()
+                .next()
+                .filter(|first| !first.contains(['*', '?']))
+                .map(|first| basename(first).to_owned()),
+            leading: text.starts_with('*'),
             words: text
                 .split_whitespace()
                 .map(|w| w.chars().collect())
@@ -682,6 +704,42 @@ impl Analysis<'_> {
             .any(|command| self.policy.deny.iter().any(|p| p.matches(command)))
     }
 
+    /// Whether a deny pattern matches one of the [`DenyForms`] of the
+    /// command `words`. Only patterns that can name the command take part
+    /// ([`Pattern::may_name`]); `leading` admits those that start with `*`,
+    /// which the line's whole text has met already unless `words` is the
+    /// command that runs. The forms' length and their matching count against
+    /// `MAX_MATCH_WORK` before any form is built.
+    fn denied_forms(&mut self, words: &[Word], leading: bool) -> bool {
+        let policy = self.policy;
+        let name = basename(&words[0].text);
+        let patterns: Vec<&Pattern> = policy
+            .deny
+            .iter()
+            .filter(|p| p.may_name(name, leading))
+            .collect();
+        if patterns.is_empty() {
+            return false;
+        }
+        let forms = DenyForms::new(words);
+        let cost = forms
+            .lens()
+            .into_iter()
+            .map(|len| {
+                patterns
+                    .iter()
+                    .map(|p| p.cost(len))
+                    .fold(len, usize::saturating_add)
+            })
+            .fold(0, usize::saturating_add);
+        if !self.charge(cost) {
+            return false;
+        }
+        forms
+            .build()
+            .any(|form| patterns.iter().any(|p| p.matches(&form)))
+    }
+
     /// Counts pattern matching against its budget. False once it is spent.
     fn charge(&mut self, cost: usize) -> bool {
         self.matching = self.matching.saturating_add(cost);
@@ -860,22 +918,16 @@ impl Analysis<'_> {
             let from = join(&words[effective..]);
             // The text as typed, then the command as it runs: its name
             // reduced to the basename, paths resolved, and the options
-            // before its first operand dropped ([`deny_forms`]).
-            let mut texts = vec![from.clone()];
+            // before its first operand dropped ([`DenyForms`]).
+            let mut texts = vec![from.as_str()];
             if effective != start {
-                texts.push(joined.clone());
+                texts.push(joined.as_str());
             }
-            for form in deny_forms(&words[effective..]) {
-                if !texts.contains(&form) {
-                    texts.push(form);
-                }
-            }
-            let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
             // A word only the shell resolves, such as `$x`, may become
             // anything a deny pattern for this command names.
             let unknown = words[effective + 1..].iter().any(Word::opaque)
                 && self.policy.deny.iter().any(|p| p.is_command(&word.text));
-            if unknown || self.denied(&texts) {
+            if unknown || self.denied(&texts) || self.denied_forms(&words[effective..], true) {
                 self.flag(Rule::Denied, &from);
             }
         }
@@ -1357,41 +1409,100 @@ const RUNNERS: &[&str] = &[
 ];
 
 /// The forms of the command `words` that deny patterns match besides the
-/// text as typed, at most three:
+/// text as typed. Each has the name reduced to its basename and each word
+/// with `.`, `..` and repeated `/` resolved: `/usr/bin/psql -c x` is
+/// `psql -c x`, and `rm -rf /tmp//secret` is `rm -rf /tmp/secret`.
 ///
-/// 1. the name reduced to its basename and each word with `.`, `..` and
-///    repeated `/` resolved: `/usr/bin/psql -c x` is `psql -c x`, and
-///    `rm -rf /tmp//secret` is `rm -rf /tmp/secret`;
-/// 2. that form without the options between the name and its first
-///    operand: `systemctl --no-block stop nginx` is `systemctl stop nginx`;
-/// 3. that form without those options and the word after each one, for
-///    options that take a value: `kubectl -n prod delete pod x` is
-///    `kubectl delete pod x`.
+/// 1. All the words, without the first `--` before the first operand:
+///    `rm -- /tmp/x` is `rm /tmp/x`.
+/// 2. One form per word where the operands may start, which drops the
+///    options before it: `systemctl --no-block stop nginx` is
+///    `systemctl stop nginx`. The guard does not know which options take a
+///    value, so each word that is not an option may start the operands, up
+///    to the first one that does not follow an option or a `--`:
+///    `git --no-pager -C /srv/app push x` gives `git /srv/app push x` and
+///    `git push x`.
 ///
-/// Options after the first operand stay, so a deny pattern such as
-/// `systemctl stop *` still matches `systemctl stop --now nginx`. O(L).
-fn deny_forms(words: &[Word]) -> Vec<String> {
-    let name = basename(&words[0].text).to_owned();
-    let rest: Vec<String> = words[1..].iter().map(|w| normalize_path(&w.text)).collect();
-    let option = |w: &String| w.starts_with('-') && w.len() > 1 && w != "--";
-    let lead = rest.iter().take_while(|w| option(w)).count();
-    let form = |words: &[String]| {
-        std::iter::once(name.as_str())
-            .chain(words.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let mut forms = vec![form(&rest)];
-    if lead > 0 {
-        forms.push(form(&rest[lead..]));
-        // Each option takes the next word unless it holds its value.
-        let mut at = 0;
-        while rest.get(at).is_some_and(option) {
-            at += if rest[at].contains('=') { 1 } else { 2 };
+/// Options after the operands start stay, so a deny pattern such as
+/// `systemctl stop *` still matches `systemctl stop --now nginx`. k forms of
+/// O(L) each for k operand starts; [`Analysis::denied_forms`] charges them
+/// before they are built.
+struct DenyForms {
+    name: String,
+    rest: Vec<String>,
+    /// Where each form after the first starts in `rest`.
+    starts: Vec<usize>,
+    /// The `--` the first form leaves out.
+    dashes: Option<usize>,
+}
+
+impl DenyForms {
+    fn new(words: &[Word]) -> Self {
+        let name = basename(&words[0].text).to_owned();
+        let rest: Vec<String> = words[1..].iter().map(|w| normalize_path(&w.text)).collect();
+        let option = |w: &str| w.starts_with('-') && w.len() > 1 && w != "--";
+        let mut starts = Vec::new();
+        let mut dashes = None;
+        for (at, word) in rest.iter().enumerate() {
+            if word == "--" {
+                dashes = Some(at);
+                starts.push(at + 1);
+                break;
+            }
+            if option(word) {
+                continue;
+            }
+            if at > 0 {
+                starts.push(at);
+            }
+            // An option with its value attached (`--machine=web`) does not
+            // take this word.
+            let prev = at.checked_sub(1).map(|p| rest[p].as_str());
+            if !prev.is_some_and(|p| option(p) && !p.contains('=')) {
+                break;
+            }
         }
-        forms.push(form(&rest[at.min(rest.len())..]));
+        Self {
+            name,
+            rest,
+            starts,
+            dashes,
+        }
     }
-    forms
+
+    /// Each form's length in bytes, in the order [`DenyForms::build`]
+    /// gives them. O(L + k).
+    fn lens(&self) -> Vec<usize> {
+        // `after[i]` is the length of " w_i w_i+1 ...".
+        let mut after = vec![0; self.rest.len() + 1];
+        for at in (0..self.rest.len()).rev() {
+            after[at] = after[at + 1] + 1 + self.rest[at].len();
+        }
+        let first = after[0] - self.dashes.map_or(0, |at| 1 + self.rest[at].len());
+        std::iter::once(first)
+            .chain(
+                self.starts
+                    .iter()
+                    .map(move |&at| after[at.min(self.rest.len())]),
+            )
+            .map(|len| self.name.len() + len)
+            .collect()
+    }
+
+    fn build(&self) -> impl Iterator<Item = String> + '_ {
+        let form = |skip: Option<usize>, from: usize| {
+            let mut text = self.name.clone();
+            for (at, word) in self.rest.iter().enumerate().skip(from) {
+                if Some(at) != skip {
+                    text.push(' ');
+                    text.push_str(word);
+                }
+            }
+            text
+        };
+        std::iter::once(form(self.dashes, 0))
+            .chain(self.starts.iter().map(move |&at| form(None, at)))
+    }
 }
 
 /// Coding agents' CLIs, by command or package name.

@@ -1137,6 +1137,20 @@ fn deny_patterns_match_the_command_as_it_runs() {
         ),
         ("kubectl delete *", "kubectl -n prod delete pod api"),
         ("kubectl delete *", "kubectl --context=prod delete pod api"),
+        // Options with a value and flags mixed before the operands.
+        ("systemctl stop *", "systemctl --no-block -H web stop nginx"),
+        ("systemctl stop *", "systemctl -q --machine web stop nginx"),
+        ("systemctl stop *", "systemctl --machine=web -q stop nginx"),
+        (
+            "git push --force*",
+            "git --no-pager -C /srv/app push --force origin main",
+        ),
+        (
+            "docker rm *",
+            "docker -D -H unix:///var/run/docker.sock rm -f db",
+        ),
+        ("rm /tmp/x", "rm -- /tmp/x"),
+        ("rm -rf /tmp/x", "rm -rf -- /tmp/x"),
         // A word only the shell resolves may become what the pattern names.
         ("rm -rf /tmp/secret*", "rm -rf /tmp/$x"),
         ("rm -rf /tmp/secret*", "rm -rf /tmp/se*"),
@@ -1153,6 +1167,7 @@ fn deny_patterns_match_the_command_as_it_runs() {
         ("systemctl stop *", "systemctl --no-block status nginx"),
         ("psql *", "pg_dump -f x.sql"),
         ("psql *", "echo $x"),
+        ("rm /tmp/x", "rm -- /tmp/y /tmp/x"),
     ] {
         let verdict = allow_and_deny("rm -rf /tmp/*", deny).check(line);
         assert!(
