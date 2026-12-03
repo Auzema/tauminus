@@ -340,9 +340,18 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
 - Rules read the title and the last 24 rows that hold text. A screen no rule
   matches, or two rules of the same priority with different reports, yields
   nothing. Evidence goes out only when the outcome changes.
-- When the queue is full the tap drops output. The worker then hears of a
-  gap, starts a blank grid and keeps the rules quiet until the program clears
-  its whole screen.
+- When the queue is full the tap drops output. The worker then sends a gap,
+  starts a blank grid and keeps the rules quiet until the program clears its
+  whole screen (ED 2, ED 0 from the top left, or entering the alternate
+  screen). A partial redraw does not end the silence, since it could match a
+  rule the real screen does not show.
+- Both built-in agents clear their whole screen only when they start and
+  exit, so after a gap mid-session their screen rules stay quiet for the
+  rest of the session. OSC 7501 reports still arrive. The consumer
+  (issue #153) must ask the program to redraw after a gap, with a resize
+  that changes the size and changes it back, or SIGWINCH. Whether that
+  redraw clears the whole screen depends on the agent and is not tested
+  here.
 - Built-in rule sets live in `crates/tauminus-agents/rules/*.toml`, one per
   agent, versioned. A host override replaces one agent's set on that host. A
   set that fails to parse is refused with its line number and the previous
