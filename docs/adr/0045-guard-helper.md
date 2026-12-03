@@ -124,7 +124,10 @@ journal of ADR 0037, and the broker does not change its mode.
   frames: it answers `heartbeat`, applies `policy` and answers `register`, so
   the desktop's 15 s loss timer does not fire. Holding the lock proves no
   other broker uses this name, so the broker then removes a leftover `.sock`,
-  binds a new one and sends `bound`. A lock still held after 16 s makes the
+  binds a new one and sends `bound`. It removes the path only when `lstat`
+  shows a socket of its own user with mode 0600; anything else there, a link
+  included, stays and the broker exits with `folder-unsafe` (amended
+  2026-12-03, issue #165). A lock still held after 16 s makes the
   broker exit with `broker-busy`.
 - Socket: bound under umask 0177, so it has mode 0600 from creation. A path
   longer than the platform's `sun_path` allows (107 bytes on Linux, 103 on
@@ -264,7 +267,7 @@ reconnects."
 | `cancelled` | `id`, `reason` | A held call ended without an answer: policy change, deadline, agent ended, client gone. The desktop closes its dialog with the reason. |
 | `call` | `id`, `revision`, `agent`, `session`, `cwd`, `command`, `findings`, `outcome` (`allowed` or `denied`), `reason` | One record per finished call, for the sealed event of ADR 0038 (`M6-09`). |
 | `probe` | `agent` | The agent's `SessionStart` hook reached the broker. |
-| `spooled` | `epoch`, `records` (at most 1024, all of that epoch), `dropped` (`null` for an older epoch), `upto` | Denials the check wrote to the spool that no `call` record holds. See "The spool of denials made without a broker". |
+| `spooled` | `epoch`, `records` (at most 1024, all of that epoch), `dropped` (`null` for an older epoch), `upto` | Denials the check, or a broker whose queue to the desktop overflowed, wrote to the spool that no `call` record holds. See "The spool of denials made without a broker". |
 | `error` | `code`: `broker-busy`, `folder-unsafe`, `socket-path-too-long`, `protocol-error`, `heartbeat-lost`, `queue-full` or `helper-changed` | Sent once before the broker exits on a failure it can name. |
 
 `id` counts up from 1 for each broker run. An answer travels on the same
@@ -275,7 +278,15 @@ channel closes, the desktop drops every dialog of that host with the reason
 
 Frames to the desktop wait in one queue of at most 64 frames and 4 MiB. A
 frame that does not fit ends the broker with `queue-full`, as a lost link
-does.
+does. From that frame on the broker gives no allow: an allow becomes
+`check-failed`, since its `call` record cannot reach the desktop. The broker
+hands the denial of each `call` record it could not queue to a writer
+thread, an allowed call as `check-failed`, and the writer puts it in the
+spool. The hand-over never waits: the verdict goes out and the socket is
+removed first. The writer's lock wait ends 1 s after the first lost record,
+and shutdown waits for the writer until then at most, so a slow home folder
+delays neither the denial nor the removal of the socket (amended 2026-12-03,
+issue #165).
 
 ### Messages from the check to the broker
 
@@ -428,7 +439,9 @@ what would unblock it. `M6-06` reopens the decision when all three are met.
 A denial the broker never saw cannot reach the desktop as a `call` record.
 The check writes each such denial to its spool. These are every denial the
 check makes itself and every `verdict` deny with `broker-full` or
-`bad-request`, the two reasons the broker gives without a `call` record. The `--spool` path names the
+`bad-request`, the two reasons the broker gives without a `call` record. The
+broker adds the denials whose `call` record did not fit its queue to the
+desktop (see "Messages from the broker to the desktop"). The `--spool` path names the
 data file, `~/.local/state/tauminus/guard-spool/<device>-<host>.jsonl`.
 Beside it sit the counter file `<device>-<host>.seq` and the lock file
 `<device>-<host>.lock`. The broker creates the folder with mode 0700 at
@@ -580,17 +593,18 @@ All deadlines use the monotonic clock.
 
 | Deadline | Value | Who enforces it | On expiry |
 |---|---|---|---|
-| Connect | 2 s | check: from the hook input read to the request written, including the folder and owner checks | deny `connect-timeout` |
+| Connect | 2 s | check: from the hook input read to the request written. The folder and owner checks and the `connect` run in one thread under this deadline, so a slow folder cannot pass it. The window ends 200 ms early, at 1.8 s, so that the check has printed its denial and exited by 2 s | deny `connect-timeout` |
 | Request read | 2 s | broker: from accept to the full request read | the broker writes `verdict` deny `bad-request` and closes; the check spools it (see the `bad-request` row of the failure table) |
 | Evaluation | 3 s | broker: from the request read to the verdict sent or the `held` frame written, queue time and a second evaluation included | deny `check-timeout` |
 | Hold | 300 s | broker: from the `held` frame written | deny `no-answer` |
 | Check total | 310 s | check: from start to the verdict read | deny `no-verdict` |
-| Spool write | 1 s | check: from the deny decision to the record written, the lock wait included | the record is lost uncounted; the check still exits 2 |
+| Spool write | 1 s | check: from the deny decision. The write runs in a thread, and the check stops waiting for it at 1 s, so a hung home folder cannot hold the denial back. A denial made before the verdict was awaited stops waiting at the end of the connect window at the latest, so the check exits by 2 s after the input read whatever the lookup and the spool did. A denial that comes out of the verdict wait (`no-verdict`, and the `broker-full` and `bad-request` verdicts, which the check spools) keeps its own 1 s, however late it arrives | the record is lost uncounted; the check still prints its denial and exits 2 |
 | CLI hook timeout | 330 s | Claude Code, from the hook's `timeout` | the CLI blocks the call (`"onFailure": "block"`, see "Claude Code on a guarded host") |
 | Heartbeat | 5 s | desktop sends `heartbeat` every 5 s | none on its own |
 | Loss | 15 s | broker: no frame from the desktop; desktop: no frame from the broker | broker denies every held call and exits; desktop closes the channel |
 | Policy applied | 5 s | desktop: from the `policy` frame written to `applied` | desktop closes the channel |
 | Spool lock in a drain | 1 s | broker | the drain waits for its next trigger |
+| Helper comparison | 5 s | broker: from the heartbeat that asked for it to the report of the watch thread, which does the `stat`. A report handled at or after 5 s still ends the broker: every deadline runs before the event is handled | exit `helper-changed`, as for a changed binary; checks see the connection close and deny `no-verdict` |
 | Lock wait | 16 s | broker: from `hello` sent to `bound` sent; heartbeats are answered meanwhile | exit `broker-busy` |
 | Broker ready | 20 s | desktop: from the exec to `bound`, `applied` for the first policy and `registered` for the launching agent | launch refused |
 
@@ -693,7 +707,7 @@ failure row above applies. Each is listed with how Tauminus detects it.
 | Case | What happens | Detection |
 |---|---|---|
 | (a) An agent whose launch did not carry the configuration of "Claude Code on a guarded host": it started before its host became guarded, or it was started by typing its command in a pane | Its shell calls run with no check | Such an agent never counts as guarded, and Tauminus offers no launch path on a guarded host without that configuration. An agent this device launched that still runs when its host becomes guarded shows Needs attention with "This agent is not guarded" and offers **End process**. Nothing ends by itself (N1). An agent typed in a pane is checked only on the line that starts it (see "Consequences"). The built-in rule `agent-launch` (amended 2026-12-03, issue #163) flags that line: a command that starts `claude`, `codex`, `gemini`, `aider`, `opencode`, `cursor-agent`, `amp` or `goose`, by name or through `env`, `sudo`, `nohup`, `xargs`, `unshare`, `xvfb-run` and similar wrappers, `npx`, `bunx`, `pnpm dlx`, `npm exec`, `yarn <agent>`, `uvx` or `python -m aider`, options before the runner's subcommand included, and an assignment, `export`, `declare -x`, `read`, `printf -v` or `tmux setenv` of `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. It does not see a launch through a wrapper it does not know, such as `docker exec web claude -p x`, a shell alias or function, or a script run by file name. It applies on both paths, since `Policy::check` gives one verdict for a line wherever it comes from: in a pane it asks before the agent starts, and on the agent path a tool call such as `claude -p --settings '{"disableAllHooks":true}'` or `codex exec --full-auto`, which starts an agent without this launch's configuration, is held for the user. No allow pattern silences it. For a launch with the configuration, the `SessionStart` probe is a health signal. The broker reports `probe` per agent key. The desktop stores the probe state of each agent key (`pending` with the launch time, `seen` or `missing`) in the agent's session record in `state.db` ([ADR 0042](0042-device-state.md#amendment-guard-helper-records)), so a desktop restart keeps it. With no probe 30 s after a launch this desktop made, the state becomes `missing` and the session shows Needs attention with "The guard hook of this agent has not run". A `pending` state older than 30 s found at start becomes `missing` the same way. A `seen` probe proves nothing about later calls; the per-call guarantee comes from the configuration alone. The 30 s is a budget `M6-06` measures. |
-| (b) The helper binary on the host is replaced or edited | A replaced check can allow without asking the broker | The broker records its binary's inode, mtime and SHA-256 at start and reports them in `hello`. It compares inode and mtime at every heartbeat, and a change ends it with `helper-changed`. The desktop compares the reported SHA-256 with the bundled digest. A replacement made and undone between two heartbeats is not seen. |
+| (b) The helper binary on the host is replaced or edited | A replaced check can allow without asking the broker | The broker records its binary's inode, mtime and SHA-256 at start and reports them in `hello`. At a heartbeat, when no comparison is running, it asks a watch thread to compare inode and mtime, so a slow folder cannot stall the broker's loop. The thread reports each comparison. A change, or a comparison that has not reported 5 s after it was asked for, ends the broker with `helper-changed`, before it handles the next frame or request, so a stalled folder cannot leave the broker vouching for a binary it cannot read. The desktop compares the reported SHA-256 with the bundled digest. A replacement made and undone between two heartbeats is not seen. |
 | (c) An agent's shell command writes to the guard, install or spool folders, or to the CLI's settings files | It can remove the hook or replace the helper for later calls | The built-in rule `guard-tamper` (`M6-02`, [ADR 0006](0006-prod-guard.md#the-guard-tamper-rule)) flags a command that names these places after quotes are removed, `.` and `..` are resolved and case is folded, whatever comes before the name: `~`, `$HOME`, `"$HOME"`, an absolute path or a relative one. A glob counts when it could expand to one (`~/.cl*/settings.json`), an assignment counts when its value names one, and a command that changes files counts when it names a folder above one (`mv ~/.local /tmp/x`) or replaces the home folder's contents (`cp -r /tmp/evil/. ~`). Commands that only read, such as `cat` and `ls`, are not flagged. No allow pattern silences the rule. On a `prod` host it asks for the typed host name. A file edit tool goes through the CLI's own supervised approval. The rule does not see: a `cd` followed by a relative path (`cd ~/.local && rm -rf share/tauminus`, or `cd ~ && tar -xf /tmp/evil.tar`), since it tracks no working directory; a path built from a variable set by another command or from a command's output (`$D/tauminus`, `$(echo ~/.claude)`); a glob that matches a leading `.` only with `dotglob` set, or a `**` under `globstar`, which it reads as `*`; an assignment of a folder above a guard place (`D=~/.local; rm -rf "$D"`); names a pipe hands to `xargs` (`echo ~/.claude | xargs rm -rf`); a symbolic link made by an earlier command, which allow patterns do not resolve either; a variable another command exports for a reader (`export GIT_PAGER=...` then `git -C ~/.claude log`), while one set on the reader's own line counts; a reader option outside the ones the rule knows to write (`tree -o`, `less -o`, `rg --pre`); a script run by file name; and a program that writes there without the path on its command line. Detection (a) and (b) catch part of what the rule misses. |
 | (d) Another process of the same OS user attacks the broker: `ptrace`, a write to its stdin through `/proc/<pid>/fd/0` when sshd gives it a pipe, or a forged frame on the socket | It can forge an answer or a policy | Not detected in this EPIC. The guard does not defend against the user's own account. `M11-07` reviews this path. |
 | (e) The check is killed by a signal (the OOM killer, `SIGKILL`) | Claude Code does not list a signal among the failures that `"onFailure": "block"` blocks, so the call may go on unchecked | Not detected: no spool record and no `call` record exist. This case keeps Claude Code unavailable on guarded hosts (item 1 of "What keeps Claude Code unavailable"). |
