@@ -10,11 +10,14 @@
 //! and codex-cli 0.173.0; paths were rewritten to equal-length stand-ins.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tauminus_agents::pane::{PaneScreen, Sequence};
 use tauminus_agents::rules::{MAX_ROWS, Verdict};
 use tauminus_agents::{RuleBook, Screen, Tail};
-use tauminus_domain::agent_status::{InputKind, ScreenReport};
+use tauminus_app::ports::PaneSignal;
+use tauminus_domain::agent_status::{Evidence, HostTime, InputKind, ScreenReport};
 use tauminus_domain::{HostRef, TerminalSize};
 
 const PERMISSION: ScreenReport = ScreenReport::NeedsInput(Some(InputKind::Permission));
@@ -269,4 +272,58 @@ fn evaluation_takes_under_a_millisecond() {
     let bound = Duration::from_millis(if cfg!(debug_assertions) { 20 } else { 1 });
     eprintln!("slowest evaluation: {:?} on {}", slowest.0, slowest.1);
     assert!(slowest.0 < bound, "{slowest:?}");
+}
+
+/// The byte offset a saved screen was captured at.
+fn offset(agent: &str, state: &str) -> usize {
+    let file = std::fs::read_to_string(dir(agent).join(format!("{state}.screen"))).unwrap();
+    file.lines()
+        .next()
+        .and_then(|l| l.strip_prefix("offset: "))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// Pins a known limit: after a gap the rules wait for a full redraw, and
+/// both agents clear their whole screen only when they start and exit. A
+/// gap mid-session silences the screen rules for the rest of it, until the
+/// consumer asks the program to redraw (issue #153).
+#[test]
+fn after_a_gap_mid_session_the_rules_stay_quiet() {
+    let book = RuleBook::built_in();
+    for (agent, before, after) in [
+        ("claude-code", "idle", ["working", "permission", "answered"]),
+        ("codex", "start", ["working", "permission", "answered"]),
+    ] {
+        let rules = book.rules_for(&HostRef::Local, agent).unwrap();
+        let stream = std::fs::read(dir(agent).join("stream.bin")).unwrap();
+        let size = TerminalSize::new(200, 50).unwrap();
+        let mut pane = PaneScreen::new(size, Arc::new(Sequence::new(1)));
+        let mut out = Vec::new();
+        let mut at = offset(agent, before);
+        pane.feed(&stream[..at], HostTime(1), &mut out);
+        let now = tokio::time::Instant::now();
+        assert!(
+            pane.evaluate(now, HostTime(1), Some(&rules)).is_some(),
+            "{agent}"
+        );
+        pane.gap(size);
+        for state in after {
+            let to = offset(agent, state);
+            pane.feed(&stream[at..to], HostTime(1), &mut out);
+            at = to;
+            let found = pane.evaluate(now, HostTime(1), Some(&rules));
+            assert!(
+                !matches!(
+                    found,
+                    Some(PaneSignal::Evidence {
+                        evidence: Evidence::Screen(..),
+                        ..
+                    })
+                ),
+                "{agent}/{state}: {found:?}"
+            );
+        }
+    }
 }
