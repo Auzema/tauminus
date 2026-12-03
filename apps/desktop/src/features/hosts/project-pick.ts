@@ -14,10 +14,17 @@
 //   action    counts every user action (edit, pick, navigate, host change)
 //             and every drop of the host. Only the newest action may select.
 //   round     counts logins made with Reconnect.
-//   verdict   the backend's answer for the current edit, if any.
+//   answers   the answers about the field's folder since it last changed,
+//             each with the clock its request was issued at.
+//   verdict   what the field shows: a mark that still stands (a host down
+//             before a denial), else the answer issued last.
 //   checking  a check for the current edit is out and not answered.
 //   denied    folders a check or listing refused, with the reason (the rows).
 //   dropped   the host is known to be disconnected: Reconnect is offered.
+//   clock     counts requests issued and observations made, so that "issued
+//             after" is a comparison of numbers.
+//   seen      by path key (and "*" for the host), the clock at the newest
+//             denial or unreachable answer observed.
 //
 // EVENTS
 //   edit(text)            the user types in the field.
@@ -34,7 +41,9 @@
 //   row      token.action == action and token.round == round
 //   listing  as a row, and the navigation it belongs to is still pending
 //
-// INVARIANTS (asserted over every sequence of up to 6 events in the tests)
+// INVARIANTS (asserted over every sequence of up to 6 events in
+// project-pick.test.ts, and checked against an independent reference model
+// over every sequence of up to 7 events in project-pick.model.test.ts)
 //   I1  `canSave` holds only when the verdict for the current edit, host and
 //       text is ok, no denial is recorded for the text, no check for it is
 //       pending, and the host is not known to be down.
@@ -53,6 +62,16 @@
 //   I7  `dirty` (unsaved input) changes only with the user's input: an
 //       edit, a selection, or a host change that resets it; never with an
 //       answer, a drop or a reconnect.
+//   I8  Monotone restriction: once a denial or an unreachable answer has
+//       been observed for a path (or for the host), no reply that was
+//       issued earlier (a saved row answer, a listing landing, an older
+//       field check) can lift it. Only a check issued after the observation
+//       and answering ok can. Every request carries the `clock` it was
+//       issued at and every observation is stamped in `seen`.
+//   I9  A reply applies to the field only if its path key equals the
+//       field's path key. A relative path and an absolute one are different
+//       keys, and an answer about a different key never replaces the
+//       field's own verdict or error (a full-path error, not found, ...).
 
 import type { PathCheckView } from "@/ipc/index.ts";
 
@@ -66,6 +85,8 @@ export interface Token {
   readonly edit: number;
   readonly action: number;
   readonly round: number;
+  /** The clock when it was issued: only a request issued after an observation can lift it. */
+  readonly at: number;
   /** A row check or listing for a navigation, not for a pick. */
   readonly open: boolean;
 }
@@ -97,11 +118,19 @@ export type Effect =
   | { readonly kind: "check"; readonly token: Token; readonly debounce: boolean }
   | { readonly kind: "list"; readonly token: Token };
 
+/** An answer about the field's folder, and when the request that gave it was issued. */
+export interface Given {
+  readonly answer: Answer;
+  readonly at: number;
+}
+
 export interface Navigation {
   readonly path: string;
   readonly action: number;
   /** The row check that allowed it, applied when the listing lands. */
   readonly answer: Answer;
+  /** When that row check was issued. */
+  readonly at: number;
 }
 
 export interface PickState {
@@ -113,12 +142,16 @@ export interface PickState {
   /** The user typed or selected something since the host was chosen. */
   readonly dirty: boolean;
   readonly verdict: Answer | undefined;
+  /** The answers about the field's folder since it last changed, with when each request was issued. */
+  readonly answers: readonly Given[];
   readonly checking: boolean;
   readonly denied: ReadonlyMap<string, string>;
   /** The last refusal of a row or a listing, shown as a note until the next action. */
   readonly refusal: { readonly path: string; readonly message: string } | undefined;
   readonly navigating: Navigation | undefined;
   readonly dropped: boolean;
+  readonly clock: number;
+  readonly seen: ReadonlyMap<string, number>;
   readonly alive: boolean;
 }
 
@@ -153,9 +186,19 @@ function fieldCheck(state: PickState, debounce: boolean): Effect {
       edit: state.edit,
       action: state.action,
       round: state.round,
+      at: state.clock,
       open: false,
     },
   };
+}
+
+/** A state that issues a request: the request is stamped with the new clock. */
+const tick = (state: PickState): PickState => ({ ...state, clock: state.clock + 1 });
+
+/** Records a denial (a path key) or a down host ("*") as seen now. */
+function observe(state: PickState, key: string): PickState {
+  const clock = state.clock + 1;
+  return { ...state, clock, seen: new Map(state.seen).set(key, clock) };
 }
 
 export function initialPick(host: string | null, text: string): Step {
@@ -167,14 +210,19 @@ export function initialPick(host: string | null, text: string): Step {
     round: 0,
     dirty: false,
     verdict: undefined,
+    answers: [],
     checking: text.trim() !== "",
     denied: new Map(),
     refusal: undefined,
     navigating: undefined,
     dropped: false,
+    clock: 0,
+    seen: new Map(),
     alive: true,
   };
-  return { state, effects: state.checking ? [fieldCheck(state, true)] : NO_EFFECTS };
+  if (!state.checking) return { state, effects: NO_EFFECTS };
+  const asked = tick(state);
+  return { state: asked, effects: [fieldCheck(asked, true)] };
 }
 
 /** A denial is recorded for the folder in the field, in any of its forms. */
@@ -212,16 +260,13 @@ export function isCurrent(state: PickState, token: Token): boolean {
   );
 }
 
-/** Puts `answer` in the field as the verdict of a new edit, which also ends any older check. */
-function applied(state: PickState, answer: Answer): PickState {
-  return { ...state, edit: state.edit + 1, verdict: answer, checking: false };
-}
-
 /**
  * The one way two paths are compared: what the backend would call the same
  * folder. Repeated and trailing separators and `.` segments do not count;
  * on a Windows path (a drive or a share) neither do case and the kind of
- * separator. `..` is not resolved: the backend refuses it.
+ * separator. `..` is not resolved: the backend refuses it. A path without a
+ * leading separator, drive or share is relative, and never equals an
+ * absolute one.
  */
 export function pathKey(path: string): string {
   const text = path.trim();
@@ -235,7 +280,8 @@ export function pathKey(path: string): string {
     return (share + parts.join("\\")).toLowerCase();
   }
   const parts = text.split("/").filter((part) => part !== "" && part !== ".");
-  return `/${parts.join("/")}`;
+  // A relative path is not the absolute path with the same names.
+  return text.startsWith("/") ? `/${parts.join("/")}` : `rel:${parts.join("/")}`;
 }
 
 /** The path the backend validated for the current verdict, if it did. */
@@ -264,33 +310,80 @@ function withDenied(state: PickState, path: string, message: string | undefined)
 }
 
 /**
- * What an answer about `path` teaches: the denial of the folder, and whether
- * the host is down. A host that cannot be asked is down for every path, so
- * such an answer replaces the field's verdict whatever path it was about,
- * and ends any older check that is still out.
+ * What an accepted answer about `path`, issued at `at`, does to the marks. A
+ * denial or a down host is observed now. A reachable answer lifts a mark
+ * only if it was issued after the mark was seen (I8): a denial only by an
+ * ok, a down mark by any answer from the host. The verdict is `give`n apart.
  */
-function learnt(state: PickState, path: string, answer: Answer): PickState {
-  const next = withDenied(state, path, problemOf(answer, "unreadable"));
-  if (problemOf(answer, "unreachable") !== undefined) {
-    const down: PickState = { ...next, dropped: true };
-    return down.text.trim() === "" ? { ...down, edit: down.edit + 1 } : applied(down, answer);
-  }
-  return "failed" in answer ? next : { ...next, dropped: false };
+function learnt(state: PickState, path: string, answer: Answer, at: number): PickState {
+  return settle(learning(state, path, answer, at));
 }
 
-/** Selects `path`: it becomes the field's text under a new edit, with `answer` as its verdict. */
-function selected(state: PickState, path: string, answer: Answer): PickState {
-  const next = learnt(state, path, answer);
-  return {
-    ...next,
-    text: path,
-    edit: state.edit + 1,
-    dirty: true,
-    verdict: answer,
-    checking: false,
-    refusal: undefined,
-    navigating: undefined,
-  };
+function learning(state: PickState, path: string, answer: Answer, at: number): PickState {
+  const key = pathKey(path);
+  const downAt = state.seen.get("*") ?? -1;
+  const denial = problemOf(answer, "unreadable");
+  if (denial !== undefined) {
+    // The host answered, so a down mark seen before this was issued is stale.
+    const next = observe(withDenied(state, path, denial), key);
+    return at > downAt ? { ...next, dropped: false } : next;
+  }
+  if (problemOf(answer, "unreachable") !== undefined) {
+    return observe({ ...state, dropped: true }, "*");
+  }
+  if ("failed" in answer) return state;
+  let next = state;
+  // Only an ok lifts a denial; any answer from the host lifts a down mark.
+  const ok = "view" in answer && answer.view.kind === "ok";
+  if (ok && at > (state.seen.get(key) ?? -1)) next = withDenied(next, path, undefined);
+  if (at > downAt) next = { ...next, dropped: false };
+  return next;
+}
+
+/** The denial or down mark still standing for `path`, as an answer. */
+function standing(state: PickState, path: string): Answer | undefined {
+  // A host seen down is down for every path, and it is the first thing to say.
+  if (state.dropped) return problem("unreachable", NOT_CONNECTED);
+  const reason = deniedFor(state, path);
+  return reason === undefined ? undefined : problem("unreadable", reason);
+}
+
+/**
+ * What the field shows, from the answers about its folder and the marks:
+ * a mark that still stands first (a host down before a denial), otherwise the
+ * answer whose request was issued last, whatever order they came back in.
+ */
+function settle(state: PickState): PickState {
+  if (state.answers.length === 0 || state.text.trim() === "") return state;
+  const stands = standing(state, state.text);
+  const newest = state.answers.reduce((best, given) => (given.at > best.at ? given : best));
+  const verdict = stands ?? newest.answer;
+  return verdict === state.verdict ? state : { ...state, verdict };
+}
+
+/** Gives the field an accepted answer about its folder, after `learnt`. */
+function give(state: PickState, answer: Answer, at: number): PickState {
+  return settle({ ...state, answers: [...state.answers, { answer, at }], checking: false });
+}
+
+/** Selects `path`: it becomes the field's text under a new edit, with its answer as the verdict. */
+function selected(state: PickState, path: string, answer: Answer, at: number): PickState {
+  const next = learnt(state, path, answer, at);
+  return give(
+    {
+      ...next,
+      text: path,
+      edit: state.edit + 1,
+      dirty: true,
+      verdict: undefined,
+      answers: [],
+      checking: false,
+      refusal: undefined,
+      navigating: undefined,
+    },
+    answer,
+    at,
+  );
 }
 
 export function reducePick(state: PickState, event: PickEvent): Step {
@@ -300,12 +393,13 @@ export function reducePick(state: PickState, event: PickEvent): Step {
       return { state: { ...state, alive: false }, effects: NO_EFFECTS };
     case "edit": {
       const next: PickState = {
-        ...state,
+        ...tick(state),
         text: event.text,
         edit: state.edit + 1,
         action: state.action + 1,
         dirty: true,
         verdict: undefined,
+        answers: [],
         checking: event.text.trim() !== "",
         refusal: undefined,
         navigating: undefined,
@@ -315,7 +409,7 @@ export function reducePick(state: PickState, event: PickEvent): Step {
     case "pick":
     case "navigate": {
       const next: PickState = {
-        ...state,
+        ...tick(state),
         action: state.action + 1,
         refusal: undefined,
         navigating: undefined,
@@ -326,6 +420,7 @@ export function reducePick(state: PickState, event: PickEvent): Step {
         edit: next.edit,
         action: next.action,
         round: next.round,
+        at: next.clock,
         open: event.kind === "navigate",
       };
       return { state: next, effects: [{ kind: "check", token, debounce: false }] };
@@ -347,9 +442,11 @@ function hostChange(state: PickState, change: HostChange): Step {
           host: change.host,
           text: "",
           edit,
+          seen: new Map(),
           dirty: false,
           action: state.action + 1,
           verdict: undefined,
+          answers: [],
           checking: false,
           denied: new Map(),
           refusal: undefined,
@@ -360,25 +457,25 @@ function hostChange(state: PickState, change: HostChange): Step {
       };
     }
     case "dropped": {
-      const ended: PickState = {
-        ...state,
-        action: state.action + 1,
-        navigating: undefined,
-        dropped: true,
-      };
+      const ended: PickState = observe(
+        { ...state, action: state.action + 1, navigating: undefined, dropped: true },
+        "*",
+      );
       const next =
         ended.text.trim() === ""
-          ? { ...ended, edit: ended.edit + 1 }
-          : applied(ended, problem("unreachable", NOT_CONNECTED));
+          ? ended
+          : give(ended, problem("unreachable", NOT_CONNECTED), ended.clock);
       return { state: next, effects: NO_EFFECTS };
     }
     default: {
       const next: PickState = {
-        ...state,
+        ...tick(state),
+        seen: new Map(),
         round: state.round + 1,
         edit: state.edit + 1,
         action: state.action + 1,
         verdict: undefined,
+        answers: [],
         checking: state.text.trim() !== "",
         denied: new Map(),
         refusal: undefined,
@@ -398,11 +495,10 @@ function reply(state: PickState, token: Token, result: Result): Step {
       : { state, effects: NO_EFFECTS };
   }
   switch (token.source) {
-    case "field":
-      return {
-        state: learnt({ ...state, verdict: result, checking: false }, state.text, result),
-        effects: NO_EFFECTS,
-      };
+    case "field": {
+      const known = learnt(state, state.text, result, token.at);
+      return { state: give(known, result, token.at), effects: NO_EFFECTS };
+    }
     case "row":
       return answeredRow(state, token, result);
     default:
@@ -420,11 +516,12 @@ function listed(state: PickState, token: Token, result: ListingResult): Step {
       // listing is stale: the selection has no verdict until it is checked.
       if (problemOf(nav.answer, "unreachable") !== undefined) {
         const next: PickState = {
-          ...state,
+          ...tick(state),
           text: path,
           edit: state.edit + 1,
           dirty: true,
           verdict: undefined,
+          answers: [],
           checking: true,
           refusal: undefined,
           navigating: undefined,
@@ -432,28 +529,33 @@ function listed(state: PickState, token: Token, result: ListingResult): Step {
         };
         return { state: next, effects: [fieldCheck(next, true)] };
       }
-      return { state: selected(state, path, nav.answer), effects: NO_EFFECTS };
+      // The saved row answer cannot lift a denial seen after it was issued.
+      return { state: selected(state, path, nav.answer, nav.at), effects: NO_EFFECTS };
     }
     case "denied": {
-      const marked = withDenied(
-        { ...state, navigating: undefined, refusal: { path, message: result.message } },
-        path,
-        result.message,
-      );
-      const next = isField(state, path)
-        ? applied(marked, problem("unreadable", result.message))
-        : marked;
-      return { state: next, effects: NO_EFFECTS };
-    }
-    case "offline":
+      const answer = problem("unreadable", result.message);
+      const marked: PickState = {
+        ...learnt(state, path, answer, token.at),
+        navigating: undefined,
+        refusal: { path, message: result.message },
+      };
       return {
-        state: learnt(
-          { ...state, navigating: undefined },
-          path,
-          problem("unreachable", result.message),
-        ),
+        state: isField(state, path) ? give(marked, answer, token.at) : marked,
         effects: NO_EFFECTS,
       };
+    }
+    case "offline": {
+      const answer = problem("unreachable", result.message);
+      const marked: PickState = {
+        ...learnt(state, path, answer, token.at),
+        navigating: undefined,
+      };
+      // A host that cannot be asked is down for the field whatever its path.
+      return {
+        state: marked.text.trim() === "" ? marked : give(marked, answer, token.at),
+        effects: NO_EFFECTS,
+      };
+    }
     default:
       return { state: { ...state, navigating: undefined }, effects: NO_EFFECTS };
   }
@@ -463,25 +565,36 @@ function listed(state: PickState, token: Token, result: ListingResult): Step {
 function answeredRow(state: PickState, token: Token, answer: Answer): Step {
   const path = token.path;
   const denial = problemOf(answer, "unreadable");
+  const down = problemOf(answer, "unreachable") !== undefined;
+  // What the answer says about the field's own folder, or about the host.
+  const forField = isField(state, path) || down;
   if (denial !== undefined) {
-    const marked = withDenied(
-      { ...state, navigating: undefined, refusal: { path, message: denial } },
-      path,
-      denial,
-    );
-    return { state: isField(state, path) ? applied(marked, answer) : marked, effects: NO_EFFECTS };
+    const marked: PickState = {
+      ...learnt(state, path, answer, token.at),
+      navigating: undefined,
+      refusal: { path, message: denial },
+    };
+    return {
+      state: forField ? give(marked, answer, token.at) : marked,
+      effects: NO_EFFECTS,
+    };
   }
-  if (!token.open) return { state: selected(state, path, answer), effects: NO_EFFECTS };
+  if (!token.open) return { state: selected(state, path, answer, token.at), effects: NO_EFFECTS };
   // A navigation selects only when its listing lands. A host that cannot be
   // asked is still listed, which shows it offline.
-  const known = learnt(state, path, answer);
-  const next: PickState = { ...known, navigating: { path, action: state.action, answer } };
+  const known = tick(learnt(state, path, answer, token.at));
+  const told = forField && known.text.trim() !== "" ? give(known, answer, token.at) : known;
+  const next: PickState = {
+    ...told,
+    navigating: { path, action: state.action, answer, at: token.at },
+  };
   const listToken: Token = {
     source: "listing",
     path,
     edit: next.edit,
     action: next.action,
     round: next.round,
+    at: next.clock,
     open: true,
   };
   return { state: next, effects: [{ kind: "list", token: listToken }] };

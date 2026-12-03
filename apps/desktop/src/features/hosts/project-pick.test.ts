@@ -293,11 +293,6 @@ function violations(
   // The reducer must not accept what the oracle calls stale, nor let an older
   // ok replace a newer denial or disconnection.
   need(!current || !req || !staleByOracle(before, req), "a stale reply was accepted");
-  need(
-    !(current && req && event.kind === "reply" && isOkResult(event.result)) ||
-      !olderThanBad(before, req),
-    "an older ok answer replaced a newer denial or disconnection",
-  );
   // I1
   need(
     !canSave(now) ||
@@ -332,7 +327,8 @@ function violations(
     need(
       how === undefined ||
         !forField ||
-        summary(now.verdict) === (how === "denied" ? "unreadable" : "unreachable"),
+        summary(now.verdict) === (how === "denied" ? "unreadable" : "unreachable") ||
+        (now.dropped && summary(now.verdict) === "unreachable"),
       "I3 the verdict of the field is not the answer that describes it",
     );
     need(!marksRow || now.denied.has(canon(event.token.path)), "I3 the row was not marked");
@@ -501,7 +497,15 @@ describe("the reducer, over every sequence of up to six events", () => {
       run = send(run, event);
       expect(run.state).toBe(before);
     }
-    const token: Token = { source: "field", path: "/a", edit: 0, action: 0, round: 0, open: false };
+    const token: Token = {
+      source: "field",
+      path: "/a",
+      edit: 0,
+      action: 0,
+      round: 0,
+      at: 0,
+      open: false,
+    };
     run = send(run, { kind: "reply", token, result: OK("/a") });
     expect(run.state).toBe(before);
   });

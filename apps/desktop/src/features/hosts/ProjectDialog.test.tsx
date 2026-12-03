@@ -942,6 +942,74 @@ describe("ProjectDialog", () => {
     expect(closed).toEqual(["closed"]);
   });
 
+  it("keeps the denial the field check reported before the listing landed", async () => {
+    const held = new Map<string, () => void>();
+    let asked = 0;
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        checkPath: async (target, text) => {
+          if (text !== "/srv/app") return client.checkPath(target, text);
+          asked += 1;
+          // The first check is the row's and passes; the field's, a moment
+          // later, finds the permission gone.
+          if (asked === 1) return client.checkPath(target, text);
+          return {
+            kind: "problem",
+            problem: { kind: "unreadable", message: "permission denied (test)" },
+          };
+        },
+        browse: async (host, path) => {
+          const view = await client.browse(host, path);
+          if (path !== "/srv/app") return view;
+          return new Promise<typeof view>((resolve) => held.set(path, () => resolve(view)));
+        },
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await pathField().fill("/srv/app");
+    option("app").element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => held.size).toBe(1);
+    // The field check lands first, with the denial.
+    await expect.element(pathField()).toHaveAccessibleDescription(/permission denied/u);
+    // The listing lands afterwards and does not lift it.
+    held.get("/srv/app")?.();
+    await expect.element(folders("/srv/app")).toBeVisible();
+    await expect.element(add()).toHaveAttribute("aria-disabled", "true");
+    await expect.element(pathField()).toHaveAccessibleDescription(/permission denied/u);
+  });
+
+  it("leaves the full-path error when a row for another folder is refused", async () => {
+    const { app, web } = await setup({
+      wrap: (client) => ({
+        ...client,
+        checkPath: async (target, text) =>
+          text === "/srv/app"
+            ? {
+                kind: "problem",
+                problem: { kind: "unreadable", message: "permission denied (test)" },
+              }
+            : client.checkPath(target, text),
+      }),
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
+    await pathField().fill("srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Use a full path such as /srv/app");
+    const row = option("app");
+    await row.click();
+    await expect.element(row).toHaveAttribute("aria-disabled", "true");
+    // The row is another folder than the relative text in the field.
+    await expect.element(pathField()).toHaveValue("srv/app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Use a full path such as /srv/app");
+  });
+
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
     const { app } = await setup({
       wrap: (client) => ({
