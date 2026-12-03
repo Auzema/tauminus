@@ -357,6 +357,21 @@
     overflow-y: auto;
     animation: tm-pop var(--tm-dur-fast) var(--tm-ease);
   }
+  .tm-menu-heading {
+    min-width: 0;
+    padding: var(--tm-space-2);
+    font-weight: 600;
+  }
+  .tm-menu-group {
+    border-top: 1px solid var(--tm-line);
+    padding: var(--tm-space-1) 0;
+  }
+  .tm-menu-group-label {
+    padding: var(--tm-space-1) var(--tm-space-2);
+    color: var(--tm-muted);
+    font-size: var(--tm-fs-xs);
+    font-weight: 600;
+  }
   .tm-menu-item {
     display: flex;
     align-items: center;

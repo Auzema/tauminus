@@ -9,7 +9,9 @@ import { Power, Settings, StartScreen, TerminalMark } from "@/design/icons.tsx";
 import { layerOpen } from "@/design/focus.ts";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
+import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
 import { displayChord } from "@/features/keymap/keymap.ts";
+import { LOCAL_SETTINGS_HOST } from "@/features/settings-dialog/catalog.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
@@ -78,7 +80,10 @@ export function Root({ shell }: { shell: AppShell }) {
 
   const hostSnapshot = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const settingsHosts = useMemo(
-    () => hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label })),
+    () => [
+      { id: LOCAL_SETTINGS_HOST, name: THIS_COMPUTER },
+      ...hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label })),
+    ],
     [hostSnapshot.view.hosts],
   );
 
@@ -269,14 +274,14 @@ function EmptyState({
   chord,
 }: {
   shell: AppShell;
-  chord: (action: "tab.new" | "ssh.connect" | "palette.open") => string;
+  chord: (action: "tab.newLocal" | "ssh.connect" | "palette.open") => string;
 }) {
   const rows = [
     {
       label: "New local terminal",
       icon: "terminal",
-      hint: chord("tab.new"),
-      run: "tab.new",
+      hint: chord("tab.newLocal"),
+      run: "tab.newLocal",
     },
     {
       label: "Connect to host",

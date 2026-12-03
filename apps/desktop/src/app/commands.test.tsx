@@ -159,14 +159,14 @@ describe("the shell's commands", () => {
     });
     expect(app.commands.run("pane.splitRight").status).toBe("unavailable");
     expect(app.workspace.getSnapshot().tabs).toHaveLength(0);
-    expect(app.commands.run("tab.new")).toEqual({ status: "ran" });
+    expect(app.commands.run("tab.newLocal")).toEqual({ status: "ran" });
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
     expect(app.commands.run("pane.splitRight")).toEqual({ status: "ran" });
   });
 
   it("says why a file view needs a saved host", () => {
     const app = bare();
-    app.commands.run("tab.new");
+    app.commands.run("tab.newLocal");
     expect(app.commands.unavailableReason("files.open")).toMatch(/not available/u);
   });
 

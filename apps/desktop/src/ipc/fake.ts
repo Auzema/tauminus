@@ -123,6 +123,8 @@ class FakeShell implements TerminalSession {
   #asking = false;
   #size: GridSize;
   #ended = false;
+  cwd = "/";
+  program = "bash";
   /** After `integrate`: prompts carry OSC 133 marks, as bash's integration. */
   #marked = false;
 
@@ -204,7 +206,10 @@ class FakeShell implements TerminalSession {
         setTimeout(() => this.#print(`${argument}\r\n${this.#prompt}`), 1000);
         return;
       case "echo":
-        this.#print(`${argument}\r\n`);
+        this.#print(`${argument === '"$0"' ? this.program : argument}\r\n`);
+        break;
+      case "pwd":
+        this.#print(`${this.cwd}\r\n`);
         break;
       case "fail":
         // Reports its exit status as shells with OSC 133 integration do.
@@ -462,8 +467,14 @@ export const fakeTmux: TmuxClient = {
 };
 
 /** Fake sessions that open a local shell in any project. */
-export const fakeSessions: SessionClient = {
-  async open(spec, size, events) {
+export const fakeSessions = {
+  async localShells() {
+    return [
+      { name: "bash", default: true },
+      { name: "sh", default: false },
+    ];
+  },
+  async open(spec: SessionSpec, size: GridSize, events: SessionEvents, cwd?: string) {
     if (spec.kind === "unavailable") {
       throw new SessionCommandError({ code: "not_found", message: spec.message });
     }
@@ -486,6 +497,8 @@ export const fakeSessions: SessionClient = {
     const id = nextId;
     nextId += 1;
     const shell = new FakeShell(id, size, events, banner);
+    if (cwd) shell.cwd = cwd;
+    if (spec.kind === "local" && spec.program) shell.program = spec.program;
     shell.vaultHost =
       (spec.kind === "host" || spec.kind === "ssh") &&
       spec.target.destination.host === "vault.test";
@@ -500,9 +513,10 @@ export const fakeSessions: SessionClient = {
  */
 export function fakeSessionsOver(projects: FakeProjects): SessionClient {
   return {
+    localShells: () => fakeSessions.localShells(),
     async open(spec, size, events) {
-      if (spec.kind === "local") projects.shellFolder(spec.project);
-      return fakeSessions.open(spec, size, events);
+      const cwd = spec.kind === "local" ? projects.shellFolder(spec.project) : undefined;
+      return fakeSessions.open(spec, size, events, cwd ?? undefined);
     },
   };
 }

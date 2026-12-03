@@ -18,7 +18,7 @@
 
 export type Action =
   | "palette.open"
-  | "tab.new"
+  | "tab.newLocal"
   | "tab.close"
   | "tab.next"
   | "tab.previous"
@@ -67,7 +67,7 @@ export type Action =
 
 export const ACTIONS: readonly Action[] = [
   "palette.open",
-  "tab.new",
+  "tab.newLocal",
   "tab.close",
   "tab.next",
   "tab.previous",
@@ -122,7 +122,7 @@ export type Bindings = Partial<Record<Action, readonly string[]>>;
 
 const OTHER: Bindings = {
   "palette.open": ["ctrl+shift+p"],
-  "tab.new": ["ctrl+shift+t"],
+  "tab.newLocal": ["ctrl+shift+t"],
   "tab.close": ["ctrl+shift+w"],
   "tab.next": ["ctrl+tab", "ctrl+pagedown"],
   "tab.previous": ["ctrl+shift+tab", "ctrl+pageup"],
@@ -174,7 +174,7 @@ const OTHER: Bindings = {
 const MAC: Bindings = {
   // Terminals commonly clear the scrollback with Cmd+K; keep that habit.
   "palette.open": ["meta+shift+p"],
-  "tab.new": ["meta+t"],
+  "tab.newLocal": ["meta+t"],
   "tab.close": ["meta+w"],
   "tab.next": ["meta+shift+bracketright", "ctrl+tab"],
   "tab.previous": ["meta+shift+bracketleft", "ctrl+shift+tab"],
@@ -416,7 +416,9 @@ function validOverrides(overrides: unknown, problems: KeymapProblem[]): Bindings
     return {};
   }
   const valid: Bindings = {};
-  for (const [action, value] of Object.entries(overrides)) {
+  for (const [key, value] of Object.entries(overrides)) {
+    if (key === "tab.new" && Object.hasOwn(overrides, "tab.newLocal")) continue;
+    const action = key === "tab.new" ? "tab.newLocal" : key;
     if (!isAction(action)) {
       problems.push({ action, binding: JSON.stringify(value), reason: "unknown action" });
       continue;

@@ -14,7 +14,8 @@ use specta::Type;
 use tauminus_app::ports::{Answer, BoxFuture, ConnectError, Credentials, Prompt, Prompter};
 use tauminus_app::{Forwards, Login, LoginError, SshOpenError, SshSessions};
 use tauminus_domain::{
-    AuthMethod, AuthOptions, Endpoint, HostName, IdentityAgent, Route, SshTarget, UserName,
+    AuthMethod, AuthOptions, Endpoint, HostName, HostRef, IdentityAgent, OsFamily, ProjectId,
+    Route, SshTarget, UserName,
 };
 use tauri::State;
 use tauri::ipc::Channel;
@@ -545,6 +546,11 @@ pub(crate) async fn ssh_open(
     open_target(&ssh, &broker, &target, size, on_output, on_exit, on_prompt).await
 }
 
+#[derive(Debug, Deserialize, Type)]
+pub(crate) struct HostShellSpec {
+    project: Option<String>,
+}
+
 /// Connects to a saved host, with its settings and its groups' applied.
 #[tauri::command]
 #[specta::specta]
@@ -553,19 +559,19 @@ pub(crate) async fn ssh_open(
     reason = "Tauri passes each IPC argument separately"
 )]
 pub(crate) async fn host_connect<R: tauri::Runtime>(
-    // The sync gate and the forwards, past specta's ten arguments.
     app: tauri::AppHandle<R>,
     ssh: State<'_, SshSessions>,
     broker: State<'_, Arc<PromptBroker>>,
     hosts: State<'_, crate::hosts::Hosts>,
-    vault: State<'_, Arc<tauminus_app::vault::Vault>>,
     id: String,
+    shell: Option<HostShellSpec>,
     size: GridSize,
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
     on_prompt: Channel<PromptRequest>,
 ) -> Result<SessionHandle, CommandError> {
     use tauri::Manager as _;
+    let vault = app.state::<Arc<tauminus_app::vault::Vault>>();
     let gate = app.state::<crate::sync::Gate>();
     let forwards = app.state::<Arc<Forwards>>();
     // Before resolving: an edit that moves the host from here on voids
@@ -573,7 +579,28 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
     let mark = tauminus_domain::HostId::parse(&id)
         .ok()
         .map(|host| forwards.host_mark(&host));
-    let login = login(&hosts, &vault, &gate, &id).await?;
+    let mut login = login(&hosts, &vault, &gate, &id).await?;
+    if shell.is_some() {
+        login.target.session.tmux = None;
+    }
+    if let Some(project) = shell.and_then(|shell| shell.project) {
+        let projects = app.state::<crate::projects::ProjectsState>();
+        let project_id = ProjectId::parse(&project).map_err(crate::projects::invalid)?;
+        let project = projects.projects()?.find(&project_id)?;
+        if project.host != HostRef::Saved(login.host.clone()) {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                "This project belongs to another host",
+            ));
+        }
+        if project.path.family() != OsFamily::Posix {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                "Opening an SSH shell in a Windows project needs host shell inventory",
+            ));
+        }
+        login.target.session.folder = Some(project.path);
+    }
     let prompter = prompter(&broker, on_prompt);
     let sink = ChannelSink {
         output: on_output,

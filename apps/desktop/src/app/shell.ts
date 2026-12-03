@@ -103,6 +103,7 @@ const LEGACY_SIDEBAR_KEY = "tauminus.sidebar";
 
 interface ShellState {
   paletteOpen: boolean;
+  tabLauncher: { opener: HTMLElement; place: TabPlace } | undefined;
   /** The sidebar's form and the tree's width, saved per device in `state.db`. */
   sidebar: SidebarLayout;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
@@ -126,7 +127,7 @@ interface ShellState {
   pickedProject: string | undefined;
   /**
    * The saved host whose tabs with no project all closed, so its strip
-   * stays empty and New tab connects to it. `label` is the host's name as
+   * stays empty and Open terminal offers to connect. `label` is the host's name as
    * its panes knew it. Never saved.
    */
   pickedHost: { readonly id: string; readonly label: string | undefined } | undefined;
@@ -254,6 +255,8 @@ export class AppShell {
   /** A connect waiting for the vault to unlock. */
   #afterUnlock: (() => void) | undefined;
   readonly #projects: ProjectsClient | undefined;
+  readonly localShells: SessionClient["localShells"];
+  #tabLauncherButton: HTMLElement | null = null;
   readonly keymap: Keymap;
   readonly platform: Platform;
   readonly #listeners = new Set<() => void>();
@@ -294,6 +297,7 @@ export class AppShell {
     this.#clipboard = options.clipboard;
     this.#history = options.history;
     this.#projects = options.projects;
+    this.localShells = options.sessions.localShells?.bind(options.sessions);
     const { keymap, problems } = buildKeymap(
       defaultBindings(this.platform),
       readOverrides(options.storage),
@@ -339,6 +343,7 @@ export class AppShell {
     this.tmux = options.tmux;
     this.#state = {
       paletteOpen: false,
+      tabLauncher: undefined,
       sidebar: legacySidebar(options.storage),
       frameMode: "wide",
       navSheet: false,
@@ -1581,32 +1586,91 @@ export class AppShell {
     return this.#opened(this.workspace.newTab(placement, spec));
   }
 
-  /**
-   * New tab in the strip's place: a terminal in the shown project, a new
-   * connection for a host's tabs listed with no project, also once the last
-   * of them closed, else a local terminal. Says why when it cannot open
-   * one. O(H + P).
-   */
-  async newTabHere(): Promise<Opened> {
+  setTabLauncherButton(button: HTMLElement | null): void {
+    this.#tabLauncherButton = button;
+  }
+
+  openTabLauncher(opener = this.#tabLauncherButton, project?: ProjectView): void {
+    if (!opener?.isConnected) return;
+    if (this.#state.tabLauncher?.opener === opener) {
+      this.closeTabLauncher(true);
+      return;
+    }
+    const place = project ? { host: project.host, project: project.id } : this.shownPlace();
+    this.#set({ ...this.#state, tabLauncher: { opener, place } });
+  }
+
+  closeTabLauncher(refocus: boolean): void {
+    const launcher = this.#state.tabLauncher;
+    if (!launcher) return;
+    this.#set({ ...this.#state, tabLauncher: undefined });
+    if (refocus) launcher.opener.focus();
+  }
+
+  /** The host and project currently shown in the work area. */
+  shownPlace(): TabPlace {
     const active = this.workspace.activeTab;
-    const { pickedProject: picked, pickedHost } = this.#state;
+    if (active) return this.tabPlace(active);
+    const { pickedProject, pickedHost } = this.#state;
+    const shown = this.projects.getSnapshot().projects.find((p) => p.id === pickedProject);
+    if (shown) return { host: shown.host, project: shown.id };
+    if (pickedHost) {
+      return {
+        host: pickedHost.id,
+        project: null,
+        ...(pickedHost.label === undefined ? {} : { hostLabel: pickedHost.label }),
+      };
+    }
+    return { host: null, project: HOME_PROJECT };
+  }
+
+  /** Terminal sessions that can tell whether a saved host is connected. */
+  hostTerminals(host: string, tabs = this.workspace.getSnapshot().tabs): TerminalController[] {
+    const terminals: TerminalController[] = [];
+    for (const tab of tabs) {
+      for (const id of paneIds(tab.root)) {
+        const terminal = this.workspace.terminal(id);
+        if (terminal && sessionHost(terminal.spec)?.id === host) terminals.push(terminal);
+      }
+    }
+    return terminals;
+  }
+
+  /** The launch action rechecks connection and target even if its menu was already drawn. */
+  launchShell(place: TabPlace, program?: string): Opened {
+    if (place.host === null) {
+      const project = place.project ?? HOME_PROJECT;
+      const spec: SessionSpec = { kind: "local", project, ...(program ? { program } : {}) };
+      return this.#opened(this.workspace.newTab({ ...HOME_TERMINAL, project }, spec));
+    }
+    const host = this.hosts.getSnapshot().view.hosts.find((h) => h.id === place.host);
+    const label = host?.label ?? place.hostLabel ?? "Saved host";
+    const status = launcherConnection(this.hostTerminals(place.host));
+    if (status !== "connected") return this.#say({ ok: false, reason: `${label} is ${status}` });
+    if (!host?.target || host.protocol !== "ssh") {
+      return this.#say({ ok: false, reason: host?.problem ?? "Login shells need SSH" });
+    }
+    const spec: SessionSpec = {
+      kind: "host",
+      hostId: host.id,
+      label,
+      target: host.target,
+      project: place.project,
+    };
+    return place.project === null
+      ? this.connect(spec)
+      : this.#opened(
+          this.workspace.newTab({ ...place, project: place.project, kind: "terminal" }, spec),
+        );
+  }
+
+  /** Opens a terminal from an empty project or saved host view. */
+  async newTabHere(): Promise<Opened> {
+    const place = this.shownPlace();
     const projects = this.projects.getSnapshot().projects;
-    const shown = projects.find((p) => p.id === picked);
-    const place: TabPlace | undefined = active
-      ? this.tabPlace(active)
-      : shown
-        ? { host: shown.host, project: shown.id }
-        : pickedHost && {
-            host: pickedHost.id,
-            project: null,
-            ...(pickedHost.label === undefined ? {} : { hostLabel: pickedHost.label }),
-          };
-    const project =
-      place?.project === null
-        ? undefined
-        : projects.find((p) => p.id === place?.project && p.host === place.host);
+    const project = projects.find((p) => p.id === place.project && p.host === place.host);
     if (project) return this.newTerminalIn(project);
-    if (place && place.project === null && place.host !== null) {
+    if (place.project === null && place.host !== null) {
       const host = this.hosts.getSnapshot().view.hosts.find((h) => h.id === place.host);
       const spec = host ? specFor(host) : "the host was deleted";
       if (typeof spec === "string") {
@@ -1789,7 +1853,10 @@ export class AppShell {
   splitPane(direction: Direction): Opened {
     // The new pane shows beside the others, so a maximised pane gives way.
     if (this.#state.maximized !== undefined) this.#set({ ...this.#state, maximized: undefined });
-    return this.#opened(this.workspace.split(direction));
+    const spec = this.workspace.focusedSpec();
+    const fresh: SessionSpec | undefined =
+      spec?.kind === "local" && spec.program ? { kind: "local", project: spec.project } : undefined;
+    return this.#opened(this.workspace.split(direction, fresh));
   }
 
   #opened(opened: Opened): Opened {
@@ -1920,6 +1987,15 @@ function specFor(host: HostView): SessionSpec | string {
     label: host.label,
     target: host.target,
   };
+}
+
+/** Connection evidence available before host inventory lands. */
+export function launcherConnection(terminals: readonly TerminalController[]): string {
+  const states = new Set(terminals.map((terminal) => terminal.getStatus().kind));
+  if (states.has("running")) return "connected";
+  if (states.has("reconnecting")) return "reconnecting";
+  if (states.has("starting")) return "connecting";
+  return "disconnected";
 }
 
 /** The saved host a pane opened, whatever its protocol. */

@@ -43,6 +43,7 @@ import { displayChord } from "@/features/keymap/keymap.ts";
 import { type Activity, mostUrgent } from "@/features/terminal/controller.ts";
 import type { AppShell } from "@/app/shell.ts";
 
+import { NewTabLauncher } from "./NewTabLauncher.tsx";
 import { paneIds } from "./layout.ts";
 import { type OriginKind, tabOriginOf } from "./origin.ts";
 import { MAX_TAB_NAME_BYTES, type Tab } from "./workspace.ts";
@@ -108,7 +109,7 @@ export function TabStrip({ shell }: TabStripProps) {
     workspace.getSnapshot,
   );
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
-  const { maximized } = useSyncExternalStore(shell.subscribe, shell.getState);
+  const { maximized, tabLauncher } = useSyncExternalStore(shell.subscribe, shell.getState);
   const active = all.find((t) => t.id === activeTabId);
   // Read from `all`, so a change to any tab of the strip renders it again.
   const group = active ? workspace.groupKey(active) : undefined;
@@ -116,6 +117,11 @@ export function TabStrip({ shell }: TabStripProps) {
   const [renaming, setRenaming] = useState<string | undefined>();
   const [dragged, setDragged] = useState<string | undefined>();
   const list = useRef<HTMLDivElement>(null);
+  const newTab = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    shell.setTabLauncherButton(newTab.current);
+    return () => shell.setTabLauncherButton(null);
+  }, [shell]);
 
   // The selected tab stays in view, however far the strip scrolled: when
   // the selection changes, when tabs move or are renamed, when the strip
@@ -160,7 +166,6 @@ export function TabStrip({ shell }: TabStripProps) {
     }
   };
 
-  const newTabHint = shell.keymap.chords("tab.new")[0];
   const splitReason = shell.commands.unavailableReason("pane.splitRight");
   const splitChord = shell.keymap.chords("pane.splitRight")[0];
   return (
@@ -210,10 +215,11 @@ export function TabStrip({ shell }: TabStripProps) {
           size="sm"
           label="New tab"
           icon={<Plus />}
-          {...(newTabHint
-            ? { kbd: `${displayChord(newTabHint, shell.platform)} for a local terminal` }
-            : {})}
-          onClick={() => void shell.newTabHere()}
+          ref={newTab}
+          id="new-tab"
+          aria-haspopup="menu"
+          aria-expanded={tabLauncher?.opener.id === "new-tab"}
+          onClick={(event) => shell.openTabLauncher(event.currentTarget)}
         />
         <IconButton
           size="sm"
@@ -224,6 +230,7 @@ export function TabStrip({ shell }: TabStripProps) {
           onClick={() => shell.commands.run("pane.splitRight")}
         />
       </div>
+      {tabLauncher && <NewTabLauncher shell={shell} launcher={tabLauncher} />}
     </div>
   );
 }

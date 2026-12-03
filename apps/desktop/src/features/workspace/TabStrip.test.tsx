@@ -31,9 +31,9 @@ interface Setup {
 }
 
 /** This computer with Home, and host web with project api; no tab open. */
-async function setup(): Promise<Setup> {
+async function setup(webAddress = "web.test", remotePath = "/srv/api"): Promise<Setup> {
   const hosts = fakeHosts();
-  await hosts.saveHost({ label: "web", address: "web.test", tags: [] });
+  await hosts.saveHost({ label: "web", address: webAddress, tags: [] });
   // The fake signs in to vault.test with the shared vault.
   await hosts.saveHost({ label: "secure", address: "vault.test", tags: [] });
   await hosts.saveHost({ label: "router", address: "10.0.0.1", tags: [], protocol: "telnet" });
@@ -52,11 +52,12 @@ async function setup(): Promise<Setup> {
     home: "/home/me",
     folders: [
       { host: null, path: "/home/me" },
-      { host: saved.id, path: "/srv/api" },
+      { host: saved.id, path: remotePath },
     ],
     hosts: () => [saved.id],
+    windowsHosts: remotePath.startsWith("/") ? [] : [saved.id],
   });
-  await projects.add({ host: saved.id, path: "/srv/api", name: "api" });
+  await projects.add({ host: saved.id, path: remotePath, name: "api" });
   const app = new AppShell({
     sessions: fakeSessionsOver(projects),
     projects,
@@ -688,7 +689,54 @@ describe("TabStrip", () => {
     expect(app.workspace.getSnapshot().tabs[0]?.name).toBeUndefined();
   });
 
-  it("leaves a host picked when its last tab with no project closes, and New tab connects to it", async () => {
+  it("opens the login shell for the selected project of a connected host", async () => {
+    const { app, api } = await setup("vault.test");
+    const vault = sharedFakeVault();
+    if (!vault.unlocked()) await vault.create("correct horse");
+    const existing = connect(app, "web");
+    await show(app);
+    await running(app, existing);
+    app.selectProject(api);
+
+    await page.getByRole("button", { name: "New tab" }).click();
+    const login = page.getByRole("menuitem", { name: "Login shell" });
+    await expect.element(login).toHaveAccessibleDescription("default");
+    await login.click();
+
+    const tab = app.workspace.activeTab!;
+    expect(tab).toMatchObject({ host: api.host, project: api.id });
+    expect(focusedOf(app, tab.id).spec).toMatchObject({
+      kind: "host",
+      hostId: api.host,
+      project: api.id,
+    });
+    await running(app, tab.id);
+    expect(focusedOf(app, existing).getStatus().kind).toBe("running");
+  });
+
+  it("explains why a connected Windows project's login shell is unavailable", async () => {
+    const { app, api } = await setup("vault.test", "C:\\work\\api");
+    const vault = sharedFakeVault();
+    if (!vault.unlocked()) await vault.create("correct horse");
+    const existing = connect(app, "web");
+    await show(app);
+    await running(app, existing);
+    app.selectProject(api);
+
+    await page.getByRole("button", { name: "New tab" }).click();
+    const login = page.getByRole("menuitem", { name: "Login shell" });
+    await expect.element(login).toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(login)
+      .toHaveAccessibleDescription(
+        "Opening a shell in a Windows project needs host shell inventory (M3-04) default",
+      );
+    await userEvent.keyboard("{Enter}");
+    expect(app.workspace.activeTab).toBeUndefined();
+    expect(focusedOf(app, existing).getStatus().kind).toBe("running");
+  });
+
+  it("keeps a disconnected host picked and offers Open terminal to connect again", async () => {
     const { app, home } = await setup();
     open(app, home, 1);
     const web = connect(app, "web");
@@ -705,13 +753,15 @@ describe("TabStrip", () => {
     expect(page.getByText("No open terminals.").query()).toBeNull();
 
     await page.getByRole("button", { name: "New tab" }).click();
-    await expect.poll(() => app.workspace.activeTab?.id).toBeDefined();
-    const again = app.workspace.activeTab!;
-    expect(focusedOf(app, again.id).spec).toMatchObject({ kind: "host", label: "web" });
-    expect(app.getState().pickedHost).toBeUndefined();
+    const login = page.getByRole("menuitem", { name: "Login shell" });
+    await expect.element(login).toHaveAccessibleDescription("web is disconnected default");
+    await userEvent.keyboard("{Escape}");
+    expect(app.workspace.activeTab).toBeUndefined();
 
-    app.workspace.closeTab(again.id);
     await page.getByRole("button", { name: "Open terminal" }).click();
-    expect(focusedOf(app, app.workspace.activeTab!.id).spec).toMatchObject({ kind: "host" });
+    expect(focusedOf(app, app.workspace.activeTab!.id).spec).toMatchObject({
+      kind: "host",
+      label: "web",
+    });
   });
 });

@@ -103,7 +103,7 @@ const missing = (have: unknown, what: string) =>
 export function registerCommands(shell: AppShell): void {
   const { commands: registry, workspace: w, legacy } = shell;
   const add = (
-    id: Action | "app.startScreen" | "app.quit",
+    id: Action | "app.startScreen" | "app.quit" | "tab.new",
     label: string,
     group: CommandGroup,
     keywords: readonly string[],
@@ -163,8 +163,11 @@ export function registerCommands(shell: AppShell): void {
     () => "Quit needs the window lifecycle commands, which this build does not have yet",
   );
 
+  add("tab.new", "New tab", "Tabs", ["launcher", "terminal", "shell"], () =>
+    shell.openTabLauncher(),
+  );
   add(
-    "tab.new",
+    "tab.newLocal",
     "New local terminal",
     "Tabs",
     ["tab", "terminal", "shell", "local"],

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** The twelve groups of spec 22.1-R3, in their fixed order. */
+export const LOCAL_SETTINGS_HOST = "@local";
+
 export const GROUPS = [
   { id: "appearance", label: "Appearance", fills: null },
   { id: "workspace", label: "Workspace & navigation", fills: null },

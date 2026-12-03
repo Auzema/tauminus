@@ -109,7 +109,7 @@ describe("buildKeymap", () => {
       "pane.close": [],
     });
     expect(problems).toEqual([]);
-    expect(keymap.match(event("KeyN", "n", { ctrl: true, alt: true }))).toBe("tab.new");
+    expect(keymap.match(event("KeyN", "n", { ctrl: true, alt: true }))).toBe("tab.newLocal");
     expect(keymap.match(event("KeyT", "T", { ctrl: true, shift: true }))).toBeUndefined();
     expect(keymap.chords("pane.close")).toEqual([]);
   });
@@ -143,7 +143,7 @@ describe("buildKeymap", () => {
       "tab.new": ["ctrl+alt+p"],
     });
     expect(problems).toEqual([
-      { action: "tab.new", binding: "ctrl+alt+p", reason: "already bound to palette.open" },
+      { action: "tab.newLocal", binding: "ctrl+alt+p", reason: "already bound to palette.open" },
     ]);
     expect(keymap.match(event("KeyP", "p", { ctrl: true, alt: true }))).toBe("palette.open");
   });
@@ -153,7 +153,7 @@ describe("buildKeymap", () => {
       "tab.new": ["ctrl+shift+t", "Ctrl+Shift+T"],
     });
     expect(problems).toEqual([]);
-    expect(keymap.chords("tab.new")).toEqual(["ctrl+shift+t"]);
+    expect(keymap.chords("tab.newLocal")).toEqual(["ctrl+shift+t"]);
   });
 
   it("keeps Cmd+K for clearing the scrollback on macOS", () => {

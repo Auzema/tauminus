@@ -130,7 +130,7 @@ describe("Root", () => {
       .element(view.getByRole("contentinfo", { name: "Status bar" }))
       .not.toHaveTextContent("Local shell");
     // Back to a local tab.
-    app.commands.run("tab.new");
+    app.commands.run("tab.newLocal");
     await vi.waitFor(() => expect(bar()).toBe("Local shell"));
   });
 

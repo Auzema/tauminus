@@ -12,7 +12,7 @@ import { BUILTIN_DEFINITIONS, type FakeDefinition, fakeSettings } from "@/ipc/fa
 
 import { SettingsController, SettingsMount } from "./controller.tsx";
 import { SettingsDialog } from "./SettingsDialog.tsx";
-import { CATALOG, type Entry } from "./catalog.ts";
+import { CATALOG, type Entry, LOCAL_SETTINGS_HOST } from "./catalog.ts";
 
 const HOSTS = [
   { id: "h1", name: "dev-box" },
@@ -329,6 +329,31 @@ describe("scope", () => {
     await screen.getByRole("button", { name: "Appearance" }).click();
     await screen.getByRole("button", { name: "Switch to App" }).click();
     await expect.element(screen.getByText("Interface font")).toBeVisible();
+  });
+
+  it("This computer inherits App settings and offers no host overrides", async () => {
+    const client = fakeSettings(undefined, WITH_HOST);
+    const screen = await render(
+      <SettingsDialog
+        client={client}
+        hosts={[{ id: LOCAL_SETTINGS_HOST, name: "This computer" }, ...HOSTS]}
+        catalog={CATALOG_WITH_HOST}
+        group="terminal"
+        host={LOCAL_SETTINGS_HOST}
+        onClose={() => undefined}
+      />,
+    );
+    await expect
+      .element(screen.getByText("Host scope for This computer.", { exact: false }))
+      .toBeVisible();
+    await expect.element(screen.getByText("Scrollback lines")).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Reset overrides" }))
+      .not.toBeInTheDocument();
+    await screen.getByRole("button", { name: "Switch to App" }).click();
+    await screen.getByRole("textbox", { name: "Scrollback lines" }).fill("20000");
+    await screen.getByRole("button", { name: "Apply" }).click();
+    await expect.poll(() => value(client, "terminal.scrollback")).toBe(20000);
   });
 
   it("overrides for a host without touching the App value, and Use app value brings it back", async () => {

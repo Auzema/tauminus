@@ -9,6 +9,7 @@ import {
   type EndpointSpec,
   type ErrorCode,
   type GridSize,
+  type LocalShellView,
   type PaneLaunchSpec,
   type PromptKind,
   type PromptRequest,
@@ -26,6 +27,7 @@ export type {
   EndpointSpec,
   ErrorCode,
   GridSize,
+  LocalShellView,
   PromptKind,
   RouteSpec,
   SshTargetSpec,
@@ -41,9 +43,9 @@ export type {
  */
 export type SessionSpec =
   /** `project` is a project of This computer; `home` is Home. */
-  | { kind: "local"; project: string }
+  | { kind: "local"; project: string; program?: string }
   | { kind: "ssh"; target: SshTargetSpec }
-  | { kind: "host"; hostId: string; label: string; target: SshTargetSpec }
+  | { kind: "host"; hostId: string; label: string; target: SshTargetSpec; project?: string | null }
   /** A saved Telnet host: clear text, no host key, no prompts. */
   | { kind: "telnet"; hostId: string; label: string }
   /** A saved host signed in to over SSH, its terminal carried by Mosh. */
@@ -167,6 +169,7 @@ export interface TerminalSession {
 
 /** Opens terminal sessions. Components depend on this, never on Tauri. */
 export interface SessionClient {
+  localShells?(): Promise<LocalShellView[]>;
   open(spec: SessionSpec, size: GridSize, events: SessionEvents): Promise<TerminalSession>;
 }
 
@@ -189,6 +192,7 @@ async function done(result: CommandResult<null>): Promise<void> {
 const CANCEL: AnswerSpec = { kind: "cancel" };
 
 export const tauriSessions: SessionClient = {
+  localShells: () => unwrap(commands.sessionLocalShells()),
   async open(spec, size, events) {
     const output = new Channel<ArrayBuffer>();
     output.onmessage = (buffer) => events.onOutput(new Uint8Array(buffer));
@@ -205,7 +209,7 @@ export const tauriSessions: SessionClient = {
     } else if (spec.kind === "tmux") {
       opening = openTmux(spec.hostId, size, output, exit, prompts(), events.tmux);
     } else if (spec.kind === "local") {
-      opening = commands.sessionOpen(spec.project, size, output, exit);
+      opening = commands.sessionOpen(spec.project, spec.program ?? null, size, output, exit);
     } else if (spec.kind === "telnet") {
       opening = commands.telnetConnect(spec.hostId, size, output, exit);
     } else if (spec.kind === "serial") {
@@ -215,7 +219,14 @@ export const tauriSessions: SessionClient = {
         spec.kind === "mosh"
           ? commands.moshConnect(spec.hostId, size, output, exit, prompts())
           : spec.kind === "host"
-            ? commands.hostConnect(spec.hostId, size, output, exit, prompts())
+            ? commands.hostConnect(
+                spec.hostId,
+                spec.project === undefined ? null : { project: spec.project },
+                size,
+                output,
+                exit,
+                prompts(),
+              )
             : commands.sshOpen(spec.target, size, output, exit, prompts());
     }
     const id = await unwrap(opening);
@@ -252,7 +263,7 @@ async function openTmux(
   if (opened.status === "error") {
     if (opened.error.code !== "unsupported") return opened;
     tmux?.fellBack(opened.error.message);
-    return commands.hostConnect(hostId, size, output, exit, prompts);
+    return commands.hostConnect(hostId, null, size, output, exit, prompts);
   }
   const [first, ...rest] = opened.data.windows;
   if (!first) {

@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde::Serialize;
+use specta::Type;
 use tauminus_app::{LocalShells, ProjectsError, SessionManager};
 use tauminus_domain::{LocalShell, ProjectError, ProjectId, TerminalSize};
 use tauri::State;
@@ -28,13 +30,14 @@ pub(crate) async fn session_open(
     shells: State<'_, LocalShells>,
     projects: State<'_, ProjectsState>,
     project: String,
+    program: Option<String>,
     size: GridSize,
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
 ) -> Result<SessionHandle, CommandError> {
     let size = TerminalSize::try_from(size)?;
     let project = ProjectId::parse(&project).map_err(invalid)?;
-    let shell = local_shell(&projects, &project).await?;
+    let mut shell = local_shell(&projects, &project).await?;
     let shells = shells.inner().clone();
     let sink = ChannelSink {
         output: on_output,
@@ -42,10 +45,61 @@ pub(crate) async fn session_open(
     };
     // Spawning a process blocks for a fork and exec; keep it off the async
     // worker threads.
-    let id = tauri::async_runtime::spawn_blocking(move || shells.open(&shell, size, sink))
-        .await
-        .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))??;
+    let id = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(program) = program {
+            select_program(&mut shell, &program)?;
+        }
+        shells.open(&shell, size, sink).map_err(CommandError::from)
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))??;
     SessionHandle::try_from(id)
+}
+
+fn select_program(shell: &mut LocalShell, program: &str) -> Result<(), CommandError> {
+    let executable = tauminus_pty::local_shells()
+        .into_iter()
+        .find(|(name, _)| name == program)
+        .and_then(|(_, path)| path)
+        .ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "This shell is no longer available")
+        })?;
+    #[cfg(unix)]
+    shell.env.push(("SHELL".to_owned(), executable.clone()));
+    shell.program = Some(executable);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn choosing_a_program_outside_the_shell_list_is_refused() {
+    let mut shell = LocalShell::default();
+    let error = select_program(&mut shell, "git").unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(shell, LocalShell::default());
+}
+
+#[derive(Debug, Serialize, Type)]
+pub(crate) struct LocalShellView {
+    name: String,
+    default: bool,
+}
+
+/// The default shell and the other known shells executable on This computer.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn session_local_shells() -> Result<Vec<LocalShellView>, CommandError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        tauminus_pty::local_shells()
+            .into_iter()
+            .map(|(name, path)| LocalShellView {
+                name,
+                default: path.is_none(),
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))
 }
 
 /// The shell for `project`: started in its folder. Home opens even when

@@ -61,6 +61,7 @@ use tracing_subscriber::EnvFilter;
 pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
     tauri_specta::Builder::<R>::new().commands(tauri_specta::collect_commands![
         commands::session_open,
+        commands::session_local_shells,
         commands::session_write,
         fill::session_fill_offer,
         fill::session_fill_password,

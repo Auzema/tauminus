@@ -529,6 +529,8 @@ impl Tmux {
 /// What the session asks of the server once connected.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionOptions {
+    /// Stored POSIX folder for a new login shell in a saved project.
+    pub folder: Option<crate::HostPath>,
     /// Lets the server use the local ssh-agent, as `ssh -A`. Anyone with
     /// root on the server can use the agent's keys while connected.
     pub forward_agent: bool,

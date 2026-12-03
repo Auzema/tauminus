@@ -15,7 +15,7 @@ use tauminus_app::ports::{
     BoxFuture, ConnectError, ControlChannel, ForwardHandle, SftpPort, SshConnection,
     TerminalStream, TunnelError,
 };
-use tauminus_domain::{Encoding, Forward, SessionOptions, TerminalSize};
+use tauminus_domain::{Encoding, Forward, HostPath, SessionOptions, TerminalSize};
 use tokio::sync::watch;
 
 use crate::tunnel::Routes;
@@ -129,13 +129,19 @@ impl Connection {
         if self.forward_agent && options.forward_agent {
             channel.agent_forward(false).await.map_err(protocol)?;
         }
-        match &options.tmux {
+        if let Some(folder) = &options.folder {
+            channel
+                .exec(true, project_shell(folder))
+                .await
+                .map_err(protocol)?;
+        } else if let Some(tmux) = &options.tmux {
             // The session survives the connection: the next connect joins it.
-            Some(tmux) => channel
+            channel
                 .exec(true, tmux.command(options.encoding == Encoding::Utf8))
                 .await
-                .map_err(protocol)?,
-            None => channel.request_shell(true).await.map_err(protocol)?,
+                .map_err(protocol)?;
+        } else {
+            channel.request_shell(true).await.map_err(protocol)?;
         }
         Ok(bridge::spawn(channel, self.lease(), options.encoding))
     }
@@ -251,4 +257,37 @@ impl Drop for Alarm {
     fn drop(&mut self) {
         self.0.send_replace(true);
     }
+}
+
+fn project_shell(folder: &HostPath) -> String {
+    let quoted = folder.as_str().replace('\'', "'\\''");
+    format!(r#"sh -c 'cd -- "$1" && exec "${{SHELL:-/bin/sh}}" -l' sh '{quoted}'"#)
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn project_shell_starts_the_login_shell_in_a_folder_with_spaces_and_quotes() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    use tauminus_domain::OsFamily;
+
+    let folder = std::env::temp_dir().join(format!("tauminus {}'s project", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let path = HostPath::parse(OsFamily::Posix, folder.to_str().unwrap()).unwrap();
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", &project_shell(&path)])
+        .env("SHELL", "/bin/sh")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"pwd -P\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let canonical = folder.canonicalize().unwrap();
+    std::fs::remove_dir(folder).unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        canonical.display().to_string()
+    );
 }

@@ -18,7 +18,7 @@ import {
   osPrefersReducedMotion,
   readAppearance,
 } from "./appearance.ts";
-import { CATALOG, type Entry, GROUPS, type GroupId } from "./catalog.ts";
+import { CATALOG, type Entry, GROUPS, type GroupId, LOCAL_SETTINGS_HOST } from "./catalog.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
 import { SettingRow } from "./SettingRow.tsx";
 import { runSettled } from "./write.ts";
@@ -117,6 +117,7 @@ export function SettingsDialog({
 }: SettingsDialogProps) {
   const [group, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
   const [hostId, setHostId] = useState<string | undefined>(initialHost);
+  const isLocalScope = hostId === LOCAL_SETTINGS_HOST;
   const [query, setQuery] = useState("");
   const [loaded, setLoaded] = useState<{ host: string | undefined; list: SettingView[] }>();
   const [failed, setFailed] = useState<{ host: string | undefined; why: string }>();
@@ -218,7 +219,8 @@ export function SettingsDialog({
       setLoaded({ host: hostId, list: next });
     };
     const startedAt = revisions.current.get(hostId ?? "") ?? 0;
-    client.list(hostId).then(
+    const read = () => client.list(isLocalScope ? undefined : hostId);
+    read().then(
       (list) => {
         if (newest.current !== mine) return;
         if ((revisions.current.get(hostId ?? "") ?? 0) === startedAt) {
@@ -227,7 +229,7 @@ export function SettingsDialog({
         }
         // A write was taken in since this read began, so the list may be older than the store.
         // Read again behind the writes still queued, which cannot overlap it.
-        queued(chain, () => client.list(hostId)).then(
+        queued(chain, read).then(
           (fresh) => {
             if (newest.current === mine) show(fresh);
           },
@@ -243,7 +245,7 @@ export function SettingsDialog({
     return () => {
       newest.current = undefined;
     };
-  }, [client, hostId, attempt, inflight, live, newest, revisions, chain]);
+  }, [client, isLocalScope, hostId, attempt, inflight, live, newest, revisions, chain]);
 
   const host = hostId === undefined ? undefined : hosts.find((h) => h.id === hostId);
   const hostScope = host && hostId !== undefined ? { id: hostId, name: host.name } : undefined;
@@ -251,6 +253,7 @@ export function SettingsDialog({
 
   /** Whether the entry can take a value in this scope. */
   const scopable = (entry: Entry): boolean => {
+    if (isLocalScope) return false;
     if (hostId === undefined) return true;
     return byId.get(entry.id)?.host === true;
   };
@@ -566,9 +569,11 @@ export function SettingsDialog({
           <div>
             <h2>{groupLabel(group)}</h2>
             <p>
-              {hostScope
-                ? `Host scope for ${hostScope.name}. Rows marked Inherited use the App value.`
-                : "App scope. Hosts inherit these values unless they override them."}
+              {isLocalScope
+                ? "Host scope for This computer. Uses App settings."
+                : hostScope
+                  ? `Host scope for ${hostScope.name}. Rows marked Inherited use the App value.`
+                  : "App scope. Hosts inherit these values unless they override them."}
             </p>
           </div>
           {all.length > 0 && listed.length > 0 ? (

@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 
 import { cx, uniqueKeys } from "./cx.ts";
 import { composing, LAYER_ATTR } from "./focus.ts";
-import { clampToWindow } from "./position.ts";
+import { clampToWindow, placeConstrained } from "./position.ts";
 import { describedBy } from "./reason.tsx";
 
 export interface MenuItem {
@@ -31,17 +31,28 @@ export interface MenuItem {
 }
 export type MenuEntry = MenuItem | "sep";
 
+export interface MenuGroup {
+  label: string;
+  items: readonly MenuItem[];
+}
+
 export interface MenuProps {
   x: number;
   y: number;
   label: string;
-  items: readonly MenuEntry[];
+  items?: readonly MenuEntry[];
+  groups?: readonly MenuGroup[];
+  heading?: ReactNode;
+  focusDisabled?: boolean;
+  anchored?: boolean;
+  refocusOnOutside?: boolean;
   /** `refocus` is true when focus should go back to the element that opened it. */
   onClose: (refocus: boolean) => void;
   /** The element that opened the menu. A press on it is not "outside": the opener toggles the menu. */
   opener?: HTMLElement;
 }
 
+const EMPTY_ITEMS: readonly MenuEntry[] = [];
 const ITEM = '[role="menuitem"]:not([aria-disabled="true"])';
 
 /**
@@ -50,37 +61,66 @@ const ITEM = '[role="menuitem"]:not([aria-disabled="true"])';
  * list and shows its reason; a menu with no available item takes focus
  * itself, so Escape still closes it. The box is clamped 8 px inside the window.
  */
-export function Menu({ x, y, label, items, onClose, opener }: MenuProps) {
+export function Menu({
+  x,
+  y,
+  label,
+  items = EMPTY_ITEMS,
+  groups,
+  heading,
+  focusDisabled = false,
+  anchored = false,
+  refocusOnOutside = false,
+  onClose,
+  opener,
+}: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const baseId = useId();
-  const keys = uniqueKeys(items.map((it) => (it === "sep" ? "\u0000sep" : it.label)));
+  const selector = focusDisabled ? '[role="menuitem"]' : ITEM;
+  const rows = groups?.flatMap((group) => group.items) ?? items;
+  const keys = uniqueKeys(rows.map((it) => (it === "sep" ? "\u0000sep" : it.label)));
 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     // Cut to the window so a long menu scrolls instead of overflowing it.
+    el.style.left = "0";
     el.style.maxHeight = `${window.innerHeight - 16}px`;
     // The used size keeps its fraction of a pixel, which offsetWidth rounds away
     // (text is fractionally wide on some platforms), and ignores the pop-in
     // transform, which getBoundingClientRect would include.
     const used = getComputedStyle(el);
-    const at = clampToWindow(
-      x,
-      y,
-      { w: parseFloat(used.width), h: parseFloat(used.height) },
-      { w: window.innerWidth, h: window.innerHeight },
-    );
-    el.style.left = `${at.left}px`;
-    el.style.top = `${at.top}px`;
+    const size = { w: parseFloat(used.width), h: parseFloat(used.height) };
+    const viewport = { w: window.innerWidth, h: window.innerHeight };
+    const anchor = anchored ? opener?.getBoundingClientRect() : undefined;
+    const at = anchor
+      ? placeConstrained(
+          {
+            left: anchor.right - size.w,
+            right: anchor.right,
+            top: anchor.top,
+            bottom: anchor.bottom,
+          },
+          size,
+          viewport,
+        )
+      : undefined;
+    const { left, top } = at ?? clampToWindow(x, y, size, viewport);
+    if (at) el.style.maxHeight = `${at.maxHeight}px`;
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
     el.style.visibility = "visible";
-    (el.querySelector<HTMLElement>(ITEM) ?? el).focus();
-  }, [x, y]);
+    if (!el.contains(document.activeElement)) {
+      (el.querySelector<HTMLElement>(selector) ?? el).focus();
+    }
+  });
 
   useEffect(() => {
     const away = (e: PointerEvent) => {
       const t = e.target;
       if (t instanceof Node && (ref.current?.contains(t) || opener?.contains(t))) return;
-      onClose(false);
+      if (refocusOnOutside) e.preventDefault();
+      onClose(refocusOnOutside);
     };
     const blur = () => onClose(false);
     document.addEventListener("pointerdown", away);
@@ -91,11 +131,11 @@ export function Menu({ x, y, label, items, onClose, opener }: MenuProps) {
       window.removeEventListener("resize", blur);
       window.removeEventListener("blur", blur);
     };
-  }, [onClose, opener]);
+  }, [onClose, opener, refocusOnOutside]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (composing(e.nativeEvent)) return;
-    const els = Array.from(ref.current?.querySelectorAll<HTMLElement>(ITEM) ?? []);
+    const els = Array.from(ref.current?.querySelectorAll<HTMLElement>(selector) ?? []);
     const i = els.findIndex((el) => el === document.activeElement);
     const move = (to: number) => {
       e.preventDefault();
@@ -112,12 +152,52 @@ export function Menu({ x, y, label, items, onClose, opener }: MenuProps) {
     else if (e.key === "Tab") onClose(true);
   };
 
+  const row = (it: MenuEntry, i: number) => {
+    if (it === "sep") {
+      // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- a separator has no label
+      return <div key={keys[i]} className="tm-menu-sep" role="separator" />;
+    }
+    const off = !it.run;
+    const reason = off ? it.reason : undefined;
+    return (
+      <button
+        key={keys[i]}
+        type="button"
+        role="menuitem"
+        className={cx("tm-menu-item", it.danger && "tm-menu-danger")}
+        aria-disabled={off || undefined}
+        aria-labelledby={`${baseId}-l${i}`}
+        aria-describedby={describedBy(
+          reason ? `${baseId}-${i}` : undefined,
+          it.hint ? `${baseId}-h${i}` : undefined,
+        )}
+        tabIndex={-1}
+        data-reason={it.reason}
+        onClick={() => {
+          if (off) return;
+          onClose(true);
+          it.run?.();
+        }}
+      >
+        {it.icon}
+        <span id={`${baseId}-l${i}`}>{it.label}</span>
+        {reason || it.hint ? (
+          <span className="tm-menu-note">
+            {reason ? <small id={`${baseId}-${i}`}>{reason}</small> : null}
+            {it.hint ? <small id={`${baseId}-h${i}`}>{it.hint}</small> : null}
+          </span>
+        ) : null}
+      </button>
+    );
+  };
+
   return createPortal(
     <div
       ref={ref}
       className="tm-menu"
       role="menu"
       aria-label={label}
+      aria-describedby={heading ? `${baseId}-heading` : undefined}
       tabIndex={-1}
       // Measured at 0,0 first: a box placed at a far x would shrink to its
       // minimum width and be clamped using that width.
@@ -125,44 +205,21 @@ export function Menu({ x, y, label, items, onClose, opener }: MenuProps) {
       {...{ [LAYER_ATTR]: "" }}
       onKeyDown={onKeyDown}
     >
-      {items.map((it, i) => {
-        if (it === "sep") {
-          // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- a separator has no label
-          return <div key={keys[i]} className="tm-menu-sep" role="separator" />;
-        }
-        const off = !it.run;
-        const reason = off ? it.reason : undefined;
-        return (
-          <button
-            key={keys[i]}
-            type="button"
-            role="menuitem"
-            className={cx("tm-menu-item", it.danger && "tm-menu-danger")}
-            aria-disabled={off || undefined}
-            aria-labelledby={`${baseId}-l${i}`}
-            aria-describedby={describedBy(
-              reason ? `${baseId}-${i}` : undefined,
-              it.hint ? `${baseId}-h${i}` : undefined,
-            )}
-            tabIndex={-1}
-            data-reason={it.reason}
-            onClick={() => {
-              if (off) return;
-              onClose(true);
-              it.run?.();
-            }}
-          >
-            {it.icon}
-            <span id={`${baseId}-l${i}`}>{it.label}</span>
-            {reason || it.hint ? (
-              <span className="tm-menu-note">
-                {reason ? <small id={`${baseId}-${i}`}>{reason}</small> : null}
-                {it.hint ? <small id={`${baseId}-h${i}`}>{it.hint}</small> : null}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
+      {heading && (
+        <div id={`${baseId}-heading`} className="tm-menu-heading">
+          {heading}
+        </div>
+      )}
+      {groups
+        ? groups.map((group) => (
+            <div key={group.label} role="group" aria-label={group.label} className="tm-menu-group">
+              <div className="tm-menu-group-label" aria-hidden="true">
+                {group.label}
+              </div>
+              {group.items.map((it) => row(it, rows.indexOf(it)))}
+            </div>
+          ))
+        : items.map(row)}
     </div>,
     document.body,
   );

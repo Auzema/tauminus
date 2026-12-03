@@ -15,7 +15,9 @@ export const commands = {
 	 *  fires once when the shell ends. Home opens the default shell when the
 	 *  projects cannot be read or no home folder is known.
 	 */
-	sessionOpen: (project: string, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("session_open", { project, size, onOutput, onExit })),
+	sessionOpen: (project: string, program: string | null, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("session_open", { project, program, size, onOutput, onExit })),
+	/**  The default shell and the other known shells executable on This computer. */
+	sessionLocalShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("session_local_shells")),
 	/**  Sends text input: keystrokes, paste, or terminal replies. */
 	sessionWrite: (id: SessionHandle, data: string) => typedError<null, CommandError>(__TAURI_INVOKE("session_write", { id, data })),
 	/**
@@ -318,7 +320,9 @@ export const commands = {
 	 */
 	updateInstall: (onProgress: Channel<number>) => typedError<null, CommandError>(__TAURI_INVOKE("update_install", { onProgress })),
 	/**  Connects to a saved host, with its settings and its groups' applied. */
-	hostConnect: (id: string, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("host_connect", { id, size, onOutput, onExit, onPrompt })),
+	hostConnect: (id: string, shell: {
+	project: string | null,
+} | null, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("host_connect", { id, shell, size, onOutput, onExit, onPrompt })),
 	/**
 	 *  Starts a saved rule, reusing a live connection to its host or logging
 	 *  in, with any question on `on_prompt`. Returns the port listening. A
@@ -1049,6 +1053,10 @@ export type HostInput = {
 	protocol?: ProtocolSpec,
 };
 
+export type HostShellSpec = {
+	project: string | null,
+};
+
 export type HostView = {
 	id: string,
 	label: string,
@@ -1221,6 +1229,11 @@ export type LoadedWorkspaceView = {
 	 *  are and drops the others.
 	 */
 	failedTabs: FailedTabView[],
+};
+
+export type LocalShellView = {
+	name: string,
+	default: boolean,
 };
 
 /**

@@ -358,7 +358,7 @@ impl Projects {
         Ok(self.git(&project.host, &project.path).await)
     }
 
-    fn find(&self, id: &ProjectId) -> Result<Project, ProjectsError> {
+    pub fn find(&self, id: &ProjectId) -> Result<Project, ProjectsError> {
         if let Some(home) = self.home.as_ref().filter(|_| id.is_home()) {
             return Ok(home.clone());
         }
