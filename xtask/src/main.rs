@@ -483,9 +483,9 @@ mod tests {
 
     #[test]
     fn an_adapter_missing_from_the_table_must_be_added_to_adr_0003_first() {
-        let found = adapter_violations(&adapters(&[], &["tauminus-forge"]));
+        let found = adapter_violations(&adapters(&[], &["tauminus-newcomer"]));
         assert_eq!(found.len(), 1);
-        assert!(found[0].starts_with("tauminus-forge is not in the adapter table"));
+        assert!(found[0].starts_with("tauminus-newcomer is not in the adapter table"));
         assert!(found[0].contains("ADR 0003"));
     }
 
