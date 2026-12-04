@@ -2930,3 +2930,101 @@ async fn every_probe_group_of_both_families_passes_every_layer_to_the_wire() {
 }
 
 mod install;
+
+/// The tmux scan script of `tauminus-runtime`, the file the adapter compiles in.
+const TMUX_SCAN_SCRIPT: &str = include_str!("../../../tauminus-runtime/src/tmux/scan.sh");
+
+/// Unix only: runs `command` under `shell` with tmux sockets in `tmpdir`, which holds no
+/// server, so the account's own tmux is never asked.
+#[cfg(unix)]
+async fn scan_output(shell: &str, command: &str, tmpdir: &std::path::Path) -> Vec<u8> {
+    match tokio::process::Command::new(shell)
+        .args(["-c", command])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMUX_TMPDIR", tmpdir)
+        .output()
+        .await
+    {
+        Ok(out) => out.stdout,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The scan script, from the generator's file through the lease, the command layer and the
+/// exec port, to a fake SSH connection that records the command. It must reach the channel as
+/// one plain command without a control character. On Unix the word decodes back to exactly the
+/// script, and the command that was sent prints what the script prints when run directly,
+/// under `sh` and under `bash` and `tcsh` where they are installed with the fixed PATH.
+#[tokio::test]
+async fn the_tmux_scan_script_passes_every_layer_to_the_wire() {
+    let r = rig();
+    r.conn.reply_with("printf", Reply::Out("", 0));
+    let lease = r.hosts.preflight_lease(&r.web).await.unwrap();
+    let argv = vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        TMUX_SCAN_SCRIPT.to_owned(),
+    ];
+    assert!(
+        TMUX_SCAN_SCRIPT.contains('\n') && TMUX_SCAN_SCRIPT.contains('\''),
+        "the script holds the characters the wire word has to carry"
+    );
+    lease
+        .run(&r.web, ExecRequest::new(argv.clone()))
+        .await
+        .unwrap();
+    let sent = r.conn.commands.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        !sent.chars().any(char::is_control),
+        "a control character was sent"
+    );
+    assert!(sent.starts_with("sh -c 'exec \"$@\" 2>/dev/null' sh "));
+
+    #[cfg(unix)]
+    {
+        use crate::preflight::wire_argv;
+        let wrapper = &wire_argv(&argv)[2];
+        let decode = wrapper
+            .strip_prefix("eval \"$(")
+            .unwrap()
+            .strip_suffix(")\"")
+            .unwrap();
+        assert_eq!(
+            shell_output("sh", decode).await,
+            TMUX_SCAN_SCRIPT.as_bytes(),
+            "the script does not round trip"
+        );
+        let scratch = std::env::temp_dir().join(format!("scan-wire-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let expected = scan_output(
+            "/bin/sh",
+            &format!("exec sh -c '{}'", TMUX_SCAN_SCRIPT.replace('\'', "'\\''")),
+            &scratch,
+        )
+        .await;
+        assert!(
+            expected.ends_with(b"#end\t1\tnoserver\n") || expected.ends_with(b"#end\t0\tabsent\n"),
+            "{}",
+            String::from_utf8_lossy(&expected)
+        );
+        for shell in ["sh", "bash", "tcsh"] {
+            if shell_output(shell, "echo \"$PATH\"").await != b"/usr/bin:/bin\n" {
+                continue;
+            }
+            assert_eq!(
+                scan_output(shell, &sent, &scratch).await,
+                expected,
+                "under {shell}: the output differs from the script run directly"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    // The lease refuses a Windows login shell before anything is sent.
+    let w = rig();
+    *w.conn.sftp.home.lock().unwrap() = "/C:/Users/ops".to_owned();
+    let windows = w.hosts.preflight_lease(&w.web).await.unwrap();
+    assert!(windows.run(&w.web, ExecRequest::new(argv)).await.is_err());
+    assert!(w.conn.commands.lock().unwrap().is_empty());
+}

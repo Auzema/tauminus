@@ -79,6 +79,14 @@ It fetches GitHub owner avatars over HTTPS and caches them on disk (issue
 between adapters. `deny.toml` lists it as the second crate that may use
 `reqwest`.
 
+Amended 2026-12-04: `tauminus-runtime` is the adapter of the session
+runtimes ([ADR 0044](0044-runtimes-and-herdr.md)). Its tmux scan and parser
+run through `HostExec` and depend on the app and domain crates and on
+`tauminus-cli`, a leaf crate that any adapter may use. It uses `shown` from
+that crate to keep control, bidi and zero-width characters out of session
+names. `cargo xtask deps` checks the edge `tauminus-runtime` to
+`tauminus-cli` with the other listed edges.
+
 ### The guard helper is a host binary, outside the adapters
 
 Amended 2026-12-03, when issue #165 added `tauminus-guard`

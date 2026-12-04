@@ -27,6 +27,8 @@ export const commands = {
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
 	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
 	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
+	inventoryScan: (hostId: string) => typedError<SessionInventoryView, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
+	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
 	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
 	/**  Reads the host and offers one plan. Nothing on the host changes. */
 	runtimeInstallPlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_install_plan", { hostId, runtime })),
@@ -982,6 +984,12 @@ export type FailedTabView = {
 	kept: boolean,
 };
 
+export type FailureView = {
+	/**  A fixed message from the closed set of reasons. */
+	message: string,
+	atMs: number | null,
+};
+
 export type FamilyView = "posix" | "windows";
 
 /**  What a pane may offer at a password prompt. */
@@ -1795,6 +1803,14 @@ export type RuleSpec = {
 
 export type RunReply = { kind: "ended"; status: InstallStatusView } | { kind: "refused"; refusal: RefusalView };
 
+export type RuntimeView = {
+	/**  `tmux` or `herdr`. */
+	kind: string,
+	/**  `running`, `notRunning` or `absent`. */
+	state: string,
+	version: string | null,
+};
+
 /**
  *  A bucket as the user typed it. The secret is wiped when this goes,
  *  read or not.
@@ -1901,6 +1917,33 @@ export type SessionExit = {
  *  number; `u64` would need `bigint`.
  */
 export type SessionHandle = number;
+
+export type SessionInventoryView = {
+	/**  A scan of this host is running now. */
+	scanning: boolean,
+	/**  When the last good scan ended. */
+	scannedMs: number | null,
+	runtimes: RuntimeView[],
+	sessions: SessionView[],
+	/**  Lines of the last scan that could not be read and were left out. */
+	skipped: number,
+	/**  Sessions that no project takes; `None` when projects could not be read. */
+	unassigned: number | null,
+	/**  Sessions the last scan listed for the first time. */
+	new: number,
+	/**  Why the last scan failed. The sessions above are from the scan before. */
+	failure: FailureView | null,
+};
+
+export type SessionView = {
+	runtime: string,
+	/**  Opaque: compared for equality, shown only in Session info. */
+	instance: string,
+	id: string,
+	name: string,
+	attached: number,
+	windows: WindowView[],
+};
 
 /**  What a setting accepts. */
 export type SettingKindSpec = { type: "bool" } | { type: "int"; min: number; max: number } | { type: "choice"; options: string[] } | { type: "text"; max: number };
@@ -2227,6 +2270,14 @@ export type VaultStatusSpec = {
 	presence: PresenceSpec,
 	/**  Minutes unused before the vault locks itself. */
 	idleMinutes: number,
+};
+
+export type WindowView = {
+	index: number,
+	name: string,
+	panes: number,
+	startDir: string | null,
+	currentDir: string | null,
 };
 
 /**

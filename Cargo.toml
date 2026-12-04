@@ -24,6 +24,7 @@ tauminus-cloud = { path = "crates/tauminus-cloud" }
 tauminus-fido = { path = "crates/tauminus-fido" }
 tauminus-forge = { path = "crates/tauminus-forge" }
 tauminus-import = { path = "crates/tauminus-import" }
+tauminus-runtime = { path = "crates/tauminus-runtime" }
 tauminus-secrets = { path = "crates/tauminus-secrets" }
 tauminus-sync = { path = "crates/tauminus-sync" }
 tauminus-domain = { path = "crates/tauminus-domain" }

@@ -57,6 +57,7 @@ import { THIS_COMPUTER, hostNodes, useTabRefs } from "./host-nodes.ts";
 import type { HostNode } from "./host-tree.ts";
 import { HostTree } from "./HostTree.tsx";
 import { HostLinkStatus, useHostLink } from "./HostLinkStatus.tsx";
+import { type InventorySnapshot, discoveryOf, rescanReason } from "./inventory-store.ts";
 import { messageOf } from "./hosts-store.ts";
 import { ImportMenu } from "./ImportMenu.tsx";
 import { ProjectDialog, type ProjectDialogMode } from "./ProjectDialog.tsx";
@@ -72,6 +73,10 @@ export const NO_TAB_ROW = "The active tab has no row in the host tree";
 
 const NO_IDENTITIES: readonly IdentityView[] = [];
 const noop = () => {};
+/** For a shell with no session inventory: nothing to follow, nothing to show. */
+const NO_INVENTORY: InventorySnapshot = new Map();
+const noSubscribe = () => noop;
+const noSnapshot = () => NO_INVENTORY;
 
 interface HostsPanelProps {
   shell: AppShell;
@@ -115,6 +120,11 @@ export function HostsPanel({
     shell.subscribe,
     shell.getState,
   );
+  // The sessions each saved host holds, and the scans that read them.
+  const inventory = useSyncExternalStore(
+    shell.inventory?.subscribe ?? noSubscribe,
+    shell.inventory?.getSnapshot ?? noSnapshot,
+  );
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Editing | undefined>();
   const [cloud, setCloud] = useState(false);
@@ -143,9 +153,20 @@ export function HostsPanel({
   // project's selection follows too. O(panes).
   const { tabRefs, hostLabels } = useTabRefs(shell);
 
+  // Every saved SSH host is followed, also one the search hides: a scan runs
+  // after each connect whatever the tree shows. The store keeps the list in step.
+  const sshHosts = useMemo(
+    () => saved.filter((host) => host.protocol === "ssh").map((host) => host.id),
+    [saved],
+  );
+  useEffect(() => {
+    shell.inventory?.sync(sshHosts);
+  }, [shell, sshHosts]);
+  useEffect(() => () => shell.inventory?.dispose(), [shell]);
+
   const hosts = useMemo<HostNode[]>(() => {
     const needle = deferredQuery.trim().toLowerCase();
-    return hostNodes({
+    const nodes = hostNodes({
       local: !needle || THIS_COMPUTER.toLowerCase().includes(needle),
       listed: matches,
       saved,
@@ -156,7 +177,15 @@ export function HostsPanel({
       // tabs in reach under a row that says why.
       unlisted: !needle,
     });
-  }, [matches, deferredQuery, saved, tabRefs, hostLabels, state.status, state.error]);
+    // A saved SSH host's row carries what its last scan left to say.
+    return nodes.map((node) => {
+      const discovery =
+        node.saved?.protocol === "ssh" && node.id !== null
+          ? discoveryOf(inventory, node.id)
+          : undefined;
+      return discovery ? Object.assign({}, node, { discovery }) : node;
+    });
+  }, [matches, deferredQuery, saved, tabRefs, hostLabels, state.status, state.error, inventory]);
 
   // Add host chosen on the rail: the frame docks this tree (or opens its
   // sheet), then the editor opens here, where its dialog is in the page.
@@ -200,6 +229,19 @@ export function HostsPanel({
     if (shell.newTerminalIn(project).ok) onDone();
   };
 
+  // Rescan sessions: runs one scan of the host, and says why it cannot while
+  // the host is not connected or a scan is already running.
+  const rescanEntry = (view: HostView, link: LinkView | undefined): MenuEntry => {
+    const base = { label: "Rescan sessions", icon: <Refresh /> };
+    if (!shell.inventory || view.protocol !== "ssh") {
+      return { ...base, reason: "Available for saved SSH hosts" };
+    }
+    const reason = rescanReason(link, shell.inventory.state(view.id).scanning);
+    return reason === undefined
+      ? { ...base, run: () => void shell.inventory?.scan(view.id, { label: view.label }) }
+      : { ...base, reason };
+  };
+
   const hostMenuEntries = (host: HostNode, link?: LinkView): MenuEntry[] => {
     const view = host.saved;
     const openSettings = () =>
@@ -235,7 +277,7 @@ export function HostsPanel({
     const address = user ? `${user}@${view.address}` : view.address;
     entries.push(
       { label: "Reconnect", icon: <RemoteMark />, reason: NEEDS_HOST_LINK },
-      { label: "Rescan sessions", icon: <Refresh />, reason: NEEDS_HOST_LINK },
+      rescanEntry(view, link),
       { label: "Copy address", icon: <Copy />, run: () => shell.copyText(address) },
       "sep",
       settings,
@@ -446,6 +488,9 @@ export function HostsPanel({
         }}
         onNewTerminal={newTerminal}
         onAddProject={(host) => setProjectDialog({ kind: "add", host: host.id })}
+        onRetryScan={(host) => {
+          if (host.id !== null) void shell.inventory?.scan(host.id, { label: host.label });
+        }}
         onRevealStart={() => setQuery("")}
         onRevealMissed={() => store.notify(NO_TAB_ROW)}
         renderHostMenu={(host, props) => (
