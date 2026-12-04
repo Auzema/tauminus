@@ -74,20 +74,51 @@ classify() {
 }
 "#;
 
-/// The shell loop over every tmux the login shell may find, one `classify` each.
+/// The shell loop over every tmux the host has, one record or check each file.
+///
+/// A file can have more than one spelling: on a merged-/usr host `/bin` is a link to `usr/bin`, so
+/// `/bin/tmux` and `/usr/bin/tmux` are one packaged file, and a package database records only the
+/// spelling it was installed under. The spellings of one file (`-ef`: the same device and inode)
+/// are one entry, named by the first spelling found, and it is `owned` when ANY of its spellings
+/// is recorded and verified (`verdict`). Two different files are two entries, and a manual one
+/// beside a packaged one still refuses.
+///
+/// The loop reads from a here-document, so `each` runs in the shell itself: an `exit` in it ends
+/// the script.
 fn tmux_loop(each: &str) -> String {
     format!(
-        r#"seen=' '
-for p in "$(command -v tmux 2>/dev/null)" {TMUX_PLACES}; do
-  case "$p" in /*) ;; *) continue;; esac
-  # Whether the path exists needs no permission on the file: a copy this account cannot run or
-  # read (mode 0700 owned by root) is still a copy that a package step would overwrite.
-  [ -e "$p" ] || [ -L "$p" ] || continue
-  [ -d "$p" ] && continue
-  case "$seen" in *" $p "*) continue;; esac
-  seen="$seen$p "
+        r#"cands() {{
+  for q in "$(command -v tmux 2>/dev/null)" {TMUX_PLACES}; do
+    case "$q" in /*) ;; *) continue;; esac
+    # Whether the path exists needs no permission on the file: a copy this account cannot run or
+    # read (mode 0700 owned by root) is still a copy that a package step would overwrite.
+    [ -e "$q" ] || [ -L "$q" ] || continue
+    [ -d "$q" ] && continue
+    printf '%s\n' "$q"
+  done
+}}
+all=$(cands)
+# The first spelling in the list of the file `$1` names.
+first_spelling() {{
+  printf '%s\n' "$all" | while IFS= read -r q; do
+    if [ "$q" = "$1" ] || [ "$q" -ef "$1" ]; then printf '%s\n' "$q"; break; fi
+  done
+}}
+# `owned` when any spelling of the file `$1` names is recorded by a package manager and verified.
+verdict() {{
+  if [ "$(classify "$1")" = owned ]; then echo owned; return; fi
+  r=$(printf '%s\n' "$all" | while IFS= read -r q; do
+    if [ "$q" != "$1" ] && [ "$q" -ef "$1" ] && [ "$(classify "$q")" = owned ]; then echo owned; break; fi
+  done)
+  if [ "$r" = owned ]; then echo owned; else echo manual; fi
+}}
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
+  [ "$(first_spelling "$p")" = "$p" ] || continue
   {each}
-done
+done <<TAUMINUS_PATHS
+$all
+TAUMINUS_PATHS
 "#
     )
 }
@@ -101,7 +132,7 @@ pub(super) const MANAGED_OUTSIDE_EXIT: i32 = 97;
 /// is seen at the last moment. Fixed text: the words of the step come as `"$@"`.
 pub(super) fn guarded_step_script() -> String {
     let each = format!(
-        r#"[ "$(classify "$p")" = owned ] || {{ echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}; }}"#
+        r#"[ "$(verdict "$p")" = owned ] || {{ echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}; }}"#
     );
     format!(
         "exec 2>&1\nR=''\nif [ \"${{1:-}}\" = sudo ] && [ \"${{2:-}}\" = -n ]; then R='sudo -n'; fi\n{CLASSIFY_SH}\n{}exec \"$@\"",
@@ -153,7 +184,7 @@ elif command -v sudo >/dev/null 2>&1; then
 else rec sudo none ''; fi
 {tmux_loop}"#,
         classify = CLASSIFY_SH,
-        tmux_loop = tmux_loop(r#"rec tmux "$p" "$(classify "$p")""#),
+        tmux_loop = tmux_loop(r#"rec tmux "$p" "$(verdict "$p")""#),
     )
 }
 
@@ -1758,10 +1789,10 @@ mod tests {
             // A symlink that points nowhere is a path a package would replace as well.
             std::fs::remove_file(&path).unwrap();
             std::os::unix::fs::symlink(b.dir.join("missing"), &path).unwrap();
+            let dangling = guarded_run(&b, "ran");
             assert_eq!(
-                guarded_run(&b, "ran").1,
-                MANAGED_OUTSIDE_EXIT,
-                "dangling link"
+                dangling.1, MANAGED_OUTSIDE_EXIT,
+                "dangling link {dangling:?}"
             );
         }
         // The facts read lists it as a manual copy too, so no plan is offered.
@@ -1771,6 +1802,134 @@ mod tests {
         let facts = parse(output.as_bytes()).unwrap_or_else(|| panic!("{output:?}"));
         assert_eq!(facts.tmux.len(), 1);
         assert!(!facts.tmux[0].owned);
+    }
+
+    /// A packaged tmux under two spellings, the way merged-/usr Debian has `/bin/tmux` and
+    /// `/usr/bin/tmux` (here `$HOME/bin` and `$HOME/.local/bin`, two of the places the scripts
+    /// look in). `real` is the directory that holds the file, and `link` the other spelling of it:
+    /// a link to `real`. `recorded` is the one spelling the package database knows.
+    #[cfg(unix)]
+    fn aliased_tmux(name: &str, real: &str, link: &str, recorded: &str) -> Sandbox {
+        let b = Sandbox::new(name);
+        b.stub("ran", "echo ran");
+        let home = b.dir.join("home");
+        std::fs::create_dir_all(home.join(real)).unwrap();
+        std::fs::create_dir_all(home.join(link).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(home.join(real), home.join(link)).unwrap();
+        let file = home.join(real).join("tmux");
+        std::fs::write(&file, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        // The database lists only `recorded`: it answers `dpkg -S` for that spelling alone.
+        let recorded_path = home.join(recorded).join("tmux");
+        let good = digest_of(&b, "md5sum", file.to_str().unwrap());
+        let md5s = b.dir.join("md5sums");
+        std::fs::write(
+            &md5s,
+            format!(
+                "{good}  {}\n",
+                recorded_path.to_str().unwrap().trim_start_matches('/')
+            ),
+        )
+        .unwrap();
+        b.stub(
+            "dpkg",
+            &format!(
+                "case \"$1\" in -S) [ \"$2\" = {p} ] && {{ echo \"tmux: $2\"; exit 0; }}; exit 1;; esac; exit 0",
+                p = recorded_path.display()
+            ),
+        );
+        b.stub(
+            "dpkg-query",
+            &format!(
+                "case \"$1\" in --control-path) echo {};; esac; exit 0",
+                md5s.display()
+            ),
+        );
+        b
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_packaged_tmux_with_two_directory_spellings_is_one_owned_file() {
+        // Merged /usr: `bin` is a link to `.local/bin`, or the other way round, and the database
+        // knows one spelling. Whichever the scripts meet first, the one file is owned.
+        for (real, link, recorded, name) in [
+            (".local/bin", "bin", ".local/bin", "recorded-real"),
+            (".local/bin", "bin", "bin", "recorded-link"),
+            ("bin", ".local/bin", "bin", "recorded-real-2"),
+            ("bin", ".local/bin", ".local/bin", "recorded-link-2"),
+        ] {
+            let b = aliased_tmux(&format!("alias-{name}"), real, link, recorded);
+            let (text, rc) = guarded_run(&b, "ran");
+            assert_eq!(
+                (text.as_str(), rc),
+                ("ran\n", 0),
+                "{name}: a retry after a partial install"
+            );
+            // The read lists the one file once, as owned, so a repair is offered.
+            let output = b.run(&sandboxed(&script()));
+            let facts = parse(output.as_bytes()).unwrap_or_else(|| panic!("{output:?}"));
+            assert_eq!(facts.tmux.len(), 1, "{name}: {output:?}");
+            assert!(facts.tmux[0].owned, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manual_copy_is_still_refused_on_a_merged_or_a_split_usr_host() {
+        // Merged: the same file under two spellings, and no package knows either.
+        let b = aliased_tmux("alias-manual", ".local/bin", "bin", ".local/bin");
+        b.stub("dpkg", "exit 1");
+        let (text, rc) = guarded_run(&b, "ran");
+        assert_eq!(rc, MANAGED_OUTSIDE_EXIT, "{text:?}");
+        assert!(!text.contains("ran\n"));
+        // Split: two different files in two real directories. The package owns the first, and a
+        // manual copy sits in the second: it is refused.
+        let b = Sandbox::new("split-manual");
+        b.stub("ran", "echo ran");
+        let home = b.dir.join("home");
+        for dir in [".local/bin", "bin"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+            let file = home.join(dir).join("tmux");
+            std::fs::write(&file, format!("#!/bin/sh\n# {dir}\n")).unwrap();
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        }
+        let recorded = home.join(".local/bin/tmux");
+        let good = digest_of(&b, "md5sum", recorded.to_str().unwrap());
+        let md5s = b.dir.join("md5sums");
+        std::fs::write(
+            &md5s,
+            format!(
+                "{good}  {}\n",
+                recorded.to_str().unwrap().trim_start_matches('/')
+            ),
+        )
+        .unwrap();
+        b.stub(
+            "dpkg",
+            &format!(
+                "case \"$1\" in -S) [ \"$2\" = {p} ] && {{ echo \"tmux: $2\"; exit 0; }}; exit 1;; esac; exit 0",
+                p = recorded.display()
+            ),
+        );
+        b.stub(
+            "dpkg-query",
+            &format!(
+                "case \"$1\" in --control-path) echo {};; esac; exit 0",
+                md5s.display()
+            ),
+        );
+        let (text, rc) = guarded_run(&b, "ran");
+        assert_eq!(rc, MANAGED_OUTSIDE_EXIT, "{text:?}");
+        let output = b.run(&sandboxed(&script()));
+        let facts = parse(output.as_bytes()).unwrap_or_else(|| panic!("{output:?}"));
+        assert_eq!(facts.tmux.len(), 2);
+        assert_eq!(facts.tmux.iter().filter(|t| t.owned).count(), 1);
+        // And the packaged file alone, on the same split host, runs the step.
+        std::fs::remove_file(home.join("bin/tmux")).unwrap();
+        assert_eq!(guarded_run(&b, "ran"), ("ran\n".to_owned(), 0));
     }
 
     #[cfg(unix)]
