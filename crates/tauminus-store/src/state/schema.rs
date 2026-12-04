@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 const V1: &str = "
 CREATE TABLE workspaces (
@@ -137,6 +137,13 @@ CREATE INDEX install_runs_by_phase ON install_runs (phase, started_ms);
 /// for a check of its host: the reason is what the host shows until then.
 const V6: &str = "
 ALTER TABLE install_runs ADD COLUMN why TEXT;
+";
+
+/// The start of the interruption a run inherited: a retry that begins while its host still awaits
+/// a check carries the original time, so the host stays unknown since then, whatever the retry
+/// does next.
+const V7: &str = "
+ALTER TABLE install_runs ADD COLUMN inherits_since_ms INTEGER;
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and

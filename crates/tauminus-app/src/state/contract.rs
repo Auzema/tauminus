@@ -1133,6 +1133,7 @@ fn install_run(id: &str, host: &str, phase: &str, started_ms: i64) -> InstallRun
         phase: phase.into(),
         outcome: ended.then(|| "interrupted".to_owned()),
         why: None,
+        inherits_since_ms: None,
     }
 }
 

@@ -560,3 +560,139 @@ async fn a_retry_cancelled_after_its_first_write_carries_the_unknown_state_on_it
         Some(open.record.started_ms)
     );
 }
+
+/// A retry of an interrupted run, started a minute later and ended in `how` after it wrote its own
+/// row. Returns when the retry has ended.
+async fn retry_ending(r: &Rig, how: &str) {
+    r.clock.0.fetch_add(60_000, Ordering::SeqCst);
+    r.installs.dismiss(&r.web).unwrap();
+    let plan = r.plan().await.unwrap();
+    match how {
+        // The retry has written its row and waits for its channel; the host changes, or the
+        // person cancels, before any command is sent.
+        "guard" | "binding" | "cancel before the first command" => {
+            let open = Arc::new(Notify::new());
+            *locked(&r.host.open_gate) = Some(Arc::clone(&open));
+            let installs = Arc::clone(&r.installs);
+            let events = Arc::clone(&r.events);
+            let web = r.web.clone();
+            let id = plan.id.clone();
+            let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+            r.host.opening.notified().await;
+            match how {
+                "guard" => {
+                    *locked(&r.guard.read) = Ok(GuardRead {
+                        label: "web".into(),
+                        confirm_name: None,
+                        revision: 99,
+                    });
+                }
+                "binding" => *locked(&r.bind.0) = Some("b2".into()),
+                _ => r.installs.cancel(&r.web).unwrap(),
+            }
+            *locked(&r.host.open_gate) = None;
+            open.notify_one();
+            run.await.unwrap().unwrap();
+            // The binding was edited back so that later checks on the recorded endpoint count.
+            *locked(&r.bind.0) = Some("b1".into());
+        }
+        "link drop before the first command" => {
+            r.host.on_step(|_| Reply::Lost);
+            r.run(&plan.id).await.unwrap();
+        }
+        "cancel after a command was sent" => {
+            r.host.on_step(|_| Reply::Hang);
+            let installs = Arc::clone(&r.installs);
+            let events = Arc::clone(&r.events);
+            let web = r.web.clone();
+            let id = plan.id.clone();
+            let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+            settle().await;
+            r.installs.cancel(&r.web).unwrap();
+            run.await.unwrap().unwrap();
+        }
+        "its check could not read the host" => {
+            r.host.on_step(|_| Reply::Exit(0, ""));
+            r.host
+                .set_runtimes(Err(ExecError::Unreachable("gone".into())));
+            r.run(&plan.id).await.unwrap();
+        }
+        other => panic!("{other}"),
+    }
+    // Idle reads from here on, so a stop that needed the host to be quiet is confirmed gone.
+    r.host.answer_idle(&["idle"; 1000]);
+    tokio::time::advance(Duration::from_secs(30)).await;
+    settle().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_ends_after_its_first_write_hands_the_interruption_to_its_own_row() {
+    let endings = [
+        "guard",
+        "binding",
+        "cancel before the first command",
+        "link drop before the first command",
+        "cancel after a command was sent",
+        "its check could not read the host",
+    ];
+    for how in endings {
+        let r = rig(FACTS_APT_USER).checked().await;
+        awaiting_a_check(&r).await;
+        let original = r.runs.rows()[0].record.started_ms;
+        retry_ending(&r, how).await;
+        // The retry's row carries the original time and awaits a check; the older row is closed,
+        // and exactly one row is open.
+        let rows = r.runs.rows();
+        let open: Vec<_> = rows
+            .iter()
+            .filter(|row| row.phase != RunPhase::Ended)
+            .collect();
+        assert_eq!(open.len(), 1, "{how}: {rows:?}");
+        assert_eq!(open[0].phase, RunPhase::AwaitingCheck, "{how}");
+        assert_eq!(open[0].record.inherits_since_ms, Some(original), "{how}");
+        assert_ne!(
+            open[0].record.started_ms, original,
+            "{how}: a row of its own"
+        );
+        assert_eq!(
+            r.installs.status(&r.web).unknown_since_ms,
+            Some(original),
+            "{how}"
+        );
+        // After a restart the warning and the original time are still there.
+        let after = restarted(&r);
+        after.recover().await;
+        assert_eq!(
+            after.status(&r.web).unknown_since_ms,
+            Some(original),
+            "{how}: after a restart"
+        );
+        // Only a qualifying check ends it, whichever row carries it, and then it is gone for good.
+        r.host.set_runtimes(Ok(""));
+        r.rescan().await;
+        assert!(
+            r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended),
+            "{how}"
+        );
+        let later = restarted(&r);
+        later.recover().await;
+        assert!(later.status(&r.web).unknown_since_ms.is_none(), "{how}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_succeeds_is_ended_by_its_own_fresh_check_and_nothing_is_left_unknown() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    r.clock.0.fetch_add(60_000, Ordering::SeqCst);
+    r.installs.dismiss(&r.web).unwrap();
+    r.host.on_step(|_| Reply::Exit(0, ""));
+    r.host.set_runtimes(Ok(TMUX_34));
+    let status = r.install().await;
+    assert!(status.ready);
+    assert!(status.unknown_since_ms.is_none());
+    assert!(r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended));
+    let after = restarted(&r);
+    after.recover().await;
+    assert!(after.status(&r.web).unknown_since_ms.is_none());
+}

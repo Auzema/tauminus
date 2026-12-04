@@ -903,15 +903,16 @@ fn delete_by_key(conn: &Connection, sql: &str, key: &str) -> Result<bool, StateE
 fn upsert_install_run(tx: &Transaction<'_>, run: &InstallRunRecord) -> Result<(), StateError> {
     db(tx.execute(
         "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
-            binding, root, started_ms, ended_ms, phase, outcome, why)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            binding, root, started_ms, ended_ms, phase, outcome, why, inherits_since_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT (id) DO UPDATE SET
             host_id = excluded.host_id, runtime = excluded.runtime,
             account = excluded.account, argv = excluded.argv,
             argv_digest = excluded.argv_digest, binding = excluded.binding,
             root = excluded.root, started_ms = excluded.started_ms,
             ended_ms = excluded.ended_ms, phase = excluded.phase,
-            outcome = excluded.outcome, why = excluded.why",
+            outcome = excluded.outcome, why = excluded.why,
+            inherits_since_ms = excluded.inherits_since_ms",
         params![
             run.id,
             run.host_id,
@@ -925,7 +926,8 @@ fn upsert_install_run(tx: &Transaction<'_>, run: &InstallRunRecord) -> Result<()
             run.ended_ms,
             run.phase,
             run.outcome,
-            run.why
+            run.why,
+            run.inherits_since_ms
         ],
     ))?;
     Ok(())
@@ -1670,7 +1672,7 @@ impl StateStore for SqliteStateStore {
         self.run_sized(0, move |conn| {
             let mut statement = db(conn.prepare(
                 "SELECT id, host_id, runtime, account, argv, argv_digest, binding, root,
-                        started_ms, ended_ms, phase, outcome, why
+                        started_ms, ended_ms, phase, outcome, why, inherits_since_ms
                  FROM install_runs WHERE phase != 'ended' ORDER BY started_ms, id",
             ))?;
             let rows = db(statement.query_map([], |r| {
@@ -1688,6 +1690,7 @@ impl StateStore for SqliteStateStore {
                     phase: r.get(10)?,
                     outcome: r.get(11)?,
                     why: r.get(12)?,
+                    inherits_since_ms: r.get(13)?,
                 })
             }))?;
             let mut runs = Vec::new();

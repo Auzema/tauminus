@@ -259,6 +259,9 @@ struct Slot {
     /// read tmux while the installer still ran. Zero for a run found at start, whose checks
     /// all begin after that.
     confirmed_at: u64,
+    /// A command of the run in the slot may have been sent: the adapter took a step. A run that
+    /// ended with this false dispatched nothing, so the host is exactly as unknown as it was.
+    sent: bool,
 }
 
 impl Slot {
@@ -273,6 +276,7 @@ impl Slot {
             record: None,
             awaiting: None,
             confirmed_at: 0,
+            sent: false,
         }
     }
 }
@@ -673,6 +677,7 @@ impl HostInstalls {
                 .map(|r| r.started_ms),
             // Unknown while an installer may still run after a stop, or has gone with no check
             // since. A run that is merely running is not unknown.
+            // The original time when the run inherited an interruption.
             unknown_since_ms: slot
                 .record
                 .as_ref()
@@ -682,7 +687,7 @@ impl HostInstalls {
                         Phase::Stopping { .. } | Phase::Unconfirmed { .. }
                     ) || slot.awaiting.is_some()
                 })
-                .map(|r| r.started_ms),
+                .map(|r| r.inherits_since_ms.unwrap_or(r.started_ms)),
         }
     }
 

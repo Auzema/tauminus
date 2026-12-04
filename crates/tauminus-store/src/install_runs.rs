@@ -79,6 +79,11 @@ fn encode(run: &StoredRun) -> Option<InstallRunRecord> {
         phase: phase_text(run.phase).to_owned(),
         outcome: run.outcome.map(|o| outcome_text(o).to_owned()),
         why: run.why.map(|w| w.id().to_owned()),
+        inherits_since_ms: record
+            .inherits_since_ms
+            .map(i64::try_from)
+            .transpose()
+            .ok()?,
     })
 }
 
@@ -109,6 +114,7 @@ fn decode(row: &InstallRunRecord) -> Option<StoredRun> {
             binding: row.binding.clone(),
             root: row.root,
             started_ms: u64::try_from(row.started_ms).ok()?,
+            inherits_since_ms: row.inherits_since_ms.map(u64::try_from).transpose().ok()?,
         },
         phase,
         outcome,
@@ -175,6 +181,7 @@ mod tests {
                 binding: Some("b1".into()),
                 root: true,
                 started_ms: 1_700_000_000_000,
+                inherits_since_ms: None,
             },
             phase,
             outcome: if awaiting {
@@ -223,6 +230,15 @@ mod tests {
         open_with_outcome.outcome = Some(StoredOutcome::Failed);
         assert_eq!(runs.put(open_with_outcome).await, Err(()));
         assert_eq!(store.open_install_runs().await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_time_of_an_inherited_interruption_survives_the_store() {
+        let (runs, _) = adapter();
+        let mut retry = run("retry", RunPhase::AwaitingCheck);
+        retry.record.inherits_since_ms = Some(1_699_999_000_000);
+        runs.put(retry.clone()).await.unwrap();
+        assert_eq!(runs.open().await.unwrap(), vec![retry]);
     }
 
     #[tokio::test]

@@ -2422,7 +2422,7 @@ fn a_version_1_file_moves_to_version_2_with_its_workspaces() {
     drop(store);
     let conn = Connection::open(dir.db()).unwrap();
     assert_eq!(schema::version(&conn).unwrap(), schema::latest());
-    assert_eq!(schema::latest(), 6);
+    assert_eq!(schema::latest(), 7);
 }
 
 #[test]
@@ -2610,6 +2610,7 @@ fn run_row(id: &str, phase: &str) -> tauminus_app::state::InstallRunRecord {
         phase: phase.into(),
         outcome: ended.then(|| "failed".to_owned()),
         why: None,
+        inherits_since_ms: None,
     }
 }
 

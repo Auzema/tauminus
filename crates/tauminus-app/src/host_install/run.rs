@@ -192,7 +192,11 @@ impl HostInstalls {
                     // An interrupted run leaves the host unknown until a check: its row stays
                     // open.
                     let id = &claimed.plan.id;
-                    match interrupted {
+                    // A run that inherited an interruption and was not ended by a check that
+                    // read the runtimes keeps the host unknown: its row awaits a check, with the
+                    // original time. Only a qualifying check ends it, never this run's end.
+                    let pending = locked(&self.slots).get(host).and_then(|slot| slot.awaiting);
+                    match interrupted.or(pending) {
                         Some(why) => self.record_awaiting(host, id, why).await,
                         None => {
                             self.record(host, id, RunPhase::Ended, Some(kind), None)
@@ -348,6 +352,13 @@ impl HostInstalls {
             .await;
             if let Some(line) = locked(ring).finish() {
                 events.log(&line);
+            }
+            // The adapter took the step unless it said nothing was sent: from here a command
+            // may have run, and the host is no longer exactly as it was.
+            if !matches!(called, Ok(Ok(Run::NotSent)))
+                && let Some(slot) = locked(&self.slots).get_mut(host)
+            {
+                slot.sent = true;
             }
             if matches!(called, Ok(Ok(Run::NotSent))) {
                 // Nothing was sent. A refusal the check left unrecorded denies.

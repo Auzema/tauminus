@@ -244,6 +244,10 @@ pub struct InstallRunRecord {
     pub outcome: Option<String>,
     /// Why the run was interrupted, as a closed code, for a `held` run with an outcome.
     pub why: Option<String>,
+    /// When the interruption this run inherited started, if it was started while an earlier
+    /// interrupted run still awaited a check of its host. While such a run is open or awaits a
+    /// check, the host is unknown since this time, not since the run's own start.
+    pub inherits_since_ms: Option<i64>,
 }
 
 /// One recent item of a kind (hosts, folders, commands).
