@@ -210,10 +210,14 @@ impl TmuxSessions {
         let connection = dial
             .connect(login, prompter, Arc::clone(&login.credentials), false)
             .await?;
+        // Set once the host confirmed the session exists. Every failure after
+        // that point carries it, so a retry attaches and never creates again.
+        let made: StdMutex<Option<TmuxSessionIdentity>> = StdMutex::new(None);
         let create = async {
             let identity = access
                 .create_tmux_session(&login.host, &connection, name, folder, token)
                 .await?;
+            *lock(&made) = Some(identity.clone());
             let claim = self.claim(&identity.key)?;
             let request = AttachRequest {
                 key: identity.key,
@@ -229,11 +233,19 @@ impl TmuxSessions {
             });
             Ok(attached)
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             () = revoked => Err(ConnectError::HostDisabled.into()),
             () = login.sign_in_changed() => Err(ConnectError::LoginChanged.into()),
             result = create => result,
+        };
+        match (result, lock(&made).take()) {
+            (Err(cause), Some(identity)) => Err(TmuxError::Created {
+                key: identity.key,
+                witness: identity.created_seconds,
+                cause: Box::new(cause),
+            }),
+            (result, _) => result,
         }
     }
 

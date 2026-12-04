@@ -132,3 +132,24 @@ fn a_changed_or_gone_session_names_what_happened_in_plain_words() {
         );
     }
 }
+
+#[test]
+fn a_failure_after_a_create_keeps_the_identity_for_the_view() {
+    use tauminus_app::ports::ConnectError;
+    let host = HostId::parse("web").unwrap();
+    let key = key_of(&host, &view("tmux:4242:1700000000", "$3")).unwrap();
+    let error = TmuxError::Created {
+        key,
+        witness: 1_700_000_005,
+        cause: Box::new(TmuxError::Connect(ConnectError::Cancelled)),
+    };
+    let created = created_of(&error).expect("the created identity");
+    assert_eq!(created.key.instance, "tmux:4242:1700000000");
+    assert_eq!(created.key.runtime_id, "$3");
+    assert!((created.witness - 1_700_000_005.0).abs() < f64::EPSILON);
+    // The cause keeps its own code for the view.
+    assert_eq!(CommandError::from(error).code, ErrorCode::Cancelled);
+    // Every other error carries none.
+    assert!(created_of(&TmuxError::Unconfirmed).is_none());
+    assert!(created_of(&TmuxError::NameTaken("x".into())).is_none());
+}

@@ -340,6 +340,11 @@ struct HostState {
     /// The chunks the next PTY client prints first, whatever the server
     /// judged. The stream then stays open, as a client that runs does.
     pty_says: Option<Vec<Vec<u8>>>,
+    /// Becomes the next exec's answer once a `new-session` ran: the probe
+    /// that follows a create.
+    garble_after_create: Option<(Option<u32>, String)>,
+    /// Every client open fails as a dropped link does.
+    drop_clients: bool,
 }
 
 #[derive(Clone)]
@@ -353,6 +358,8 @@ impl Host {
             before_attach: None,
             garble: None,
             pty_says: None,
+            garble_after_create: None,
+            drop_clients: false,
         })))
     }
 
@@ -457,11 +464,15 @@ impl ControlChannel for ExecChannel {
             if let Some(garbled) = state.garble.take() {
                 (garbled.0, garbled.1)
             } else {
-                match state.server.run(&args) {
+                let answer = match state.server.run(&args) {
                     Outcome::Exit(code, text) => (Some(u32::try_from(code).unwrap()), text),
                     Outcome::Mismatch => (Some(0), "MISMATCH\n".to_owned()),
                     other @ Outcome::Attach(_) => panic!("an exec channel got {other:?}"),
+                };
+                if args.first().is_some_and(|a| a == "new-session") {
+                    state.garble = state.garble_after_create.take();
                 }
+                answer
             }
         };
         let (to_app, events) = mpsc::channel(8);
@@ -505,6 +516,9 @@ impl SshConnection for Host {
     ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
         let args = tmux_args(options.command.as_deref().expect("an attach command"));
         Box::pin(async move {
+            if self.state().drop_clients {
+                return Err(ConnectError::Cancelled);
+            }
             let outcome = self.client(Seen::Pty(args.clone()), &args);
             let forced = self.state().pty_says.take();
             let (to_app, events) = mpsc::channel(8);
@@ -568,6 +582,9 @@ impl SshConnection for Host {
     ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
         let args = tmux_args(command);
         Box::pin(async move {
+            if self.state().drop_clients {
+                return Err(ConnectError::Cancelled);
+            }
             let outcome = self.client(Seen::Control(args.clone()), &args);
             let (version, windows) = {
                 let state = self.state();
@@ -916,6 +933,89 @@ async fn only_an_escape_sequence_confirms_a_pty_attach() {
     rig.host.state().pty_says = Some(vec![b"\x1b".to_vec(), b"[?1049h".to_vec()]);
     let attached = rig.attach(&key, Some(witness)).await.unwrap();
     assert!(!is_control(&attached));
+}
+
+/// How many sessions the host holds, and how many `new-session` ran.
+fn made(rig: &Rig) -> (usize, usize) {
+    let creates = rig
+        .host
+        .seen()
+        .iter()
+        .filter(|s| s.args().first().is_some_and(|a| a == "new-session"))
+        .count();
+    (rig.host.state().server.sessions.len(), creates)
+}
+
+#[tokio::test]
+async fn a_failure_after_the_create_carries_the_identity_and_a_retry_only_attaches() {
+    type Break = Box<dyn Fn(&Rig)>;
+    let points: Vec<(&str, Break)> = vec![
+        (
+            "the probe fails",
+            Box::new(|r| {
+                r.host.state().garble_after_create = Some((Some(0), "nonsense\n".into()));
+            }),
+        ),
+        (
+            "the control attach finds the server gone",
+            Box::new(|r| {
+                r.host.state().before_attach = Some(Box::new(|s| s.running = false));
+            }),
+        ),
+        (
+            "the link drops before the client opens",
+            Box::new(|r| r.host.state().drop_clients = true),
+        ),
+        (
+            "the pty attach says something else",
+            Box::new(|r| {
+                // A pane appears: the attach takes the pty path, which then
+                // prints a diagnostic.
+                r.host.state().before_attach =
+                    Some(Box::new(|s| s.sessions[0].windows = vec![1, 2]));
+                r.host.state().pty_says = Some(vec![b"server exited unexpectedly\n".to_vec()]);
+            }),
+        ),
+    ];
+    for (point, break_it) in points {
+        let rig = rig(Server::new("3.4"));
+        break_it(&rig);
+        let failed = rig.create("work", None).await;
+        let Err(TmuxError::Created {
+            key,
+            witness,
+            cause,
+        }) = failed
+        else {
+            panic!("{point}: {failed:?}");
+        };
+        assert!(!matches!(*cause, TmuxError::Created { .. }), "{point}");
+        assert_eq!(made(&rig), (1, 1), "{point}: the session was made once");
+        assert!(!rig.tmuxes.is_open(&key), "{point}");
+        // Retry is an attach of what the failure carried, with the link back.
+        {
+            let mut state = rig.host.state();
+            state.drop_clients = false;
+            state.server.running = true;
+            state.garble = None;
+            state.before_attach = None;
+            state.pty_says = None;
+        }
+        let attached = rig.attach(&key, Some(witness)).await.unwrap();
+        assert_eq!(attached.key, key, "{point}");
+        assert_eq!(attached.witness, witness, "{point}");
+        assert_eq!(made(&rig), (1, 1), "{point}: the retry created nothing");
+        assert!(rig.tmuxes.is_open(&key), "{point}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_create_before_the_session_exists_carries_no_identity() {
+    let rig = rig(Server::new("3.4"));
+    rig.create("work", None).await.unwrap();
+    // The name is taken: nothing was made, and the error is the plain one.
+    let again = rig.create("work", None).await;
+    assert!(matches!(again, Err(TmuxError::NameTaken(_))), "{again:?}");
 }
 
 #[tokio::test]

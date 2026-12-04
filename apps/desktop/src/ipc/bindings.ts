@@ -69,7 +69,7 @@ export const commands = {
 	 *  session is named after its token. A name that exists is refused
 	 *  (`already_exists`), never joined.
 	 */
-	runtimeCreate: (id: string, attempt: number, name: string | null, folder: string | null, size: GridSize, onTopology: Channel<TopologyView>, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<RuntimeAttachedView, CommandError>(__TAURI_INVOKE("runtime_create", { id, attempt, name, folder, size, onTopology, onOutput, onExit, onPrompt })),
+	runtimeCreate: (id: string, attempt: number, name: string | null, folder: string | null, size: GridSize, onTopology: Channel<TopologyView>, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<RuntimeAttachedView, RuntimeCreateError>(__TAURI_INVOKE("runtime_create", { id, attempt, name, folder, size, onTopology, onOutput, onExit, onPrompt })),
 	/**  Shows `pane` of control client `control` in a session of its own. */
 	runtimePaneAttach: (control: number, pane: number, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("runtime_pane_attach", { control, pane, size, onOutput, onExit })),
 	/**  A new window in the attached session; it comes back as a topology event. */
@@ -910,6 +910,12 @@ export type CommandError = {
 };
 
 export type CreateKindSpec = "file" | "dir";
+
+/**  The identity of a session a create made before it failed. */
+export type CreatedSessionView = {
+	key: SessionKeyView,
+	witness: number | null,
+};
 
 /**  One step of the path above an opened folder. */
 export type CrumbView = {
@@ -1955,6 +1961,17 @@ export type RuntimeAttachedView =
 { path: "control"; key: SessionKeyView; witness: number | null; control: number; windows: TabWindowView[] } | 
 /**  tmux's own client on a PTY: one session streams to the channels given. */
 { path: "pty"; key: SessionKeyView; witness: number | null; session: SessionHandle };
+
+/**
+ *  A failed create. When the host had made the session already, `created`
+ *  holds its key and witness: the tab keeps them, and a retry attaches that
+ *  session and never creates another.
+ */
+export type RuntimeCreateError = {
+	code: ErrorCode,
+	message: string,
+	created: CreatedSessionView | null,
+};
 
 export type RuntimeView = {
 	/**  `tmux` or `herdr`. */

@@ -166,6 +166,8 @@ export class RuntimeTabs {
   events(paneId: PaneId, spec: RuntimeSpec | RuntimeNewSpec): RuntimeEvents {
     return {
       attached: (info) => this.#attached(paneId, spec, info),
+      // The opening pane keeps the identity itself, for its retry.
+      created: () => undefined,
       topology: (event) => this.#topology(paneId, spec.hostId, event),
     };
   }

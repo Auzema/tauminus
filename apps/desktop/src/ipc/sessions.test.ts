@@ -98,6 +98,7 @@ function savedOpen(spec: SessionSpec) {
   const tmux = {
     attached: vi.fn<RuntimeEvents["attached"]>(),
     topology: vi.fn<RuntimeEvents["topology"]>(),
+    created: vi.fn<RuntimeEvents["created"]>(),
   };
   const opened = tauriSessions.open(spec, SIZE, {
     onOutput: vi.fn<SessionEvents["onOutput"]>(),
@@ -304,9 +305,10 @@ describe("opening a saved host", () => {
 
   it("creates only for an explicit new-session spec", async () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(22));
-    commands.runtimeCreate.mockResolvedValueOnce(
-      ok({ path: "pty", key: KEY, witness: 1700000006, session: 63 }),
-    );
+    commands.runtimeCreate.mockResolvedValueOnce({
+      status: "ok",
+      data: { path: "pty", key: KEY, witness: 1700000006, session: 63 },
+    });
     const { opened } = savedOpen({
       kind: "runtime-new",
       hostId: "db",
@@ -323,6 +325,38 @@ describe("opening a saved host", () => {
       "/srv/app",
       SIZE,
     ]);
+  });
+
+  it("hands the key of a session a failed create made to its opener", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(23));
+    commands.runtimeCreate.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "connect_failed",
+        message: "link dropped",
+        created: { key: KEY, witness: 1700000007 },
+      },
+    });
+    const { opened, tmux } = savedOpen({
+      kind: "runtime-new",
+      hostId: "db",
+      label: "DB",
+      name: "work",
+    });
+    await expect(opened).rejects.toMatchObject({ code: "connect_failed" });
+    expect(tmux.created).toHaveBeenCalledWith({ key: KEY, witness: 1700000007 });
+    expect(tmux.attached).not.toHaveBeenCalled();
+  });
+
+  it("hands nothing over when a create failed before it made the session", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(24));
+    commands.runtimeCreate.mockResolvedValueOnce({
+      status: "error",
+      error: { code: "already_exists", message: "name taken", created: null },
+    });
+    const { opened, tmux } = savedOpen({ kind: "runtime-new", hostId: "db", label: "DB" });
+    await expect(opened).rejects.toMatchObject({ code: "already_exists" });
+    expect(tmux.created).not.toHaveBeenCalled();
   });
 
   it("attaches the pane of a window with the control it names", async () => {

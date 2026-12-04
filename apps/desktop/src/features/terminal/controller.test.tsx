@@ -322,6 +322,38 @@ describe("TerminalController with TerminalView", () => {
       expect(await wholeScreen(controller)).toContain("[connection lost]");
     });
 
+    it("retries a create that made its session by attaching its key, never by creating again", async () => {
+      const key = { instance: "tmux:4242:1700000000", runtimeId: "$3" };
+      const { sessions, controller } = setup({
+        spec: { kind: "runtime-new", hostId: "web", label: "web", name: "work" },
+      });
+      await mount(controller);
+      expect(sessions.opened[0]?.spec.kind).toBe("runtime-new");
+      // The host made the session, then the link dropped.
+      sessions.events.runtime?.created({ key, witness: 1_700_000_005 });
+      sessions.rejectOpen(offline());
+      await vi.waitFor(() => expect(controller.status.kind).toBe("failed"));
+      controller.retry();
+      expect(sessions.opened).toHaveLength(2);
+      expect(sessions.opened[1]?.spec).toMatchObject({
+        kind: "runtime",
+        hostId: "web",
+        key,
+        witness: 1_700_000_005,
+      });
+    });
+
+    it("retries a create that made nothing as a create", async () => {
+      const { sessions, controller } = setup({
+        spec: { kind: "runtime-new", hostId: "web", label: "web" },
+      });
+      await mount(controller);
+      sessions.rejectOpen(offline());
+      await vi.waitFor(() => expect(controller.status.kind).toBe("failed"));
+      controller.retry();
+      expect(sessions.opened[1]?.spec.kind).toBe("runtime-new");
+    });
+
     it("keeps the screen and drops keys typed before an explicit retry is running", async () => {
       const { sessions, controller } = await running("a5");
       sessions.events.onExit(null, true);

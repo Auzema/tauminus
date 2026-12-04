@@ -116,6 +116,15 @@ pub enum TmuxError {
     NoSuchPane,
     #[error("{0}")]
     AttachUnavailable(String),
+    /// A create made the session, and a later step failed: the probe, the
+    /// attach or the link. The session keeps running, so the failure carries
+    /// its identity and a retry attaches it.
+    #[error("{cause}")]
+    Created {
+        key: SessionKey,
+        witness: u64,
+        cause: Box<TmuxError>,
+    },
 }
 
 /// A window shown as a tab, and the pane it shows.

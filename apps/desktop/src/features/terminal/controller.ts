@@ -640,6 +640,24 @@ export class TerminalController {
     this.#runtime?.attached(info);
   }
 
+  /**
+   * A create made its session and failed after that. The terminal turns into
+   * an attach of that key, so Try again never creates a second session.
+   */
+  #created(info: Parameters<RuntimeEvents["created"]>[0]): void {
+    if (this.#disposed) return;
+    const spec = this.#spec;
+    if (spec.kind !== "runtime-new") return;
+    this.#spec = {
+      kind: "runtime",
+      hostId: spec.hostId,
+      label: spec.label,
+      key: info.key,
+      witness: info.witness,
+      ...(spec.project === undefined ? {} : { project: spec.project }),
+    };
+  }
+
   /** Cancels the supervised host's current reconnect. */
   stopReconnecting(): void {
     if (this.#status.kind !== "cached" || !this.#savedLinkHost || !this.#hostLinks) return;
@@ -1627,6 +1645,7 @@ export class TerminalController {
       .open(this.spec, this.#sentSize, {
         runtime: {
           attached: (info) => this.#attached(info),
+          created: (info) => this.#created(info),
           topology: (event) => this.#runtime?.topology(event),
         },
         signal: abort.signal,

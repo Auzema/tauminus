@@ -126,6 +126,11 @@ export interface RuntimeEvents {
   attached(info: RuntimeAttached): void;
   /** Windows that come, go or are renamed; the client ending. */
   topology(event: TopologyView): void;
+  /**
+   * A create made its session and a later step failed. The opener keeps this
+   * key, so its retry attaches the session and never creates another.
+   */
+  created(info: { key: SessionKeyView; witness: number }): void;
 }
 
 /** Asks the user during a connect. Must settle: answer `cancel` rather than hang. */
@@ -380,17 +385,28 @@ async function openRuntime(
           exit,
           promptChannel(onPrompt),
         )
-      : commands.runtimeCreate(
-          spec.hostId,
-          attempt,
-          spec.name ?? null,
-          spec.folder ?? null,
-          size,
-          topology,
-          output,
-          exit,
-          promptChannel(onPrompt),
-        );
+      : commands
+          .runtimeCreate(
+            spec.hostId,
+            attempt,
+            spec.name ?? null,
+            spec.folder ?? null,
+            size,
+            topology,
+            output,
+            exit,
+            promptChannel(onPrompt),
+          )
+          .then((result) => {
+            if (result.status === "ok") return result;
+            // The host made the session before this failed: the tab keeps
+            // its key, so a retry attaches it and never creates another.
+            const { created, ...error } = result.error;
+            if (created && created.witness !== null) {
+              runtime?.created({ key: created.key, witness: created.witness });
+            }
+            return { status: "error" as const, error };
+          });
   });
   if (opened.status === "error") {
     receive = undefined;

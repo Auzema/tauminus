@@ -10,7 +10,7 @@
 //! Nothing here runs `new-session -A`: only [`runtime_create`] makes a
 //! session.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -32,6 +32,10 @@ use crate::ssh::{PromptBroker, PromptRequest, login, prompter};
 
 impl From<TmuxError> for CommandError {
     fn from(error: TmuxError) -> Self {
+        // The identity a create made is for the create command's own error.
+        if let TmuxError::Created { cause, .. } = error {
+            return Self::from(*cause);
+        }
         let message = error.to_string();
         let code = match error {
             TmuxError::Connect(error) => return crate::ssh::connect_failed(&error),
@@ -70,9 +74,50 @@ impl From<TmuxError> for CommandError {
             TmuxError::Ended | TmuxError::NoSuchPane | TmuxError::AttachUnavailable(_) => {
                 ErrorCode::NotFound
             }
+            TmuxError::Created { .. } => ErrorCode::Internal,
         };
         Self::new(code, message)
     }
+}
+
+/// A failed create. When the host had made the session already, `created`
+/// holds its key and witness: the tab keeps them, and a retry attaches that
+/// session and never creates another.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeCreateError {
+    pub(crate) code: ErrorCode,
+    pub(crate) message: String,
+    pub(crate) created: Option<CreatedSessionView>,
+}
+
+impl From<CommandError> for RuntimeCreateError {
+    fn from(error: CommandError) -> Self {
+        Self {
+            code: error.code,
+            message: error.message,
+            created: None,
+        }
+    }
+}
+
+/// The identity a failed create carries, when the host made the session.
+fn created_of(error: &TmuxError) -> Option<CreatedSessionView> {
+    match error {
+        TmuxError::Created { key, witness, .. } => Some(CreatedSessionView {
+            key: view_of(key),
+            witness: witness_f64(*witness),
+        }),
+        _ => None,
+    }
+}
+
+/// The identity of a session a create made before it failed.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreatedSessionView {
+    pub(crate) key: SessionKeyView,
+    pub(crate) witness: f64,
 }
 
 /// A window of the session, as the view shows it.
@@ -356,7 +401,7 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
     on_prompt: Channel<PromptRequest>,
-) -> Result<RuntimeAttachedView, CommandError> {
+) -> Result<RuntimeAttachedView, RuntimeCreateError> {
     use tauri::Manager as _;
     let host = parse_host(&id)?;
     let hosts = app.state::<crate::hosts::Hosts>();
@@ -382,6 +427,7 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
     let gate = app.state::<crate::sync::Gate>();
     let links = app.state::<Arc<crate::host_links::SavedLinks>>();
     let monitor = crate::host_links::start_after_open(&hosts, &links, &host).await;
+    let created = std::sync::Mutex::new(None);
     let attached = opening
         .run(
             async {
@@ -409,15 +455,30 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
                         sink,
                         &access,
                     )
-                    .await?)
+                    .await
+                    .map_err(|error| {
+                        if let Some(view) = created_of(&error) {
+                            *created.lock().unwrap_or_else(PoisonError::into_inner) = Some(view);
+                        }
+                        CommandError::from(error)
+                    })?)
             },
             |attached| close_attached(&tmux, &sessions, attached),
         )
-        .await?;
+        .await;
     if let Some(monitor) = monitor {
         let _ = monitor.await;
     }
-    attached_view(attached)
+    match attached {
+        Ok(attached) => Ok(attached_view(attached)?),
+        Err(error) => Err(RuntimeCreateError {
+            created: created
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+            ..error.into()
+        }),
+    }
 }
 
 fn ssh_hosts<R: tauri::Runtime>(
