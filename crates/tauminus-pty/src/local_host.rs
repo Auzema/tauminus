@@ -955,6 +955,25 @@ fn probe_dir(path: &Path, links: &Links) -> Result<PathBuf, FolderProblem> {
     Ok(path)
 }
 
+/// A directory only this process can enter, with a name nobody can guess, for a test that writes
+/// files or reads pids back. A fixed name in the shared temp directory could be planted by another
+/// user (a link, a file with a pid to be killed), so nothing here is created by a predictable path.
+#[cfg(all(test, unix))]
+fn private_dir(tag: &str) -> PathBuf {
+    use std::hash::{BuildHasher, Hasher};
+    use std::os::unix::fs::DirBuilderExt;
+    loop {
+        let salt = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        let dir = std::env::temp_dir().join(format!("tauminus-{tag}-{salt:016x}"));
+        // `create` fails when the name exists, even as a link: nothing planted is reused.
+        if std::fs::DirBuilder::new().mode(0o700).create(&dir).is_ok() {
+            return dir;
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::time::Duration;
@@ -1045,7 +1064,7 @@ mod tests {
 
     #[tokio::test]
     async fn folders_are_told_apart() {
-        let dir = std::env::temp_dir().join(format!("tauminus-pty-probe-{}", std::process::id()));
+        let dir = private_dir("pty-probe");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("file"), "x").unwrap();
@@ -1113,7 +1132,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_timeout_kills_the_whole_process_group() {
-        let dir = std::env::temp_dir().join(format!("tauminus-pty-group-{}", std::process::id()));
+        let dir = private_dir("pty-group");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pidfile = dir.join("pid");
@@ -1228,7 +1247,7 @@ mod tests {
     #[tokio::test]
     async fn a_folder_that_lists_but_cannot_be_entered_is_unreadable() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("tauminus-pty-noexec-{}", std::process::id()));
+        let dir = private_dir("pty-noexec");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::set_permissions(dir.join("sub"), std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -1253,7 +1272,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_parent_segment_would_pick_another_folder_through_a_link() {
-        let dir = std::env::temp_dir().join(format!("tauminus-pty-link-{}", std::process::id()));
+        let dir = private_dir("pty-link");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("real/sub")).unwrap();
         std::fs::create_dir_all(dir.join("a")).unwrap();
@@ -1276,7 +1295,7 @@ mod tests {
     #[tokio::test]
     async fn a_program_in_the_folder_is_never_run_by_a_probe() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("tauminus-pty-hostile-{}", std::process::id()));
+        let dir = private_dir("pty-hostile");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("ran");
@@ -1328,7 +1347,7 @@ mod tests {
     }
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tauminus-pty-{tag}-{}", std::process::id()));
+        let dir = private_dir(&format!("pty-{tag}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Resolved once, so a path the system returns is compared with one
@@ -1698,8 +1717,7 @@ mod tests {
 
     impl Tree {
         fn new(name: &str, grandchild_on_term: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("tauminus-stop-{}-{name}", std::process::id()));
+            let dir = private_dir(&format!("stop-{name}"));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let wrapper = r#"echo $$ > "$1/wrapper"
@@ -1824,7 +1842,7 @@ while kill -0 $child 2>/dev/null; do wait $child; done
     #[tokio::test]
     async fn a_stop_while_queued_for_a_permit_never_starts_the_command() {
         let host = LocalHost::new();
-        let marker = std::env::temp_dir().join(format!("tauminus-queued-{}", std::process::id()));
+        let marker = private_dir("queued").join("marker");
         let _ = std::fs::remove_file(&marker);
         // Every permit is held, so the call waits in the queue.
         let held = Arc::clone(&host.slots)
@@ -1897,7 +1915,7 @@ while kill -0 $child 2>/dev/null; do wait $child; done
     #[tokio::test]
     async fn a_stop_that_came_before_the_spawn_starts_nothing() {
         let host = LocalHost::new();
-        let marker = std::env::temp_dir().join(format!("tauminus-early-{}", std::process::id()));
+        let marker = private_dir("early").join("marker");
         let _ = std::fs::remove_file(&marker);
         let (_stop, signal) = tokio::sync::watch::channel(true);
         let sink = |_: &[u8]| {};
@@ -1962,7 +1980,7 @@ while kill -0 $child 2>/dev/null; do wait $child; done
                 .await,
             Err(ExecError::TimedOut)
         );
-        let marker = std::env::temp_dir().join(format!("tauminus-stream-{}", std::process::id()));
+        let marker = private_dir("stream").join("marker");
         let script = format!("sleep 0.3; touch {}", marker.display());
         let leaving = run(&["sh", "-c", &script]);
         let host = LocalHost::new();
@@ -1988,8 +2006,7 @@ mod cancellation_tests {
     async fn cancelling_a_queued_call_cannot_start_it_after_a_slot_is_released() {
         let host = LocalHost::new();
         let held = Arc::clone(&host.slots).acquire_many_owned(4).await.unwrap();
-        let marker =
-            std::env::temp_dir().join(format!("tauminus-cancelled-{}", std::process::id()));
+        let marker = private_dir("cancelled").join("marker");
         let _ = std::fs::remove_file(&marker);
         let argv = if cfg!(windows) {
             vec![
