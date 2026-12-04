@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
 
 const V1: &str = "
 CREATE TABLE workspaces (
@@ -144,6 +144,17 @@ ALTER TABLE install_runs ADD COLUMN why TEXT;
 /// does next.
 const V7: &str = "
 ALTER TABLE install_runs ADD COLUMN inherits_since_ms INTEGER;
+";
+
+/// The order a run was first written in. Open runs are read back in this order, because a clock
+/// that moved backward between two runs must not reorder them. Rows from an earlier file take the
+/// order of their start time, the best that was known.
+const V8: &str = "
+ALTER TABLE install_runs ADD COLUMN seq INTEGER;
+UPDATE install_runs SET seq = (
+    SELECT COUNT(*) FROM install_runs AS o
+    WHERE (o.started_ms, o.id) < (install_runs.started_ms, install_runs.id)
+) + 1;
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and

@@ -79,7 +79,7 @@ pub trait InstallRuns: Send + Sync + 'static {
     /// Adds or replaces several runs in one step: all of them or none. A new run's first write
     /// and the close of the interrupted run it supersedes go through here together.
     fn put_all(&self, runs: Vec<StoredRun>) -> BoxFuture<'_, Result<(), ()>>;
-    /// Every run that is not ended, oldest first. `Err` when the store cannot say.
+    /// Every run that is not ended, in the order they were first written (never by the clock). `Err` when the store cannot say.
     fn open(&self) -> BoxFuture<'_, Result<Vec<StoredRun>, ()>>;
 }
 
@@ -169,34 +169,6 @@ impl HostInstalls {
         false
     }
 
-    /// Updates the row of the run `run` to `phase`. `outcome` and `why` go with the phases that
-    /// carry them. A failed write leaves the older row, which a restart reads as an interrupted
-    /// run: the safer way to be wrong.
-    ///
-    /// Only the run's own row is written. The record a slot keeps may be an earlier run's, held
-    /// for a pending check while a later plan never wrote one (it expired, was rejected or was
-    /// cancelled before its first write): such a plan finishes without touching any row.
-    pub(super) async fn record(
-        &self,
-        host: &HostRef,
-        run: &PlanId,
-        phase: RunPhase,
-        outcome: Option<StoredOutcome>,
-        why: Option<Interruption>,
-    ) {
-        let ack = {
-            let slots = locked(&self.slots);
-            let Some(slot) = slots.get(host) else {
-                return;
-            };
-            let Some(row) = self.own_row(slot, run, phase, outcome, why) else {
-                return;
-            };
-            self.queue(vec![row])
-        };
-        let _ = machine::written(ack).await;
-    }
-
     /// Ends every interruption that `inventory`, stored by a check that began at `started`,
     /// resolves: on the binding it was read on, after the installer was confirmed gone. Each entry
     /// leaves the slot in the same step that queues the write of its row, so a write decided
@@ -252,6 +224,13 @@ impl HostInstalls {
     /// Reads the runs a stop left open and holds each host's slot for them. Call it once at
     /// start, before any plan. A run found `running` is written back as `held`.
     ///
+    /// The slot's phase belongs to the run whose installer may still be going (`running` or
+    /// `held`), and each interruption that only awaits a check becomes a pending entry on its own
+    /// binding. The two kinds are applied in two passes, so the result does not depend on the order
+    /// the rows come in: an awaiting row never replaces a run that may still be going, whichever
+    /// endpoint it is for. Among rows of the same kind the store's order (the order the runs were
+    /// first written, never the wall clock) decides which one the slot shows.
+    ///
     /// An unreadable record locks every install ([`Refusal::RecordUnavailable`]): a run may still
     /// be going and Tauminus cannot say where. O(open runs) reads and writes.
     pub async fn recover(self: &Arc<Self>) {
@@ -260,78 +239,112 @@ impl HostInstalls {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             return;
         };
-        for stored in open {
-            let record = stored.record;
-            let host = record.host.clone();
-            let plan = PlanId::new(record.id.clone());
-            if stored.phase == RunPhase::AwaitingCheck {
-                // The installer was gone before the last stop and no check has read the host
-                // since: the slot is free, and the host still shows the interrupted run with its
-                // original time until a check succeeds.
-                let why = stored.why.unwrap_or(Interruption::AppClosed);
-                let mut slots = locked(&self.slots);
-                let slot = slots.entry(host).or_insert_with(Slot::new);
-                slot.phase = Phase::Ended {
-                    plan,
-                    outcome: Outcome::Interrupted(why),
-                };
-                slot.plan = None;
-                slot.record = None;
-                // Found already gone: every check of this process begins after that.
-                slot.pending.retain(|p| p.run != record.id);
-                slot.pending.push(Pending {
-                    run: record.id.clone(),
-                    binding: record.binding.clone(),
-                    since_ms: record.inherits_since_ms.unwrap_or(record.started_ms),
-                    why,
-                    confirmed_at: 0,
-                    record,
-                });
-                slot.step = None;
-                slot.stop = None;
-                slot.committing = false;
-                continue;
-            }
-            let held = Held {
-                binding: record.binding.clone(),
-                root: record.root,
-            };
-            {
-                let mut slots = locked(&self.slots);
-                let slot = slots.entry(host.clone()).or_insert_with(Slot::new);
-                // One run per host: a later one replaces an earlier one's slot.
-                slot.phase = Phase::Unconfirmed {
-                    plan: plan.clone(),
-                    binding: record.binding.clone(),
-                    why: Interruption::AppClosed,
-                };
-                slot.plan = None;
-                slot.record = Some(record.clone());
-                slot.sent = true;
-                // A retry that inherited an interruption carries it on: the host stays unknown
-                // since the original time, and no check can end it before the installer is
-                // confirmed gone.
-                if let Some(since_ms) = record.inherits_since_ms {
-                    slot.pending.retain(|p| p.run != record.id);
-                    slot.pending.push(Pending {
-                        run: record.id.clone(),
-                        binding: record.binding.clone(),
-                        since_ms,
-                        why: Interruption::AppClosed,
-                        confirmed_at: u64::MAX,
-                        record: record.clone(),
-                    });
-                }
-                slot.step = None;
-                slot.stop = None;
-                slot.committing = false;
-            }
-            if stored.phase == RunPhase::Running {
-                self.record(&host, &plan, RunPhase::Held, None, None).await;
-            }
+        let (awaiting, active): (Vec<_>, Vec<_>) = open
+            .into_iter()
+            .partition(|stored| stored.phase == RunPhase::AwaitingCheck);
+        let mut acks = Vec::new();
+        let mut watchers = Vec::new();
+        for stored in active {
+            let (ack, watcher) = self.adopt_active(stored);
+            acks.extend(ack);
+            watchers.push(watcher);
+        }
+        for stored in awaiting {
+            self.adopt_awaiting(stored);
+        }
+        for ack in acks {
+            let _ = machine::written(ack).await;
+        }
+        for (host, plan, held) in watchers {
             let installs = Arc::clone(self);
             tokio::spawn(async move { installs.watch_held(&host, &plan, held).await });
         }
+    }
+
+    /// One run that may still be going becomes the phase of its host's slot. Returns the write
+    /// of its `held` row, when it was found `running`, and what its watcher needs.
+    fn adopt_active(&self, stored: StoredRun) -> (Option<machine::Ack>, (HostRef, PlanId, Held)) {
+        let record = stored.record;
+        let host = record.host.clone();
+        let plan = PlanId::new(record.id.clone());
+        let held = Held {
+            binding: record.binding.clone(),
+            root: record.root,
+        };
+        let mut slots = locked(&self.slots);
+        let slot = slots.entry(host.clone()).or_insert_with(Slot::new);
+        // A host with two runs that may still go is damage: the later one shows, and the earlier
+        // one stays pending on its own row.
+        if let (Phase::Unconfirmed { .. }, Some(shown)) = (&slot.phase, slot.record.clone())
+            && !slot.pending.iter().any(|p| p.run == shown.id)
+        {
+            slot.pending.push(Pending {
+                run: shown.id.clone(),
+                binding: shown.binding.clone(),
+                since_ms: shown.inherits_since_ms.unwrap_or(shown.started_ms),
+                why: Interruption::AppClosed,
+                confirmed_at: u64::MAX,
+                record: shown,
+            });
+        }
+        slot.phase = Phase::Unconfirmed {
+            plan: plan.clone(),
+            binding: record.binding.clone(),
+            why: Interruption::AppClosed,
+        };
+        slot.plan = None;
+        slot.record = Some(record.clone());
+        slot.sent = true;
+        // A retry that inherited an interruption carries it on: the host stays unknown since the
+        // original time, and no check can end it before the installer is confirmed gone.
+        slot.pending.retain(|p| p.run != record.id);
+        if let Some(since_ms) = record.inherits_since_ms {
+            slot.pending.push(Pending {
+                run: record.id.clone(),
+                binding: record.binding.clone(),
+                since_ms,
+                why: Interruption::AppClosed,
+                confirmed_at: u64::MAX,
+                record: record.clone(),
+            });
+        }
+        slot.step = None;
+        slot.stop = None;
+        slot.committing = false;
+        let ack = (stored.phase == RunPhase::Running)
+            .then(|| self.queue(vec![machine::row(record, RunPhase::Held, None, None, None)]));
+        (ack, (host, plan, held))
+    }
+
+    /// One interruption that only awaits a check becomes a pending entry on its own binding. The
+    /// host shows the interrupted run with its original time until a check succeeds, but only a
+    /// slot that holds no run shows it: one that holds a run keeps that run.
+    fn adopt_awaiting(&self, stored: StoredRun) {
+        let record = stored.record;
+        let why = stored.why.unwrap_or(Interruption::AppClosed);
+        let mut slots = locked(&self.slots);
+        let slot = slots.entry(record.host.clone()).or_insert_with(Slot::new);
+        if !slot.phase.holds_slot() {
+            slot.phase = Phase::Ended {
+                plan: PlanId::new(record.id.clone()),
+                outcome: Outcome::Interrupted(why),
+            };
+            slot.plan = None;
+            slot.record = None;
+            slot.step = None;
+            slot.stop = None;
+            slot.committing = false;
+        }
+        // Found already gone: every check of this process begins after that.
+        slot.pending.retain(|p| p.run != record.id);
+        slot.pending.push(Pending {
+            run: record.id.clone(),
+            binding: record.binding.clone(),
+            since_ms: record.inherits_since_ms.unwrap_or(record.started_ms),
+            why,
+            confirmed_at: 0,
+            record,
+        });
     }
 
     /// Makes this the observer of the checks of the host: a successful check of the runtimes

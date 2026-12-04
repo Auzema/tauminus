@@ -398,7 +398,7 @@ pub trait StateStore: Send + Sync + 'static {
         &self,
         runs: Vec<InstallRunRecord>,
     ) -> BoxFuture<'_, Result<(), StateError>>;
-    /// Every run whose phase is not `ended`, oldest first. A start reads this to recover.
+    /// Every run whose phase is not `ended`, in the order they were first written (never by the clock). A start reads this to recover.
     fn open_install_runs(&self) -> BoxFuture<'_, Result<Vec<InstallRunRecord>, StateError>>;
     /// Removes every run of a host. Returns how many rows went.
     fn delete_install_runs(&self, host_id: String) -> BoxFuture<'_, Result<usize, StateError>>;

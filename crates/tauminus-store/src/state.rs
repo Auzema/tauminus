@@ -903,8 +903,9 @@ fn delete_by_key(conn: &Connection, sql: &str, key: &str) -> Result<bool, StateE
 fn upsert_install_run(tx: &Transaction<'_>, run: &InstallRunRecord) -> Result<(), StateError> {
     db(tx.execute(
         "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
-            binding, root, started_ms, ended_ms, phase, outcome, why, inherits_since_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            binding, root, started_ms, ended_ms, phase, outcome, why, inherits_since_ms, seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+            (SELECT COALESCE(MAX(seq), 0) + 1 FROM install_runs))
          ON CONFLICT (id) DO UPDATE SET
             host_id = excluded.host_id, runtime = excluded.runtime,
             account = excluded.account, argv = excluded.argv,
@@ -1673,7 +1674,7 @@ impl StateStore for SqliteStateStore {
             let mut statement = db(conn.prepare(
                 "SELECT id, host_id, runtime, account, argv, argv_digest, binding, root,
                         started_ms, ended_ms, phase, outcome, why, inherits_since_ms
-                 FROM install_runs WHERE phase != 'ended' ORDER BY started_ms, id",
+                 FROM install_runs WHERE phase != 'ended' ORDER BY seq",
             ))?;
             let rows = db(statement.query_map([], |r| {
                 Ok(InstallRunRecord {

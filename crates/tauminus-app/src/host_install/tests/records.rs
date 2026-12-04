@@ -756,3 +756,73 @@ async fn a_run_on_another_endpoint_does_not_inherit_and_only_a_check_of_the_firs
     later.recover().await;
     assert!(later.status(&r.web).unknown_since_ms.is_none());
 }
+
+/// A row as the store holds it for a run on `binding`.
+fn stored(r: &Rig, id: &str, binding: &str, started_ms: u64, phase: RunPhase) -> StoredRun {
+    let awaiting = phase == RunPhase::AwaitingCheck;
+    StoredRun {
+        record: RunRecord {
+            id: id.into(),
+            host: r.web.clone(),
+            runtime: InstallRuntime::Tmux,
+            account: "deploy (uid 1000)".into(),
+            argv: vec!["sudo -n true".into()],
+            digest: "d".into(),
+            binding: Some(binding.into()),
+            root: true,
+            started_ms,
+            inherits_since_ms: None,
+        },
+        phase,
+        outcome: awaiting.then_some(StoredOutcome::Interrupted),
+        ended_ms: awaiting.then_some(started_ms + 1),
+        why: awaiting.then_some(Interruption::AppClosed),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recovered_interruption_never_replaces_a_run_on_another_endpoint_whatever_the_order() {
+    // Endpoint B has a run that may still be going, endpoint A only awaits a check. The rows come
+    // in either order and the clock of one run is later or earlier than the other's: the slot is
+    // held for B every time, and A stays pending on its own row.
+    for a_first in [true, false] {
+        for a_started_later in [true, false] {
+            let r = rig(FACTS_APT_USER).checked().await;
+            let (a_at, b_at) = if a_started_later {
+                (9_000, 1_000)
+            } else {
+                (1_000, 9_000)
+            };
+            let a = stored(&r, "run-a", "b1", a_at, RunPhase::AwaitingCheck);
+            let b = stored(&r, "run-b", "b2", b_at, RunPhase::Running);
+            *locked(&r.runs.rows) = if a_first { vec![a, b] } else { vec![b, a] };
+            let after = restarted(&r);
+            after.recover().await;
+            let label = format!("a_first={a_first} a_started_later={a_started_later}");
+            {
+                let slots = locked(&after.slots);
+                let slot = slots.get(&r.web).expect("a slot");
+                assert!(
+                    matches!(&slot.phase, Phase::Unconfirmed { plan, .. } if plan.as_str() == "run-b"),
+                    "{label}: {:?}",
+                    slot.phase
+                );
+                assert_eq!(slot.record.as_ref().map(|x| x.id.as_str()), Some("run-b"));
+                assert!(slot.pending.iter().any(|p| p.run == "run-a"), "{label}");
+            }
+            assert_eq!(after.status(&r.web).phase, PhaseName::Held, "{label}");
+            assert_eq!(
+                after.plan(&r.web, InstallRuntime::Tmux).await.unwrap_err(),
+                Refusal::InProgress,
+                "{label}"
+            );
+            // A check of A's endpoint ends A's interruption and leaves B's run held.
+            r.rescan().await;
+            let rows = r.runs.rows();
+            let phase = |id: &str| rows.iter().find(|x| x.record.id == id).unwrap().phase;
+            assert_eq!(phase("run-a"), RunPhase::Ended, "{label}");
+            assert_eq!(phase("run-b"), RunPhase::Held, "{label}");
+            assert_eq!(after.status(&r.web).phase, PhaseName::Held, "{label}");
+        }
+    }
+}

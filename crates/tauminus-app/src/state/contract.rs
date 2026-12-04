@@ -1139,8 +1139,28 @@ fn install_run(id: &str, host: &str, phase: &str, started_ms: i64) -> InstallRun
 
 /// # Panics
 /// When the store breaks the contract.
+async fn install_run_rewrite_keeps_place(store: &Arc<dyn StateStore>) {
+    // A rewrite of a row keeps its place.
+    store
+        .put_install_run(install_run("b", "h1", "held", 20))
+        .await
+        .unwrap();
+    let open = store.open_install_runs().await.unwrap();
+    assert_eq!(
+        open.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["b", "a"]
+    );
+    store
+        .put_install_run(install_run("b", "h1", "running", 20))
+        .await
+        .unwrap();
+}
+
+/// # Panics
+/// When the store breaks the contract.
 pub async fn install_runs_round_trip_and_keep_open_rows(store: Arc<dyn StateStore>) {
-    // Only runs that are not ended are read back, oldest first, with every field.
+    // Only runs that are not ended are read back, with every field, in the order they were first
+    // written: never the order of their clocks, which can move backward between runs.
     store
         .put_install_run(install_run("b", "h1", "running", 20))
         .await
@@ -1157,10 +1177,11 @@ pub async fn install_runs_round_trip_and_keep_open_rows(store: Arc<dyn StateStor
     assert_eq!(
         open,
         vec![
-            install_run("a", "h2", "held", 10),
-            install_run("b", "h1", "running", 20)
+            install_run("b", "h1", "running", 20),
+            install_run("a", "h2", "held", 10)
         ]
     );
+    install_run_rewrite_keeps_place(&store).await;
     // A run moves from running to ended by the same id, and then is no longer open.
     store
         .put_install_run(install_run("b", "h1", "ended", 20))

@@ -36,6 +36,9 @@ struct Inner {
     inventory: BTreeMap<String, InventoryCacheRecord>,
     recents: BTreeMap<String, Vec<RecentRecord>>,
     install_runs: BTreeMap<String, InstallRunRecord>,
+    /// The order each run was first written in, which is the order open runs are read back.
+    install_seq: BTreeMap<String, u64>,
+    install_next: u64,
     notice: Option<QuarantineNotice>,
     /// Test hooks: calls to these fail with `Unavailable` while set.
     fail_setting_deletes: bool,
@@ -596,7 +599,7 @@ impl StateStore for MemoryStateStore {
     fn put_install_run(&self, run: InstallRunRecord) -> BoxFuture<'_, Result<(), StateError>> {
         self.run(|s| {
             run.check()?;
-            s.install_runs.insert(run.id.clone(), run);
+            keep_install_run(s, run);
             // Over the cap, the oldest ended rows go first; an open row is never dropped.
             while s.install_runs.len() > MAX_INSTALL_RUNS {
                 let oldest = s
@@ -608,6 +611,7 @@ impl StateStore for MemoryStateStore {
                 match oldest {
                     Some(id) => {
                         s.install_runs.remove(&id);
+                        s.install_seq.remove(&id);
                     }
                     None => break,
                 }
@@ -626,7 +630,7 @@ impl StateStore for MemoryStateStore {
                 run.check()?;
             }
             for run in runs {
-                s.install_runs.insert(run.id.clone(), run);
+                keep_install_run(s, run);
             }
             while s.install_runs.len() > MAX_INSTALL_RUNS {
                 let oldest = s
@@ -638,6 +642,7 @@ impl StateStore for MemoryStateStore {
                 match oldest {
                     Some(id) => {
                         s.install_runs.remove(&id);
+                        s.install_seq.remove(&id);
                     }
                     None => break,
                 }
@@ -654,7 +659,7 @@ impl StateStore for MemoryStateStore {
                 .filter(|r| r.phase != "ended")
                 .cloned()
                 .collect();
-            open.sort_by(|a, b| (a.started_ms, &a.id).cmp(&(b.started_ms, &b.id)));
+            open.sort_by_key(|r| s.install_seq.get(&r.id).copied());
             Ok(open)
         })
     }
@@ -664,6 +669,8 @@ impl StateStore for MemoryStateStore {
             check_lookup("key", &host_id)?;
             let before = s.install_runs.len();
             s.install_runs.retain(|_, r| r.host_id != host_id);
+            let kept = &s.install_runs;
+            s.install_seq.retain(|id, _| kept.contains_key(id));
             Ok(before - s.install_runs.len())
         })
     }
@@ -703,6 +710,15 @@ impl StateStore for MemoryStateStore {
             Ok(())
         })
     }
+}
+
+/// Stores a run. A run keeps the place it was first written in.
+fn keep_install_run(s: &mut Inner, run: InstallRunRecord) {
+    if !s.install_seq.contains_key(&run.id) {
+        s.install_seq.insert(run.id.clone(), s.install_next);
+        s.install_next += 1;
+    }
+    s.install_runs.insert(run.id.clone(), run);
 }
 
 #[cfg(test)]

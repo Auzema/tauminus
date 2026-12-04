@@ -2422,7 +2422,7 @@ fn a_version_1_file_moves_to_version_2_with_its_workspaces() {
     drop(store);
     let conn = Connection::open(dir.db()).unwrap();
     assert_eq!(schema::version(&conn).unwrap(), schema::latest());
-    assert_eq!(schema::latest(), 7);
+    assert_eq!(schema::latest(), 8);
 }
 
 #[test]
@@ -2690,5 +2690,36 @@ fn a_version_6_file_gains_inherits_since_ms_and_keeps_its_install_runs() {
     assert!(rows.contains(&retry));
     drop(store);
     let conn = Connection::open(dir.db()).unwrap();
-    assert_eq!(schema::version(&conn).unwrap(), 7);
+    assert_eq!(schema::version(&conn).unwrap(), 8);
+}
+
+#[test]
+fn a_version_7_file_orders_its_open_runs_by_start_and_new_runs_after_them() {
+    let dir = Dir::new("v7-to-v8");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..7]).unwrap();
+        for (id, started) in [("late", 2_000), ("early", 1_000)] {
+            conn.execute(
+                "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
+                    binding, root, started_ms, phase)
+                 VALUES (?1, 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, ?2, 'held')",
+                rusqlite::params![id, started],
+            )
+            .unwrap();
+        }
+    }
+    let opened = open(&dir);
+    let store = opened.store;
+    // A new run started with an earlier clock still comes after what the file held.
+    let mut new = run_row("new", "running");
+    new.started_ms = 500;
+    futures_block(store.put_install_run(new)).unwrap();
+    let ids: Vec<String> = futures_block(store.open_install_runs())
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, ["early", "late", "new"]);
 }
