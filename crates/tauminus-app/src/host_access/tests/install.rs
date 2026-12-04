@@ -366,29 +366,3 @@ async fn a_send_that_waits_for_queue_room_with_nothing_changed_is_written() {
     assert!(matches!(run, crate::ports::Run::Finished(_)), "{run:?}");
     assert_eq!(r.conn.commands.lock().unwrap().len(), 1);
 }
-
-#[tokio::test]
-async fn the_homebrew_commands_go_out_with_the_environment_that_stops_an_update() {
-    let r = connected().await;
-    let lease = r.hosts.install_lease(&r.web).await.unwrap();
-    r.conn.reply_with("tauminus", Reply::Out("done\n", 0));
-    let program = "/opt/homebrew/bin/brew";
-    let env = "'env' '-u' 'HOMEBREW_FORCE_API_AUTO_UPDATE' 'HOMEBREW_NO_INSTALL_UPGRADE=1' 'HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1' 'HOMEBREW_NO_AUTO_UPDATE=1' 'HOMEBREW_NO_INSTALL_CLEANUP=1' 'HOMEBREW_NO_ANALYTICS=1' 'HOMEBREW_NO_ENV_HINTS=1'";
-    let sent = |text: &str| {
-        let commands = r.conn.commands.lock().unwrap();
-        assert!(
-            commands.last().unwrap().ends_with(text),
-            "{}",
-            commands.last().unwrap()
-        );
-    };
-    let requests = sample_requests(PackageManager::Brew, program, false);
-    assert_eq!(requests.len(), 2, "the dry run and the install");
-    for (shown, request) in requests {
-        let output = lease.run(&r.web, request).await.unwrap();
-        assert_eq!(output.code, Some(0));
-        // The exact wire command: the environment, the program, then the shown words.
-        assert!(shown.starts_with(env), "{shown}");
-        sent(&format!(" 'tauminus' {shown}"));
-    }
-}

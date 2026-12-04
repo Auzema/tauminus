@@ -63,13 +63,11 @@ pub enum PackageManager {
     Pacman,
     Pkg,
     Port,
-    /// Homebrew: run by the owner of its prefix, never as root.
-    Brew,
 }
 
 impl PackageManager {
     /// Every manager, in the order the probe looks for them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Apt,
         Self::Dnf,
         Self::Yum,
@@ -78,7 +76,6 @@ impl PackageManager {
         Self::Pacman,
         Self::Pkg,
         Self::Port,
-        Self::Brew,
     ];
 
     /// The program name looked up on the host.
@@ -93,7 +90,6 @@ impl PackageManager {
             Self::Pacman => "pacman",
             Self::Pkg => "pkg",
             Self::Port => "port",
-            Self::Brew => "brew",
         }
     }
 
@@ -118,9 +114,6 @@ impl PackageManager {
             | Self::Port => {
                 "Installs tmux and the dependencies the package manager resolves for it."
             }
-            Self::Brew => {
-                "Installs tmux and the formulae it needs that are not installed yet, as the owner of the Homebrew prefix."
-            }
         }
     }
 
@@ -137,7 +130,6 @@ impl PackageManager {
             Self::Pacman => "sudo pacman -S tmux",
             Self::Pkg => "sudo pkg install tmux",
             Self::Port => "sudo port install tmux",
-            Self::Brew => "brew install tmux",
         }
     }
 }
@@ -159,6 +151,10 @@ The installer checks the archive's SHA-256 against a manifest on the same host, 
 
 Already installed: hc update";
 
+/// The way to install tmux through Homebrew, for a person to run as the owner of its prefix, in a
+/// terminal tab and not through `sudo`.
+pub const MANUAL_HOMEBREW: &str = "brew install tmux";
+
 /// Why nothing ran. A refusal runs no command on the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -166,16 +162,9 @@ pub enum Refusal {
     NoMethod,
     /// More than one Linux package manager is present: which one owns the system is unknown.
     AmbiguousManager,
-    /// Homebrew is absent, its prefix is not writable by the account, or the account is root.
-    NoUsableHomebrew,
-    /// The dry run of Homebrew lists a formula other than tmux and the ones it still misses.
-    HomebrewScope,
-    /// Homebrew's prefix or cache lacks directories its own pre-install check would create, so a
-    /// dry run would change the host before approval and is not run.
-    HomebrewPrefix,
-    /// Homebrew's package index is not in its cache, so a dry run would download and write it
-    /// before approval and is not run.
-    HomebrewCache,
+    /// A Mac with Homebrew and no tmux. Tauminus does not install through Homebrew: its dry run
+    /// is not side-effect free on 7.0.19, so the way is manual only (ADR 0043, amended).
+    HomebrewManual,
     /// Herdr Core has no package-manager source.
     HerdrUnsupported,
     /// Not root, and `sudo -n` does not run without a password.
@@ -221,10 +210,7 @@ impl Refusal {
         match self {
             Self::NoMethod => "no-method",
             Self::AmbiguousManager => "ambiguous-manager",
-            Self::NoUsableHomebrew => "no-usable-homebrew",
-            Self::HomebrewScope => "homebrew-scope",
-            Self::HomebrewPrefix => "homebrew-prefix",
-            Self::HomebrewCache => "homebrew-cache",
+            Self::HomebrewManual => "homebrew-manual",
             Self::HerdrUnsupported => "herdr-unsupported",
             Self::NeedsRoot => "needs-root",
             Self::ManagedOutside => "managed-outside",
@@ -253,15 +239,8 @@ impl Refusal {
             Self::AmbiguousManager => {
                 "More than one package manager is present, so Tauminus cannot tell which one owns this system."
             }
-            Self::NoUsableHomebrew => {
-                "Homebrew is not usable here: it is missing, its prefix is not writable by this account, or the account is root."
-            }
-            Self::HomebrewScope => "Homebrew would change other packages.",
-            Self::HomebrewPrefix => {
-                "Homebrew's prefix or cache is missing directories that its install check would create, so Tauminus does not run it. Run brew doctor, or install tmux with Homebrew yourself."
-            }
-            Self::HomebrewCache => {
-                "Homebrew has not downloaded its package index yet, and its install check would download and write it before you approve. Run brew update, or install tmux with Homebrew yourself."
+            Self::HomebrewManual => {
+                "Tauminus does not install through Homebrew: its install check can write to the Homebrew cache and to the install receipt of a tmux keg before anything is approved. Install tmux yourself, as the owner of the Homebrew prefix and not through sudo."
             }
             Self::HerdrUnsupported => "Herdr Core has no package-manager source to install from.",
             Self::NeedsRoot => {
@@ -299,10 +278,7 @@ impl Refusal {
             self,
             Self::NoMethod
                 | Self::AmbiguousManager
-                | Self::NoUsableHomebrew
-                | Self::HomebrewScope
-                | Self::HomebrewPrefix
-                | Self::HomebrewCache
+                | Self::HomebrewManual
                 | Self::HerdrUnsupported
                 | Self::NeedsRoot
                 | Self::ManagedOutside
@@ -319,8 +295,6 @@ pub enum Difference {
     Manager,
     Commands,
     Binding,
-    /// The formulae Homebrew would install are not the ones the plan was approved for.
-    Scope,
     /// The run could not be recorded before its first command, so nothing ran.
     Record,
     Expired,
@@ -340,7 +314,6 @@ impl Difference {
             Self::Manager => "The package manager changed.",
             Self::Commands => "The commands changed.",
             Self::Binding => "The saved host now points elsewhere.",
-            Self::Scope => "The formulae Homebrew would install changed since this plan was built.",
             Self::Record => "The install could not be recorded, so nothing ran.",
             Self::Expired => "The plan is older than 5 minutes.",
             Self::Link => "The host is no longer connected.",

@@ -8,7 +8,7 @@
 //! can find with the manager that owns it. Its output is a closed set of tab-separated records;
 //! a line that is not one of them fails the whole read, which refuses the plan.
 
-use tauminus_domain::host_install::{InstallRuntime, PackageManager, Refusal};
+use tauminus_domain::host_install::{InstallRuntime, MANUAL_HOMEBREW, PackageManager, Refusal};
 
 /// Output of the read, in bytes. A longer answer is a failed read.
 pub(super) const FACTS_CAP: usize = 64 * 1024;
@@ -160,48 +160,6 @@ for m in apt-get dnf yum zypper apk pacman pkg port brew; do
   p=$(command -v "$m" 2>/dev/null) || continue
   case "$p" in /*) rec manager "$m" "$p";; esac
 done
-# Homebrew is run by the owner of its prefix: say whether this account is that owner and can
-# write there. `brew --prefix` only reads.
-b=$(command -v brew 2>/dev/null) || b=''
-case "$b" in /*)
-  pfx=$("$b" --prefix 2>/dev/null) || pfx=''
-  case "$pfx" in /*)
-    if [ -d "$pfx" ] && [ -O "$pfx" ] && [ -w "$pfx" ]; then
-      # Homebrew's own preflight check creates the directories it needs when they are missing,
-      # and its cache holds what a dry run downloads. Every one of them must already be there,
-      # or the dry run would change the host before anyone approved anything.
-      state=yes
-      cellar=$("$b" --cellar 2>/dev/null) || cellar=''
-      cache=$("$b" --cache 2>/dev/null) || cache=''
-      for d in "$pfx/bin" "$pfx/etc" "$pfx/include" "$pfx/lib" "$pfx/sbin" "$pfx/share" "$pfx/opt" "$pfx/var/homebrew/linked" "$cellar" "$cache"; do
-        case "$d" in /*) ;; *) state=missing; break;; esac
-        [ -d "$d" ] || {{ state=missing; break; }}
-      done
-      [ "$state" = yes ] && {{ [ -w "$cache" ] || state=missing; }}
-      # Homebrew 7.0.19 reads its package index from the cache, and fetches and writes it when the
-      # file is not there. The file is `api/internal/packages.<tag>.jws.json`, with the tag the
-      # bottle tag of this machine (the architecture prefix and the macOS release name), and the
-      # two files Homebrew derives from it beside it. All three must already be there, or the dry
-      # run would download and write them before anyone approved anything. A release this
-      # script has no name for reads as cold: nothing is run.
-      if [ "$state" = yes ]; then
-        name=''
-        case "$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)" in
-          26) name=tahoe;; 15) name=sequoia;; 14) name=sonoma;; 13) name=ventura;; 12) name=monterey;; 11) name=big_sur;;
-        esac
-        tag=$name
-        [ "$(uname -m)" = arm64 ] && tag="arm64_$name"
-        api="$cache/api/internal/packages.$tag.jws.json"
-        if [ -z "$name" ]; then state=cold; else
-          for f in "$api" "$api.payload" "$api.payload.index"; do
-            [ -s "$f" ] && [ -r "$f" ] || state=cold
-          done
-        fi
-      fi
-      rec brewprefix "$pfx" "$state"
-    else rec brewprefix "$pfx" no; fi;;
-  esac;;
-esac
 if [ "$(id -u)" = 0 ]; then rec sudo none ''
 elif command -v sudo >/dev/null 2>&1; then
   if sudo -n true >/dev/null 2>&1; then rec sudo yes ''; else rec sudo no ''; fi
@@ -236,19 +194,6 @@ pub(super) struct TmuxCopy {
     pub(super) owned: bool,
 }
 
-/// A Homebrew on the host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Homebrew {
-    pub(super) program: String,
-    /// The prefix exists, belongs to the account and is writable by it.
-    pub(super) usable: bool,
-    /// Every directory Homebrew's pre-install check would create, and its cache, already exist.
-    pub(super) complete: bool,
-    /// The package index Homebrew reads is in its cache, with the files it derives from it, so a
-    /// dry run has nothing to download.
-    pub(super) warm: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HostFacts {
     pub(super) uid: u32,
@@ -256,8 +201,9 @@ pub(super) struct HostFacts {
     pub(super) os: Os,
     /// Each manager found, with its absolute path.
     pub(super) managers: Vec<(PackageManager, String)>,
-    /// Homebrew, when `brew` was found.
-    pub(super) brew: Option<Homebrew>,
+    /// `brew` was found. Tauminus does not install through it: a Mac with Homebrew and no tmux
+    /// gets the manual way (ADR 0043, amended).
+    pub(super) homebrew: bool,
     pub(super) sudo: Sudo,
     pub(super) tmux: Vec<TmuxCopy>,
 }
@@ -306,9 +252,7 @@ struct Draft {
     user: Option<String>,
     os: Option<Os>,
     managers: Vec<(PackageManager, String)>,
-    brew: Option<String>,
-    /// What the read said of the Homebrew prefix: owned and writable by the account.
-    brew_prefix: Option<(bool, bool, bool)>,
+    homebrew: bool,
     sudo: Option<Sudo>,
     tmux: Vec<TmuxCopy>,
 }
@@ -332,10 +276,10 @@ impl Draft {
             "manager" => {
                 let path = program_path(b)?;
                 if a == "brew" {
-                    if self.brew.is_some() {
+                    if self.homebrew {
                         return None;
                     }
-                    self.brew = Some(path);
+                    self.homebrew = true;
                 } else {
                     let manager = PackageManager::from_program(a)?;
                     if self.managers.iter().any(|(m, _)| *m == manager) {
@@ -343,18 +287,6 @@ impl Draft {
                     }
                     self.managers.push((manager, path));
                 }
-            }
-            "brewprefix" if self.brew_prefix.is_none() => {
-                program_path(a)?;
-                // (usable, complete, warm): owned and writable; nothing missing that a dry run
-                // would create; and the package index already in the cache.
-                self.brew_prefix = Some(match b {
-                    "yes" => (true, true, true),
-                    "cold" => (true, true, false),
-                    "missing" => (true, false, false),
-                    "no" => (false, false, false),
-                    _ => return None,
-                });
             }
             "sudo" if self.sudo.is_none() && b.is_empty() => {
                 self.sudo = Some(match a {
@@ -408,12 +340,7 @@ pub(super) fn parse(bytes: &[u8]) -> Option<HostFacts> {
         user: draft.user?,
         os: draft.os?,
         managers: draft.managers,
-        brew: draft.brew.map(|program| Homebrew {
-            program,
-            usable: draft.brew_prefix.is_some_and(|(usable, _, _)| usable),
-            complete: draft.brew_prefix.is_some_and(|(_, complete, _)| complete),
-            warm: draft.brew_prefix == Some((true, true, true)),
-        }),
+        homebrew: draft.homebrew,
         sudo: draft.sudo?,
         tmux: draft.tmux,
     })
@@ -424,8 +351,6 @@ pub(super) fn parse(bytes: &[u8]) -> Option<HostFacts> {
 pub(super) enum Privilege {
     Root,
     Sudo,
-    /// The owner of a package prefix, never root (Homebrew).
-    Owner,
 }
 
 /// The method for `runtime` on a host with `facts`, or why there is none. Pure. The order is
@@ -450,9 +375,7 @@ pub(super) fn decide(
         return Err(Refusal::AlreadyInstalled);
     }
     let (manager, path) = pick_manager(facts)?;
-    let privilege = if manager == PackageManager::Brew {
-        Privilege::Owner
-    } else if facts.uid == 0 {
+    let privilege = if facts.uid == 0 {
         Privilege::Root
     } else {
         match facts.sudo {
@@ -496,21 +419,12 @@ fn pick_manager(facts: &HostFacts) -> Result<(PackageManager, String), Refusal> 
             }
         }
         Os::FreeBsd => find(PackageManager::Pkg).ok_or(Refusal::NoMethod),
-        Os::Darwin => match (find(PackageManager::Port), &facts.brew) {
-            (Some(_), Some(_)) => Err(Refusal::AmbiguousManager),
-            (Some(port), None) => Ok(port),
-            // Homebrew is run by the owner of its prefix and never as root.
-            (None, Some(brew)) if brew.usable && facts.uid != 0 && brew.complete && brew.warm => {
-                Ok((PackageManager::Brew, brew.program.clone()))
-            }
-            // The package index is not in the cache: a dry run would download and write it.
-            (None, Some(brew)) if brew.usable && facts.uid != 0 && brew.complete => {
-                Err(Refusal::HomebrewCache)
-            }
-            // The owner's prefix lacks what a dry run would create: no dry run is run.
-            (None, Some(brew)) if brew.usable && facts.uid != 0 => Err(Refusal::HomebrewPrefix),
-            (None, Some(_)) => Err(Refusal::NoUsableHomebrew),
-            (None, None) => Err(Refusal::NoMethod),
+        Os::Darwin => match (find(PackageManager::Port), facts.homebrew) {
+            (Some(_), true) => Err(Refusal::AmbiguousManager),
+            (Some(port), false) => Ok(port),
+            // Homebrew is the only manager: Tauminus offers its manual way and runs nothing.
+            (None, true) => Err(Refusal::HomebrewManual),
+            (None, false) => Err(Refusal::NoMethod),
         },
         Os::Other => Err(Refusal::NoMethod),
     }
@@ -521,207 +435,16 @@ pub(super) fn manual_for(facts: &HostFacts) -> Option<&'static str> {
     pick_manager(facts)
         .ok()
         .map(|(manager, _)| manager.manual())
-        // Homebrew that cannot be used or run here still names how to install with it.
+        // A Mac whose only manager is Homebrew names how to install with it, by hand.
         .or_else(|| {
-            (facts.os == Os::Darwin && facts.brew.is_some())
-                .then_some(PackageManager::Brew.manual())
+            (facts.os == Os::Darwin
+                && facts.homebrew
+                && !facts
+                    .managers
+                    .iter()
+                    .any(|(m, _)| *m == PackageManager::Port))
+            .then_some(MANUAL_HOMEBREW)
         })
-}
-
-/// What Homebrew's dry run said it would do.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum DryRun {
-    /// The formulae it would install, sorted.
-    Install(Vec<String>),
-    /// It would also upgrade, reinstall or otherwise touch something.
-    Other,
-    /// Not output this reader knows: no list, a name that is not a formula, a count that does
-    /// not match.
-    Unreadable,
-}
-
-fn formula_name(word: &str) -> bool {
-    !word.is_empty()
-        && word.len() <= 128
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'+' | b'-'))
-}
-
-/// What a section of the dry run lists.
-enum Section {
-    /// `==> Would install N formula(e):` rows of `name version [(size)]`.
-    Formulae,
-    /// `==> Would install N dependency|dependencies for tmux:` rows of `name version`.
-    Dependencies,
-    /// `==> N <tap> formula(e) that would build from source` rows of names already listed.
-    Source,
-}
-
-fn version_word(word: &str) -> bool {
-    !word.is_empty()
-        && word.len() <= 64
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'~' | b'-'))
-}
-
-fn size_word(word: &str) -> bool {
-    word.strip_prefix('(')
-        .and_then(|w| w.strip_suffix(')'))
-        .is_some_and(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
-}
-
-/// `N noun` where `noun` is `singular` or `plural` and `N` is a number.
-fn counted(text: &str, singular: &str, plural: &str) -> Option<usize> {
-    let (n, noun) = text.split_once(' ')?;
-    (noun == singular || noun == plural)
-        .then(|| n.parse().ok())
-        .flatten()
-}
-
-/// A `==> ` header of the dry run: its section, with its index for the once-only check, and the
-/// number of rows it declares. `Err` is what the whole output then reads as.
-fn header(rest: &str) -> Result<((Section, usize), usize), DryRun> {
-    if let Some(would) = rest.strip_prefix("Would install ") {
-        let head = would.strip_suffix(':');
-        if let Some(n) = head.and_then(|h| counted(h, "formula", "formulae")) {
-            return Ok(((Section::Formulae, 0), n));
-        }
-        let deps = head
-            .and_then(|h| h.strip_suffix(" for tmux"))
-            .and_then(|h| counted(h, "dependency", "dependencies"));
-        return deps
-            .map(|n| ((Section::Dependencies, 1), n))
-            .ok_or(DryRun::Unreadable);
-    }
-    if rest.starts_with("Would ") {
-        // Would upgrade, would reinstall, or anything else it would do.
-        return Err(DryRun::Other);
-    }
-    let from_source = rest
-        .strip_suffix(" that would build from source")
-        .and_then(|r| r.split_once(' '))
-        .and_then(|(n, tail)| {
-            let (tap, noun) = tail.split_once(' ')?;
-            let tap_ok = !tap.is_empty()
-                && tap
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
-            (tap_ok && matches!(noun, "formula" | "formulae"))
-                .then(|| n.parse::<usize>().ok())
-                .flatten()
-        });
-    from_source
-        .map(|n| ((Section::Source, 2), n))
-        .ok_or(DryRun::Unreadable)
-}
-
-/// Reads `brew install --dry-run` as Homebrew 7 prints it (the fixtures of its `install_spec`):
-/// the requested formulae under `==> Would install N formula(e):` and the ones it still misses
-/// under `==> Would install N dependency|dependencies for tmux:`, each row a name and a version
-/// (the first row also a size in parentheses), and an optional
-/// `==> N <tap> formula(e) that would build from source` section of names already listed.
-///
-/// Fails closed: any other `==> Would` header (upgrade, reinstall) is [`DryRun::Other`]; any
-/// other header, a row of the wrong shape, a count that does not match its rows, a repeated
-/// section or text outside a section is [`DryRun::Unreadable`].
-pub(super) fn parse_dry_run(bytes: &[u8]) -> DryRun {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return DryRun::Unreadable;
-    };
-    let mut names: Vec<String> = Vec::new();
-    let mut source: Vec<String> = Vec::new();
-    let mut seen = [false; 3];
-    let mut declared = 0usize;
-    let mut rows = 0usize;
-    let mut section: Option<Section> = None;
-    let close = |section: &Option<Section>, declared: usize, rows: usize| {
-        section.is_none() || declared == rows
-    };
-    for line in text.lines().map(str::trim_end) {
-        if let Some(rest) = line.strip_prefix("==> ") {
-            if !close(&section, declared, rows) {
-                return DryRun::Unreadable;
-            }
-            rows = 0;
-            let kind = match header(rest) {
-                Ok((kind, n)) => {
-                    declared = n;
-                    kind
-                }
-                Err(found) => return found,
-            };
-            if std::mem::replace(&mut seen[kind.1], true) {
-                return DryRun::Unreadable;
-            }
-            section = Some(kind.0);
-        } else if line.is_empty() || (line.starts_with("Warning:") && section.is_none()) {
-            // A blank line, or a warning before the plan: not part of it.
-        } else {
-            let Some(current) = &section else {
-                return DryRun::Unreadable;
-            };
-            let words: Vec<&str> = line.split_whitespace().collect();
-            let Some(name) = words.first().copied().filter(|w| formula_name(w)) else {
-                return DryRun::Unreadable;
-            };
-            let shaped = match current {
-                Section::Formulae => match words[1..] {
-                    [version] => version_word(version),
-                    [version, size] => version_word(version) && size_word(size),
-                    _ => false,
-                },
-                Section::Dependencies => matches!(words[1..], [version] if version_word(version)),
-                Section::Source => words.len() == 1,
-            };
-            if !shaped {
-                return DryRun::Unreadable;
-            }
-            rows += 1;
-            match current {
-                Section::Source => source.push(name.to_owned()),
-                _ => names.push(name.to_owned()),
-            }
-        }
-    }
-    if !close(&section, declared, rows) || !seen[0] || names.is_empty() {
-        return DryRun::Unreadable;
-    }
-    // A name built from source was listed to be installed.
-    if source.iter().any(|n| !names.contains(n)) {
-        return DryRun::Unreadable;
-    }
-    let total = names.len();
-    names.sort();
-    names.dedup();
-    if names.len() != total {
-        return DryRun::Unreadable;
-    }
-    DryRun::Install(names)
-}
-
-/// The names `brew list --formula` printed, or `None` when a line is not a name.
-pub(super) fn parse_installed(bytes: &[u8]) -> Option<Vec<String>> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let mut names = Vec::new();
-    for word in text.split_whitespace() {
-        if !formula_name(word) {
-            return None;
-        }
-        names.push(word.to_owned());
-    }
-    Some(names)
-}
-
-/// Whether the dry run's list is a scope ADR 0043 allows: tmux, and only formulae that are not
-/// installed yet. An installed formula in the list is an installed dependency or a dependent
-/// that Homebrew would change.
-pub(super) fn scope_allowed(list: &[String], installed: &[String]) -> bool {
-    list.iter().any(|f| f == "tmux")
-        && list
-            .iter()
-            .all(|f| f == "tmux" || !installed.iter().any(|i| i == f))
 }
 
 /// The read-only check that no package manager is running, used to confirm that a stopped
@@ -795,7 +518,7 @@ mod tests {
                 .iter()
                 .map(|(m, p)| (*m, (*p).to_owned()))
                 .collect(),
-            brew: None,
+            homebrew: false,
             sudo,
             tmux: Vec::new(),
         }
@@ -837,15 +560,7 @@ mod tests {
             parsed.managers,
             [(PackageManager::Apt, "/usr/bin/apt-get".to_owned())]
         );
-        assert_eq!(
-            parsed.brew,
-            Some(Homebrew {
-                program: "/home/linuxbrew/.linuxbrew/bin/brew".into(),
-                usable: false,
-                complete: false,
-                warm: false,
-            })
-        );
+        assert!(parsed.homebrew);
         assert_eq!(parsed.sudo, Sudo::Passwordless);
         assert_eq!(
             parsed.tmux,
@@ -971,228 +686,29 @@ mod tests {
     }
 
     #[test]
-    fn homebrew_is_chosen_as_the_prefix_owner_and_never_next_to_macports_or_as_root() {
-        let brew = |usable| {
-            Some(Homebrew {
-                program: "/opt/homebrew/bin/brew".into(),
-                usable,
-                complete: usable,
-                warm: usable,
-            })
-        };
+    fn a_mac_with_only_homebrew_gets_the_manual_way_and_never_a_method() {
         let mut host = facts(Os::Darwin, 501, Sudo::NeedsPassword, &[]);
-        host.brew = brew(true);
-        // The owner of the prefix, no root, no sudo: the install of the ADR.
-        assert_eq!(
-            decide(&host, InstallRuntime::Tmux, false).unwrap(),
-            (
-                PackageManager::Brew,
-                "/opt/homebrew/bin/brew".to_owned(),
-                Privilege::Owner
-            )
-        );
-        // A prefix the account does not own or cannot write, and root: no usable Homebrew.
-        host.brew = brew(false);
-        assert_eq!(
-            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
-            Refusal::NoUsableHomebrew
-        );
-        // The owner's prefix lacks what Homebrew's own pre-install check would create: refused
-        // before any dry run, with its own reason.
-        host.brew = Some(Homebrew {
-            program: "/opt/homebrew/bin/brew".into(),
-            usable: true,
-            complete: false,
-            warm: false,
-        });
-        assert_eq!(
-            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
-            Refusal::HomebrewPrefix
-        );
-        // Complete, but the package index is not in the cache: a dry run would download it.
-        host.brew = Some(Homebrew {
-            program: "/opt/homebrew/bin/brew".into(),
-            usable: true,
-            complete: true,
-            warm: false,
-        });
-        assert_eq!(
-            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
-            Refusal::HomebrewCache
-        );
-        host.brew = brew(true);
-        host.uid = 0;
-        assert_eq!(
-            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
-            Refusal::NoUsableHomebrew
-        );
-        host.uid = 501;
+        host.homebrew = true;
+        // Whoever the account is, nothing is installed through Homebrew by Tauminus.
+        for uid in [501, 0] {
+            host.uid = uid;
+            assert_eq!(
+                decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
+                Refusal::HomebrewManual,
+                "uid {uid}"
+            );
+        }
+        assert_eq!(manual_for(&host), Some("brew install tmux"));
+        // MacPorts beside it is the same ambiguity as before, and MacPorts alone is a method.
         host.managers
             .push((PackageManager::Port, "/opt/local/bin/port".into()));
         assert_eq!(
             decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
             Refusal::AmbiguousManager
         );
-    }
-
-    /// A Homebrew prefix in the sandbox with `dirs` made, and a `brew` stub that answers the three
-    /// read-only questions the facts script asks.
-    #[cfg(unix)]
-    fn brew_prefix(name: &str, make: &[&str], cache: bool) -> (Sandbox, std::path::PathBuf) {
-        let b = Sandbox::new(name);
-        // An Apple silicon Mac on macOS 15, with the package index of Homebrew in its cache.
-        b.stub("sw_vers", "echo 15.2");
-        std::fs::remove_file(b.dir.join("bin/uname")).unwrap();
-        b.stub(
-            "uname",
-            "case \"$1\" in -m) echo arm64;; *) echo Darwin;; esac",
-        );
-        let prefix = b.dir.join("prefix");
-        let cache_dir = b.dir.join("cache");
-        std::fs::create_dir_all(&prefix).unwrap();
-        for dir in make {
-            std::fs::create_dir_all(prefix.join(dir)).unwrap();
-        }
-        if cache {
-            std::fs::create_dir_all(&cache_dir).unwrap();
-        }
-        b.stub(
-            "brew",
-            &format!(
-                "case \"$1\" in --prefix) echo {p};; --cellar) echo {p}/Cellar;; --cache) echo {c};; esac",
-                p = prefix.display(),
-                c = cache_dir.display()
-            ),
-        );
-        (b, prefix)
-    }
-
-    /// Every directory Homebrew 7.0.19's pre-install check creates (`Keg.must_exist_directories`).
-    #[cfg(unix)]
-    const BREW_DIRS: [&str; 9] = [
-        "bin",
-        "etc",
-        "include",
-        "lib",
-        "sbin",
-        "share",
-        "opt",
-        "var/homebrew/linked",
-        "Cellar",
-    ];
-
-    #[cfg(unix)]
-    fn brew_facts(b: &Sandbox) -> Homebrew {
-        let output = b.run(&sandboxed(&script()));
-        parse(output.as_bytes())
-            .unwrap_or_else(|| panic!("{output:?}"))
-            .brew
-            .expect("brew was found")
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_read_says_whether_the_account_owns_and_can_write_the_homebrew_prefix() {
-        for (owned, want) in [(true, true), (false, false)] {
-            let (b, prefix) = brew_prefix(&format!("brew-{owned}"), &BREW_DIRS, true);
-            if !owned {
-                // Not writable: the account cannot install there.
-                std::fs::set_permissions(
-                    &prefix,
-                    std::os::unix::fs::PermissionsExt::from_mode(0o555),
-                )
-                .unwrap();
-            }
-            let brew = brew_facts(&b);
-            assert!(brew.program.ends_with("/bin/brew"));
-            // A directory made read-only is still writable to root, so the check follows `-w`.
-            let root = b.run("id -u").trim() == "0";
-            assert_eq!(brew.usable, want || (root && owned != want), "{owned}");
-            // Restore for cleanup.
-            std::fs::set_permissions(&prefix, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-        }
-    }
-
-    /// Puts the files of Homebrew 7.0.19's package index for `tag` in the sandbox cache.
-    #[cfg(unix)]
-    fn index_files(b: &Sandbox, tag: &str, files: &[&str]) {
-        let dir = b.dir.join("cache/api/internal");
-        std::fs::create_dir_all(&dir).unwrap();
-        for suffix in files {
-            std::fs::write(dir.join(format!("packages.{tag}.jws.json{suffix}")), "{}").unwrap();
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_cache_holding_the_package_index_for_this_machine_is_warm_and_any_gap_is_cold() {
-        // Apple silicon on macOS 15: `arm64_sequoia`, the file and the two files derived from it.
-        let (b, _) = brew_prefix("brew-warm", &BREW_DIRS, true);
-        index_files(&b, "arm64_sequoia", &["", ".payload", ".payload.index"]);
-        let brew = brew_facts(&b);
-        assert!(brew.usable && brew.complete && brew.warm);
-        // Each of the three files missing in turn: cold, so no dry run may run.
-        for gap in ["", ".payload", ".payload.index"] {
-            let (b, _) = brew_prefix(
-                &format!("brew-gap{}", gap.replace('.', "-")),
-                &BREW_DIRS,
-                true,
-            );
-            let rest: Vec<&str> = ["", ".payload", ".payload.index"]
-                .into_iter()
-                .filter(|f| *f != gap)
-                .collect();
-            index_files(&b, "arm64_sequoia", &rest);
-            let brew = brew_facts(&b);
-            assert!(brew.complete && !brew.warm, "the file {gap:?} is missing");
-        }
-        // An empty file is not an index.
-        let (b, _) = brew_prefix("brew-empty", &BREW_DIRS, true);
-        index_files(&b, "arm64_sequoia", &["", ".payload", ".payload.index"]);
-        std::fs::write(
-            b.dir
-                .join("cache/api/internal/packages.arm64_sequoia.jws.json.payload"),
-            "",
-        )
-        .unwrap();
-        assert!(!brew_facts(&b).warm);
-        // The index of another release or architecture is not the one this machine reads: it
-        // would be downloaded.
-        for other in ["arm64_sonoma", "sequoia", "arm64_tahoe"] {
-            let (b, _) = brew_prefix(&format!("brew-other-{other}"), &BREW_DIRS, true);
-            index_files(&b, other, &["", ".payload", ".payload.index"]);
-            assert!(!brew_facts(&b).warm, "{other}");
-        }
-        // A release this reader has no name for is cold, not guessed.
-        let (b, _) = brew_prefix("brew-unknown-release", &BREW_DIRS, true);
-        b.stub("sw_vers", "echo 99.0");
-        index_files(&b, "arm64_sequoia", &["", ".payload", ".payload.index"]);
-        assert!(!brew_facts(&b).warm);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_prefix_or_cache_missing_a_directory_the_install_check_would_create_is_not_complete() {
-        // Complete: every directory is there, and the cache.
-        let (b, _) = brew_prefix("brew-complete", &BREW_DIRS, true);
-        let brew = brew_facts(&b);
-        assert!(brew.usable && brew.complete);
-        // Each directory missing in turn, and the cache missing: the prefix is usable and
-        // incomplete, so no dry run is allowed to run.
-        for missing in BREW_DIRS {
-            let rest: Vec<&str> = BREW_DIRS.into_iter().filter(|d| *d != missing).collect();
-            let (b, _) = brew_prefix(
-                &format!("brew-no-{}", missing.replace('/', "-")),
-                &rest,
-                true,
-            );
-            let brew = brew_facts(&b);
-            assert!(brew.usable && !brew.complete, "{missing} is missing");
-        }
-        let (b, _) = brew_prefix("brew-no-cache", &BREW_DIRS, false);
-        let brew = brew_facts(&b);
-        assert!(brew.usable && !brew.complete, "the cache is missing");
+        host.homebrew = false;
+        host.uid = 0;
+        assert!(decide(&host, InstallRuntime::Tmux, false).is_ok());
     }
 
     #[test]
@@ -1596,12 +1112,7 @@ mod tests {
                 assert_eq!(b.run(&idle_script(true)).trim(), want, "{kind} root {want}");
             }
             // An installer that ran as the account: the account's own processes are in view.
-            for (name, want) in [
-                ("sh", "idle"),
-                ("make", "idle"),
-                ("brew", "busy"),
-                ("apk", "busy"),
-            ] {
+            for (name, want) in [("sh", "idle"), ("make", "idle"), ("apk", "busy")] {
                 let b = Sandbox::new(&format!("ps-{kind}-own-{name}"));
                 let me = account(&b);
                 ps_stub(
@@ -1611,140 +1122,6 @@ mod tests {
                 );
                 assert_eq!(b.run(&idle_script(false)).trim(), want, "{kind} own {name}");
             }
-        }
-    }
-
-    fn names(list: &[&str]) -> DryRun {
-        DryRun::Install(list.iter().map(|n| (*n).to_owned()).collect())
-    }
-
-    /// Output of `brew install --dry-run` as the released `install_spec` of Homebrew 7.0.19 has it.
-    #[test]
-    fn the_dry_run_of_homebrew_7_is_read_with_versioned_rows_and_a_dependency_header() {
-        // "lists bottle sizes and source builds in the dry-run plan", with tmux as the requested.
-        let plan = "==> Would install 1 formula:\ntmux 3.5a (500B)\n\
-            ==> Would install 2 dependencies for tmux:\nlibevent    2.1.12\nutf8proc  2.9.0\n\
-            ==> 1 homebrew/core formula that would build from source\nutf8proc\n";
-        assert_eq!(
-            parse_dry_run(plan.as_bytes()),
-            names(&["libevent", "tmux", "utf8proc"])
-        );
-        // The requested formula alone, with and without a size.
-        for text in [
-            "==> Would install 1 formula:\ntmux 3.5a\n",
-            "==> Would install 1 formula:\ntmux 3.5a (500B)\n",
-            "==> Would install 1 formula:\ntmux 3.5a\n==> 1 homebrew/core formula that would build from source\ntmux\n",
-        ] {
-            assert_eq!(parse_dry_run(text.as_bytes()), names(&["tmux"]), "{text}");
-        }
-        // "only lists dependencies with no version installed", for the dependency header alone
-        // beside the requested formula; one dependency uses the singular.
-        let one = "==> Would install 1 formula:\ntmux 3.5a\n==> Would install 1 dependency for tmux:\nlibevent 2.1.12\n";
-        assert_eq!(parse_dry_run(one.as_bytes()), names(&["libevent", "tmux"]));
-        // A warning before the plan is not part of it.
-        let warned = "Warning: something\n==> Would install 1 formula:\ntmux 3.5a\n";
-        assert_eq!(parse_dry_run(warned.as_bytes()), names(&["tmux"]));
-    }
-
-    #[test]
-    fn the_periodic_cleanup_output_of_homebrew_is_never_read_as_a_scope() {
-        // What 7.0.19 prints when a cleanup is due (`Cleanup.periodic_clean!` in dry-run mode):
-        // HOMEBREW_NO_INSTALL_CLEANUP keeps it from being printed, and if it ever is, the reader
-        // refuses it instead of ignoring text it does not know.
-        let due = "==> Would install 1 formula:\ntmux 3.5a\n\
-            ==> Would run `brew cleanup` which has not been run in the last 30 days\n\
-            Disable this behaviour by setting `HOMEBREW_NO_INSTALL_CLEANUP=1`.\n\
-            Hide these hints with `HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).\n";
-        assert_eq!(parse_dry_run(due.as_bytes()), DryRun::Other);
-    }
-
-    #[test]
-    fn a_dry_run_that_upgrades_or_reinstalls_is_never_a_scope() {
-        // The released fixtures for an upgrade and a reinstall, and the same after an install.
-        for text in [
-            "==> Would upgrade 1 formula:\nkeg-only 1.0 -> 2.0\n==> 1 homebrew/core formula that would build from source\nkeg-only\n",
-            "==> Would reinstall 1 formula:\ninstalled 2.0\n",
-            "==> Would install 1 formula:\ntmux 3.5a\n==> Would upgrade 1 formula:\nopenssl 3.0 -> 3.1\n",
-            "==> Would install 1 formula:\ntmux 3.5a\n==> Would reinstall 1 formula:\nopenssl 3.1\n",
-        ] {
-            assert_eq!(parse_dry_run(text.as_bytes()), DryRun::Other, "{text}");
-        }
-    }
-
-    #[test]
-    fn hostile_truncated_or_unknown_dry_run_output_reads_as_unreadable() {
-        let cases = [
-            ("empty", ""),
-            (
-                "only a warning",
-                "Warning: tmux 3.4 is already installed and up-to-date.\n",
-            ),
-            (
-                "count too high",
-                "==> Would install 2 formulae:\ntmux 3.5a\n",
-            ),
-            (
-                "count too low",
-                "==> Would install 1 formula:\ntmux 3.5a\nlibevent 2.1\n",
-            ),
-            ("truncated header", "==> Would install 1 formu"),
-            ("a bare name", "==> Would install 1 formula:\ntmux\n"),
-            (
-                "a shell word",
-                "==> Would install 1 formula:\ntmux;rm 3.5a\n",
-            ),
-            (
-                "a hostile version",
-                "==> Would install 1 formula:\ntmux 3.5a$(x)\n",
-            ),
-            (
-                "three columns",
-                "==> Would install 1 formula:\ntmux 3.5a (1B) extra\n",
-            ),
-            (
-                "deps for another formula",
-                "==> Would install 1 formula:\ntmux 3.5a\n==> Would install 1 dependency for evil:\nlibevent 2.1\n",
-            ),
-            (
-                "unknown header",
-                "==> Would install 1 formula:\ntmux 3.5a\n==> Pouring things\nx\n",
-            ),
-            (
-                "auto update",
-                "==> Auto-updating Homebrew...\n==> Would install 1 formula:\ntmux 3.5a\n",
-            ),
-            (
-                "a section twice",
-                "==> Would install 1 formula:\ntmux 3.5a\n==> Would install 1 formula:\nlibevent 2.1\n",
-            ),
-            (
-                "text outside",
-                "==> Would install 1 formula:\ntmux 3.5a\nsurprise\n\n==> 1 homebrew/core formula that would build from source\nnope\n",
-            ),
-            (
-                "source not listed",
-                "==> Would install 1 formula:\ntmux 3.5a\n==> 1 homebrew/core formula that would build from source\nother\n",
-            ),
-            (
-                "no requested formula",
-                "==> Would install 1 dependency for tmux:\nlibevent 2.1\n",
-            ),
-            (
-                "duplicate",
-                "==> Would install 2 formulae:\ntmux 3.5a\ntmux 3.5a\n",
-            ),
-            (
-                "not utf-8",
-                "==> Would install 1 formula:\ntmux 3.5a\n\u{fffd}",
-            ),
-        ];
-        for (name, text) in cases {
-            let bytes: Vec<u8> = if name == "not utf-8" {
-                b"==> Would install 1 formula:\ntmux 3.5a\n\xff".to_vec()
-            } else {
-                text.as_bytes().to_vec()
-            };
-            assert_eq!(parse_dry_run(&bytes), DryRun::Unreadable, "{name}");
         }
     }
 

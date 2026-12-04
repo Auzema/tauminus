@@ -257,7 +257,7 @@ async fn refusals_run_nothing_and_name_their_cause() {
         ),
         (
             "uid\t501\t\nuser\tme\t\nos\tDarwin\t\nmanager\tbrew\t/opt/homebrew/bin/brew\nsudo\tno\t\n".into(),
-            Refusal::NoUsableHomebrew,
+            Refusal::HomebrewManual,
             true,
         ),
         ("not records".into(), Refusal::ProbeFailed, false),

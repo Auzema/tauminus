@@ -7,8 +7,6 @@
 use super::*;
 use crate::host_install::run::CONFIRM_BOUND;
 
-const MAC: &str = "uid\t501\t\nuser\tme\t\nos\tDarwin\t\nmanager\tbrew\t/opt/homebrew/bin/brew\nbrewprefix\t/opt/homebrew\tyes\nsudo\tno\t\n";
-
 async fn settle() {
     for _ in 0..64 {
         tokio::task::yield_now().await;
@@ -182,48 +180,22 @@ async fn a_restart_mid_run_shows_the_interrupted_run_and_keeps_the_host_locked()
 
 #[tokio::test(start_paused = true)]
 async fn a_recovered_run_is_judged_by_the_privilege_it_ran_with() {
-    // Root through sudo: root's processes must be in view.
+    // Every install runs as root or through sudo, so root's processes must be in view.
     let root = rig(FACTS_APT_USER).checked().await;
     root.host.answer_idle(&["busy"; 1000]);
     let old = running(&root).await;
     old.abort();
     let again = restarted(&root);
     again.recover().await;
-    // The owner of a Homebrew prefix: its own processes.
-    let owner = rig(MAC).checked().await;
-    owner.host.answer_idle(&["busy"; 1000]);
-    owner.host.on_step(|words| {
-        if words.iter().any(|w| w == "--dry-run") {
-            Reply::Exit(0, "==> Would install 1 formula:\ntmux 3.5a\n")
-        } else if words.iter().any(|w| w == "list") {
-            Reply::Exit(0, "")
-        } else {
-            Reply::Hang
-        }
-    });
-    let plan = owner.plan().await.unwrap();
-    let installs = Arc::clone(&owner.installs);
-    let events = Arc::clone(&owner.events);
-    let web = owner.web.clone();
-    let id = plan.id.clone();
-    let task = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
-    settle().await;
-    task.abort();
-    let again_owner = restarted(&owner);
-    again_owner.recover().await;
     settle().await;
     tokio::time::advance(Duration::from_secs(30)).await;
     settle().await;
-    let asked = |r: &Rig| -> Vec<String> {
-        locked(&r.host.requests)
-            .iter()
-            .filter_map(|q| q.argv.get(2).cloned())
-            .collect()
-    };
-    assert!(asked(&root).contains(&facts::idle_script(true)));
-    assert!(!asked(&root).contains(&facts::idle_script(false)));
-    assert!(asked(&owner).contains(&facts::idle_script(false)));
-    assert!(!asked(&owner).contains(&facts::idle_script(true)));
+    let asked: Vec<String> = locked(&root.host.requests)
+        .iter()
+        .filter_map(|q| q.argv.get(2).cloned())
+        .collect();
+    assert!(asked.contains(&facts::idle_script(true)));
+    assert!(!asked.contains(&facts::idle_script(false)));
 }
 
 #[tokio::test]

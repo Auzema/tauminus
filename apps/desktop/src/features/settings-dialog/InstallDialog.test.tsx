@@ -148,6 +148,27 @@ describe("InstallDialog", () => {
     expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
   });
 
+  it("offers a Homebrew host only the manual command and sends nothing else", async () => {
+    // The backend refuses a Mac whose only manager is Homebrew with its own reason and the manual
+    // command: no dry run and no install are ever started from the dialog.
+    const installs = new FakeInstalls();
+    installs.script = {
+      refusal: {
+        id: "homebrew-manual",
+        message:
+          "Tauminus does not install through Homebrew: its install check can write to the Homebrew cache and to the install receipt of a tmux keg before anything is approved. Install tmux yourself, as the owner of the Homebrew prefix and not through sudo.",
+        manual: "brew install tmux",
+      },
+    };
+    open(installs);
+    await expect.element(page.getByText(/does not install through Homebrew/)).toBeVisible();
+    await expect.element(page.getByText("brew install tmux")).toBeVisible();
+    await expect.element(page.getByText(/not through sudo/)).toBeVisible();
+    // Nothing to confirm: no install button, and the only call was the plan.
+    expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
+    expect(installs.calls).toEqual(["plan h1 tmux"]);
+  });
+
   it("ends a failed install with its message, offers Retry and plans again on it", async () => {
     const installs = new FakeInstalls();
     installs.script = {

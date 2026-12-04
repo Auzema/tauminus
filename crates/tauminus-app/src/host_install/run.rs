@@ -21,8 +21,6 @@
 use super::*;
 use crate::ports::Run;
 
-/// Bytes of a step's output kept for reading, for the step that is read.
-const SCOPE_CAPTURE: usize = 64 * 1024;
 /// How long one confirmation that a stopped installer is gone may take, all attempts together.
 pub(super) const CONFIRM_BOUND: Duration = Duration::from_secs(60);
 /// The wait between two checks while confirming.
@@ -300,16 +298,11 @@ impl HostInstalls {
         let deadline = tokio::time::Instant::now() + RUN_DEADLINE;
         let total = plan.steps.len();
         let ring = &claimed.log;
-        // What the running step printed, kept for a step whose output is read (Homebrew's dry run).
-        let capture: Mutex<Vec<u8>> = Mutex::new(Vec::new());
         let sink = |bytes: &[u8]| {
             let lines = locked(ring).push(bytes);
             for line in lines {
                 events.log(&line);
             }
-            let mut held = locked(&capture);
-            let room = SCOPE_CAPTURE.saturating_sub(held.len());
-            held.extend_from_slice(&bytes[..bytes.len().min(room)]);
         };
         // A program started through `sudo` is never killed: it is asked to end and the kill is
         // left to nobody, because a killed `sudo` cannot pass the request on.
@@ -327,7 +320,6 @@ impl HostInstalls {
             if let Some(ending) = declined(index, &gate) {
                 return ending;
             }
-            locked(&capture).clear();
             let text = display(step);
             self.set_step(host, index + 1, total);
             events.step(index + 1, total, &text);
@@ -369,16 +361,7 @@ impl HostInstalls {
                     .unwrap_or(Ending::Done(Outcome::Rejected(Difference::Host)));
             }
             match after_call(step, called) {
-                Step::Next => {
-                    // The dry run repeated as a first step: a list that is not the approved
-                    // scope ends the run before the install command.
-                    if step.role == StepRole::Scope
-                        && facts::parse_dry_run(&locked(&capture))
-                            != facts::DryRun::Install(plan.scope.clone())
-                    {
-                        return Ending::Done(Outcome::Rejected(Difference::Scope));
-                    }
-                }
+                Step::Next => {}
                 Step::Failed(why) => {
                     failure = Some(why);
                     break;

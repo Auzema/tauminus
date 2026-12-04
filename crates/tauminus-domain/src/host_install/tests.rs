@@ -339,10 +339,7 @@ fn the_refusal_messages_are_fixed_and_free_of_connectors() {
     let all = [
         Refusal::NoMethod,
         Refusal::AmbiguousManager,
-        Refusal::NoUsableHomebrew,
-        Refusal::HomebrewScope,
-        Refusal::HomebrewPrefix,
-        Refusal::HomebrewCache,
+        Refusal::HomebrewManual,
         Refusal::RecordUnavailable,
         Refusal::HerdrUnsupported,
         Refusal::NeedsRoot,

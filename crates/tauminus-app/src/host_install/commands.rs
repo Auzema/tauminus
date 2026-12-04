@@ -16,8 +16,6 @@ use tauminus_domain::host_install::PackageManager;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StepRole {
     SudoCheck,
-    /// Homebrew's dry run: it lists what an install would change and changes nothing.
-    Scope,
     Install,
 }
 
@@ -36,7 +34,7 @@ pub(super) const STEP_SCRIPT: &str = r#"exec 2>&1; exec "$@""#;
 /// same remote action ([`super::facts::guarded_step_script`]).
 pub(super) fn step_script(role: StepRole) -> String {
     match role {
-        StepRole::SudoCheck | StepRole::Scope => STEP_SCRIPT.to_owned(),
+        StepRole::SudoCheck => STEP_SCRIPT.to_owned(),
         StepRole::Install => super::facts::guarded_step_script(),
     }
 }
@@ -45,68 +43,10 @@ fn words(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
-/// What every Homebrew command of a plan runs with. The first two are the ADR 0043 pair: no
-/// upgrade of an installed formula, no upgrade or reinstall of dependents. `NO_AUTO_UPDATE` stops
-/// `brew install` from running `brew update` first, which would change the host while a plan is
-/// only being built. `NO_INSTALL_CLEANUP` is read by Homebrew 7.0.19 before its periodic cleanup
-/// check touches the marker file in the cache and before it prints "Would run `brew cleanup`",
-/// so a dry run neither writes the marker nor prints what the scope reader would refuse.
-/// Analytics and environment hints would write to the host or into the output the scope is read
-/// from. `NO_INSTALL_FROM_API` is not set: nothing here needs it.
-pub(super) const BREW_ENV: [&str; 6] = [
-    "HOMEBREW_NO_INSTALL_UPGRADE=1",
-    "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1",
-    "HOMEBREW_NO_AUTO_UPDATE=1",
-    "HOMEBREW_NO_INSTALL_CLEANUP=1",
-    "HOMEBREW_NO_ANALYTICS=1",
-    "HOMEBREW_NO_ENV_HINTS=1",
-];
-
-/// A variable removed from the environment of every Homebrew command. With it set, Homebrew 7.0.19
-/// updates its package index even when `HOMEBREW_NO_AUTO_UPDATE` is set (`fetch_api_files!` in
-/// `api.rb`); without it, a cached index of any age is used as it is. It may be in the account's
-/// own environment, so it is removed, not just left unset here.
-pub(super) const BREW_UNSET: &str = "HOMEBREW_FORCE_API_AUTO_UPDATE";
-
-fn brew_words(program: &str, tail: &[&str]) -> Vec<String> {
-    let mut all = words(&["env", "-u", BREW_UNSET]);
-    all.extend(BREW_ENV.iter().map(|w| (*w).to_owned()));
-    all.push(program.to_owned());
-    all.extend(tail.iter().map(|w| (*w).to_owned()));
-    all
-}
-
-/// `brew install --dry-run --force-bottle tmux`: its list of formulae is the approved scope.
-pub(super) fn brew_dry_run(program: &str) -> Step {
-    Step {
-        words: brew_words(program, &["install", "--dry-run", "--force-bottle", "tmux"]),
-        role: StepRole::Scope,
-    }
-}
-
-/// `brew install --force-bottle tmux`, as the owner of the prefix, never through `sudo`.
-pub(super) fn brew_install(program: &str) -> Step {
-    Step {
-        words: brew_words(program, &["install", "--force-bottle", "tmux"]),
-        role: StepRole::Install,
-    }
-}
-
-/// The formulae Homebrew has installed, one per line. Read while a plan is built.
-pub(super) fn brew_installed(program: &str) -> Step {
-    Step {
-        words: brew_words(program, &["list", "--formula"]),
-        role: StepRole::Scope,
-    }
-}
-
 /// The steps for installing tmux with `manager` found at `program`. With `sudo`, a visible
 /// `sudo -n true` comes first and every command is prefixed `sudo -n`, so the missing
 /// permission is its own step and never a guess from the manager's text.
 pub(super) fn tmux_steps(manager: PackageManager, program: &str, sudo: bool) -> Vec<Step> {
-    if manager == PackageManager::Brew {
-        return vec![brew_dry_run(program), brew_install(program)];
-    }
     let commands: Vec<Vec<String>> = match manager {
         PackageManager::Apt => vec![
             words(&["env", "DEBIAN_FRONTEND=noninteractive", program, "update"]),
@@ -131,8 +71,6 @@ pub(super) fn tmux_steps(manager: PackageManager, program: &str, sudo: bool) -> 
         }
         PackageManager::Pkg => vec![words(&[program, "install", "-y", "tmux"])],
         PackageManager::Port => vec![words(&[program, "install", "tmux"])],
-        // Homebrew has its own steps, returned above.
-        PackageManager::Brew => Vec::new(),
     };
     let mut steps = Vec::new();
     if sudo {
@@ -206,11 +144,7 @@ mod tests {
 
     #[test]
     fn every_manager_runs_a_non_interactive_command_with_its_own_path() {
-        // Homebrew has its own shape (a dry run first, no sudo): see the Homebrew tests.
-        for manager in PackageManager::ALL
-            .into_iter()
-            .filter(|m| *m != PackageManager::Brew)
-        {
+        for manager in PackageManager::ALL {
             for sudo in [false, true] {
                 let steps = tmux_steps(manager, "/x/pm", sudo);
                 let installs: Vec<_> = steps
@@ -265,42 +199,6 @@ mod tests {
                     })
                 );
             }
-        }
-    }
-
-    #[test]
-    fn every_homebrew_command_runs_with_the_same_environment_and_no_auto_update() {
-        let program = "/opt/homebrew/bin/brew";
-        let mut all = vec![
-            brew_dry_run(program),
-            brew_install(program),
-            brew_installed(program),
-        ];
-        all.extend(tmux_steps(PackageManager::Brew, program, false));
-        for step in &all {
-            // `env`, then exactly the variables in order, then the program: the planning checks
-            // and the install command see one environment.
-            assert_eq!(
-                step.words[..3],
-                ["env", "-u", BREW_UNSET],
-                "{:?}",
-                step.words
-            );
-            assert_eq!(
-                step.words[3..3 + BREW_ENV.len()],
-                BREW_ENV[..],
-                "{:?}",
-                step.words
-            );
-            assert_eq!(step.words[BREW_ENV.len() + 3], program);
-            assert!(step.words.iter().any(|w| w == "HOMEBREW_NO_AUTO_UPDATE=1"));
-            assert!(
-                !step
-                    .words
-                    .iter()
-                    .any(|w| w.starts_with("HOMEBREW_NO_INSTALL_FROM_API"))
-            );
-            assert!(!step.words.iter().any(|w| w == "sudo"));
         }
     }
 

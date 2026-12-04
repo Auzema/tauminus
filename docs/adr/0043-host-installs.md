@@ -1,6 +1,6 @@
 # ADR 0043: Installing tmux and Herdr Core on a host
 
-- Status: accepted
+- Status: accepted, amended 2026-12-04 (the Homebrew path is manual only, see the last section)
 - Date: 2026-12-01
 
 ## Context
@@ -319,3 +319,36 @@ behind `HostExec`. The click and the shown argv are the same.
 - The install path, the plan store, the `state.db` table and the refusal table
   each need tests in the change that implements them (`M3-05`). The tests
   include the no-install-without-a-click test of milestone M3.
+
+## Amendment: Homebrew is manual only
+
+2026-12-04, proposed in PR 316. This replaces the scoped Homebrew install of the sections
+"Methods per OS family" (the macOS with Homebrew row), "Homebrew scope" and the Homebrew rows
+of "Cases that are refused". It needs the repository owner's decision; it states the change and
+its reason and claims no approval.
+
+The scoped install rested on one claim: that `brew install --dry-run` changes nothing, so its
+list of formulae can be read while a plan is built and before anything is approved. Homebrew
+7.0.19 does not keep that claim. Read at that tag:
+
+- `Library/Homebrew/install.rb`, `bottle_download_size`, lines 448 to 458: the dry run calls
+  `bottle.fetch_tab`, which fetches the bottle's manifest from the network when it is not in the
+  cache and writes it there.
+- `Library/Homebrew/install/check.rb`, lines 197 to 205: for a formula that is installed and
+  unlinked, the install check sets `installed_on_request` in the keg's install receipt and
+  writes it (`tab.write`), which the dry run reaches too.
+
+Earlier checks of the same dry run showed more writes: the preflight check creates missing prefix
+directories, the periodic cleanup check creates a marker file in the cache, and the package index
+is fetched and written when it is not cached. Each guard added for one of them left another
+open, and a guard that proves the dry run read-only cannot be written from outside Homebrew.
+
+So Tauminus does not run Homebrew itself. A Mac whose only manager is Homebrew, with no tmux,
+gets an Unsupported entry for tmux with the reason and the manual command `brew install tmux`,
+to run as the owner of the prefix in a terminal tab and not through `sudo`. No dry run, no
+scope list and no install command go to the host, and planning sends only the read-only read of
+the host. The environment variables of the scoped install, the dry run, the scope reader, the
+prefix and cache checks and the Homebrew update row are removed with it.
+
+Unchanged: the other managers of the table, the refusal for a manual or unowned tmux, MacPorts as
+a manager (with Homebrew beside it, the two are still ambiguous), and Herdr Core.

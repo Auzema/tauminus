@@ -106,7 +106,8 @@ impl HostInstalls {
             argv: plan.steps.iter().map(display).collect(),
             digest: plan.digest.clone(),
             binding: plan.binding.clone(),
-            root: plan.privilege != Privilege::Owner,
+            // Every install runs as root or through `sudo`: the stop check must see root.
+            root: true,
             started_ms: self.clock.unix_ms(),
             inherits_since_ms: None,
         };
