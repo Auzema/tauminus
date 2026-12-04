@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// An in-memory install flow for tests and the `e2e` build. It keeps the backend's rules: one
+// claim per plan, the typed name checked here against the name the host gives, one install per
+// host, and a result that is success only when the script says the check found tmux.
+
+import type {
+  InstallClient,
+  InstallEvent,
+  InstallPlanView,
+  InstallRuntime,
+  InstallStatusView,
+  PlanReply,
+  RefusalView,
+  RunReply,
+} from "./runtime-install.ts";
+
+/** What a scripted run does after its steps. */
+export type FakeEnd =
+  | { kind: "succeeded"; version: string }
+  | { kind: "failed"; message: string; exit: number | null }
+  | { kind: "interrupted"; message: string };
+
+export interface FakeInstallScript {
+  /** Refuse the plan with this cause. */
+  refusal?: RefusalView;
+  /** The host name to type, when the guard is on. */
+  confirmName?: string | null;
+  commands?: readonly string[];
+  /** Log lines sent while the run goes on. */
+  log?: readonly string[];
+  end?: FakeEnd;
+  /** The run waits for this before it ends. */
+  hold?: Promise<void>;
+}
+
+const refusedRun = (id: string, message: string): RunReply => ({
+  kind: "refused",
+  refusal: { id, message, manual: null },
+});
+
+const IDLE: InstallStatusView = {
+  phase: "idle",
+  plan: null,
+  step: null,
+  outcome: null,
+  ready: false,
+  log: "",
+  logCut: false,
+};
+
+export class FakeInstalls implements InstallClient {
+  script: FakeInstallScript = {};
+  /** Every call, in order, as `name host`. */
+  readonly calls: string[] = [];
+  /** Every typed name the run was given. */
+  readonly typed: (string | null)[] = [];
+  #slots = new Map<string | null, InstallStatusView>();
+  #counter = 0;
+  #cancelled = new Set<string | null>();
+  #release = new Map<string | null, () => void>();
+
+  #slot(host: string | null): InstallStatusView {
+    return this.#slots.get(host) ?? IDLE;
+  }
+
+  plan(host: string | null, runtime: InstallRuntime): Promise<PlanReply> {
+    this.calls.push(`plan ${host ?? "local"} ${runtime}`);
+    const refusal =
+      this.script.refusal ??
+      (runtime === "herdr-core"
+        ? {
+            id: "herdr-unsupported",
+            message: "Herdr Core has no package-manager source to install from.",
+            manual:
+              "Install tmux with the package manager of this system, or from its source release.",
+          }
+        : undefined);
+    if (refusal) return Promise.resolve({ kind: "refused", refusal });
+    if (this.#slot(host).phase === "running") {
+      return Promise.resolve({
+        kind: "refused",
+        refusal: {
+          id: "in-progress",
+          message: "An install is already running on this host.",
+          manual: null,
+        },
+      });
+    }
+    this.#counter += 1;
+    const plan: InstallPlanView = {
+      id: `plan-${this.#counter}`,
+      hostLabel: host ?? "This computer",
+      runtime,
+      account: "deploy (uid 1000)",
+      permission: "Runs through sudo -n, which needs no password for this account.",
+      changes:
+        "Refreshes the package index, then installs tmux and the dependencies apt-get resolves for it.",
+      commands: [
+        ...(this.script.commands ?? [
+          "'sudo' '-n' 'true'",
+          "'sudo' '-n' '/usr/bin/apt-get' 'install' '-y' 'tmux'",
+        ]),
+      ],
+      confirmName: this.script.confirmName ?? null,
+      expiresMs: 1_700_000_300_000,
+    };
+    this.#slots.set(host, { ...IDLE, phase: "offered", plan });
+    return Promise.resolve({ kind: "offered", plan });
+  }
+
+  async run(
+    host: string | null,
+    planId: string,
+    typedName: string | null,
+    onEvent: (event: InstallEvent) => void,
+  ): Promise<RunReply> {
+    this.calls.push(`run ${host ?? "local"} ${planId}`);
+    this.typed.push(typedName);
+    const slot = this.#slot(host);
+    if (slot.phase !== "offered" || slot.plan?.id !== planId) {
+      return refusedRun("plan-gone", "This approval was already used or replaced.");
+    }
+    if (slot.plan.confirmName !== null && typedName?.trim() !== slot.plan.confirmName) {
+      return refusedRun("name-mismatch", "The typed name does not match the host.");
+    }
+    const plan = slot.plan;
+    this.#slots.set(host, {
+      ...slot,
+      phase: "running",
+      step: { index: 1, total: plan.commands.length },
+    });
+    plan.commands.forEach((command, i) => {
+      onEvent({ kind: "step", index: i + 1, total: plan.commands.length, command });
+    });
+    for (const line of this.script.log ?? []) onEvent({ kind: "log", line });
+    if (this.script.hold) {
+      await Promise.race([
+        this.script.hold,
+        new Promise<void>((resolve) => this.#release.set(host, resolve)),
+      ]);
+    }
+    const end: FakeEnd = this.#cancelled.delete(host)
+      ? {
+          kind: "interrupted",
+          message: "The install was cancelled. The host's state is unknown until the next check.",
+        }
+      : (this.script.end ?? { kind: "succeeded", version: "3.4" });
+    const ended: InstallStatusView = {
+      phase: "ended",
+      plan,
+      step: this.#slot(host).step,
+      outcome:
+        end.kind === "succeeded"
+          ? {
+              kind: "succeeded",
+              message: `tmux ${end.version} is installed and checked.`,
+              retry: false,
+              exit: null,
+              version: end.version,
+            }
+          : {
+              kind: end.kind,
+              message: end.message,
+              retry: true,
+              exit: end.kind === "failed" ? end.exit : null,
+              version: null,
+            },
+      ready: end.kind === "succeeded",
+      log: [...(this.script.log ?? [])].join("\n"),
+      logCut: false,
+    };
+    this.#slots.set(host, ended);
+    return { kind: "ended", status: ended };
+  }
+
+  status(host: string | null): Promise<InstallStatusView> {
+    return Promise.resolve(this.#slot(host));
+  }
+
+  cancel(host: string | null): Promise<void> {
+    this.calls.push(`cancel ${host ?? "local"}`);
+    if (this.#slot(host).phase === "running") {
+      this.#cancelled.add(host);
+      this.#release.get(host)?.();
+    } else if (this.#slot(host).phase === "offered") {
+      this.#slots.delete(host);
+    }
+    return Promise.resolve();
+  }
+
+  dismiss(host: string | null): Promise<void> {
+    this.calls.push(`dismiss ${host ?? "local"}`);
+    if (this.#slot(host).phase === "ended") this.#slots.delete(host);
+    return Promise.resolve();
+  }
+}
+
+export const fakeInstalls = (): InstallClient => new FakeInstalls();

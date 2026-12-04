@@ -9,6 +9,7 @@ import "@/design/tokens.css";
 import "@/design/primitives.css";
 import { fakeInventory, fakePreflight } from "@/ipc/fake-preflight.ts";
 import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+import { FakeInstalls } from "@/ipc/fake-install.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 
 import { SettingsDialog } from "./SettingsDialog.tsx";
@@ -118,5 +119,90 @@ describe("Terminal group environment", () => {
     );
     await expect.element(page.getByText(/zsh, 5.9, last seen/)).toBeVisible();
     await expect.element(page.getByText(/^bash, 5.2$/)).toBeVisible();
+  });
+});
+
+const CAP = { enabled: true, needsUpdate: false, reason: null };
+
+function runtimesView(
+  status: string,
+  data: InventoryView["probes"][number]["data"],
+): InventoryView {
+  return {
+    defaultShell: null,
+    tmuxControl: CAP,
+    herdrBackgroundSessions: CAP,
+    probes: [{ group: "runtimes", status, reason: null, checkedMs: 1, observedMs: 1, data }],
+  };
+}
+
+function withRuntimes(view: InventoryView, installs: FakeInstalls) {
+  const client: PreflightClient = {
+    get: () => Promise.resolve(view),
+    run: () => Promise.resolve(view),
+    setDefaultShell: () => Promise.resolve(view),
+  };
+  return render(
+    <SettingsDialog
+      client={fakeSettings()}
+      hosts={HOSTS}
+      group="terminal"
+      preflight={client}
+      installs={installs}
+      onClose={() => undefined}
+    />,
+  );
+}
+
+describe("Terminal group install offer", () => {
+  it("offers Install tmux and Install Herdr Core when the check found no runtime", async () => {
+    const installs = new FakeInstalls();
+    await withRuntimes(runtimesView("notFound", []), installs);
+    await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Install Herdr Core" })).toBeVisible();
+    expect(installs.calls).toHaveLength(0);
+  });
+
+  it("offers nothing when tmux is there, or when the check failed", async () => {
+    const tmux = {
+      name: "tmux",
+      path: "/usr/bin/tmux",
+      version: "3.4",
+      signedIn: "unknown",
+      login: false,
+      args: [],
+      observedMs: 1,
+    };
+    const found = await withRuntimes(runtimesView("found", [tmux]), new FakeInstalls());
+    await expect.element(page.getByText("tmux and Herdr")).toBeVisible();
+    expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
+    await found.unmount();
+    await withRuntimes(runtimesView("failed", []), new FakeInstalls());
+    await expect.element(page.getByText("tmux and Herdr")).toBeVisible();
+    expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
+  });
+
+  it("reads a click as the only start: the dialog plans, and nothing runs before Install", async () => {
+    const installs = new FakeInstalls();
+    await withRuntimes(runtimesView("notFound", []), installs);
+    expect(installs.calls).toHaveLength(0);
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await expect.element(page.getByLabelText("Commands")).toBeVisible();
+    expect(installs.calls.filter((c) => c.startsWith("run"))).toHaveLength(0);
+    expect(installs.calls[0]).toBe("plan h1 tmux".replace("h1", "local"));
+  });
+
+  it("explains Herdr Core is not installable and shows the manual way", async () => {
+    await withRuntimes(runtimesView("notFound", []), new FakeInstalls());
+    await page.getByRole("button", { name: "Install Herdr Core" }).click();
+    await expect.element(page.getByText(/no package-manager source/)).toBeVisible();
+  });
+
+  it("returns focus to the button that opened the dialog", async () => {
+    await withRuntimes(runtimesView("notFound", []), new FakeInstalls());
+    const opener = page.getByRole("button", { name: "Install tmux" });
+    await opener.click();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(opener).toHaveFocus();
   });
 });

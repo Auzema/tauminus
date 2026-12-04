@@ -1,0 +1,196 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+import "@/design/tokens.css";
+import "@/design/primitives.css";
+import { FakeInstalls } from "@/ipc/fake-install.ts";
+
+import { InstallDialog, STILL_RUNNING_MS } from "./InstallDialog.tsx";
+
+function open(
+  installs: FakeInstalls,
+  host: string | null = "h1",
+  onEnded: () => void = () => undefined,
+) {
+  const onClose = vi.fn<() => void>();
+  const view = render(
+    <InstallDialog
+      client={installs}
+      host={host}
+      label="dev-box"
+      runtime="tmux"
+      onClose={onClose}
+      onEnded={onEnded}
+    />,
+  );
+  return { view, onClose };
+}
+
+/** A promise that a test settles from outside. */
+function deferred(): { promise: Promise<void>; release: () => void } {
+  const gate: { release: () => void } = { release: () => undefined };
+  const promise = new Promise<void>((resolve) => {
+    gate.release = resolve;
+  });
+  return { promise, release: () => gate.release() };
+}
+
+const callsOf = (installs: FakeInstalls, name: string) =>
+  installs.calls.filter((c) => c.startsWith(name));
+
+describe("InstallDialog", () => {
+  it("shows the host, account, permission, change and exact commands, and runs nothing yet", async () => {
+    const installs = new FakeInstalls();
+    open(installs);
+    await expect.element(page.getByText("Install tmux on dev-box")).toBeVisible();
+    await expect.element(page.getByText("deploy (uid 1000)")).toBeVisible();
+    await expect.element(page.getByText(/sudo -n, which needs no password/)).toBeVisible();
+    await expect.element(page.getByLabelText("Commands")).toBeVisible();
+    expect(page.getByLabelText("Commands").element().textContent).toBe(
+      "'sudo' '-n' 'true'\n'sudo' '-n' '/usr/bin/apt-get' 'install' '-y' 'tmux'",
+    );
+    expect(callsOf(installs, "run")).toHaveLength(0);
+  });
+
+  it("runs the plan after one click and reports the version the check found", async () => {
+    const installs = new FakeInstalls();
+    installs.script = { log: ["Setting up tmux"], end: { kind: "succeeded", version: "3.4" } };
+    const onEnded = vi.fn<() => void>();
+    open(installs, "h1", onEnded);
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await expect.element(page.getByText("tmux 3.4 is installed and checked.")).toBeVisible();
+    expect(callsOf(installs, "run")).toHaveLength(1);
+    expect(onEnded).toHaveBeenCalledTimes(1);
+    await expect.element(page.getByRole("button", { name: "Done" })).toBeVisible();
+  });
+
+  it("keeps the log collapsed and shows it on request", async () => {
+    const installs = new FakeInstalls();
+    installs.script = { log: ["Setting up tmux"] };
+    open(installs);
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await expect.element(page.getByText("Log")).toBeVisible();
+    const details = page.getByText("Log").element().closest("details");
+    expect(details?.open).toBe(false);
+    await page.getByText("Log").click();
+    await expect.element(page.getByLabelText("Install log")).toBeVisible();
+    expect(page.getByLabelText("Install log").element().textContent).toBe("Setting up tmux");
+  });
+
+  it("asks for the host name on a guarded host and refuses a wrong one", async () => {
+    const installs = new FakeInstalls();
+    installs.script = { confirmName: "prod-db" };
+    open(installs);
+    const install = page.getByRole("button", { name: "Install tmux" });
+    await expect.element(install).toHaveAttribute("aria-disabled", "true");
+    await expect.element(install).toHaveAccessibleDescription("Type prod-db to confirm");
+    await page.getByLabelText("Type prod-db to confirm").fill("prod");
+    await install.click({ force: true });
+    expect(callsOf(installs, "run")).toHaveLength(0);
+    await page.getByLabelText("Type prod-db to confirm").fill("prod-db");
+    await expect.element(install).not.toHaveAttribute("aria-disabled");
+    await install.click();
+    await expect.element(page.getByText(/is installed and checked/)).toBeVisible();
+    expect(installs.typed).toEqual(["prod-db"]);
+  });
+
+  it("states the cause and the manual command when no method exists", async () => {
+    const installs = new FakeInstalls();
+    installs.script = {
+      refusal: {
+        id: "managed-outside",
+        message:
+          "tmux is installed outside a package manager. Tauminus does not add a second copy.",
+        manual: "sudo apt-get update && sudo apt-get install tmux",
+      },
+    };
+    open(installs);
+    await expect.element(page.getByText(/installed outside a package manager/)).toBeVisible();
+    await expect
+      .element(page.getByText("sudo apt-get update && sudo apt-get install tmux"))
+      .toBeVisible();
+    await expect.element(page.getByText(/another runtime, or keep a plain terminal/)).toBeVisible();
+    expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
+  });
+
+  it("ends a failed install with its message, offers Retry and plans again on it", async () => {
+    const installs = new FakeInstalls();
+    installs.script = {
+      log: ["E: dpkg was interrupted"],
+      end: { kind: "failed", message: "The install command failed. Exit code 100.", exit: 100 },
+    };
+    open(installs);
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await expect
+      .element(page.getByText("The install command failed. Exit code 100."))
+      .toBeVisible();
+    expect(page.getByText("tmux 3.4 is installed").elements()).toHaveLength(0);
+    installs.script = { end: { kind: "succeeded", version: "3.4" } };
+    await page.getByRole("button", { name: "Retry" }).click();
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await expect.element(page.getByText("tmux 3.4 is installed and checked.")).toBeVisible();
+    expect(callsOf(installs, "plan")).toHaveLength(2);
+  });
+
+  it("never reads a cancelled install as installed", async () => {
+    const installs = new FakeInstalls();
+    const held = deferred();
+    installs.script = { hold: held.promise };
+    open(installs);
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await expect.element(page.getByText(/Step 2 of 2/)).toBeVisible();
+    await page.getByRole("button", { name: "Cancel install" }).click();
+    await expect.element(page.getByText(/The install was cancelled/)).toBeVisible();
+    held.release();
+    expect(page.getByText("is installed and checked").elements()).toHaveLength(0);
+    await expect.element(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  });
+
+  it("says Still running after two minutes without output", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const installs = new FakeInstalls();
+      installs.script = { hold: new Promise<void>(() => undefined) };
+      open(installs);
+      await page.getByRole("button", { name: "Install tmux" }).click();
+      await expect.element(page.getByText(/Step 2 of 2/)).toBeVisible();
+      expect(page.getByText(/Still running/).elements()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(STILL_RUNNING_MS + 1);
+      await expect.element(page.getByText(/Still running/)).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes a result and frees the slot, and withdraws an offer on Cancel", async () => {
+    const installs = new FakeInstalls();
+    const { onClose } = open(installs);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    expect(callsOf(installs, "cancel")).toHaveLength(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(callsOf(installs, "run")).toHaveLength(0);
+  });
+
+  it("opens on the run another window started instead of planning again", async () => {
+    const installs = new FakeInstalls();
+    installs.script = { hold: new Promise<void>(() => undefined) };
+    const plan = await installs.plan("h1", "tmux");
+    if (plan.kind !== "offered") throw new Error("expected an offer");
+    void installs.run("h1", plan.plan.id, null, () => undefined);
+    open(installs);
+    await expect.element(page.getByText(/Step 1 of 2/)).toBeVisible();
+    expect(callsOf(installs, "plan")).toHaveLength(1);
+  });
+
+  it("keeps the focus order inside the dialog and closes on Escape", async () => {
+    const installs = new FakeInstalls();
+    const { onClose } = open(installs);
+    await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

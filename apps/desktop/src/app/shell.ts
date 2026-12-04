@@ -77,6 +77,7 @@ import type {
   ProjectView,
   ProjectsClient,
   RecentsClient,
+  InstallClient,
   PreflightClient,
   SessionClient,
   SessionSpec,
@@ -327,12 +328,14 @@ export class AppShell {
   readonly #sessions: SessionClient;
   readonly #recents: RecentsClient | undefined;
   readonly preflight: PreflightClient | undefined;
+  readonly installs: InstallClient | undefined;
   readonly platform: Platform;
   readonly #listeners = new Set<() => void>();
   #state: ShellState;
 
   constructor(options: {
     preflight?: PreflightClient | undefined;
+    installs?: InstallClient | undefined;
     sessions: SessionClient;
     hosts: HostsClient;
     hostLinks?: HostLinkClient;
@@ -373,6 +376,7 @@ export class AppShell {
     this.#sessions = options.sessions;
     this.#recents = options.recents;
     this.preflight = options.preflight;
+    this.installs = options.installs;
     this.hosts = new HostsStore(options.hosts);
     this.hostLinks = options.hostLinks;
     this.projects = new ProjectsStore(options.projects);

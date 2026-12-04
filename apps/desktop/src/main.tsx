@@ -20,6 +20,7 @@ import {
   linkOpener,
   projectsClient,
   recentsClient,
+  installClient,
   preflightClient,
   zmodemClient,
   recordingsClient,
@@ -62,6 +63,7 @@ const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 const shell = new AppShell({
   sessions: await sessionClient(),
   preflight: await preflightClient(),
+  installs: await installClient(),
   hosts: await hostsClient(),
   hostLinks: await hostLinksClient(),
   vault: await vaultClient(),

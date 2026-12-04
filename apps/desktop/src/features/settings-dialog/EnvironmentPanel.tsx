@@ -4,7 +4,9 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button, Select } from "@/design/index.ts";
-import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+import type { InstallClient, InstallRuntime, InventoryView, PreflightClient } from "@/ipc/index.ts";
+
+import { InstallDialog } from "./InstallDialog.tsx";
 
 const GROUP_LABEL: Record<string, string> = {
   os: "System",
@@ -30,6 +32,11 @@ const SIGNED_IN: Record<string, string> = {
   unknown: "Sign-in unknown",
 };
 
+/** An install is offered when a check found no tmux. A failed check says nothing either way. */
+const offersInstall = (probe: InventoryView["probes"][number]): boolean =>
+  (probe.status === "notFound" || probe.status === "found") &&
+  !probe.data.some((d) => d.name === "tmux");
+
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
@@ -40,10 +47,13 @@ const message = (error: unknown): string =>
  */
 export function EnvironmentPanel({
   client,
+  installs,
   host,
   label,
 }: {
   client: PreflightClient;
+  /** Installs a runtime on the host, on the user's click. Absent, no install is offered. */
+  installs?: InstallClient | undefined;
   /** A saved host id, or `null` for This computer. */
   host: string | null;
   label: string;
@@ -55,6 +65,7 @@ export function EnvironmentPanel({
     error?: string;
   }>();
   const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState<InstallRuntime>();
   const newest = useRef<object>(undefined);
   const inventory = loaded?.host === host ? loaded.inventory : undefined;
   const error = loaded?.host === host ? loaded.error : undefined;
@@ -165,6 +176,16 @@ export function EnvironmentPanel({
                   Last seen {new Date(p.observedMs).toLocaleString()}
                 </span>
               ) : null}
+              {installs && p.group === "runtimes" && offersInstall(p) ? (
+                <span className="tm-set-actions">
+                  <Button size="sm" onClick={() => setInstalling("tmux")}>
+                    Install tmux
+                  </Button>
+                  <Button size="sm" onClick={() => setInstalling("herdr-core")}>
+                    Install Herdr Core
+                  </Button>
+                </span>
+              ) : null}
               {p.data.length > 0 ? (
                 <ul>
                   {p.data.map((d) => (
@@ -184,6 +205,17 @@ export function EnvironmentPanel({
             </li>
           ))}
         </ul>
+      ) : null}
+      {installs && installing ? (
+        <InstallDialog
+          key={`${host ?? "local"}:${installing}`}
+          client={installs}
+          host={host}
+          label={label}
+          runtime={installing}
+          onClose={() => setInstalling(undefined)}
+          onEnded={() => void take(client.get(host), "Could not read the saved check.")}
+        />
       ) : null}
       {inventory && !inventory.tmuxControl.enabled ? (
         <p className="tm-set-desc">

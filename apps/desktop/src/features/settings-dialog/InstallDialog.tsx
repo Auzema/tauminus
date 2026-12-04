@@ -1,0 +1,419 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { Button, Dialog, Field, TextInput } from "@/design/index.ts";
+import type {
+  InstallClient,
+  InstallEvent,
+  InstallPlanView,
+  InstallRuntime,
+  InstallStatusView,
+  RefusalView,
+} from "@/ipc/index.ts";
+
+/** Silence after which a running install says so. */
+export const STILL_RUNNING_MS = 120_000;
+/** Lines of the log the dialog keeps while an install runs. */
+const LOG_LINES = 500;
+/** How often a dialog opened on a running install asks the backend for its state. */
+const POLL_MS = 1000;
+
+type View =
+  | { step: "loading" }
+  | { step: "refused"; refusal: RefusalView }
+  | { step: "review"; plan: InstallPlanView }
+  | { step: "running"; plan: InstallPlanView | null; index: number; total: number; command: string }
+  | { step: "ended"; status: InstallStatusView }
+  | { step: "failed"; message: string };
+
+const NAME: Record<InstallRuntime, string> = { tmux: "tmux", "herdr-core": "Herdr Core" };
+
+const message = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+function viewOf(status: InstallStatusView): View {
+  if (status.phase === "offered" && status.plan) return { step: "review", plan: status.plan };
+  if (status.phase === "running") {
+    return {
+      step: "running",
+      plan: status.plan,
+      index: status.step?.index ?? 0,
+      total: status.step?.total ?? 0,
+      command: status.plan?.commands[(status.step?.index ?? 1) - 1] ?? "",
+    };
+  }
+  if (status.phase === "ended") return { step: "ended", status };
+  return { step: "loading" };
+}
+
+/**
+ * Installs a runtime on one host, only on the user's action (ADR 0043). It shows the host, the
+ * account, the permission, what changes and the exact commands, and runs them after one click
+ * (and the host name typed, on a guarded host). The log is a collapsed, bounded view; the
+ * result is the backend's, checked by a fresh probe.
+ */
+export function InstallDialog({
+  client,
+  host,
+  label,
+  runtime,
+  onClose,
+  onEnded,
+}: {
+  client: InstallClient;
+  /** A saved host id, or `null` for This computer. */
+  host: string | null;
+  label: string;
+  runtime: InstallRuntime;
+  onClose: () => void;
+  /** Called when an install ended, whatever the outcome, so the inventory is read again. */
+  onEnded: () => void;
+}) {
+  const [view, setView] = useState<View>({ step: "loading" });
+  const [typed, setTyped] = useState("");
+  const [log, setLog] = useState<string[]>([]);
+  const [quiet, setQuiet] = useState(false);
+  const alive = useRef(true);
+  const silence = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const name = NAME[runtime];
+
+  const hear = () => {
+    setQuiet(false);
+    clearTimeout(silence.current);
+    silence.current = setTimeout(() => setQuiet(true), STILL_RUNNING_MS);
+  };
+
+  const onEndedRef = useRef(onEnded);
+  useEffect(() => {
+    onEndedRef.current = onEnded;
+  }, [onEnded]);
+
+  const plan = useCallback(() => {
+    setView({ step: "loading" });
+    setTyped("");
+    client.plan(host, runtime).then(
+      (reply) => {
+        if (!alive.current) return;
+        setView(
+          reply.kind === "offered"
+            ? { step: "review", plan: reply.plan }
+            : { step: "refused", refusal: reply.refusal },
+        );
+      },
+      (e: unknown) => {
+        if (alive.current) setView({ step: "failed", message: message(e) });
+      },
+    );
+  }, [client, host, runtime]);
+
+  useEffect(() => {
+    alive.current = true;
+    // A slot that already holds an offer, a run or a result opens as it is: the first run's dialog.
+    client.status(host).then(
+      (status) => {
+        if (!alive.current) return;
+        const shown = viewOf(status);
+        if (shown.step === "loading") plan();
+        else {
+          setLog(status.log.split("\n").filter(Boolean).slice(-LOG_LINES));
+          setView(shown);
+        }
+      },
+      () => {
+        if (alive.current) plan();
+      },
+    );
+    return () => {
+      alive.current = false;
+      clearTimeout(silence.current);
+    };
+  }, [client, host, plan]);
+
+  // A dialog reopened on a run it did not start has no event stream: it asks for the state.
+  const running = view.step === "running";
+  const started = useRef(false);
+  useEffect(() => {
+    if (!running || started.current) return undefined;
+    const timer = setInterval(() => {
+      client.status(host).then(
+        (status) => {
+          if (!alive.current) return;
+          setLog(status.log.split("\n").filter(Boolean).slice(-LOG_LINES));
+          if (status.phase === "ended") {
+            setView(viewOf(status));
+            onEndedRef.current();
+          }
+        },
+        () => undefined,
+      );
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [running, client, host]);
+
+  const onEvent = (event: InstallEvent) => {
+    if (!alive.current) return;
+    hear();
+    if (event.kind === "step") {
+      setView((now) =>
+        now.step === "running"
+          ? { ...now, index: event.index, total: event.total, command: event.command }
+          : now,
+      );
+    } else {
+      setLog((lines) => [...lines, event.line].slice(-LOG_LINES));
+    }
+  };
+
+  const run = (offered: InstallPlanView) => {
+    started.current = true;
+    setLog([]);
+    setView({
+      step: "running",
+      plan: offered,
+      index: 0,
+      total: offered.commands.length,
+      command: "",
+    });
+    hear();
+    client.run(host, offered.id, offered.confirmName === null ? null : typed, onEvent).then(
+      (reply) => {
+        clearTimeout(silence.current);
+        if (!alive.current) return;
+        started.current = false;
+        if (reply.kind === "ended") {
+          setLog(reply.status.log.split("\n").filter(Boolean).slice(-LOG_LINES));
+          setView({ step: "ended", status: reply.status });
+        } else {
+          setView({ step: "refused", refusal: reply.refusal });
+        }
+        onEndedRef.current();
+      },
+      (e: unknown) => {
+        clearTimeout(silence.current);
+        if (!alive.current) return;
+        started.current = false;
+        setView({
+          step: "failed",
+          message: `The result is unknown. Check the host again. ${message(e)}`,
+        });
+        onEndedRef.current();
+      },
+    );
+  };
+
+  const leave = () => {
+    // A result is read once: closing it frees the slot for the next install.
+    if (view.step === "ended") void client.dismiss(host).catch(() => undefined);
+    if (view.step === "review") void client.cancel(host).catch(() => undefined);
+    onClose();
+  };
+
+  const retry = () => {
+    void client
+      .dismiss(host)
+      .catch(() => undefined)
+      .then(() => {
+        if (alive.current) plan();
+      });
+  };
+
+  const title = `Install ${name} on ${label}`;
+  return (
+    <Dialog
+      title={title}
+      size="md"
+      onClose={leave}
+      destructive={view.step === "review"}
+      footer={
+        <Footer
+          view={view}
+          typed={typed}
+          onRun={run}
+          onCancel={() => void client.cancel(host)}
+          onRetry={retry}
+          onClose={leave}
+        />
+      }
+    >
+      <div data-testid="install-dialog">
+        {view.step === "loading" ? <output>Reading the host...</output> : null}
+        {view.step === "refused" ? <Refused refusal={view.refusal} /> : null}
+        {view.step === "failed" ? <p role="alert">{view.message}</p> : null}
+        {view.step === "review" ? (
+          <Review plan={view.plan} typed={typed} onTyped={setTyped} />
+        ) : null}
+        {view.step === "running" ? <Running view={view} quiet={quiet} /> : null}
+        {view.step === "ended" ? <Ended status={view.status} /> : null}
+        {log.length > 0 && (view.step === "running" || view.step === "ended") ? (
+          <details className="mt-3">
+            <summary>Log</summary>
+            <pre
+              aria-label="Install log"
+              className="max-h-48 overflow-auto rounded-lg border border-line bg-terminal p-2.5 font-mono text-xs break-all whitespace-pre-wrap"
+            >
+              {log.join("\n")}
+            </pre>
+          </details>
+        ) : null}
+      </div>
+    </Dialog>
+  );
+}
+
+function Review({
+  plan,
+  typed,
+  onTyped,
+}: {
+  plan: InstallPlanView;
+  typed: string;
+  onTyped: (value: string) => void;
+}) {
+  return (
+    <>
+      <dl className="tm-install-facts">
+        <dt>Host</dt>
+        <dd>{plan.hostLabel}</dd>
+        <dt>Account</dt>
+        <dd>{plan.account}</dd>
+        <dt>Permission</dt>
+        <dd>{plan.permission}</dd>
+        <dt>What changes</dt>
+        <dd>{plan.changes}</dd>
+      </dl>
+      <p className="mt-3">
+        These commands run in this order. The first one that fails stops the rest.
+      </p>
+      <pre
+        aria-label="Commands"
+        className="max-h-48 overflow-auto rounded-lg border border-line bg-terminal p-2.5 font-mono text-xs break-all whitespace-pre-wrap"
+      >
+        {plan.commands.join("\n")}
+      </pre>
+      <p className="mt-3">
+        Nothing is installed until you confirm. Tauminus does not undo an install; the package
+        manager's own history does.
+      </p>
+      {plan.confirmName !== null ? (
+        <Field label={`Type ${plan.confirmName} to confirm`}>
+          {(control) => (
+            <TextInput
+              {...control}
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              value={typed}
+              onChange={(event) => onTyped(event.target.value)}
+            />
+          )}
+        </Field>
+      ) : null}
+    </>
+  );
+}
+
+function Running({ view, quiet }: { view: Extract<View, { step: "running" }>; quiet: boolean }) {
+  return (
+    <output>
+      <p>
+        {view.total > 0 ? `Step ${view.index} of ${view.total}` : "Running"}
+        {view.command ? `: ${view.command}` : ""}
+      </p>
+      {quiet ? <p>Still running. The package manager has printed nothing for 2 minutes.</p> : null}
+    </output>
+  );
+}
+
+function Ended({ status }: { status: InstallStatusView }) {
+  const outcome = status.outcome;
+  if (!outcome) return null;
+  if (status.ready) return <output>{outcome.message}</output>;
+  return (
+    <div role="alert">
+      <p>{outcome.message}</p>
+      <p>
+        You can retry, use another runtime, or keep a plain terminal. Plain terminals work without
+        tmux.
+      </p>
+    </div>
+  );
+}
+
+function Refused({ refusal }: { refusal: RefusalView }) {
+  return (
+    <div role="alert">
+      <p>{refusal.message}</p>
+      {refusal.manual ? (
+        <>
+          <p className="mt-3">To install it yourself, run this in a terminal tab:</p>
+          <pre className="rounded-lg border border-line bg-terminal p-2.5 font-mono text-xs break-all whitespace-pre-wrap">
+            {refusal.manual}
+          </pre>
+        </>
+      ) : null}
+      <p className="mt-3">You can also use another runtime, or keep a plain terminal.</p>
+    </div>
+  );
+}
+
+function Footer({
+  view,
+  typed,
+  onRun,
+  onCancel,
+  onRetry,
+  onClose,
+}: {
+  view: View;
+  typed: string;
+  onRun: (plan: InstallPlanView) => void;
+  onCancel: () => void;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  if (view.step === "review") {
+    const needsName = view.plan.confirmName !== null;
+    const matches = !needsName || typed.trim() === view.plan.confirmName;
+    return (
+      <>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button
+          variant="primary"
+          disabled={!matches}
+          reason={`Type ${view.plan.confirmName ?? ""} to confirm`}
+          onClick={() => onRun(view.plan)}
+        >
+          {`Install ${view.plan.runtime === "tmux" ? "tmux" : "Herdr Core"}`}
+        </Button>
+      </>
+    );
+  }
+  if (view.step === "running") {
+    return (
+      <>
+        <Button onClick={onClose}>Hide</Button>
+        <Button variant="danger" onClick={onCancel}>
+          Cancel install
+        </Button>
+      </>
+    );
+  }
+  if (view.step === "ended" && !view.status.ready) {
+    return (
+      <>
+        <Button onClick={onClose}>Close</Button>
+        <Button variant="primary" onClick={onRetry}>
+          Retry
+        </Button>
+      </>
+    );
+  }
+  return (
+    <Button variant="primary" onClick={onClose}>
+      {view.step === "ended" ? "Done" : "Close"}
+    </Button>
+  );
+}

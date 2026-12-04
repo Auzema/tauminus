@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
 import {
+  type InstallClient,
   type PreflightClient,
   type SettingValue,
   type SettingView,
@@ -56,6 +57,8 @@ export interface SettingsDialogProps {
   shortcuts?: ShortcutsSetup | undefined;
   /** Reads and changes the per-host inventory; without it the Terminal group has no shell choice. */
   preflight?: PreflightClient | undefined;
+  /** Installs a runtime on the host shown in the Terminal group. */
+  installs?: InstallClient | undefined;
 }
 
 interface Pend {
@@ -132,6 +135,7 @@ export function SettingsDialog({
   root,
   shortcuts,
   preflight,
+  installs,
 }: SettingsDialogProps) {
   const [group, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
   const [hostId, setHostId] = useState<string | undefined>(initialHost);
@@ -684,6 +688,7 @@ export function SettingsDialog({
           ) : (
             <EnvironmentPanel
               client={preflight}
+              installs={installs}
               host={hostScope ? hostScope.id : null}
               label={hostScope ? hostScope.name : "This computer"}
             />

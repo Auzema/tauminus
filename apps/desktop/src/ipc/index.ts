@@ -11,6 +11,7 @@ import type { PreviewClient } from "./preview.ts";
 import type { FakeRule } from "./fake-preview.ts";
 import type { SerialClient } from "./serial.ts";
 import type { PreflightClient } from "./preflight.ts";
+import type { InstallClient } from "./runtime-install.ts";
 import type { ProjectsClient } from "./projects.ts";
 import type { WorkspacesClient } from "./workspaces.ts";
 import type { LayoutClient } from "./layout.ts";
@@ -494,4 +495,22 @@ export { type PreflightClient, type InventoryView, tauriPreflight } from "./pref
 export async function preflightClient(): Promise<PreflightClient | undefined> {
   if (import.meta.env.MODE === "e2e") return (await import("./fake-preflight.ts")).fakePreflight();
   return (await import("./preflight.ts")).tauriPreflight();
+}
+
+export {
+  type InstallClient,
+  type InstallEvent,
+  type InstallPlanView,
+  type InstallRuntime,
+  type InstallStatusView,
+  type PlanReply,
+  type RefusalView,
+  type RunReply,
+  tauriInstalls,
+} from "./runtime-install.ts";
+
+/** Installing a runtime on a host; the `e2e` build keeps an in-memory flow. */
+export async function installClient(): Promise<InstallClient> {
+  if (import.meta.env.MODE === "e2e") return (await import("./fake-install.ts")).fakeInstalls();
+  return (await import("./runtime-install.ts")).tauriInstalls();
 }

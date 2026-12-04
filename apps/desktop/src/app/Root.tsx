@@ -213,6 +213,7 @@ export function Root({ shell }: { shell: AppShell }) {
           client={shell.settings.client}
           hosts={settingsHosts}
           preflight={shell.preflight}
+          installs={shell.installs}
           onChange={(views, host) => shell.settings.take(views, host)}
           shortcuts={{
             platform: shell.platform,

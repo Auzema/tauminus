@@ -455,3 +455,25 @@
   color: var(--tm-text2);
   font-size: var(--tm-fs-xs);
 }
+
+.tm-set-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--tm-space-2);
+}
+
+/* The install dialog: the host, the account and what the commands change. */
+.tm-install-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--tm-space-1) var(--tm-space-4);
+  margin: 0;
+}
+
+.tm-install-facts dt {
+  color: var(--tm-text2);
+}
+
+.tm-install-facts dd {
+  margin: 0;
+}
