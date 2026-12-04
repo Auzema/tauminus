@@ -43,9 +43,9 @@ pub const FORMAT_SESSION_PATHS: &str = "D #{session_id} #{session_path}";
 /// `W`: session id, window id, index, panes, name.
 pub const FORMAT_WINDOWS: &str =
     "W #{session_id} #{window_id} #{window_index} #{window_panes} #{window_name}";
-/// `P`: session id, window id, pane id, pane pid, dead, current directory.
-pub const FORMAT_PANES: &str =
-    "P #{session_id} #{window_id} #{pane_id} #{pane_pid} #{pane_dead} #{pane_current_path}";
+/// `P`: session id, window id, window index, pane index, pane id, pane pid,
+/// dead, current directory. One line per pane per membership of its window.
+pub const FORMAT_PANES: &str = "P #{session_id} #{window_id} #{window_index} #{pane_index} #{pane_id} #{pane_pid} #{pane_dead} #{pane_current_path}";
 /// `Q`: pane id, the directory the pane started in.
 pub const FORMAT_PANE_STARTS: &str = "Q #{pane_id} #{pane_start_path}";
 

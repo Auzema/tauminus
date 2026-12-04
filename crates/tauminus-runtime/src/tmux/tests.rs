@@ -46,7 +46,7 @@ fn named(name: &str) -> String {
         "=W=",
         "W $0 @0 0 1 sh",
         "=P=",
-        "P $0 @0 %0 40 0 /srv",
+        "P $0 @0 0 0 %0 40 0 /srv",
         "Q %0 /srv",
     ])
 }
@@ -121,7 +121,7 @@ fn the_pane_start_directory_falls_back_to_the_session_directory() {
         "=W=",
         "W $0 @0 0 1 sh",
         "=P=",
-        "P $0 @0 %0 40 0 /tmp",
+        "P $0 @0 0 0 %0 40 0 /tmp",
         "Q %0 ",
     ]);
     let facts = ok(&text);
@@ -187,7 +187,7 @@ fn a_raw_newline_in_a_name_cannot_forge_a_record() {
         "=W=",
         "W $0 @0 0 1 sh",
         "=P=",
-        "P $0 @0 %0 40 0 /srv",
+        "P $0 @0 0 0 %0 40 0 /srv",
     ]);
     // A second session is a listing; the scan cannot tell it from a real one,
     // and `session_windows` says the first has no window for the `$9` line.
@@ -199,22 +199,25 @@ fn a_raw_newline_in_a_name_cannot_forge_a_record() {
         "W $0 @0 0 1 sh",
         "W $0 @9 9 1 forged",
         "=P=",
-        "P $0 @0 %0 40 0 /srv",
+        "P $0 @0 0 0 %0 40 0 /srv",
     ]);
-    assert_eq!(
-        run(&forged_window, Some(0)).unwrap_err(),
-        Reason::BadOutput,
-        "more windows than tmux counted"
-    );
+    // More windows than tmux counted: the extra one is dropped and counted.
+    let facts = ok(&forged_window);
+    assert_eq!(facts.sessions[0].session.windows.len(), 1);
+    assert_eq!(facts.sessions[0].session.windows[0].name, "sh");
+    assert_eq!(facts.skipped, 1);
     let forged_pane = listing(&[
         "S 10 20 $0 30 1 0 one",
         "=W=",
         "W $0 @0 0 1 sh",
         "=P=",
-        "P $0 @0 %0 40 0 /srv",
-        "P $0 @0 %9 41 0 /etc",
+        "P $0 @0 0 0 %0 40 0 /srv",
+        "P $0 @0 0 1 %9 41 0 /etc",
     ]);
-    assert_eq!(run(&forged_pane, Some(0)).unwrap_err(), Reason::BadOutput);
+    let facts = ok(&forged_pane);
+    assert_eq!(facts.sessions[0].panes.len(), 1);
+    assert_eq!(facts.sessions[0].panes[0].id, "%0");
+    assert_eq!(facts.skipped, 1);
     // A record in the wrong section is a line with no place: skipped and counted.
     let misplaced = listing(&["S 10 20 $0 30 1 0 one", "W $0 @0 0 1 sh", "=W=", "=P="]);
     let facts = ok(&misplaced);
@@ -237,9 +240,9 @@ fn lines_without_a_valid_shape_are_skipped_and_counted() {
         "W $7 @1 0 1 orphan-window",
         "W $0 1 0 1 bad-window-id",
         "=P=",
-        "P $0 @0 %0 40 0 /srv",
-        "P $0 @0 %1 40 maybe /srv",
-        "P $0 @8 %2 40 0 /srv",
+        "P $0 @0 0 0 %0 40 0 /srv",
+        "P $0 @0 0 1 %1 40 maybe /srv",
+        "P $0 @8 8 0 %2 40 0 /srv",
         "Q %9 /srv",
     ]);
     let facts = ok(&text);
@@ -280,7 +283,7 @@ fn a_path_that_is_too_long_or_hides_text_is_left_out_not_shown() {
             "=W=",
             "W $0 @0 0 1 sh",
             "=P=",
-            &format!("P $0 @0 %0 40 0 {path}"),
+            &format!("P $0 @0 0 0 %0 40 0 {path}"),
         ]);
         let facts = ok(&text);
         let window = &facts.sessions[0].session.windows[0];
@@ -293,18 +296,31 @@ fn a_path_that_is_too_long_or_hides_text_is_left_out_not_shown() {
 }
 
 #[test]
-fn contradictions_fail_the_scan_instead_of_picking_one() {
-    for (label, lines) in [
+fn a_record_that_contradicts_another_is_skipped_and_counted_and_the_first_stays() {
+    let cases: [(&str, Vec<&str>, usize); 8] = [
         (
             "one session id twice",
             vec!["S 10 20 $0 30 1 0 a", "S 10 20 $0 30 1 0 b", "=W=", "=P="],
+            1,
         ),
         (
             "two server instances",
             vec!["S 10 20 $0 30 1 0 a", "S 11 20 $1 30 1 0 b", "=W=", "=P="],
+            1,
         ),
         (
-            "one window twice",
+            "one membership twice",
+            vec![
+                "S 10 20 $0 30 2 0 a",
+                "=W=",
+                "W $0 @0 0 1 a",
+                "W $0 @5 0 1 b",
+                "=P=",
+            ],
+            1,
+        ),
+        (
+            "one window id with two names",
             vec![
                 "S 10 20 $0 30 2 0 a",
                 "=W=",
@@ -312,22 +328,64 @@ fn contradictions_fail_the_scan_instead_of_picking_one() {
                 "W $0 @0 1 1 b",
                 "=P=",
             ],
+            1,
         ),
         (
-            "one pane twice",
+            "one pane twice in a membership",
             vec![
                 "S 10 20 $0 30 1 0 a",
                 "=W=",
                 "W $0 @0 0 2 a",
                 "=P=",
-                "P $0 @0 %0 1 0 /a",
-                "P $0 @0 %0 2 0 /b",
+                "P $0 @0 0 0 %0 1 0 /a",
+                "P $0 @0 0 1 %0 1 0 /a",
             ],
+            1,
+        ),
+        (
+            "one pane with two processes",
+            vec![
+                "S 10 20 $0 30 2 0 a",
+                "=W=",
+                "W $0 @0 0 1 a",
+                "W $0 @0 1 1 a",
+                "=P=",
+                "P $0 @0 0 0 %0 1 0 /a",
+                "P $0 @0 1 0 %0 2 0 /a",
+            ],
+            1,
         ),
         (
             "one session path twice",
             vec!["S 10 20 $0 30 1 0 a", "D $0 /a", "D $0 /b", "=W=", "=P="],
+            1,
         ),
+        (
+            "two start paths for one pane",
+            vec![
+                "S 10 20 $0 30 1 0 a",
+                "=W=",
+                "W $0 @0 0 1 a",
+                "=P=",
+                "P $0 @0 0 0 %0 1 0 /a",
+                "Q %0 /a",
+                "Q %0 /b",
+            ],
+            1,
+        ),
+    ];
+    for (label, lines, skipped) in cases {
+        let facts = ok(&listing(&lines));
+        assert_eq!(facts.skipped, u32::try_from(skipped).unwrap(), "{label}");
+        let first = &facts.sessions[0];
+        assert_eq!(first.session.key.runtime_id.as_str(), "$0", "{label}");
+        assert!(matches!(first.session.name.as_str(), "a"), "{label}");
+    }
+}
+
+#[test]
+fn output_that_is_not_a_listing_still_fails_the_scan() {
+    for (label, lines) in [
         (
             "a marker twice",
             vec!["S 10 20 $0 30 1 0 a", "=W=", "=W=", "=P="],
@@ -343,6 +401,15 @@ fn contradictions_fail_the_scan_instead_of_picking_one() {
             "{label}"
         );
     }
+    // Too many broken lines is not a listing either; just under the bound is.
+    let mut lines = vec!["S 10 20 $0 30 1 0 a".to_owned()];
+    lines.extend((0..1000).map(|i| format!("S {i}")));
+    lines.extend(["=W=".to_owned(), "=P=".to_owned()]);
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    assert_eq!(ok(&listing(&refs)).skipped, 1000);
+    lines.insert(1, "S x".to_owned());
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    assert_eq!(run(&listing(&refs), Some(0)), Err(Reason::BadOutput));
 }
 
 #[test]

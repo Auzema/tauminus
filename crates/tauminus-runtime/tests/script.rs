@@ -389,3 +389,56 @@ async fn a_scan_never_starts_a_server_and_a_missing_one_is_not_running() {
         .collect();
     assert!(made.is_empty(), "the scan created {made:?}");
 }
+
+#[tokio::test]
+async fn a_window_linked_into_another_session_and_at_a_second_index_is_listed_under_each() {
+    if !tmux_installed() {
+        skip("tmux is not installed");
+        return;
+    }
+    let mut tmux = Isolated::new();
+    let dir = tmux.dir("shared");
+    let first = tmux.session("first", &dir).await;
+    let second = tmux.session("second", &dir).await;
+    // `first`'s window 0 goes into `second` at index 5, and into `first`
+    // itself at index 7: one window id, three memberships, one pane id.
+    let source = format!("{first}:0");
+    tmux.tmux(&["link-window", "-s", &source, "-t", &format!("{second}:5")])
+        .await;
+    tmux.tmux(&["link-window", "-s", &source, "-t", &format!("{first}:7")])
+        .await;
+    let output = run_script("/usr/bin:/bin", tmux.scratch.path()).await;
+    assert_eq!(output.code, Some(0));
+    let facts = parse(&output).unwrap();
+    assert_eq!(facts.skipped, 0, "tmux's own output skips nothing");
+    assert_eq!(facts.sessions.len(), 2);
+    let find = |id: &str| {
+        facts
+            .sessions
+            .iter()
+            .find(|s| s.session.key.runtime_id.as_str() == id)
+            .unwrap()
+    };
+    let indices =
+        |id: &str| -> Vec<u32> { find(id).session.windows.iter().map(|w| w.index).collect() };
+    assert_eq!(indices(&first), [0, 7]);
+    assert_eq!(indices(&second), [0, 5]);
+    // The shared pane is under both memberships of `first` and one of `second`.
+    let shared: Vec<(u32, &str)> = find(&first)
+        .panes
+        .iter()
+        .map(|p| (p.window, p.id.as_str()))
+        .collect();
+    assert_eq!(shared.len(), 2);
+    assert_eq!(shared[0].1, shared[1].1);
+    let dir_text = dir.to_str().unwrap();
+    for record in &facts.sessions {
+        for pane in &record.panes {
+            assert_eq!(pane.start_dir.as_deref(), Some(dir_text));
+        }
+        for window in &record.session.windows {
+            assert_eq!(window.start_dir.as_deref(), Some(dir_text));
+        }
+    }
+    assert_eq!(find(&second).panes.len(), 2);
+}

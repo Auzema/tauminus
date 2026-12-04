@@ -241,13 +241,18 @@ fn directory(text: &str) -> Option<String> {
 
 struct Pane<'a> {
     id: &'a str,
+    /// `#{pane_index}`: the order of the panes in their window.
+    index: u32,
     pid: u32,
     dead: bool,
     current: Option<String>,
     start: Option<String>,
 }
 
+/// One membership of a window in a session: a window can be linked into
+/// several sessions and at several indices of one, and each is a record.
 struct Win<'a> {
+    id: &'a str,
     index: u32,
     /// `#{window_panes}`: how many panes tmux says the window has.
     declared: u32,
@@ -266,6 +271,10 @@ struct Sess<'a> {
     windows: Vec<Win<'a>>,
 }
 
+/// Broken lines (no shape, no place, contradicting another) that a scan
+/// tolerates, counted in `skipped`. Past it the output is not a listing.
+const MAX_SKIPPED: u32 = 1000;
+
 fn listing(
     host: &HostRef,
     family: OsFamily,
@@ -273,12 +282,17 @@ fn listing(
     runtime: &dyn Fn(RuntimeState) -> RuntimeFact,
 ) -> Result<ScanFacts, Reason> {
     let mut skipped = scan.skipped;
-    let (instance, mut sessions) = read_sessions(scan, &mut skipped)?;
+    let (instance, mut sessions) = read_sessions(scan, &mut skipped);
     let Some(instance) = instance else {
         // No `S` line at all under exit 0: not an empty list.
         return Err(Reason::BadOutput);
     };
-    attach(scan, &mut sessions, &mut skipped)?;
+    attach(scan, &mut sessions, &mut skipped);
+    if skipped > MAX_SKIPPED {
+        return Err(Reason::BadOutput);
+    }
+    // Sessions by id, so the result does not depend on the order of lines.
+    sessions.sort_by_key(|s| number::<u64>(&s.id[1..]).unwrap_or(u64::MAX));
     let records = sessions
         .into_iter()
         .map(|s| {
@@ -297,11 +311,12 @@ fn listing(
     })
 }
 
-/// The `S` lines: one record each, all from one server instance.
+/// The `S` lines: one record each, all from the server instance of the first
+/// valid one. A line of another instance or a repeated id is skipped.
 fn read_sessions<'a>(
     scan: &Scan<'a>,
     skipped: &mut u32,
-) -> Result<(Option<RuntimeInstance>, Vec<Sess<'a>>), Reason> {
+) -> (Option<RuntimeInstance>, Vec<Sess<'a>>) {
     let mut instance: Option<RuntimeInstance> = None;
     let mut sessions: Vec<Sess<'a>> = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
@@ -327,13 +342,11 @@ fn read_sessions<'a>(
             *skipped = skipped.saturating_add(1);
             continue;
         };
-        if instance.as_ref().is_some_and(|known| *known != this) {
-            return Err(Reason::BadOutput);
+        if instance.as_ref().is_some_and(|known| *known != this) || !seen.insert(id) {
+            *skipped = skipped.saturating_add(1);
+            continue;
         }
         instance = Some(this);
-        if !seen.insert(id) {
-            return Err(Reason::BadOutput);
-        }
         let name = shown_name(name);
         sessions.push(Sess {
             id,
@@ -345,16 +358,38 @@ fn read_sessions<'a>(
             windows: Vec::new(),
         });
     }
-    Ok((instance, sessions))
+    (instance, sessions)
 }
 
-/// The sessions, windows and panes found so far, by id, and the lines that
-/// found no place.
+/// Where a pane sits: session, window and pane position in their vectors.
+type Place = (usize, usize, usize);
+
+/// The sessions, windows and panes found so far, and the lines that found no
+/// place or contradicted a line before them (skipped and counted).
+///
+/// What tmux lets one id relate, which this follows:
+///
+/// | Identity | Legal multiplicity |
+/// |---|---|
+/// | session id | once per server |
+/// | window id | in many sessions, at many indices of one session |
+/// | (session, window index) | once: the membership, the key of a window |
+/// | pane id | in one window, listed once per membership of it |
+/// | (membership, pane index) | once |
+/// | names and paths | anything, and equal across memberships |
 struct Tree<'a, 'b> {
     sessions: &'b mut [Sess<'a>],
     session_at: HashMap<&'a str, usize>,
-    window_at: HashMap<(&'a str, &'a str), (usize, usize)>,
-    pane_at: HashMap<&'a str, (usize, usize, usize)>,
+    /// A membership by session id and window index.
+    window_at: HashMap<(&'a str, u32), (usize, usize)>,
+    /// What a window id is called, the same in every membership.
+    window_names: HashMap<&'a str, String>,
+    /// A pane's process and state, the same in every membership.
+    pane_facts: HashMap<&'a str, (u32, bool)>,
+    /// Every membership a pane is listed under.
+    pane_at: HashMap<&'a str, Vec<Place>>,
+    /// A pane's start directory, the same in every membership.
+    starts: HashMap<&'a str, Option<String>>,
     skipped: &'b mut u32,
 }
 
@@ -363,28 +398,28 @@ impl<'a> Tree<'a, '_> {
         *self.skipped = self.skipped.saturating_add(1);
     }
 
-    /// `D <session id> <path>`.
-    fn path(&mut self, text: &'a str) -> Result<(), Reason> {
-        let Some(&s) = text
+    /// `D <session id> <path>`. A second path for a session is skipped.
+    fn path(&mut self, text: &'a str) {
+        let Some((s, path)) = text
             .split_once(' ')
-            .and_then(|(id, _)| self.session_at.get(id))
+            .and_then(|(id, path)| Some((*self.session_at.get(id)?, path)))
         else {
             self.skip();
-            return Ok(());
+            return;
         };
         if self.sessions[s].path.is_some() {
-            return Err(Reason::BadOutput);
+            self.skip();
+            return;
         }
-        self.sessions[s].path = text.split_once(' ').and_then(|(_, path)| directory(path));
-        Ok(())
+        self.sessions[s].path = directory(path);
     }
 
     /// `W <session id> <window id> <index> <panes> <name>`.
-    fn window(&mut self, text: &'a str) -> Result<(), Reason> {
+    fn window(&mut self, text: &'a str) {
         let parts: Vec<&str> = text.splitn(5, ' ').collect();
         let [sid, wid, index, panes, name] = parts[..] else {
             self.skip();
-            return Ok(());
+            return;
         };
         let (Some(&s), Some(wid), Some(index), Some(declared)) = (
             self.session_at.get(sid),
@@ -393,82 +428,120 @@ impl<'a> Tree<'a, '_> {
             number::<u32>(panes),
         ) else {
             self.skip();
-            return Ok(());
+            return;
         };
-        let at = (s, self.sessions[s].windows.len());
-        if self.window_at.insert((sid, wid), at).is_some() {
-            return Err(Reason::BadOutput);
+        let name = shown_name(name);
+        // One membership per (session, index), and one name per window id.
+        if self.window_at.contains_key(&(sid, index))
+            || self
+                .window_names
+                .get(wid)
+                .is_some_and(|known| *known != name)
+        {
+            self.skip();
+            return;
         }
+        self.window_names.insert(wid, name.clone());
+        self.window_at
+            .insert((sid, index), (s, self.sessions[s].windows.len()));
         self.sessions[s].windows.push(Win {
+            id: wid,
             index,
             declared,
-            name: shown_name(name),
+            name,
             panes: Vec::new(),
         });
-        Ok(())
     }
 
-    /// `P <session id> <window id> <pane id> <pid> <dead> <path>`.
-    fn pane(&mut self, text: &'a str) -> Result<(), Reason> {
-        let parts: Vec<&str> = text.splitn(6, ' ').collect();
-        let [sid, wid, pane, pid, dead, path] = parts[..] else {
+    /// `P <session id> <window id> <window index> <pane index> <pane id>
+    /// <pid> <dead> <path>`: one line per pane per membership.
+    fn pane(&mut self, text: &'a str) {
+        let parts: Vec<&str> = text.splitn(8, ' ').collect();
+        let [sid, wid, widx, pidx, pane, pid, dead, path] = parts[..] else {
             self.skip();
-            return Ok(());
+            return;
         };
         let dead = match dead {
             "0" => Some(false),
             "1" => Some(true),
             _ => None,
         };
-        let (Some(&(s, w)), Some(pane), Some(pid), Some(dead)) = (
-            self.window_at.get(&(sid, wid)),
+        let (Some(widx), Some(index), Some(pane), Some(pid), Some(dead)) = (
+            number::<u32>(widx),
+            number::<u32>(pidx),
             id_of('%', pane),
             number::<u32>(pid),
             dead,
         ) else {
             self.skip();
-            return Ok(());
+            return;
         };
-        let p = self.sessions[s].windows[w].panes.len();
-        if p >= MAX_PANES_PER_WINDOW {
+        let Some(&(s, w)) = self.window_at.get(&(sid, widx)) else {
             self.skip();
-            return Ok(());
+            return;
+        };
+        let window = &self.sessions[s].windows[w];
+        // The line must name the window the membership holds, a pane is once
+        // in a membership, and a pane id keeps one process and one state.
+        if window.id != wid
+            || window.panes.len() >= MAX_PANES_PER_WINDOW
+            || window
+                .panes
+                .iter()
+                .any(|p| p.id == pane || p.index == index)
+            || self
+                .pane_facts
+                .get(pane)
+                .is_some_and(|known| *known != (pid, dead))
+        {
+            self.skip();
+            return;
         }
-        if self.pane_at.insert(pane, (s, w, p)).is_some() {
-            return Err(Reason::BadOutput);
-        }
-        self.sessions[s].windows[w].panes.push(Pane {
+        self.pane_facts.insert(pane, (pid, dead));
+        let panes = &mut self.sessions[s].windows[w].panes;
+        self.pane_at
+            .entry(pane)
+            .or_default()
+            .push((s, w, panes.len()));
+        panes.push(Pane {
             id: pane,
+            index,
             pid,
             dead,
             current: directory(path),
             start: None,
         });
-        Ok(())
     }
 
-    /// `Q <pane id> <path>`.
-    fn start(&mut self, text: &'a str) -> Result<(), Reason> {
+    /// `Q <pane id> <path>`: repeated once per membership of the pane, and
+    /// the repeats agree. A pane no `P` line named, or a second, different
+    /// path, is skipped.
+    fn start(&mut self, text: &'a str) {
         let Some((pane, path)) = text.split_once(' ') else {
             self.skip();
-            return Ok(());
+            return;
         };
-        let Some(&(s, w, p)) = self.pane_at.get(pane) else {
+        let path = directory(path);
+        if !self.pane_at.contains_key(pane) || self.starts.get(pane).is_some_and(|k| *k != path) {
             self.skip();
-            return Ok(());
-        };
-        let pane = &mut self.sessions[s].windows[w].panes[p];
-        // A second start directory for one pane contradicts the first.
-        if pane.start.is_some() {
-            return Err(Reason::BadOutput);
+            return;
         }
-        pane.start = directory(path);
-        Ok(())
+        self.starts.insert(pane, path);
+    }
+
+    /// Gives each pane's start directory to every membership it is in.
+    fn apply_starts(&mut self) {
+        for (pane, start) in &self.starts {
+            for &(s, w, p) in self.pane_at.get(pane).map_or(&[][..], Vec::as_slice) {
+                self.sessions[s].windows[w].panes[p].start.clone_from(start);
+            }
+        }
     }
 }
 
-/// Hangs the `D`, `W`, `P` and `Q` lines on their session, window and pane.
-fn attach<'a>(scan: &Scan<'a>, sessions: &mut [Sess<'a>], skipped: &mut u32) -> Result<(), Reason> {
+/// Hangs the `D`, `W`, `P` and `Q` lines on their session, window and pane,
+/// one kind at a time, so the order of lines changes nothing.
+fn attach<'a>(scan: &Scan<'a>, sessions: &mut [Sess<'a>], skipped: &mut u32) {
     let session_at = sessions
         .iter()
         .enumerate()
@@ -478,33 +551,47 @@ fn attach<'a>(scan: &Scan<'a>, sessions: &mut [Sess<'a>], skipped: &mut u32) -> 
         sessions,
         session_at,
         window_at: HashMap::new(),
+        window_names: HashMap::new(),
+        pane_facts: HashMap::new(),
         pane_at: HashMap::new(),
+        starts: HashMap::new(),
         skipped,
     };
-    for record in scan.records.iter().filter(|r| r.tag != b'S') {
-        match record.tag {
-            b'D' => tree.path(record.text)?,
-            b'W' => tree.window(record.text)?,
-            b'P' => tree.pane(record.text)?,
-            _ => tree.start(record.text)?,
+    for tag in *b"DWPQ" {
+        for record in scan.records.iter().filter(|r| r.tag == tag) {
+            match tag {
+                b'D' => tree.path(record.text),
+                b'W' => tree.window(record.text),
+                b'P' => tree.pane(record.text),
+                _ => tree.start(record.text),
+            }
         }
     }
-    // A listing that holds more windows or panes than tmux counted for them
-    // holds lines the script did not write.
-    let over =
-        |count: usize, declared: u32| count > usize::try_from(declared).unwrap_or(usize::MAX);
-    let excess = tree.sessions.iter().any(|s| {
-        over(s.windows.len(), s.declared)
-            || s.windows.iter().any(|w| over(w.panes.len(), w.declared))
-    });
-    if excess {
-        return Err(Reason::BadOutput);
+    tree.apply_starts();
+    // In order, so what is kept does not depend on the order of lines. More
+    // windows or panes than tmux counted for a session or a window are lines
+    // the script did not write: the extra ones are dropped and counted.
+    for s in tree.sessions.iter_mut() {
+        s.windows.sort_by_key(|w| w.index);
+        let keep = usize::try_from(s.declared).unwrap_or(usize::MAX);
+        drop_excess(&mut s.windows, keep, tree.skipped);
+        for w in &mut s.windows {
+            w.panes.sort_by_key(|p| p.index);
+            let keep = usize::try_from(w.declared).unwrap_or(usize::MAX);
+            drop_excess(&mut w.panes, keep, tree.skipped);
+        }
     }
-    Ok(())
 }
 
-fn record(key: SessionKey, family: OsFamily, mut s: Sess<'_>) -> SessionRecord {
-    s.windows.sort_by_key(|w| w.index);
+fn drop_excess<T>(list: &mut Vec<T>, keep: usize, skipped: &mut u32) {
+    if list.len() > keep {
+        let extra = list.len() - keep;
+        list.truncate(keep);
+        *skipped = skipped.saturating_add(u32::try_from(extra).unwrap_or(u32::MAX));
+    }
+}
+
+fn record(key: SessionKey, family: OsFamily, s: Sess<'_>) -> SessionRecord {
     let mut panes = Vec::new();
     let windows = s
         .windows
