@@ -314,6 +314,9 @@ pub enum FailCause {
     CommandFailed,
     /// Every command exited 0 and the check found no tmux.
     NotFoundAfter,
+    /// A tmux that no package manager owns was on the host when a writing step was about to
+    /// run. The step did not run.
+    ManagedOutside,
 }
 
 impl FailCause {
@@ -323,6 +326,9 @@ impl FailCause {
             Self::NeedsRoot => "sudo needs a password, so the install did not run.",
             Self::CommandFailed => "The install command failed.",
             Self::NotFoundAfter => "The install finished but tmux is not on the host's PATH.",
+            Self::ManagedOutside => {
+                "A tmux that no package manager owns was found just before the install wrote a package, so that step did not run."
+            }
         }
     }
 }

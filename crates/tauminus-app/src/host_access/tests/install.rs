@@ -48,7 +48,12 @@ async fn the_command_the_channel_gets_ends_with_the_text_the_dialog_showed() {
                 assert!(sent.ends_with(&format!(" 'tauminus' {shown}")), "{sent}");
                 // One plain line: a csh or fish login shell refuses a control character.
                 assert!(!sent.chars().any(char::is_control), "{sent:?}");
-                assert!(sent.contains(r#"exec 2>&1; exec "$@""#), "{sent}");
+                // A writing step runs the guard first, on the same wire; the sudo check does not.
+                if sent.contains("tauminus-managed-outside") {
+                    assert!(sent.contains(r#"exec "$@""#), "{sent}");
+                } else {
+                    assert!(sent.contains(r#"exec 2>&1; exec "$@""#), "{sent}");
+                }
                 assert!(sent.starts_with("sh -c 'exec \"$@\" 2>/dev/null' sh 'env' 'sh' '-c' "));
             }
         }

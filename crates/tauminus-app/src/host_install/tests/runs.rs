@@ -555,3 +555,43 @@ async fn nothing_changed_while_the_channel_opens_sends_the_command() {
     assert_ne!(r.host.steps_run().len(), 0);
     assert_eq!(r.host.refused.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn a_tmux_that_appears_during_the_index_refresh_stops_the_write_with_a_fixed_message() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let plan = r.plan().await.unwrap();
+    // The guard of a writing step exits with its fixed status when a manual tmux is there. An
+    // admin installs one while `apt-get update` runs: the update step is clean, the next is not.
+    let appeared = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&appeared);
+    r.host.on_step(move |words| {
+        if words.iter().any(|w| w == "update") {
+            flag.store(true, Ordering::SeqCst);
+            Reply::Exit(0, "")
+        } else if words.iter().any(|w| w == "install") && flag.load(Ordering::SeqCst) {
+            Reply::Exit(97, "tauminus-managed-outside\n")
+        } else {
+            Reply::Exit(0, "")
+        }
+    });
+    let status = r.run(&plan.id).await.unwrap();
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Failed {
+            cause: FailCause::ManagedOutside,
+            exit: Some(97)
+        }
+    );
+    assert!(!status.ready);
+    assert_eq!(r.tmux_in_inventory(), None);
+    let shown = status.outcome.unwrap().message;
+    assert!(shown.contains("no package manager owns"), "{shown}");
+    // Every writing step of the plan carries the guard, so each one rechecks as it starts.
+    let guarded = commands::step_script(StepRole::Install);
+    let requests = locked(&r.host.requests);
+    let writing: Vec<_> = requests
+        .iter()
+        .filter(|q| q.argv.get(2).is_some_and(|s| *s == guarded))
+        .collect();
+    assert_eq!(writing.len(), 2, "the update and the install");
+}

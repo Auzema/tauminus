@@ -169,7 +169,7 @@ impl Host {
         if script == facts::idle_script(true) || script == facts::idle_script(false) {
             return Seen::Idle;
         }
-        if script == commands::STEP_SCRIPT {
+        if script == commands::STEP_SCRIPT || script == commands::step_script(StepRole::Install) {
             return Seen::Step(request.argv[4..].to_vec());
         }
         for group in crate::preflight::probe_groups() {

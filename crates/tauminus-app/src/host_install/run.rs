@@ -584,6 +584,13 @@ fn after_call(
             Step::Failed((FailCause::CommandFailed, None))
         }
         Ok(Ok(Run::Finished(output))) if output.code == Some(0) => Step::Next,
+        // The guard of a writing step found a manual tmux and exited before the manager ran.
+        Ok(Ok(Run::Finished(output)))
+            if step.role == StepRole::Install
+                && output.code == Some(facts::MANAGED_OUTSIDE_EXIT) =>
+        {
+            Step::Failed((FailCause::ManagedOutside, output.code))
+        }
         Ok(Ok(Run::Finished(output))) => {
             let cause = if step.role == StepRole::SudoCheck {
                 FailCause::NeedsRoot

@@ -30,6 +30,15 @@ pub(super) struct Step {
 /// own messages, then the words run as they are, with no shell between. One line, no host text.
 pub(super) const STEP_SCRIPT: &str = r#"exec 2>&1; exec "$@""#;
 
+/// The fixed script a step of `role` runs. A writing step looks for a manual tmux first, in the
+/// same remote action ([`super::facts::guarded_step_script`]).
+pub(super) fn step_script(role: StepRole) -> String {
+    match role {
+        StepRole::SudoCheck => STEP_SCRIPT.to_owned(),
+        StepRole::Install => super::facts::guarded_step_script(),
+    }
+}
+
 fn words(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
@@ -99,7 +108,7 @@ pub(super) fn request(step: &Step, timeout: Duration) -> ExecRequest {
     let mut argv = vec![
         "sh".to_owned(),
         "-c".to_owned(),
-        STEP_SCRIPT.to_owned(),
+        step_script(step.role),
         "tauminus".to_owned(),
     ];
     argv.extend(step.words.iter().cloned());
@@ -211,9 +220,21 @@ mod tests {
     fn the_request_carries_the_shown_words_after_one_fixed_line() {
         let step = &tmux_steps(PackageManager::Apk, "/sbin/apk", false)[0];
         let request = request(step, Duration::from_secs(9));
-        assert_eq!(request.argv[..4], ["sh", "-c", STEP_SCRIPT, "tauminus"]);
+        assert_eq!(
+            request.argv[..4],
+            ["sh", "-c", &step_script(StepRole::Install), "tauminus"]
+        );
         assert_eq!(request.argv[4..], step.words[..]);
         assert!(!STEP_SCRIPT.contains('\n'));
+        // The sudo check carries no guard: it writes nothing.
+        let check = super::request(
+            &Step {
+                words: vec!["sudo".into(), "-n".into(), "true".into()],
+                role: StepRole::SudoCheck,
+            },
+            Duration::from_secs(1),
+        );
+        assert_eq!(check.argv[2], STEP_SCRIPT);
         assert!(request.live_only);
         assert_eq!(request.timeout, Duration::from_secs(9));
         assert_eq!(request.env.len(), 0);

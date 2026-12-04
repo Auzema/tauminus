@@ -345,7 +345,11 @@ async fn the_request_the_host_gets_carries_the_words_the_dialog_showed() {
     let requests = locked(&r.host.requests).clone();
     let steps: Vec<_> = requests
         .iter()
-        .filter(|q| q.argv.get(2).map(String::as_str) == Some(commands::STEP_SCRIPT))
+        .filter(|q| {
+            q.argv.get(2).is_some_and(|s| {
+                s == commands::STEP_SCRIPT || *s == commands::step_script(StepRole::Install)
+            })
+        })
         .collect();
     assert_eq!(steps.len(), plan.commands.len());
     for (request, shown) in steps.iter().zip(&plan.commands) {
