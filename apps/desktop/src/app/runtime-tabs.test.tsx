@@ -329,6 +329,43 @@ async function attached() {
   return { app, host, link, tabId: app.workspace.activeTab!.id };
 }
 
+describe("names the host wrote", () => {
+  it("are shown without control or bidi characters, cut, and at most 256 windows are kept", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    const tabId = app.workspace.activeTab!.id;
+    const bar = () => app.runtimeTabs.getBars().get(tabId);
+    const control = Number(
+      fakeRuntimeControls
+        .commands()
+        .find((c) => c.startsWith("pane "))!
+        .split(" ")[1],
+    );
+    fakeRuntimeControls.remoteRename(control, 1, "evil\u202Ename\u0007\n");
+    await waitFor(() =>
+      expect(bar()?.windows.find((w) => w.window === 1)?.name).toBe("evil<U+202E>name^G "),
+    );
+    fakeRuntimeControls.remoteRename(control, 1, "n".repeat(5000));
+    await waitFor(() =>
+      expect(
+        bar()
+          ?.windows.find((w) => w.window === 1)
+          ?.name.startsWith("nnnn"),
+      ).toBe(true),
+    );
+    expect(bar()?.windows.find((w) => w.window === 1)?.name.length).toBeLessThan(300);
+    // A host that adds windows without end is not followed past the limit.
+    for (let n = 0; n < 300; n += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- one window at a time
+      await fakeRuntimeClient.newWindow(control);
+    }
+    await waitFor(() => expect(bar()?.windows.length).toBe(256));
+    await settle();
+    expect(bar()?.windows.length).toBe(256);
+  });
+});
+
 describe("a session whose SSH link was lost", () => {
   const down: LinkView = { kind: "reconnecting", attempt: 1, retryAtMs: Date.now() + 1000 };
   const up: LinkView = { kind: "connected" };
@@ -438,6 +475,33 @@ describe("a session whose SSH link was lost", () => {
     await waitFor(() => expect(kind()).toBe("running"));
     await waitFor(() => expect(bar()?.windows).toHaveLength(6));
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+  });
+
+  it("keeps the window the bar showed when the link returns", async () => {
+    const link = links();
+    const { app, host } = await setup({ hostLinks: link.client });
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    const tabId = app.workspace.activeTab!.id;
+    const bar = () => app.runtimeTabs.getBars().get(tabId);
+    const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
+    await waitFor(() => expect(kind()).toBe("running"));
+    app.runtimeTabs.switchWindow(tabId, 3);
+    await waitFor(() => expect(bar()?.active).toBe(3));
+    await waitFor(() => expect(kind()).toBe("running"));
+    const before = attaches().length;
+    fakeRuntimeControls.loseLink(host.id);
+    link.publish(down);
+    await waitFor(() => expect(kind()).toBe("cached"));
+    link.publish(up);
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    await waitFor(() => expect(kind()).toBe("running"));
+    await waitFor(() => expect(bar()?.windows).toHaveLength(6));
+    await settle();
+    expect(bar()?.active).toBe(3);
+    // The pane that shows it is window 3's.
+    const shown = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    await waitFor(() => expect(screen(shown)).toContain("window 3"));
   });
 
   // The link channel and the terminal loss are two streams: either may speak
@@ -859,6 +923,22 @@ describe("Detach from tmux, chosen by the person", () => {
     await waitFor(() => expect(app.focusedDetached()).toBe(false));
     await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+  });
+
+  it("attaches the detached tab of a key instead of opening a second one", async () => {
+    const { app, host } = await attachedZero();
+    const tabs = app.workspace.getSnapshot().tabs.length;
+    const before = attaches().length;
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(app.focusedDetached()).toBe(true));
+    // Attaching the key by name from the palette, not the tab's own button.
+    expect(app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    await waitFor(() => expect(app.focusedDetached()).toBe(false));
+    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    await settle();
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs);
+    expect(attaches()).toHaveLength(before + 1);
   });
 
   it("holds over any order of detach and attach: only an explicit attach attaches", async () => {

@@ -19,6 +19,7 @@
 //      it showed before (the backend reads it back from tmux).
 
 import type { TerminalController } from "@/features/terminal/controller.ts";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { shownWindows, windowLayout } from "@/features/workspace/runtime-layout.ts";
 import type { Opened, Placement, Tab, Workspace } from "@/features/workspace/workspace.ts";
@@ -83,6 +84,24 @@ interface Record {
   detached?: boolean;
 }
 
+/** Most characters of a window name or a reason the host gave that are shown. */
+const MAX_TEXT = 256;
+/** Most windows one tab tracks: more are counted by the backend, not shown. */
+const MAX_WINDOWS = 256;
+
+/**
+ * Text the host wrote, as it is shown: control and bidi characters appear
+ * as `<U+XXXX>`, and it is cut at [`MAX_TEXT`]. O(min(n, MAX_TEXT)).
+ */
+function hostText(text: string): string {
+  return visibleText(text, MAX_TEXT).replace(/[\n\t]/g, " ");
+}
+
+/** A window as the tab keeps it: its name cleaned. */
+function cleaned(window: TabWindowView): TabWindowView {
+  return { window: window.window, pane: window.pane, name: hostText(window.name) };
+}
+
 /** `host`, instance and id: the identity of a session. */
 export function keyText(hostId: string, key: SessionKeyView): string {
   return `${hostId}\u0000${key.instance}\u0000${key.runtimeId}`;
@@ -145,7 +164,11 @@ export class RuntimeTabs {
   /** The tab holding a live client of this key, if one is open. O(P). */
   openTab(hostId: string, key: SessionKeyView): Tab | undefined {
     const record = this.#byKey.get(keyText(hostId, key));
-    if (!record || record.ended || !this.#holdsClient(record)) return undefined;
+    // A detached tab holds no client, even before the end of the old one
+    // arrives: opening its key attaches it (`open`), and selects nothing.
+    if (!record || record.ended || record.detached === true || !this.#holdsClient(record)) {
+      return undefined;
+    }
     const panes = new Set([record.primary, ...record.shown.values()]);
     return this.#host.workspace
       .getSnapshot()
@@ -264,10 +287,13 @@ export class RuntimeTabs {
     record.path = info.path;
     if (info.path === "control") {
       record.control = info.control;
-      record.windows = [...info.windows];
+      record.windows = info.windows.slice(0, MAX_WINDOWS).map(cleaned);
       const [first] = info.windows;
       record.shown = new Map(first ? [[first.window, paneId]] : []);
-      record.active = first?.window;
+      // The window the person had chosen stays when the session still has
+      // it: a link that came back does not send them to the first.
+      const kept = info.windows.find((w) => w.window === record.active);
+      record.active = (kept ?? first)?.window;
       this.#reconcile(record);
     }
     this.#publish();
@@ -278,19 +304,19 @@ export class RuntimeTabs {
     if (record.hostId !== hostId) return;
     if (event.kind === "window") {
       const known = record.windows.findIndex((w) => w.window === event.window);
-      const view: TabWindowView = { window: event.window, pane: event.pane, name: event.name };
+      const view = cleaned({ window: event.window, pane: event.pane, name: event.name });
       if (known >= 0) {
         record.windows[known] = view;
         const pane = record.shown.get(event.window);
         // A window shown before whose pane changed: it shows the new pane.
         if (pane) this.#showAgain(record, event.window, pane);
-      } else {
+      } else if (record.windows.length < MAX_WINDOWS) {
         record.windows.push(view);
       }
       this.#reconcile(record);
     } else if (event.kind === "renamed") {
       const window = record.windows.find((w) => w.window === event.window);
-      if (window) window.name = event.name;
+      if (window) window.name = hostText(event.name);
     } else if (event.kind === "closed") {
       record.windows = record.windows.filter((w) => w.window !== event.window);
       const pane = record.shown.get(event.window);
@@ -313,7 +339,7 @@ export class RuntimeTabs {
         // backend's grace with nothing shown: the tab attaches its key and
         // witness again, with a control of its own. Never the ended one.
       } else if (event.reason) {
-        this.#host.notify(`${record.label}: tmux ${event.reason}`);
+        this.#host.notify(`${record.label}: tmux ${hostText(event.reason)}`);
       }
     }
     this.#publish();
@@ -578,6 +604,17 @@ export class RuntimeTabs {
     this.#publish();
   }
 
+  /** The tab of `key` that the person detached, and a pane of it. O(P). */
+  #detachedTab(hostId: string, key: SessionKeyView): { tab: Tab; pane: PaneId } | undefined {
+    const record = this.#byKey.get(keyText(hostId, key));
+    if (record?.detached !== true) return undefined;
+    const { workspace } = this.#host;
+    const pane = [record.primary, ...record.shown.values()].find((p) => workspace.terminal(p));
+    if (pane === undefined) return undefined;
+    const tab = workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(pane));
+    return tab ? { tab, pane } : undefined;
+  }
+
   /** Opens a tab for a session by its key: attach only, never create. */
   open(
     hostId: string,
@@ -589,6 +626,14 @@ export class RuntimeTabs {
     const existing = this.openTab(hostId, key);
     if (existing) {
       this.#host.workspace.activateTab(existing.id);
+      return { ok: true, selected: true };
+    }
+    // The tab of this key that the person detached is the one to attach: a
+    // second tab for the key would leave it behind, dead, beside the new one.
+    const detached = this.#detachedTab(hostId, key);
+    if (detached) {
+      this.#host.workspace.activateTab(detached.tab.id);
+      this.attachAgain(detached.pane);
       return { ok: true, selected: true };
     }
     const opened = this.#host.workspace.newTab(placement, {
