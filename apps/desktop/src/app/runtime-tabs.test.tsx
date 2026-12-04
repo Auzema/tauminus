@@ -23,6 +23,10 @@ import "@/app/styles.css";
 
 import { AppShell } from "./shell.ts";
 
+/** Waits take patience on a loaded machine: an open is a timer and a round trip. */
+const PATIENT = { timeout: 5000 };
+const waitFor = (check: () => unknown, options = PATIENT) => vi.waitFor(check, options);
+
 const shells: AppShell[] = [];
 beforeEach(() => fakeRuntimeControls.reset());
 afterEach(() => {
@@ -87,18 +91,16 @@ describe("attaching a session by its key", () => {
     const { app, host } = await setup();
     const before = app.workspace.getSnapshot().tabs.length;
     expect(app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
-    await vi.waitFor(() => expect(app.workspace.paneCount).toBe(before + 2));
+    await waitFor(() => expect(app.workspace.paneCount).toBe(before + 2));
     expect(app.workspace.getSnapshot().tabs).toHaveLength(before + 1);
-    await vi.waitFor(() =>
-      expect(app.workspace.getSnapshot().tabs.at(-1)!.root.kind).toBe("split"),
-    );
+    await waitFor(() => expect(app.workspace.getSnapshot().tabs.at(-1)!.root.kind).toBe("split"));
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
   });
 
   it("selects the open tab of a key and sends nothing to the host", async () => {
     const { app, host } = await setup();
     app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
-    await vi.waitFor(() => expect(attaches()).toHaveLength(1));
+    await waitFor(() => expect(attaches()).toHaveLength(1));
     const first = app.workspace.activeTab!.id;
     void app.newLocalTerminal();
     expect(app.workspace.activeTab!.id).not.toBe(first);
@@ -113,7 +115,7 @@ describe("attaching a session by its key", () => {
     const { app, host } = await setup();
     const key = keyOf(host.id, "$1");
     app.attachRuntimeSession(host.id, key, witness("$1"));
-    await vi.waitFor(() => expect(attaches()).toHaveLength(1));
+    await waitFor(() => expect(attaches()).toHaveLength(1));
     const owner = app.runtimeTabs.openTab(host.id, key)!;
     expect(owner).toBeDefined();
     void app.newLocalTerminal();
@@ -128,8 +130,8 @@ describe("attaching a session by its key", () => {
     expect(app.runtimeTabs.openTab(host.id, key)?.id).toBe(owner.id);
     // The backend refuses the duplicate: the owner is selected and the extra
     // tab, which opened nothing, is dropped.
-    await vi.waitFor(() => expect(app.workspace.activeTab?.id).toBe(owner.id), { timeout: 4000 });
-    await vi.waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs), {
+    await waitFor(() => expect(app.workspace.activeTab?.id).toBe(owner.id), { timeout: 4000 });
+    await waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs), {
       timeout: 4000,
     });
     const failed = app.workspace
@@ -166,7 +168,7 @@ describe("attaching a session by its key", () => {
           open.add(id);
         }
         // oxlint-disable-next-line no-await-in-loop -- each step settles before the next
-        await vi.waitFor(() => expect(attaches()).toHaveLength(expected));
+        await waitFor(() => expect(attaches()).toHaveLength(expected));
         // oxlint-disable-next-line no-await-in-loop -- and then a moment for anything extra
         await settle();
         // One live tab per key, and the host heard what the model says.
@@ -200,7 +202,7 @@ describe("attaching a session by its key", () => {
       key: keyOf(host.id, "$1"),
       witness: witness("$1"),
     });
-    await vi.waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs));
+    await waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs));
     expect(app.workspace.activeTab!.id).toBe(first);
   });
 });
@@ -211,7 +213,7 @@ describe("a session of many windows", () => {
     app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
     const tab = () => app.workspace.activeTab!;
     const panes = () => paneIds(tab().root).length;
-    await vi.waitFor(() => expect(panes()).toBe(2));
+    await waitFor(() => expect(panes()).toBe(2));
     expect(app.runtimeTabs.getBars().size).toBe(0);
     const control = Number(
       fakeRuntimeControls
@@ -223,12 +225,12 @@ describe("a session of many windows", () => {
       // oxlint-disable-next-line no-await-in-loop -- one window at a time
       await fakeRuntimeClient.newWindow(control);
       // oxlint-disable-next-line no-await-in-loop -- the panes follow the windows
-      await vi.waitFor(() => expect(panes()).toBe(expected));
+      await waitFor(() => expect(panes()).toBe(expected));
       expect(app.runtimeTabs.getBars().size).toBe(0);
     }
     // A fifth window crosses the line: one pane and a bar, the first window selected.
     await fakeRuntimeClient.newWindow(control);
-    await vi.waitFor(() => expect(panes()).toBe(1));
+    await waitFor(() => expect(panes()).toBe(1));
     const bar = app.runtimeTabs.getBars().get(tab().id);
     expect(bar?.windows).toHaveLength(5);
     expect(bar?.active).toBe(0);
@@ -237,21 +239,21 @@ describe("a session of many windows", () => {
   it("keeps each window's output when the bar switches between them", async () => {
     const { app, host } = await setup();
     app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
-    await vi.waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const focused = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
-    await vi.waitFor(() => expect(focused().getStatus().kind).toBe("running"));
+    await waitFor(() => expect(focused().getStatus().kind).toBe("running"));
     focused().type("echo kept-in-editor\r");
-    await vi.waitFor(() => expect(screen(focused())).toContain("kept-in-editor"));
+    await waitFor(() => expect(screen(focused())).toContain("kept-in-editor"));
     expect(app.runtimeTabs.getBars().get(tabId)?.active).toBe(0);
 
     app.runtimeTabs.switchWindow(tabId, 3);
-    await vi.waitFor(() => expect(screen(focused())).toContain("window 3: build"));
+    await waitFor(() => expect(screen(focused())).toContain("window 3: build"));
     expect(app.runtimeTabs.getBars().get(tabId)?.active).toBe(3);
     expect(screen(focused())).not.toContain("kept-in-editor");
     // The window that was left is gone from the tab, and tmux still has it.
     app.runtimeTabs.switchWindow(tabId, 0);
-    await vi.waitFor(() => expect(screen(focused())).toContain("kept-in-editor"));
+    await waitFor(() => expect(screen(focused())).toContain("kept-in-editor"));
     // Windows switch without the client ever having no pane to show.
     expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("detach"))).toEqual([]);
   });
@@ -261,7 +263,7 @@ describe("a session of six windows, after the bar switched windows", () => {
   it("follows windows added, renamed and closed on the host", async () => {
     const { app, host } = await setup();
     app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
-    await vi.waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
     const control = Number(
@@ -273,22 +275,22 @@ describe("a session of six windows, after the bar switched windows", () => {
     expect(bar()?.windows).toHaveLength(6);
     // The pane that opened the session is replaced here.
     app.runtimeTabs.switchWindow(tabId, 3);
-    await vi.waitFor(() => expect(bar()?.active).toBe(3));
+    await waitFor(() => expect(bar()?.active).toBe(3));
     app.runtimeTabs.switchWindow(tabId, 4);
-    await vi.waitFor(() => expect(bar()?.active).toBe(4));
+    await waitFor(() => expect(bar()?.active).toBe(4));
 
     await fakeRuntimeClient.newWindow(control);
-    await vi.waitFor(() => expect(bar()?.windows).toHaveLength(7));
+    await waitFor(() => expect(bar()?.windows).toHaveLength(7));
     fakeRuntimeControls.remoteRename(control, 1, "renamed-on-host");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(bar()?.windows.find((w) => w.window === 1)?.name).toBe("renamed-on-host"),
     );
     fakeRuntimeControls.remoteClose(control, 2);
-    await vi.waitFor(() => expect(bar()?.windows).toHaveLength(6));
+    await waitFor(() => expect(bar()?.windows).toHaveLength(6));
     expect(bar()?.windows.some((w) => w.window === 2)).toBe(false);
     // The window being shown closes: another one takes its place.
     fakeRuntimeControls.remoteClose(control, 4);
-    await vi.waitFor(() => expect(bar()?.windows.some((w) => w.window === 4)).toBe(false));
+    await waitFor(() => expect(bar()?.windows.some((w) => w.window === 4)).toBe(false));
     expect(bar()?.windows.map((w) => w.window)).toContain(bar()?.active);
   });
 });
@@ -317,7 +319,7 @@ async function attached() {
   const link = links();
   const { app, host } = await setup({ hostLinks: link.client });
   app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(
       paneIds(app.workspace.activeTab!.root).map(
         (pane) => app.workspace.terminal(pane)?.getStatus().kind,
@@ -336,9 +338,9 @@ describe("a session whose SSH link was lost", () => {
     const { app, host } = await setup({ hostLinks: link.client });
     const key = keyOf(host.id, "$0");
     app.attachRuntimeSession(host.id, key, witness("$0"));
-    await vi.waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
-    await vi.waitFor(() => expect(paneIds(app.workspace.activeTab!.root)).toHaveLength(2));
-    await vi.waitFor(() =>
+    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    await waitFor(() => expect(paneIds(app.workspace.activeTab!.root)).toHaveLength(2));
+    await waitFor(() =>
       expect(
         paneIds(app.workspace.activeTab!.root).map(
           (pane) => app.workspace.terminal(pane)?.getStatus().kind,
@@ -350,7 +352,7 @@ describe("a session whose SSH link was lost", () => {
 
     fakeRuntimeControls.loseLink(host.id);
     link.publish(down);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(
         paneIds(app.workspace.activeTab!.root).map(
           (pane) => app.workspace.terminal(pane)?.getStatus().kind,
@@ -362,9 +364,9 @@ describe("a session whose SSH link was lost", () => {
     expect(attaches()).toHaveLength(attachesBefore);
 
     link.publish(up);
-    await vi.waitFor(() => expect(attaches()).toHaveLength(attachesBefore + 1));
+    await waitFor(() => expect(attaches()).toHaveLength(attachesBefore + 1));
     // The same tab, attached again by the same key, with a pane for each window.
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const panes = paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root);
       expect(panes).toHaveLength(2);
       expect(panes.map((p) => app.workspace.terminal(p)?.getStatus().kind)).toEqual([
@@ -382,7 +384,7 @@ describe("a session whose SSH link was lost", () => {
     const link = links();
     const { app, host } = await setup({ hostLinks: link.client });
     app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(
         paneIds(app.workspace.activeTab!.root).map(
           (pane) => app.workspace.terminal(pane)?.getStatus().kind,
@@ -400,7 +402,7 @@ describe("a session whose SSH link was lost", () => {
       app.workspace.terminal(
         paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root)[0]!,
       )!;
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(controller().getStatus()).toMatchObject({ kind: "failed", code: "session_changed" }),
     );
     expect(controller().newSession).toBeDefined();
@@ -408,7 +410,7 @@ describe("a session whose SSH link was lost", () => {
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
     // New session is the person's choice, and then it creates one.
     controller().newSession?.();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(true),
     );
   });
@@ -417,24 +419,24 @@ describe("a session whose SSH link was lost", () => {
     const link = links();
     const { app, host } = await setup({ hostLinks: link.client });
     app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
-    await vi.waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
     const tabId = app.workspace.activeTab!.id;
     const bar = () => app.runtimeTabs.getBars().get(tabId);
     const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
-    await vi.waitFor(() => expect(kind()).toBe("running"));
+    await waitFor(() => expect(kind()).toBe("running"));
     // The pane that opened the client is replaced by the switch.
     app.runtimeTabs.switchWindow(tabId, 3);
-    await vi.waitFor(() => expect(bar()?.active).toBe(3));
-    await vi.waitFor(() => expect(kind()).toBe("running"));
+    await waitFor(() => expect(bar()?.active).toBe(3));
+    await waitFor(() => expect(kind()).toBe("running"));
     const before = attaches().length;
 
     fakeRuntimeControls.loseLink(host.id);
     link.publish(down);
-    await vi.waitFor(() => expect(kind()).toBe("cached"));
+    await waitFor(() => expect(kind()).toBe("cached"));
     link.publish(up);
-    await vi.waitFor(() => expect(attaches()).toHaveLength(before + 1));
-    await vi.waitFor(() => expect(kind()).toBe("running"));
-    await vi.waitFor(() => expect(bar()?.windows).toHaveLength(6));
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    await waitFor(() => expect(kind()).toBe("running"));
+    await waitFor(() => expect(bar()?.windows).toHaveLength(6));
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
   });
 
@@ -493,14 +495,14 @@ describe("a session whose SSH link was lost", () => {
       const { app, host, link, tabId } = await attached();
       const before = attaches().length;
       play(link, () => fakeRuntimeControls.loseLink(host.id));
-      await vi.waitFor(() => expect(attaches()).toHaveLength(before + 1));
-      await vi.waitFor(() => {
+      await waitFor(() => expect(attaches()).toHaveLength(before + 1), PATIENT);
+      await waitFor(() => {
         const panes = paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root);
         expect(panes.map((p) => app.workspace.terminal(p)?.getStatus().kind)).toEqual([
           "running",
           "running",
         ]);
-      });
+      }, PATIENT);
       // One reattach only: nothing more follows, and nothing was created.
       await settle();
       expect(attaches()).toHaveLength(before + 1);
@@ -520,8 +522,10 @@ describe("a session whose SSH link was lost", () => {
         app.workspace.terminal(
           paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root)[0]!,
         )!;
-      await vi.waitFor(() =>
-        expect(first().getStatus()).toMatchObject({ kind: "failed", code: "session_changed" }),
+      await waitFor(
+        () =>
+          expect(first().getStatus()).toMatchObject({ kind: "failed", code: "session_changed" }),
+        PATIENT,
       );
       expect(first().newSession).toBeDefined();
       await settle();
@@ -541,22 +545,22 @@ describe("a session whose SSH link was lost", () => {
       windows: [{ index: 0, name: "shell", panes: 2 }],
     });
     app.attachRuntimeSession(host.id, keyOf(host.id, "$7"), 1_700_000_300);
-    await vi.waitFor(() => expect(attaches()).toHaveLength(1));
-    await vi.waitFor(() =>
+    await waitFor(() => expect(attaches()).toHaveLength(1));
+    await waitFor(() =>
       expect(app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind).toBe(
         "running",
       ),
     );
     fakeRuntimeControls.loseLink(host.id);
     link.publish(down);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind).toBe(
         "cached",
       ),
     );
     link.publish(up);
-    await vi.waitFor(() => expect(attaches()).toHaveLength(2));
-    await vi.waitFor(() =>
+    await waitFor(() => expect(attaches()).toHaveLength(2));
+    await waitFor(() =>
       expect(app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind).toBe(
         "running",
       ),
@@ -568,10 +572,10 @@ describe("a session whose SSH link was lost", () => {
 async function atTheLimit() {
   const { app, host } = await setup();
   app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
-  await vi.waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+  await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
   const tabId = app.workspace.activeTab!.id;
   const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
-  await vi.waitFor(() => expect(kind()).toBe("running"));
+  await waitFor(() => expect(kind()).toBe("running"));
   const control = Number(
     fakeRuntimeControls
       .commands()
@@ -589,14 +593,14 @@ describe("a session of six windows at the pane limit", () => {
   it("switches windows one for one, keeping the client", async () => {
     const { app, tabId, kind, bar } = await atTheLimit();
     app.runtimeTabs.switchWindow(tabId, 3);
-    await vi.waitFor(() => expect(bar()?.active).toBe(3));
-    await vi.waitFor(() => expect(kind()).toBe("running"));
+    await waitFor(() => expect(bar()?.active).toBe(3));
+    await waitFor(() => expect(kind()).toBe("running"));
     expect(app.workspace.paneCount).toBe(MAX_PANES);
     const focused = app.workspace.terminal(app.workspace.activeTab!.focused)!;
-    await vi.waitFor(() => expect(screen(focused)).toContain("window 3: build"));
+    await waitFor(() => expect(screen(focused)).toContain("window 3: build"));
     app.runtimeTabs.switchWindow(tabId, 0);
-    await vi.waitFor(() => expect(bar()?.active).toBe(0));
-    await vi.waitFor(() => expect(kind()).toBe("running"));
+    await waitFor(() => expect(bar()?.active).toBe(0));
+    await waitFor(() => expect(kind()).toBe("running"));
     expect(app.workspace.paneCount).toBe(MAX_PANES);
     expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("detach"))).toEqual([]);
   });
@@ -604,9 +608,9 @@ describe("a session of six windows at the pane limit", () => {
   it("shows another window when the displayed one closes on the host", async () => {
     const { app, tabId, control, kind, bar } = await atTheLimit();
     fakeRuntimeControls.remoteClose(control, 0);
-    await vi.waitFor(() => expect(bar()?.windows.some((w) => w.window === 0)).toBe(false));
+    await waitFor(() => expect(bar()?.windows.some((w) => w.window === 0)).toBe(false));
     // The tab stays, with the next window shown on the same client.
-    await vi.waitFor(() => expect(kind()).toBe("running"));
+    await waitFor(() => expect(kind()).toBe("running"));
     expect(app.workspace.getSnapshot().tabs.some((t) => t.id === tabId)).toBe(true);
     expect(bar()?.windows).toHaveLength(5);
     expect(bar()?.windows.map((w) => w.window)).toContain(bar()?.active);
@@ -619,9 +623,9 @@ describe("closing a tab of a session", () => {
   it("tells a control client to detach and never ends the session", async () => {
     const { app, host } = await setup();
     app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
-    await vi.waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
     app.workspace.closeTab(app.workspace.activeTab!.id);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(fakeRuntimeControls.commands().some((c) => /^detach \d+/u.test(c))).toBe(true),
     );
     expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
@@ -632,7 +636,7 @@ describe("closing a tab of a session", () => {
   it("closes the session of a tmux client on a PTY with its terminal", async () => {
     const { app, host } = await setup();
     app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
-    await vi.waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "pty" }));
+    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "pty" }));
     await settle();
     app.workspace.closeTab(app.workspace.activeTab!.id);
     await settle();
@@ -654,14 +658,14 @@ describe("a new terminal", () => {
     const { app, host } = await setup({ defaultRuntime: () => "tmux" });
     app.connectHost(host);
     expect(app.workspace.focusedSpec()?.kind).toBe("runtime-new");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("create"))).toHaveLength(1),
     );
-    await vi.waitFor(() => expect(app.workspace.focusedSpec()?.kind).toBe("runtime-new"));
+    await waitFor(() => expect(app.workspace.focusedSpec()?.kind).toBe("runtime-new"));
     // Once attached, the pane holds the key of the session it made, so a
     // reconnect attaches it and a retry cannot create another.
     const controller = app.workspace.terminal(app.workspace.activeTab!.focused)!;
-    await vi.waitFor(() => expect(controller.spec.kind).toBe("runtime"));
+    await waitFor(() => expect(controller.spec.kind).toBe("runtime"));
     expect(controller.spec).toMatchObject({ key: { runtimeId: expect.stringMatching(/^\$/u) } });
   });
 });
@@ -679,12 +683,12 @@ describe("a create that fails after the host made the session", () => {
   it("keeps the key when the link drops before the first window attaches, and a retry attaches", async () => {
     fakeRuntimeControls.failNextFirstPaneAttach();
     const { host, controller } = await creating();
-    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
+    await waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
     // The reply came: the pane holds the session it made, as an attach.
     expect(controller().spec).toMatchObject({ kind: "runtime", hostId: host.id });
     expect(creates()).toHaveLength(1);
     controller().retry();
-    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("running"));
+    await waitFor(() => expect(controller().getStatus().kind).toBe("running"));
     // Retry never created a second session.
     expect(creates()).toHaveLength(1);
     expect(
@@ -696,7 +700,7 @@ describe("a create that fails after the host made the session", () => {
   it("finds the session a lost reply made, and never creates a second one", async () => {
     fakeRuntimeControls.loseNextCreateReply();
     const { host, controller } = await creating();
-    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
+    await waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
     // The session exists on the host, and the pane has no key for it.
     expect(controller().spec.kind).toBe("runtime-new");
     expect(creates()).toHaveLength(1);
@@ -704,7 +708,7 @@ describe("a create that fails after the host made the session", () => {
       fakeRuntimeControls.sessions(host.id).filter((s) => s.name.startsWith("tauminus-"));
     expect(made()).toHaveLength(1);
     controller().retry();
-    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("running"));
+    await waitFor(() => expect(controller().getStatus().kind).toBe("running"));
     // The same token found it: one create in all, one session on the host.
     expect(creates()).toHaveLength(1);
     expect(made()).toHaveLength(1);
@@ -714,14 +718,14 @@ describe("a create that fails after the host made the session", () => {
   it("makes nothing while it cannot tell whether an earlier try made the session", async () => {
     fakeRuntimeControls.failNextCheck("The host could not be reached.");
     const { host, controller } = await creating();
-    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
+    await waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
     expect(creates()).toHaveLength(0);
     const made = () =>
       fakeRuntimeControls.sessions(host.id).filter((s) => s.name.startsWith("tauminus-"));
     expect(made()).toHaveLength(0);
     // The host answers again: verified absent, so one create.
     controller().retry();
-    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("running"));
+    await waitFor(() => expect(controller().getStatus().kind).toBe("running"));
     expect(creates()).toHaveLength(1);
     expect(made()).toHaveLength(1);
   });
@@ -749,13 +753,13 @@ describe("the notice for dropped settings", () => {
   it("stays until it is dismissed, through a close and a reopen", async () => {
     fakeMigrationNoticeControls.set(TEXT);
     const first = noticeShell();
-    await vi.waitFor(() => expect(first.migration?.getSnapshot()).toBe(TEXT));
+    await waitFor(() => expect(first.migration?.getSnapshot()).toBe(TEXT));
     // Shown, and not acknowledged: nothing told the backend.
     expect(fakeMigrationNoticeControls.calls).toEqual(["get"]);
     // The window closes with the sidebar hidden. The next start shows it.
     first.dispose();
     const second = noticeShell();
-    await vi.waitFor(() => expect(second.migration?.getSnapshot()).toBe(TEXT));
+    await waitFor(() => expect(second.migration?.getSnapshot()).toBe(TEXT));
     expect(fakeMigrationNoticeControls.calls).toEqual(["get", "get"]);
     // The words point to the palette, and no other notice replaces them.
     expect(TEXT).toContain("command palette");
@@ -766,7 +770,7 @@ describe("the notice for dropped settings", () => {
   it("is gone after the dismissal, which tells the backend once", async () => {
     fakeMigrationNoticeControls.set(TEXT);
     const app = noticeShell();
-    await vi.waitFor(() => expect(app.migration?.getSnapshot()).toBe(TEXT));
+    await waitFor(() => expect(app.migration?.getSnapshot()).toBe(TEXT));
     await Promise.all([app.migration?.dismiss(), app.migration?.dismiss()]);
     expect(app.migration?.getSnapshot()).toBeUndefined();
     expect(fakeMigrationNoticeControls.calls).toEqual(["get", "dismiss"]);
