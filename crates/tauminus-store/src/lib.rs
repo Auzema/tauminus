@@ -25,6 +25,7 @@ pub mod preflight;
 mod projects;
 mod recordings;
 mod sealed_stream;
+pub mod sessions;
 mod settings;
 mod snippets;
 pub mod state;
