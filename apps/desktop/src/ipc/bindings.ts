@@ -266,6 +266,8 @@ export const commands = {
 	layoutInspector: () => typedError<{
 	width: number,
 } | null, CommandError>(__TAURI_INVOKE("layout_inspector")),
+	layoutPaneRatios: (device: PaneLayoutClass) => typedError<{ [key in string]: { [key in string]: (number | null)[] } }, CommandError>(__TAURI_INVOKE("layout_pane_ratios", { device })),
+	layoutSavePaneRatios: (device: PaneLayoutClass, tab: string, ratios: { [key in string]: (number | null)[] }) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_pane_ratios", { device, tab, ratios })),
 	/**  Saves the Inspector of this device. A width out of range is clamped. */
 	layoutSaveInspector: (inspector: InspectorSpec) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_inspector", { inspector })),
 	/**
@@ -669,20 +671,30 @@ export const commands = {
 	 *  settings now. The view asks again while `pending` is true.
 	 */
 	settingsSettled: () => typedError<SettledView, CommandError>(__TAURI_INVOKE("settings_settled")),
+	/**  Resolves only effective connection metadata; never reads credentials or opens a link. */
+	inspectorContext: (projectId: string) => typedError<string, CommandError>(__TAURI_INVOKE("inspector_context", { projectId })),
+	inspectorRead: (projectId: string, scope: InspectorReadScope, path: string, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("inspector_read", { projectId, scope, path, onData })),
+	inspectorReadRange: (projectId: string, scope: InspectorReadScope, path: string, range: InspectorRange, onData: Channel<ArrayBuffer>) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("inspector_read_range", { projectId, scope, path, range, onData })),
+	inspectorGitStatus: (projectId: string) => typedError<InspectorGitView, CommandError>(__TAURI_INVOKE("inspector_git_status", { projectId })),
+	inspectorGitDiff: (projectId: string, path: string, staged: boolean, onData: Channel<ArrayBuffer>) => typedError<number, CommandError>(__TAURI_INVOKE("inspector_git_diff", { projectId, path, staged, onData })),
+	inspectorBranchesGet: (projectId: string, scopePath: string, scopeContext: string) => typedError<BranchSnapshot, CommandError>(__TAURI_INVOKE("inspector_branches_get", { projectId, scopePath, scopeContext })),
+	inspectorBranchesSet: (projectId: string, paths: string[], scopePath: string, scopeContext: string) => typedError<null, CommandError>(__TAURI_INVOKE("inspector_branches_set", { projectId, paths, scopePath, scopeContext })),
+	inspectorReveal: (projectId: string, path: string) => typedError<null, CommandError>(__TAURI_INVOKE("inspector_reveal", { projectId, path })),
+	inspectorLinkTarget: (projectId: string, path: string) => typedError<LinkTargetView, CommandError>(__TAURI_INVOKE("inspector_link_target", { projectId, path })),
 	/**  Lists one directory inside a project root, sorted folders-first. */
-	fsList: (projectId: string, path: string) => typedError<FsListingView, CommandError>(__TAURI_INVOKE("fs_list", { projectId, path })),
+	fsList: (projectId: string, path: string, liveOnly: boolean | null) => typedError<FsListingView, CommandError>(__TAURI_INVOKE("fs_list", { projectId, path, liveOnly })),
 	/**  Stats one path inside a project root. */
-	fsStat: (projectId: string, path: string) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_stat", { projectId, path })),
+	fsStat: (projectId: string, path: string, liveOnly: boolean | null) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_stat", { projectId, path, liveOnly })),
 	/**
 	 *  Reads a file inside a project root. Editable text bytes stream over
 	 *  `on_data` as raw `ArrayBuffer` chunks, never as JSON.
 	 */
-	fsRead: (projectId: string, path: string, encoding: string | null, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("fs_read", { projectId, path, encoding, onData })),
+	fsRead: (projectId: string, path: string, encoding: string | null, onData: Channel<ArrayBuffer>, liveOnly: boolean | null) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("fs_read", { projectId, path, encoding, onData, liveOnly })),
 	/**
 	 *  Reads a bounded byte range of a read-only file up to 100 MiB and streams
 	 *  the raw bytes over `on_data` (`ArrayBuffer`).
 	 */
-	fsReadRange: (projectId: string, path: string, offset: number | null, length: number | null, onData: Channel<ArrayBuffer>) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("fs_read_range", { projectId, path, offset, length, onData })),
+	fsReadRange: (projectId: string, path: string, offset: number | null, length: number | null, onData: Channel<ArrayBuffer>, liveOnly: boolean | null) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("fs_read_range", { projectId, path, offset, length, onData, liveOnly })),
 	/**
 	 *  Writes UTF-8 LF text bytes received as a raw binary IPC request body
 	 *  (`ArrayBuffer` / `Uint8Array`, metadata in `x-tauminus-fs-write` header)
@@ -765,6 +777,13 @@ export type BookmarkSpec = {
 	comment: string,
 };
 
+export type BranchSnapshot = {
+	paths: string[],
+	maxCount: number,
+	maxPathBytes: number,
+	maxPathsBytes: number,
+};
+
 /**  One opened folder of the folder browser. */
 export type BrowseView = {
 	family: FamilyView,
@@ -800,6 +819,11 @@ export type ChallengeFieldSpec = {
 };
 
 export type ChangeSpec = { kind: "mkdir"; path: string } | { kind: "removeFile"; path: string } | { kind: "removeDir"; path: string } | { kind: "rename"; from: string; to: string } | { kind: "chmod"; path: string; mode: number };
+
+export type ChangeView = {
+	path: string,
+	status: string,
+};
 
 /**  Whose folder a typed path is checked for. */
 export type CheckFor = 
@@ -1495,6 +1519,23 @@ export type ImportResult = {
 	view: HostsView,
 };
 
+export type InspectorGitView = {
+	skipped: number,
+	changes: ChangeView[],
+	branch: string | null,
+};
+
+export type InspectorRange = {
+	offset: number | null,
+	length: number | null,
+};
+
+export type InspectorReadScope = {
+	host: string | null,
+	root: string,
+	context: string,
+};
+
 /**
  *  The Inspector of this device. `width` is in whole CSS px; the backend
  *  clamps it to 200 to 460.
@@ -1624,6 +1665,11 @@ export type LegacySkipView = {
 
 export type LineEndingSpec = "lf" | "crlf" | "cr";
 
+export type LinkTargetView = {
+	path: string,
+	directory: boolean,
+};
+
 export type LinkView = { kind: "idle" } | { kind: "connecting" } | { kind: "syncing" } | { kind: "connected" } | { kind: "stateUnavailable"; reason: string } | { kind: "reconnecting"; attempt: number; retryAtMs: number | null } | { kind: "needsAttention"; reason: string; retryAtMs: number | null } | { kind: "unreachable"; sinceMs: number | null; reason: string } | { kind: "disabled" } | { kind: "removed" };
 
 /**  A folder's entries and where it is, so the view can go up. */
@@ -1701,6 +1747,8 @@ export type OverrideView = {
 export type PaneLaunchSpec = { kind: "local"; folder?: string | null } | { kind: "host"; hostId: string; transport: TransportSpec } | { kind: "serial"; port: SerialSpec } | 
 /**  Shown in an error state; opens nothing. */
 { kind: "unavailable"; label: string; reason: UnavailableReasonSpec };
+
+export type PaneLayoutClass = "desktop" | "phone";
 
 /**
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the

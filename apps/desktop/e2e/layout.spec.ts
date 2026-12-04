@@ -188,23 +188,23 @@ test("keeps the sidebar's width through a restart, and Reset layout puts it back
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
   const edge = frame(page).sidebarEdge;
-  await expect(edge).toHaveAttribute("aria-valuenow", "256");
+  await expect(edge).toHaveAttribute("aria-valuenow", "232");
   await edge.focus();
   await edge.press("ArrowRight");
   await edge.press("ArrowRight");
-  await expect(edge).toHaveAttribute("aria-valuetext", "288 px");
+  await expect(edge).toHaveAttribute("aria-valuetext", "264 px");
   // A restart finds the sidebar as it was left on this device.
   await page.reload();
   await expect(focusedScreen(page)).toContainText("$");
-  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "288");
+  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "264");
   const tabs = await frame(page).tabs.count();
   await sidebar(page).getByRole("button", { name: "More sidebar actions" }).click();
   await page.getByRole("menuitem", { name: "Reset layout" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Layout reset" })).toBeVisible();
-  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "256");
+  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "232");
   await expect(frame(page).tabs).toHaveCount(tabs);
   await page.reload();
-  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "256");
+  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "232");
 });
 
 test("names hosts as written, whatever their typeface", async ({ page }) => {
@@ -369,15 +369,46 @@ for (const [command, name] of [
 }
 
 // The frame's breakpoints (app/frame.ts): wide from sidebar + Inspector + 520
-// = 1096 px, medium from sidebar + 520 = 776 px, narrow below.
+// = 1000 px, medium from sidebar + 520 = 752 px, narrow below.
 const MODES = [
   { width: 1440, mode: "wide" },
-  { width: 1096, mode: "wide" },
-  { width: 1095, mode: "medium" },
-  { width: 776, mode: "medium" },
-  { width: 775, mode: "narrow" },
+  { width: 1000, mode: "wide" },
+  { width: 999, mode: "medium" },
+  { width: 752, mode: "medium" },
+  { width: 751, mode: "narrow" },
   { width: 390, mode: "narrow" },
 ] as const;
+
+test("a mounted split follows desktop and phone ratios without replacing terminal panes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(focusedScreen(page)).toContainText("$");
+  await palettePage(page).run("Split pane down");
+  const edge = page.getByRole("separator", { name: "Resize panes top and bottom" });
+  await expect(edge).toHaveAttribute("aria-valuenow", "50");
+  const terminals = await page
+    .locator("section[data-pane-id]")
+    .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("data-pane-id")));
+  await edge.focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await expect(edge).toHaveAttribute("aria-valuenow", "40");
+  await page.setViewportSize({ width: 700, height: 900 });
+  await expect(edge).toHaveAttribute("aria-valuenow", "50");
+  await edge.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(edge).toHaveAttribute("aria-valuenow", "55");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(edge).toHaveAttribute("aria-valuenow", "40");
+  expect(
+    await page
+      .locator("section[data-pane-id]")
+      .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("data-pane-id"))),
+  ).toEqual(terminals);
+  await expect(edge).toBeFocused();
+});
 
 test.describe("frame modes", () => {
   for (const { width, mode } of MODES) {
@@ -400,20 +431,37 @@ test.describe("frame modes", () => {
     });
   }
 
-  test("keeps the Inspector toggle off, in every mode, until an Inspector exists", async ({
-    page,
-  }) => {
+  test("opens the Inspector dock or sheet in every window mode", async ({ page }) => {
     await page.goto("/");
     await frame(page).ready();
     for (const { width, mode } of [MODES[0], MODES[2], MODES[4]]) {
-      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      // oxlint-disable-next-line no-await-in-loop -- each viewport owns its dock/sheet
       await page.setViewportSize({ width, height: 760 });
-      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      // oxlint-disable-next-line no-await-in-loop -- wait for this viewport's real frame
       await expect(frame(page).root).toHaveAttribute("data-frame-mode", mode);
-      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
-      await expect(frame(page).inspectorToggle).toBeDisabled();
-      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
-      await expect(frame(page).inspectorSheet).toHaveCount(0);
+      // oxlint-disable-next-line no-await-in-loop -- controls remain available in every mode
+      await expect(frame(page).inspectorToggle).toBeEnabled();
+      if (mode === "wide") {
+        // oxlint-disable-next-line no-await-in-loop -- close the default dock then reopen it
+        await frame(page).inspectorToggle.click();
+        // oxlint-disable-next-line no-await-in-loop -- verify actual dock content is hidden
+        await expect(page.getByRole("region", { name: "Project Inspector" })).not.toBeVisible();
+        // oxlint-disable-next-line no-await-in-loop -- reopen the wide dock
+        await frame(page).inspectorToggle.click();
+      } else {
+        // oxlint-disable-next-line no-await-in-loop -- sheets open explicitly after each size change
+        await frame(page).inspectorToggle.click();
+        // oxlint-disable-next-line no-await-in-loop -- verify actual sheet
+        await expect(frame(page).inspectorSheet).toBeVisible();
+      }
+      // oxlint-disable-next-line no-await-in-loop -- both slot types contain the real Inspector
+      await expect(page.getByRole("region", { name: "Project Inspector" })).toBeVisible();
+      if (mode !== "wide") {
+        // oxlint-disable-next-line no-await-in-loop -- Escape closes only this sheet
+        await page.keyboard.press("Escape");
+        // oxlint-disable-next-line no-await-in-loop -- no carried modal between viewport cases
+        await expect(frame(page).inspectorSheet).toHaveCount(0);
+      }
     }
   });
 

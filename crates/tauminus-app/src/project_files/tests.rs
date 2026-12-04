@@ -39,6 +39,13 @@ impl FileCodec for TestCodec {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum ModeOnRead {
+    #[default]
+    Unchanged,
+    Set(Option<u32>),
+}
+
 #[derive(Default)]
 struct FakeFsState {
     entries: HashMap<String, (EntryKind, Vec<u8>, Option<u32>)>,
@@ -47,6 +54,7 @@ struct FakeFsState {
     reported_size: HashMap<String, u64>,
     modified_on_range_read: Option<u64>,
     size_on_read: Option<u64>,
+    mode_on_read: ModeOnRead,
     /// Symlink map: `link_path` -> `canonical_target`.
     symlinks: HashMap<String, String>,
     /// Entries returned by `list(dir)` verbatim (for `NoAccess` / hostile names).
@@ -302,6 +310,7 @@ impl ProjectFs for FakeFs {
                 data: state.entries[path].1.clone(),
                 modified_on_range_read: state.modified_on_range_read,
                 size_on_read: state.size_on_read,
+                mode_on_read: state.mode_on_read,
             }) as Box<dyn ProjectReadHandle>)
         })
     }
@@ -519,6 +528,7 @@ struct FakeRead {
     data: Vec<u8>,
     modified_on_range_read: Option<u64>,
     size_on_read: Option<u64>,
+    mode_on_read: ModeOnRead,
 }
 
 impl ProjectReadHandle for FakeRead {
@@ -528,6 +538,9 @@ impl ProjectReadHandle for FakeRead {
 
     fn read_at(&self, offset: u64, len: u64) -> BoxFuture<'_, Result<Vec<u8>, FsError>> {
         Box::pin(async move {
+            if let ModeOnRead::Set(mode) = self.mode_on_read {
+                self.stat.lock().unwrap().entry.mode = mode;
+            }
             if let Some(size) = self.size_on_read {
                 self.stat.lock().unwrap().known_size = Some(size);
             }
@@ -550,6 +563,13 @@ impl ProjectReadHandle for FakeRead {
 struct FakeHostFs(Arc<FakeFs>);
 
 impl HostFs for FakeHostFs {
+    fn open_live<'a>(
+        &'a self,
+        host: &'a HostRef,
+    ) -> BoxFuture<'a, Result<Arc<dyn ProjectFs>, FsError>> {
+        self.open(host)
+    }
+
     fn open<'a>(
         &'a self,
         _host: &'a HostRef,
@@ -564,6 +584,397 @@ fn scope() -> ProjectScope {
         host: HostRef::Local,
         root: HostPath::parse(OsFamily::Posix, "/srv/project").unwrap(),
     }
+}
+
+struct GitMetadata {
+    core_file_mode_value: &'static str,
+    index_mode: &'static str,
+    head_mode: &'static str,
+}
+
+impl crate::ports::HostExec for GitMetadata {
+    fn run<'a>(
+        &'a self,
+        _host: &'a HostRef,
+        request: crate::ports::ExecRequest,
+    ) -> BoxFuture<'a, Result<crate::ports::ExecOutput, crate::ports::ExecError>> {
+        Box::pin(async move {
+            assert!(request.live_only);
+            let has = |arg: &str| request.argv.iter().any(|value| value == arg);
+            let oid = "45b983be36b73c0788dc9cbcb76cbb80fc7bb057"; // blob "hi\n"
+            let stdout = if has("--version") {
+                b"git version 2.45.0\n".to_vec()
+            } else if has("config") {
+                assert!(has("--type=bool") && has("--default=true") && has("core.fileMode"));
+                self.core_file_mode_value.as_bytes().to_vec()
+            } else if has("--show-prefix") {
+                b"\n".to_vec()
+            } else if has("--stage") {
+                let tag = if has("-v") { "H " } else { "" };
+                format!("{tag}{} {oid} 0\tscript\0", self.index_mode).into_bytes()
+            } else if has("ls-tree") {
+                format!("{} blob {oid}\tscript\0", self.head_mode).into_bytes()
+            } else if has("--verify") {
+                format!("{oid}\n").into_bytes()
+            } else if has("--show-object-format") {
+                b"sha1\n".to_vec()
+            } else if has("--others") {
+                b"loose\0".to_vec()
+            } else if has("symbolic-ref") {
+                b"main\n".to_vec()
+            } else if has("cat-file") {
+                b"hi\n".to_vec()
+            } else {
+                panic!("unexpected Git metadata request")
+            };
+            Ok(crate::ports::ExecOutput {
+                code: Some(0),
+                stdout,
+                truncated: false,
+            })
+        })
+    }
+}
+
+fn git_mode_fixture(
+    metadata: GitMetadata,
+    mode: Option<u32>,
+    mode_on_read: ModeOnRead,
+) -> (crate::project_git::ProjectGit, Arc<Mutex<FakeFsState>>) {
+    let (fs, state) = FakeFs::new();
+    {
+        let mut state = state.lock().unwrap();
+        state
+            .entries
+            .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+        state.entries.insert(
+            "/srv/project/script".into(),
+            (EntryKind::File, b"hi\n".to_vec(), mode),
+        );
+        state.mode_on_read = mode_on_read;
+    }
+    let files = Arc::new(ProjectFiles::new(
+        Arc::new(FakeHostFs(fs)),
+        Arc::new(TestCodec),
+    ));
+    (
+        crate::project_git::ProjectGit::new(Arc::new(metadata), files),
+        state,
+    )
+}
+
+#[tokio::test]
+async fn git_diff_describes_verified_mode_transitions_after_classifying_snapshots() {
+    for staged in [false, true] {
+        for (old, new) in [("100644", "100755"), ("100755", "100644")] {
+            let (reader, state) = git_mode_fixture(
+                GitMetadata {
+                    core_file_mode_value: "true\n",
+                    index_mode: if staged { new } else { old },
+                    head_mode: old,
+                },
+                Some(if new == "100755" { 0o755 } else { 0o644 }),
+                ModeOnRead::Unchanged,
+            );
+            let expected = format!("old mode {old}\nnew mode {new}\n");
+            assert_eq!(
+                reader.diff(&scope(), "script", staged).await.unwrap(),
+                expected.as_bytes()
+            );
+            if !staged {
+                state
+                    .lock()
+                    .unwrap()
+                    .entries
+                    .get_mut("/srv/project/script")
+                    .unwrap()
+                    .1 = b"changed\n".to_vec();
+                let diff = String::from_utf8(reader.diff(&scope(), "script", false).await.unwrap())
+                    .unwrap();
+                assert!(diff.starts_with(&expected));
+                assert!(diff.contains("-hi\n+changed\n"));
+                for bytes in [
+                    b"binary\0".to_vec(),
+                    b"-----BEGIN OPENSSH PRIVATE KEY-----\nsecret\n".to_vec(),
+                    vec![b'a'; 2 * 1024 * 1024 + 1],
+                ] {
+                    state
+                        .lock()
+                        .unwrap()
+                        .entries
+                        .get_mut("/srv/project/script")
+                        .unwrap()
+                        .1 = bytes;
+                    assert!(reader.diff(&scope(), "script", false).await.is_err());
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn git_diff_omits_unverified_or_disabled_working_mode_changes() {
+    use ModeOnRead::{Set, Unchanged};
+    for (config, mode, after) in [
+        ("false\n", Some(0o755), Unchanged),
+        ("true\n", None, Unchanged),
+        ("true\n", Some(0o755), Set(Some(0o644))),
+    ] {
+        let (reader, _) = git_mode_fixture(
+            GitMetadata {
+                core_file_mode_value: config,
+                index_mode: "100644",
+                head_mode: "100644",
+            },
+            mode,
+            after,
+        );
+        assert_eq!(
+            reader.diff(&scope(), "script", false).await.unwrap(),
+            Vec::<u8>::new()
+        );
+    }
+}
+
+async fn assert_git_mode_status(
+    reader: &crate::project_git::ProjectGit,
+    changed: Option<&str>,
+    skipped: usize,
+) {
+    let mut target = scope();
+    target.host = HostRef::Saved(tauminus_domain::HostId::parse("remote-posix").unwrap());
+    let status = reader.status(&target).await.unwrap();
+    assert_eq!(
+        status
+            .changes
+            .iter()
+            .find(|c| c.path == "script")
+            .map(|c| c.status.as_str()),
+        changed
+    );
+    assert_eq!(status.skipped, skipped);
+    assert_eq!(status.branch.as_deref(), Some("main"));
+    assert!(
+        status
+            .changes
+            .iter()
+            .any(|c| c.path == "loose" && c.status == "??")
+    );
+}
+
+#[tokio::test]
+async fn posix_git_status_compares_owner_exec_from_bounded_handle_snapshots() {
+    use ModeOnRead::{Set, Unchanged};
+    for (config, index, head, mode, after, changed, skipped) in [
+        (
+            "true\n",
+            "100644",
+            "100644",
+            Some(0o755),
+            Unchanged,
+            Some(" M"),
+            0,
+        ),
+        (
+            "true\n",
+            "100755",
+            "100755",
+            Some(0o644),
+            Unchanged,
+            Some(" M"),
+            0,
+        ),
+        (
+            "false\n",
+            "100644",
+            "100644",
+            Some(0o755),
+            Unchanged,
+            None,
+            0,
+        ),
+        (
+            "true\n",
+            "100644",
+            "100644",
+            Some(0o655),
+            Unchanged,
+            None,
+            0,
+        ),
+        (
+            "true\n",
+            "100755",
+            "100644",
+            Some(0o644),
+            Unchanged,
+            Some("MM"),
+            0,
+        ),
+        ("true\n", "100644", "100644", None, Unchanged, None, 1),
+        ("false\n", "100644", "100644", None, Unchanged, None, 0),
+        ("true\n", "100644", "100755", None, Unchanged, Some("M "), 1),
+        (
+            "true\n",
+            "100644",
+            "100644",
+            Some(0o644),
+            Set(Some(0o755)),
+            None,
+            1,
+        ),
+        (
+            "true\n",
+            "100644",
+            "100644",
+            Some(0o644),
+            Set(None),
+            None,
+            1,
+        ),
+    ] {
+        let (reader, state) = git_mode_fixture(
+            GitMetadata {
+                core_file_mode_value: config,
+                index_mode: index,
+                head_mode: head,
+            },
+            mode,
+            after,
+        );
+        assert_git_mode_status(&reader, changed, skipped).await;
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .ops
+                .iter()
+                .all(|op| op.starts_with("open_read:"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn git_mode_inspection_limits_preserve_metadata_and_count_each_skip_once() {
+    for expired in [false, true] {
+        let (reader, state) = git_mode_fixture(
+            GitMetadata {
+                core_file_mode_value: "true\n",
+                index_mode: "100755",
+                head_mode: "100644",
+            },
+            None,
+            ModeOnRead::Unchanged,
+        );
+        if !expired {
+            state
+                .lock()
+                .unwrap()
+                .reported_size
+                .insert("/srv/project/script".into(), 2 * 1024 * 1024 + 1);
+        }
+        let reader = if expired {
+            reader.with_working_budget(std::time::Duration::ZERO)
+        } else {
+            reader
+        };
+        let status = reader.status(&scope()).await.unwrap();
+        assert_eq!(status.skipped, 1);
+        assert_eq!(
+            status
+                .changes
+                .iter()
+                .find(|c| c.path == "script")
+                .unwrap()
+                .status,
+            "M "
+        );
+        assert_eq!(status.branch.as_deref(), Some("main"));
+        assert!(
+            status
+                .changes
+                .iter()
+                .any(|c| c.path == "loose" && c.status == "??")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_raw_snapshot_still_consumes_its_reserved_read_budget() {
+    let (fs, state) = FakeFs::new();
+    {
+        let mut s = state.lock().unwrap();
+        s.entries
+            .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+        s.entries.insert(
+            "/srv/project/partial".into(),
+            (EntryKind::File, b"x".to_vec(), None),
+        );
+        s.reported_size.insert("/srv/project/partial".into(), 4);
+    }
+    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let mut budget = 5;
+    assert!(
+        files
+            .comparison_snapshot(&scope(), "partial", 5, &mut budget)
+            .await
+            .is_err()
+    );
+    assert_eq!(budget, 1);
+    assert!(
+        files
+            .comparison_snapshot(&scope(), "partial", 5, &mut budget)
+            .await
+            .is_err()
+    );
+    assert_eq!(budget, 1);
+}
+
+#[tokio::test]
+async fn explicit_directory_links_reveal_canonical_targets_and_reject_escapes() {
+    let (fs, state) = FakeFs::new();
+    {
+        let mut s = state.lock().unwrap();
+        for path in ["/srv/project", "/srv/project/real", "/outside"] {
+            s.entries
+                .insert(path.into(), (EntryKind::Dir, Vec::new(), None));
+        }
+        s.symlinks
+            .insert("/srv/project/alias".into(), "/srv/project/real".into());
+        s.symlinks
+            .insert("/srv/project/real/back".into(), "/srv/project".into());
+        s.symlinks
+            .insert("/srv/project/escape".into(), "/outside".into());
+    }
+    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    assert_eq!(
+        files
+            .live_only()
+            .link_target(&scope(), "alias")
+            .await
+            .unwrap(),
+        ("real".into(), true)
+    );
+    assert_eq!(
+        files
+            .live_only()
+            .link_target(&scope(), "real/back")
+            .await
+            .unwrap(),
+        (String::new(), true)
+    );
+    assert!(matches!(
+        files.live_only().link_target(&scope(), "escape").await,
+        Err(ProjectFilesError::EscapesRoot)
+    ));
+    assert!(
+        !state
+            .lock()
+            .unwrap()
+            .ops
+            .iter()
+            .any(|op| op.starts_with("write") || op.starts_with("mkdir"))
+    );
 }
 
 #[tokio::test]

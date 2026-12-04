@@ -211,13 +211,13 @@ export function createByteCollector(): {
 const textEncoder = new TextEncoder();
 
 export const tauriProjectFiles: ProjectFilesClient = {
-  list: (projectId, path) => unwrap(commands.fsList(projectId, path)),
-  stat: (projectId, path) => unwrap(commands.fsStat(projectId, path)),
+  list: (projectId, path) => unwrap(commands.fsList(projectId, path, null)),
+  stat: (projectId, path) => unwrap(commands.fsStat(projectId, path, null)),
   read: async (projectId, path, encoding) => {
     const collector = createByteCollector();
     try {
       const meta = await unwrap(
-        commands.fsRead(projectId, path, encoding ?? null, collector.channel),
+        commands.fsRead(projectId, path, encoding ?? null, collector.channel, null),
       );
       if (meta.kind === "text") {
         const bytes = await collector.collect(meta.byteLength);
@@ -232,7 +232,7 @@ export const tauriProjectFiles: ProjectFilesClient = {
     const collector = createByteCollector();
     try {
       const meta = await unwrap(
-        commands.fsReadRange(projectId, path, offset, length, collector.channel),
+        commands.fsReadRange(projectId, path, offset, length, collector.channel, null),
       );
       const bytes = await collector.collect(meta.length);
       return { ...meta, bytes };

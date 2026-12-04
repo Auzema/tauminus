@@ -192,6 +192,28 @@ async fn save_demo(
     let tree = OpenBranches::new(true, false, vec![TreeNode::Project(first.id.clone())]).unwrap();
     let sidebar = Sidebar::new(SidebarForm::Tree, 312.0);
     let layouts = DeviceLayouts::new(state.clone(), Arc::new(JsonLayouts));
+    for (class, tab, sizes) in [
+        (DeviceClass::Desktop, "build", [40.0, 60.0]),
+        (DeviceClass::Phone, "build", [70.0, 30.0]),
+        (DeviceClass::Desktop, "review", [25.0, 75.0]),
+    ] {
+        layouts
+            .save_pane_ratios(
+                class,
+                tab,
+                &[("root:row(p,p)".into(), sizes.to_vec())].into(),
+            )
+            .await
+            .unwrap();
+    }
+    layouts
+        .save_inspector(
+            DeviceClass::Desktop,
+            &tauminus_domain::inspector::Inspector::new(350.0),
+        )
+        .await
+        .unwrap();
+
     layouts
         .save_open_branches(DeviceClass::Desktop, &tree)
         .await
@@ -238,6 +260,14 @@ async fn check_restored(config: &std::path::Path, ports: &Arc<LocalFiles>, expec
             && loaded.missing_hosts.is_empty()
     );
     let layouts = DeviceLayouts::new(state, Arc::new(JsonLayouts));
+    let desktop = layouts.pane_ratios(DeviceClass::Desktop).await.unwrap();
+    let phone = layouts.pane_ratios(DeviceClass::Phone).await.unwrap();
+    assert_eq!(desktop.len(), 2);
+    assert_eq!(desktop["build"]["root:row(p,p)"], [40.0, 60.0]);
+    assert_eq!(desktop["review"]["root:row(p,p)"], [25.0, 75.0]);
+    assert_eq!(phone.len(), 1);
+    assert_eq!(phone["build"]["root:row(p,p)"], [70.0, 30.0]);
+
     assert_eq!(
         layouts.open_branches(DeviceClass::Desktop).await.unwrap(),
         *expected_tree

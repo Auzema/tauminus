@@ -32,6 +32,7 @@ pub mod ports;
 pub mod preflight;
 mod preview;
 pub mod project_files;
+pub mod project_git;
 mod projects;
 pub mod recents;
 pub mod recording;
@@ -49,7 +50,9 @@ pub mod trust;
 pub mod vault;
 pub mod workspaces;
 
-pub use connections::{Connections, DialPermit, LiveKey, Login, LoginError, LoginGate};
+pub use connections::{
+    AuthorizedTarget, Connections, DialPermit, LiveKey, Login, LoginError, LoginGate,
+};
 pub use files::{
     Direction, Files, FilesError, MAX_QUEUED, MAX_SESSIONS, TransferEffect, TransferState,
     TransferStatus,

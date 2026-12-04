@@ -8,9 +8,9 @@ import type { SessionSpec } from "@/ipc/index.ts";
 /** The narrowest work area the frame keeps beside its panels, in CSS px. */
 export const MAIN_MIN = 520;
 /** The tree's default width, which sets where the window turns narrow. */
-export const SIDEBAR_WIDTH = 256;
+export const SIDEBAR_WIDTH = 232;
 /** The Inspector's width on a device that saved none, which sets where the window turns wide. */
-export const INSPECTOR_WIDTH = 320;
+export const INSPECTOR_WIDTH = 248;
 /** Narrowest Inspector in CSS px; `tauminus_domain::inspector` clamps a saved width the same way. */
 export const INSPECTOR_MIN = 200;
 /** Widest Inspector in CSS px. */

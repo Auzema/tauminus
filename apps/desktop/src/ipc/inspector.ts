@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { commands, type BranchSnapshot, type InspectorReadScope } from "./bindings.ts";
+export type { BranchSnapshot, InspectorReadScope } from "./bindings.ts";
+import {
+  createByteCollector,
+  type FsReadResult,
+  type FsRangeResult,
+  type FsListingView,
+} from "./project-files.ts";
+import { SessionCommandError } from "./sessions.ts";
+
+export interface Change {
+  readonly path: string;
+  readonly status: string;
+}
+export interface InspectorClient {
+  context(this: void, project: string): Promise<string>;
+  list(this: void, project: string, path: string): Promise<FsListingView>;
+  read(this: void, project: string, path: string, scope: InspectorReadScope): Promise<FsReadResult>;
+  readRange(
+    this: void,
+    project: string,
+    path: string,
+    offset: number,
+    length: number,
+    scope: InspectorReadScope,
+  ): Promise<FsRangeResult>;
+  status(
+    this: void,
+    project: string,
+  ): Promise<{
+    readonly changes: readonly Change[];
+    readonly branch: string | null;
+    readonly skipped: number;
+  }>;
+  diff(this: void, project: string, path: string, staged: boolean): Promise<Uint8Array>;
+  branches(this: void, project: string, root: string, context: string): Promise<BranchSnapshot>;
+  saveBranches(
+    this: void,
+    project: string,
+    paths: readonly string[],
+    root: string,
+    context: string,
+  ): Promise<void>;
+  linkTarget(
+    this: void,
+    project: string,
+    path: string,
+  ): Promise<{ readonly path: string; readonly directory: boolean }>;
+  reveal(this: void, project: string, path: string): Promise<void>;
+}
+
+async function unwrap<T>(
+  call: Promise<
+    | { status: "ok"; data: T }
+    | { status: "error"; error: ConstructorParameters<typeof SessionCommandError>[0] }
+  >,
+): Promise<T> {
+  const out = await call;
+  if (out.status === "error") throw new SessionCommandError(out.error);
+  return out.data;
+}
+
+export const tauriInspector: InspectorClient = {
+  context: (project) => unwrap(commands.inspectorContext(project)),
+  list: (project, path) => unwrap(commands.fsList(project, path, true)),
+  read: async (project, path, scope) => {
+    const collector = createByteCollector();
+    try {
+      const meta = await unwrap(commands.inspectorRead(project, scope, path, collector.channel));
+      return meta.kind === "text"
+        ? { ...meta, bytes: await collector.collect(meta.byteLength) }
+        : meta;
+    } finally {
+      collector.dispose();
+    }
+  },
+  readRange: async (project, path, offset, length, scope) => {
+    const collector = createByteCollector();
+    try {
+      const meta = await unwrap(
+        commands.inspectorReadRange(project, scope, path, { offset, length }, collector.channel),
+      );
+      return { ...meta, bytes: await collector.collect(meta.length) };
+    } finally {
+      collector.dispose();
+    }
+  },
+  status: (project) => unwrap(commands.inspectorGitStatus(project)),
+  diff: async (project, path, staged) => {
+    const collector = createByteCollector();
+    try {
+      const length = await unwrap(
+        commands.inspectorGitDiff(project, path, staged, collector.channel),
+      );
+      return await collector.collect(length);
+    } finally {
+      collector.dispose();
+    }
+  },
+  branches: (project, root, context) =>
+    unwrap(commands.inspectorBranchesGet(project, root, context)),
+  saveBranches: async (project, paths, root, context) => {
+    await unwrap(commands.inspectorBranchesSet(project, [...paths], root, context));
+  },
+  linkTarget: (project, path) => unwrap(commands.inspectorLinkTarget(project, path)),
+  reveal: async (project, path) => {
+    await unwrap(commands.inspectorReveal(project, path));
+  },
+};

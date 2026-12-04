@@ -197,7 +197,7 @@ describe("Root", () => {
     // An import shows the list it adds to, in the sheet, and still saves nothing.
     app.commands.run("hosts.importCsv");
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Sidebar"]')).not.toBeNull());
-    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
     expect(layout.saves).toBe(0);
   });
 
@@ -219,14 +219,14 @@ describe("Root", () => {
     expect(rail()).not.toBeNull();
     expect(document.querySelector('[aria-label="Sidebar"]')).toBeNull();
     await vi.waitFor(async () =>
-      expect(await layout.sidebar()).toEqual({ form: "rail", width: 256 }),
+      expect(await layout.sidebar()).toEqual({ form: "rail", width: 232 }),
     );
     app.commands.run("hosts.importCsv");
     await vi.waitFor(() => expect(dock()).not.toBeNull());
     expect(rail()).toBeNull();
     expect(app.getState().navSheet).toBe(false);
     await vi.waitFor(async () =>
-      expect(await layout.sidebar()).toEqual({ form: "tree", width: 256 }),
+      expect(await layout.sidebar()).toEqual({ form: "tree", width: 232 }),
     );
   });
 
@@ -253,11 +253,11 @@ describe("Root", () => {
       .toHaveTextContent(
         "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open.",
       );
-    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
-    expect(app.getState().inspectorWidth).toBe(320);
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
+    expect(app.getState().inspectorWidth).toBe(248);
     expect(app.workspace.getSnapshot().tabs).toHaveLength(2);
     await vi.waitFor(async () =>
-      expect(await layout.sidebar()).toEqual({ form: "tree", width: 256 }),
+      expect(await layout.sidebar()).toEqual({ form: "tree", width: 232 }),
     );
   });
 
@@ -277,7 +277,7 @@ describe("Root", () => {
     await userEvent.type(view.getByRole("textbox", { name: "Address" }), "10.0.0.5");
     const addr = view.getByRole("textbox", { name: "Address" }).element();
 
-    await view.rerender(box(770));
+    await view.rerender(box(740));
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
     // The editor follows the window into the sheet, still modal and still filled.
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Sidebar"]')).not.toBeNull());
@@ -347,7 +347,7 @@ describe("Root", () => {
       expect(at.right).toBeLessThanOrEqual(window.innerWidth - 8 + 0.5);
     };
     for (const [width, mode] of [
-      [770, "narrow"],
+      [740, "narrow"],
       [1200, "wide"],
     ] as const) {
       // oxlint-disable-next-line no-await-in-loop -- each resize settles before the next
@@ -459,7 +459,7 @@ describe("Root", () => {
     expect(dock()).toBeNull();
     expect(rail()).not.toBeNull();
 
-    await view.rerender(box(770));
+    await view.rerender(box(740));
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
     // Add host on the rail opens the tree's sheet and its editor.
     await userEvent.click(

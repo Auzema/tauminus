@@ -579,22 +579,16 @@ pub struct LinkTuning {
     pub keepalive: Option<Duration>,
 }
 
-/// Most addresses of one host name a connect tries, in the order the
-/// resolver gives them.
-pub const MAX_ADDRESSES: usize = 4;
-
 impl LinkTuning {
     /// Phases of one hop, each of which the connector bounds by
-    /// `connect_timeout`: resolving the name, up to [`MAX_ADDRESSES`] TCP
-    /// attempts, a proxy handshake, the SSH handshake and signing in.
+    /// `connect_timeout`. DNS and fallback TCP attempts now share one phase.
+    /// Keep the existing conservative automatic-dial ceiling for the remaining phases.
     pub const PHASES_PER_HOP: u32 = 8;
     /// No dial is waited on longer than this, whatever the hops and the timeout.
     pub const MAX_DIAL: Duration = Duration::from_mins(30);
 
     /// How long an automatic dial through `hops` hops may take before the
-    /// worker gives up: every phase of every hop may use its whole
-    /// `connect_timeout`, so a first address that never answers leaves the
-    /// next ones their turn. Capped at [`MAX_DIAL`](Self::MAX_DIAL). O(1).
+    /// worker gives up. Capped at [`MAX_DIAL`](Self::MAX_DIAL). O(1).
     #[must_use]
     pub fn dial_budget(&self, hops: usize) -> Duration {
         let hops = u32::try_from(hops).unwrap_or(u32::MAX);
@@ -957,8 +951,7 @@ mod tests {
             keepalive: None,
         };
         let phases = u64::from(LinkTuning::PHASES_PER_HOP);
-        // The four fixed phases and one for each address tried.
-        assert_eq!(phases, MAX_ADDRESSES as u64 + 4);
+        assert_eq!(phases, 8);
         for (secs, hops, budget) in [
             (5_u64, 1_usize, 40_u64),
             (15, 1, 120),

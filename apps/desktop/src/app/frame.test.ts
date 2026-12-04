@@ -74,7 +74,7 @@ describe("the Inspector's width", () => {
     // The window's room never pushes it below its narrowest.
     expect(clampInspector(400, 100)).toBe(INSPECTOR_MIN);
     expect(clampInspector(Number.NaN)).toBe(INSPECTOR_WIDTH);
-    expect(clampInspector(Number.NaN, 250)).toBe(250);
+    expect(clampInspector(Number.NaN, 250)).toBe(248);
   });
 
   it("moves its edge by 16 px per arrow the way the arrow points, and Home and End to its bounds", () => {

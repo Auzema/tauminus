@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { PaneRatios } from "./pane-ratios.ts";
+import type { LayoutClass, LayoutClient } from "@/ipc/layout.ts";
+
 import {
   type Direction,
   type LayoutNode,
@@ -104,6 +107,7 @@ export interface TabOptions {
    * active before it is not the one it was opened from, so it gets none.
    */
   readonly restored?: boolean;
+  readonly savedId?: string;
 }
 
 /** Whether a tab or pane opened, and why not when it did not. */
@@ -196,16 +200,43 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return () => this.#listeners.delete(listener);
   };
 
-  getSnapshot = (): WorkspaceSnapshot => this.#snapshot;
+  #display = this.#snapshot;
+  #displayById = new Map<string, Tab>();
+  #layoutRevision = 0;
+
+  get layoutRevision(): number {
+    return this.#layoutRevision;
+  }
+
+  #ratios: PaneRatios | undefined;
+
+  usePaneRatios(client: LayoutClient, failed: (message: string) => void): void {
+    this.#ratios = new PaneRatios(client, () => this.#update(this.#snapshot), failed);
+    this.#ratios.select("desktop");
+  }
+
+  setLayoutClass(device: LayoutClass): void {
+    if (this.#ratios && this.#ratios.device !== device) {
+      this.#layoutRevision++;
+      this.#ratios.select(device);
+    }
+  }
+
+  async drainPaneRatios(): Promise<void> {
+    await this.#ratios?.drain();
+  }
+
+  getSharedSnapshot = (): WorkspaceSnapshot => this.#snapshot;
+  getSnapshot = (): WorkspaceSnapshot => this.#display;
 
   /** The tab with `id`. O(1). */
   tab(id: string): Tab | undefined {
-    return this.#byId.get(id);
+    return this.#displayById.get(id);
   }
 
   get activeTab(): Tab | undefined {
     const { activeTabId } = this.#snapshot;
-    return activeTabId === undefined ? undefined : this.#byId.get(activeTabId);
+    return activeTabId === undefined ? undefined : this.#displayById.get(activeTabId);
   }
 
   terminal(paneId: PaneId): T | undefined {
@@ -365,7 +396,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
    * limit it opens nothing and says why.
    */
   split(direction: Direction, spec?: S): Opened {
-    const tab = this.activeTab;
+    const tab = this.#byId.get(this.#snapshot.activeTabId ?? "");
     if (!tab) return NO_TAB;
     if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
     if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
@@ -377,7 +408,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   /** Closes a pane, the focused one by default. Closing the last pane closes its tab. */
   closePane(paneId?: PaneId): void {
-    const tab = paneId ? this.#tabOf(paneId) : this.activeTab;
+    const tab = paneId ? this.#tabOf(paneId) : this.#byId.get(this.#snapshot.activeTabId ?? "");
     const target = paneId ?? tab?.focused;
     if (!tab || !target) return;
     const root = closePane(tab.root, target);
@@ -418,14 +449,39 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   /** Gives every pane of a split in the active tab the same share. */
   balance(): void {
     const tab = this.activeTab;
-    if (tab) this.#replaceTab({ ...tab, root: balanced(tab.root) });
+    if (tab) void this.#balanceTab(tab).catch(() => {});
   }
 
   /**
    * Gives every pane of every split, in every tab, the same share, as Reset
    * layout does. Tabs and panes stay. O(n) in the panes of all tabs.
    */
-  balanceAll(): void {
+  #balanceTab(tab: Tab): Promise<void> {
+    const root = balanced(tab.root);
+    if (!this.#ratios) {
+      this.#replaceTab({ ...tab, root });
+      return Promise.resolve();
+    }
+    const overrides = new Map<string, readonly number[]>();
+    const collect = (node: LayoutNode) => {
+      if (node.kind === "split") {
+        overrides.set(node.id, node.sizes);
+        node.children.forEach(collect);
+      }
+    };
+    collect(root);
+    return this.#ratios.set(tab, overrides);
+  }
+
+  async balanceAll(): Promise<void> {
+    if (this.#ratios) {
+      await Promise.all(
+        this.#snapshot.tabs
+          .filter((tab) => tab.root.kind === "split")
+          .map((tab) => this.#balanceTab(tab)),
+      );
+      return;
+    }
     const tabs: Tab[] = [];
     let changed = false;
     for (const tab of this.#snapshot.tabs) {
@@ -443,7 +499,23 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const tab = this.#byId.get(tabId);
     if (!tab) return;
     const root = resizeSplit(tab.root, splitId, sizes);
-    if (root !== tab.root) this.#replaceTab({ ...tab, root });
+    if (root === tab.root) return;
+    this.#layoutRevision++;
+    if (!this.#ratios) {
+      this.#replaceTab({ ...tab, root });
+      return;
+    }
+    const collect = (node: LayoutNode): readonly number[] | undefined => {
+      if (node.kind === "pane") return undefined;
+      if (node.id === splitId) return node.sizes;
+      for (const child of node.children) {
+        const found = collect(child);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    const normalized = collect(root);
+    if (normalized) void this.#ratios.set(tab, new Map([[splitId, normalized]])).catch(() => {});
   }
 
   forEachTerminal(visit: (terminal: T) => void): void {
@@ -476,9 +548,27 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   #add(placement: Placement, root: LayoutNode, focused: PaneId, options?: TabOptions): void {
     const name = tabName(options?.name ?? "");
-    const opener = options?.restored === true ? undefined : this.#snapshot.activeTabId;
+    let existing = this.#snapshot;
+    const reserved = options?.savedId;
+    if (reserved && this.#byId.has(reserved)) {
+      // A live launch tab may predate the stored workspace. Keep its terminals
+      // and give it a fresh ID before the saved tab takes its durable ID back.
+      const replacement = crypto.randomUUID();
+      existing = {
+        tabs: existing.tabs.map((tab) => ({
+          ...tab,
+          id: tab.id === reserved ? replacement : tab.id,
+          ...(tab.opener === reserved ? { opener: replacement } : {}),
+        })),
+        activeTabId: existing.activeTabId === reserved ? replacement : existing.activeTabId,
+      };
+      // The incoming saved tab owns the stored ratio record. Renaming the
+      // launch tab is not a structural deletion of the persisted tab.
+      this.#snapshot = existing;
+    }
+    const opener = options?.restored === true ? undefined : existing.activeTabId;
     const tab: Tab = {
-      id: this.#id("tab"),
+      id: reserved ?? crypto.randomUUID(),
       host: placement.host,
       project: placement.project,
       kind: placement.kind,
@@ -510,11 +600,25 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   }
 
   #update(snapshot: WorkspaceSnapshot): void {
+    if (!this.#disposed && this.#ratios && this.#snapshot.tabs !== snapshot.tabs) {
+      for (const previous of this.#snapshot.tabs) {
+        this.#ratios.reconcile(
+          previous,
+          snapshot.tabs.find((tab) => tab.id === previous.id),
+        );
+      }
+    }
     this.#snapshot = snapshot;
+    this.#display = this.#ratios
+      ? { ...snapshot, tabs: snapshot.tabs.map((t) => this.#ratios?.project(t) ?? t) }
+      : snapshot;
     if (snapshot.tabs !== this.#tabsIndexed) {
       this.#byId = new Map(snapshot.tabs.map((tab) => [tab.id, tab]));
       this.#tabsIndexed = snapshot.tabs;
     }
+    this.#displayById = this.#ratios
+      ? new Map(this.#display.tabs.map((tab) => [tab.id, tab]))
+      : this.#byId;
     for (const listener of this.#listeners) listener();
   }
 
