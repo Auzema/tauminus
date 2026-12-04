@@ -273,6 +273,9 @@ struct Slot {
     /// The endpoint of the run whose result the slot holds: the last run claimed, or the last one
     /// found at start. The result is that endpoint's, and is shown only for it.
     result_binding: Option<Binding>,
+    /// The pid the last command announced: the installer, or the `sudo` that runs it. It lives as
+    /// long as the installer does, so its absence confirms the stop.
+    installer_pid: Option<u32>,
 }
 
 /// An interruption that no check has resolved: the host is unknown on `binding` since `since_ms`.
@@ -316,6 +319,7 @@ impl Slot {
             pending: Vec::new(),
             sent: false,
             result_binding: None,
+            installer_pid: None,
         }
     }
 }
@@ -788,6 +792,7 @@ impl HostInstalls {
         let (stop, watcher) = watch::channel(false);
         slot.stop = Some(stop);
         slot.result_binding = Some(plan.binding.clone());
+        slot.installer_pid = None;
         Ok(Claimed {
             plan,
             stopped: watcher,

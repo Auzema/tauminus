@@ -347,6 +347,7 @@ impl HostInstalls {
         let held = Held {
             binding: record.binding.clone(),
             root: record.root,
+            pid: None,
         };
         let mut slots = locked(&self.slots);
         let slot = slots.entry(host.clone()).or_insert_with(Slot::new);

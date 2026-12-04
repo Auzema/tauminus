@@ -235,8 +235,19 @@ impl HostInstalls {
         let deadline = tokio::time::Instant::now() + RUN_DEADLINE;
         let total = plan.steps.len();
         let ring = &claimed.log;
+        let marker = Mutex::new(log::PidMarker::default());
         let sink = |bytes: &[u8]| {
-            let lines = locked(ring).push(bytes);
+            let (shown, pid) = {
+                let mut marker = locked(&marker);
+                (marker.feed(bytes), marker.take_pid())
+            };
+            if let Some(pid) = pid {
+                self.set_installer_pid(host, pid);
+            }
+            if shown.is_empty() {
+                return;
+            }
+            let lines = locked(ring).push(&shown);
             for line in lines {
                 events.log(&line);
             }
@@ -279,6 +290,16 @@ impl HostInstalls {
                 ),
             )
             .await;
+            // What the marker still held (a step that said less than a line) is log text.
+            let held = {
+                let mut marker = locked(&marker);
+                let rest = marker.flush();
+                *marker = log::PidMarker::default();
+                rest
+            };
+            for line in locked(ring).push(&held) {
+                events.log(&line);
+            }
             if let Some(line) = locked(ring).finish() {
                 events.log(&line);
             }
@@ -449,17 +470,21 @@ impl HostInstalls {
         if lease.binding != *binding {
             return false;
         }
+        let token = self.new_id().to_string();
         let mut idle = crate::ports::ExecRequest::new(vec![
             "sh".to_owned(),
             "-c".to_owned(),
             facts::idle_script(held.root),
+            "tauminus".to_owned(),
+            token.clone(),
+            held.pid.map(|p| p.to_string()).unwrap_or_default(),
         ]);
         idle.max_output = 64;
         idle.timeout = IDLE_TIMEOUT;
         idle.live_only = true;
         let idle = match tokio::time::timeout(IDLE_TIMEOUT, lease.exec.run(host, idle)).await {
             Ok(Ok(output)) if output.code == Some(0) && !output.truncated => {
-                facts::parse_idle(&output.stdout) == Some(true)
+                facts::parse_idle(&output.stdout, &token) == Some(true)
             }
             _ => false,
         };
@@ -508,6 +533,8 @@ pub(super) struct Held {
     pub(super) binding: Binding,
     /// The installer ran as root (uid 0 or `sudo -n`), so the check must see root's processes.
     pub(super) root: bool,
+    /// The pid the installer's command announced, when this process saw it.
+    pub(super) pid: Option<u32>,
 }
 
 /// What one command's result means for the run.

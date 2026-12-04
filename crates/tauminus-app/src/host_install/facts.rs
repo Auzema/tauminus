@@ -161,7 +161,7 @@ pub(super) fn guarded_step_script() -> String {
     );
     let refused = format!("echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}");
     format!(
-        "exec 2>&1\n{CLASSIFY_SH}\n{}exec \"$@\"",
+        "exec 2>&1\necho \"tauminus-pid $$\"\n{CLASSIFY_SH}\n{}exec \"$@\"",
         tmux_loop(&each, &refused)
     )
 }
@@ -571,6 +571,27 @@ pub(super) fn idle_script(root: bool) -> String {
     };
     format!(
         r#"export LC_ALL=C
+# The first word after the script is the token of this check, and the second the pid of the
+# installer when the run recorded it (digits only, else it is ignored).
+tok=${{1:-}}
+pid=${{2:-}}
+case $pid in ''|*[!0-9]*) pid='';; esac
+printf 'tauminus-begin %s\n' "$tok"
+say() {{ printf '%s\ntauminus-end %s\n' "$1" "$tok"; exit 0; }}
+# With the pid, the answer is the pid's: a process of that number exists or it does not, whatever
+# any process is named and whoever owns it. Only a ps that can show pid 1 is believed. The listing
+# below is then a check that can hold the slot and never free it.
+only_holds=''
+if [ -n "$pid" ]; then
+  only_holds=1
+  p1=$(ps -p 1 -o pid= 2>/dev/null)
+  set -- $p1
+  if [ "$#" = 1 ] && [ "$1" = 1 ]; then
+    got=$(ps -p "$pid" -o pid= 2>/dev/null)
+    set -- $got
+    case "$#:${{1:-}}" in "1:$pid") say busy;; "0:") say idle;; *) say unknown;; esac
+  fi
+fi
 me=$(id -un 2>/dev/null) || me=''
 # One listing of every process with its owner, pid and command name, read once. It is both the
 # proof that the view reaches the installer's privilege and the text the manager names are
@@ -579,17 +600,17 @@ me=$(id -un 2>/dev/null) || me=''
 # (BusyBox) is read through its plain form.
 list=$(ps -A -o user= -o pid= -o comm= 2>/dev/null) || list=''
 if [ -z "$list" ]; then list=$(ps -o user,pid,comm 2>/dev/null | awk 'NR > 1') || list=''; fi
-if [ -z "$list" ]; then echo unknown; exit 0; fi
+if [ -z "$list" ]; then say unknown; fi
 # Every line must be an owner, a numeric pid and a name; anything else is not a listing we read.
 if ! printf '%s
-' "$list" | awk 'NF < 3 || $2 !~ /^[0-9]+$/ {{ bad = 1 }} END {{ exit bad }}'; then echo unknown; exit 0; fi
+' "$list" | awk 'NF < 3 || $2 !~ /^[0-9]+$/ {{ bad = 1 }} END {{ exit bad }}'; then say unknown; fi
 if ! printf '%s
-' "$list" | awk -v me="$me" '{proof} {{ ok = 1 }} END {{ exit !ok }}'; then echo unknown; exit 0; fi
+' "$list" | awk -v me="$me" '{proof} {{ ok = 1 }} END {{ exit !ok }}'; then say unknown; fi
 names=$(printf '%s
-' "$list" | awk '{{ $1 = ""; $2 = ""; sub(/^ +/, ""); n = split($0, a, "/"); print a[n] }}') || {{ echo unknown; exit 0; }}
+' "$list" | awk '{{ $1 = ""; $2 = ""; sub(/^ +/, ""); n = split($0, a, "/"); print a[n] }}') || {{ say unknown; }}
 printf '%s
 ' "$names" | grep -q -x -E '{names}'
-case $? in 0) echo busy;; 1) echo idle;; *) echo unknown;; esac
+case $? in 0) say busy;; 1) if [ -n "$only_holds" ]; then say unknown; else say idle; fi;; *) say unknown;; esac
 "#,
         proof = proof,
         names = names.join("|"),
@@ -598,8 +619,14 @@ case $? in 0) echo busy;; 1) echo idle;; *) echo unknown;; esac
 
 /// `Some(true)` when no package manager runs, `Some(false)` when one does, `None` when the
 /// answer is not one of the three words.
-pub(super) fn parse_idle(bytes: &[u8]) -> Option<bool> {
-    match std::str::from_utf8(bytes).ok()?.trim() {
+pub(super) fn parse_idle(bytes: &[u8], token: &str) -> Option<bool> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut inside = framed(text, token)?;
+    let answer = inside.next()?;
+    if inside.next().is_some() {
+        return None;
+    }
+    match answer {
         "idle" => Some(true),
         "busy" => Some(false),
         _ => None,
@@ -608,6 +635,23 @@ pub(super) fn parse_idle(bytes: &[u8]) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    /// The answer of the idle script, framed like [`parse`] frames hand-written records.
+    fn parse_idle(bytes: &[u8]) -> Option<bool> {
+        let text = String::from_utf8_lossy(bytes);
+        if text.starts_with("tauminus-begin ") {
+            super::parse_idle(bytes, "")
+        } else {
+            super::parse_idle(
+                format!(
+                    "tauminus-begin \n{}\ntauminus-end \n",
+                    text.trim_end_matches('\n')
+                )
+                .as_bytes(),
+                "",
+            )
+        }
+    }
+
     /// The read of a script that ran with no token, or of hand-written records, which are framed
     /// here so each test can say only what it is about.
     fn parse(bytes: &[u8]) -> Option<HostFacts> {
@@ -929,11 +973,15 @@ mod tests {
             path.to_str().unwrap().to_owned()
         }
 
+        fn run(&self, script: &str) -> String {
+            self.run_with(script, &[])
+        }
+
         #[expect(
             clippy::disallowed_methods,
             reason = "a test runs a fixed script once, with no async runtime to block"
         )]
-        fn run(&self, script: &str) -> String {
+        fn run_with(&self, script: &str, args: &[&str]) -> String {
             use std::os::unix::fs::MetadataExt;
             // The read looks for the manager and sudo under a root prefix, and trusts files owned
             // by the account that made them: the sandbox is not root's.
@@ -944,12 +992,41 @@ mod tests {
             let out = std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(script)
+                .args(args)
                 .env_clear()
                 .env("PATH", self.dir.join("bin"))
                 .env("HOME", self.dir.join("home"))
                 .output()
                 .unwrap();
-            String::from_utf8(out.stdout).unwrap()
+            // The pid a step announces is the run's business, not what the tests compare.
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .split_inclusive('\n')
+                .filter(|line| !line.starts_with("tauminus-pid "))
+                .collect()
+        }
+
+        /// The answer of an idle check: what is between its frame lines.
+        fn idle(&self, script: &str) -> String {
+            self.idle_of(script, &[])
+        }
+
+        /// The same, for an installer whose pid the run recorded.
+        fn idle_pid(&self, script: &str, pid: &str) -> String {
+            self.idle_of(script, &["tauminus", "tok", pid])
+        }
+
+        fn idle_of(&self, script: &str, args: &[&str]) -> String {
+            let out = self.run_with(script, args);
+            let lines: Vec<&str> = out.lines().collect();
+            let end = lines
+                .iter()
+                .position(|l| l.starts_with("tauminus-end "))
+                .unwrap_or(0);
+            lines
+                .get(1..end)
+                .map(|inside| inside.join("\n"))
+                .unwrap_or_default()
         }
     }
 
@@ -1238,7 +1315,11 @@ mod tests {
             for (listing, want) in [(seen, "idle"), (busy, "busy")] {
                 let b = Sandbox::new(&format!("ps-{kind}-root-{want}"));
                 ps_stub(&b, kind, listing);
-                assert_eq!(b.run(&idle_script(true)).trim(), want, "{kind} root {want}");
+                assert_eq!(
+                    b.idle(&idle_script(true)).trim(),
+                    want,
+                    "{kind} root {want}"
+                );
             }
             // An installer that ran as the account: the account's own processes are in view.
             for (name, want) in [("sh", "idle"), ("make", "idle"), ("apk", "busy")] {
@@ -1249,7 +1330,11 @@ mod tests {
                     kind,
                     &format!("root 1 init\n{me} 500 {name}\n{me} 501 ps"),
                 );
-                assert_eq!(b.run(&idle_script(false)).trim(), want, "{kind} own {name}");
+                assert_eq!(
+                    b.idle(&idle_script(false)).trim(),
+                    want,
+                    "{kind} own {name}"
+                );
             }
         }
     }
@@ -1264,7 +1349,7 @@ mod tests {
         ] {
             let b = Sandbox::new(&format!("ps-freebsd-pkg-{want}"));
             ps_stub(&b, "freebsd", listing);
-            assert_eq!(b.run(&idle_script(true)).trim(), want, "{listing}");
+            assert_eq!(b.idle(&idle_script(true)).trim(), want, "{listing}");
         }
     }
 
@@ -1277,7 +1362,7 @@ mod tests {
             let b = Sandbox::new(&format!("ps-{kind}-userinit"));
             let me = account(&b);
             ps_stub(&b, kind, &format!("{me} 1 init\n{me} 500 sh\n{me} 501 ps"));
-            let answer = b.run(&idle_script(true));
+            let answer = b.idle(&idle_script(true));
             assert_eq!(
                 answer.trim(),
                 "unknown",
@@ -1288,7 +1373,7 @@ mod tests {
             let b = Sandbox::new(&format!("ps-{kind}-rootonly"));
             ps_stub(&b, kind, "root 1 init\nroot 20 sh");
             assert_eq!(
-                b.run(&idle_script(false)).trim(),
+                b.idle(&idle_script(false)).trim(),
                 "unknown",
                 "{kind} root only"
             );
@@ -1300,15 +1385,19 @@ mod tests {
             ] {
                 let b = Sandbox::new(&format!("ps-{kind}-{name}"));
                 ps_stub(&b, kind, rows);
-                assert_eq!(b.run(&idle_script(true)).trim(), "unknown", "{kind} {name}");
+                assert_eq!(
+                    b.idle(&idle_script(true)).trim(),
+                    "unknown",
+                    "{kind} {name}"
+                );
             }
         }
         // A ps that errors, and no ps at all.
         let fails = Sandbox::new("ps-fails");
         ps_stub(&fails, "fails", "");
-        assert_eq!(fails.run(&idle_script(true)).trim(), "unknown");
+        assert_eq!(fails.idle(&idle_script(true)).trim(), "unknown");
         let none = Sandbox::new("ps-none");
-        assert_eq!(none.run(&idle_script(true)).trim(), "unknown");
+        assert_eq!(none.idle(&idle_script(true)).trim(), "unknown");
     }
 
     /// The script without the two absolute places packages put tmux in (`/usr/bin`, `/bin`): a
@@ -1784,7 +1873,7 @@ mod tests {
         ps_stub(&b, "procps", "root 1 init\nroot 20 sh");
         std::fs::remove_file(b.dir.join("bin").join("grep")).unwrap();
         b.stub("grep", "exit 2");
-        assert_eq!(b.run(&idle_script(true)).trim(), "unknown");
+        assert_eq!(b.idle(&idle_script(true)).trim(), "unknown");
     }
 
     /// A shell with no HOME at all (a service account, a bare `env -i`) still reads the host: the
@@ -1943,5 +2032,88 @@ mod tests {
         // A record outside the frame is not a record.
         let forged = format!("uid\t0\t\ntauminus-begin t1\n{records}tauminus-end t1\n");
         assert_eq!(read(&forged, "t1").unwrap().uid, 1000);
+    }
+
+    /// A `ps` that answers `-p N -o pid=` for the pids in `alive` (and for pid 1, as a real one
+    /// does), and a plain listing for everything else.
+    #[cfg(unix)]
+    fn ps_with_pids(box_: &Sandbox, alive: &[&str], listing: &str) {
+        let rows = listing.replace('\n', "\\n");
+        let mut pids = String::new();
+        for p in alive {
+            write!(pids, "{p}) printf '%s\\n' \"  {p}\";; ").unwrap();
+        }
+        box_.stub(
+            "ps",
+            &format!(
+                "case \"$*\" in \"-p \"*) n=$2; case \"$n\" in 1) echo '    1';; {pids}*) exit 1;; esac;; *) printf '{rows}\\n';; esac"
+            ),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stop_of_a_run_that_recorded_its_pid_is_confirmed_by_that_pid_alone() {
+        let me = |b: &Sandbox| account(b);
+        // The installer's pid lives: busy, whatever the listing shows.
+        let b = Sandbox::new("pid-alive");
+        ps_with_pids(&b, &["4242"], &format!("{} 500 sh\n", me(&b)));
+        assert_eq!(b.idle_pid(&idle_script(true), "4242"), "busy");
+        // It is gone: idle, though a visible process named dpkg of another user is in the
+        // listing. A stranger's process no longer holds the slot forever.
+        let b = Sandbox::new("pid-gone-stranger");
+        ps_with_pids(
+            &b,
+            &[],
+            &format!("root 1 init\nmallory 777 dpkg\n{} 500 sh\n", me(&b)),
+        );
+        assert_eq!(b.idle_pid(&idle_script(true), "4242"), "idle");
+        // A name with a line break in it does not blind the check or forge a root process: the
+        // pid is looked up, not the listing.
+        let b = Sandbox::new("pid-gone-newline");
+        ps_with_pids(&b, &[], "mallory 9 x\nroot 1 init\n");
+        assert_eq!(b.idle_pid(&idle_script(true), "4242"), "idle");
+        let b = Sandbox::new("pid-alive-forged");
+        ps_with_pids(&b, &["4242"], "mallory 9 x\nroot 1 init\n");
+        assert_eq!(b.idle_pid(&idle_script(true), "4242"), "busy");
+        // A pid that is not digits is ignored: the listing decides, as for a run found at start.
+        let b = Sandbox::new("pid-junk");
+        ps_with_pids(&b, &[], "root 1 init\n");
+        assert_eq!(b.idle_pid(&idle_script(true), "4242;id"), "idle");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ps_that_cannot_look_up_a_pid_lets_the_listing_hold_the_slot_and_never_free_it() {
+        // `ps -p 1` shows nothing: the pid answer is not believed. A listing with a package
+        // manager holds the slot, and one with none does not free it.
+        let b = Sandbox::new("no-p");
+        b.stub(
+            "ps",
+            "case \"$*\" in -p*) exit 1;; *) printf 'root 1 init\\nroot 50 dpkg\\n';; esac",
+        );
+        assert_eq!(b.idle_pid(&idle_script(true), "4242"), "busy");
+        let b = Sandbox::new("no-p-idle");
+        b.stub(
+            "ps",
+            "case \"$*\" in -p*) exit 1;; *) printf 'root 1 init\\nroot 50 sh\\n';; esac",
+        );
+        assert_eq!(b.idle_pid(&idle_script(true), "4242"), "unknown");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_expired_sudo_is_sudos_own_failure_and_never_reads_as_a_manual_copy() {
+        // A copy the package owns, and a sudo that no longer runs without a password. The guard
+        // does not use sudo to look at the file, so it lets the step through, and the step's own
+        // sudo fails with its own status: not the guard's refusal for a manual copy.
+        let b = Sandbox::new("expired-sudo");
+        let tmux = b.stub("tmux", "exit 0");
+        install_manager(&b, "dpkg", &tmux, Evidence::Positive);
+        b.stub("sudo", "echo 'sudo: a password is required' >&2; exit 1");
+        let (text, rc) = guarded_run(&b, "sudo -n ran");
+        assert_ne!(rc, MANAGED_OUTSIDE_EXIT, "{text:?}");
+        assert!(!text.contains("tauminus-managed-outside"), "{text:?}");
+        assert!(text.contains("a password is required"), "{text:?}");
     }
 }

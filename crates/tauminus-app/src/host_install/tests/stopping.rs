@@ -263,3 +263,41 @@ async fn a_lease_bound_to_another_endpoint_never_frees_a_held_slot_whatever_the_
     watch_once().await;
     assert_eq!(r.installs.status(&r.web).phase, PhaseName::Ended);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_stop_check_carries_the_pid_the_installer_announced_and_the_log_never_shows_it() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.answer_idle(&["busy"; 1000]);
+    r.host
+        .on_step(|_| Reply::SayThenHang("tauminus-pid 4242\nreading package lists\n"));
+    let plan = r.plan().await.unwrap();
+    let installs = Arc::clone(&r.installs);
+    let events = Arc::clone(&r.events);
+    let web = r.web.clone();
+    let id = plan.id.clone();
+    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+    r.installs.cancel(&r.web).unwrap();
+    run.await.unwrap().unwrap();
+    // The check that decides the stop names the pid, as its own word.
+    let asked: Vec<Vec<String>> = locked(&r.host.requests)
+        .iter()
+        .filter(|req| {
+            let script = req.argv.get(2).map_or("", String::as_str);
+            script == facts::idle_script(true) || script == facts::idle_script(false)
+        })
+        .map(|req| req.argv.clone())
+        .collect();
+    assert_ne!(asked.len(), 0);
+    assert!(
+        asked
+            .iter()
+            .all(|argv| argv.get(5).map(String::as_str) == Some("4242"))
+    );
+    // The line is not log text, and the manager's output is.
+    let log = r.installs.status(&r.web).log;
+    assert!(log.contains("reading package lists"), "{log}");
+    assert!(!log.contains("tauminus-pid"), "{log}");
+}

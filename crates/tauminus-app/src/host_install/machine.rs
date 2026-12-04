@@ -263,6 +263,13 @@ impl HostInstalls {
         }
     }
 
+    /// The command of the run said which process it became.
+    pub(super) fn set_installer_pid(&self, host: &HostRef, pid: u32) {
+        if let Some(slot) = locked(&self.slots).get_mut(host) {
+            slot.installer_pid = Some(pid);
+        }
+    }
+
     /// A run whose commands ended asks the stop to hold: moves the phase and reads what the
     /// confirmation needs, in one step.
     pub(super) fn stopped(
@@ -291,7 +298,11 @@ impl HostInstalls {
         };
         // A run with no record is judged as root: the stricter view.
         let root = slot.record.as_ref().is_none_or(|r| r.root);
-        Some(Held { binding, root })
+        Some(Held {
+            binding,
+            root,
+            pid: slot.installer_pid,
+        })
     }
 
     /// The commands of a claimed run all ended with `outcome` and nothing is alive. One step

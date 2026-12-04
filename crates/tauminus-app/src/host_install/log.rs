@@ -20,6 +20,62 @@ const PENDING: usize = 4096;
 /// What the status view carries of the log: the tail of it.
 pub const VIEW_CAP: usize = 64 * 1024;
 
+/// The first line a step prints is `tauminus-pid N`, written by the step's own shell just before it
+/// becomes the program: the pid is the program's (or `sudo`'s), and it stays that pid while the
+/// installer runs. The line is taken out of the log and its number kept, so the stop of the run can
+/// be confirmed by that pid and not by what any process is named.
+#[derive(Debug, Default)]
+pub(super) struct PidMarker {
+    head: Vec<u8>,
+    done: bool,
+    pid: Option<u32>,
+}
+
+/// The longest first line looked at: the word, a space and ten digits fit well inside.
+const MARKER_CAP: usize = 40;
+
+impl PidMarker {
+    /// What `bytes` leaves for the log, and whether the marker was just read.
+    pub(super) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.done {
+            return bytes.to_vec();
+        }
+        self.head.extend_from_slice(bytes);
+        let line_end = self.head.iter().position(|b| *b == b'\n');
+        if line_end.is_none() && self.head.len() < MARKER_CAP {
+            return Vec::new();
+        }
+        self.done = true;
+        let head = std::mem::take(&mut self.head);
+        let Some(end) = line_end else {
+            return head;
+        };
+        let number = head[..end]
+            .strip_prefix(b"tauminus-pid ")
+            .and_then(|n| std::str::from_utf8(n).ok())
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<u32>().ok());
+        match number {
+            Some(pid) => {
+                self.pid = Some(pid);
+                head[end + 1..].to_vec()
+            }
+            None => head,
+        }
+    }
+
+    /// What is still held at the end of the step.
+    pub(super) fn flush(&mut self) -> Vec<u8> {
+        self.done = true;
+        std::mem::take(&mut self.head)
+    }
+
+    /// The pid the step announced, once.
+    pub(super) fn take_pid(&mut self) -> Option<u32> {
+        self.pid.take()
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct LogRing {
     lines: VecDeque<String>,
@@ -258,5 +314,36 @@ mod tests {
         assert_eq!(ring.finish().as_deref(), Some("three"));
         assert_eq!(ring.tail(6), ("three\n".to_owned(), true));
         assert_eq!(ring.finish(), None);
+    }
+
+    #[test]
+    fn the_pid_line_is_taken_out_of_the_log_and_its_number_kept() {
+        let mut marker = PidMarker::default();
+        assert_eq!(marker.feed(b"tauminus-pid 42"), b"");
+        assert_eq!(marker.feed(b"42\nhello\n"), b"hello\n");
+        assert_eq!(marker.take_pid(), Some(4242));
+        assert_eq!(marker.feed(b"tauminus-pid 7\n"), b"tauminus-pid 7\n");
+        assert_eq!(marker.take_pid(), None);
+    }
+
+    #[test]
+    fn anything_but_the_pid_line_first_is_log_text() {
+        for first in [
+            &b"E: Could not get lock\n"[..],
+            b"tauminus-pid x\n",
+            b"tauminus-pid \n",
+        ] {
+            let mut marker = PidMarker::default();
+            assert_eq!(marker.feed(first), first);
+            assert_eq!(marker.take_pid(), None);
+        }
+        // A first line that never ends is released once it is too long to be the marker.
+        let mut marker = PidMarker::default();
+        let long = vec![b'a'; 64];
+        assert_eq!(marker.feed(&long), long);
+        // And a step that said less than a line gives it back at the end.
+        let mut marker = PidMarker::default();
+        assert_eq!(marker.feed(b"done"), b"");
+        assert_eq!(marker.flush(), b"done");
     }
 }

@@ -36,6 +36,8 @@ enum Reply {
     /// The channel closed with no exit report from the server: what the adapter returns for it.
     ClosedWithoutExit,
     Hang,
+    /// Prints this text, then runs until it is stopped.
+    SayThenHang(&'static str),
     /// Waits for the gate, then exits 0.
     Gate(Arc<Notify>),
     SpawnFails,
@@ -243,7 +245,10 @@ impl Host {
                     hook();
                 }
                 let reply = locked(&self.idle).pop_front().unwrap_or("idle");
-                Ok(done(0, &format!("{reply}\n")))
+                Ok(done(
+                    0,
+                    &format!("tauminus-begin {token}\n{reply}\ntauminus-end {token}\n"),
+                ))
             }
             Seen::Probe(group) => {
                 if group == "runtimes" {
@@ -278,6 +283,10 @@ impl Host {
                         "the channel closed without an exit report".into(),
                     )),
                     Reply::Hang => std::future::pending().await,
+                    Reply::SayThenHang(text) => {
+                        emit(text.as_bytes());
+                        std::future::pending().await
+                    }
                     Reply::Gate(gate) => {
                         gate.notified().await;
                         Ok(done(0, "done\n"))

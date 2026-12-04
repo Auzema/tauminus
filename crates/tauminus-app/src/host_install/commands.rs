@@ -28,7 +28,7 @@ pub(super) struct Step {
 
 /// The fixed script of every step: stderr joins the output so the log shows the manager's
 /// own messages, then the words run as they are, with no shell between. One line, no host text.
-pub(super) const STEP_SCRIPT: &str = r#"exec 2>&1; exec "$@""#;
+pub(super) const STEP_SCRIPT: &str = r#"exec 2>&1; echo "tauminus-pid $$"; exec "$@""#;
 
 /// The fixed script a step of `role` runs. A writing step looks for a manual tmux first, in the
 /// same remote action ([`super::facts::guarded_step_script`]).
