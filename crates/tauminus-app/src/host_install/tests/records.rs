@@ -1124,3 +1124,35 @@ async fn a_run_that_ended_interrupted_here_loses_its_unknown_result_to_a_qualify
     assert!(status.outcome.is_none());
     assert_eq!(status.unknown_since_ms, None);
 }
+
+#[tokio::test(start_paused = true)]
+async fn another_endpoint_sees_idle_while_a_run_goes_and_after_it_ends() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.answer_idle(&["busy"; 1000]);
+    let run = running(&r).await;
+    // The saved host is pointed at B and checked there while A's run goes.
+    pointed_at(&r, "b2").await;
+    let on_b = r.installs.status_now(&r.web).await;
+    assert_eq!(on_b.phase, PhaseName::Idle, "Running on A is not B's");
+    assert!(on_b.plan.is_none() && on_b.outcome.is_none());
+    // The slot is still busy for any endpoint: B cannot install while A's installer may run.
+    assert_eq!(r.plan().await.unwrap_err().refusal, Refusal::InProgress);
+    // At A the run is there, with its Cancel.
+    repointed(&r, "b1");
+    assert_eq!(
+        r.installs.status_now(&r.web).await.phase,
+        PhaseName::Running
+    );
+    // A cancel moves it to Stopping: still not B's.
+    r.installs.cancel(&r.web).unwrap();
+    repointed(&r, "b2");
+    assert_eq!(r.installs.status_now(&r.web).await.phase, PhaseName::Idle);
+    // A's run ends and is confirmed gone: B is idle, with A's interruption only in the list.
+    r.host.answer_idle(&["idle"; 1000]);
+    run.await.unwrap().unwrap();
+    let on_b = r.installs.status_now(&r.web).await;
+    assert_eq!(on_b.phase, PhaseName::Idle);
+    assert_eq!(on_b.unknown_since_ms, None);
+    assert_eq!(on_b.interrupted.len(), 1);
+    assert!(!on_b.interrupted[0].current);
+}

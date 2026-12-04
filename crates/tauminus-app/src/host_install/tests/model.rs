@@ -127,6 +127,8 @@ struct View {
     unknown: bool,
     /// Retry, offered with a result that can be retried.
     retry: bool,
+    /// Cancel, offered while an install runs or stops.
+    cancel: bool,
 }
 
 fn view(status: &StatusView) -> View {
@@ -139,6 +141,7 @@ fn view(status: &StatusView) -> View {
                     .as_ref()
                     .is_some_and(|o| matches!(o.outcome, Outcome::Interrupted(_)))),
         retry: ended && status.outcome.as_ref().is_some_and(|o| o.retry),
+        cancel: matches!(status.phase, PhaseName::Running | PhaseName::Stopping),
     }
 }
 
@@ -627,6 +630,15 @@ impl Sim {
         // V1: the Unknown warning is shown if and only if an interruption for the current
         // endpoint is pending, never from a result that was kept.
         assert_eq!(seen.unknown, pending, "V1 {log}: {status:?}");
+        // V2: Cancel is offered only while the slot runs or stops for the current endpoint, and
+        // always while a run of it is going.
+        let hold = self.model.hold.as_ref();
+        let here = hold.filter(|h| h.binding == self.model.now);
+        assert!(!seen.cancel || here.is_some(), "V2 {log}: {status:?}");
+        assert!(
+            here.is_none_or(|h| h.stopped) || seen.cancel,
+            "V2 running {log}: {status:?}"
+        );
         // V3: a Retry belongs to a result of the current endpoint.
         assert!(
             !seen.retry || self.model.results.contains(&self.model.now),
@@ -642,8 +654,10 @@ impl Sim {
     async fn check_invariants(&self) {
         let log = format!("{:?}", self.log);
         let status = self.installs.status_now(&self.r.web).await;
+        // The slot itself, whichever endpoint the host points at.
+        let slot = self.installs.status(&self.r.web);
         let holds = matches!(
-            status.phase,
+            slot.phase,
             PhaseName::Running | PhaseName::Stopping | PhaseName::Held
         );
         // I1
@@ -651,7 +665,7 @@ impl Sim {
             holds,
             self.model.hold.is_some(),
             "I1 {log}: {:?}",
-            status.phase
+            slot.phase
         );
         // I7: a result is shown only for the endpoint it happened on.
         assert!(

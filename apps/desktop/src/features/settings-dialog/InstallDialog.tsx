@@ -33,6 +33,43 @@ const NAME: Record<InstallRuntime, string> = { tmux: "tmux", "herdr-core": "Herd
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** The phases of the install slot, as the backend names them. */
+const PHASES = ["idle", "offered", "running", "stopping", "held", "ended"] as const;
+type Phase = (typeof PHASES)[number];
+
+const phaseOf = (status: InstallStatusView): Phase | undefined =>
+  PHASES.find((phase) => phase === status.phase);
+
+/** What a dialog that waits on a run does with the status it just read. */
+type Polled = { kind: "keep" } | { kind: "show"; view: View; ended: boolean } | { kind: "replan" };
+
+/**
+ * Every phase has its own answer, and the compiler checks that none is missing. A slot that
+ * went idle is not this endpoint's run any more (the host was pointed elsewhere, or the run
+ * ended and was closed): the stale view goes and the plan is loaded again.
+ */
+function polled(status: InstallStatusView): Polled {
+  const phase = phaseOf(status);
+  // A phase this build does not know: keep what is shown.
+  if (phase === undefined) return { kind: "keep" };
+  switch (phase) {
+    case "idle":
+      return { kind: "replan" };
+    case "offered":
+      return status.plan ? { kind: "show", view: viewOf(status), ended: false } : { kind: "keep" };
+    case "running":
+    case "stopping":
+    case "held":
+      return { kind: "show", view: viewOf(status), ended: false };
+    case "ended":
+      return { kind: "show", view: viewOf(status), ended: true };
+    default: {
+      const unreachable: never = phase;
+      return unreachable;
+    }
+  }
+}
+
 function viewOf(status: InstallStatusView): View {
   if (status.phase === "offered" && status.plan) return { step: "review", plan: status.plan };
   if (status.phase === "running") {
@@ -175,19 +212,20 @@ export function InstallDialog({
       client.status(host).then(
         (status) => {
           if (!alive.current) return;
-          replaceLog(status);
-          if (status.phase === "ended") {
-            setView(viewOf(status));
-            onEndedRef.current();
-          } else if (status.phase === "stopping" || status.phase === "held") {
-            setView(viewOf(status));
+          const next = polled(status);
+          if (next.kind === "replan") {
+            plan();
+          } else if (next.kind === "show") {
+            replaceLog(status);
+            setView(next.view);
+            if (next.ended) onEndedRef.current();
           }
         },
         () => undefined,
       );
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [running, client, host, replaceLog]);
+  }, [running, client, host, replaceLog, plan]);
 
   const onEvent = (event: InstallEvent) => {
     if (!alive.current) return;

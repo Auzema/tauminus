@@ -650,14 +650,19 @@ impl HostInstalls {
                 interrupted: Vec::new(),
             };
         };
-        // The result in the slot is one endpoint's. The host now points at another: that
-        // endpoint has no result of its own, and the interruption on the first is named in
-        // `interrupted` and nowhere else.
-        if matches!(&slot.phase, Phase::Ended { plan, .. } if own != Some(plan))
-            && current
-                .zip(slot.result_binding.as_ref())
-                .is_some_and(|(now, mine)| now != mine)
-        {
+        // What the slot holds is one endpoint's: an offer, a run or a result. The host now
+        // points at another, which has none of its own: it shows idle, and an interruption on
+        // the first is named in `interrupted` and nowhere else. A run answers with its own
+        // result whatever the host points at, because that is the reply to whoever started it.
+        let theirs = match &slot.phase {
+            Phase::Idle => None,
+            Phase::Offered { binding, .. }
+            | Phase::Running { binding, .. }
+            | Phase::Stopping { binding, .. }
+            | Phase::Unconfirmed { binding, .. } => Some(binding),
+            Phase::Ended { plan, .. } => slot.result_binding.as_ref().filter(|_| own != Some(plan)),
+        };
+        if current.zip(theirs).is_some_and(|(now, mine)| now != mine) {
             return StatusView {
                 phase: PhaseName::Idle,
                 plan: None,

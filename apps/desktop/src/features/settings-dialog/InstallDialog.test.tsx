@@ -8,7 +8,7 @@ import { render } from "vitest-browser-react";
 import "@/design/tokens.css";
 import "@/design/primitives.css";
 import { FakeInstalls } from "@/ipc/fake-install.ts";
-import type { InstallClient } from "@/ipc/index.ts";
+import type { InstallClient, InstallStatusView } from "@/ipc/index.ts";
 
 import { InstallDialog, STILL_RUNNING_MS } from "./InstallDialog.tsx";
 
@@ -42,6 +42,32 @@ function deferred(): { promise: Promise<void>; release: () => void } {
 
 const callsOf = (installs: FakeInstalls, name: string) =>
   installs.calls.filter((c) => c.startsWith(name));
+
+/** A dialog whose first status is `first` and whose later statuses come from `then`. */
+async function waiting(first: Partial<InstallStatusView>, then: Partial<InstallStatusView>) {
+  const installs = new FakeInstalls();
+  const base = await installs.status("h1");
+  let reads = 0;
+  const client: InstallClient = {
+    plan: (host, runtime) => installs.plan(host, runtime),
+    run: (host, id, name, on) => installs.run(host, id, name, on),
+    cancel: (host) => installs.cancel(host),
+    dismiss: (host) => installs.dismiss(host),
+    status: () => Promise.resolve({ ...base, ...(reads++ === 0 ? first : then) }),
+  };
+  const onEnded = vi.fn<() => void>();
+  void render(
+    <InstallDialog
+      client={client}
+      host="h1"
+      label="dev-box"
+      runtime="tmux"
+      onClose={() => undefined}
+      onEnded={onEnded}
+    />,
+  );
+  return { installs, onEnded };
+}
 
 describe("InstallDialog", () => {
   it("shows the host, account, permission, change and exact commands, and runs nothing yet", async () => {
@@ -329,5 +355,47 @@ describe("InstallDialog", () => {
     await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
     expect(page.getByText(/state is unknown/i).elements()).toHaveLength(0);
     expect(page.getByRole("button", { name: "Retry" }).elements()).toHaveLength(0);
+  });
+
+  describe("when the slot changes under a dialog that waits on it", () => {
+    const running: Partial<InstallStatusView> = {
+      phase: "running",
+      step: { index: 1, total: 2 },
+      sinceMs: Date.UTC(2026, 11, 4, 9, 30),
+    };
+
+    it("clears a running view and loads the plan when the slot goes idle", async () => {
+      // The dialog opened on a run of another endpoint, which the backend then ends.
+      const { installs } = await waiting(running, { phase: "idle" });
+      await expect.element(page.getByRole("button", { name: "Cancel install" })).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+      expect(page.getByRole("button", { name: "Cancel install" }).elements()).toHaveLength(0);
+      expect(callsOf(installs, "plan")).toHaveLength(1);
+    });
+
+    it("clears a stopping view when the slot goes idle", async () => {
+      const { installs } = await waiting(
+        { phase: "stopping", note: "Stopping the install." },
+        { phase: "idle" },
+      );
+      await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+      expect(callsOf(installs, "plan")).toHaveLength(1);
+    });
+
+    it("shows the result and tells the host when a running slot ends", async () => {
+      const ended: Partial<InstallStatusView> = {
+        phase: "ended",
+        outcome: {
+          kind: "interrupted",
+          message: "The install was cancelled.",
+          retry: true,
+          exit: null,
+          version: null,
+        },
+      };
+      const { onEnded } = await waiting(running, ended);
+      await expect.element(page.getByText("The install was cancelled.")).toBeVisible();
+      expect(onEnded).toHaveBeenCalled();
+    });
   });
 });
