@@ -116,6 +116,8 @@ export class RuntimeTabs {
   readonly #listeners = new Set<() => void>();
   #bars: RuntimeBars = new Map();
   #reconciling = false;
+  /** The record whose pane is being replaced by one that attaches its key. */
+  #adopting: Record | undefined;
   /** The panes of the workspace when a session was last put in order. */
   #lastPaneCount = 0;
 
@@ -177,6 +179,10 @@ export class RuntimeTabs {
     const text = keyText(spec.hostId, spec.key);
     const owner = this.#byKey.get(text);
     if (owner && !owner.ended && this.#holdsClient(owner)) return;
+    // A pane made to replace one of the session's own, in the same tab, takes
+    // over its record: the panes it still holds are found and closed when the
+    // new client shows the windows, each exactly once.
+    if (owner && this.#adopting === owner) return;
     this.#byKey.set(text, {
       hostId: spec.hostId,
       label: spec.label,
@@ -455,17 +461,23 @@ export class RuntimeTabs {
     });
     if (opener) return;
     for (const [window, pane] of record.shown) if (pane === paneId) record.shown.delete(window);
-    const fresh = workspace.replacePane(
-      paneId,
-      {
-        kind: "runtime",
-        hostId: record.hostId,
-        label: record.label,
-        key: record.key,
-        witness: record.witness,
-      },
-      (terminal) => settled(terminal),
-    );
+    this.#adopting = record;
+    let fresh: PaneId | undefined;
+    try {
+      fresh = workspace.replacePane(
+        paneId,
+        {
+          kind: "runtime",
+          hostId: record.hostId,
+          label: record.label,
+          key: record.key,
+          witness: record.witness,
+        },
+        (terminal) => settled(terminal),
+      );
+    } finally {
+      this.#adopting = undefined;
+    }
     if (fresh === undefined) return;
     record.reattaching = fresh;
     if (record.primary === paneId) record.primary = fresh;

@@ -893,6 +893,61 @@ describe("Detach from tmux, chosen by the person", () => {
   });
 });
 
+describe("repeated detach and attach of a session", () => {
+  it.each([
+    ["$7", 1, "one window"],
+    ["$0", 2, "two windows"],
+    ["$2", 1, "six windows, one pane under a bar"],
+  ])(
+    "leaves no old pane behind over repeated detach and attach: %s (%d panes) with %s",
+    async (id, want) => {
+      const { app, host } = await setup();
+      fakeRuntimeControls.add(host.id, {
+        id: "$7",
+        name: "solo",
+        witness: 1_700_000_400,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      });
+      app.attachRuntimeSession(
+        host.id,
+        keyOf(host.id, id),
+        id === "$7" ? 1_700_000_400 : witness(id),
+      );
+      const tabId = () => app.workspace.activeTab!.id;
+      const panes = () =>
+        paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId())!.root);
+      const kinds = () => panes().map((pane) => app.workspace.terminal(pane)?.getStatus().kind);
+      await waitFor(() => expect(kinds()).toEqual(Array(want).fill("running")));
+      const tab = tabId();
+      const baseline = app.workspace.paneCount;
+      const tabs = app.workspace.getSnapshot().tabs.length;
+      let seen = new Set(panes());
+      for (let cycle = 0; cycle < 4; cycle += 1) {
+        app.commands.run("tmux.detach");
+        // oxlint-disable-next-line no-await-in-loop -- each step settles before the next
+        await waitFor(() => expect(app.focusedDetached()).toBe(true));
+        app.commands.run("tmux.attachAgain");
+        // oxlint-disable-next-line no-await-in-loop -- and the new client shows
+        await waitFor(() => expect(kinds()).toEqual(Array(want).fill("running")));
+        // oxlint-disable-next-line no-await-in-loop -- and the old panes are gone
+        await settle();
+        // The same tab, the same number of panes everywhere, none exited, and
+        // every pane the workspace holds is one of the tab's.
+        expect(tabId()).toBe(tab);
+        expect(panes()).toHaveLength(want);
+        expect(new Set(panes()).size).toBe(want);
+        expect(kinds()).not.toContain("exited");
+        expect(app.workspace.paneCount).toBe(baseline);
+        expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs);
+        // A new client made new panes: no pane of an earlier cycle is back.
+        for (const pane of panes()) expect(seen.has(pane)).toBe(false);
+        seen = new Set(panes());
+      }
+      expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+    },
+  );
+});
+
 describe("closing a tab of a session", () => {
   it("tells a control client to detach and never ends the session", async () => {
     const { app, host } = await setup();
