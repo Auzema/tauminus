@@ -94,6 +94,12 @@ impl Drop for Claim<'_> {
 /// escape sequence. Only this many bytes are held back to tell them apart.
 const DECIDING: &[u8] = b"MISMATCH";
 
+/// Starts every escape sequence.
+const ESC: u8 = 0x1b;
+
+/// The byte after `ESC` in a sequence: an intermediate or a final byte.
+const SEQUENCE_INTRO: std::ops::RangeInclusive<u8> = 0x20..=0x7e;
+
 impl TmuxSessions {
     fn is_live(&self, slot: Slot) -> bool {
         match slot {
@@ -405,14 +411,16 @@ impl Drop for Unconfirmed {
     }
 }
 
-/// Waits for the first bytes of a tmux client on a PTY and tells an attach
-/// from the `MISMATCH` of a failed guard. Output after the decision goes on
+/// Waits for the first bytes of a tmux client on a PTY. Only an escape
+/// sequence confirms an attach; `MISMATCH` is a failed guard and any other
+/// first output is a failure. Output after the decision goes on
 /// to the view untouched, and the held bytes go first. Holds back at most
 /// `DECIDING.len()` bytes; costs O(1).
 ///
 /// # Errors
 /// [`Change::Mismatch`] for `MISMATCH`, [`TmuxError::AttachUnavailable`] for
-/// a stream that ends or stays silent before it says anything.
+/// a stream that ends, stays silent or starts with anything but an escape
+/// sequence.
 async fn confirm_client(stream: TerminalStream) -> Result<TerminalStream, TmuxError> {
     let TerminalStream {
         input,
@@ -429,11 +437,24 @@ async fn confirm_client(stream: TerminalStream) -> Result<TerminalStream, TmuxEr
             Some(TerminalEvent::Output(bytes)) => {
                 held.extend_from_slice(&bytes);
                 let seen = held.len().min(DECIDING.len());
-                if held[..seen] != DECIDING[..seen] {
-                    break;
+                if held[..seen] == DECIDING[..seen] {
+                    if held.len() >= DECIDING.len() {
+                        return Err(TmuxError::Changed(Change::Mismatch));
+                    }
+                    continue;
                 }
-                if held.len() >= DECIDING.len() {
-                    return Err(TmuxError::Changed(Change::Mismatch));
+                // Positive confirmation only: a client that attached starts
+                // by setting up the terminal, which is an escape sequence.
+                // Any other first output is a diagnostic, such as a server
+                // that exited after the probe, and is never an attach.
+                match held.as_slice() {
+                    [ESC] => {}
+                    [ESC, intro, ..] if SEQUENCE_INTRO.contains(intro) => break,
+                    _ => {
+                        return Err(TmuxError::AttachUnavailable(
+                            "tmux did not attach the session.".into(),
+                        ));
+                    }
                 }
             }
             Some(TerminalEvent::Lost) => return Err(TmuxError::Connect(ConnectError::Cancelled)),

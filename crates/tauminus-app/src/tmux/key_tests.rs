@@ -337,6 +337,9 @@ struct HostState {
     before_attach: Option<Hook>,
     /// Makes the next exec answer with this, whatever was asked.
     garble: Option<(Option<u32>, String)>,
+    /// The chunks the next PTY client prints first, whatever the server
+    /// judged. The stream then stays open, as a client that runs does.
+    pty_says: Option<Vec<Vec<u8>>>,
 }
 
 #[derive(Clone)]
@@ -349,6 +352,7 @@ impl Host {
             seen: Vec::new(),
             before_attach: None,
             garble: None,
+            pty_says: None,
         })))
     }
 
@@ -502,10 +506,21 @@ impl SshConnection for Host {
         let args = tmux_args(options.command.as_deref().expect("an attach command"));
         Box::pin(async move {
             let outcome = self.client(Seen::Pty(args.clone()), &args);
+            let forced = self.state().pty_says.take();
             let (to_app, events) = mpsc::channel(8);
             let (input, mut inputs) = mpsc::channel(8);
             tokio::spawn(async move { while inputs.recv().await.is_some() {} });
             let held = match outcome {
+                _ if forced.is_some() => {
+                    for chunk in forced.unwrap_or_default() {
+                        to_app.try_send(TerminalEvent::Output(chunk)).unwrap();
+                    }
+                    tokio::spawn(async move {
+                        let _keep = to_app;
+                        std::future::pending::<()>().await;
+                    });
+                    None
+                }
                 Outcome::Attach(_) => {
                     to_app
                         .try_send(TerminalEvent::Output(b"\x1b[?1049h\x1b[H".to_vec()))
@@ -854,6 +869,53 @@ async fn a_session_with_a_split_window_an_old_tmux_or_another_character_set_uses
         assert!(!args.contains(&"-d".to_owned()));
         assert!(!rig.host.created_any());
     }
+}
+
+/// A session with a split window, so the attach takes tmux's own client.
+fn pty_rig() -> (Rig, SessionKey, u64) {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1, 2]);
+    let (key, witness) = server.key(&session);
+    (rig(server), key, witness)
+}
+
+#[tokio::test]
+async fn a_server_that_exits_after_the_probe_is_a_failure_on_the_pty_path() {
+    let (rig, key, witness) = pty_rig();
+    // The probe sees the session. The server is gone before the client runs.
+    rig.host.state().before_attach = Some(Box::new(|s| s.running = false));
+    let result = rig.attach(&key, Some(witness)).await;
+    assert!(
+        matches!(result, Err(TmuxError::AttachUnavailable(_))),
+        "{result:?}"
+    );
+    assert!(!rig.tmuxes.is_open(&key), "the key is free for a retry");
+}
+
+#[tokio::test]
+async fn only_an_escape_sequence_confirms_a_pty_attach() {
+    let hostile: [&[&[u8]]; 8] = [
+        &[b"server exited unexpectedly\r\n"],
+        &[b"no server running on /tmp/tmux-1000/default\n"],
+        &[b"error connecting to /tmp/tmux-1000/default (No such file or directory)\n"],
+        &[b"ATTACHED\n"],
+        &[b" \x1b[?1049h"],
+        &[b"\x1b", b"\n"],
+        &[b"MISM", b"ATCH"],
+        &[b"\n\x1b[?1049h"],
+    ];
+    for chunks in hostile {
+        let (rig, key, witness) = pty_rig();
+        rig.host.state().pty_says = Some(chunks.iter().map(|c| c.to_vec()).collect());
+        let result = rig.attach(&key, Some(witness)).await;
+        assert!(result.is_err(), "{chunks:?} attached");
+        assert!(!rig.tmuxes.is_open(&key), "{chunks:?}");
+    }
+    // A sequence cut across two reads still confirms.
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_says = Some(vec![b"\x1b".to_vec(), b"[?1049h".to_vec()]);
+    let attached = rig.attach(&key, Some(witness)).await.unwrap();
+    assert!(!is_control(&attached));
 }
 
 #[tokio::test]
