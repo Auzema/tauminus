@@ -153,6 +153,24 @@ impl Preflight {
         binding: Option<String>,
         exec: &dyn HostExec,
     ) -> Result<HostInventory, StateError> {
+        self.run_gated(host, family, checked_ms, binding, exec, &|_| true)
+            .await
+            .map(|(inventory, _)| inventory)
+    }
+
+    /// As [`Self::run_with`], but the inventory is stored only when `publish` says so. The
+    /// decision runs under the writer lock after the probe and before the write, so nothing
+    /// else writes in between, and the same function that decides is the one that stores. The
+    /// probed inventory is returned either way, with whether it was stored.
+    pub async fn run_gated(
+        &self,
+        host: &HostRef,
+        family: OsFamily,
+        checked_ms: i64,
+        binding: Option<String>,
+        exec: &dyn HostExec,
+        publish: &(dyn Fn(&HostInventory) -> bool + Sync),
+    ) -> Result<(HostInventory, bool), StateError> {
         let _guard = self.writer.lock().await;
         // A lease taken for an endpoint that was edited since never writes.
         self.still_current(host, binding.as_deref()).await?;
@@ -237,8 +255,11 @@ impl Preflight {
         }
         self.still_current(host, inventory.host_binding.as_deref())
             .await?;
+        if !publish(&inventory) {
+            return Ok((inventory, false));
+        }
         self.store.put(host, &inventory, checked_ms).await?;
-        Ok(inventory)
+        Ok((inventory, true))
     }
 
     /// Records transport/family-discovery failure through the same inventory path.

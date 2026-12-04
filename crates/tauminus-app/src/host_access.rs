@@ -1429,6 +1429,24 @@ impl<L: HostExec, S: HostExec> HostExec for Routed<L, S> {
             HostRef::Saved(_) => self.saved.run_streaming(host, request, sink),
         }
     }
+
+    fn run_stoppable<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: crate::ports::ExecSink<'a>,
+        stop: crate::ports::StopSignal,
+        escalate: bool,
+    ) -> BoxFuture<'a, Result<crate::ports::Run, ExecError>> {
+        match host {
+            HostRef::Local => self
+                .local
+                .run_stoppable(host, request, sink, stop, escalate),
+            HostRef::Saved(_) => self
+                .saved
+                .run_stoppable(host, request, sink, stop, escalate),
+        }
+    }
 }
 
 impl<L: HostFolders, S: HostFolders> HostFolders for Routed<L, S> {

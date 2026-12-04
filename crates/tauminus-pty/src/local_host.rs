@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tauminus_app::ports::{
     BoxFuture, ExecError, ExecOutput, ExecRequest, FolderProblem, FolderScan, HostExec,
-    HostFolders, MAX_SCAN, SubFolder,
+    HostFolders, MAX_SCAN, Run, StopSignal, SubFolder,
 };
 use tauminus_domain::{HostPath, HostRef, OsFamily};
 use tokio::io::AsyncReadExt;
@@ -32,10 +32,39 @@ const DRAIN: Duration = Duration::from_millis(200);
 /// Chunks a streaming call may have queued for its reader before the program waits.
 const STREAM_CHUNKS: usize = 64;
 
+/// How long a stopped program may take to end after the graceful signal.
+const STOP_GRACE: Duration = Duration::from_secs(30);
+/// After a kill, how long the program may take to be gone.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+/// After the program ended, how long its process group may take to empty.
+const GROUP_WAIT: Duration = Duration::from_secs(2);
+
 /// The machine the app runs on.
 #[derive(Debug, Clone)]
 pub struct LocalHost {
     slots: Arc<Semaphore>,
+    stop_grace: Duration,
+}
+
+/// How a program is ended. A zero grace is the immediate kill of every call that cannot be
+/// stopped on request.
+#[derive(Debug, Clone, Copy)]
+struct Ending {
+    grace: Duration,
+    /// Kill the group when the grace runs out. Never for a program started through `sudo`:
+    /// a killed `sudo` cannot forward a signal to the root-owned program behind it.
+    escalate: bool,
+}
+
+const KILL_NOW: Ending = Ending {
+    grace: Duration::ZERO,
+    escalate: true,
+};
+
+/// What a call that may be stopped hands back.
+enum Ended {
+    Done(ExecOutput),
+    Stopped(bool),
 }
 
 impl Default for LocalHost {
@@ -49,7 +78,15 @@ impl LocalHost {
     pub fn new() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(CONCURRENT)),
+            stop_grace: STOP_GRACE,
         }
+    }
+
+    /// With another bound for a stopped program to end, for tests.
+    #[must_use]
+    pub fn with_stop_grace(mut self, grace: Duration) -> Self {
+        self.stop_grace = grace;
+        self
     }
 }
 
@@ -63,7 +100,8 @@ impl LocalHost {
         host: &HostRef,
         request: ExecRequest,
         stream: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
-    ) -> Result<ExecOutput, ExecError> {
+        stop: Option<(StopSignal, Ending)>,
+    ) -> Result<Ended, ExecError> {
         if *host != HostRef::Local {
             return Err(ExecError::Unreachable(REMOTE.to_owned()));
         }
@@ -85,7 +123,7 @@ impl LocalHost {
             }
             // Once started, the task owns the process-group cleanup deadline
             // even when the caller's 15-second guard drops its await.
-            run_local(request, deadline, stream).await
+            run_local(request, deadline, stream, stop).await
         })
         .await
         .map_err(|e| ExecError::Spawn(e.to_string()))?
@@ -98,7 +136,47 @@ impl HostExec for LocalHost {
         host: &'a HostRef,
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
-        Box::pin(self.run_with(host, request, None))
+        Box::pin(async move {
+            match self.run_with(host, request, None, None).await? {
+                Ended::Done(output) => Ok(output),
+                Ended::Stopped(_) => Err(ExecError::Spawn("stopped".to_owned())),
+            }
+        })
+    }
+
+    fn run_stoppable<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: tauminus_app::ports::ExecSink<'a>,
+        stop: StopSignal,
+        escalate: bool,
+    ) -> BoxFuture<'a, Result<Run, ExecError>> {
+        let ending = Ending {
+            grace: self.stop_grace,
+            escalate,
+        };
+        Box::pin(async move {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_CHUNKS);
+            let mut call = Box::pin(self.run_with(host, request, Some(tx), Some((stop, ending))));
+            let ended = loop {
+                tokio::select! {
+                    chunk = rx.recv() => {
+                        if let Some(chunk) = chunk {
+                            sink(&chunk);
+                        }
+                    }
+                    ended = &mut call => break ended,
+                }
+            };
+            while let Ok(chunk) = rx.try_recv() {
+                sink(&chunk);
+            }
+            Ok(match ended? {
+                Ended::Done(output) => Run::Finished(output),
+                Ended::Stopped(confirmed) => Run::Stopped { confirmed },
+            })
+        })
     }
 
     fn run_streaming<'a>(
@@ -109,7 +187,7 @@ impl HostExec for LocalHost {
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
             let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_CHUNKS);
-            let mut call = Box::pin(self.run_with(host, request, Some(tx)));
+            let mut call = Box::pin(self.run_with(host, request, Some(tx), None));
             let result = loop {
                 tokio::select! {
                     chunk = rx.recv() => {
@@ -120,6 +198,10 @@ impl HostExec for LocalHost {
                     result = &mut call => break result,
                 }
             };
+            let result = result.and_then(|ended| match ended {
+                Ended::Done(output) => Ok(output),
+                Ended::Stopped(_) => Err(ExecError::Spawn("stopped".to_owned())),
+            });
             // The call ended after queueing every chunk it read.
             while let Ok(chunk) = rx.try_recv() {
                 sink(&chunk);
@@ -141,7 +223,9 @@ async fn run_local(
     request: ExecRequest,
     deadline: tokio::time::Instant,
     stream: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
-) -> Result<ExecOutput, ExecError> {
+    stop: Option<(StopSignal, Ending)>,
+) -> Result<Ended, ExecError> {
+    let ending = stop.as_ref().map_or(KILL_NOW, |(_, ending)| *ending);
     let Some((program, args)) = request.argv.split_first() else {
         return Err(ExecError::Spawn("no command".to_owned()));
     };
@@ -151,7 +235,8 @@ async fn run_local(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true);
+        // A program that may sit behind `sudo` is never killed by the drop of its handle.
+        .kill_on_drop(ending.escalate);
     for name in std::env::vars_os().map(|(name, _)| name) {
         let name = name.to_string_lossy();
         if request.env_remove.iter().any(|r| removes(r, &name)) {
@@ -171,12 +256,15 @@ async fn run_local(
         .stdout
         .take()
         .ok_or_else(|| ExecError::Spawn("no output pipe".to_owned()))?;
-    let work = collect(&mut child, stdout, request.max_output, stream.as_ref());
+    let watch = Watch {
+        stream: stream.as_ref(),
+        stop,
+    };
+    let work = collect(&mut child, stdout, request.max_output, watch);
     if let Ok(result) = tokio::time::timeout_at(deadline, work).await {
         return result;
     }
-    stop(&mut child, pid);
-    let _ = child.wait().await;
+    terminate(&mut child, pid, &ending).await;
     Err(ExecError::TimedOut)
 }
 
@@ -188,18 +276,83 @@ fn removes(rule: &str, name: &str) -> bool {
     }
 }
 
-/// Ends the child and its process group.
-fn stop(child: &mut Child, pid: Option<u32>) {
+/// What a call watches while it reads: the reader of its stream, and the request to stop.
+struct Watch<'a> {
+    stream: Option<&'a tokio::sync::mpsc::Sender<Vec<u8>>>,
+    stop: Option<(StopSignal, Ending)>,
+}
+
+/// Ends the child and its process group as `ending` says, and answers whether the child and
+/// everything in its group are gone. A zero grace is the immediate kill.
+///
+/// With a grace the group gets `SIGTERM`, the signal a terminal sends: a `sudo` in front
+/// forwards it to the root-owned program behind it and ends only after that program ends. The
+/// kill comes only when `escalate` is set, because a killed `sudo` forwards nothing.
+async fn terminate(child: &mut Child, pid: Option<u32>, ending: &Ending) -> bool {
     #[cfg(unix)]
-    if let Some(pid) = pid.and_then(|p| i32::try_from(p).ok()) {
-        let _ = nix::sys::signal::killpg(
-            nix::unistd::Pid::from_raw(pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
+    {
+        use nix::sys::signal::{Signal, killpg};
+        let group = pid
+            .and_then(|p| i32::try_from(p).ok())
+            .map(nix::unistd::Pid::from_raw);
+        let send = |signal: Signal| {
+            if let Some(group) = group {
+                let _ = killpg(group, signal);
+            }
+        };
+        if ending.grace.is_zero() {
+            send(Signal::SIGKILL);
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return group_gone(group, GROUP_WAIT).await;
+        }
+        send(Signal::SIGTERM);
+        if tokio::time::timeout(ending.grace, child.wait())
+            .await
+            .is_err()
+        {
+            if !ending.escalate {
+                return false;
+            }
+            send(Signal::SIGKILL);
+            let _ = child.start_kill();
+            if tokio::time::timeout(KILL_WAIT, child.wait()).await.is_err() {
+                return false;
+            }
+        }
+        group_gone(group, GROUP_WAIT).await
     }
     #[cfg(not(unix))]
-    let _ = pid;
-    let _ = child.start_kill();
+    {
+        let _ = (pid, ending);
+        let _ = child.start_kill();
+        child.wait().await.is_ok()
+    }
+}
+
+/// Whether no process is left in the group, within `within`. A process the caller cannot
+/// signal still counts as there.
+#[cfg(unix)]
+async fn group_gone(group: Option<nix::unistd::Pid>, within: Duration) -> bool {
+    let Some(group) = group else {
+        return true;
+    };
+    let empty = async {
+        while nix::sys::signal::killpg(group, None) != Err(nix::errno::Errno::ESRCH) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    };
+    tokio::time::timeout(within, empty).await.is_ok()
+}
+
+/// Ends when a stop is asked, and never for a call that cannot be stopped.
+async fn stop_asked(stop: Option<&mut (StopSignal, Ending)>) {
+    let Some((signal, _)) = stop else {
+        return std::future::pending().await;
+    };
+    if signal.wait_for(|asked| *asked).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// Reads output until the child exits, then drains for [`DRAIN`] more.
@@ -207,9 +360,11 @@ async fn collect(
     child: &mut Child,
     mut stdout: tokio::process::ChildStdout,
     cap: usize,
-    stream: Option<&tokio::sync::mpsc::Sender<Vec<u8>>>,
-) -> Result<ExecOutput, ExecError> {
+    mut watch: Watch<'_>,
+) -> Result<Ended, ExecError> {
     let pid = child.id();
+    let ending = watch.stop.as_ref().map_or(KILL_NOW, |(_, ending)| *ending);
+    let stream = watch.stream;
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut truncated = false;
@@ -220,14 +375,17 @@ async fn collect(
             status = child.wait() => {
                 break status.map_err(|e| ExecError::Spawn(e.to_string()))?;
             }
+            () = stop_asked(watch.stop.as_mut()) => {
+                let confirmed = terminate(child, pid, &ending).await;
+                return Ok(Ended::Stopped(confirmed));
+            }
             () = reader_left(stream) => {
-                // The caller of a streaming call left: stop the program.
+                // The caller of a streaming call left: end the program.
+                if !terminate(child, pid, &ending).await {
+                    return Ok(Ended::Stopped(false));
+                }
                 truncated = true;
-                stop(child, pid);
-                break child
-                    .wait()
-                    .await
-                    .map_err(|e| ExecError::Spawn(e.to_string()))?;
+                break child.wait().await.map_err(|e| ExecError::Spawn(e.to_string()))?;
             }
             read = stdout.read(&mut chunk), if !eof => {
                 let n = read.map_err(|e| ExecError::Spawn(e.to_string()))?;
@@ -235,21 +393,17 @@ async fn collect(
                     eof = true;
                 } else if let Some(stream) = stream {
                     if stream.send(chunk[..n].to_vec()).await.is_err() {
-                        // The reader left: stop the program.
+                        // The reader left: end the program.
+                        if !terminate(child, pid, &ending).await {
+                            return Ok(Ended::Stopped(false));
+                        }
                         truncated = true;
-                        stop(child, pid);
-                        break child
-                            .wait()
-                            .await
-                            .map_err(|e| ExecError::Spawn(e.to_string()))?;
+                        break child.wait().await.map_err(|e| ExecError::Spawn(e.to_string()))?;
                     }
                 } else if take(&mut bytes, &chunk[..n], cap) {
+                    terminate(child, pid, &ending).await;
                     truncated = true;
-                    stop(child, pid);
-                    break child
-                        .wait()
-                        .await
-                        .map_err(|e| ExecError::Spawn(e.to_string()))?;
+                    break child.wait().await.map_err(|e| ExecError::Spawn(e.to_string()))?;
                 }
             }
         }
@@ -274,11 +428,11 @@ async fn collect(
         };
         let _ = tokio::time::timeout(DRAIN, drain).await;
     }
-    Ok(ExecOutput {
+    Ok(Ended::Done(ExecOutput {
         code: status.code(),
         stdout: bytes,
         truncated,
-    })
+    }))
 }
 
 /// Ends when the reader of a stream is gone, and never for a call with no stream.
@@ -1492,6 +1646,131 @@ mod tests {
             host.list(&HostRef::Local, &share).await,
             Err(FolderProblem::Unreadable(_))
         ));
+    }
+
+    /// A tree like `sudo` in front of a package manager: the wrapper starts the grandchild,
+    /// passes `SIGTERM` on to it, and ends only after it ended. Each file name is made for the
+    /// test, so nothing here touches another process.
+    struct Tree {
+        dir: PathBuf,
+    }
+
+    impl Tree {
+        fn new(name: &str, grandchild_on_term: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("tauminus-stop-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let wrapper = r#"echo $$ > "$1/wrapper"
+sh "$1/grandchild.sh" "$1" &
+child=$!
+trap 'kill -TERM $child 2>/dev/null' TERM
+while kill -0 $child 2>/dev/null; do wait $child; done
+"#;
+            let grandchild = format!(
+                "echo $$ > \"$1/grandchild\"\ntrap '{grandchild_on_term}' TERM\nwhile :; do sleep 0.05; done\n"
+            );
+            std::fs::write(dir.join("wrapper.sh"), wrapper).unwrap();
+            std::fs::write(dir.join("grandchild.sh"), grandchild).unwrap();
+            Self { dir }
+        }
+
+        fn request(&self) -> ExecRequest {
+            run(&[
+                "sh",
+                self.dir.join("wrapper.sh").to_str().unwrap(),
+                self.dir.to_str().unwrap(),
+            ])
+            .limited(1000, Duration::from_secs(60))
+        }
+
+        fn pid(&self, file: &str) -> Option<i32> {
+            std::fs::read_to_string(self.dir.join(file))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+        }
+
+        fn alive(&self, file: &str) -> bool {
+            self.pid(file).is_some_and(|pid| {
+                nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+            })
+        }
+
+        /// Ends what a test left, by the pids the tree wrote and never by name.
+        fn clean(&self) {
+            for file in ["wrapper", "grandchild"] {
+                if let Some(pid) = self.pid(file) {
+                    let _ = nix::sys::signal::kill(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Runs `tree` until it has started, stops it, and returns how the call ended and when.
+    async fn stop_tree(
+        host: &LocalHost,
+        tree: &Tree,
+        escalate: bool,
+    ) -> (Result<Run, ExecError>, Duration) {
+        let (stop, signal) = tokio::sync::watch::channel(false);
+        let sink = |_: &[u8]| {};
+        let call = host.run_stoppable(&HostRef::Local, tree.request(), &sink, signal, escalate);
+        let asker = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !tree.alive("grandchild") {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the stub tree started");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stop.send_replace(true);
+            tokio::time::Instant::now()
+        };
+        let (result, at) = tokio::join!(call, asker);
+        (result, at.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_sudo_like_parent_forwards_the_stop_and_the_call_returns_after_the_grandchild_ended()
+    {
+        // The grandchild takes 600 ms to end after the request, and leaves a marker when it does.
+        let tree = Tree::new("forward", r#"sleep 0.6; touch "$1/ended"; exit 0"#);
+        let host = LocalHost::new().with_stop_grace(Duration::from_secs(10));
+        let (result, waited) = stop_tree(&host, &tree, false).await;
+        assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
+        // Not before the grandchild ended: the marker exists and the wait covered its delay.
+        assert!(tree.dir.join("ended").exists());
+        assert!(waited >= Duration::from_millis(500), "{waited:?}");
+        assert!(!tree.alive("wrapper") && !tree.alive("grandchild"));
+        tree.clean();
+    }
+
+    #[tokio::test]
+    async fn a_child_that_never_ends_is_not_killed_behind_a_sudo_and_the_stop_is_unconfirmed() {
+        // The grandchild ignores the request, so the wrapper never ends within the bound.
+        let tree = Tree::new("stubborn", "");
+        let host = LocalHost::new().with_stop_grace(Duration::from_millis(400));
+        let (result, _) = stop_tree(&host, &tree, false).await;
+        assert_eq!(result, Ok(Run::Stopped { confirmed: false }));
+        // Nothing killed it: both are alive after the bound, so the caller must hold the slot.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(tree.alive("wrapper") && tree.alive("grandchild"));
+        tree.clean();
+    }
+
+    #[tokio::test]
+    async fn a_program_we_own_is_killed_after_the_grace_and_then_confirmed_gone() {
+        let tree = Tree::new("owned", "");
+        let host = LocalHost::new().with_stop_grace(Duration::from_millis(400));
+        let (result, _) = stop_tree(&host, &tree, true).await;
+        assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
+        assert!(!tree.alive("wrapper"));
+        tree.clean();
     }
 
     #[tokio::test]

@@ -1528,12 +1528,55 @@ pub enum ExecError {
 /// Where a streaming call hands its output.
 pub type ExecSink<'a> = &'a (dyn Fn(&[u8]) + Send + Sync);
 
+/// Asks a running call to stop: the value turns `true` once. A dropped sender never stops it.
+pub type StopSignal = watch::Receiver<bool>;
+
+/// How a stoppable call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Run {
+    Finished(ExecOutput),
+    /// The call was stopped on request. `confirmed` is true only when the adapter knows the
+    /// program and everything it started are gone. A caller that needs certainty checks again.
+    Stopped {
+        confirmed: bool,
+    },
+}
+
 pub trait HostExec: Send + Sync + 'static {
     fn run<'a>(
         &'a self,
         host: &'a HostRef,
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>>;
+
+    /// As [`HostExec::run_streaming`], and it ends early when `stop` turns `true`. The adapter
+    /// then asks the program to end gracefully (the signal a terminal sends, so a `sudo` in front
+    /// forwards it), waits a bound for it, and escalates to a kill only when `escalate` is set,
+    /// which a caller never sets for a program started through `sudo`. An adapter that cannot
+    /// do that drops the call and reports the stop unconfirmed.
+    fn run_stoppable<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: ExecSink<'a>,
+        stop: StopSignal,
+        escalate: bool,
+    ) -> BoxFuture<'a, Result<Run, ExecError>> {
+        let _ = escalate;
+        Box::pin(async move {
+            let mut stop = stop;
+            let stopped = async {
+                if stop.wait_for(|asked| *asked).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = stopped => Ok(Run::Stopped { confirmed: false }),
+                done = self.run_streaming(host, request, sink) => done.map(Run::Finished),
+            }
+        })
+    }
 
     /// As [`HostExec::run`], handing the output to `sink` as it arrives. The sink gets every
     /// byte and the result keeps none (`stdout` is empty): `max_output` does not apply, so
