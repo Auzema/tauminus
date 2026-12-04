@@ -102,12 +102,31 @@ fn label(text: &str) -> Option<String> {
     ok.then(|| text.to_owned())
 }
 
-/// An absolute program path with no control character and no word break the commands could
-/// misread, 512 characters at most.
+/// Characters that reorder or hide text: bidirectional controls and zero-width marks.
+fn hides_text(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{061c}')
+}
+
+/// The path of a package manager, which becomes a word of a command shown and run as it is:
+/// absolute, ASCII letters, digits and `/ . _ + -` only, 512 characters at most. Nothing that
+/// can hide text, break a word or be read by a shell passes.
 fn program_path(text: &str) -> Option<String> {
     let ok = text.starts_with('/')
+        && text.len() <= 512
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'+' | b'-'));
+    ok.then(|| text.to_owned())
+}
+
+/// The path of a tmux found on the host. It is never run or shown as a command: no control,
+/// bidirectional or zero-width character, no space, 512 characters at most.
+fn found_path(text: &str) -> Option<String> {
+    let ok = text.starts_with('/')
         && text.chars().count() <= 512
-        && !text.chars().any(|c| c.is_control() || c.is_whitespace());
+        && !text
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || hides_text(c));
     ok.then(|| text.to_owned())
 }
 
@@ -159,7 +178,7 @@ impl Draft {
                 });
             }
             "tmux" => {
-                let path = program_path(a)?;
+                let path = found_path(a)?;
                 let owned = match b {
                     "owned" => true,
                     "manual" => false,
@@ -357,6 +376,11 @@ mod tests {
             format!("{base}uid\t2\t\n"),
             format!("{base}manager\tapt-get\trelative/path\n"),
             format!("{base}manager\tapt-get\t/a b/apt-get\n"),
+            format!("{base}manager\tapt-get\t/usr/bin/apt\u{202e}-get\n"),
+            format!("{base}manager\tapt-get\t/usr/bin/apt-g\u{e9}t\n"),
+            format!("{base}manager\tapt-get\t/usr/bin/$(id)\n"),
+            format!("{base}manager\tapt-get\t/usr/bin/a'b\n"),
+            format!("{base}tmux\t/usr/bin/tm\u{200b}ux\towned\n"),
             format!("{base}manager\tevil\t/usr/bin/evil\n"),
             format!("{base}tmux\t/usr/bin/tmux\tmaybe\n"),
             format!("{base}tmux\t/usr/bin/tm\u{1b}ux\towned\n"),

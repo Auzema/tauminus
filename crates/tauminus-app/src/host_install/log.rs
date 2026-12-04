@@ -253,10 +253,10 @@ mod tests {
     #[test]
     fn the_tail_starts_at_a_line_and_an_unfinished_line_ends_at_finish() {
         let mut ring = LogRing::default();
-        ring.push(b"one\ntwo\nthr");
+        ring.push(b"one\ntwo\nthree");
         assert_eq!(lines(&ring), ["one", "two"]);
-        assert_eq!(ring.finish().as_deref(), Some("thr"));
-        assert_eq!(ring.tail(5), ("thr\n".to_owned(), true));
+        assert_eq!(ring.finish().as_deref(), Some("three"));
+        assert_eq!(ring.tail(6), ("three\n".to_owned(), true));
         assert_eq!(ring.finish(), None);
     }
 }
