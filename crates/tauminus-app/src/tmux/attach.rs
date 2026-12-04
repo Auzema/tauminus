@@ -359,6 +359,50 @@ impl TmuxSessions {
         let probe = access
             .probe_tmux_session(&login.host, connection, &request.key, request.witness)
             .await?;
+        let (key, created) = (request.key.clone(), probe.created);
+        match self
+            .attach_probed(connection, login, request, probe, topology, sink)
+            .await
+        {
+            Err(
+                error @ (TmuxError::AttachUnavailable(_)
+                | TmuxError::Ended
+                | TmuxError::NotStarted
+                | TmuxError::Changed(Change::Mismatch)),
+            ) => {
+                // The client did not come up after a probe that found the
+                // session. Ask once more: only a server that is gone, or not
+                // the same, or a session that ended, is evidence of that.
+                // Anything the check cannot settle stays the plain failure
+                // and offers Try again.
+                match access
+                    .probe_tmux_session(&login.host, connection, &key, Some(created))
+                    .await
+                {
+                    Err(
+                        evidence @ TmuxError::Changed(
+                            Change::NotRunning
+                            | Change::Gone
+                            | Change::InstanceChanged
+                            | Change::WitnessChanged,
+                        ),
+                    ) => Err(evidence),
+                    _ => Err(error),
+                }
+            }
+            other => other,
+        }
+    }
+
+    async fn attach_probed(
+        &self,
+        connection: &Arc<dyn SshConnection>,
+        login: &Login,
+        request: AttachRequest,
+        probe: tauminus_domain::Probe,
+        topology: impl TopologySink,
+        sink: impl OutputSink,
+    ) -> Result<Attached, TmuxError> {
         let identity = TmuxSessionIdentity {
             key: request.key.clone(),
             created_seconds: probe.created,

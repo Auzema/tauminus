@@ -153,3 +153,39 @@ fn a_failure_after_a_create_keeps_the_identity_for_the_view() {
     assert!(created_of(&TmuxError::Unconfirmed).is_none());
     assert!(created_of(&TmuxError::NameTaken("x".into())).is_none());
 }
+
+#[test]
+fn what_the_host_proved_after_a_failed_attach_picks_the_code_and_so_the_action() {
+    use tauminus_app::ports::ConnectError;
+    // Evidence: New session is offered for these codes.
+    for (error, code) in [
+        (TmuxError::Changed(Change::NotRunning), ErrorCode::SessionGone),
+        (TmuxError::Changed(Change::Gone), ErrorCode::SessionGone),
+        (
+            TmuxError::Changed(Change::InstanceChanged),
+            ErrorCode::SessionChanged,
+        ),
+        (
+            TmuxError::Changed(Change::WitnessChanged),
+            ErrorCode::SessionChanged,
+        ),
+    ] {
+        let text = format!("{error:?}");
+        assert_eq!(CommandError::from(error).code, code, "{text}");
+    }
+    // Nothing proved: Try again only. A diagnostic, an ended client and a
+    // dropped link all stay ambiguous.
+    for error in [
+        TmuxError::AttachUnavailable("tmux did not attach the session.".into()),
+        TmuxError::Ended,
+        TmuxError::CheckFailed("The host could not be reached.".into()),
+        TmuxError::Connect(ConnectError::Cancelled),
+    ] {
+        let text = format!("{error:?}");
+        let code = CommandError::from(error).code;
+        assert!(
+            !matches!(code, ErrorCode::SessionGone | ErrorCode::SessionChanged),
+            "{text} became {code:?}"
+        );
+    }
+}

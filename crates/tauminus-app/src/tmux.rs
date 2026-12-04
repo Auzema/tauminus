@@ -55,7 +55,7 @@ use crate::session::{SessionError, SessionManager};
 pub(crate) const HIGH: usize = 1 << 20;
 pub(crate) const LOW: usize = 256 << 10;
 /// How long a reply to the app's own commands may take.
-const ANSWER: std::time::Duration = std::time::Duration::from_secs(15);
+const ANSWER: Duration = Duration::from_secs(15);
 /// Replies awaited past this means tmux stopped answering: the client ends.
 const MAX_PENDING: usize = 1 << 16;
 /// How long the client stays with no pane shown while windows remain in

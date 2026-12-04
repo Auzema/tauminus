@@ -345,6 +345,8 @@ struct HostState {
     garble_after_create: Option<(Option<u32>, String)>,
     /// Every client open fails as a dropped link does.
     drop_clients: bool,
+    /// The exec after the first client opened answers nonsense.
+    garble_next_probe_after_client: bool,
 }
 
 #[derive(Clone)]
@@ -360,6 +362,7 @@ impl Host {
             pty_says: None,
             garble_after_create: None,
             drop_clients: false,
+            garble_next_probe_after_client: false,
         })))
     }
 
@@ -645,6 +648,9 @@ impl Host {
         if let Some(hook) = state.before_attach.take() {
             hook(&mut state.server);
         }
+        if std::mem::take(&mut state.garble_next_probe_after_client) {
+            state.garble = Some((Some(0), "nonsense\n".to_owned()));
+        }
         state.server.run(args)
     }
 }
@@ -897,16 +903,73 @@ fn pty_rig() -> (Rig, SessionKey, u64) {
 }
 
 #[tokio::test]
-async fn a_server_that_exits_after_the_probe_is_a_failure_on_the_pty_path() {
-    let (rig, key, witness) = pty_rig();
-    // The probe sees the session. The server is gone before the client runs.
-    rig.host.state().before_attach = Some(Box::new(|s| s.running = false));
-    let result = rig.attach(&key, Some(witness)).await;
-    assert!(
-        matches!(result, Err(TmuxError::AttachUnavailable(_))),
-        "{result:?}"
-    );
-    assert!(!rig.tmuxes.is_open(&key), "the key is free for a retry");
+async fn a_failed_attach_is_classified_by_what_the_host_says_after_it() {
+    use Change::{Gone, InstanceChanged, NotRunning};
+    type Break = Box<dyn Fn(&Rig)>;
+    // Each case breaks something between the probe and the client, on the pty
+    // path (a split window) and on the control path.
+    let cases: Vec<(&str, Break, Option<Change>)> = vec![
+        (
+            "the server is gone",
+            Box::new(|r| r.host.state().before_attach = Some(Box::new(|s| s.running = false))),
+            Some(NotRunning),
+        ),
+        (
+            "the session ended",
+            Box::new(|r| r.host.state().before_attach = Some(Box::new(|s| s.sessions.clear()))),
+            Some(Gone),
+        ),
+        (
+            "another server answers",
+            Box::new(|r| r.host.state().before_attach = Some(Box::new(Server::restart))),
+            Some(InstanceChanged),
+        ),
+        (
+            "the client prints a diagnostic and the session is still there",
+            Box::new(|r| {
+                r.host.state().pty_says = Some(vec![b"server exited unexpectedly\n".to_vec()]);
+            }),
+            None,
+        ),
+        (
+            "the client fails and the check after it cannot be read",
+            Box::new(|r| {
+                r.host.state().before_attach = Some(Box::new(|s| s.running = false));
+                r.host.state().garble_next_probe_after_client = true;
+            }),
+            None,
+        ),
+    ];
+    for (point, break_it, expected) in cases {
+        for panes in [&[1_u32, 2][..], &[1][..]] {
+            // A one-pane window attaches in control mode, where only a
+            // vanished server shows (the model gives no diagnostic text).
+            if panes.len() == 1 && !matches!(expected, Some(NotRunning | Gone | InstanceChanged)) {
+                continue;
+            }
+            let mut server = Server::new("3.4");
+            let session = server.add("work", panes);
+            let (key, witness) = server.key(&session);
+            let rig = rig(server);
+            break_it(&rig);
+            let result = rig.attach(&key, Some(witness)).await;
+            match (&expected, &result) {
+                (Some(want), Err(TmuxError::Changed(got))) => {
+                    assert_eq!(
+                        std::mem::discriminant(want),
+                        std::mem::discriminant(got),
+                        "{point} {panes:?} {result:?}"
+                    );
+                }
+                (None, Err(TmuxError::AttachUnavailable(_))) => {}
+                _ => panic!("{point} {panes:?}: {result:?}"),
+            }
+            assert!(
+                !rig.tmuxes.is_open(&key),
+                "{point}: the key is free for a retry"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -1169,9 +1232,11 @@ async fn a_restart_between_the_probe_and_the_attach_attaches_nothing() {
             s.add("stranger", &[1]);
         }));
         let result = rig.attach(&key, Some(witness)).await;
+        // The guard failed, and the check after it names the cause: another
+        // server answers now.
         assert_eq!(
             changed(&result),
-            Some(Change::Mismatch),
+            Some(Change::InstanceChanged),
             "{windows:?}: {result:?}"
         );
         assert!(!rig.tmuxes.is_open(&key));
