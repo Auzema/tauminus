@@ -81,6 +81,8 @@ pub trait InstallRuns: Send + Sync + 'static {
     /// Adds or replaces several runs in one step: all of them or none. A new run's first write
     /// and the close of the interrupted run it supersedes go through here together.
     fn put_all(&self, runs: Vec<StoredRun>) -> BoxFuture<'_, Result<(), ()>>;
+    /// Removes every run of `host`, ended or not: the host was deleted.
+    fn delete_host(&self, host: &HostRef) -> BoxFuture<'_, Result<(), ()>>;
     /// Every run that is not ended, in the order they were first written (never by the clock). `Err` when the store cannot say.
     fn open(&self) -> BoxFuture<'_, Result<Vec<StoredRun>, ()>>;
 }

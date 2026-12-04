@@ -1280,3 +1280,24 @@ async fn a_retry_never_takes_an_entry_whose_close_is_still_in_the_queue() {
     assert_eq!(r.installs.status(&r.web).unknown_since_ms, None);
     run.abort();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_deleted_host_keeps_no_row_and_recovery_builds_no_slot_for_it() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.runs.rows) = vec![
+        stored(&r, "run-held", "b1", 5_000, RunPhase::Held),
+        stored(&r, "run-open", "b1", 6_000, RunPhase::AwaitingCheck),
+    ];
+    let before = restarted(&r);
+    before.recover().await;
+    assert_eq!(before.status(&r.web).phase, PhaseName::Held);
+    // The host is deleted.
+    before.forget(&r.web).await;
+    assert_eq!(before.status(&r.web).phase, PhaseName::Idle);
+    assert_eq!(r.runs.rows(), Vec::new());
+    // After a restart there is nothing to recover for it, and the host name can be used again.
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
+    assert!(after.slots_of(&r.web).is_none());
+}

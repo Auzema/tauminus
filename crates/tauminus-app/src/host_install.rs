@@ -738,6 +738,15 @@ impl HostInstalls {
         Ok(())
     }
 
+    /// The host was deleted: its slot goes (a watcher of it ends on its own), and so do its rows,
+    /// after everything queued before. Nothing of it is written again, because every write
+    /// starts from a slot.
+    pub async fn forget(&self, host: &HostRef) {
+        locked(&self.slots).remove(host);
+        let _ = machine::written(self.queue(Vec::new())).await;
+        let _ = self.runs.delete_host(host).await;
+    }
+
     /// Withdraws an offer, or asks a running install to stop. A stopping install holds the slot
     /// until the installer is confirmed gone, and ends interrupted: the package manager may have
     /// changed the host, so it is never reported as undone.

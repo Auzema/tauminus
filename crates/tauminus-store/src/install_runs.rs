@@ -156,6 +156,17 @@ impl InstallRuns for StateInstallRuns {
         })
     }
 
+    fn delete_host(&self, host: &HostRef) -> BoxFuture<'_, Result<(), ()>> {
+        let key = host_key(host);
+        Box::pin(async move {
+            self.state
+                .delete_install_runs(key)
+                .await
+                .map(drop)
+                .map_err(|_| ())
+        })
+    }
+
     fn open(&self) -> BoxFuture<'_, Result<Vec<StoredRun>, ()>> {
         Box::pin(async move {
             let rows = self.state.open_install_runs().await.map_err(|_| ())?;
@@ -284,5 +295,21 @@ mod tests {
         store.delete_install_runs("ssh:web".into()).await.unwrap();
         store.put_install_run(row).await.unwrap();
         assert_eq!(runs.open().await, Err(()));
+    }
+
+    #[tokio::test]
+    async fn the_rows_of_a_deleted_host_go_and_the_others_stay() {
+        let store = Arc::new(MemoryStateStore::default());
+        let runs = StateInstallRuns::new(Arc::clone(&store) as Arc<dyn StateStore>);
+        let mut other = run("b", RunPhase::Held);
+        other.record.host = HostRef::Saved(HostId::parse("db").unwrap());
+        runs.put(run("a", RunPhase::Held)).await.unwrap();
+        runs.put(other).await.unwrap();
+        runs.delete_host(&HostRef::Saved(HostId::parse("web").unwrap()))
+            .await
+            .unwrap();
+        let open = runs.open().await.unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].record.id, "b");
     }
 }

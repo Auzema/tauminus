@@ -635,6 +635,14 @@ impl InstallRuns for Runs {
         })
     }
 
+    fn delete_host(&self, host: &HostRef) -> BoxFuture<'_, Result<(), ()>> {
+        let host = host.clone();
+        Box::pin(async move {
+            locked(&self.rows).retain(|r| r.record.host != host);
+            Ok(())
+        })
+    }
+
     fn open(&self) -> BoxFuture<'_, Result<Vec<StoredRun>, ()>> {
         Box::pin(async move {
             if self.fail_open.load(Ordering::SeqCst) {
@@ -717,6 +725,13 @@ fn rig(facts: &str) -> Rig {
         bind,
         events: Arc::default(),
         web: HostRef::Saved(HostId::parse("web").unwrap()),
+    }
+}
+
+impl HostInstalls {
+    /// Whether the use case holds a slot for the host at all.
+    fn slots_of(&self, host: &HostRef) -> Option<()> {
+        locked(&self.slots).get(host).map(|_| ())
     }
 }
 
