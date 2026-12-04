@@ -57,6 +57,15 @@ class FakeTerminal implements PaneTerminal {
   }
 }
 
+/** A promise the test settles by hand. */
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function setup() {
   const terminals = new Map<string, FakeTerminal>();
   const workspace = new Workspace((paneId) => {
@@ -405,16 +414,14 @@ describe("Workspace panes", () => {
     for (let i = 0; i < MAX_PANES; i += 1) workspace.newTab(HOME_TERMINAL);
     const [first] = paneIds(workspace.getSnapshot().tabs[0]!.root);
     // The backend answers the close late: its permit is back only then.
-    let release: () => void = () => undefined;
-    terminals.get(first!)!.closed = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const late = deferred();
+    terminals.get(first!)!.closed = late.promise;
     const fresh = workspace.replacePane(first!, undefined);
     if (fresh === undefined) throw new Error("no pane");
     const replacement = terminals.get(fresh)!;
     await Promise.resolve();
     expect(replacement.opened).toBe(false);
-    release();
+    late.resolve();
     await vi.waitFor(() => expect(replacement.opened).toBe(true));
   });
 

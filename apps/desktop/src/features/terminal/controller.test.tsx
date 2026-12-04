@@ -67,6 +67,15 @@ class FakeSessions implements SessionClient {
   }
 }
 
+/** A promise the test settles by hand. */
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 const bytes = (length: number) => new Uint8Array(length).fill(0x61);
 const sshTo = (host: string): SessionSpec => ({
   kind: "ssh",
@@ -117,17 +126,13 @@ describe("TerminalController with TerminalView", () => {
         witness: 1,
       },
     });
-    let release: () => void = () => undefined;
-    controller.holdOpenUntil(
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    );
+    const late = deferred();
+    controller.holdOpenUntil(late.promise);
     await mount(controller);
     // The old session's permit is not back yet: nothing is opened.
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(sessions.opened).toHaveLength(0);
-    release();
+    late.resolve();
     await vi.waitFor(() => expect(sessions.opened).toHaveLength(1));
   });
 
