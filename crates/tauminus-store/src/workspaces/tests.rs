@@ -221,7 +221,65 @@ fn hostile_session_text_is_refused_by_the_reader_or_the_bound_never_opened() {
 }
 
 #[test]
-fn a_tree_saved_with_the_removed_tmux_transport_no_longer_reads() {
-    let text = r#"{"version":1,"tree":{"pane":{"kind":"host","host":"web","transport":"tmux"}}}"#;
-    assert!(JsonPaneTrees.decode(text).is_err());
+fn a_split_saved_with_the_removed_tmux_transport_keeps_its_siblings_and_ratios() {
+    // Bytes written by the build before the runtime tabs.
+    let old = r#"{"version":1,"tree":{"split":{"direction":"row","sizes":[25.0,50.0,25.0],"children":[
+        {"pane":{"kind":"local","folder":"/srv/api"}},
+        {"pane":{"kind":"host","host":"web","transport":"tmux"}},
+        {"split":{"direction":"column","sizes":[1.0,3.0],"children":[
+            {"pane":{"kind":"host","host":"db","transport":"ssh"}},
+            {"pane":{"kind":"host","host":"web","transport":"tmux"}}]}}]}}}"#;
+    let tree = JsonPaneTrees.decode(old).unwrap();
+    let unavailable = PaneTree::Pane(PaneLaunch::Unavailable {
+        label: "tmux session from an earlier version".into(),
+        reason: UnavailableReason::NotRestorable,
+    });
+    assert_eq!(
+        tree,
+        PaneTree::Split {
+            direction: Direction::Row,
+            sizes: vec![25.0, 50.0, 25.0],
+            children: vec![
+                PaneTree::Pane(PaneLaunch::Local {
+                    folder: Some("/srv/api".into())
+                }),
+                unavailable.clone(),
+                PaneTree::Split {
+                    direction: Direction::Column,
+                    sizes: vec![1.0, 3.0],
+                    children: vec![
+                        PaneTree::Pane(PaneLaunch::Host {
+                            host: "db".into(),
+                            transport: Transport::Ssh
+                        }),
+                        unavailable,
+                    ],
+                },
+            ],
+        }
+    );
+    // It saves again, and what it saves reads back the same and holds no
+    // tmux transport.
+    let text = JsonPaneTrees.encode(&tree);
+    assert!(!text.contains(r#""transport":"tmux""#), "{text}");
+    assert_eq!(JsonPaneTrees.decode(&text).unwrap(), tree);
+}
+
+#[test]
+fn a_legacy_workspace_with_a_tmux_pane_is_kept_with_its_siblings() {
+    let text = r#"[{"id":"ws-1","name":"Dev","tabs":[
+      {"kind":"split","direction":"row","sizes":[40,60],"children":[
+        {"kind":"pane","spec":{"kind":"tmux","hostId":"web","session":"work"}},
+        {"kind":"pane","spec":{"kind":"local"}}]}]}]"#;
+    let payload = parse_legacy_workspaces(text).unwrap();
+    assert!(payload.skipped.is_empty(), "{:?}", payload.skipped);
+    let LegacyTree::Split {
+        children, sizes, ..
+    } = &payload.workspaces[0].tabs[0]
+    else {
+        panic!("a split reads as a split");
+    };
+    assert_eq!(sizes, &[40.0, 60.0]);
+    assert_eq!(children[0], LegacyTree::Pane(LegacyPane::Tmux));
+    assert_eq!(children[1], LegacyTree::Pane(LegacyPane::Local));
 }

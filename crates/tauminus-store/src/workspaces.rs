@@ -60,6 +60,9 @@ enum TransportRecord {
     PlainSsh,
     Telnet,
     Mosh,
+    /// Written by builds before the runtime tabs. Read only: it becomes an
+    /// unavailable pane, never an attach, and is never written again.
+    Tmux,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -223,6 +226,15 @@ fn launch_from(launch: Launch) -> Result<PaneLaunch, String> {
                 TransportRecord::PlainSsh => Transport::PlainSsh,
                 TransportRecord::Telnet => Transport::Telnet,
                 TransportRecord::Mosh => Transport::Mosh,
+                // A pane that joined a tmux session by name. The name is not
+                // trusted and nothing attaches: the person attaches the
+                // session again by key.
+                TransportRecord::Tmux => {
+                    return Ok(PaneLaunch::Unavailable {
+                        label: tauminus_app::workspaces::TMUX_FROM_EARLIER.to_owned(),
+                        reason: UnavailableReason::NotRestorable,
+                    });
+                }
             },
         },
         Launch::Session {
@@ -419,6 +431,7 @@ fn legacy_pane(spec: &Value) -> Result<LegacyPane, String> {
             };
             Ok(LegacyPane::Ssh { endpoint })
         }
+        Some("tmux") => Ok(LegacyPane::Tmux),
         Some("serial") => legacy_serial(spec.get("port").unwrap_or(&Value::Null)),
         _ => Err("a pane opens something this build does not know".to_owned()),
     }
