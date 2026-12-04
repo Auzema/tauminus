@@ -400,7 +400,7 @@ async fn a_report_not_stored_survives_a_host_edit_and_a_restart_until_it_is_stor
     restarted.load().await.unwrap();
     assert_eq!(restarted.store.take_tmux_notice(), held);
     // Stored for good: the copy goes, and a later restart finds nothing.
-    restarted.store.mark_tmux_notice_stored();
+    restarted.store.mark_tmux_report_stored(u64::MAX);
     let again = dir.store();
     again.load().await.unwrap();
     assert_eq!(again.store.take_tmux_notice(), Vec::<TmuxLeftover>::new());

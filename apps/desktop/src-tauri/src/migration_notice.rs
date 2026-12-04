@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauminus_app::state::StateStore;
 use tauminus_domain::Inventory;
-use tauminus_store::{JsonHostStore, LeftoverOwner, TmuxLeftover};
+use tauminus_store::{JsonHostStore, LeftoverOwner, TmuxLeftover, TmuxReport};
 use tauri::State;
 
 use crate::hosts::Hosts;
@@ -27,46 +27,53 @@ use crate::settings::StateDb;
 /// the settings book leaves it alone (as it does `_import.legacy`).
 const ROW: &str = "_migration.tmux-join";
 
-/// What the store reported at startup, kept until the row holds it durably.
-/// A read only looks at it: it goes once the write succeeded, so a failed
-/// write leaves it for the next read, and the store keeps its own copy beside
-/// `hosts.json` for a restart in between.
+/// What the store reported at startup, with its generation, kept until a row
+/// of at least that generation is durable. A read only looks at it: it goes
+/// by generation, once the write succeeded, so a failed write leaves it for
+/// the next read, and a newer report that the store read since stays for its
+/// own notice. The store keeps its own copy beside `hosts.json` for a restart
+/// in between.
 #[derive(Default)]
 pub(crate) struct Pending {
-    items: Mutex<Vec<TmuxLeftover>>,
+    report: Mutex<Option<TmuxReport>>,
     store: Option<Arc<JsonHostStore>>,
 }
 
 impl Pending {
     pub(crate) fn new(store: Arc<JsonHostStore>) -> Self {
         Self {
-            items: Mutex::default(),
+            report: Mutex::default(),
             store: Some(store),
         }
     }
 
-    pub(crate) fn set(&self, leftovers: Vec<TmuxLeftover>) {
+    pub(crate) fn set(&self, report: Option<TmuxReport>) {
         *self
-            .items
+            .report
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = leftovers;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = report;
     }
 
-    fn peek(&self) -> Vec<TmuxLeftover> {
-        self.items
+    fn peek(&self) -> Option<TmuxReport> {
+        self.report
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
-    /// The row holds the report: drop it, here and beside the file.
-    fn stored(&self) {
-        self.items
+    /// A row of this generation or newer holds what was reported, durably:
+    /// let go of the report, here and beside the file, only up to it.
+    fn stored(&self, generation: u64) {
+        let mut report = self
+            .report
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if report.as_ref().is_some_and(|r| r.generation <= generation) {
+            *report = None;
+        }
+        drop(report);
         if let Some(store) = &self.store {
-            store.mark_tmux_notice_stored();
+            store.mark_tmux_report_stored(generation);
         }
     }
 }
@@ -75,6 +82,11 @@ impl Pending {
 #[serde(deny_unknown_fields)]
 struct Row {
     v: u32,
+    /// The generation of the report this row holds. A newer report replaces
+    /// the row; a report that is not newer leaves it, and a dismissed row of
+    /// the same report stays dismissed.
+    #[serde(default)]
+    generation: u64,
     state: RowState,
     items: Vec<Item>,
     /// How many more hosts and groups held a value than `items` lists.
@@ -223,46 +235,78 @@ fn group_hosts(inventory: &Inventory, id: &str) -> usize {
 /// The notice to show, or `None`. The first call after a load that dropped
 /// something writes the row, and later calls read it. A row already there
 /// wins over a new report.
-async fn show(
+/// What a read found: the words, and the generation a row now holds durably,
+/// which the report may be let go up to.
+struct Shown {
+    text: Option<String>,
+    stored: Option<u64>,
+}
+
+async fn show_report(
     store: &dyn StateStore,
     inventory: &Inventory,
-    reported: Vec<TmuxLeftover>,
-) -> Result<Option<String>, CommandError> {
+    reported: Option<&TmuxReport>,
+) -> Result<Shown, CommandError> {
     let failed = |e: tauminus_app::state::StateError| {
         CommandError::new(ErrorCode::StoreFailed, e.to_string())
     };
     let existing = store.setting(ROW.to_owned()).await.map_err(failed)?;
     let row = match existing.as_deref().map(serde_json::from_str::<Row>) {
         Some(Ok(row)) => row,
-        // A row this build cannot read is left as it is.
+        // A row this build cannot read is left as it is, and holds nothing of
+        // the report: it is not let go.
         Some(Err(_)) => {
             store.make_durable().await.map_err(failed)?;
-            return Ok(None);
+            return Ok(Shown {
+                text: None,
+                stored: None,
+            });
         }
-        None if reported.is_empty() => return Ok(None),
-        None => {
-            let (items, more) = items_of(reported);
-            let row = Row {
-                v: 1,
-                state: RowState::Pending,
-                items,
-                more,
-            };
-            store
-                .put_setting(ROW.to_owned(), encode(&row))
-                .await
-                .map_err(failed)?;
-            row
-        }
+        None => match reported {
+            None => {
+                return Ok(Shown {
+                    text: None,
+                    stored: None,
+                });
+            }
+            Some(report) => write_row(store, report).await?,
+        },
+    };
+    // A newer report than the row replaces it, dismissed or not: it is not
+    // what the row was dismissed for.
+    let row = match reported {
+        Some(report) if report.generation > row.generation => write_row(store, report).await?,
+        _ => row,
     };
     // The only other copy of what an old file held goes after this, so the
     // check runs on every read until it passes, not only on the read that
     // wrote the row: a write that was not made durable leaves the row behind.
     store.make_durable().await.map_err(failed)?;
+    let stored = reported.map(|_| row.generation);
     if row.state != RowState::Pending || row.v != 1 {
-        return Ok(None);
+        return Ok(Shown { text: None, stored });
     }
-    Ok(text_of(&row.items, row.more, inventory))
+    Ok(Shown {
+        text: text_of(&row.items, row.more, inventory),
+        stored,
+    })
+}
+
+/// Writes the row for `report`, pending. O(items).
+async fn write_row(store: &dyn StateStore, report: &TmuxReport) -> Result<Row, CommandError> {
+    let (items, more) = items_of(report.items.clone());
+    let row = Row {
+        v: 1,
+        generation: report.generation,
+        state: RowState::Pending,
+        items,
+        more,
+    };
+    store
+        .put_setting(ROW.to_owned(), encode(&row))
+        .await
+        .map_err(|e| CommandError::new(ErrorCode::StoreFailed, e.to_string()))?;
+    Ok(row)
 }
 
 /// Keeps the row but marks it dismissed, so the notice never shows again.
@@ -302,9 +346,13 @@ async fn read(
     inventory: &Inventory,
     pending: &Pending,
 ) -> Result<Option<String>, CommandError> {
-    let text = show(store, inventory, pending.peek()).await?;
-    pending.stored();
-    Ok(text)
+    let shown = show_report(store, inventory, pending.peek().as_ref()).await?;
+    // A row of this generation or newer holds the report durably: only now,
+    // and only up to it, is it let go.
+    if let Some(generation) = shown.stored {
+        pending.stored(generation);
+    }
+    Ok(shown.text)
 }
 
 /// Marks the notice dismissed for good.

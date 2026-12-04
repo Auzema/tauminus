@@ -6,6 +6,21 @@ use tauminus_domain::{Group, GroupId, Host, HostId, HostName, Label, Settings};
 
 use super::*;
 
+/// A read of `reported` as the first report (generation 1), for the words.
+async fn show(
+    store: &dyn StateStore,
+    inventory: &Inventory,
+    reported: Vec<TmuxLeftover>,
+) -> Result<Option<String>, CommandError> {
+    let report = (!reported.is_empty()).then_some(TmuxReport {
+        generation: 1,
+        items: reported,
+    });
+    show_report(store, inventory, report.as_ref())
+        .await
+        .map(|s| s.text)
+}
+
 fn host(id: &str, label: &str, group: Option<&str>) -> Host {
     let mut host = Host::new(
         HostId::parse(id).unwrap(),
@@ -177,7 +192,7 @@ async fn start(
     let store = Arc::new(JsonHostStore::new(folder.0.join("hosts.json")));
     let (inventory, version) = store.load().await.unwrap();
     let pending = Pending::new(Arc::clone(&store));
-    pending.set(store.take_tmux_notice());
+    pending.set(store.take_tmux_report());
     (store, pending, inventory, version)
 }
 
@@ -191,9 +206,13 @@ async fn a_failed_write_a_host_edit_and_a_restart_lose_neither_the_report_nor_th
 
     let (store, pending, inventory, version) = start(&folder).await;
     let held = pending.peek();
-    assert_eq!(held.len(), 2);
+    assert_eq!(held.as_ref().map(|r| r.items.len()), Some(2));
     // The write is not durable: the read fails, and the report stays.
-    assert!(show(&state, &inventory, pending.peek()).await.is_err());
+    assert!(
+        show_report(&state, &inventory, pending.peek().as_ref())
+            .await
+            .is_err()
+    );
     assert_eq!(pending.peek(), held);
     // A host edit saves the current format, without the old fields.
     store.save(&inventory, version).await.unwrap();
@@ -205,18 +224,19 @@ async fn a_failed_write_a_host_edit_and_a_restart_lose_neither_the_report_nor_th
     assert_eq!(restarted.peek(), held);
     // The disk works again: the notice shows, with every value in it.
     state.fail_make_durable(false);
-    let text = show(&state, &inventory, restarted.peek())
+    let text = show_report(&state, &inventory, restarted.peek().as_ref())
         .await
         .unwrap()
+        .text
         .expect("the notice");
     assert!(
         text.contains("(session work)") && text.contains("(session ops)"),
         "{text}"
     );
-    restarted.stored();
+    restarted.stored(held.as_ref().unwrap().generation);
     // Stored for good: the next restart finds nothing to report.
     let (_, after, _, _) = start(&folder).await;
-    assert_eq!(after.peek(), Vec::<TmuxLeftover>::new());
+    assert_eq!(after.peek(), None);
 }
 
 #[tokio::test]
@@ -289,7 +309,7 @@ async fn the_report_is_let_go_only_after_a_read_whose_durability_check_passed() 
     state.fail_make_durable(false);
     let text = read(&state, &inventory, &pending).await.unwrap();
     assert!(text.is_some_and(|t| t.contains("(session ops)")));
-    assert_eq!(pending.peek(), Vec::<TmuxLeftover>::new());
+    assert_eq!(pending.peek(), None);
     assert!(!sidecar.exists());
     // Reading again changes nothing.
     assert!(read(&state, &inventory, &pending).await.unwrap().is_some());
@@ -364,10 +384,10 @@ async fn an_inventory_with_nothing_but_off_entries_needs_no_notice_and_releases_
     .unwrap();
     let state = MemoryStateStore::new();
     let (_, pending, inventory, _) = start(&folder).await;
-    assert_eq!(pending.peek().len(), 2);
+    assert_eq!(pending.peek().map(|r| r.items.len()), Some(2));
     assert_eq!(read(&state, &inventory, &pending).await.unwrap(), None);
     // Released, with a row that says nothing and stays out of the way.
-    assert_eq!(pending.peek(), Vec::<TmuxLeftover>::new());
+    assert_eq!(pending.peek(), None);
     let row: Row =
         serde_json::from_str(&state.setting(ROW.to_owned()).await.unwrap().unwrap()).unwrap();
     assert_eq!((row.items.len(), row.more), (0, 0));
@@ -375,5 +395,209 @@ async fn an_inventory_with_nothing_but_off_entries_needs_no_notice_and_releases_
     // nothing changes, and the report is released again.
     let (_, after, inventory, _) = start(&folder).await;
     assert_eq!(read(&state, &inventory, &after).await.unwrap(), None);
-    assert_eq!(after.peek(), Vec::<TmuxLeftover>::new());
+    assert_eq!(after.peek(), None);
+}
+
+/// One app process: its store, the report it took at start, and what it
+/// loaded of the host file.
+struct Process {
+    store: Arc<JsonHostStore>,
+    pending: Pending,
+    inventory: Inventory,
+    version: tauminus_app::ports::StoreVersion,
+}
+
+impl Process {
+    async fn start(folder: &Folder, clock: &'static std::sync::atomic::AtomicU64) -> Self {
+        use tauminus_app::ports::HostStore as _;
+        let store = Arc::new(
+            JsonHostStore::new(folder.0.join("hosts.json"))
+                .with_clock(move || clock.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1),
+        );
+        let (inventory, version) = store.load().await.unwrap();
+        let pending = Pending::new(Arc::clone(&store));
+        pending.set(store.take_tmux_report());
+        Self {
+            store,
+            pending,
+            inventory,
+            version,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    SaveA,
+    SaveAFailsAfterTheSidecar,
+    ReloadA,
+    PersistA,
+    SaveB,
+    SaveBFailsAfterTheSidecar,
+    /// B dies and a new process starts in its place: what it held in memory
+    /// is gone, and what it left beside the file is all there is.
+    RestartB,
+    DatabaseUp,
+}
+
+const STEPS: [Step; 8] = [
+    Step::SaveA,
+    Step::SaveAFailsAfterTheSidecar,
+    Step::ReloadA,
+    Step::PersistA,
+    Step::SaveB,
+    Step::SaveBFailsAfterTheSidecar,
+    Step::RestartB,
+    Step::DatabaseUp,
+];
+
+/// A sequence of steps over two processes and a notice database, checked
+/// against the rule that decides ownership: the newest generation's report is
+/// never lost, and never let go before a row of at least its generation is
+/// durable.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of steps and the rule after each"
+)]
+async fn run_sequence(steps: &[Step], clock: &'static std::sync::atomic::AtomicU64) {
+    use tauminus_app::ports::HostStore as _;
+    let folder = Folder::new();
+    let path = folder.0.join("hosts.json");
+    let legacy = |name: &str| {
+        format!(
+            r#"{{"version": 15, "groups": [], "hosts": [{{"id": "h", "label": "h", "address": "h.test", "settings": {{"tmux": "{name}"}}}}]}}"#
+        )
+    };
+    // Process A read the older file; the file then changed to newer values and
+    // process B read those: B holds the newest generation.
+    std::fs::write(&path, legacy("older")).unwrap();
+    let mut a = Process::start(&folder, clock).await;
+    std::fs::write(&path, legacy("newer")).unwrap();
+    let mut b = Process::start(&folder, clock).await;
+    let newest = b.pending.peek().expect("b read the newer file").generation;
+    assert!(a.pending.peek().unwrap().generation < newest);
+    // The database is down until a step brings it up.
+    let db = MemoryStateStore::new();
+    db.fail_make_durable(true);
+    let mut up = false;
+    let label = format!("{steps:?}");
+    for step in steps {
+        match step {
+            Step::SaveA => {
+                if let Ok(next) = a.store.save(&a.inventory, a.version).await {
+                    a.version = next;
+                }
+            }
+            Step::SaveAFailsAfterTheSidecar => {
+                a.store.fail_host_write_after_sidecar(true);
+                let _ = a.store.save(&a.inventory, a.version).await;
+                a.store.fail_host_write_after_sidecar(false);
+            }
+            Step::ReloadA => {
+                let (inventory, version) = a.store.load().await.unwrap();
+                (a.inventory, a.version) = (inventory, version);
+            }
+            Step::SaveB => {
+                if let Ok(next) = b.store.save(&b.inventory, b.version).await {
+                    b.version = next;
+                }
+            }
+            Step::SaveBFailsAfterTheSidecar => {
+                b.store.fail_host_write_after_sidecar(true);
+                let _ = b.store.save(&b.inventory, b.version).await;
+                b.store.fail_host_write_after_sidecar(false);
+            }
+            Step::RestartB => b = Process::start(&folder, clock).await,
+            Step::PersistA => {
+                let who = &a;
+                let held = who.pending.peek();
+                let result = read(&db, &who.inventory, &who.pending).await;
+                if let (Ok(_), Some(held)) = (&result, held) {
+                    // Let go only against a durable row of at least that generation.
+                    let row: Row = serde_json::from_str(
+                        &db.setting(ROW.to_owned()).await.unwrap().expect("a row"),
+                    )
+                    .unwrap();
+                    assert!(
+                        row.generation >= held.generation,
+                        "{label}: acknowledged generation {} against a row of {}",
+                        held.generation,
+                        row.generation
+                    );
+                    assert!(up, "{label}: a read passed with the database down");
+                }
+            }
+            Step::DatabaseUp => {
+                db.fail_make_durable(false);
+                up = true;
+            }
+        }
+        // The newest report is somewhere: in the row, beside the file, or in
+        // a process that holds it. It is never nowhere.
+        let row_generation = db
+            .setting(ROW.to_owned())
+            .await
+            .unwrap()
+            .and_then(|text| serde_json::from_str::<Row>(&text).ok())
+            .map(|row| row.generation);
+        let held = row_generation.is_some_and(|g| g >= newest)
+            || a.store.sidecar_generation().is_some_and(|g| g >= newest)
+            || a.store.unstored_generation().is_some_and(|g| g >= newest)
+            || b.store.unstored_generation().is_some_and(|g| g >= newest);
+        // Until some process saves the host file, the old file itself still
+        // holds the settings, and any process that reads it makes a newer report.
+        let file_still_old = std::fs::read_to_string(&path).is_ok_and(|t| t.contains("\"tmux\""));
+        assert!(
+            held || file_still_old,
+            "{label}: the newest report is lost after {step:?}"
+        );
+    }
+    // A restart with the notice database unavailable finds the newest report,
+    // or the row already holds it.
+    let restarted = Process::start(&folder, clock).await;
+    let row_generation = db
+        .setting(ROW.to_owned())
+        .await
+        .unwrap()
+        .and_then(|text| serde_json::from_str::<Row>(&text).ok())
+        .map(|row| row.generation);
+    let found = restarted.pending.peek().map(|r| r.generation);
+    let covered = row_generation.is_some_and(|g| g >= newest)
+        || found.is_some_and(|g| g >= newest)
+        || a.store.unstored_generation().is_some_and(|g| g >= newest)
+        || b.store.unstored_generation().is_some_and(|g| g >= newest);
+    assert!(
+        covered,
+        "{label}: a restart finds neither the newest report nor a row for it"
+    );
+}
+
+#[tokio::test]
+async fn every_sequence_of_five_steps_keeps_the_newest_report_and_acknowledges_it_only_when_durable()
+ {
+    use std::sync::atomic::AtomicU64;
+    static CLOCK: AtomicU64 = AtomicU64::new(100);
+    // All sequences of one to five steps over the eight steps.
+    let mut frontier: Vec<Vec<Step>> = vec![vec![]];
+    let mut checked = 0_usize;
+    // Five by default; a shorter run for a quick look.
+    let depth: u32 = std::env::var("TAUMINUS_MODEL_DEPTH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
+    for _length in 1..=depth {
+        let mut next = Vec::new();
+        for prefix in &frontier {
+            for step in STEPS {
+                let mut sequence = prefix.clone();
+                sequence.push(step);
+                // oxlint-disable-next-line no-await-in-loop -- one sequence at a time
+                run_sequence(&sequence, &CLOCK).await;
+                checked += 1;
+                next.push(sequence);
+            }
+        }
+        frontier = next;
+    }
+    assert_eq!(checked, (1..=depth).map(|n| 8_usize.pow(n)).sum::<usize>());
 }
