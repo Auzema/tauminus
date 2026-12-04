@@ -84,9 +84,27 @@ pub(super) struct LogRing {
     cut: bool,
 }
 
-/// Characters that reorder or hide text: bidirectional controls and zero-width marks.
-fn hides_text(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{061c}')
+/// Characters that reorder, hide or fake text: bidirectional controls, zero-width and invisible
+/// marks, the line and paragraph separators, the soft hyphen, the interlinear annotation marks,
+/// the tag characters and the filler characters that draw as blanks.
+pub(super) fn hides_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 /// One line as text a view may show. A carriage return overwrites what came before it, as in a
@@ -345,5 +363,28 @@ mod tests {
         let mut marker = PidMarker::default();
         assert_eq!(marker.feed(b"done"), b"");
         assert_eq!(marker.flush(), b"done");
+    }
+
+    #[test]
+    fn invisible_and_separator_characters_never_survive() {
+        for hidden in [
+            '\u{2028}',
+            '\u{2029}',
+            '\u{e0041}',
+            '\u{e007f}',
+            '\u{00ad}',
+            '\u{3164}',
+            '\u{2800}',
+            '\u{fff9}',
+            '\u{fffa}',
+            '\u{fffb}',
+            '\u{180e}',
+            '\u{ffa0}',
+            '\u{2064}',
+        ] {
+            let mut ring = LogRing::default();
+            let done = ring.push(format!("a{hidden}b\n").as_bytes());
+            assert_eq!(done, vec!["ab".to_owned()], "{:04x}", u32::from(hidden));
+        }
     }
 }

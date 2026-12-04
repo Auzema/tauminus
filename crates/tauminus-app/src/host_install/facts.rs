@@ -271,10 +271,7 @@ fn label(text: &str) -> Option<String> {
     ok.then(|| text.to_owned())
 }
 
-/// Characters that reorder or hide text: bidirectional controls and zero-width marks.
-fn hides_text(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{061c}')
-}
+use super::log::hides_text;
 
 /// The path of a package manager, which becomes a word of a command shown and run as it is:
 /// absolute, ASCII letters, digits and `/ . _ + -` only, 512 characters at most. Nothing that
