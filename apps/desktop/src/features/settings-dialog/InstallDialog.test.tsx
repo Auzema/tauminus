@@ -8,6 +8,7 @@ import { render } from "vitest-browser-react";
 import "@/design/tokens.css";
 import "@/design/primitives.css";
 import { FakeInstalls } from "@/ipc/fake-install.ts";
+import type { InstallClient } from "@/ipc/index.ts";
 
 import { InstallDialog, STILL_RUNNING_MS } from "./InstallDialog.tsx";
 
@@ -192,5 +193,55 @@ describe("InstallDialog", () => {
     await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
     await userEvent.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a held host held: the note shows, nothing offers a retry, and the end frees it", async () => {
+    const installs = new FakeInstalls();
+    const plan = await installs.plan("h1", "tmux");
+    if (plan.kind !== "offered") throw new Error("expected an offer");
+    const base = await installs.status("h1");
+    let phase = "held";
+    const client: InstallClient = {
+      plan: (host, runtime) => installs.plan(host, runtime),
+      run: (host, id, name, on) => installs.run(host, id, name, on),
+      cancel: (host) => installs.cancel(host),
+      dismiss: (host) => installs.dismiss(host),
+      status: () =>
+        Promise.resolve(
+          phase === "held"
+            ? {
+                ...base,
+                phase: "held",
+                note: "This host stays locked for installs until the installer is confirmed gone.",
+              }
+            : {
+                ...base,
+                phase: "ended",
+                outcome: {
+                  kind: "interrupted",
+                  message: "The install was cancelled.",
+                  retry: true,
+                  exit: null,
+                  version: null,
+                },
+              },
+        ),
+    };
+    void render(
+      <InstallDialog
+        client={client}
+        host="h1"
+        label="dev-box"
+        runtime="tmux"
+        onClose={() => undefined}
+        onEnded={() => undefined}
+      />,
+    );
+    await expect.element(page.getByText(/stays locked for installs/)).toBeVisible();
+    expect(page.getByRole("button", { name: "Retry" }).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
+    phase = "ended";
+    await expect.element(page.getByText("The install was cancelled.")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Retry" })).toBeVisible();
   });
 });

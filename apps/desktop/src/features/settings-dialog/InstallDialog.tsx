@@ -25,6 +25,7 @@ type View =
   | { step: "refused"; refusal: RefusalView }
   | { step: "review"; plan: InstallPlanView }
   | { step: "running"; plan: InstallPlanView | null; index: number; total: number; command: string }
+  | { step: "holding"; note: string; held: boolean }
   | { step: "ended"; status: InstallStatusView }
   | { step: "failed"; message: string };
 
@@ -43,6 +44,9 @@ function viewOf(status: InstallStatusView): View {
       total: status.step?.total ?? 0,
       command: status.plan?.commands[(status.step?.index ?? 1) - 1] ?? "",
     };
+  }
+  if (status.phase === "stopping" || status.phase === "held") {
+    return { step: "holding", note: status.note ?? "", held: status.phase === "held" };
   }
   if (status.phase === "ended") return { step: "ended", status };
   return { step: "loading" };
@@ -132,7 +136,7 @@ export function InstallDialog({
   }, [client, host, plan]);
 
   // A dialog reopened on a run it did not start has no event stream: it asks for the state.
-  const running = view.step === "running";
+  const running = view.step === "running" || view.step === "holding";
   const started = useRef(false);
   useEffect(() => {
     if (!running || started.current) return undefined;
@@ -144,6 +148,8 @@ export function InstallDialog({
           if (status.phase === "ended") {
             setView(viewOf(status));
             onEndedRef.current();
+          } else if (status.phase === "stopping" || status.phase === "held") {
+            setView(viewOf(status));
           }
         },
         () => undefined,
@@ -184,7 +190,8 @@ export function InstallDialog({
         started.current = false;
         if (reply.kind === "ended") {
           setLog(reply.status.log.split("\n").filter(Boolean).slice(-LOG_LINES));
-          setView({ step: "ended", status: reply.status });
+          const shown = viewOf(reply.status);
+          setView(shown.step === "loading" ? { step: "ended", status: reply.status } : shown);
         } else {
           setView({ step: "refused", refusal: reply.refusal });
         }
@@ -245,8 +252,16 @@ export function InstallDialog({
           <Review plan={view.plan} typed={typed} onTyped={setTyped} />
         ) : null}
         {view.step === "running" ? <Running view={view} quiet={quiet} /> : null}
+        {view.step === "holding" ? (
+          view.held ? (
+            <p role="alert">{view.note}</p>
+          ) : (
+            <output>{view.note}</output>
+          )
+        ) : null}
         {view.step === "ended" ? <Ended status={view.status} /> : null}
-        {log.length > 0 && (view.step === "running" || view.step === "ended") ? (
+        {log.length > 0 &&
+        (view.step === "running" || view.step === "holding" || view.step === "ended") ? (
           <details className="mt-3">
             <summary>Log</summary>
             <pre
@@ -390,6 +405,9 @@ function Footer({
         </Button>
       </>
     );
+  }
+  if (view.step === "holding") {
+    return <Button onClick={onClose}>Hide</Button>;
   }
   if (view.step === "running") {
     return (
