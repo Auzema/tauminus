@@ -427,13 +427,21 @@ impl HostInstalls {
                 why,
             });
         }
-        let gone = adapter_confirmed || self.confirm_gone(host).await;
+        // The binding the run was claimed under, as the slot remembers it. No slot, or a slot of
+        // another plan, leaves nothing to confirm against: the checks read it as not gone.
+        let binding = self.held_binding(host, plan);
+        let gone = adapter_confirmed
+            || match &binding {
+                Some(binding) => self.confirm_gone(host, binding).await,
+                None => false,
+            };
         self.apply_settled(host, plan, gone);
-        if !gone {
+        // A slot that is gone has nothing to watch.
+        if let (false, Some(binding)) = (gone, binding) {
             let installs = Arc::clone(self);
             let host = host.clone();
             let plan = plan.clone();
-            tokio::spawn(async move { installs.watch_held(&host, &plan).await });
+            tokio::spawn(async move { installs.watch_held(&host, &plan, binding).await });
         }
     }
 
@@ -450,11 +458,34 @@ impl HostInstalls {
         }
     }
 
-    /// One check that no package manager is running on the host, through a fresh lease.
-    async fn installer_gone(&self, host: &HostRef) -> bool {
+    /// The binding of the run a held slot stands for: the endpoint it was claimed under. `None`
+    /// when the slot holds no run of `plan`.
+    fn held_binding(&self, host: &HostRef, plan: &PlanId) -> Option<Binding> {
+        locked(&self.slots)
+            .get(host)
+            .and_then(|slot| match &slot.phase {
+                Phase::Running { plan: p, binding }
+                | Phase::Stopping {
+                    plan: p, binding, ..
+                }
+                | Phase::Unconfirmed {
+                    plan: p, binding, ..
+                } if p == plan => Some(binding.clone()),
+                _ => None,
+            })
+    }
+
+    /// One check that no package manager is running where the run was: through a fresh lease
+    /// for the run's own `binding`. A lease for another endpoint (the saved host was edited to
+    /// point elsewhere), no lease, and a binding that changed while the check ran all read as
+    /// not gone, so an idle answer from another machine never frees the slot.
+    async fn installer_gone(&self, host: &HostRef, binding: &Binding) -> bool {
         let Ok(lease) = self.leases.lease(host).await else {
             return false;
         };
+        if lease.binding != *binding {
+            return false;
+        }
         let mut idle = crate::ports::ExecRequest::new(vec![
             "sh".to_owned(),
             "-c".to_owned(),
@@ -463,18 +494,23 @@ impl HostInstalls {
         idle.max_output = 64;
         idle.timeout = IDLE_TIMEOUT;
         idle.live_only = true;
-        match tokio::time::timeout(IDLE_TIMEOUT, lease.exec.run(host, idle)).await {
+        let idle = match tokio::time::timeout(IDLE_TIMEOUT, lease.exec.run(host, idle)).await {
             Ok(Ok(output)) if output.code == Some(0) && !output.truncated => {
                 facts::parse_idle(&output.stdout) == Some(true)
             }
             _ => false,
-        }
+        };
+        // The answer counts only if the host still points where the run was when it ends.
+        idle && self
+            .preflight
+            .binding_is_current(host, binding.as_deref())
+            .await
     }
 
-    async fn confirm_gone(&self, host: &HostRef) -> bool {
+    async fn confirm_gone(&self, host: &HostRef, binding: &Binding) -> bool {
         let until = tokio::time::Instant::now() + CONFIRM_BOUND;
         loop {
-            if self.installer_gone(host).await {
+            if self.installer_gone(host, binding).await {
                 return true;
             }
             if tokio::time::Instant::now() + CONFIRM_EVERY > until {
@@ -486,7 +522,7 @@ impl HostInstalls {
 
     /// Keeps checking a held slot until the installer is gone. It ends with the app: a restart
     /// starts with no held slot, which is the other way out.
-    async fn watch_held(&self, host: &HostRef, plan: &PlanId) {
+    async fn watch_held(&self, host: &HostRef, plan: &PlanId, binding: Binding) {
         loop {
             tokio::time::sleep(WATCH_EVERY).await;
             let held = locked(&self.slots).get(host).is_some_and(
@@ -495,7 +531,7 @@ impl HostInstalls {
             if !held {
                 return;
             }
-            if self.installer_gone(host).await {
+            if self.installer_gone(host, &binding).await {
                 self.apply_settled(host, plan, true);
                 return;
             }

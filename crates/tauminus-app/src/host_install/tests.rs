@@ -62,6 +62,8 @@ struct Host {
     spawn_first: AtomicBool,
     /// The fake reports a stop as confirmed, as an adapter that saw the exit does.
     confirm_stops: AtomicBool,
+    /// Runs while the check for a running package manager is answered.
+    on_idle: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Runs while the runtimes group of a check is answered.
     on_runtimes: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// While set, a stoppable call waits for this gate before its dispatch check, as an SSH
@@ -83,6 +85,7 @@ impl Host {
             idle: Mutex::default(),
             on_facts: Mutex::new(None),
             on_runtimes: Mutex::new(None),
+            on_idle: Mutex::new(None),
             spawn_first: AtomicBool::new(false),
             confirm_stops: AtomicBool::new(false),
             open_gate: Mutex::new(None),
@@ -101,6 +104,10 @@ impl Host {
 
     fn during_facts(&self, hook: impl Fn() + Send + Sync + 'static) {
         *locked(&self.on_facts) = Some(Arc::new(hook));
+    }
+
+    fn during_idle(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *locked(&self.on_idle) = Some(Arc::new(hook));
     }
 
     fn during_runtimes(&self, hook: impl Fn() + Send + Sync + 'static) {
@@ -206,6 +213,10 @@ impl Host {
                 Ok(done(0, &locked(&self.facts).clone()))
             }
             Seen::Idle => {
+                let hook = locked(&self.on_idle).clone();
+                if let Some(hook) = hook {
+                    hook();
+                }
                 let reply = locked(&self.idle).pop_front().unwrap_or("idle");
                 Ok(done(0, &format!("{reply}\n")))
             }
