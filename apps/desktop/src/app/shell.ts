@@ -2503,8 +2503,9 @@ export class AppShell {
    * and session stays, and so do the open branches of the tree. Both panel
    * widths are written for this device whatever the panels show, so Reset
    * again retries a write that failed. A toast says what was reset once both
-   * are stored, or that a restart would bring the old sizes back. O(n) in
-   * the panes of all tabs.
+   * are stored, or that a restart would bring the old sizes back. A panel
+   * changed before the writes end wins, and the toast is left out: it would
+   * describe sizes the panels no longer have. O(n) in the panes of all tabs.
    */
   async resetLayout(): Promise<void> {
     this.#sidebarTouched = true;
@@ -2520,6 +2521,14 @@ export class AppShell {
       this.#saveSidebar(DEFAULT_SIDEBAR),
       this.#saveInspector(INSPECTOR_WIDTH),
     ]);
+    // A later change replaced a default before it was written, and its own
+    // save says if it fails.
+    const { sidebar, inspectorWidth } = this.#state;
+    const moved =
+      sidebar.form !== DEFAULT_SIDEBAR.form ||
+      sidebar.width !== DEFAULT_SIDEBAR.width ||
+      inspectorWidth !== INSPECTOR_WIDTH;
+    if (moved) return;
     this.#toast(
       saved.every(Boolean)
         ? "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open."
