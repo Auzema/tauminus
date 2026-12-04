@@ -585,6 +585,12 @@ export const commands = {
 	 *  names (its override, else the App value, else the default).
 	 */
 	settingsList: (host: string | null) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_list", { host })),
+	/**
+	 *  Every override that hosts hold, in one call: what a terminal needs to
+	 *  resolve a setting for its own host (spec 22.2-R1). A host with no override
+	 *  is absent, and a value that no longer fits its setting is left out.
+	 */
+	settingsOverrides: () => typedError<HostOverridesView[], CommandError>(__TAURI_INVOKE("settings_overrides")),
 	/**  Sets a value in the App scope. A device setting is kept on this device. */
 	settingsSet: (id: string, value: SettingValueSpec) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_set", { id, value })),
 	/**
@@ -1248,6 +1254,12 @@ export type HostMoveTarget = { kind: "afterLocal" } | { kind: "before"; id: stri
 
 export type HostOpenKind = "shell" | "tmux";
 
+/**  The overrides one host holds, for the readers that resolve a value per host. */
+export type HostOverridesView = {
+	host: string,
+	values: OverrideView[],
+};
+
 export type HostView = {
 	id: string,
 	label: string,
@@ -1450,6 +1462,12 @@ export type OpenBranchesSpec = {
 	hostsOpen: boolean,
 	projectsOpen: boolean,
 	flipped: TreeNodeSpec[],
+};
+
+/**  One override a host holds. */
+export type OverrideView = {
+	id: string,
+	value: SettingValueSpec,
 };
 
 /**

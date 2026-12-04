@@ -146,6 +146,22 @@ pub(crate) struct SettingView {
     pub(crate) source: SettingSourceSpec,
 }
 
+/// One override a host holds.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverrideView {
+    pub(crate) id: String,
+    pub(crate) value: SettingValueSpec,
+}
+
+/// The overrides one host holds, for the readers that resolve a value per host.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostOverridesView {
+    pub(crate) host: String,
+    pub(crate) values: Vec<OverrideView>,
+}
+
 /// The answer to waiting for a change that was still being saved.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -292,6 +308,32 @@ pub(crate) async fn settings_list(
     let book = settings.book()?;
     let host = host.as_deref().map(host_id).transpose()?;
     Ok(list_for(book, host.as_ref()))
+}
+
+/// Every override that hosts hold, in one call: what a terminal needs to
+/// resolve a setting for its own host (spec 22.2-R1). A host with no override
+/// is absent, and a value that no longer fits its setting is left out.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn settings_overrides(
+    settings: State<'_, Settings>,
+) -> Result<Vec<HostOverridesView>, CommandError> {
+    Ok(settings
+        .book()?
+        .overrides()
+        .into_iter()
+        .map(|held| HostOverridesView {
+            host: held.host.as_str().to_owned(),
+            values: held
+                .values
+                .iter()
+                .map(|(id, value)| OverrideView {
+                    id: (*id).to_owned(),
+                    value: to_spec(value),
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 /// Waits up to 30 s for the change that was still being saved when its

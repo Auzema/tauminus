@@ -1439,3 +1439,37 @@ async fn only_the_host_flagged_settings_take_an_override() {
         );
     }
 }
+
+#[tokio::test]
+async fn overrides_lists_each_host_override_that_reads_back_and_nothing_else() {
+    let file = Arc::new(MemorySettingsStore::new());
+    let mut doc = SettingsDoc::default();
+    let mut a = BTreeMap::new();
+    a.insert("terminal.bell".to_owned(), Value::Text("off".into()));
+    a.insert("terminal.scrollback".to_owned(), Value::Int(2_000));
+    // Too small, and a setting that takes no override: both stay in the
+    // file but never show as an override.
+    a.insert("connections.timeout".to_owned(), Value::Int(1));
+    a.insert("terminal.size".to_owned(), Value::Int(12));
+    a.insert("future.setting".to_owned(), Value::Bool(true));
+    doc.hosts.insert(host("a"), a);
+    doc.hosts.insert(
+        host("empty"),
+        std::iter::once(("terminal.size".to_owned(), Value::Int(12))).collect(),
+    );
+    file.change_elsewhere(doc);
+    let state = Arc::new(MemoryStateStore::new());
+    let book = SettingsBook::open(Registry::builtin(), file, state)
+        .await
+        .unwrap();
+    let held = book.overrides();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].host, host("a"));
+    assert_eq!(
+        held[0].values,
+        [
+            ("terminal.bell", Value::Text("off".into())),
+            ("terminal.scrollback", Value::Int(2_000)),
+        ]
+    );
+}

@@ -108,6 +108,13 @@ pub struct SettingEntry {
     pub source: ValueSource,
 }
 
+/// The overrides one host holds, by setting id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostOverrides {
+    pub host: HostId,
+    pub values: Vec<(&'static str, Value)>,
+}
+
 /// A legacy webview key and the text it held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LegacyEntry {
@@ -328,6 +335,32 @@ impl Core {
                     value,
                     source,
                 }
+            })
+            .collect()
+    }
+
+    /// Every host override that reads back, by host. A value that no longer
+    /// fits its setting is left out, as `get` leaves it out. O(v) for v
+    /// stored values; never waits for a write.
+    fn overrides(&self) -> Vec<HostOverrides> {
+        let inner = self.read_inner();
+        inner
+            .doc
+            .hosts
+            .iter()
+            .filter_map(|(host, record)| {
+                let values: Vec<(&'static str, Value)> = record
+                    .iter()
+                    .filter_map(|(id, value)| {
+                        let def = self.registry.get(id)?;
+                        (def.host && def.kind.check(def.id, value).is_ok())
+                            .then(|| (def.id, value.clone()))
+                    })
+                    .collect();
+                (!values.is_empty()).then(|| HostOverrides {
+                    host: host.clone(),
+                    values,
+                })
             })
             .collect()
     }
@@ -794,6 +827,13 @@ impl SettingsBook {
     /// for a write.
     pub fn entries(&self, host: Option<&HostId>) -> Vec<SettingEntry> {
         self.core.entries(host)
+    }
+
+    /// Every host override that reads back, so a window can read them all in
+    /// one call. O(v) for v stored values (at most 512 per host); never waits
+    /// for a write.
+    pub fn overrides(&self) -> Vec<HostOverrides> {
+        self.core.overrides()
     }
 
     /// Runs one mutation. Its store calls run on a spawned task that owns the

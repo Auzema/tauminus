@@ -166,6 +166,7 @@
     "allow-sync-review-accept",
     "allow-sync-choose-folder",
     "allow-settings-list",
+    "allow-settings-overrides",
     "allow-settings-set",
     "allow-settings-set-if",
     "allow-settings-reset",
