@@ -407,6 +407,38 @@ async fn a_report_not_stored_survives_a_host_edit_and_a_restart_until_it_is_stor
 }
 
 #[tokio::test]
+async fn a_stale_writer_never_replaces_the_newer_report_beside_the_file() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    std::fs::write(&path, old_file(15, "{}", r#"{"tmux": "older"}"#)).unwrap();
+    // Two app processes loaded the file while it held the older legacy values.
+    let stale = dir.store();
+    let stale_inventory = stale.load().await.unwrap();
+    // Another process saw a newer legacy file and saved: its report goes
+    // beside the file with version 17.
+    std::fs::write(&path, old_file(16, "{}", r#"{"tmux": "newer"}"#)).unwrap();
+    let newer = dir.store();
+    let newer_inventory = newer.load().await.unwrap();
+    assert_eq!(
+        newer.store.take_tmux_notice(),
+        vec![leftover(LeftoverOwner::Host, "h", Some("newer"), None)]
+    );
+    newer.save(&newer_inventory).await.unwrap();
+    // The stale writer's save loses on the version check, and must not have
+    // touched the report before it did.
+    let lost = stale.save(&stale_inventory).await;
+    assert!(matches!(lost, Err(StoreError::Conflict)), "{lost:?}");
+    // A restart with nothing else to ask reports the newer values only.
+    let restarted = dir.store();
+    restarted.load().await.unwrap();
+    assert_eq!(
+        restarted.store.take_tmux_notice(),
+        vec![leftover(LeftoverOwner::Host, "h", Some("newer"), None)]
+    );
+}
+
+#[tokio::test]
 async fn a_changed_old_file_reports_again_and_a_clean_file_reports_nothing() {
     let dir = Dir::new();
     std::fs::create_dir_all(&dir.0).unwrap();

@@ -173,6 +173,7 @@ impl JsonFile {
                 strict,
                 expected: *seen,
                 pause: &pause,
+                before: None,
             };
             replace_if(&path, &check, &bytes, &temp_name)?;
             *seen = Some(Some(fingerprint(&bytes)));
@@ -212,10 +213,14 @@ impl JsonFile {
     /// never the last any caller read: a load in between that the caller
     /// did not take in must not let a stale write pass. One read of the
     /// file per save.
+    /// `before` runs under the writers' lock once the version check passed
+    /// and before the file is replaced. A stale writer, whose check fails,
+    /// never runs it.
     async fn save_at(
         &self,
         bytes: Result<Vec<u8>, serde_json::Error>,
         read: StoreVersion,
+        before: Option<Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>>,
     ) -> Result<StoreVersion, StoreError> {
         let bytes = bytes.map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
         if bytes.len() as u64 > MAX_FILE {
@@ -235,6 +240,9 @@ impl JsonFile {
                 strict,
                 expected: Some(read.0),
                 pause: &pause,
+                before: before
+                    .as_deref()
+                    .map(|f| f as &(dyn Fn() -> std::io::Result<()> + Sync)),
             };
             replace_if(&path, &check, &bytes, &temp_name)?;
             Ok(StoreVersion(Some(fingerprint(&bytes))))
@@ -346,11 +354,13 @@ impl HostStore for JsonHostStore {
         let sidecar = self.sidecar.clone();
         Box::pin(async move {
             // The file is about to lose the settings an older version held:
-            // what the notice still needs goes beside it first.
-            if !keep.is_empty() {
-                write_notice_sidecar(&sidecar, &keep).map_err(StoreError::Io)?;
-            }
-            self.file.save_at(bytes, read).await
+            // what the notice still needs goes beside it first, under the
+            // same lock and after the version check, so a writer whose file
+            // changed under it never replaces a newer report.
+            let before: Option<Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>> = (!keep
+                .is_empty())
+            .then(|| Arc::new(move || write_notice_sidecar(&sidecar, &keep)) as Arc<_>);
+            self.file.save_at(bytes, read, before).await
         })
     }
 
@@ -531,6 +541,7 @@ impl TrustStore for JsonTrustStore {
                     strict: false,
                     expected: Some(read.0),
                     pause: &Pause::default(),
+                    before: None,
                 };
                 replace_if(&path, &check, &bytes, &temp_name)
             })
@@ -644,6 +655,9 @@ struct Check<'a> {
     /// check (a store's first save before any load).
     expected: Option<Seen>,
     pause: &'a Pause,
+    /// Runs under the lock, after the version check and before the file is
+    /// replaced: a writer whose check failed never reaches it.
+    before: Option<&'a (dyn Fn() -> std::io::Result<()> + Sync)>,
 }
 
 /// Replaces `path` with `bytes` if it still holds `check.expected`, under
@@ -663,6 +677,9 @@ fn replace_if(
         return Err(StoreError::Conflict);
     }
     check.pause.run();
+    if let Some(before) = check.before {
+        before()?;
+    }
     write_atomic(path, bytes, temp_name)
 }
 
