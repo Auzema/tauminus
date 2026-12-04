@@ -205,6 +205,7 @@ export class TerminalController {
   /** Starts a new session after the key this pane held stopped answering. */
   readonly newSession: (() => void) | undefined;
   readonly #reattach: (() => void) | undefined;
+  readonly #retryByKey: (() => boolean) | undefined;
   /** Settles once this terminal's session is closed; at once when it had none. */
   closed: Promise<void> = Promise.resolve();
   #openGate: Promise<unknown> | undefined;
@@ -368,6 +369,12 @@ export class TerminalController {
        * cannot attach by themselves (a window's pane of a control client).
        */
       reattach?: () => void;
+      /**
+       * For a window's pane of a control client: Try again asks the app to
+       * attach the session's key instead when that client has ended. `true`
+       * when it did, `false` when the pane may open again as it was.
+       */
+      retryByKey?: () => boolean;
       /** Files hosts send with `sz`, or take with `rz`. */
       zmodem?: ZmodemHub;
       /** The Terminal settings for this pane's host; the shipped values without it. */
@@ -397,6 +404,7 @@ export class TerminalController {
     this.#runtime = options.runtime;
     this.newSession = options.newSession;
     this.#reattach = options.reattach;
+    this.#retryByKey = options.retryByKey;
     this.#openLink = options.openLink;
     this.#mac = options.mac ?? false;
     this.#webglRetired =
@@ -1482,6 +1490,10 @@ export class TerminalController {
   /** Opens the session again after it failed to start. */
   retry(): void {
     if (this.#disposed || this.#status.kind !== "failed" || this.#opening) return;
+    // A window of a client that ended is never opened again with its control.
+    if (this.#spec.kind === "runtime" && this.#spec.control !== undefined && this.#retryByKey?.()) {
+      return;
+    }
     // After a lost connection the screen is the user's work: keep it,
     // through as many retries as it takes.
     this.#afterLoss = this.#status.afterLoss === true;

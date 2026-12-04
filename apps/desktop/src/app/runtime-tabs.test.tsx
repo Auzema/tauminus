@@ -657,6 +657,62 @@ describe("a session of six windows at the pane limit", () => {
   });
 });
 
+describe("a session whose control client ended while its tab was in the background", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("attaches the tab again by its key and witness when the person returns after the grace", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    const tabId = app.workspace.activeTab!.id;
+    const bar = () => app.runtimeTabs.getBars().get(tabId);
+    const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
+    await waitFor(() => expect(kind()).toBe("running"));
+    const control = Number(
+      fakeRuntimeControls
+        .commands()
+        .find((c) => c.startsWith("pane "))!
+        .split(" ")[1],
+    );
+    const attachesBefore = attaches().length;
+
+    // The person goes to another tab. The runtime tab is not shown, so a
+    // pane made for it cannot open.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    void app.newLocalTerminal();
+    expect(app.workspace.activeTab!.id).not.toBe(tabId);
+    // The displayed window closes on the host: its replacement waits unopened.
+    fakeRuntimeControls.remoteClose(control, 0);
+    await waitFor(() => expect(bar()?.windows.some((w) => w.window === 0)).toBe(false));
+    // The grace passes with nothing shown: the backend detaches the client.
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(fakeRuntimeControls.commands().some((c) => c.includes("(grace)"))).toBe(true);
+    vi.useRealTimers();
+
+    // The person returns. The tab attaches again by the same key: one more
+    // attach, with a control of its own, and the surviving windows are there.
+    app.workspace.activateTab(tabId);
+    await waitFor(() => expect(attaches()).toHaveLength(attachesBefore + 1));
+    await waitFor(() => expect(kind()).toBe("running"));
+    await waitFor(() => expect(bar()?.windows).toHaveLength(5));
+    const controls = new Set(
+      fakeRuntimeControls
+        .commands()
+        .filter((c) => c.startsWith("pane "))
+        .map((c) => c.split(" ")[1]),
+    );
+    expect(controls.size).toBe(2);
+    expect(controls.has(String(control))).toBe(true);
+    // Nothing opened the ended control again after it ended.
+    const afterEnd = fakeRuntimeControls
+      .commands()
+      .slice(fakeRuntimeControls.commands().findIndex((c) => c.includes("(grace)")))
+      .filter((c) => c.startsWith("pane "));
+    expect(afterEnd.every((c) => !c.startsWith(`pane ${control} `))).toBe(true);
+    expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+  });
+});
+
 describe("closing a tab of a session", () => {
   it("tells a control client to detach and never ends the session", async () => {
     const { app, host } = await setup();

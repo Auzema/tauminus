@@ -291,8 +291,14 @@ export class RuntimeTabs {
       // the link returns (`reattach`).
       record.ended = !event.lost;
       record.control = undefined;
-      if (event.lost || event.reason) {
-        this.#host.notify(`${record.label}: tmux ${event.lost ? "connection lost" : event.reason}`);
+      if (event.lost) {
+        this.#host.notify(`${record.label}: tmux connection lost`);
+      } else if (this.#reattachEnded(record)) {
+        // The control client ended while the tab is open, as after the
+        // backend's grace with nothing shown: the tab attaches its key and
+        // witness again, with a control of its own. Never the ended one.
+      } else if (event.reason) {
+        this.#host.notify(`${record.label}: tmux ${event.reason}`);
       }
     }
     this.#publish();
@@ -450,6 +456,32 @@ export class RuntimeTabs {
     if (fresh === undefined) return;
     record.reattaching = fresh;
     if (record.primary === paneId) record.primary = fresh;
+  }
+
+  /**
+   * The control client of `record` ended and its tab is still open: the pane
+   * that opened it, or the first one shown, is replaced by a pane that
+   * attaches the key, so the next open uses a new control. `false` when the
+   * tab has no pane left to replace. O(P).
+   */
+  #reattachEnded(record: Record): boolean {
+    const { workspace } = this.#host;
+    const pane = [record.primary, ...record.shown.values()].find((p) => workspace.terminal(p));
+    if (pane === undefined) return false;
+    this.reattach(pane);
+    return record.reattaching !== undefined;
+  }
+
+  /**
+   * A failed window pane asks to try again. Its client may have ended, and an
+   * ended control is never opened again: the tab attaches its key instead.
+   * `false` when the client is alive and the pane may simply open again.
+   */
+  retryPane(paneId: PaneId): boolean {
+    const record = this.#recordOf(paneId);
+    if (!record || record.control !== undefined) return false;
+    this.reattach(paneId);
+    return record.reattaching !== undefined;
   }
 
   /** Shows `window` under a window bar, keeping the other windows' output in tmux. */

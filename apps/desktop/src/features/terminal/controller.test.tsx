@@ -136,6 +136,33 @@ describe("TerminalController with TerminalView", () => {
     await vi.waitFor(() => expect(sessions.opened).toHaveLength(1));
   });
 
+  it.each([
+    ["the client ended: the app attaches the key, nothing opens again", true, 1],
+    ["the client is alive: the pane opens again as it was", false, 2],
+  ])("Try again on a window's pane, where %s", async (_name, ended, opens) => {
+    const retryByKey = vi.fn<() => boolean>(() => ended);
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "runtime",
+        hostId: "web",
+        label: "web",
+        key: { instance: "tmux:1:2", runtimeId: "$0" },
+        witness: 1,
+        control: 7,
+        window: 0,
+        pane: 1,
+      },
+      retryByKey,
+    });
+    await mount(controller);
+    sessions.rejectOpen(offline());
+    await vi.waitFor(() => expect(controller.status.kind).toBe("failed"));
+    controller.retry();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(retryByKey).toHaveBeenCalledOnce();
+    expect(sessions.opened).toHaveLength(opens);
+  });
+
   it("opens one session sized to the terminal grid on first attach", async () => {
     const { sessions, controller } = setup();
     expect(sessions.opened).toHaveLength(0);

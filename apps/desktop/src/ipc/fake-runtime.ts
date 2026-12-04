@@ -65,6 +65,9 @@ declare global {
 const hosts = new Map<string, HostState>();
 /** Keys with a live client: `host key`. */
 const held = new Map<string, () => void>();
+/** The backend's grace with no pane shown while windows remain. */
+const UNSEEN_GRACE_MS = 10_000;
+const graceTimers = new Set<ReturnType<typeof setTimeout>>();
 /** What ends each live pane of a host when its link is lost, by host. */
 const losers = new Map<string, Set<() => void>>();
 
@@ -131,6 +134,8 @@ export const fakeRuntimeControls = {
   reset() {
     hosts.clear();
     held.clear();
+    for (const timer of graceTimers) clearTimeout(timer);
+    graceTimers.clear();
     losers.clear();
     controls.clear();
     log.length = 0;
@@ -265,6 +270,17 @@ function showWindow(
     if (client.alive && client.shown.size === 0 && session.windows.length === 0) {
       log.push(`detach ${clientId} (no pane shown)`);
       release(client, keyOf(hostId, state.instance, session.id));
+    } else if (client.alive && client.shown.size === 0) {
+      // Windows remain: the backend waits its grace for a replacement, and
+      // detaches the client if nothing is shown by then.
+      const timer = setTimeout(() => {
+        graceTimers.delete(timer);
+        if (!client.alive || client.shown.size > 0) return;
+        log.push(`detach ${clientId} (grace)`);
+        release(client, keyOf(hostId, state.instance, session.id));
+        client.topology?.({ kind: "ended", reason: "detached", lost: false });
+      }, UNSEEN_GRACE_MS);
+      graceTimers.add(timer);
     }
   };
   const close = inner.close.bind(inner);
