@@ -69,7 +69,7 @@ test("resizes the tree from its edge, switches to the rail and back, and keeps t
   page,
 }) => {
   const f = frame(page);
-  expect(await width(page)).toBe(256);
+  expect(await width(page)).toBe(232);
   await dragEdge(page, 320);
   expect(await width(page)).toBe(320);
   await expect(f.sidebarEdge).toHaveAttribute("aria-valuenow", "320");

@@ -12,7 +12,7 @@ export const MIN_WIDTH = 184;
 /** Widest tree in CSS px. */
 export const MAX_WIDTH = 420;
 /** The tree's width on a device that saved none. */
-export const DEFAULT_WIDTH = 256;
+export const DEFAULT_WIDTH = 232;
 /** A drag of the tree's edge below this switches to the rail. */
 export const COLLAPSE_AT = 120;
 /** A drag of the rail's edge above this switches to the tree. */

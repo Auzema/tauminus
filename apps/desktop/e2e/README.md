@@ -106,14 +106,13 @@ shell tabs, a 40/60 split, maximise/restore, rail flyout selection, keyboard
 project reorder, and page reload. It waits for the saved workspace before
 reload and compares stable project IDs, tab names/order/launch data, selected tab,
 tree branches and ratio. Build is selected although Review is last in order, so
-restoring the last tab unconditionally fails. UI tab IDs are runtime-local and
-are remapped during hydration; the native test checks exact stored IDs. Both
+restoring the last tab unconditionally fails. Saved tab IDs survive hydration so device-class pane sizes stay attached to the same tab. Both
 browser stores must lack the legacy `tauminus.workspaces` key. Shell output
 survives collapsing while the session runs, but is not restored after reload.
 
-Only the e2e adapters use sessionStorage to stand in for the native files:
-complete project records keep IDs and new additions across reloads, while the
-existing fake workspace/layout stores keep device state. The spec never seeds
+Seeded E2E scenarios store complete project records in sessionStorage, so project
+IDs and additions survive a reload. Unseeded scenarios keep projects in memory
+for the lifetime of the page. The fake workspace and layout stores keep device state. The spec never seeds
 or writes saved workspace topology. `folders` in a scenario declares folders
 that exist without pre-registering them as projects.
 

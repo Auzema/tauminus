@@ -4,7 +4,7 @@
 //! The device layout in `state.db` (ADR 0042): the open branches of the
 //! sidebar tree, the sidebar's form and width, and the Inspector's width.
 //! Every part lives in the same text, and a save of one part keeps the
-//! others as they were. Split ratios are kept with each tab's pane tree.
+//! others as they were. Pane ratio overrides are indexed by tab and split.
 //!
 //! A layout that is missing or cannot be read gives the default tree: hosts
 //! open, tab lists closed, and no saved sidebar or Inspector. Losing which
@@ -25,6 +25,37 @@ use tauminus_domain::tree::OpenBranches;
 use tokio::sync::Mutex;
 
 use crate::state::{DeviceClass, StateError, StateStore};
+
+/// Sizes indexed by the signature of each split in a tab.
+pub type SplitSizes = std::collections::BTreeMap<String, Vec<f64>>;
+/// Per-tab split overrides for one device class.
+pub type PaneRatios = std::collections::BTreeMap<String, SplitSizes>;
+
+fn decode_ratios(value: Option<&serde_json::Value>) -> PaneRatios {
+    let mut result = PaneRatios::new();
+    let Some(tabs) = value.and_then(serde_json::Value::as_object) else {
+        return result;
+    };
+    for (tab, entries) in tabs {
+        let Some(entries) = entries.as_object() else {
+            continue;
+        };
+        let records: SplitSizes = entries
+            .iter()
+            .filter_map(|(key, raw)| {
+                let sizes = serde_json::from_value::<Vec<f64>>(raw.clone()).ok()?;
+                ((2..=16).contains(&sizes.len())
+                    && sizes.iter().all(|size| *size > 0.0 && *size <= 100.0)
+                    && (sizes.iter().sum::<f64>() - 100.0).abs() < 0.001)
+                    .then(|| (key.to_owned(), sizes))
+            })
+            .collect();
+        if !records.is_empty() {
+            result.insert(tab.clone(), records);
+        }
+    }
+    result
+}
 
 /// Reads the parts of a layout's text and writes each back in.
 pub trait LayoutCodec: Send + Sync + 'static {
@@ -181,6 +212,47 @@ impl DeviceLayouts {
     ) -> Result<(), LayoutError> {
         self.save(class, |before| self.codec.with_inspector(before, inspector))
             .await
+    }
+
+    /// Loads only split sizes. Missing or malformed overrides fall back to workspace sizes.
+    pub async fn pane_ratios(&self, class: DeviceClass) -> Result<PaneRatios, StateError> {
+        let layout = self.state.layout(class).await?;
+        let records = layout
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        Ok(decode_ratios(
+            records.as_ref().and_then(|value| value.get("paneRatios")),
+        ))
+    }
+
+    /// Writes one tab, preserving other tabs and other layout fields under the layout write lock.
+    pub async fn save_pane_ratios(
+        &self,
+        class: DeviceClass,
+        tab: &str,
+        ratios: &SplitSizes,
+    ) -> Result<(), LayoutError> {
+        self.save(class, |before| {
+            let mut object: serde_json::Map<String, serde_json::Value> = before
+                .and_then(|v| serde_json::from_str(v).ok())
+                .unwrap_or_default();
+            let mut tabs = decode_ratios(object.get("paneRatios"));
+            if ratios.is_empty() {
+                tabs.remove(tab);
+            } else {
+                tabs.insert(tab.to_owned(), ratios.clone());
+            }
+            object.insert(
+                "paneRatios".into(),
+                serde_json::to_value(tabs).map_err(|e| e.to_string())?,
+            );
+            let text = serde_json::to_string(&object).map_err(|e| e.to_string())?;
+            if text.len() > crate::state::MAX_LAYOUT_BYTES {
+                return Err("device layout exceeds its size limit".to_owned());
+            }
+            Ok(text)
+        })
+        .await
     }
 
     /// Reads the layout of `class`, replaces one part with `encode` and

@@ -341,7 +341,7 @@ describe("Workspace panes", () => {
     const single = workspace.activeTab!;
     const panesBefore = workspace.getSnapshot().tabs.map((tab) => paneIds(tab.root));
 
-    workspace.balanceAll();
+    void workspace.balanceAll();
 
     const { tabs } = workspace.getSnapshot();
     expect(tabs.map((tab) => tab.id)).toEqual([first.id, second.id, single.id]);

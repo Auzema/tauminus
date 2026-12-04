@@ -238,6 +238,64 @@ fn a_journal_over_8_mib_rotates_on_connect() {
     );
 }
 
+struct BlockedOutput {
+    started: std::sync::mpsc::SyncSender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+impl Write for BlockedOutput {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.started.send(()).unwrap();
+        self.resume.recv().unwrap();
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn cursorless_rotation_precedes_output_and_reconnect_replays_both_generations() {
+    let dir = TestDir::new();
+    hook(&dir, "SessionStart");
+    let journal = journal(&dir);
+    let filler = format!("{}\n", "x".repeat(4000));
+    let mut file = journal.open_append().unwrap().unwrap();
+    while file.metadata().unwrap().len() <= ROTATE_AT {
+        file.write_all(filler.as_bytes()).unwrap();
+    }
+    drop(file);
+    let original = std::fs::read(journal.current()).unwrap();
+    let (started, waiting) = std::sync::mpsc::sync_channel(0);
+    let (resume, release) = std::sync::mpsc::sync_channel(0);
+    thread::scope(|scope| {
+        let journal = &journal;
+        let thread = scope.spawn(move || {
+            run(
+                journal,
+                None,
+                &mut BlockedOutput {
+                    started,
+                    resume: release,
+                },
+                &AtomicBool::new(false),
+            )
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Inspect while stdout is still blocked; release before asserting so failure cannot hang.
+        let previous = std::fs::read(journal.previous());
+        resume.send(()).unwrap();
+        assert!(matches!(thread.join().unwrap(), Err(Ended::Closed)));
+        assert_eq!(previous.unwrap(), original);
+    });
+    let current = std::fs::read(journal.current()).unwrap();
+    let stream = Stream::start(&dir, None);
+    stream.out.wait_for("caught_up");
+    let replay = stream.end();
+    let prefix = [START_RESTART, original.as_slice(), current.as_slice()].concat();
+    assert!(replay.as_bytes().starts_with(&prefix));
+    assert_eq!(replay.matches("SessionStart").count(), 1);
+}
+
 #[test]
 fn a_rotation_while_following_prints_the_old_rest_then_the_new_file() {
     let dir = TestDir::new();

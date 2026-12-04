@@ -350,3 +350,102 @@ async fn proxy_command_with_an_unknown_token_is_rejected_before_spawning() {
         "{error:?}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn later_addresses_share_one_deadline() {
+    use std::net::SocketAddr;
+    let host = HostName::parse("target.example").unwrap();
+    let addresses: Vec<_> = (1..=5)
+        .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
+        .collect();
+    let timeout = Duration::from_secs(5);
+    for reachable in [true, false] {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut attempts = 0;
+        let result =
+            connect_addresses(&host, 22, timeout, deadline, addresses.clone(), |address| {
+                attempts += 1;
+                async move {
+                    if reachable && address.port() == 5 {
+                        Ok(())
+                    } else if reachable && address.port() != 1 {
+                        Err(io::ErrorKind::ConnectionRefused.into())
+                    } else {
+                        std::future::pending().await
+                    }
+                }
+            })
+            .await;
+        assert_eq!(result.is_ok(), reachable);
+        assert_eq!(attempts, 5);
+        assert!(tokio::time::Instant::now() <= deadline);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_first_address_can_win_after_fallbacks_refuse() {
+    let host = HostName::parse("target.example").unwrap();
+    let addresses = (1..=5)
+        .map(|p| SocketAddr::from(([127, 0, 0, 1], p)))
+        .collect();
+    let timeout = Duration::from_secs(5);
+    let result = connect_addresses(
+        &host,
+        22,
+        timeout,
+        tokio::time::Instant::now() + timeout,
+        addresses,
+        |address| async move {
+            if address.port() == 1 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(address.port())
+            } else {
+                Err(io::ErrorKind::ConnectionRefused.into())
+            }
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn racing_dials_drop_all_losers_and_report_immediate_refusals() {
+    let host = HostName::parse("target.example").unwrap();
+    for reachable in [true, false] {
+        let held = Arc::new(());
+        let mut started = Vec::new();
+        let addresses = (1..=17)
+            .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
+            .collect();
+        let begin = tokio::time::Instant::now();
+        let result = connect_addresses(&host, 22, TIMEOUT, begin + TIMEOUT, addresses, |address| {
+            started.push(address.port());
+            let lease = Arc::clone(&held);
+            async move {
+                let result = if !reachable {
+                    Err(io::ErrorKind::ConnectionRefused.into())
+                } else if address.port() == 17 {
+                    Ok(())
+                } else {
+                    std::future::pending().await
+                };
+                drop(lease);
+                result
+            }
+        })
+        .await;
+        assert_eq!(started, (1..=17).collect::<Vec<_>>());
+        assert_eq!(
+            Arc::strong_count(&held),
+            1,
+            "all losing dials must be dropped"
+        );
+        if reachable {
+            result.unwrap();
+            assert!(begin.elapsed() < TIMEOUT);
+        } else {
+            assert!(matches!(result, Err(ConnectError::Refused { .. })));
+            assert_eq!(begin.elapsed(), Duration::ZERO);
+        }
+    }
+}

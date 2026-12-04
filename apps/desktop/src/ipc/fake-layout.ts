@@ -12,6 +12,8 @@ import {
   MAX_FLIPPED,
   type InspectorSpec,
   type LayoutClient,
+  type LayoutClass,
+  type ClassRatios,
   type OpenBranchesSpec,
   type SidebarSpec,
 } from "./layout.ts";
@@ -23,11 +25,11 @@ const INSPECTOR_KEY = "tauminus.e2e.inspector";
 /** The backend's bounds for the tree's width (`tauminus_domain::sidebar`). */
 const MIN_WIDTH = 184;
 const MAX_WIDTH = 420;
-const DEFAULT_WIDTH = 256;
+const DEFAULT_WIDTH = 232;
 /** The backend's bounds for the Inspector's width (`tauminus_domain::inspector`). */
 const INSPECTOR_MIN = 200;
 const INSPECTOR_MAX = 460;
-const INSPECTOR_DEFAULT = 320;
+const INSPECTOR_DEFAULT = 248;
 const DEFAULT: OpenBranchesSpec = { hostsOpen: true, projectsOpen: false, flipped: [] };
 
 export interface FakeLayout extends LayoutClient {
@@ -146,12 +148,48 @@ function unavailable(): SessionCommandError {
 }
 
 export function fakeLayout(options: { storage?: Storage } = {}): FakeLayout {
+  const byClass = new Map<LayoutClass, ClassRatios>();
+  const ratiosFor = (device: LayoutClass): ClassRatios => {
+    let result = byClass.get(device);
+    if (result) return result;
+    const text = options.storage?.getItem(`tauminus.e2e.paneRatios.${device}`);
+    try {
+      const stored: unknown = text ? JSON.parse(text) : {};
+      result = {};
+      if (stored && typeof stored === "object") {
+        for (const [tab, records] of Object.entries(stored)) {
+          if (!records || typeof records !== "object") continue;
+          result[tab] = Object.fromEntries(
+            Object.entries(records).filter(
+              (pair): pair is [string, number[]] =>
+                Array.isArray(pair[1]) && pair[1].every((n: unknown) => typeof n === "number"),
+            ),
+          );
+        }
+      }
+    } catch {
+      result = {};
+    }
+    byClass.set(device, result);
+    return result;
+  };
   let saved = read(options.storage);
   let sidebar = readSidebar(options.storage);
   let inspector = readInspector(options.storage);
   let saves = 0;
   let failing = false;
   return {
+    async paneRatios(device) {
+      if (failing) throw unavailable();
+      return structuredClone(ratiosFor(device));
+    },
+    async savePaneRatios(device, tab, ratios) {
+      if (failing) throw unavailable();
+      const current = ratiosFor(device);
+      if (Object.keys(ratios).length) current[tab] = structuredClone(ratios);
+      else delete current[tab];
+      options.storage?.setItem(`tauminus.e2e.paneRatios.${device}`, JSON.stringify(current));
+    },
     get saves() {
       return saves;
     },

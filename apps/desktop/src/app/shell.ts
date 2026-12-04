@@ -623,6 +623,10 @@ export class AppShell {
       // A strip shows the tabs the host tree lists together (rule T1).
       (tab) => groupKey(this.tabPlace(tab)),
     );
+    if (options.layout)
+      this.workspace.usePaneRatios(options.layout, (why) =>
+        this.hosts.notify(`Pane sizes could not be stored or read: ${why}`),
+      );
     this.runtimeTabs = new RuntimeTabs({
       workspace: this.workspace,
       client: this.runtime,
@@ -1991,7 +1995,11 @@ export class AppShell {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
       const template = templateOf(tab.tree, (launch) => open(launch, placement));
       if (
-        this.workspace.openTemplate(template, placement, { name: tab.title, restored: true }).ok
+        this.workspace.openTemplate(template, placement, {
+          name: tab.title,
+          restored: true,
+          savedId: tab.id,
+        }).ok
       ) {
         const id = this.workspace.activeTab?.id;
         if (id !== undefined) {
@@ -2076,7 +2084,7 @@ export class AppShell {
     this.#stopSaving = undefined;
     const saver = new WorkspaceSaver(client, () =>
       workspaceSpecOf(
-        this.workspace.getSnapshot(),
+        this.workspace.getSharedSnapshot(),
         (pane) => this.workspace.terminal(pane)?.spec,
         (pane) => this.runtimeTabs.isDetached(pane),
       ),
@@ -2093,7 +2101,9 @@ export class AppShell {
     // A change still on its way when the window closes reaches the backend
     // before its last write.
     client
-      .onClose(() => saver.drain())
+      .onClose(async () => {
+        await Promise.all([saver.drain(), this.workspace.drainPaneRatios()]);
+      })
       .catch((error: unknown) => {
         console.warn("could not watch for the window closing", error);
       });
@@ -2640,8 +2650,12 @@ export class AppShell {
       inspectorWidth: INSPECTOR_WIDTH,
       maximized: undefined,
     });
-    this.workspace.balanceAll();
+    const layoutRevision = this.workspace.layoutRevision;
     const saved = await Promise.all([
+      this.workspace.balanceAll().then(
+        () => true,
+        () => false,
+      ),
       this.#saveSidebar(DEFAULT_SIDEBAR),
       this.#saveInspector(INSPECTOR_WIDTH),
     ]);
@@ -2649,6 +2663,7 @@ export class AppShell {
     // save says if it fails.
     const { sidebar, inspectorWidth } = this.#state;
     const moved =
+      this.workspace.layoutRevision !== layoutRevision ||
       sidebar.form !== DEFAULT_SIDEBAR.form ||
       sidebar.width !== DEFAULT_SIDEBAR.width ||
       inspectorWidth !== INSPECTOR_WIDTH;
@@ -2663,6 +2678,7 @@ export class AppShell {
   /** The frame's layout changed. A sheet that no longer applies closes. */
   setFrameMode(mode: FrameMode): void {
     if (this.#state.frameMode === mode) return;
+    this.workspace.setLayoutClass(mode === "narrow" ? "phone" : "desktop");
     this.#set({
       ...this.#state,
       frameMode: mode,

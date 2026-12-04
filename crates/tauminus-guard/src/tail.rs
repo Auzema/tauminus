@@ -14,7 +14,8 @@
 //!   prints the rest of the previous file, then the current file from its
 //!   header. Anything else restarts: both files from their start, and the
 //!   host's sessions are stale until their next event.
-//! - A journal over 8 MiB rotates on start only when the stored position is
+//! - A journal over 8 MiB rotates on start if there is no previous file to
+//!   preserve, or when the stored position is
 //!   in the current file, which then becomes the previous one. When the
 //!   position needs the previous file, the rotation waits until the stream
 //!   has read the current file, so no unread generation is moved out.
@@ -141,7 +142,8 @@ pub(crate) fn run(
     let (mut current, mut previous, mut plan) = start_plan(journal, from)?;
     // Rotating moves the current file over the previous one, so it runs here
     // only when the position does not need the previous file.
-    if matches!(plan, ReadFrom::Current { .. })
+    if (matches!(plan, ReadFrom::Current { .. })
+        || (plan == ReadFrom::Restart && previous.is_none()))
         && current.metadata().map_err(Refused::Io)?.len() > ROTATE_AT
     {
         journal.rotate(now_ms())?;

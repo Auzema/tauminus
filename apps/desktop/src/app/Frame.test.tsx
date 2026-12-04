@@ -505,7 +505,7 @@ describe("Frame Inspector edge", () => {
     inspectorPointer("pointermove", 420);
     await vi.waitFor(() => expect(inspectorWidthNow()).toBe(420));
     await userEvent.keyboard("{Escape}");
-    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(320));
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(248));
     inspectorPointer("pointerup", 420);
     expect(changes).toEqual([]);
   });
@@ -519,13 +519,13 @@ describe("Frame Inspector edge", () => {
     expect(sep?.getAttribute("aria-valuemin")).toBe("200");
     sep?.focus();
     await userEvent.keyboard("{ArrowLeft}");
-    await vi.waitFor(() => expect(inspectorEdge()?.getAttribute("aria-valuetext")).toBe("336 px"));
-    expect(inspectorEdge()?.getAttribute("aria-valuenow")).toBe("336");
+    await vi.waitFor(() => expect(inspectorEdge()?.getAttribute("aria-valuetext")).toBe("264 px"));
+    expect(inspectorEdge()?.getAttribute("aria-valuenow")).toBe("264");
     await userEvent.keyboard("{ArrowRight}");
     await userEvent.keyboard("{ArrowRight}");
     await userEvent.keyboard("{Home}");
     await userEvent.keyboard("{End}");
-    expect(changes).toEqual([336, 320, 304, 200, 460]);
+    expect(changes).toEqual([264, 248, 232, 200, 460]);
     await vi.waitFor(() => expect(inspectorWidthNow()).toBe(460));
     expect(inspectorEdge()?.getAttribute("aria-valuemax")).toBe("460");
   });
