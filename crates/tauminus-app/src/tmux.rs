@@ -42,7 +42,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::connections::{DialPermit, Login};
-use crate::host_access::{Attach, Guarded, SshHosts, verified_tmux_attach};
+use crate::host_access::{Attach, Guarded, SshHosts, attach_acknowledgement, verified_tmux_attach};
 use crate::host_links::TmuxSessionIdentity;
 use crate::ports::{
     ConnectError, OutputSink, Prompter, SinkClosed, TerminalEvent, TerminalInput, TerminalStream,

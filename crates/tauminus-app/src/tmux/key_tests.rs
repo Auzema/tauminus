@@ -276,7 +276,7 @@ impl Server {
             assert_eq!(otherwise, "display-message -p MISMATCH");
             return Outcome::Mismatch;
         }
-        if then.starts_with("attach-session") {
+        if then.contains("attach-session") {
             return Outcome::Attach(session);
         }
         if let Some(rest) = then.strip_prefix("rename-session -t ") {
@@ -376,6 +376,8 @@ struct HostState {
     /// The chunks the next PTY client prints first, whatever the server
     /// judged. The stream then stays open, as a client that runs does.
     pty_says: Option<Vec<Vec<u8>>>,
+    /// What a login shell prints on the PTY before the guarded command runs.
+    pty_greeting: Option<Vec<u8>>,
     /// Becomes the next exec's answer once a `new-session` ran: the probe
     /// that follows a create.
     garble_after_create: Option<(Option<u32>, String)>,
@@ -402,6 +404,7 @@ impl Host {
             before_attach: None,
             garble: None,
             pty_says: None,
+            pty_greeting: None,
             garble_after_create: None,
             lose_create_reply: false,
             drop_link_with_reply: false,
@@ -578,7 +581,11 @@ impl SshConnection for Host {
             }
             let outcome = self.client(Seen::Pty(args.clone()), &args);
             let forced = self.state().pty_says.take();
+            let greeting = self.state().pty_greeting.take();
             let (to_app, events) = mpsc::channel(8);
+            if let Some(greeting) = greeting {
+                to_app.try_send(TerminalEvent::Output(greeting)).unwrap();
+            }
             let (input, mut inputs) = mpsc::channel(8);
             tokio::spawn(async move { while inputs.recv().await.is_some() {} });
             let held = match outcome {
@@ -586,13 +593,31 @@ impl SshConnection for Host {
                     for chunk in forced.unwrap_or_default() {
                         to_app.try_send(TerminalEvent::Output(chunk)).unwrap();
                     }
-                    tokio::spawn(async move {
-                        let _keep = to_app;
-                        std::future::pending::<()>().await;
-                    });
-                    None
+                    // What it printed is all there is: the client ends.
+                    to_app
+                        .try_send(TerminalEvent::Exited { code: Some(0) })
+                        .unwrap();
+                    Some(())
                 }
                 Outcome::Attach(_) => {
+                    // The guard passed: the command says so with this
+                    // attach's own nonce, and then the client draws.
+                    let said = args
+                        .iter()
+                        .find_map(|a| {
+                            let start = a.find("TAUMINUS-ATTACH ")?;
+                            let rest = &a[start..];
+                            let end = "TAUMINUS-ATTACH ".len()
+                                + rest["TAUMINUS-ATTACH ".len()..]
+                                    .bytes()
+                                    .take_while(u8::is_ascii_hexdigit)
+                                    .count();
+                            Some(rest[..end].to_owned())
+                        })
+                        .expect("a pty attach carries its acknowledgement");
+                    to_app
+                        .try_send(TerminalEvent::Output(format!("{said}\r\n").into_bytes()))
+                        .unwrap();
                     to_app
                         .try_send(TerminalEvent::Output(b"\x1b[?1049h\x1b[H".to_vec()))
                         .unwrap();
@@ -1039,17 +1064,53 @@ async fn a_failed_attach_is_classified_by_what_the_host_says_after_it() {
     }
 }
 
+/// What a login shell may print before the guarded command runs, including
+/// what imitates the old escape-sequence confirmation.
+const GREETINGS: [&[u8]; 5] = [
+    b"Welcome to db.example\r\n",
+    b"\x1b[1;32mWelcome\x1b[0m to db.example\r\n",
+    b"\x1b[?1049h\x1b[H",
+    b"\x1b]0;db\x07\x1b[2J",
+    b"TAUMINUS-ATTACH 0000000000000000\r\n",
+];
+
 #[tokio::test]
-async fn only_an_escape_sequence_confirms_a_pty_attach() {
-    let hostile: [&[&[u8]]; 8] = [
+async fn a_greeting_is_never_the_acknowledgement_so_a_vanished_server_is_still_rechecked() {
+    for greeting in GREETINGS {
+        let (rig, key, witness) = pty_rig();
+        // The server is gone after the probe, behind the greeting.
+        rig.host.state().pty_greeting = Some(greeting.to_vec());
+        rig.host.state().before_attach = Some(Box::new(|s| s.running = false));
+        let result = rig.attach(&key, Some(witness)).await;
+        // The failure recheck ran: the cause is named, and New session is offered.
+        assert!(
+            matches!(result, Err(TmuxError::Changed(Change::NotRunning))),
+            "{greeting:?}: {result:?}"
+        );
+        assert!(!rig.tmuxes.is_open(&key), "{greeting:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_real_attach_behind_a_greeting_still_attaches_and_shows_the_greeting() {
+    for greeting in GREETINGS {
+        let (rig, key, witness) = pty_rig();
+        rig.host.state().pty_greeting = Some(greeting.to_vec());
+        let attached = rig.attach(&key, Some(witness)).await.unwrap();
+        assert!(!is_control(&attached), "{greeting:?}");
+        assert!(rig.tmuxes.is_open(&key));
+    }
+}
+
+#[tokio::test]
+async fn only_this_attach_s_nonce_acknowledges_it() {
+    let hostile: [&[&[u8]]; 6] = [
         &[b"server exited unexpectedly\r\n"],
-        &[b"no server running on /tmp/tmux-1000/default\n"],
-        &[b"error connecting to /tmp/tmux-1000/default (No such file or directory)\n"],
         &[b"ATTACHED\n"],
-        &[b" \x1b[?1049h"],
-        &[b"\x1b", b"\n"],
+        &[b"\x1b[?1049h\x1b[H"],
+        &[b"TAUMINUS-ATTACH 00000000000000000000000000000000\r\n"],
+        &[b"TAUMINUS-ATTACH"],
         &[b"MISM", b"ATCH"],
-        &[b"\n\x1b[?1049h"],
     ];
     for chunks in hostile {
         let (rig, key, witness) = pty_rig();
@@ -1058,11 +1119,6 @@ async fn only_an_escape_sequence_confirms_a_pty_attach() {
         assert!(result.is_err(), "{chunks:?} attached");
         assert!(!rig.tmuxes.is_open(&key), "{chunks:?}");
     }
-    // A sequence cut across two reads still confirms.
-    let (rig, key, witness) = pty_rig();
-    rig.host.state().pty_says = Some(vec![b"\x1b".to_vec(), b"[?1049h".to_vec()]);
-    let attached = rig.attach(&key, Some(witness)).await.unwrap();
-    assert!(!is_control(&attached));
 }
 
 /// How many sessions the host holds, and how many `new-session` ran.

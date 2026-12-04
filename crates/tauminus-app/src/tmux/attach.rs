@@ -94,11 +94,9 @@ impl Drop for Claim<'_> {
 /// escape sequence. Only this many bytes are held back to tell them apart.
 const DECIDING: &[u8] = b"MISMATCH";
 
-/// Starts every escape sequence.
-const ESC: u8 = 0x1b;
-
-/// The byte after `ESC` in a sequence: an intermediate or a final byte.
-const SEQUENCE_INTRO: std::ops::RangeInclusive<u8> = 0x20..=0x7e;
+/// Most bytes read before the acknowledgement: a login shell's greeting is
+/// this long at most, and any more is a client that is not coming.
+const MAX_BEFORE_ACKNOWLEDGEMENT: usize = 16 * 1024;
 
 impl TmuxSessions {
     fn is_live(&self, slot: Slot) -> bool {
@@ -459,16 +457,22 @@ impl TmuxSessions {
                 Err(error) => return Err(error),
             }
         }
-        let command = verified_tmux_attach(&identity, Attach::Pty { utf8 }).ok_or_else(|| {
-            TmuxError::CheckFailed("The session identity is not a tmux one.".into())
-        })?;
+        let nonce = attach_nonce();
+        let command = verified_tmux_attach(
+            &identity,
+            Attach::Pty {
+                utf8,
+                nonce: &nonce,
+            },
+        )
+        .ok_or_else(|| TmuxError::CheckFailed("The session identity is not a tmux one.".into()))?;
         let slot = self.sessions.reserve()?;
         let mut options = login.target.session.clone();
         options.command = Some(command);
         let stream = tokio::time::timeout(ANSWER, connection.open_shell(request.size, &options))
             .await
             .map_err(|_| TmuxError::CheckFailed("The host did not answer.".into()))??;
-        let stream = confirm_client(stream).await?;
+        let stream = confirm_client(stream, &attach_acknowledgement(&nonce)).await?;
         let session = self.sessions.attach(
             slot,
             stream,
@@ -504,7 +508,10 @@ impl Drop for Unconfirmed {
 /// [`Change::Mismatch`] for `MISMATCH`, [`TmuxError::AttachUnavailable`] for
 /// a stream that ends, stays silent or starts with anything but an escape
 /// sequence.
-async fn confirm_client(stream: TerminalStream) -> Result<TerminalStream, TmuxError> {
+async fn confirm_client(
+    stream: TerminalStream,
+    acknowledgement: &str,
+) -> Result<TerminalStream, TmuxError> {
     let TerminalStream {
         input,
         mut events,
@@ -512,6 +519,8 @@ async fn confirm_client(stream: TerminalStream) -> Result<TerminalStream, TmuxEr
     } = stream;
     let guard = Unconfirmed(Some(terminator));
     let mut held: Vec<u8> = Vec::new();
+    let marker = acknowledgement.as_bytes();
+    let greeting_end;
     loop {
         let event = tokio::time::timeout(ANSWER, events.recv())
             .await
@@ -519,29 +528,26 @@ async fn confirm_client(stream: TerminalStream) -> Result<TerminalStream, TmuxEr
         match event {
             Some(TerminalEvent::Output(bytes)) => {
                 held.extend_from_slice(&bytes);
+                // A failed guard prints MISMATCH first and nothing before it.
                 let seen = held.len().min(DECIDING.len());
-                if held[..seen] == DECIDING[..seen] {
-                    if held.len() >= DECIDING.len() {
-                        return Err(TmuxError::Changed(Change::Mismatch));
-                    }
-                    continue;
+                if held[..seen] == DECIDING[..seen] && held.len() >= DECIDING.len() {
+                    return Err(TmuxError::Changed(Change::Mismatch));
                 }
-                // Positive confirmation only: a client that attached starts
-                // by setting up the terminal, which is an escape sequence.
-                // Any other first output is a diagnostic, such as a server
-                // that exited after the probe, and is never an attach.
-                match held.as_slice() {
-                    [ESC] => {}
-                    [ESC, intro, ..] if SEQUENCE_INTRO.contains(intro) => break,
-                    _ => {
-                        return Err(TmuxError::AttachUnavailable(
-                            "tmux did not attach the session.".into(),
-                        ));
-                    }
+                // The acknowledgement of this attach, wherever the greeting
+                // of the login shell ends: only the nonce of the command
+                // this attach sent counts.
+                if let Some(at) = find(&held, marker) {
+                    greeting_end = at;
+                    break;
+                }
+                if held.len() > MAX_BEFORE_ACKNOWLEDGEMENT {
+                    return Err(TmuxError::AttachUnavailable(
+                        "tmux did not attach the session.".into(),
+                    ));
                 }
             }
             Some(TerminalEvent::Lost) => return Err(TmuxError::Connect(ConnectError::Cancelled)),
-            // Nothing, or a cut `MISM`: not an answer.
+            // Ended before it said so: a diagnostic is not an attach.
             Some(TerminalEvent::Exited { .. }) | None => {
                 return Err(TmuxError::AttachUnavailable(
                     "tmux ended before it attached.".into(),
@@ -549,12 +555,20 @@ async fn confirm_client(stream: TerminalStream) -> Result<TerminalStream, TmuxEr
             }
         }
     }
-    // Decided: the held bytes first, then everything after.
+    // Decided: what came before the acknowledgement and what followed it go
+    // on to the view, the acknowledgement and its line end not.
+    let mut after = greeting_end + marker.len();
+    while matches!(held.get(after), Some(b'\r' | b'\n')) && after < greeting_end + marker.len() + 2
+    {
+        after += 1;
+    }
+    let mut shown = held[..greeting_end].to_vec();
+    shown.extend_from_slice(&held[after..]);
     let mut guard = guard;
     let terminator = guard.0.take();
     let (forward, relayed) = mpsc::channel(64);
     tokio::spawn(async move {
-        if forward.send(TerminalEvent::Output(held)).await.is_err() {
+        if !shown.is_empty() && forward.send(TerminalEvent::Output(shown)).await.is_err() {
             return;
         }
         while let Some(event) = events.recv().await {
@@ -568,6 +582,33 @@ async fn confirm_client(stream: TerminalStream) -> Result<TerminalStream, TmuxEr
         events: relayed,
         terminator: terminator.unwrap_or_else(|| Box::new(NoTerminator)),
     })
+}
+
+/// Where `needle` first occurs in `haystack`. O(n m).
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// A nonce for one attach: 128 bits from the process's randomly keyed
+/// hasher, a counter and the clock. It is sent to the host inside the command
+/// and never reused.
+fn attach_nonce() -> String {
+    use std::fmt::Write as _;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let mut out = String::with_capacity(32);
+    for lane in 0_u8..2 {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u8(lane);
+        hasher.write_u64(count);
+        hasher.write_u128(nanos);
+        let _ = write!(out, "{:016x}", hasher.finish());
+    }
+    out
 }
 
 struct NoTerminator;

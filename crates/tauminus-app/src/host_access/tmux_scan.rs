@@ -426,11 +426,20 @@ fn identity_guard(identity: &TmuxSessionIdentity) -> Option<(String, String)> {
 
 /// How an attach reaches tmux.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Attach {
+pub(crate) enum Attach<'a> {
     /// `-C`, for a channel with no PTY.
     Control,
-    /// tmux's own client on a PTY; `-u` when the host's character set is UTF-8.
-    Pty { utf8: bool },
+    /// tmux's own client on a PTY; `-u` when the host's character set is
+    /// UTF-8. The guard prints `TAUMINUS-ATTACH <nonce>` once it passed,
+    /// immediately before the attach, and the reader takes nothing else as
+    /// the acknowledgement: a greeting the login shell prints cannot know it.
+    Pty { utf8: bool, nonce: &'a str },
+}
+
+/// What the guarded command prints after the guard passed, before it
+/// attaches.
+pub(crate) fn attach_acknowledgement(nonce: &str) -> String {
+    format!("TAUMINUS-ATTACH {nonce}")
 }
 
 /// The command that attaches to the identified session, and only to it. The
@@ -438,14 +447,32 @@ pub(crate) enum Attach {
 /// and reused the id between the probe and this channel's open prints
 /// `MISMATCH` and attaches nothing. `-d` is never passed: another client
 /// keeps its view.
-pub(crate) fn verified_tmux_attach(identity: &TmuxSessionIdentity, how: Attach) -> Option<String> {
+pub(crate) fn verified_tmux_attach(
+    identity: &TmuxSessionIdentity,
+    how: Attach<'_>,
+) -> Option<String> {
     let (id, guard) = identity_guard(identity)?;
     let (wire, flags): (Wire, &[&str]) = match how {
         Attach::Control => (Wire::Listing, &["-u", "-C"]),
-        Attach::Pty { utf8: true } => (Wire::Client, &["-u"]),
-        Attach::Pty { utf8: false } => (Wire::Client, &[]),
+        Attach::Pty { utf8: true, .. } => (Wire::Client, &["-u"]),
+        Attach::Pty { utf8: false, .. } => (Wire::Client, &[]),
     };
-    let attach = format!("attach-session -t '{id}'");
+    let attach = match how {
+        Attach::Pty { nonce, .. } => {
+            // A nonce is hex: nothing in it needs a quote.
+            if !nonce.bytes().all(|b| b.is_ascii_hexdigit()) || nonce.len() < 16 {
+                return None;
+            }
+            // The server writes the line to the client's own terminal, once
+            // the guard passed and just before the attach. run-shell waits
+            // for it. `%` is not used: run-shell reads it as a date format.
+            format!(
+                "run-shell 'echo {} > #{{client_tty}}' ; attach-session -t '{id}'",
+                attach_acknowledgement(nonce)
+            )
+        }
+        Attach::Control => format!("attach-session -t '{id}'"),
+    };
     let target = format!("{id}:");
     let args = flags.iter().copied().chain([
         "if-shell",
