@@ -1292,7 +1292,12 @@ mod real {
         }
 
         async fn tmux(&self, args: &[&str]) -> String {
-            std::fs::create_dir_all(self.socket().parent().unwrap()).unwrap();
+            let folder = self.socket().parent().unwrap().to_owned();
+            std::fs::create_dir_all(&folder).unwrap();
+            // As tmux makes its own folder: closed to everyone but the owner,
+            // which is what the app's socket check requires.
+            std::fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
             let output = Command::new("tmux")
                 .arg("-S")
                 .arg(self.socket())
