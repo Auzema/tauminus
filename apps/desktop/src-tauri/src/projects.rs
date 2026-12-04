@@ -39,7 +39,7 @@ impl LoginSource for GatedLogins {
             let login = self.logins.login(host).await?;
             // After the read: a sync that saved what was read noted it first.
             self.gate
-                .check_in(&self.logins.book, host)
+                .check_with(&self.logins.book, host, login.identity.as_ref())
                 .await
                 .map_err(|error| error.message)?;
             Ok(login)
@@ -54,7 +54,7 @@ impl LoginSource for GatedLogins {
             let revisions = self.gate.sign_in_changes(host, key.identity.as_ref());
             let key = key.with_sign_in_sources(revisions);
             self.gate
-                .check_in(&self.logins.book, host)
+                .check_with(&self.logins.book, host, key.identity.as_ref())
                 .await
                 .map_err(|error| error.message)?;
             Ok(key)

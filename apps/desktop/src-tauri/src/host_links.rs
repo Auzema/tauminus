@@ -145,7 +145,7 @@ impl SavedSource {
         let revisions = self.gate.sign_in_changes(host, login.identity.as_ref());
         let login = login.with_sign_in_sources(revisions);
         self.gate
-            .check(&Hosts::Ready(Arc::clone(&self.hosts)), host)
+            .check_with(&self.hosts, host, login.identity.as_ref())
             .await
             .map_err(|error| LinkFailure {
                 kind: Failure::MissingPermission,
@@ -193,7 +193,7 @@ impl LinkSource for SavedSource {
                 })
             };
             self.gate
-                .check_in(&self.hosts, host)
+                .check_with(&self.hosts, host, identity.as_ref())
                 .await
                 .map_err(|error| error.message)?;
             if !current() {
@@ -208,7 +208,7 @@ impl LinkSource for SavedSource {
             }
             let additional = access.scan_snapshot_sources(host, connection).await;
             self.gate
-                .check_in(&self.hosts, host)
+                .check_with(&self.hosts, host, identity.as_ref())
                 .await
                 .map_err(|error| error.message)?;
             if !current() {

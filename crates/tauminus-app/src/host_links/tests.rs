@@ -1373,6 +1373,21 @@ async fn a_default_identity_is_used_by_a_host_without_one_and_not_by_a_host_with
 struct FixedGate {
     refuse: bool,
     asked: AtomicUsize,
+    /// The identity each question carried.
+    seen: Mutex<Vec<Option<IdentityId>>>,
+    /// Runs while the question is pending, as a change elsewhere would.
+    during: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl FixedGate {
+    fn new(refuse: bool) -> Self {
+        Self {
+            refuse,
+            asked: AtomicUsize::new(0),
+            seen: Mutex::default(),
+            during: None,
+        }
+    }
 }
 
 impl crate::LoginGate for FixedGate {
@@ -1380,8 +1395,13 @@ impl crate::LoginGate for FixedGate {
         &'a self,
         _book: &'a HostBook,
         _host: &'a HostId,
+        identity: Option<&'a IdentityId>,
     ) -> BoxFuture<'a, Result<(), String>> {
+        self.seen.lock().unwrap().push(identity.cloned());
         self.asked.fetch_add(1, Ordering::Relaxed);
+        if let Some(during) = &self.during {
+            during();
+        }
         let refuse = self.refuse;
         Box::pin(async move {
             if refuse {
@@ -1402,10 +1422,7 @@ async fn a_login_asks_the_gate_before_it_reads_the_identity() {
     let host = HostId::parse("db").unwrap();
     for (refuse, resolve_transport) in [(true, true), (true, false), (false, true), (false, false)]
     {
-        let gate = FixedGate {
-            refuse,
-            asked: AtomicUsize::new(0),
-        };
+        let gate = FixedGate::new(refuse);
         let got = if resolve_transport {
             Login::resolve_transport_gated(
                 &saved.book,
@@ -1431,10 +1448,7 @@ async fn a_login_asks_the_gate_before_it_reads_the_identity() {
 async fn a_host_with_no_identity_still_asks_the_gate_and_resolves_when_it_allows() {
     let (_rig, saved) = saved_rig(false).await;
     let host = HostId::parse("db").unwrap();
-    let gate = FixedGate {
-        refuse: false,
-        asked: AtomicUsize::new(0),
-    };
+    let gate = FixedGate::new(false);
     let login =
         Login::resolve_transport_gated(&saved.book, &saved.vault, &host, &saved.user, Some(&gate))
             .await
@@ -1511,4 +1525,49 @@ async fn each_hop_of_an_automatic_dial_gets_the_saved_connect_timeout() {
     assert_eq!(dial_deadline(&target), seconds(30));
     target.tuning = tuned(120);
     assert_eq!(dial_deadline(&target), seconds(360));
+}
+
+/// The Connections default identity, switchable while a login waits.
+struct SwitchableDefault(Mutex<Option<IdentityId>>);
+
+impl crate::link_settings::LinkSettingsSource for SwitchableDefault {
+    fn link_settings(&self, _host: &HostId) -> tauminus_domain::LinkSettings {
+        tauminus_domain::LinkSettings {
+            identity: self.0.lock().unwrap().clone(),
+            ..tauminus_domain::LinkSettings::default()
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_login_reads_the_identity_it_asked_the_gate_about_when_the_default_changes_meanwhile() {
+    let (_rig, saved) = saved_rig(true).await;
+    let host = HostId::parse("db").unwrap();
+    let first = saved.book.identity(&host).await.unwrap().unwrap();
+    // The host inherits the default, which is `first` now.
+    saved
+        .book
+        .edit(|inventory| {
+            let mut db = inventory.host(&host).unwrap().clone();
+            db.settings.identity = None;
+            inventory.put_host(db)
+        })
+        .await
+        .unwrap();
+    let source = Arc::new(SwitchableDefault(Mutex::new(Some(first.clone()))));
+    assert!(saved.book.set_link_settings(Arc::clone(&source) as _));
+    // While the gate decides, the default moves to an identity no vault holds.
+    let elsewhere = IdentityId::parse("elsewhere").unwrap();
+    let mut gate = FixedGate::new(false);
+    gate.during = Some(Box::new({
+        let source = Arc::clone(&source);
+        move || *source.0.lock().unwrap() = Some(elsewhere.clone())
+    }));
+    let login =
+        Login::resolve_transport_gated(&saved.book, &saved.vault, &host, &saved.user, Some(&gate))
+            .await
+            .unwrap();
+    // The gate was asked about the identity the credentials were read for, and no other.
+    assert_eq!(*gate.seen.lock().unwrap(), [Some(first.clone())]);
+    assert_eq!(login.identity, Some(first));
 }

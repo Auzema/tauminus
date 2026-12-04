@@ -691,7 +691,9 @@ pub(crate) async fn login(
     // After the read: a sync that saved what was read noted it first.
     let revisions = gate.sign_in_changes(&id, login.identity.as_ref());
     let login = login.with_sign_in_sources(revisions);
-    gate.check(hosts, &id).await?;
+    // For the identity the credentials were read for, not one resolved again.
+    gate.check_with(hosts.book()?, &id, login.identity.as_ref())
+        .await?;
     Ok(login)
 }
 

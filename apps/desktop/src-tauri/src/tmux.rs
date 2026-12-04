@@ -159,7 +159,8 @@ pub(crate) async fn tmux_open<R: tauri::Runtime>(
                     ));
                 }
                 // That setting was read after the login's check.
-                gate.check(&hosts, &login.host).await?;
+                gate.check_with(hosts.book()?, &login.host, login.identity.as_ref())
+                    .await?;
                 let prompter = prompter(&broker, on_prompt);
                 let topology = ChannelTopology(on_topology);
                 let opened = if attach_existing {
