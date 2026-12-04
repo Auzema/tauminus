@@ -391,6 +391,11 @@ struct HostState {
     /// The next exec runs on the server and its reply is lost to a link that
     /// dropped: the channel reports the connection lost.
     lose_next_reply_to_a_dropped_link: bool,
+    /// The next changing command runs on the server and its reply never
+    /// comes, the channel staying open.
+    hold_action_reply: bool,
+    /// Opening an exec channel never completes: a request that was not sent.
+    stall_open_session: bool,
     /// The lost reply of that create also takes the link down.
     drop_link_with_reply: bool,
     /// Every exec fails as a dropped link does, until cleared.
@@ -417,6 +422,8 @@ impl Host {
             pty_echoes_command: false,
             garble_after_create: None,
             lose_create_reply: false,
+            hold_action_reply: false,
+            stall_open_session: false,
             lose_next_reply_to_a_dropped_link: false,
             drop_link_with_reply: false,
             fail_execs: false,
@@ -569,6 +576,25 @@ impl ControlChannel for ExecChannel {
             && std::mem::take(&mut self.0.state().lose_next_reply_to_a_dropped_link);
         let (to_app, events) = mpsc::channel(8);
         let (input, _inputs) = mpsc::channel(1);
+        let held = args
+            .first()
+            .is_some_and(|a| a == "new-session" || a == "if-shell")
+            && std::mem::take(&mut self.0.state().hold_action_reply);
+        if held {
+            // The command ran above. The reply never comes, and the channel
+            // stays open: only a revocation ends the wait.
+            let (input, _inputs) = mpsc::channel(1);
+            let (keep, events) = mpsc::channel(1);
+            tokio::spawn(async move {
+                let _keep = keep;
+                std::future::pending::<()>().await;
+            });
+            return TerminalStream {
+                input,
+                events,
+                terminator: Box::new(Ended),
+            };
+        }
         if lost {
             // The command ran above. The link drops before any reply.
             to_app.try_send(TerminalEvent::Lost).unwrap();
@@ -747,6 +773,9 @@ impl SshConnection for Host {
         Box::pin(async move {
             if host.state().fail_execs {
                 return Err(ConnectError::Cancelled);
+            }
+            if host.state().stall_open_session {
+                std::future::pending::<()>().await;
             }
             Ok(Box::new(ExecChannel(host, StdMutex::new(None))) as Box<dyn ControlChannel>)
         })
@@ -1430,6 +1459,143 @@ async fn an_action_whose_reply_is_lost_after_the_send_is_unconfirmed_not_a_faile
     let attached = rig.create("work", None).await;
     assert_eq!(made(&rig), (1, 1));
     assert!(attached.is_ok(), "{attached:?}");
+}
+
+/// How an interruption comes: the host is disabled, or its login changes.
+#[derive(Clone, Copy, Debug)]
+enum Revoke {
+    HostDisabled,
+    LoginChanged,
+}
+
+/// The actions that change something on the host.
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    End,
+    Rename,
+    Create,
+}
+
+/// Runs `act` against a host that holds its reply (after the command ran) or
+/// never opens a channel (before anything was sent), revokes, and returns what
+/// the call said and the server as it is.
+async fn interrupted(act: Act, cause: Revoke, after_send: bool) -> (Result<(), TmuxError>, Server) {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    server.add("other", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = Arc::new(rig(server));
+    let (changes, source) = tokio::sync::watch::channel(0_u64);
+    let login = rig.login.clone().with_sign_in_sources([source]);
+    if after_send {
+        rig.host.state().hold_action_reply = true;
+    } else {
+        rig.host.state().stall_open_session = true;
+    }
+    let call = {
+        let rig = Arc::clone(&rig);
+        let login = login.clone();
+        tokio::spawn(async move {
+            let dial = rig.connections.reserve_dial(&login.host).await.unwrap();
+            match act {
+                Act::End => rig
+                    .tmuxes
+                    .end(dial, &login, &key, witness, prompter(), &rig.access)
+                    .await
+                    .map(drop),
+                Act::Rename => {
+                    rig.tmuxes
+                        .rename(
+                            dial,
+                            &login,
+                            &key,
+                            witness,
+                            SessionName::parse("renamed").unwrap(),
+                            prompter(),
+                            &rig.access,
+                        )
+                        .await
+                }
+                Act::Create => rig
+                    .tmuxes
+                    .create(
+                        dial,
+                        &login,
+                        &SessionName::parse("fresh").unwrap(),
+                        None,
+                        "0123456789abcdef0123456789abcdef",
+                        TerminalSize::new(100, 30).unwrap(),
+                        prompter(),
+                        rig.topology.clone(),
+                        Sink::default(),
+                        &rig.access,
+                    )
+                    .await
+                    .map(drop),
+            }
+        })
+    };
+    // After the send: wait until the command reached the server. Before it:
+    // wait until the call is stuck opening its channel.
+    for _ in 0..400 {
+        let reached = rig.host.seen().iter().any(|s| match act {
+            Act::End | Act::Rename => s.args().first().is_some_and(|a| a == "if-shell"),
+            Act::Create => s.args().first().is_some_and(|a| a == "new-session"),
+        });
+        if reached == after_send && (after_send || rig.host.state().stall_open_session) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    match cause {
+        Revoke::HostDisabled => rig.connections.set_disabled(&login.host, true),
+        Revoke::LoginChanged => changes.send(1).unwrap(),
+    }
+    let result = tokio::time::timeout(Duration::from_secs(5), call)
+        .await
+        .expect("the call ends on the revocation")
+        .unwrap();
+    let server = rig.server();
+    (result, server)
+}
+
+#[tokio::test]
+async fn a_revocation_after_the_send_is_unconfirmed_and_before_it_says_what_it_is() {
+    // Every action, every cause, each moment: the table is the whole space.
+    for act in [Act::End, Act::Rename, Act::Create] {
+        for cause in [Revoke::HostDisabled, Revoke::LoginChanged] {
+            // After the dispatch: the command ran, the reply was cut off.
+            let (after, server) = interrupted(act, cause, true).await;
+            assert!(
+                matches!(after, Err(TmuxError::Unconfirmed)),
+                "{act:?} {cause:?} after the send: {after:?}"
+            );
+            match act {
+                Act::End => assert_eq!(server.sessions.len(), 1, "the kill took effect"),
+                Act::Rename => assert!(server.sessions.iter().any(|s| s.name == "renamed")),
+                Act::Create => assert!(server.sessions.iter().any(|s| s.name == "fresh")),
+            }
+            // Before it: nothing was sent, and the cause is named.
+            let (before, server) = interrupted(act, cause, false).await;
+            let named = match cause {
+                Revoke::HostDisabled => {
+                    matches!(before, Err(TmuxError::Connect(ConnectError::HostDisabled)))
+                }
+                Revoke::LoginChanged => {
+                    matches!(before, Err(TmuxError::Connect(ConnectError::LoginChanged)))
+                }
+            };
+            assert!(named, "{act:?} {cause:?} before the send: {before:?}");
+            assert_eq!(server.sessions.len(), 2, "{act:?}: nothing ran");
+            assert!(
+                server
+                    .sessions
+                    .iter()
+                    .all(|s| s.name != "renamed" && s.name != "fresh")
+            );
+        }
+    }
 }
 
 #[tokio::test]

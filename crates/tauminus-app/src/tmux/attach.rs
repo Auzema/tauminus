@@ -208,6 +208,9 @@ impl TmuxSessions {
         // Set once the host confirmed the session exists. Every failure after
         // that point carries it, so a retry attaches and never creates again.
         let made: StdMutex<Option<TmuxSessionIdentity>> = StdMutex::new(None);
+        // Set the moment the request is handed to the channel, by the
+        // operation, and read by the race below when it loses.
+        let sent = Arc::new(AtomicBool::new(false));
         let create = async {
             // Before anything is made, look for what an earlier try with this
             // token made and lost the reply of: a session that exists is
@@ -219,7 +222,7 @@ impl TmuxSessions {
             let identity = match found {
                 Some(identity) => identity,
                 None => match access
-                    .create_tmux_session(&login.host, &connection, name, folder, token)
+                    .create_tmux_session(&login.host, &connection, name, folder, token, &sent)
                     .await
                 {
                     Ok(identity) => identity,
@@ -257,12 +260,7 @@ impl TmuxSessions {
             });
             Ok(attached)
         };
-        let result = tokio::select! {
-            biased;
-            () = revoked => Err(ConnectError::HostDisabled.into()),
-            () = login.sign_in_changed() => Err(ConnectError::LoginChanged.into()),
-            result = create => result,
-        };
+        let result = interruptible(&sent, revoked, login, create).await;
         match (result, lock(&made).take()) {
             (Err(cause), Some(identity)) => Err(TmuxError::Created {
                 key: identity.key,
@@ -363,12 +361,14 @@ impl TmuxSessions {
             key: key.clone(),
             created_seconds: witness,
         };
-        tokio::select! {
-            biased;
-            () = revoked => Err(ConnectError::HostDisabled.into()),
-            () = login.sign_in_changed() => Err(ConnectError::LoginChanged.into()),
-            acted = access.run_guarded_tmux(&login.host, &connection, &identity, &action) => acted,
-        }
+        let sent = Arc::new(AtomicBool::new(false));
+        interruptible(
+            &sent,
+            revoked,
+            login,
+            access.run_guarded_tmux(&login.host, &connection, &identity, &action, &sent),
+        )
+        .await
     }
 
     async fn attach_on(
@@ -488,6 +488,34 @@ impl TmuxSessions {
             },
         );
         Ok(attached(AttachedHow::Pty(session)))
+    }
+}
+
+/// Runs `operation` against the revocation of its host and the change of its
+/// login. `sent` is the operation's own dispatch cell: once the request was
+/// handed to the channel the command may have run, so losing the race to a
+/// revocation then is [`TmuxError::Unconfirmed`], never `HostDisabled` or
+/// `LoginChanged`, which say that nothing happened. Before the dispatch they
+/// are what they say. The cell is shared, so the branch that wins cannot
+/// forget what the operation did. ADR 0044, "Interrupted End".
+async fn interruptible<T>(
+    sent: &AtomicBool,
+    revoked: impl Future<Output = ()>,
+    login: &Login,
+    operation: impl Future<Output = Result<T, TmuxError>>,
+) -> Result<T, TmuxError> {
+    let interrupted = |cause: ConnectError| {
+        if sent.load(Ordering::SeqCst) {
+            TmuxError::Unconfirmed
+        } else {
+            cause.into()
+        }
+    };
+    tokio::select! {
+        biased;
+        () = revoked => Err(interrupted(ConnectError::HostDisabled)),
+        () = login.sign_in_changed() => Err(interrupted(ConnectError::LoginChanged)),
+        result = operation => result,
     }
 }
 

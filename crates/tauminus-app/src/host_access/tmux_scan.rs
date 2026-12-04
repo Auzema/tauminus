@@ -177,6 +177,7 @@ impl SshHosts {
         name: &SessionName,
         folder: Option<&str>,
         token: &str,
+        sent: &Arc<AtomicBool>,
     ) -> Result<TmuxSessionIdentity, TmuxError> {
         check_create_request(token, folder)?;
         let folder = folder.map(|f| f.replace('#', "##"));
@@ -216,7 +217,9 @@ impl SshHosts {
             args.extend(["-c", folder.as_str()]);
         }
         let command = created_tmux_command(args).map_err(|e| exec_failure(&e))?;
-        let output = self.exec_tmux_acting(host, connection, &command).await?;
+        let output = self
+            .exec_tmux_acting(host, connection, &command, sent)
+            .await?;
         let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
         if output.truncated {
             return Err(unreadable());
@@ -281,6 +284,7 @@ impl SshHosts {
         connection: &Arc<dyn SshConnection>,
         identity: &TmuxSessionIdentity,
         action: &Guarded,
+        sent: &Arc<AtomicBool>,
     ) -> Result<Acted, TmuxError> {
         let (id, guard) = identity_guard(identity).ok_or_else(|| {
             TmuxError::CheckFailed("The session identity is not a tmux one.".into())
@@ -299,7 +303,9 @@ impl SshHosts {
             "display-message -p MISMATCH",
         ])
         .map_err(|e| exec_failure(&e))?;
-        let output = self.exec_tmux_acting(host, connection, &command).await?;
+        let output = self
+            .exec_tmux_acting(host, connection, &command, sent)
+            .await?;
         let text = std::str::from_utf8(&output.stdout).unwrap_or("\u{fffd}");
         Ok(if output.truncated {
             Acted::Unclear
@@ -319,9 +325,9 @@ impl SshHosts {
         host: &HostId,
         connection: &Arc<dyn SshConnection>,
         command: &str,
+        sent: &Arc<AtomicBool>,
     ) -> Result<ExecOutput, TmuxError> {
         let slots = self.slots(host, connection);
-        let sent = Arc::new(AtomicBool::new(false));
         let outcome = tokio::time::timeout(
             SCAN_TIMEOUT,
             run_command_noting(
@@ -331,7 +337,7 @@ impl SshHosts {
                 command,
                 PROBE_OUTPUT,
                 SCAN_TIMEOUT,
-                &sent,
+                sent,
             ),
         )
         .await
