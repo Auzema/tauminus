@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button, Dialog, Field, TextInput } from "@/design/index.ts";
+import { LogTail } from "./logTail.ts";
 import type {
   InstallClient,
   InstallEvent,
@@ -15,8 +16,6 @@ import type {
 
 /** Silence after which a running install says so. */
 export const STILL_RUNNING_MS = 120_000;
-/** Lines of the log the dialog keeps while an install runs. */
-const LOG_LINES = 500;
 /** How often a dialog opened on a running install asks the backend for its state. */
 const POLL_MS = 1000;
 
@@ -77,7 +76,20 @@ export function InstallDialog({
 }) {
   const [view, setView] = useState<View>({ step: "loading" });
   const [typed, setTyped] = useState("");
-  const [log, setLog] = useState<string[]>([]);
+  // The log tail lives outside React state: a line costs O(1) amortised, not a copy of the log.
+  const [tail] = useState(() => new LogTail());
+  const [, rerender] = useState(0);
+  const [logOpen, setLogOpen] = useState(false);
+  const touch = useCallback(() => rerender((n) => n + 1), []);
+  const replaceLog = useCallback(
+    (status: InstallStatusView) => {
+      tail.clear();
+      for (const line of status.log.split("\n")) if (line) tail.push(line);
+      if (status.logCut) tail.markCut();
+      touch();
+    },
+    [tail, touch],
+  );
   const [quiet, setQuiet] = useState(false);
   const alive = useRef(true);
   const silence = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -135,7 +147,7 @@ export function InstallDialog({
         const shown = viewOf(status);
         if (shown.step === "loading") plan();
         else {
-          setLog(status.log.split("\n").filter(Boolean).slice(-LOG_LINES));
+          replaceLog(status);
           setView(shown);
         }
       },
@@ -147,7 +159,7 @@ export function InstallDialog({
       alive.current = false;
       clearTimeout(silence.current);
     };
-  }, [client, host, runtime, plan, ask]);
+  }, [client, host, runtime, plan, ask, replaceLog]);
 
   // A dialog reopened on a run it did not start has no event stream: it asks for the state.
   const running = view.step === "running" || view.step === "holding";
@@ -158,7 +170,7 @@ export function InstallDialog({
       client.status(host).then(
         (status) => {
           if (!alive.current) return;
-          setLog(status.log.split("\n").filter(Boolean).slice(-LOG_LINES));
+          replaceLog(status);
           if (status.phase === "ended") {
             setView(viewOf(status));
             onEndedRef.current();
@@ -170,7 +182,7 @@ export function InstallDialog({
       );
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [running, client, host]);
+  }, [running, client, host, replaceLog]);
 
   const onEvent = (event: InstallEvent) => {
     if (!alive.current) return;
@@ -182,13 +194,15 @@ export function InstallDialog({
           : now,
       );
     } else {
-      setLog((lines) => [...lines, event.line].slice(-LOG_LINES));
+      tail.push(event.line);
+      touch();
     }
   };
 
   const run = (offered: InstallPlanView) => {
     started.current = true;
-    setLog([]);
+    tail.clear();
+    touch();
     setView({
       step: "running",
       plan: offered,
@@ -203,7 +217,7 @@ export function InstallDialog({
         if (!alive.current) return;
         started.current = false;
         if (reply.kind === "ended") {
-          setLog(reply.status.log.split("\n").filter(Boolean).slice(-LOG_LINES));
+          replaceLog(reply.status);
           const shown = viewOf(reply.status);
           setView(shown.step === "loading" ? { step: "ended", status: reply.status } : shown);
         } else {
@@ -274,16 +288,23 @@ export function InstallDialog({
           )
         ) : null}
         {view.step === "ended" ? <Ended status={view.status} /> : null}
-        {log.length > 0 &&
+        {tail.size > 0 &&
         (view.step === "running" || view.step === "holding" || view.step === "ended") ? (
-          <details className="mt-3">
+          <details className="mt-3" onToggle={(event) => setLogOpen(event.currentTarget.open)}>
             <summary>Log</summary>
-            <pre
-              aria-label="Install log"
-              className="max-h-48 overflow-auto rounded-lg border border-line bg-terminal p-2.5 font-mono text-xs break-all whitespace-pre-wrap"
-            >
-              {log.join("\n")}
-            </pre>
+            {tail.cut ? (
+              <output className="block">
+                Earlier output was cut. This shows the last 1 MiB of the log.
+              </output>
+            ) : null}
+            {logOpen ? (
+              <pre
+                aria-label="Install log"
+                className="max-h-48 overflow-auto rounded-lg border border-line bg-terminal p-2.5 font-mono text-xs break-all whitespace-pre-wrap"
+              >
+                {tail.text()}
+              </pre>
+            ) : null}
           </details>
         ) : null}
       </div>

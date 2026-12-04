@@ -82,6 +82,36 @@ describe("InstallDialog", () => {
     expect(page.getByLabelText("Install log").element().textContent).toBe("Setting up tmux");
   });
 
+  it("bounds the streamed log by bytes, not lines, and says when it cut", async () => {
+    const installs = new FakeInstalls();
+    // 500 lines of 1000 three-byte characters are about 1.5 MB, over the 1 MiB cap.
+    const line = "€".repeat(1000);
+    installs.script = {
+      log: Array.from({ length: 500 }, () => line),
+      hold: new Promise<void>(() => undefined),
+    };
+    open(installs);
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await expect.element(page.getByText(/Step 2 of 2/)).toBeVisible();
+    await page.getByText("Log").click();
+    await expect.element(page.getByText(/Earlier output was cut/)).toBeVisible();
+    const shown = page.getByLabelText("Install log").element().textContent ?? "";
+    expect(new TextEncoder().encode(shown).length).toBeLessThanOrEqual(1024 * 1024);
+    // Whole lines: a cut never lands in the middle of a code point or a line.
+    expect(shown.split("\n").every((kept) => kept === line)).toBe(true);
+    expect(shown.split("\n").length).toBeLessThan(500);
+  });
+
+  it("shows no cut marker for a log that fits", async () => {
+    const installs = new FakeInstalls();
+    installs.script = { log: ["Setting up tmux"], hold: new Promise<void>(() => undefined) };
+    open(installs);
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await page.getByText("Log").click();
+    await expect.element(page.getByLabelText("Install log")).toBeVisible();
+    expect(page.getByText(/Earlier output was cut/).elements()).toHaveLength(0);
+  });
+
   it("asks for the host name on a guarded host and refuses a wrong one", async () => {
     const installs = new FakeInstalls();
     installs.script = { confirmName: "prod-db" };
