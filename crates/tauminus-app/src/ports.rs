@@ -1552,6 +1552,20 @@ pub enum FolderProblem {
 
 /// Looks at folders on a host. Read-only: nothing is created or changed.
 pub trait HostFolders: Send + Sync + 'static {
+    /// Discovers the family without authenticating or dialing a saved host.
+    /// Adapters without a live-lease implementation refuse saved hosts.
+    fn family_live<'a>(
+        &'a self,
+        host: &'a HostRef,
+    ) -> BoxFuture<'a, Result<tauminus_domain::OsFamily, FolderProblem>> {
+        match host {
+            HostRef::Local => self.family(host),
+            HostRef::Saved(_) => {
+                Box::pin(async { Err(FolderProblem::Unreachable("not connected".to_owned())) })
+            }
+        }
+    }
+
     /// How the host writes paths.
     fn family<'a>(
         &'a self,

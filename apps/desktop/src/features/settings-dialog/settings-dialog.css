@@ -424,3 +424,34 @@
     display: none;
   }
 }
+
+/* Terminal group: what the environment check found on a host. */
+.tm-set-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tm-set-facts > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--tm-space-3);
+  padding: var(--tm-space-2) 0;
+  border-bottom: 1px solid var(--tm-line);
+}
+
+.tm-set-facts [data-status="failed"] {
+  color: var(--tm-red);
+}
+
+.tm-set-facts ul {
+  flex-basis: 100%;
+  margin: var(--tm-space-1) 0 0;
+  padding-left: var(--tm-space-4);
+  color: var(--tm-text2);
+  font-size: var(--tm-fs-xs);
+}

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
 import {
+  type PreflightClient,
   type SettingValue,
   type SettingView,
   type SettingsClient,
@@ -19,6 +20,7 @@ import {
   readAppearance,
 } from "./appearance.ts";
 import { changedCount } from "@/features/keymap/editing.ts";
+import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
 import { CATALOG, type Entry, GROUPS, type GroupId } from "./catalog.ts";
 import { readKeymap } from "./readers.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
@@ -30,6 +32,8 @@ import "./settings-dialog.css";
 export interface HostChoice {
   id: string;
   name: string;
+  /** Whether a shell check applies: SSH hosts only. */
+  ssh?: boolean;
 }
 
 export interface SettingsDialogProps {
@@ -50,6 +54,8 @@ export interface SettingsDialogProps {
   root?: HTMLElement;
   /** What the Keyboard shortcuts group needs; without it the group is empty. */
   shortcuts?: ShortcutsSetup | undefined;
+  /** Reads and changes the per-host inventory; without it the Terminal group has no shell choice. */
+  preflight?: PreflightClient | undefined;
 }
 
 interface Pend {
@@ -125,6 +131,7 @@ export function SettingsDialog({
   fontAvailable = fontInstalled,
   root,
   shortcuts,
+  preflight,
 }: SettingsDialogProps) {
   const [group, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
   const [hostId, setHostId] = useState<string | undefined>(initialHost);
@@ -669,7 +676,20 @@ export function SettingsDialog({
             )
           ) : null}
         </div>
-        {all.length === 0 ? (
+        {group === "terminal" && preflight ? (
+          hostScope && host?.ssh === false ? (
+            <p className="tm-set-note">
+              Shell checks cover This computer and SSH hosts. {hostScope.name} is not an SSH host.
+            </p>
+          ) : (
+            <EnvironmentPanel
+              client={preflight}
+              host={hostScope ? hostScope.id : null}
+              label={hostScope ? hostScope.name : "This computer"}
+            />
+          )
+        ) : null}
+        {all.length === 0 && !(group === "terminal" && preflight) ? (
           <p className="tm-set-note">
             {meta?.fills
               ? `${groupLabel(group)} settings arrive with milestone ${meta.fills}.`

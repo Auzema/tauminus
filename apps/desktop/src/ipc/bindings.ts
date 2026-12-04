@@ -25,6 +25,9 @@ export const commands = {
 	 *  (spec 7.2-R2). Nothing is run to find them.
 	 */
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
+	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
+	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
+	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
 	/**  Sends text input: keystrokes, paste, or terminal replies. */
 	sessionWrite: (id: SessionHandle, data: string) => typedError<null, CommandError>(__TAURI_INVOKE("session_write", { id, data })),
 	/**
@@ -712,6 +715,12 @@ export type BrowseView = {
 	linksSkipped: number,
 };
 
+export type CapabilityView = {
+	enabled: boolean,
+	needsUpdate: boolean,
+	reason: string | null,
+};
+
 export type ChallengeFieldSpec = {
 	text: string,
 	echo: boolean,
@@ -822,6 +831,16 @@ export type Direction =
 export type DirectionSpec = "download" | "upload" | 
 /**  From one host to another, through this machine. */
 "copy";
+
+export type DiscoveryView = {
+	name: string,
+	path: string,
+	version: string | null,
+	signedIn: string,
+	login: boolean,
+	args: string[],
+	observedMs: number | null,
+};
 
 export type DroppedFiles = {
 	paths: string[],
@@ -1324,6 +1343,13 @@ export type ImportResult = {
 	view: HostsView,
 };
 
+export type InventoryView = {
+	probes: ProbeView[],
+	defaultShell: string | null,
+	tmuxControl: CapabilityView,
+	herdrBackgroundSessions: CapabilityView,
+};
+
 /**  A key Tauminus generates for an identity. */
 export type KeyKindSpec = "ed25519" | "ecdsa-p256" | "ecdsa-p384" | "ecdsa-p521" | "rsa3072" | "rsa4096";
 
@@ -1520,6 +1546,15 @@ export type PreviewOpenedSpec = {
 	id: string,
 	/**  `http://127.0.0.1:<port>`, the only origin the view loads. */
 	origin: string,
+};
+
+export type ProbeView = {
+	group: string,
+	status: string,
+	reason: string | null,
+	checkedMs: number | null,
+	observedMs: number | null,
+	data: DiscoveryView[],
 };
 
 export type ProblemKind = "missing" | "notADirectory" | "unreadable" | "unreachable" | "timedOut";

@@ -21,6 +21,7 @@ mod history_backend;
 pub mod interchange;
 mod keychain;
 mod layout;
+pub mod preflight;
 mod projects;
 mod recordings;
 mod sealed_stream;

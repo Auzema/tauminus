@@ -104,3 +104,17 @@ test("a shortcut recorded in Settings runs the action, shows in the palette and 
   const row = page.getByRole("option", { name: /New local terminal/ });
   await expect(row.locator("kbd")).toHaveText("Ctrl+Alt+N");
 });
+
+test("the Terminal group checks This computer and chooses its default shell", async ({ page }) => {
+  await page.goto("/");
+  await expect(frame(page).tabs.first()).toBeVisible();
+  await settings(page).openWithShortcut();
+  await settings(page).group("Terminal");
+  const dialog = settings(page).dialog;
+  await expect(dialog.getByText("Not checked yet.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Check environment" }).click();
+  await expect(dialog.getByText("Shells", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: /Default shell/ }).click();
+  await page.getByRole("option", { name: /fish/ }).click();
+  await expect(dialog.getByText("Chosen")).toBeVisible();
+});

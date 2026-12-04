@@ -72,6 +72,8 @@ arboard = { workspace = true, features = ["wayland-data-control"] }
 arboard.workspace = true
 
 [dev-dependencies]
+# The in-memory state store the inventory tests read through.
+tauminus-app = { workspace = true, features = ["testing"] }
 # The glob the Tauri runtime matches capability labels with, for the
 # capability scan test (ADR 0046). MIT or Apache-2.0, maintained by the
 # Rust project, already in the tree through tauri.

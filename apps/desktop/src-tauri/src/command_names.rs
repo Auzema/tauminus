@@ -9,6 +9,9 @@
 const COMMANDS: &[&str] = &[
     "session_open",
     "local_shells",
+    "preflight_run",
+    "inventory_get",
+    "host_default_shell_set",
     "session_write",
     "session_fill_offer",
     "session_fill_password",

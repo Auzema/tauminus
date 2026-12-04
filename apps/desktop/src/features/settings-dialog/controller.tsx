@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import type { SettingsClient, SettingView } from "@/ipc/index.ts";
+import type { PreflightClient, SettingsClient, SettingView } from "@/ipc/index.ts";
 
 import type { GroupId } from "./catalog.ts";
 import { type HostChoice, SettingsDialog } from "./SettingsDialog.tsx";
@@ -56,6 +56,8 @@ export interface SettingsMountProps {
   onChange?: (views: readonly SettingView[], host: string | undefined) => void;
   /** What the Keyboard shortcuts group needs. */
   shortcuts?: ShortcutsSetup;
+  /** The inventory client for the Terminal group. */
+  preflight?: PreflightClient | undefined;
 }
 
 /** The one place the dialog is mounted. Renders nothing while Settings is closed. */
@@ -65,6 +67,7 @@ export function SettingsMount({
   hosts,
   onChange,
   shortcuts,
+  preflight,
 }: SettingsMountProps) {
   const request = useSyncExternalStore(controller.subscribe, () => controller.request);
   if (!request) return null;
@@ -76,6 +79,7 @@ export function SettingsMount({
       host={request.host}
       onClose={() => controller.close()}
       shortcuts={shortcuts}
+      preflight={preflight}
       {...(onChange ? { onChange } : {})}
     />
   );

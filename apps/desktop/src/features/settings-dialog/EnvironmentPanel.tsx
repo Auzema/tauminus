@@ -1,0 +1,196 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { useEffect, useRef, useState } from "react";
+
+import { Button, Select } from "@/design/index.ts";
+import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+
+const GROUP_LABEL: Record<string, string> = {
+  os: "System",
+  shells: "Shells",
+  access: "Account",
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  gemini: "Gemini CLI",
+  runtimes: "tmux and Herdr",
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  found: "Found",
+  notFound: "Not found",
+  unsupported: "Unsupported",
+  failed: "Check failed",
+};
+
+const SIGNED_IN: Record<string, string> = {
+  signedIn: "Signed in",
+  signedOut: "Signed out",
+  unknown: "Sign-in unknown",
+};
+
+const message = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * What the last environment check found on one host, and the default shell for its next
+ * terminals. Reads the stored inventory; only the Check button runs probes. Open
+ * terminals keep the shell they started with.
+ */
+export function EnvironmentPanel({
+  client,
+  host,
+  label,
+}: {
+  client: PreflightClient;
+  /** A saved host id, or `null` for This computer. */
+  host: string | null;
+  label: string;
+}) {
+  // The answer for the host on screen; one for another host is ignored.
+  const [loaded, setLoaded] = useState<{
+    host: string | null;
+    inventory?: InventoryView;
+    error?: string;
+  }>();
+  const [checking, setChecking] = useState(false);
+  const newest = useRef<object>(undefined);
+  const inventory = loaded?.host === host ? loaded.inventory : undefined;
+  const error = loaded?.host === host ? loaded.error : undefined;
+
+  useEffect(() => {
+    const mine = {};
+    newest.current = mine;
+    client.get(host).then(
+      (view) => {
+        if (newest.current === mine) setLoaded({ host, inventory: view });
+      },
+      (e: unknown) => {
+        if (newest.current === mine) {
+          setLoaded({ host, error: `Could not read the saved check. ${message(e)}` });
+        }
+      },
+    );
+    return () => {
+      newest.current = undefined;
+    };
+  }, [client, host]);
+
+  const take = (job: Promise<InventoryView>, failure: string) => {
+    const mine = newest.current;
+    return job.then(
+      (view) => {
+        if (newest.current === mine) setLoaded({ host, inventory: view });
+      },
+      (e: unknown) => {
+        if (newest.current === mine) {
+          setLoaded((now) => ({
+            ...(now?.host === host ? now : {}),
+            host,
+            error: `${failure} ${message(e)}`,
+          }));
+        }
+      },
+    );
+  };
+
+  const check = () => {
+    setChecking(true);
+    void take(client.run(host), "Check failed.").finally(() => setChecking(false));
+  };
+
+  const shells = inventory?.probes.find((p) => p.group === "shells");
+  const choices =
+    shells && (shells.status === "found" || shells.status === "failed") ? shells.data : [];
+  const usable = shells?.status === "found";
+  const login = choices.find((s) => s.login);
+  const current = inventory?.defaultShell ?? login?.path;
+
+  return (
+    <div className="tm-set-env">
+      <div className="tm-set-row">
+        <div className="tm-set-text">
+          <span className="tm-set-label" id="tm-env-shell">
+            Default shell
+          </span>
+          <p className="tm-set-desc">
+            New terminals on {label} start this shell. Terminals already open keep theirs.
+          </p>
+          <p className="tm-set-meta">
+            <span>{inventory?.defaultShell ? "Chosen" : "Login shell"}</span>
+            <span>This device only</span>
+          </p>
+        </div>
+        <div className="tm-set-ctl">
+          {usable ? (
+            <Select
+              aria-labelledby="tm-env-shell"
+              value={current}
+              options={choices.map((s) => ({
+                value: s.path,
+                label: `${s.name}${s.version ? ` ${s.version.replace(new RegExp(`^${s.name}\\s*`), "")}` : ""} (${s.path})`,
+              }))}
+              onChange={(path) => void take(client.setDefaultShell(host, path), "Not saved.")}
+            />
+          ) : (
+            <span className="tm-set-desc">
+              {choices.length > 0
+                ? "The last check failed. Check again to change the default."
+                : "No shell found yet. Check the environment first."}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="tm-set-note">
+        <Button size="sm" busy={checking} disabled={checking} onClick={check}>
+          Check environment
+        </Button>
+        {inventory && inventory.probes.length === 0 ? <p>Not checked yet.</p> : null}
+      </div>
+      {error ? (
+        <p className="tm-set-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {inventory && inventory.probes.length > 0 ? (
+        <ul className="tm-set-facts" aria-label={`Environment of ${label}`}>
+          {inventory.probes.map((p) => (
+            <li key={p.group}>
+              <strong>{GROUP_LABEL[p.group] ?? p.group}</strong>
+              <span data-status={p.status}>{STATUS_LABEL[p.status] ?? p.status}</span>
+              {p.reason ? <span className="tm-set-desc">{p.reason}</span> : null}
+              {p.observedMs !== null ? (
+                <span className="tm-set-desc">
+                  Last seen {new Date(p.observedMs).toLocaleString()}
+                </span>
+              ) : null}
+              {p.data.length > 0 ? (
+                <ul>
+                  {p.data.map((d) => (
+                    <li key={`${d.name}${d.path}`}>
+                      {d.name}
+                      {d.version ? `, ${d.version}` : ""}
+                      {["claude", "codex", "opencode", "gemini"].includes(p.group)
+                        ? `, installed, ${SIGNED_IN[d.signedIn] ?? d.signedIn}`
+                        : ""}
+                      {d.observedMs !== null && p.observedMs !== null && d.observedMs < p.observedMs
+                        ? `, last seen ${new Date(d.observedMs).toLocaleString()}`
+                        : ""}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {inventory && !inventory.tmuxControl.enabled ? (
+        <p className="tm-set-desc">
+          {inventory.tmuxControl.needsUpdate ? "tmux needs an update" : "tmux tabs are off"}
+          {inventory.tmuxControl.reason ? `: ${inventory.tmuxControl.reason}` : ""}
+        </p>
+      ) : null}
+    </div>
+  );
+}

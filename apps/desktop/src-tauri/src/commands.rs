@@ -29,8 +29,13 @@ use crate::projects::{ProjectsState, invalid};
 /// only; absent, the default shell. Any other path is refused.
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects independent state and terminal channels into the IPC command"
+)]
 pub(crate) async fn session_open(
     shells: State<'_, LocalShells>,
+    preflight: State<'_, crate::preflight::PreflightState>,
     projects: State<'_, ProjectsState>,
     project: String,
     size: GridSize,
@@ -40,7 +45,24 @@ pub(crate) async fn session_open(
 ) -> Result<SessionHandle, CommandError> {
     let size = TerminalSize::try_from(size)?;
     let project = ProjectId::parse(&project).map_err(invalid)?;
-    let base = local_shell(&projects, &project).await?;
+    let mut base = local_shell(&projects, &project).await?;
+    let mut shell = shell;
+    if let Some(inventory) = preflight.local_for_launch().await {
+        match crate::preflight::local_choice(&inventory, shell.as_deref()) {
+            crate::preflight::LocalChoice::Shell(selected) => {
+                base.program = Some(selected.path.clone());
+                base.args = selected.args.clone();
+                shell = None;
+            }
+            crate::preflight::LocalChoice::Native => {}
+            crate::preflight::LocalChoice::Refused => {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "no valid shell; run preflight again",
+                ));
+            }
+        }
+    }
     let shells = shells.inner().clone();
     let sink = ChannelSink {
         output: on_output,
@@ -69,6 +91,27 @@ pub(crate) struct LocalShellView {
     pub(crate) default: bool,
 }
 
+/// The inventory's shells, the default first. Empty when it has no usable shell facts,
+/// so the caller falls back to the native discovery.
+pub(crate) fn inventory_shell_views(
+    inventory: &tauminus_domain::preflight::HostInventory,
+) -> Vec<LocalShellView> {
+    let default = match crate::preflight::local_choice(inventory, None) {
+        crate::preflight::LocalChoice::Shell(shell) => Some(shell.path.as_str()),
+        _ => None,
+    };
+    let mut views: Vec<_> = crate::preflight::usable_shells(inventory)
+        .iter()
+        .map(|s| LocalShellView {
+            path: s.path.clone(),
+            name: s.name.clone(),
+            default: Some(s.path.as_str()) == default,
+        })
+        .collect();
+    views.sort_by_key(|view| !view.default);
+    views
+}
+
 /// The shells a new terminal on This computer may start, the default
 /// first: the known shells found on `PATH` until the inventory lists them
 /// (spec 7.2-R2). Nothing is run to find them.
@@ -76,7 +119,14 @@ pub(crate) struct LocalShellView {
 #[specta::specta]
 pub(crate) async fn local_shells(
     shells: State<'_, LocalShells>,
+    preflight: State<'_, crate::preflight::PreflightState>,
 ) -> Result<Vec<LocalShellView>, CommandError> {
+    if let Some(inventory) = preflight.local_for_launch().await {
+        let views = inventory_shell_views(&inventory);
+        if !views.is_empty() {
+            return Ok(views);
+        }
+    }
     let shells = shells.inner().clone();
     let found = tauri::async_runtime::spawn_blocking(move || shells.shells())
         .await

@@ -600,10 +600,21 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
                 if plain == Some(true) {
                     login.target.session.tmux = None;
                 }
-                let project_login = project
+                let mut project_login = project
                     .as_deref()
                     .map(|id| login_in_project(&app.state::<ProjectsState>(), &login, id))
                     .transpose()?;
+                if let Some(shell) = app
+                    .state::<crate::preflight::PreflightState>()
+                    .saved_shell(&login)
+                    .await
+                {
+                    project_login
+                        .get_or_insert_with(|| login.clone())
+                        .target
+                        .session
+                        .shell = Some(shell);
+                }
                 let prompter = prompter(&broker, on_prompt);
                 let sink = ChannelSink {
                     output: on_output,

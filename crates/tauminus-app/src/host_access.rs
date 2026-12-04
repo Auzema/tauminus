@@ -164,6 +164,83 @@ struct SnapshotEnv {
     state_home: String,
 }
 
+/// Why a lease could not be taken. `binding` is that of the login the attempt resolved,
+/// or `None` when the login itself could not be resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseFailure {
+    pub binding: Option<String>,
+    /// A code with a fixed message: nothing the host or the connection said is kept.
+    pub reason: crate::preflight::Reason,
+}
+
+/// One explicitly requested preflight, pinned to its authorized SSH lease.
+pub struct PreflightLease {
+    host: HostRef,
+    connection: Arc<dyn SshConnection>,
+    slots: Arc<Semaphore>,
+    pub family: OsFamily,
+    pub binding: String,
+}
+impl std::fmt::Debug for PreflightLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreflightLease")
+            .field("host", &self.host)
+            .finish_non_exhaustive()
+    }
+}
+impl HostExec for PreflightLease {
+    fn run<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            if host != &self.host {
+                return Err(ExecError::Unreachable(
+                    "preflight lease belongs to another host".into(),
+                ));
+            }
+            if self.family == OsFamily::Windows {
+                return Err(ExecError::Spawn(
+                    "Windows SSH login shell is unsupported".into(),
+                ));
+            }
+            // The fixed scripts hold newlines; the channel carries them as one plain word.
+            let mut request = request;
+            request.argv = crate::preflight::wire_argv(&request.argv);
+            let command = remote_command(&request)?;
+            tokio::time::timeout(
+                request.timeout,
+                run_command(
+                    &self.slots,
+                    OpenClass::Regular,
+                    &self.connection,
+                    &command,
+                    request.max_output,
+                    request.timeout,
+                ),
+            )
+            .await
+            .unwrap_or(Err(ExecError::TimedOut))
+        })
+    }
+}
+
+impl crate::preflight::HostBindings for SshHosts {
+    fn current<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            match host {
+                HostRef::Local => Ok(None),
+                HostRef::Saved(id) => self
+                    .logins
+                    .login(id)
+                    .await
+                    .map(|login| Some(crate::preflight::login_binding(&login))),
+            }
+        })
+    }
+}
+
 impl SnapshotEnv {
     fn parse(bytes: &[u8]) -> Result<Self, ExecError> {
         let unavailable =
@@ -371,6 +448,63 @@ impl SshHosts {
         tokio::time::timeout(PROBE_TIMEOUT, read)
             .await
             .unwrap_or(Err(ExecError::TimedOut))
+    }
+
+    /// A no-prompt lease held for an explicit foreground check. Background reads
+    /// must keep using `live_only`. The link owner in #124 can supply this lease later.
+    ///
+    /// The saved host's login is resolved once, inside the one deadline. The binding of
+    /// that login is the only attempt identity: it comes back with the lease and with
+    /// every failure after the lookup, so no later lookup can name another endpoint.
+    pub async fn preflight_lease(&self, host: &HostRef) -> Result<PreflightLease, LeaseFailure> {
+        let seen = Mutex::new(None);
+        let outcome =
+            tokio::time::timeout(PROBE_TIMEOUT, self.acquire_preflight(host, &seen)).await;
+        let binding = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match outcome {
+            Ok(Ok(lease)) => Ok(lease),
+            Ok(Err(reason)) => Err(LeaseFailure { binding, reason }),
+            Err(_) => Err(LeaseFailure {
+                binding,
+                reason: crate::preflight::Reason::LeaseTimeout,
+            }),
+        }
+    }
+
+    async fn acquire_preflight(
+        &self,
+        host: &HostRef,
+        seen: &Mutex<Option<String>>,
+    ) -> Result<PreflightLease, crate::preflight::Reason> {
+        let HostRef::Saved(id) = host else {
+            return Err(crate::preflight::Reason::NotConnected);
+        };
+        let login = self
+            .logins
+            .login(id)
+            .await
+            .map_err(|_| crate::preflight::Reason::Unreachable)?;
+        let binding = crate::preflight::login_binding(&login);
+        *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(binding.clone());
+        let connection = self
+            .connections
+            .acquire_background(&login)
+            .await
+            .map_err(|_| crate::preflight::Reason::ConnectFailed)?;
+        // The lease owns the exact connection and channel budget; no host-id
+        // lookup occurs after this point, even if the saved endpoint changes.
+        let family = self
+            .family_of(id, &connection, OpenClass::Regular)
+            .await
+            .map_err(|_| crate::preflight::Reason::ConnectFailed)?;
+        let slots = self.slots(id, &connection);
+        Ok(PreflightLease {
+            host: host.clone(),
+            connection,
+            slots,
+            family,
+            binding,
+        })
     }
 
     /// With `live_only`, a connection already open or an error: no login.
@@ -1131,6 +1265,26 @@ fn remote_command(request: &ExecRequest) -> Result<String, ExecError> {
 }
 
 impl HostFolders for SshHosts {
+    fn family_live<'a>(
+        &'a self,
+        host: &'a HostRef,
+    ) -> BoxFuture<'a, Result<OsFamily, FolderProblem>> {
+        Box::pin(async move {
+            let discover = async {
+                let (id, connection) = self
+                    .connection_with(host, true)
+                    .await
+                    .map_err(FolderProblem::Unreachable)?;
+                self.family_of(&id, &connection, OpenClass::Regular)
+                    .await
+                    .map_err(FolderProblem::Unreachable)
+            };
+            tokio::time::timeout(PROBE_TIMEOUT, discover)
+                .await
+                .unwrap_or_else(|_| Err(FolderProblem::Unreachable("did not answer".to_owned())))
+        })
+    }
+
     fn family<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<OsFamily, FolderProblem>> {
         Box::pin(async move {
             let discover = async {
@@ -1207,6 +1361,15 @@ impl<L: HostExec, S: HostExec> HostExec for Routed<L, S> {
 }
 
 impl<L: HostFolders, S: HostFolders> HostFolders for Routed<L, S> {
+    fn family_live<'a>(
+        &'a self,
+        host: &'a HostRef,
+    ) -> BoxFuture<'a, Result<OsFamily, FolderProblem>> {
+        match host {
+            HostRef::Local => self.local.family_live(host),
+            HostRef::Saved(_) => self.saved.family_live(host),
+        }
+    }
     fn family<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<OsFamily, FolderProblem>> {
         match host {
             HostRef::Local => self.local.family(host),

@@ -98,7 +98,8 @@ export function Root({ shell }: { shell: AppShell }) {
   const projectOf = (pane: PaneId) =>
     active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
   const settingsHosts = useMemo(
-    () => hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label })),
+    () =>
+      hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label, ssh: h.protocol === "ssh" })),
     [hostSnapshot.view.hosts],
   );
 
@@ -211,6 +212,7 @@ export function Root({ shell }: { shell: AppShell }) {
           controller={shell.settings.controller}
           client={shell.settings.client}
           hosts={settingsHosts}
+          preflight={shell.preflight}
           onChange={(views, host) => shell.settings.take(views, host)}
           shortcuts={{
             platform: shell.platform,

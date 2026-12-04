@@ -10,6 +10,7 @@ import type { FakeRules, ForwardsClient } from "./forwards.ts";
 import type { PreviewClient } from "./preview.ts";
 import type { FakeRule } from "./fake-preview.ts";
 import type { SerialClient } from "./serial.ts";
+import type { PreflightClient } from "./preflight.ts";
 import type { ProjectsClient } from "./projects.ts";
 import type { WorkspacesClient } from "./workspaces.ts";
 import type { LayoutClient } from "./layout.ts";
@@ -485,4 +486,12 @@ export async function tmuxClient(): Promise<TmuxClient> {
     return (await import("./fake.ts")).fakeTmux;
   }
   return (await import("./sessions.ts")).tauriTmux;
+}
+
+export { type PreflightClient, type InventoryView, tauriPreflight } from "./preflight.ts";
+
+/** Explicit environment checks; the `e2e` build keeps an in-memory inventory. */
+export async function preflightClient(): Promise<PreflightClient | undefined> {
+  if (import.meta.env.MODE === "e2e") return (await import("./fake-preflight.ts")).fakePreflight();
+  return (await import("./preflight.ts")).tauriPreflight();
 }

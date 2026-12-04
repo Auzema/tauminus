@@ -20,6 +20,7 @@ import {
   linkOpener,
   projectsClient,
   recentsClient,
+  preflightClient,
   zmodemClient,
   recordingsClient,
   serialClient,
@@ -60,6 +61,7 @@ const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 // Created outside React so StrictMode's double mount cannot open or close sessions.
 const shell = new AppShell({
   sessions: await sessionClient(),
+  preflight: await preflightClient(),
   hosts: await hostsClient(),
   hostLinks: await hostLinksClient(),
   vault: await vaultClient(),

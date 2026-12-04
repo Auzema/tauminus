@@ -408,6 +408,8 @@ struct FakeSsh {
     prompt: StdMutex<Option<Prompt>>,
     stall_after_decline: std::sync::atomic::AtomicBool,
     answers: AtomicUsize,
+    /// Refuses every connection, as an unreachable endpoint does.
+    refuse: std::sync::atomic::AtomicBool,
 }
 
 impl SshConnector for FakeSsh {
@@ -421,8 +423,12 @@ impl SshConnector for FakeSsh {
         self.logins.fetch_add(1, Ordering::SeqCst);
         let asks = self.asks.load(Ordering::SeqCst);
         let conn = Arc::clone(&self.conn.lock().unwrap()) as Arc<dyn SshConnection>;
+        let refuse = self.refuse.load(Ordering::SeqCst);
         let prompt = self.prompt.lock().unwrap().clone();
         Box::pin(async move {
+            if refuse {
+                return Err(ConnectError::Cancelled);
+            }
             if asks {
                 let answer = prompter
                     .ask(Prompt::Password {
@@ -500,6 +506,7 @@ fn rig_with(missing: bool) -> Rig {
         prompt: StdMutex::default(),
         stall_after_decline: std::sync::atomic::AtomicBool::new(false),
         answers: AtomicUsize::new(0),
+        refuse: std::sync::atomic::AtomicBool::default(),
     });
     let connections = Arc::new(Connections::new(
         Arc::clone(&connector) as Arc<dyn SshConnector>
@@ -2689,4 +2696,235 @@ async fn a_live_only_key_is_stale_after_a_host_route_edit() {
     assert!(lease.is_open());
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
     assert!(r.conn.commands.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn explicit_preflight_pins_all_commands_to_one_lease_and_does_not_re_resolve_host() {
+    let r = rig();
+    assert!(r.hosts.family_live(&r.web).await.is_err());
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
+    let lease = r.hosts.preflight_lease(&r.web).await.unwrap();
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+    r.conn.reply_with("probe", Reply::Out("old host", 0));
+    let replacement = Arc::new(FakeConn::default());
+    let replacement_dyn = replacement.clone() as Arc<dyn SshConnection>;
+    r.conn.ended.store(true, Ordering::SeqCst);
+    *r.connector.conn.lock().unwrap() = Arc::clone(&replacement);
+    let _new_lease = r
+        .hosts
+        .connections
+        .acquire_background(&login("web", "web.internal"))
+        .await
+        .unwrap();
+    drop(replacement_dyn);
+    r.logins.stall.store(true, Ordering::SeqCst);
+    for _ in 0..8 {
+        let output = lease
+            .run(&r.web, ExecRequest::new(vec!["probe".into()]))
+            .await
+            .unwrap();
+        assert_eq!(output.stdout, b"old host");
+    }
+    assert_eq!(r.conn.commands.lock().unwrap().len(), 8);
+    assert!(replacement.commands.lock().unwrap().is_empty());
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 2);
+}
+#[tokio::test(start_paused = true)]
+async fn explicit_preflight_lease_acquisition_has_one_deadline() {
+    let r = rig();
+    r.logins.stall.store(true, Ordering::SeqCst);
+    assert!(
+        r.hosts
+            .preflight_lease(&r.web)
+            .await
+            .unwrap_err()
+            .reason
+            .message()
+            .contains("15 s")
+    );
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn cancelling_a_started_exec_ends_its_channel_once() {
+    let r = rig();
+    r.conn.reply_with("cancel-me", Reply::Hang);
+    let conn = Arc::clone(&r.conn);
+    let task = tokio::spawn(async move {
+        r.hosts
+            .run(&r.web, ExecRequest::new(vec!["cancel-me".into()]))
+            .await
+    });
+    while conn.commands.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    task.abort();
+    let _ = task.await;
+    assert_eq!(conn.kills.load(Ordering::SeqCst), 1);
+}
+
+/// The saved host is edited while a check runs: the first lookup finds endpoint B, and
+/// every later lookup finds the host back at endpoint A.
+struct FlippingLogins {
+    lookups: AtomicUsize,
+}
+impl LoginSource for FlippingLogins {
+    fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
+        let first = self.lookups.fetch_add(1, Ordering::SeqCst) == 0;
+        let id = host.to_string();
+        Box::pin(async move { Ok(login(&id, if first { "b.internal" } else { "a.internal" })) })
+    }
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        Box::pin(async move { self.login(host).await.map(|login| LiveKey::of(&login)) })
+    }
+}
+
+#[tokio::test]
+async fn a_failed_lease_carries_the_binding_of_the_one_login_it_resolved() {
+    let conn = Arc::new(FakeConn::default());
+    let connector = Arc::new(FakeSsh {
+        conn: StdMutex::new(conn),
+        logins: AtomicUsize::new(0),
+        asks: std::sync::atomic::AtomicBool::new(false),
+        prompt: StdMutex::default(),
+        stall_after_decline: std::sync::atomic::AtomicBool::new(false),
+        answers: AtomicUsize::new(0),
+        refuse: std::sync::atomic::AtomicBool::new(true),
+    });
+    let logins = Arc::new(FlippingLogins {
+        lookups: AtomicUsize::new(0),
+    });
+    let hosts = SshHosts::new(
+        Arc::clone(&logins) as Arc<dyn LoginSource>,
+        Arc::new(Connections::new(connector as Arc<dyn SshConnector>)),
+    );
+    let web = HostRef::Saved(HostId::parse("web").unwrap());
+    let failure = hosts.preflight_lease(&web).await.unwrap_err();
+    // One lookup built both the attempt and its identity: endpoint B.
+    assert_eq!(logins.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        failure.binding,
+        Some(crate::preflight::login_binding(&login("web", "b.internal")))
+    );
+    // The host is back at A by the time the failure is saved, and says so.
+    let current = crate::preflight::HostBindings::current(&hosts, &web)
+        .await
+        .unwrap();
+    assert_eq!(
+        current,
+        Some(crate::preflight::login_binding(&login("web", "a.internal")))
+    );
+    assert_ne!(current, failure.binding);
+}
+
+/// Runs `command` as a login shell would, with a fixed environment, and returns its stdout.
+/// Unix only: it needs a POSIX shell at a known place.
+#[cfg(unix)]
+async fn shell_output(shell: &str, command: &str) -> Vec<u8> {
+    match tokio::process::Command::new(shell)
+        .args(["-c", command])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .await
+    {
+        Ok(out) => out.stdout,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Unix only: the wire word decodes back to exactly the script by the host's own `printf`, and
+/// the command that was sent gives the same output under `sh` (and `bash` and `tcsh` where they
+/// are installed and keep the fixed PATH) as the script run directly.
+#[cfg(unix)]
+async fn assert_runs_like_the_script(group: &str, argv: &[String], sent: &str) {
+    use crate::preflight::wire_argv;
+    let wrapper = &wire_argv(argv)[2];
+    let decode = wrapper
+        .strip_prefix("eval \"$(")
+        .unwrap()
+        .strip_suffix(")\"")
+        .unwrap();
+    assert_eq!(
+        shell_output("sh", decode).await,
+        argv[2].as_bytes(),
+        "{group}: the script does not round trip"
+    );
+    let mut direct = vec![argv[2].clone()];
+    direct.extend(argv[3..].iter().cloned());
+    let expected = tokio::process::Command::new("/bin/sh")
+        .arg("-c")
+        .args(&direct)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .await
+        .unwrap()
+        .stdout;
+    for shell in ["sh", "bash", "tcsh"] {
+        // A shell that a machine wraps to extend its PATH would find the host's own tools.
+        if shell_output(shell, "echo \"$PATH\"").await != b"/usr/bin:/bin\n" {
+            continue;
+        }
+        assert_eq!(
+            shell_output(shell, sent).await,
+            expected,
+            "{group} under {shell}: the output differs from the script run directly"
+        );
+    }
+}
+
+/// Every probe group, both families, through every layer between the script generator and the
+/// wire: the lease, the command layer and the exec port. A POSIX group must reach the channel
+/// as one plain command without a control character (and, on Unix, decode to exactly its
+/// script and run to the same output as the script run directly). A Windows group is refused
+/// by the lease before anything is sent. The channel and refusal checks run on every platform.
+#[tokio::test]
+async fn every_probe_group_of_both_families_passes_every_layer_to_the_wire() {
+    use crate::preflight::{probe_argv, probe_groups};
+    let r = rig();
+    // Any reply: the fake only has to see the command.
+    r.conn.reply_with("printf", Reply::Out("", 0));
+    let lease = r.hosts.preflight_lease(&r.web).await.unwrap();
+    for group in probe_groups() {
+        let argv = probe_argv(
+            OsFamily::Posix,
+            group,
+            (group == "shells").then_some("/opt/x/zsh"),
+        );
+        lease
+            .run(&r.web, ExecRequest::new(argv.clone()))
+            .await
+            .unwrap();
+        let sent = r.conn.commands.lock().unwrap().last().cloned().unwrap();
+        assert!(
+            !sent.chars().any(char::is_control),
+            "{group}: a control character was sent"
+        );
+        #[cfg(unix)]
+        assert_runs_like_the_script(group, &argv, &sent).await;
+    }
+    // A host-derived argument with a control character is still refused.
+    let hostile = probe_argv(OsFamily::Posix, "shells", Some("/bin/a\nb"));
+    let before = r.conn.commands.lock().unwrap().len();
+    assert!(lease.run(&r.web, ExecRequest::new(hostile)).await.is_err());
+    assert_eq!(
+        r.conn.commands.lock().unwrap().len(),
+        before,
+        "nothing was sent"
+    );
+
+    // Windows: the lease refuses every group and sends nothing.
+    let w = rig();
+    *w.conn.sftp.home.lock().unwrap() = "/C:/Users/ops".to_owned();
+    let windows = w.hosts.preflight_lease(&w.web).await.unwrap();
+    assert_eq!(windows.family, OsFamily::Windows);
+    for group in probe_groups() {
+        let argv = probe_argv(OsFamily::Windows, group, None);
+        assert!(
+            windows.run(&w.web, ExecRequest::new(argv)).await.is_err(),
+            "{group}"
+        );
+    }
+    assert!(w.conn.commands.lock().unwrap().is_empty());
 }

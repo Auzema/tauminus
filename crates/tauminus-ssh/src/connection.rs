@@ -137,6 +137,10 @@ impl Connection {
                 .exec(true, tmux.command(options.encoding == Encoding::Utf8))
                 .await
                 .map_err(protocol)?,
+            (None, _) if options.shell.is_some() => channel
+                .exec(true, selected_shell(options))
+                .await
+                .map_err(protocol)?,
             (None, Some(folder)) => channel
                 .exec(true, project_shell(folder))
                 .await
@@ -359,4 +363,177 @@ fn project_shell_keeps_the_folder_literal_across_login_shells() {
         );
     }
     std::fs::remove_dir(folder).unwrap();
+}
+
+fn selected_shell(options: &SessionOptions) -> String {
+    fn encode(word: &str) -> String {
+        let mut encoded = String::new();
+
+        for byte in word.bytes() {
+            write!(encoded, "\\0{byte:03o}").expect("String formatting");
+        }
+
+        format!("'{encoded}'")
+    }
+
+    let (program, args) = options.shell.as_ref().expect("selected shell");
+
+    // Login shells see only fixed syntax and octal literals. POSIX sh alone
+
+    // decodes argv; no apostrophe escapes are interpreted by fish or tcsh.
+
+    // A selected shell, given by absolute path, that is no longer an executable file here (removed after the
+    // inventory saved it) falls back to the account's login shell, as a connection without a
+    // selection starts it, so the terminal still opens.
+    let script = r#"sh -c 'folder=$1; shift; n=$#; while [ "$n" -gt 0 ]; do word=$1; shift; set -- "$@" "$(printf %b "$word")"; n=$((n-1)); done; if [ -n "$folder" ]; then cd -- "$(printf %b "$folder")" || exit 1; fi; case "$1" in /*) [ -f "$1" ] && [ -x "$1" ] || set -- "${SHELL:-/bin/sh}" -l;; esac; exec "$@"' sh"#;
+
+    let folder = options.folder.as_ref().map_or("", HostPath::as_str);
+
+    let mut command = format!("{script} {} {}", encode(folder), encode(program));
+
+    for arg in args {
+        command.push(' ');
+        command.push_str(&encode(arg));
+    }
+
+    command
+}
+
+#[cfg(test)]
+mod selected_shell_tests {
+
+    use super::*;
+
+    #[test]
+
+    fn a_new_session_snapshots_shell_argv_and_quotes_each_word() {
+        let mut options = SessionOptions {
+            shell: Some(("/opt/a'b/fish".into(), vec!["-l".into()])),
+            ..Default::default()
+        };
+
+        let running = selected_shell(&options);
+
+        options.shell = Some(("/bin/zsh".into(), vec!["-l".into()]));
+
+        assert_ne!(selected_shell(&options), running);
+
+        assert!(!running.contains("a'b"));
+
+        assert!(running.contains("\\0047"));
+    }
+
+    #[tokio::test]
+
+    async fn selected_argv_survives_real_outer_shells() {
+        let expected = "a'b $HOME ; space\\nutf8-é";
+
+        let options = SessionOptions {
+            shell: Some(("/usr/bin/printf".into(), vec!["%s".into(), expected.into()])),
+            ..Default::default()
+        };
+
+        let command = selected_shell(&options);
+
+        let shells = if cfg!(windows) {
+            vec!["C:/Program Files/Git/bin/sh.exe"]
+        } else {
+            vec![
+                "/bin/sh",
+                "/bin/bash",
+                "/bin/zsh",
+                "/usr/bin/fish",
+                "/bin/tcsh",
+            ]
+        };
+
+        for shell in shells {
+            if !std::path::Path::new(shell).is_file() {
+                continue;
+            }
+
+            let output = tokio::process::Command::new(shell)
+                .args(["-c", &command])
+                .output()
+                .await
+                .unwrap();
+
+            assert!(
+                output.status.success(),
+                "{shell}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_selected_shell_falls_back_to_the_login_shell() {
+        let outer = if cfg!(windows) {
+            "C:/Program Files/Git/bin/sh.exe"
+        } else {
+            "/bin/sh"
+        };
+        if !std::path::Path::new(outer).is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("tauminus-126-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let posix_dir = if cfg!(windows) {
+            let output = tokio::process::Command::new(outer)
+                .args(["-c", "cygpath -u \"$1\"", "sh"])
+                .arg(&dir)
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim_end()
+                .to_owned()
+        } else {
+            dir.to_str().unwrap().to_owned()
+        };
+        let login = dir.join("login-shell");
+        std::fs::write(&login, "#!/bin/sh\necho login-shell-started \"$@\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let present = dir.join("present-shell");
+        std::fs::write(&present, "#!/bin/sh\necho chosen-shell-started \"$@\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&present, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let directory = dir.join("searchable-directory");
+        std::fs::create_dir_all(&directory).unwrap();
+        for (path, expected) in [
+            ("removed/fish", "login-shell-started -l\n"),
+            ("present-shell", "chosen-shell-started -l\n"),
+            ("searchable-directory", "login-shell-started -l\n"),
+        ] {
+            let options = SessionOptions {
+                shell: Some((format!("{posix_dir}/{path}"), vec!["-l".into()])),
+                ..Default::default()
+            };
+            let output = tokio::process::Command::new(outer)
+                .args(["-c", &selected_shell(&options)])
+                .env("SHELL", format!("{posix_dir}/login-shell"))
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}: {}",
+                path,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

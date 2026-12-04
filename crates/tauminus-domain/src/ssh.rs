@@ -563,6 +563,8 @@ pub struct SessionOptions {
     pub tmux: Option<TmuxSession>,
     /// The saved POSIX project folder for a plain login shell.
     pub folder: Option<HostPath>,
+    /// Explicit executable and argv selected from the host inventory for a new terminal.
+    pub shell: Option<(String, Vec<String>)>,
 }
 
 /// A complete connection: jump hosts in order, then the target.

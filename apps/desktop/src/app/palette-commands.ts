@@ -57,6 +57,20 @@ export function paletteCommands(
     ...shell.commands.list().filter(({ id }) => id !== "palette.open"),
     ...openTabs,
     ...savedProjects,
+    ...(shell.preflight
+      ? [
+          { host: null, label: "This computer" },
+          ...hosts
+            .filter((host) => host.protocol === "ssh")
+            .map((host) => ({ host: host.id, label: host.label })),
+        ].map(({ host, label }): Command => ({
+          id: `preflight.run.${host ?? "local"}`,
+          group: "Host tools",
+          label: `Check environment on ${label}`,
+          keywords: ["preflight", "shells", "agents", "runtimes"],
+          run: () => shell.checkEnvironment(host, label),
+        }))
+      : []),
     ...hosts.map((host): Command => ({
       id: `nav.host.${host.id}`,
       group: "Host tools",

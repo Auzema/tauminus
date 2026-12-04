@@ -8,6 +8,7 @@ import { TerminalController } from "@/features/terminal/controller.ts";
 import type { RecordedCommand } from "@/features/terminal/recorder.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
 import type { ZmodemClient } from "@/ipc/zmodem.ts";
+import { environmentSummary } from "./preflight-summary.ts";
 import { formatEndpoint } from "@/features/ssh/destination.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
 import { Broadcast, typedByUser } from "@/features/workspace/broadcast.ts";
@@ -76,6 +77,7 @@ import type {
   ProjectView,
   ProjectsClient,
   RecentsClient,
+  PreflightClient,
   SessionClient,
   SessionSpec,
   RecordingsClient,
@@ -323,14 +325,14 @@ export class AppShell {
   #afterUnlock: (() => void) | undefined;
   readonly #projects: ProjectsClient | undefined;
   readonly #sessions: SessionClient;
-  /** The shells This computer offers, read once. */
-  #shells: Promise<LocalShellView[]> | undefined;
   readonly #recents: RecentsClient | undefined;
+  readonly preflight: PreflightClient | undefined;
   readonly platform: Platform;
   readonly #listeners = new Set<() => void>();
   #state: ShellState;
 
   constructor(options: {
+    preflight?: PreflightClient | undefined;
     sessions: SessionClient;
     hosts: HostsClient;
     hostLinks?: HostLinkClient;
@@ -370,6 +372,7 @@ export class AppShell {
     this.#projects = options.projects;
     this.#sessions = options.sessions;
     this.#recents = options.recents;
+    this.preflight = options.preflight;
     this.hosts = new HostsStore(options.hosts);
     this.hostLinks = options.hostLinks;
     this.projects = new ProjectsStore(options.projects);
@@ -2305,16 +2308,23 @@ export class AppShell {
 
   /**
    * The shells a new terminal on This computer may start, the default
-   * first (spec 7.2-R2). Read once and kept, so a shell installed later
-   * shows after a restart; a failed read is tried again next time. Empty
+   * first (spec 7.2-R2). Read whenever the launcher opens, so preflight
+   * refreshes and default changes are visible immediately. Empty
    * when they cannot be read: the default shell still opens.
    */
   localShells(): Promise<LocalShellView[]> {
-    this.#shells ??= (this.#sessions.localShells?.() ?? Promise.resolve([])).catch(() => {
-      this.#shells = undefined;
-      return [];
-    });
-    return this.#shells;
+    return (this.#sessions.localShells?.() ?? Promise.resolve([])).catch(() => []);
+  }
+
+  /** Checks only after this explicit Host tools action. Cached reads never run probes. */
+  async checkEnvironment(host: string | null, label: string): Promise<void> {
+    if (!this.preflight) return;
+    try {
+      const inventory = await this.preflight.run(host);
+      this.hosts.notify(environmentSummary(label, inventory.probes));
+    } catch (error) {
+      this.hosts.notify(`${label}: Check failed: ${messageOf(error)}`);
+    }
   }
 
   /** Opens Settings on the Terminal group, scoped to a saved host; App for This computer. */

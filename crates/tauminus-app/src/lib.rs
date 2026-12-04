@@ -25,6 +25,7 @@ pub mod layout;
 mod local;
 mod mosh;
 pub mod ports;
+pub mod preflight;
 mod preview;
 mod projects;
 pub mod recents;

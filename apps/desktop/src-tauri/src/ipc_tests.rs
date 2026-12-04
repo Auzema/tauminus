@@ -468,6 +468,53 @@ fn a_local_terminal_starts_only_a_shell_this_computer_lists() {
 }
 
 #[test]
+fn an_unreadable_inventory_never_blocks_a_local_terminal_launch() {
+    use tauminus_app::state::InventoryCacheRecord;
+    for (name, payload) in [
+        ("corrupt", "{not json"),
+        ("newer", r#"{"version":2,"default_shell":null,"probes":[]}"#),
+    ] {
+        let (app, _dir) = app(&format!("inventory-{name}"));
+        let state = tauri::Manager::state::<crate::settings::StateDb>(&app);
+        let store = state.store.as_ref().expect("state.db opens").clone();
+        tauri::async_runtime::block_on(store.put_inventory(
+            "local".into(),
+            InventoryCacheRecord {
+                payload: payload.into(),
+                fetched_ms: 1,
+            },
+        ))
+        .unwrap();
+        // Only the inventory command reports the damaged document.
+        let inventory = call(&app, "inventory_get", json!({"hostId": null})).unwrap_err();
+        assert_eq!(inventory["code"], "store_failed", "{name}: {inventory}");
+        // The launcher still lists shells, from the native discovery.
+        assert!(call(&app, "local_shells", json!({})).is_ok(), "{name}");
+        // A launch reaches the existing shell check, which refuses an unlisted path.
+        let refused = call(
+            &app,
+            "session_open",
+            json!({
+                "project": "home",
+                "size": {"cols": 80, "rows": 24},
+                "shell": "/tmp/not-a-shell",
+                "onOutput": "__CHANNEL__:1",
+                "onExit": "__CHANNEL__:2"
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(refused["code"], "invalid_argument", "{name}: {refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("/tmp/not-a-shell"),
+            "{name}: {refused}"
+        );
+    }
+}
+
+#[test]
 fn the_webview_cannot_add_a_proxy_command() {
     let (app, _dir) = app("proxy");
     let refused = call(

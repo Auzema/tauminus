@@ -120,7 +120,10 @@ async fn a_download_lands_under_its_checked_name_in_the_folder() {
     assert_eq!(states[0].status, TransferStatus::Completed);
     assert_eq!(states[0].name, "app.log");
     assert_eq!(states[0].source, "/var/log/app.log");
-    assert_eq!(states[0].destination, "/tmp/into/app.log");
+    assert_eq!(
+        Path::new(&states[0].destination),
+        Path::new("/tmp/into/app.log")
+    );
     assert_eq!(states[0].direction, Direction::Download);
     assert_eq!(states[0].progress.done, states[0].progress.total);
     let job = sftp(&connector).downloads.lock().unwrap()[0].clone();
@@ -1605,6 +1608,21 @@ mod host_to_host {
             .store
             .stall_open_write
             .store(false, Ordering::SeqCst);
+        // Cancelled is published before asynchronous cleanup releases ownership. Wait
+        // for that release before asking to reuse the key, independently of timer ticks.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while files
+                .inner
+                .lock()
+                .writing
+                .values()
+                .any(|owner| *owner == id)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         // The key and the slot are free: the same copy runs.
         let again = files
             .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
@@ -2079,7 +2097,9 @@ async fn a_panic_in_a_retried_discard_frees_its_key_and_the_others_still_run() {
         .open(&login("db", "db.internal"), prompter())
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Observe completion of the second discard instead of assuming both finish
+    // within 80 ms when the full suite competes for the Windows runtime.
+    until(&files, b, |t| !t.cleaning && t.leftover.is_none()).await;
     // The first retry panicked and lost its entry, but its key is free.
     assert!(get(&files, a).leftover.is_some());
     // The next entry in the same round still ran.

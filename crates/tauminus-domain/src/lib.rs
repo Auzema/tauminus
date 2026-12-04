@@ -21,6 +21,7 @@ pub mod osc_status;
 mod output;
 mod password_prompt;
 mod placement;
+pub mod preflight;
 mod preview;
 mod project;
 pub mod reconnect;

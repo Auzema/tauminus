@@ -583,6 +583,9 @@ impl FakeSftp {
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most_at_once.fetch_max(now, Ordering::SeqCst);
         let step = *self.delay.lock().unwrap() / u32::try_from(total).unwrap_or(1);
+        // Pace against one clock: relative sub-millisecond sleeps otherwise accumulate
+        // Windows timer rounding once per byte instead of modelling the requested duration.
+        let started = tokio::time::Instant::now();
         let ours = self.part_owner.lock().unwrap().as_ref() == Some(&owner);
         *self.part_owner.lock().unwrap() = Some(owner);
         let from = if resume && ours && !self.restart.load(Ordering::SeqCst) {
@@ -612,7 +615,7 @@ impl FakeSftp {
                 break;
             }
             let stopped = tokio::select! {
-                () = tokio::time::sleep(step) => false,
+                () = tokio::time::sleep_until(started + step.saturating_mul(u32::try_from(at - from + 1).unwrap_or(u32::MAX))) => false,
                 _ = cancel.changed() => true,
             };
             if stopped {

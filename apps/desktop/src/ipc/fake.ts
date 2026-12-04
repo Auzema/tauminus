@@ -6,6 +6,7 @@
 
 import type { CommandError, ZmodemView } from "./bindings.ts";
 import type { FakeProjects } from "./fake-projects.ts";
+import { FAKE_LOCAL_SHELLS, fakeInventory } from "./fake-preflight.ts";
 import type { ZmodemClient } from "./zmodem.ts";
 import {
   type GridSize,
@@ -463,16 +464,13 @@ export const fakeTmux: TmuxClient = {
 };
 
 /** Fake sessions that open a local shell in any project. */
-/** The shells the fake finds on This computer, bash the default. */
-export const FAKE_SHELLS: readonly LocalShellView[] = [
-  { path: "/bin/bash", name: "bash", default: true },
-  { path: "/bin/zsh", name: "zsh", default: false },
-  { path: "/usr/bin/fish", name: "fish", default: false },
-];
+export const FAKE_SHELLS: readonly LocalShellView[] = FAKE_LOCAL_SHELLS;
 
 export const fakeSessions: SessionClient = {
-  localShells: () => Promise.resolve([...FAKE_SHELLS]),
+  localShells: () => Promise.resolve(fakeInventory.localShells() ?? [...FAKE_SHELLS]),
   async open(spec, size, events) {
+    if (spec.kind === "local") fakeInventory.recordLaunch(null, spec.shell);
+    if (spec.kind === "host") fakeInventory.recordLaunch(spec.hostId);
     if (spec.kind === "unavailable") {
       throw new SessionCommandError({ code: "not_found", message: spec.message });
     }
