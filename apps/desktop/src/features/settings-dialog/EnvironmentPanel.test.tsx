@@ -306,20 +306,20 @@ describe("Terminal group install offer", () => {
       .toBeVisible();
   });
 
-  it("keeps the warning while the host is unknown, whatever result is shown or dismissed", async () => {
-    const since = Date.UTC(2026, 11, 4, 9, 30);
-    // The installer is gone with no check since; the result is shown, and then dismissed (idle).
-    for (const phase of ["ended", "idle", "offered"]) {
-      const view = await withRuntimes(
-        runtimesView("notFound", []),
-        await pending(phase, () => since),
-      );
+  it.each(["ended", "idle", "offered"])(
+    "keeps the warning while the host is unknown, with the slot %s",
+    async (phase) => {
+      // The installer is gone with no check since; the result is shown, dismissed (idle) or an
+      // offer is open: the warning does not depend on it.
+      const since = Date.UTC(2026, 11, 4, 9, 30);
+      await withRuntimes(runtimesView("notFound", []), await pending(phase, () => since));
       await expect
         .element(page.getByText(/An install on This computer was interrupted/))
         .toBeVisible();
-      await view.unmount();
-    }
-    // Reported as known, the panel says nothing, even for an interrupted result still shown.
+    },
+  );
+
+  it("says nothing once the host is reported known, even beside an interrupted result", async () => {
     await withRuntimes(runtimesView("notFound", []), await pending("ended", () => null));
     await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
     expect(page.getByText(/was interrupted/).elements()).toHaveLength(0);
