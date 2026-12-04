@@ -352,3 +352,26 @@ prefix and cache checks and the Homebrew update row are removed with it.
 
 Unchanged: the other managers of the table, the refusal for a manual or unowned tmux, MacPorts as
 a manager (with Homebrew beside it, the two are still ambiguous), and Herdr Core.
+
+## Amendment: programs that run as root, and how a stop is confirmed
+
+2026-12-04, from the security review of PR 316.
+
+- The package manager is found only at its fixed location (`/usr/bin/apt-get`, `dnf`, `yum`,
+  `zypper` and `pacman` in `/usr/bin`, `apk` in `/sbin` and `/usr/sbin`, `pkg` in `/usr/sbin`,
+  `port` in `/opt/local/bin`), never through `PATH`, and `sudo` and `env` are named by absolute
+  path (`/usr/bin/sudo`, `/usr/local/bin/sudo` on FreeBSD, `/usr/bin/env`). A file there counts
+  only when root owns it and neither it nor its directory is writable by a group or by anyone;
+  otherwise the plan is refused with the manual way. A manager found only through `PATH` is
+  not seen.
+- The guard of a writing step gathers its checksum evidence with the account's own rights. A
+  copy only root can read gives none and reads as manual, so it is refused.
+- The steps set `NEEDRESTART_MODE=l` and `NEEDRESTART_SUSPEND=1` beside
+  `DEBIAN_FRONTEND=noninteractive`, so `needrestart` lists what it would restart and restarts
+  nothing.
+- The facts read and the stop check are framed by a begin line and an end line that carry a
+  token Tauminus passes as a word after the script; a candidate path with a control character or
+  a space is never printed, and the read says it skipped one.
+- Every step prints `tauminus-pid N` first, from its own shell, before it becomes the program. The
+  stop of a run is confirmed by that pid, which exists as long as the installer does, and not by
+  the names of processes. A run found at start has no pid and falls back to the listing.
