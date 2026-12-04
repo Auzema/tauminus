@@ -88,8 +88,12 @@ classify() {
 fn tmux_loop(each: &str) -> String {
     format!(
         r#"cands() {{
+  dup=' '
   for q in "$(command -v tmux 2>/dev/null)" {TMUX_PLACES}; do
     case "$q" in /*) ;; *) continue;; esac
+    # The path the shell finds is often one of the fixed places: the same string once.
+    case "$dup" in *" $q "*) continue;; esac
+    dup="$dup$q "
     # Whether the path exists needs no permission on the file: a copy this account cannot run or
     # read (mode 0700 owned by root) is still a copy that a package step would overwrite.
     [ -e "$q" ] || [ -L "$q" ] || continue
@@ -343,10 +347,13 @@ impl Draft {
                     "manual" => false,
                     _ => return None,
                 };
-                if self.tmux.iter().any(|t| t.path == path) {
-                    return None;
+                match self.tmux.iter().find(|t| t.path == path) {
+                    // The same fact twice says nothing new. Two facts that disagree about a
+                    // path are not a read to trust.
+                    Some(known) if known.owned == owned => {}
+                    Some(_) => return None,
+                    None => self.tmux.push(TmuxCopy { path, owned }),
                 }
-                self.tmux.push(TmuxCopy { path, owned });
             }
             _ => return None,
         }
@@ -838,7 +845,7 @@ mod tests {
             format!("{base}tmux\t/usr/bin/tmux\tmaybe\n"),
             format!("{base}tmux\t/usr/bin/tm\u{1b}ux\towned\n"),
             format!("{base}tmux\t/usr/bin/{ten_kib}\towned\n"),
-            format!("{base}tmux\t/usr/bin/tmux\towned\ntmux\t/usr/bin/tmux\towned\n"),
+            format!("{base}tmux\t/usr/bin/tmux\towned\ntmux\t/usr/bin/tmux\tmanual\n"),
             "uid\tnot-a-number\t\nuser\tme\t\nos\tLinux\t\nsudo\tno\t\n".to_owned(),
             "user\tme\t\nos\tLinux\t\nsudo\tno\t\n".to_owned(),
             "uid\t1\t\nuser\tme;rm -rf\t\nos\tLinux\t\nsudo\tno\t\n".to_owned(),
@@ -1873,6 +1880,93 @@ mod tests {
             assert_eq!(facts.tmux.len(), 1, "{name}: {output:?}");
             assert!(facts.tmux[0].owned, "{name}");
         }
+    }
+
+    /// Runs the facts script with `$HOME/.local/bin` on `PATH`, so `command -v tmux` finds the
+    /// same path that the fixed list names too.
+    #[cfg(unix)]
+    fn facts_with_home_bin_on_path(b: &Sandbox) -> (String, Option<HostFacts>) {
+        let script = format!("PATH=\"$PATH:$HOME/.local/bin\"; {}", sandboxed(&script()));
+        let output = b.run(&script);
+        let parsed = parse(output.as_bytes());
+        (output, parsed)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_packaged_path_the_shell_and_the_fixed_list_both_name_is_one_fact() {
+        // Merged layout: the file has two spellings and the shell finds one of them.
+        let b = aliased_tmux("dup-merged", ".local/bin", "bin", ".local/bin");
+        let (output, facts) = facts_with_home_bin_on_path(&b);
+        let facts = facts.unwrap_or_else(|| panic!("merged: {output:?}"));
+        assert_eq!(facts.tmux.len(), 1, "{output:?}");
+        assert!(facts.tmux[0].owned);
+        assert_eq!(
+            output.lines().filter(|l| l.starts_with("tmux\t")).count(),
+            1,
+            "{output:?}"
+        );
+        // Split layout: one file at one path, found by the shell and named by the list.
+        let b = Sandbox::new("dup-split");
+        let home = b.dir.join("home");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        let file = home.join(".local/bin/tmux");
+        std::fs::write(&file, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let good = digest_of(&b, "md5sum", file.to_str().unwrap());
+        let md5s = b.dir.join("md5sums");
+        std::fs::write(
+            &md5s,
+            format!(
+                "{good}  {}\n",
+                file.to_str().unwrap().trim_start_matches('/')
+            ),
+        )
+        .unwrap();
+        b.stub(
+            "dpkg",
+            &format!(
+                "case \"$1\" in -S) [ \"$2\" = {p} ] && {{ echo \"tmux: $2\"; exit 0; }}; exit 1;; esac; exit 0",
+                p = file.display()
+            ),
+        );
+        b.stub(
+            "dpkg-query",
+            &format!(
+                "case \"$1\" in --control-path) echo {};; esac; exit 0",
+                md5s.display()
+            ),
+        );
+        let (output, facts) = facts_with_home_bin_on_path(&b);
+        let facts = facts.unwrap_or_else(|| panic!("split: {output:?}"));
+        assert_eq!(facts.tmux.len(), 1, "{output:?}");
+        assert!(facts.tmux[0].owned);
+        assert_eq!(
+            output.lines().filter(|l| l.starts_with("tmux\t")).count(),
+            1,
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn an_identical_duplicate_fact_collapses_and_a_conflicting_one_fails_the_read() {
+        let base = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nsudo\tyes\t\n";
+        let same = format!("{base}tmux\t/usr/bin/tmux\towned\ntmux\t/usr/bin/tmux\towned\n");
+        let parsed = parse(same.as_bytes()).expect("an identical duplicate is tolerated");
+        assert_eq!(parsed.tmux.len(), 1);
+        assert!(parsed.tmux[0].owned);
+        // The same path with two verdicts is not a read to trust, either order.
+        for pair in [("owned", "manual"), ("manual", "owned")] {
+            let text = format!(
+                "{base}tmux\t/usr/bin/tmux\t{}\ntmux\t/usr/bin/tmux\t{}\n",
+                pair.0, pair.1
+            );
+            assert!(parse(text.as_bytes()).is_none(), "{pair:?}");
+        }
+        // Two different paths stay two facts.
+        let two = format!("{base}tmux\t/usr/bin/tmux\towned\ntmux\t/bin/tmux\towned\n");
+        assert_eq!(parse(two.as_bytes()).unwrap().tmux.len(), 2);
     }
 
     #[cfg(unix)]
