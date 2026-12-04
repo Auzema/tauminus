@@ -4,6 +4,7 @@
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
 import { loadKeymap } from "@/features/keymap/editing.ts";
+import { ringBell } from "@/features/terminal/bell.ts";
 import { TerminalController } from "@/features/terminal/controller.ts";
 import type { RecordedCommand } from "@/features/terminal/recorder.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
@@ -509,6 +510,10 @@ export class AppShell {
             },
           }),
           ...(options.renderer ? { renderer: options.renderer } : {}),
+          // The Terminal settings for this pane's host, and what they act through.
+          config: this.settings.terminalFeed(savedHostId(spec) ?? null),
+          copy: (text: string) => this.copyText(text),
+          ring: ringBell,
           ...(spec ? { spec } : {}),
           ...(savedHostId(spec) ? { guard: this.hosts.guardFor(savedHostId(spec) ?? "") } : {}),
           ...(this.#history ? { record: this.#recorderFor(spec) } : {}),
