@@ -87,42 +87,60 @@ classify() {
 /// the script.
 fn tmux_loop(each: &str) -> String {
     format!(
-        r#"cands() {{
-  dup=' '
-  for q in "$(command -v tmux 2>/dev/null)" {TMUX_PLACES}; do
-    case "$q" in /*) ;; *) continue;; esac
-    # The path the shell finds is often one of the fixed places: the same string once.
-    case "$dup" in *" $q "*) continue;; esac
-    dup="$dup$q "
-    # Whether the path exists needs no permission on the file: a copy this account cannot run or
-    # read (mode 0700 owned by root) is still a copy that a package step would overwrite.
-    [ -e "$q" ] || [ -L "$q" ] || continue
-    [ -d "$q" ] && continue
-    printf '%s\n' "$q"
+        r#"# The distinct paths that exist, kept in numbered variables `cand_1` .. `cand_N`. Every
+# comparison below is an exact test of two whole values, so a path that contains another as text
+# (a space, a glob character, a quote, a newline) is never taken for it.
+n=0
+for q in "$(command -v tmux 2>/dev/null)" {TMUX_PLACES}; do
+  case "$q" in /*) ;; *) continue;; esac
+  # Whether the path exists needs no permission on the file: a copy this account cannot run or
+  # read (mode 0700 owned by root) is still a copy that a package step would overwrite.
+  [ -e "$q" ] || [ -L "$q" ] || continue
+  [ -d "$q" ] && continue
+  i=1
+  dupe=''
+  while [ "$i" -le "$n" ]; do
+    eval "o=\$cand_$i"
+    [ "$o" = "$q" ] && dupe=1
+    i=$((i + 1))
   done
-}}
-all=$(cands)
-# The first spelling in the list of the file `$1` names.
+  [ -z "$dupe" ] || continue
+  n=$((n + 1))
+  eval "cand_$n=\$q"
+done
+# Sets `idx` to the number of the first candidate that is the file `$1` names: the same string,
+# or the same device and inode.
 first_spelling() {{
-  printf '%s\n' "$all" | while IFS= read -r q; do
-    if [ "$q" = "$1" ] || [ "$q" -ef "$1" ]; then printf '%s\n' "$q"; break; fi
+  idx=0
+  i=1
+  while [ "$i" -le "$n" ]; do
+    eval "o=\$cand_$i"
+    if [ "$o" = "$1" ] || [ "$o" -ef "$1" ]; then idx=$i; return; fi
+    i=$((i + 1))
   done
 }}
-# `owned` when any spelling of the file `$1` names is recorded by a package manager and verified.
+# Sets `v` to `owned` when any spelling of the file `$1` names is recorded by a package manager and
+# verified, else `manual`.
 verdict() {{
-  if [ "$(classify "$1")" = owned ]; then echo owned; return; fi
-  r=$(printf '%s\n' "$all" | while IFS= read -r q; do
-    if [ "$q" != "$1" ] && [ "$q" -ef "$1" ] && [ "$(classify "$q")" = owned ]; then echo owned; break; fi
-  done)
-  if [ "$r" = owned ]; then echo owned; else echo manual; fi
+  v=$(classify "$1")
+  [ "$v" = owned ] && return
+  i=1
+  while [ "$i" -le "$n" ]; do
+    eval "o=\$cand_$i"
+    if [ "$o" != "$1" ] && [ "$o" -ef "$1" ] && [ "$(classify "$o")" = owned ]; then v=owned; return; fi
+    i=$((i + 1))
+  done
+  v=manual
 }}
-while IFS= read -r p; do
-  [ -n "$p" ] || continue
-  [ "$(first_spelling "$p")" = "$p" ] || continue
+k=1
+while [ "$k" -le "$n" ]; do
+  eval "p=\$cand_$k"
+  k=$((k + 1))
+  first_spelling "$p"
+  [ "$idx" = "$((k - 1))" ] || continue
+  verdict "$p"
   {each}
-done <<TAUMINUS_PATHS
-$all
-TAUMINUS_PATHS
+done
 "#
     )
 }
@@ -136,7 +154,7 @@ pub(super) const MANAGED_OUTSIDE_EXIT: i32 = 97;
 /// is seen at the last moment. Fixed text: the words of the step come as `"$@"`.
 pub(super) fn guarded_step_script() -> String {
     let each = format!(
-        r#"[ "$(verdict "$p")" = owned ] || {{ echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}; }}"#
+        r#"[ "$v" = owned ] || {{ echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}; }}"#
     );
     format!(
         "exec 2>&1\nR=''\nif [ \"${{1:-}}\" = sudo ] && [ \"${{2:-}}\" = -n ]; then R='sudo -n'; fi\n{CLASSIFY_SH}\n{}exec \"$@\"",
@@ -166,7 +184,7 @@ elif command -v sudo >/dev/null 2>&1; then
 else rec sudo none ''; fi
 {tmux_loop}"#,
         classify = CLASSIFY_SH,
-        tmux_loop = tmux_loop(r#"rec tmux "$p" "$(verdict "$p")""#),
+        tmux_loop = tmux_loop(r#"rec tmux "$p" "$v""#),
     )
 }
 
@@ -1451,6 +1469,93 @@ mod tests {
         // Two different paths stay two facts.
         let two = format!("{base}tmux\t/usr/bin/tmux\towned\ntmux\t/bin/tmux\towned\n");
         assert_eq!(parse(two.as_bytes()).unwrap().tmux.len(), 2);
+    }
+
+    /// A packaged tmux at `$HOME/.local/bin/tmux`, found first through a `PATH` directory whose
+    /// name holds the text of another place as a whole word (a link to it), and a different,
+    /// manual tmux at that other place. `other` names the manual copy's file, which the place
+    /// `/usr/local/bin/tmux` of the scripts is moved to. Returns the sandbox, the `PATH` directory
+    /// and the manual copy's path.
+    #[cfg(unix)]
+    fn packaged_alias_beside_a_manual_copy(name: &str, other: &str) -> (Sandbox, String, String) {
+        let b = Sandbox::new(name);
+        b.stub("ran", "echo ran");
+        let manual = format!("{}/{other}", b.dir.display());
+        std::fs::create_dir_all(std::path::Path::new(&manual).parent().unwrap()).unwrap();
+        std::fs::write(&manual, "#!/bin/sh\n# manual\n").unwrap();
+        std::fs::set_permissions(&manual, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        // The packaged file, recorded by the package manager under its own spelling.
+        let home = b.dir.join("home/.local/bin");
+        std::fs::create_dir_all(&home).unwrap();
+        let packaged = home.join("tmux");
+        std::fs::write(&packaged, "#!/bin/sh\n# packaged\n").unwrap();
+        std::fs::set_permissions(
+            &packaged,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let good = digest_of(&b, "md5sum", packaged.to_str().unwrap());
+        let md5s = b.dir.join("md5sums");
+        std::fs::write(
+            &md5s,
+            format!(
+                "{good}  {}\n",
+                packaged.to_str().unwrap().trim_start_matches('/')
+            ),
+        )
+        .unwrap();
+        b.stub(
+            "dpkg",
+            &format!(
+                "case \"$1\" in -S) [ \"$2\" = {p} ] && {{ echo \"tmux: $2\"; exit 0; }}; exit 1;; esac; exit 0",
+                p = packaged.display()
+            ),
+        );
+        b.stub(
+            "dpkg-query",
+            &format!(
+                "case \"$1\" in --control-path) echo {};; esac; exit 0",
+                md5s.display()
+            ),
+        );
+        // A link to it from a directory called `p <manual path> q`: its path holds ` <manual
+        // path> ` between two spaces, and the shell finds it first.
+        let dir = format!("{}/p {manual} q", b.dir.display());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(&packaged, format!("{dir}/tmux")).unwrap();
+        (b, dir, manual)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_holds_another_as_text_never_hides_a_distinct_manual_copy() {
+        for (name, other) in [("plain", "m/tmux"), ("glob", "m/t*x"), ("quote", "m/it's")] {
+            let (b, dir, manual) =
+                packaged_alias_beside_a_manual_copy(&format!("substring-{name}"), other);
+            // The guard, with one fixed place moved to the manual copy and the link's directory
+            // on `PATH`.
+            let quoted = format!("'{}'", manual.replace('\'', "'\\''"));
+            let guard =
+                sandboxed(&guarded_step_script()).replacen("/usr/local/bin/tmux", &quoted, 1);
+            let out = b.run(&format!(
+                "PATH=\"$PATH:{dir}\"; ( set -- ran; {guard} ); echo rc=$?"
+            ));
+            let (text, rc) = out.rsplit_once("rc=").unwrap();
+            assert_eq!(
+                rc.trim(),
+                MANAGED_OUTSIDE_EXIT.to_string(),
+                "{name}: {text:?}"
+            );
+            assert!(!text.contains("ran\n"), "{name}");
+            // Without the manual copy the same packaged file runs the step.
+            std::fs::remove_file(&manual).unwrap();
+            let out = b.run(&format!(
+                "PATH=\"$PATH:{dir}\"; ( set -- ran; {guard} ); echo rc=$?"
+            ));
+            let (text, rc) = out.rsplit_once("rc=").unwrap();
+            assert_eq!((text, rc.trim()), ("ran\n", "0"), "{name}: packaged alone");
+        }
     }
 
     #[cfg(unix)]
