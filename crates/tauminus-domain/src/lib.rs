@@ -25,6 +25,7 @@ mod placement;
 pub mod preflight;
 mod preview;
 mod project;
+pub mod project_files;
 pub mod reconnect;
 mod recording;
 mod runtime;
@@ -81,6 +82,7 @@ pub use preview::{
 pub use project::{
     HOME_ID, HostPath, HostRef, MAX_PATH, MAX_PROJECTS, MAX_PROJECTS_PER_HOST, OsFamily, PathError,
     Project, ProjectError, ProjectId, ProjectList, ProjectMoveTarget, ProjectOrigin, default_name,
+    family_of_login_dir, from_sftp_path, to_sftp_path,
 };
 pub use recording::{
     Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_output,

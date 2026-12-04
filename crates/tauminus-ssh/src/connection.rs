@@ -8,21 +8,139 @@
 //! so a tunnel closes before the hop that carries it.
 
 use std::fmt::Write as _;
+use std::future::Future;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use russh::Disconnect;
-use russh::client::Handle;
+use russh::client::{Handle, Msg};
+use russh::{Channel, ChannelMsg, Disconnect};
 use tauminus_app::ports::{
-    BoxFuture, ConnectError, ControlChannel, ForwardHandle, SftpPort, SshConnection, SshLink,
-    TerminalStream, TunnelError,
+    BoxFuture, ConnectError, ControlChannel, ForwardHandle, ProjectFs, SftpPort, SshConnection,
+    SshLink, TerminalStream, TunnelError,
 };
 use tauminus_domain::{Encoding, Forward, HostPath, SessionOptions, TerminalSize};
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::transport::LinkState;
 use crate::tunnel::Routes;
 use crate::{Client, bridge, protocol, tunnel};
+
+#[cfg(test)]
+mod exec_capture_tests;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExecCapture {
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) exit_status: Option<u32>,
+    pub(crate) signaled: bool,
+}
+
+const MAX_EXEC_OPENS: usize = 4;
+const LATE_CLOSE_GRACE: Duration = Duration::from_secs(2);
+const EXEC_TIMEOUT: &str = "remote command timed out";
+
+struct CloseOnDrop {
+    channel: Option<Channel<Msg>>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl CloseOnDrop {
+    fn channel(&mut self) -> &mut Channel<Msg> {
+        self.channel.as_mut().expect("open exec channel")
+    }
+
+    async fn finish(mut self, deadline: Instant) {
+        if Instant::now() < deadline && timeout_at(deadline, self.channel().close()).await.is_ok() {
+            self.channel.take();
+        }
+    }
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        if let Some(channel) = self.channel.take() {
+            self.runtime.spawn(async move {
+                let _ = tokio::time::timeout(LATE_CLOSE_GRACE, channel.close()).await;
+            });
+        }
+    }
+}
+
+async fn capture_exec(
+    runtime: &tokio::runtime::Handle,
+    deadline: Instant,
+    permit: OwnedSemaphorePermit,
+    mut closed: watch::Receiver<bool>,
+    max_bytes: usize,
+    command: &str,
+    open: impl Future<Output = Result<Channel<Msg>, russh::Error>> + Send + 'static,
+) -> Result<ExecCapture, String> {
+    let (send, recv) = oneshot::channel();
+    let close_runtime = runtime.clone();
+    runtime.spawn(async move {
+        let result = tokio::select! {
+            biased;
+            _ = closed.wait_for(|closed| *closed) => Err("SSH connection closed".to_owned()),
+            () = sleep_until(deadline + LATE_CLOSE_GRACE) => Err(EXEC_TIMEOUT.to_owned()),
+            result = open => result.map_err(|error| error.to_string()),
+        };
+        drop(permit);
+        // The receiver may be gone by the time the server acknowledges the open.
+        // In that case dropping the result closes the channel on the runtime.
+        let result = result.map(|channel| CloseOnDrop {
+            channel: Some(channel),
+            runtime: close_runtime,
+        });
+        let _ = send.send(result);
+    });
+    let timed_out = |_| EXEC_TIMEOUT.to_owned();
+    let mut guard = timeout_at(deadline, recv)
+        .await
+        .map_err(timed_out)?
+        .map_err(|error| error.to_string())??;
+    let result = timeout_at(deadline, read_exec(guard.channel(), command, max_bytes)).await;
+    guard.finish(deadline).await;
+    result.map_err(timed_out)?
+}
+
+async fn read_exec(
+    channel: &mut Channel<Msg>,
+    command: &str,
+    max_bytes: usize,
+) -> Result<ExecCapture, String> {
+    channel
+        .exec(true, command)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut capture = ExecCapture {
+        stdout: Vec::new(),
+        exit_status: None,
+        signaled: false,
+    };
+    let mut eof = false;
+    while let Some(message) = channel.wait().await {
+        match message {
+            ChannelMsg::Data { data } => {
+                if data.len() > max_bytes - capture.stdout.len() {
+                    return Err("remote command output exceeded limit".into());
+                }
+                capture.stdout.extend_from_slice(&data);
+            }
+            ChannelMsg::ExitStatus { exit_status } => capture.exit_status = Some(exit_status),
+            ChannelMsg::ExitSignal { .. } => capture.signaled = true,
+            ChannelMsg::Eof => eof = true,
+            ChannelMsg::Close => break,
+            ChannelMsg::Failure => return Err("remote command request was refused".into()),
+            _ => {}
+        }
+        // OpenSSH may send EOF before reporting the command's exit status.
+        if eof && (capture.exit_status.is_some() || capture.signaled) {
+            break;
+        }
+    }
+    Ok(capture)
+}
 
 pub(crate) struct Connection {
     me: Weak<Connection>,
@@ -36,12 +154,15 @@ pub(crate) struct Connection {
     /// Upstream opens in flight for every preview listener on this
     /// connection, so a replacement listener meets the opens its
     /// predecessor left outstanding.
-    pub(crate) preview_opens: Arc<tokio::sync::Semaphore>,
+    pub(crate) preview_opens: Arc<Semaphore>,
     /// Service probes in flight on this connection, a budget of their own
     /// so a probe cannot starve a preview's opens or the other way round.
-    pub(crate) probe_opens: Arc<tokio::sync::Semaphore>,
+    pub(crate) probe_opens: Arc<Semaphore>,
+    // Bound the number of channel-open requests awaiting the remote server.
+    exec_opens: Arc<Semaphore>,
     /// Whether the last hop serves agent channels for a shell that asks.
     forward_agent: bool,
+    is_windows_server: bool,
     runtime: tokio::runtime::Handle,
     /// The destination's address, when it was reached straight over TCP.
     peer: Option<std::net::IpAddr>,
@@ -65,6 +186,7 @@ impl Connection {
         forward_agent: bool,
         ledger: crate::pipe::Ledger,
         peer: Option<std::net::IpAddr>,
+        is_windows_server: bool,
     ) -> Arc<Self> {
         assert!(!hops.is_empty(), "a connection has at least one hop");
         Arc::new_cyclic(|me| Self {
@@ -73,11 +195,11 @@ impl Connection {
             link,
             routes,
             ledger: Arc::new(ledger),
-            preview_opens: Arc::new(tokio::sync::Semaphore::new(
-                crate::preview::MAX_PENDING_OPENS,
-            )),
-            probe_opens: Arc::new(tokio::sync::Semaphore::new(crate::preview::MAX_PROBES)),
+            preview_opens: Arc::new(Semaphore::new(crate::preview::MAX_PENDING_OPENS)),
+            probe_opens: Arc::new(Semaphore::new(crate::preview::MAX_PROBES)),
+            exec_opens: Arc::new(Semaphore::new(MAX_EXEC_OPENS)),
             forward_agent,
+            is_windows_server,
             runtime: tokio::runtime::Handle::current(),
             peer,
         })
@@ -100,6 +222,33 @@ impl Connection {
 
     pub(crate) fn closed_watch(&self) -> watch::Receiver<bool> {
         self.link.closed.subscribe()
+    }
+
+    pub(crate) async fn exec_capture(
+        &self,
+        command: &str,
+        timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<ExecCapture, String> {
+        let deadline = Instant::now() + timeout;
+        let permit = timeout_at(deadline, Arc::clone(&self.exec_opens).acquire_owned())
+            .await
+            .map_err(|_| EXEC_TIMEOUT.to_owned())?
+            .map_err(|error| error.to_string())?;
+        if Instant::now() >= deadline {
+            return Err(EXEC_TIMEOUT.to_owned());
+        }
+        let connection = self.lease();
+        capture_exec(
+            &self.runtime,
+            deadline,
+            permit,
+            self.closed_watch(),
+            max_bytes,
+            command,
+            async move { connection.last().channel_open_session().await },
+        )
+        .await
     }
 
     async fn shell(
@@ -170,7 +319,7 @@ impl Connection {
 
 /// A session channel before its command: [`ControlChannel`].
 struct Session {
-    channel: russh::Channel<russh::client::Msg>,
+    channel: Channel<Msg>,
     connection: Arc<Connection>,
 }
 
@@ -246,6 +395,15 @@ impl SshConnection for Connection {
         })
     }
 
+    fn open_project_fs(&self) -> BoxFuture<'_, Result<Arc<dyn ProjectFs>, ConnectError>> {
+        Box::pin(async move {
+            let sftp = crate::sftp::open(self.lease()).await?;
+            let fs =
+                crate::SftpProjectFs::open(sftp, self.is_windows_server, Some(self.lease())).await;
+            Ok(Arc::new(fs) as Arc<dyn ProjectFs>)
+        })
+    }
+
     fn is_open(&self) -> bool {
         !*self.link.closed.borrow() && !self.last().is_closed()
     }
@@ -301,16 +459,21 @@ impl Drop for Alarm {
     }
 }
 
-fn project_shell(folder: &HostPath) -> String {
-    // The login shell parses the exec request first. Only the inner sh decodes the path.
+// The login shell parses the exec request first. Only the inner sh decodes the path.
+pub(crate) fn encode_shell_path(path: &str) -> String {
     let mut encoded = String::new();
-    for byte in folder.as_str().bytes() {
+    for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-') {
             encoded.push(char::from(byte));
         } else {
             write!(encoded, "\\0{byte:03o}").expect("formatting a String cannot fail");
         }
     }
+    encoded
+}
+
+fn project_shell(folder: &HostPath) -> String {
+    let encoded = encode_shell_path(folder.as_str());
     format!(
         r#"sh -c 'if cd -- "$(printf %b "$1")"; then exec "${{SHELL:-/bin/sh}}" -l; fi; printf "%s\n" "Could not open the project folder." >&2; exit 1' sh '{encoded}'"#
     )

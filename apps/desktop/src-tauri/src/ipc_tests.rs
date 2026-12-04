@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tauri::ipc::{CallbackFn, InvokeBody};
+use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
 use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
 use tauri::webview::InvokeRequest;
 use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
@@ -31,13 +31,21 @@ fn app_with_config(
     name: &str,
     seed: impl FnOnce(&std::path::Path),
 ) -> (App<tauri::test::MockRuntime>, Scratch) {
+    app_with_builder(name, seed, mock_builder())
+}
+
+fn app_with_builder(
+    name: &str,
+    seed: impl FnOnce(&std::path::Path),
+    builder: tauri::Builder<tauri::test::MockRuntime>,
+) -> (App<tauri::test::MockRuntime>, Scratch) {
     let dir = std::env::temp_dir().join(format!("tauminus-ipc-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     // A home whose ssh config names nothing, so no `ssh -G` runs.
     std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     seed(&dir.join("config"));
-    let app = mock_builder()
+    let app = builder
         .invoke_handler(specta_builder().invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
@@ -2192,4 +2200,280 @@ fn a_project_finds_a_live_connection_without_the_vault() {
             identity.as_str().unwrap()
         );
     });
+}
+
+#[test]
+fn a_project_fallback_login_is_invalidated_by_a_new_sync_review() {
+    use tauminus_app::ports::{
+        Answer, BoxFuture, ConnectError, Credentials, Prompt, Prompter, ScriptOutcome,
+        SshConnection, SshConnector, SyncData,
+    };
+    use tauminus_app::{BookLogins, Connections, LoginSource};
+    use tauminus_domain::{HostId, SshTarget};
+
+    struct NoDial;
+
+    impl Prompter for NoDial {
+        fn ask(&self, _: Prompt) -> BoxFuture<'_, Answer> {
+            panic!("review must stop the login before prompting")
+        }
+    }
+
+    impl SshConnector for NoDial {
+        fn connection<'a>(
+            &'a self,
+            _: &'a SshTarget,
+            _: Arc<dyn Prompter>,
+            _: Arc<Credentials>,
+            _: bool,
+        ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
+            Box::pin(async { Err(ConnectError::Cancelled) })
+        }
+
+        fn run_script<'a>(
+            &'a self,
+            _: &'a SshTarget,
+            _: Arc<dyn Prompter>,
+            _: Arc<Credentials>,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<ScriptOutcome, ConnectError>> {
+            panic!("review must stop the login before running a script")
+        }
+    }
+
+    let (app, dir) = app("gated-fallback-review");
+    call(
+        &app,
+        "host_save",
+        json!({"host": {"label": "db", "address": "db.internal"}}),
+    )
+    .unwrap();
+    let listed = call(&app, "hosts_list", json!({})).unwrap();
+    let host = HostId::parse(listed["hosts"][0]["id"].as_str().unwrap()).unwrap();
+    let hosts = app.state::<crate::hosts::Hosts>();
+    let book = match &*hosts {
+        crate::hosts::Hosts::Ready(book) => Arc::clone(book),
+        crate::hosts::Hosts::Unavailable(why) => panic!("{why}"),
+    };
+    let vault = Arc::clone(&app.state::<Arc<tauminus_app::vault::Vault>>());
+    tauri::async_runtime::block_on(async {
+        let trust = Arc::new(
+            tauminus_app::trust::Trust::open(Arc::new(tauminus_store::JsonTrustStore::new(
+                dir.0.join("fallback-review.json"),
+            )))
+            .await
+            .unwrap(),
+        );
+        let gated = crate::projects::GatedLogins {
+            logins: BookLogins {
+                book: Arc::clone(&book),
+                vault: Arc::clone(&vault),
+                local_user: Some(tauminus_domain::UserName::parse("me").unwrap()),
+                gate: None,
+            },
+            gate: crate::sync::Gate::new(Ok(Arc::clone(&trust)), None, vault),
+        };
+        let login = gated.login(&host).await.unwrap();
+        let before = SyncData::default();
+        let after = SyncData {
+            hosts: book.snapshot().await,
+            ..SyncData::default()
+        };
+        let prints = tauminus_app::trust::Prints::new();
+        trust
+            .note((&before, &prints), (&after, &prints))
+            .await
+            .unwrap();
+        assert!(matches!(
+            Connections::new(Arc::new(NoDial))
+                .acquire(&login, Arc::new(NoDial))
+                .await,
+            Err(ConnectError::LoginChanged)
+        ));
+    });
+}
+
+fn call_fs_write(
+    app: &App<tauri::test::MockRuntime>,
+    meta: &Value,
+    body: InvokeBody,
+) -> Result<Value, Value> {
+    let webview = tauri::Manager::get_webview_window(app, "main").unwrap();
+    let mut headers = tauri::http::HeaderMap::new();
+    headers.insert(
+        crate::fs::FS_WRITE_META_HEADER,
+        tauri::http::HeaderValue::from_str(&meta.to_string()).unwrap(),
+    );
+    get_ipc_response(
+        &webview,
+        InvokeRequest {
+            cmd: "fs_write".into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: if cfg!(windows) {
+                "http://tauri.localhost"
+            } else {
+                "tauri://localhost"
+            }
+            .parse()
+            .unwrap(),
+            body,
+            headers,
+            invoke_key: INVOKE_KEY.to_string(),
+        },
+    )
+    .map(|body| body.deserialize().unwrap())
+}
+
+fn assert_project_file_payloads(
+    app: &App<tauri::test::MockRuntime>,
+    project_id: &str,
+    captured: &std::sync::Mutex<Vec<(u32, Vec<u8>)>>,
+) {
+    // Write raw UTF-8 bytes via InvokeBody::Raw (never JSON).
+    let meta = json!({
+        "projectId": project_id,
+        "path": "hello.txt",
+        "encoding": "UTF-8",
+        "bom": false,
+        "lineEnding": "crlf",
+        "replace": true
+    });
+    let write_res = call_fs_write(app, &meta, InvokeBody::Raw(b"first\nsecond".to_vec())).unwrap();
+    assert_eq!(write_res["bytesWritten"], json!(13.0));
+
+    let json_write_err =
+        call_fs_write(app, &meta, InvokeBody::Json(json!({ "data": "bad" }))).unwrap_err();
+    assert_eq!(json_write_err["code"], "invalid_argument");
+    assert!(
+        json_write_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("requires a raw binary body")
+    );
+
+    let mut oversized = meta.clone();
+    oversized["path"] = json!("x".repeat(16 * 1024));
+    let header_err = call_fs_write(app, &oversized, InvokeBody::Raw(Vec::new())).unwrap_err();
+    assert_eq!(header_err["code"], "invalid_argument");
+    assert!(
+        header_err["message"]
+            .as_str()
+            .unwrap()
+            .contains("header exceeds")
+    );
+
+    let body_err = call_fs_write(
+        app,
+        &meta,
+        InvokeBody::Raw(vec![0xff; 30 * 1024 * 1024 + 1]),
+    )
+    .unwrap_err();
+    assert_eq!(body_err["code"], "limit_reached");
+
+    let read = call(app, "fs_read", json!({
+        "projectId": project_id, "path": "hello.txt", "encoding": null, "onData": "__CHANNEL__:11"
+    })).unwrap();
+    assert_eq!(read["kind"], "text");
+    assert_eq!(read["byteLength"], json!(12.0));
+    let range = call(app, "fs_read_range", json!({
+        "projectId": project_id, "path": "hello.txt", "offset": 5, "length": 2, "onData": "__CHANNEL__:12"
+    })).unwrap();
+    assert_eq!(range["length"], json!(2.0));
+    assert_eq!(range["eof"], false);
+    assert_eq!(
+        *captured.lock().unwrap(),
+        [(11, b"first\nsecond".to_vec()), (12, b"\r\n".to_vec())]
+    );
+}
+
+#[test]
+fn fs_commands_list_read_write_and_confine_paths_over_raw_ipc() {
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let streamed = Arc::clone(&captured);
+    let builder = mock_builder().channel_interceptor(move |_, CallbackFn(id), _, body| {
+        let InvokeResponseBody::Raw(bytes) = body else {
+            panic!("expected raw project file bytes");
+        };
+        streamed.lock().unwrap().push((id, bytes.clone()));
+        true
+    });
+    let (app, dir) = app_with_builder("fs-commands", |_| {}, builder);
+    let project_root = dir.0.join("project");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let added = call(
+        &app,
+        "project_add",
+        json!({
+            "input": {
+                "host": null,
+                "path": project_root.to_string_lossy(),
+                "name": "demo",
+                "origin": "manual"
+            }
+        }),
+    )
+    .unwrap();
+    let project_id = added["added"]["id"].as_str().unwrap().to_owned();
+
+    let created_dir = call(
+        &app,
+        "fs_create",
+        json!({ "projectId": project_id, "path": "docs", "kind": "dir" }),
+    )
+    .unwrap();
+    assert_eq!(created_dir["kind"], "dir");
+
+    call(
+        &app,
+        "fs_create",
+        json!({ "projectId": project_id, "path": "hello.txt", "kind": "file" }),
+    )
+    .unwrap();
+
+    assert_project_file_payloads(&app, &project_id, &captured);
+
+    // List root: folders sort before files, no staged file left behind.
+    let listed = call(
+        &app,
+        "fs_list",
+        json!({ "projectId": project_id, "path": "" }),
+    )
+    .unwrap();
+    let entries = listed["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["name"], "docs");
+    assert_eq!(entries[0]["kind"], "dir");
+    assert_eq!(entries[1]["name"], "hello.txt");
+    assert_eq!(entries[1]["kind"], "file");
+
+    call(
+        &app,
+        "fs_copy",
+        json!({ "projectId": project_id, "from": "hello.txt", "to": "docs/copy.txt", "replace": false }),
+    )
+    .unwrap();
+    let stat = call(
+        &app,
+        "fs_stat",
+        json!({ "projectId": project_id, "path": "docs/copy.txt" }),
+    )
+    .unwrap();
+    assert_eq!(stat["size"], json!(13.0));
+
+    call(
+        &app,
+        "fs_rename",
+        json!({ "projectId": project_id, "from": "docs/copy.txt", "to": "docs/moved.txt", "replace": false }),
+    )
+    .unwrap();
+
+    // Path escape is rejected.
+    let escape = call(
+        &app,
+        "fs_stat",
+        json!({ "projectId": project_id, "path": "../home/.ssh/config" }),
+    )
+    .unwrap_err();
+    assert_eq!(escape["code"], "invalid_argument");
 }

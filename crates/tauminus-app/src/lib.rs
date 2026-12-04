@@ -29,6 +29,7 @@ mod mosh;
 pub mod ports;
 pub mod preflight;
 mod preview;
+pub mod project_files;
 mod projects;
 pub mod recents;
 pub mod recording;
@@ -64,6 +65,10 @@ pub use preview::{
     Bounds, MAX_PREVIEWS, OpenPreview, PreviewError, PreviewEvent, PreviewEvents, PreviewHost,
     PreviewHostError, PreviewId, PreviewListener, PreviewOpened, PreviewStarter, PreviewStatus,
     Previews,
+};
+pub use project_files::{
+    CreateKind, FsEntry, MetadataReason, ProjectFiles, ProjectFilesError, ProjectListing,
+    ProjectScope, RangeOutcome, ReadOutcome, WriteOptions, WriteOutcome,
 };
 pub use projects::{
     AddedProject, BROWSE_LIMIT, Browse, BrowsedFolder, ForgeLookup, GitInfo, PathRefusal,

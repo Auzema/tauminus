@@ -23,7 +23,9 @@ use thiserror::Error;
 
 use crate::hosts::{HostId, HostsError, Label};
 
-pub use path::{HostPath, MAX_PATH, OsFamily, PathError};
+pub use path::{
+    HostPath, MAX_PATH, OsFamily, PathError, family_of_login_dir, from_sftp_path, to_sftp_path,
+};
 
 /// Most projects in all.
 pub const MAX_PROJECTS: usize = 2000;

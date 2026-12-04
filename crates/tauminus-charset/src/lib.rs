@@ -7,8 +7,10 @@
 
 use encoding_rs::{CoderResult, Decoder, EncoderResult};
 
+mod editor;
 mod file;
 
+pub use editor::{DecodedText, FileCodecError, decode_editor_bytes, encode_editor_text};
 pub use file::decode_file;
 use tauminus_domain::Encoding;
 
