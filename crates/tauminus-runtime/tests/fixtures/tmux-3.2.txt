@@ -1,0 +1,19 @@
+#version	tmux 3.2a
+S 4174166 1796350630 $0 1796350630 2 1 build
+S 4174166 1796350630 $1 1796350640 1 0 notes and logs
+D $0 /srv/api
+D $1 /home/ops/notes
+=W=
+W $0 @0 0 2 editor
+W $0 @1 1 1 server
+W $1 @2 0 1 bash
+=P=
+P $0 @0 0 0 %0 5001 0 /srv/api/src
+P $0 @0 0 1 %1 5002 0 /srv/api
+P $0 @1 1 0 %2 5003 0 /srv/api
+P $1 @2 0 0 %3 5004 0 /home/ops/notes
+Q %0 
+Q %1 
+Q %2 
+Q %3 
+#end	0	ok

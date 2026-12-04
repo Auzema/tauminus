@@ -21,6 +21,7 @@ pub mod history;
 mod host_access;
 pub mod host_links;
 mod hosts;
+pub mod inventory;
 pub mod layout;
 mod local;
 mod mosh;

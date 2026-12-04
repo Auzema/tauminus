@@ -9,6 +9,8 @@
     "allow-local-shells",
     "allow-preflight-run",
     "allow-inventory-get",
+    "allow-inventory-scan",
+    "allow-inventory-sessions-get",
     "allow-host-default-shell-set",
     "allow-session-write",
     "allow-session-fill-offer",

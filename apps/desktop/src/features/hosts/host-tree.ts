@@ -15,6 +15,7 @@
 
 import type { HostView, ProjectView } from "@/ipc/index.ts";
 
+import type { Discovery } from "./inventory-store.ts";
 import { type NodeKey, hostKey, projectKey } from "./tree-state.ts";
 
 /**
@@ -28,6 +29,11 @@ export interface HostNode {
   readonly guarded: boolean;
   readonly saved: HostView | undefined;
   readonly gone?: string | undefined;
+  /**
+   * A scan of the host's sessions running, or why the last one failed. It
+   * shows as a note row first under the host (spec 6.1-R2).
+   */
+  readonly discovery?: Discovery | undefined;
 }
 
 /**
@@ -80,6 +86,11 @@ export type Row =
       readonly host: HostNode;
       readonly project: ProjectView | undefined;
       readonly tab: TabRef;
+    })
+  | (RowBase & {
+      readonly kind: "note";
+      readonly host: HostNode;
+      readonly discovery: Discovery;
     })
   | (RowBase & { readonly kind: "addProject"; readonly host: HostNode })
   | (RowBase & {
@@ -222,7 +233,8 @@ export function treeRows(
       return tabs ? [{ place, tabs }] : [];
     });
     const adds = projects.length === 0 && addProject && host.gone === undefined ? 1 : 0;
-    const size = projects.length + adds + places.length;
+    const notes = host.discovery ? 1 : 0;
+    const size = notes + projects.length + adds + places.length;
     let pos = 0;
     const pushTabs = (tabs: readonly TabRef[], parent: number, project?: ProjectView) => {
       tabs.forEach((tab, t) => {
@@ -239,6 +251,18 @@ export function treeRows(
         });
       });
     };
+    if (host.discovery) {
+      rows.push({
+        kind: "note",
+        key: `d:${host.id ?? ""}`,
+        level: 2,
+        pos: ++pos,
+        size,
+        parent: hostAt,
+        host,
+        discovery: host.discovery,
+      });
+    }
     if (adds === 1) {
       rows.push({
         kind: "addProject",

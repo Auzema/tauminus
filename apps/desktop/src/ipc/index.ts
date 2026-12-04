@@ -11,6 +11,7 @@ import type { PreviewClient } from "./preview.ts";
 import type { FakeRule } from "./fake-preview.ts";
 import type { SerialClient } from "./serial.ts";
 import type { PreflightClient } from "./preflight.ts";
+import type { SessionInventoryClient } from "./inventory.ts";
 import type { ProjectsClient } from "./projects.ts";
 import type { WorkspacesClient } from "./workspaces.ts";
 import type { LayoutClient } from "./layout.ts";
@@ -494,4 +495,20 @@ export { type PreflightClient, type InventoryView, tauriPreflight } from "./pref
 export async function preflightClient(): Promise<PreflightClient | undefined> {
   if (import.meta.env.MODE === "e2e") return (await import("./fake-preflight.ts")).fakePreflight();
   return (await import("./preflight.ts")).tauriPreflight();
+}
+
+export type { SessionInventoryClient, SessionInventoryView } from "./inventory.ts";
+
+/**
+ * The tmux sessions of saved hosts; the `e2e` build keeps them in memory and
+ * reads its script from `window.tauminusInventory`.
+ */
+export async function sessionInventoryClient(): Promise<SessionInventoryClient> {
+  if (import.meta.env.MODE === "e2e") {
+    const { FakeSessionInventory } = await import("./fake-inventory.ts");
+    const fake = new FakeSessionInventory();
+    fake.script = () => globalThis.tauminusInventory;
+    return fake;
+  }
+  return (await import("./inventory.ts")).tauriSessionInventory();
 }

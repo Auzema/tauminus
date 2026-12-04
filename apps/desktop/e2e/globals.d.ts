@@ -9,4 +9,6 @@ interface Window {
   /** Everything the fake host received as input; see src/ipc/fake.ts. */
   tauminusSentToHost?: string[];
   tauminusTestDrop?: (paths: string[]) => void;
+  /** Scripts the fake session inventory; see src/ipc/fake-inventory.ts. */
+  tauminusInventory?: { delayMs?: number; fail?: (string | null)[] };
 }

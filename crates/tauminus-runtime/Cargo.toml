@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "tauminus-runtime"
+description = "Session runtimes on a host: the tmux inventory scan and the parser of its listings (ADR 0044)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+tauminus-app.workspace = true
+# `shown` keeps control, bidi and zero-width characters out of names.
+tauminus-cli.workspace = true
+tauminus-domain.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "process", "rt", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true
