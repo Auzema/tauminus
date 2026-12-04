@@ -31,6 +31,7 @@ import {
   snippetsClient,
   syncClient,
   triggersClient,
+  clipboardGateClient,
   textClipboard,
   updatesClient,
   vaultClient,
@@ -92,6 +93,7 @@ const shell = new AppShell({
   storage,
   root: document.documentElement,
   clipboard: await textClipboard(),
+  clipboardGate: await clipboardGateClient(),
   // End-to-end tests read the screen from the DOM renderer; a benchmark
   // build may pin one to compare them.
   renderer: import.meta.env.MODE === "e2e" ? "dom" : rendererOverride(),

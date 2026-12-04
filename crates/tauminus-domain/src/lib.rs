@@ -7,8 +7,10 @@
 //! session. It depends on no runtime, driver, or framework, so every rule here is
 //! testable without I/O.
 
+pub mod agent_journal;
 pub mod agent_launch;
 pub mod agent_status;
+pub mod clipboard;
 mod flow;
 pub mod forge;
 mod forward;

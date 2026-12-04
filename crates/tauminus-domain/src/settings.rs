@@ -414,6 +414,7 @@ pub const READERS: &[&str] = &[
     "terminal.scrollback",
     "terminal.copyOnSelect",
     "terminal.paste",
+    "terminal.clipboard",
     "terminal.bell",
     "terminal.shellIntegration",
     "connections.autoReconnect",
@@ -709,6 +710,15 @@ pub const BUILTIN: &[Definition] = &[
         default: DefaultValue::Text("ask"),
         apply: ApplyMode::Now,
         host: false,
+        device: false,
+    },
+    Definition {
+        id: "terminal.clipboard",
+        group: "terminal",
+        kind: Kind::Choice(&["deny", "write", "both"]),
+        default: DefaultValue::Text("deny"),
+        apply: ApplyMode::Now,
+        host: true,
         device: false,
     },
     Definition {
@@ -1181,14 +1191,17 @@ mod tests {
             assert_eq!((def.host, def.device), (host, device), "{id}");
             assert!(READERS.contains(&id), "{id}");
         }
-        // The bell is the only choice that a host overrides.
         let bell = r.get("terminal.bell").unwrap();
         assert!(bell.host && !bell.device);
         assert_eq!(bell.default.value(), Value::Text("visual".into()));
+        let clipboard = r.get("terminal.clipboard").unwrap();
+        assert!(clipboard.host && !clipboard.device);
+        assert_eq!(clipboard.default.value(), Value::Text("deny".into()));
+        assert_eq!(clipboard.apply, ApplyMode::Now);
         let font = r.get("terminal.font").unwrap();
         assert!(font.device && !font.host);
         let groups = |g: &str| r.definitions().filter(|d| d.group == g).count();
-        assert_eq!((groups("terminal"), groups("connections")), (12, 5));
+        assert_eq!((groups("terminal"), groups("connections")), (13, 5));
     }
 
     #[test]
@@ -1239,6 +1252,7 @@ mod tests {
             ("terminal.scheme", &["follow", "contrast"]),
             ("terminal.cursor", &["block", "bar", "underline"]),
             ("terminal.paste", &["ask", "always"]),
+            ("terminal.clipboard", &["deny", "write", "both"]),
             ("terminal.bell", &["visual", "sound", "off"]),
         ];
         for (id, options) in table {

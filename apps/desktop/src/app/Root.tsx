@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { Button } from "@/design/Button.tsx";
 import { type MenuEntry } from "@/design/Menu.tsx";
@@ -10,7 +10,7 @@ import { layerOpen } from "@/design/focus.ts";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
-import { isProd } from "@/features/hosts/hosts-store.ts";
+import { isProd, messageOf } from "@/features/hosts/hosts-store.ts";
 import { type Action, displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { FirstLaunchHint } from "@/features/start/FirstLaunchHint.tsx";
@@ -44,6 +44,14 @@ export function Root({ shell }: { shell: AppShell }) {
   const { workspace } = shell;
   const { tabs, activeTabId } = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = tabs.find((tab) => tab.id === activeTabId);
+  const focusedController = active ? workspace.terminal(active.focused) : undefined;
+  const subscribeFocused = useCallback(
+    (listener: () => void) => focusedController?.subscribe(listener) ?? (() => {}),
+    [focusedController],
+  );
+  const clipboardBlocked = useSyncExternalStore(subscribeFocused, () =>
+    focusedController?.getClipboardBlocked(),
+  );
   // The compiler caches a call on `workspace` that no hook reads, so the focused pane is read through the store.
   const focusedSpec = useSyncExternalStore(workspace.subscribe, () => workspace.focusedSpec());
   const { sidebar, addingHost, navSheet, maximized, pickedProject, pickedHost } =
@@ -121,6 +129,48 @@ export function Root({ shell }: { shell: AppShell }) {
     <ToastProvider>
       <Frame
         status={statusHostOf(focusedSpec)}
+        statusExtra={
+          clipboardBlocked && focusedController ? (
+            <span
+              data-testid="clipboard-blocked"
+              className="flex items-center gap-2 text-[11px] text-muted"
+            >
+              <span>Clipboard write blocked</span>
+              <button
+                type="button"
+                className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
+                onClick={() => {
+                  void focusedController
+                    .allowClipboard("session")
+                    .catch((error: unknown) => shell.toast(messageOf(error)));
+                }}
+              >
+                Allow for this session
+              </button>
+              {clipboardBlocked.hostId !== null ? (
+                <button
+                  type="button"
+                  className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
+                  onClick={() => {
+                    void focusedController
+                      .allowClipboard("host")
+                      .catch((error: unknown) => shell.toast(messageOf(error)));
+                  }}
+                >
+                  Allow for this host
+                </button>
+              ) : null}
+              <button
+                type="button"
+                aria-label="Dismiss clipboard notice"
+                className="hover:text-foreground"
+                onClick={() => focusedController.dismissClipboardNotice()}
+              >
+                ×
+              </button>
+            </span>
+          ) : undefined
+        }
         sidebarLayout={sidebar}
         onSidebarLayoutChange={(next) => shell.setSidebar(next)}
         treeHeld={addingHost}

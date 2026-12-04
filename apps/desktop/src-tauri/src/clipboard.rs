@@ -1,15 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The OS clipboard, as text. WebKitGTK refuses `navigator.clipboard` reads,
-//! so paste reached no terminal on Linux; the backend reads and writes it on
-//! every platform instead.
+//! The OS clipboard, as text, plus session-gated OSC 52 access (spec 8-R5).
+//! WebKitGTK refuses `navigator.clipboard` reads, so paste reached no terminal
+//! on Linux; the backend reads and writes it on every platform instead.
+//! OSC 52 read and write decisions are made here in the backend, never in the
+//! view.
 
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauminus_app::clipboard::{ClipboardGate, ClipboardGateError, ReadDecision, WriteDecision};
+use tauminus_domain::clipboard::{ClipboardAccess, Osc52Error};
 use tauri::State;
 
-use crate::ipc::{CommandError, ErrorCode};
+use crate::ipc::{CommandError, ErrorCode, SessionHandle};
+use crate::settings::{SettingView, view_of};
 
 /// Longest text a paste takes, in bytes. The terminal sends a paste in one
 /// write; a larger one is a mistake, not a command.
@@ -55,6 +62,26 @@ fn internal(message: &str) -> CommandError {
     CommandError::new(ErrorCode::Internal, format!("clipboard: {message}"))
 }
 
+impl From<ClipboardGateError> for CommandError {
+    fn from(error: ClipboardGateError) -> Self {
+        match error {
+            ClipboardGateError::Session(err) => err.into(),
+            ClipboardGateError::Settings(err) => err.into(),
+            ClipboardGateError::Osc52(
+                err @ (Osc52Error::PayloadTooLarge
+                | Osc52Error::InvalidBase64
+                | Osc52Error::InvalidUtf8),
+            ) => Self::new(ErrorCode::InvalidArgument, err.to_string()),
+            ClipboardGateError::SettingsUnavailable => {
+                Self::new(ErrorCode::Unavailable, error.to_string())
+            }
+            ClipboardGateError::NoSavedHost => {
+                Self::new(ErrorCode::InvalidArgument, error.to_string())
+            }
+        }
+    }
+}
+
 /// What a read returns to the view: empty for a clipboard with no text, and
 /// an error for text over `MAX_TEXT`.
 pub(crate) fn readable(read: Result<String, arboard::Error>) -> Result<String, arboard::Error> {
@@ -65,6 +92,55 @@ pub(crate) fn readable(read: Result<String, arboard::Error>) -> Result<String, a
         Err(arboard::Error::ContentNotAvailable) => Ok(String::new()),
         other => other,
     }
+}
+
+/// Which OSC 52 clipboard operation the user is allowing.
+#[derive(Debug, Clone, Copy, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ClipboardAccessSpec {
+    Write,
+    Read,
+}
+
+impl From<ClipboardAccessSpec> for ClipboardAccess {
+    fn from(value: ClipboardAccessSpec) -> Self {
+        match value {
+            ClipboardAccessSpec::Write => Self::Write,
+            ClipboardAccessSpec::Read => Self::Read,
+        }
+    }
+}
+
+/// Result of an OSC 52 write attempt from a session.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum Osc52WriteOutcomeSpec {
+    Allowed,
+    Denied {
+        #[serde(rename = "hostId")]
+        host_id: Option<String>,
+    },
+}
+
+/// Result of an OSC 52 read query from a session.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum Osc52ReadOutcomeSpec {
+    Allowed {
+        payload: String,
+    },
+    Denied {
+        #[serde(rename = "hostId")]
+        host_id: Option<String>,
+    },
+}
+
+/// Updated host settings after allowing clipboard access for a saved host.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClipboardHostAllowView {
+    pub(crate) host_id: String,
+    pub(crate) settings: Vec<SettingView>,
 }
 
 /// The clipboard's text, or "" when it holds none.
@@ -89,6 +165,78 @@ pub(crate) async fn clipboard_write_text(
         ));
     }
     clipboard.with(move |c| c.set_text(text)).await
+}
+
+/// Writes an OSC 52 base64 payload (capped at 1 MiB before decode) to the
+/// system clipboard only when the session's clipboard policy allows writes.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn clipboard_osc52_write(
+    clipboard: State<'_, Clipboard>,
+    gate: State<'_, Arc<ClipboardGate>>,
+    session_id: SessionHandle,
+    payload: String,
+) -> Result<Osc52WriteOutcomeSpec, CommandError> {
+    match gate.check_write(session_id.into(), &payload)? {
+        WriteDecision::Allowed(text) => {
+            clipboard.with(move |c| c.set_text(text)).await?;
+            Ok(Osc52WriteOutcomeSpec::Allowed)
+        }
+        WriteDecision::Denied { host_id } => Ok(Osc52WriteOutcomeSpec::Denied {
+            host_id: host_id.map(|id| id.to_string()),
+        }),
+    }
+}
+
+/// Reads the system clipboard as a base64 payload for an OSC 52 query only
+/// when the session's clipboard policy allows reads.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn clipboard_osc52_read(
+    clipboard: State<'_, Clipboard>,
+    gate: State<'_, Arc<ClipboardGate>>,
+    session_id: SessionHandle,
+) -> Result<Osc52ReadOutcomeSpec, CommandError> {
+    match gate.check_read(session_id.into())? {
+        ReadDecision::Allowed => {
+            let text = clipboard.with(|c| readable(c.get_text())).await?;
+            let payload = ClipboardGate::encode_read(&text)?;
+            Ok(Osc52ReadOutcomeSpec::Allowed { payload })
+        }
+        ReadDecision::Denied { host_id } => Ok(Osc52ReadOutcomeSpec::Denied {
+            host_id: host_id.map(|id| id.to_string()),
+        }),
+    }
+}
+
+/// Allows OSC 52 clipboard access for this session in memory only.
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
+pub(crate) fn clipboard_allow_session(
+    gate: State<'_, Arc<ClipboardGate>>,
+    session_id: SessionHandle,
+    access: ClipboardAccessSpec,
+) -> Result<(), CommandError> {
+    Ok(gate.allow_session(session_id.into(), access.into())?)
+}
+
+/// Persists OSC 52 clipboard access for this session's saved host in settings.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn clipboard_allow_host(
+    gate: State<'_, Arc<ClipboardGate>>,
+    session_id: SessionHandle,
+    access: ClipboardAccessSpec,
+) -> Result<ClipboardHostAllowView, CommandError> {
+    let (host_id, entries) = gate.allow_host(session_id.into(), access.into()).await?;
+    Ok(ClipboardHostAllowView {
+        host_id: host_id.to_string(),
+        settings: entries.iter().map(view_of).collect(),
+    })
 }
 
 #[cfg(test)]
