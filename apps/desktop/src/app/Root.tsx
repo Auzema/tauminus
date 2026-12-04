@@ -14,6 +14,7 @@ import { isProd, messageOf } from "@/features/hosts/hosts-store.ts";
 import { type Action, displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { FirstLaunchHint } from "@/features/start/FirstLaunchHint.tsx";
+import { MigrationBanner } from "./MigrationBanner.tsx";
 import { StartScreen as Start } from "@/features/start/StartScreen.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
 import type { PaneId } from "@/features/workspace/layout.ts";
@@ -188,7 +189,12 @@ export function Root({ shell }: { shell: AppShell }) {
           sidebar: chord("hosts.toggle"),
           palette: chord("palette.open"),
         }}
-        banner={shell.updates && <UpdateBanner store={shell.updates} />}
+        banner={
+          <>
+            {shell.migration && <MigrationBanner store={shell.migration} />}
+            {shell.updates && <UpdateBanner store={shell.updates} />}
+          </>
+        }
         cover={startOpen ? <Start shell={shell} /> : undefined}
         sidebar={<HostSidebar shell={shell} />}
         rail={

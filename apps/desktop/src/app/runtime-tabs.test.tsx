@@ -271,28 +271,10 @@ describe("a new terminal", () => {
 });
 
 describe("the notice for dropped settings", () => {
-  it("is shown once and dismissed", async () => {
-    fakeMigrationNoticeControls.set("Tauminus no longer joins a tmux session when it connects.");
-    const hosts = fakeHosts();
+  const TEXT =
+    "Tauminus no longer joins a tmux session when it connects. Open one with the command palette: Attach tmux session.";
+  function shell() {
     const app = new AppShell({
-      sessions: fakeSessions,
-      hosts,
-      vault: fakeVault(),
-      migrationNotice: fakeMigrationNotice,
-      userAgent: "test",
-      storage: localStorage,
-      root: document.documentElement,
-      clipboard: undefined,
-    });
-    shells.push(app);
-    await vi.waitFor(() =>
-      expect(app.hosts.getSnapshot().notice).toBe(
-        "Tauminus no longer joins a tmux session when it connects.",
-      ),
-    );
-    expect(fakeMigrationNoticeControls.calls).toEqual(["get", "dismiss"]);
-    // A second shell finds nothing to show.
-    const again = new AppShell({
       sessions: fakeSessions,
       hosts: fakeHosts(),
       vault: fakeVault(),
@@ -302,8 +284,36 @@ describe("the notice for dropped settings", () => {
       root: document.documentElement,
       clipboard: undefined,
     });
-    shells.push(again);
+    shells.push(app);
+    return app;
+  }
+
+  it("stays until it is dismissed, through a close and a reopen", async () => {
+    fakeMigrationNoticeControls.set(TEXT);
+    const first = shell();
+    await vi.waitFor(() => expect(first.migration?.getSnapshot()).toBe(TEXT));
+    // Shown, and not acknowledged: nothing told the backend.
+    expect(fakeMigrationNoticeControls.calls).toEqual(["get"]);
+    // The window closes with the sidebar hidden. The next start shows it.
+    first.dispose();
+    const second = shell();
+    await vi.waitFor(() => expect(second.migration?.getSnapshot()).toBe(TEXT));
+    expect(fakeMigrationNoticeControls.calls).toEqual(["get", "get"]);
+    // The words point to the palette, and no other notice replaces them.
+    expect(TEXT).toContain("command palette");
+    second.hosts.notify("Something else");
+    expect(second.migration?.getSnapshot()).toBe(TEXT);
+  });
+
+  it("is gone after the dismissal, which tells the backend once", async () => {
+    fakeMigrationNoticeControls.set(TEXT);
+    const app = shell();
+    await vi.waitFor(() => expect(app.migration?.getSnapshot()).toBe(TEXT));
+    await Promise.all([app.migration?.dismiss(), app.migration?.dismiss()]);
+    expect(app.migration?.getSnapshot()).toBeUndefined();
+    expect(fakeMigrationNoticeControls.calls).toEqual(["get", "dismiss"]);
+    const again = shell();
     await settle();
-    expect(again.hosts.getSnapshot().notice).toBeUndefined();
+    expect(again.migration?.getSnapshot()).toBeUndefined();
   });
 });

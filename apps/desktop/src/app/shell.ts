@@ -106,6 +106,7 @@ import { type FrameMode, INSPECTOR_WIDTH, clampInspector } from "./frame.ts";
 import { CommandRegistry, registerCommands } from "./commands.ts";
 import { LatestSave } from "./latest-save.ts";
 import { LegacyBridge } from "./legacy-bridge.ts";
+import { MigrationNoticeStore } from "./migration-notice-store.ts";
 import { RuntimeTabs } from "./runtime-tabs.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 import { StartStore } from "@/features/start/start-store.ts";
@@ -270,6 +271,8 @@ export class AppShell {
   /** Lines capture rules kept. */
   readonly captures = new CapturesStore();
   readonly updates: UpdatesStore | undefined;
+  /** The notice for settings this build dropped, until it is dismissed. */
+  readonly migration: MigrationNoticeStore | undefined;
   /** The Settings dialog's controller, and the settings the shell reads. */
   readonly settings: SettingsHub;
   readonly #sends = new SendLimiter();
@@ -616,7 +619,10 @@ export class AppShell {
               .projects.find((p) => p.id === tab.project && p.host === tab.host)?.path
           : undefined,
     });
-    if (options.migrationNotice) void this.#showMigrationNotice(options.migrationNotice);
+    this.migration = options.migrationNotice
+      ? new MigrationNoticeStore(options.migrationNotice)
+      : undefined;
+    void this.migration?.load();
     this.tabNames = new TabNames(this.workspace);
     this.workspace.subscribe(() => this.#syncWatched());
     // A closed pane leaves the broadcast. Read from the layout, which
@@ -878,22 +884,6 @@ export class AppShell {
     if (!this.forwards) return;
     this.legacy.open("forwards");
     void this.forwards.toggle(hostId, ruleId);
-  }
-
-  /**
-   * Says once that settings this build dropped were found, then keeps the
-   * notice from showing again. A notice that cannot be read or dismissed is
-   * left for the next start.
-   */
-  async #showMigrationNotice(client: MigrationNoticeClient): Promise<void> {
-    try {
-      const text = await client.get();
-      if (text === null) return;
-      this.hosts.notify(text);
-      await client.dismiss();
-    } catch (error) {
-      console.warn("migration notice", error);
-    }
   }
 
   /** Closes the tab holding `paneId`, if it is open. */

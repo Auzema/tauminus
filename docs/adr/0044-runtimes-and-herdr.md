@@ -570,8 +570,11 @@ Migration of `hosts.json`:
   lose it. It is device-only and never syncs.
 - The notice appears once per device and says: "Tauminus no longer joins a tmux
   session when it connects. These hosts had one: <host, session name>. The
-  session is still on the host. Open it from the sidebar." For a group it lists
-  the group and the count of hosts that inherited the value.
+  session is still on the host. Open it with the command palette: Attach tmux
+  session." For a group it lists the group and the count of hosts that
+  inherited the value. A banner under the tabs shows it, whether or not the
+  sidebar is open, and only its dismissal marks the row dismissed: a window
+  closed before that shows it again at the next start.
 - A value of `off` needs no action and is listed only as dropped.
 - No default runtime is set on the user's behalf. That setting is stored on the
   host and changes only while the host is connected (22.2-R2), and nothing is
