@@ -1144,6 +1144,19 @@ fn a_refused_write_at_each_step_of_the_named_sequences_keeps_the_invariants() {
         // The result recovered for endpoint A is not B's after the host is pointed at B.
         vec![Claim, Cancel, ConfirmStop, Restart, RepointChecked],
         vec![Claim, Cancel, ConfirmStop, Restart, Repoint, Repoint],
+        // A check that began while a retry's installer ran cannot end the interruption that the
+        // retry's own stop renewed, when it completes after that stop was confirmed.
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            Retry,
+            CheckStart,
+            Cancel,
+            ConfirmStop,
+            CheckComplete,
+            Restart,
+        ],
     ];
     run_all(named);
 }

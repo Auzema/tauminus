@@ -514,6 +514,9 @@ pub(super) struct Runs {
     /// `open` answers newest first: recovery must not depend on the order of the rows.
     reverse_open: AtomicBool,
     release: Notify,
+    /// While set, a write that closes an interruption waits for `release_close`.
+    hold_closes: AtomicBool,
+    release_close: Notify,
     /// While set, an atomic write of several rows waits for `release_batch` before it is judged.
     hold_batches: AtomicBool,
     release_batch: Notify,
@@ -600,6 +603,12 @@ impl InstallRuns for Runs {
             }
             if run.phase == RunPhase::AwaitingCheck && self.hold_awaiting.load(Ordering::SeqCst) {
                 self.release.notified().await;
+            }
+            if run.phase == RunPhase::Ended
+                && run.why.is_none()
+                && self.hold_closes.load(Ordering::SeqCst)
+            {
+                self.release_close.notified().await;
             }
             self.keep(run);
             Ok(())

@@ -1191,3 +1191,92 @@ async fn two_open_runs_on_one_host_both_settle_in_either_order() {
         assert_eq!(after.status(&r.web).unknown_since_ms, None, "{first_is_a}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_check_that_began_while_a_retry_ran_never_ends_the_interruption_its_stop_renewed() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    // A retry inherits the interruption, sends its command and runs.
+    r.installs.dismiss(&r.web).unwrap();
+    r.host.answer_idle(&["busy"; 1000]);
+    let run = running(&r).await;
+    // A check begins sampling the host while the installer runs.
+    let gate = Arc::new(Notify::new());
+    *locked(&r.host.probe_gate) = Some(Arc::clone(&gate));
+    let preflight = Arc::clone(&r.preflight);
+    let host = Arc::clone(&r.host);
+    let web = r.web.clone();
+    let check = tokio::spawn(async move {
+        preflight
+            .run_with(&web, OsFamily::Posix, 7, Some("b1".into()), &*host)
+            .await
+            .unwrap();
+    });
+    r.host.probing.notified().await;
+    // The retry is cancelled and its installer is confirmed gone at once, while the check still
+    // samples (no time passes, so the probe does not time out).
+    r.host.answer_idle(&["idle"; 1000]);
+    r.installs.cancel(&r.web).unwrap();
+    run.await.unwrap().unwrap();
+    settle().await;
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Ended);
+    // The check completes after the confirmation. It began while the installer ran, so it may
+    // have read tmux mid-install: the interruption stays.
+    *locked(&r.host.probe_gate) = None;
+    gate.notify_waiters();
+    check.await.unwrap();
+    assert!(r.installs.status(&r.web).unknown_since_ms.is_some());
+    assert!(
+        r.runs
+            .rows()
+            .iter()
+            .any(|row| row.phase == RunPhase::AwaitingCheck)
+    );
+    // A check that begins after it does end it.
+    r.rescan().await;
+    assert_eq!(r.installs.status(&r.web).unknown_since_ms, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_never_takes_an_entry_whose_close_is_still_in_the_queue() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    // A qualifying check closes the interruption, and the store is slow to take the close.
+    r.runs.hold_closes.store(true, Ordering::SeqCst);
+    let preflight = Arc::clone(&r.preflight);
+    let host = Arc::clone(&r.host);
+    let web = r.web.clone();
+    let check = tokio::spawn(async move {
+        preflight
+            .run_with(&web, OsFamily::Posix, 9, Some("b1".into()), &*host)
+            .await
+            .unwrap();
+    });
+    settle().await;
+    // While the close waits, the person retries. The retry's first write is behind the close.
+    let plan = r.plan().await.unwrap();
+    r.host.on_step(|_| Reply::Hang);
+    let installs = Arc::clone(&r.installs);
+    let events = Arc::clone(&r.events);
+    let web = r.web.clone();
+    let id = plan.id.clone();
+    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    settle().await;
+    r.runs.hold_closes.store(false, Ordering::SeqCst);
+    r.runs.release_close.notify_one();
+    check.await.unwrap();
+    settle().await;
+    // The retry began with nothing to inherit: its first write carried one row, and its row does
+    // not claim the interruption the check just closed.
+    let batches = locked(&r.runs.batches).clone();
+    assert_eq!(batches.last().map(Vec::len), Some(1), "{batches:?}");
+    let rows = r.runs.rows();
+    let open: Vec<_> = rows
+        .iter()
+        .filter(|row| row.phase != RunPhase::Ended)
+        .collect();
+    assert_eq!(open.len(), 1, "{rows:?}");
+    assert_eq!(open[0].record.inherits_since_ms, None);
+    assert_eq!(r.installs.status(&r.web).unknown_since_ms, None);
+    run.abort();
+}
