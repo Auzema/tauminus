@@ -30,6 +30,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
+use std::time::Duration;
 
 use tauminus_domain::{
     Acted, AttachPath, ControlEvent, ControlParser, Encoding, HostRef, PaneCursor, PaneId,
@@ -57,6 +58,14 @@ pub(crate) const LOW: usize = 256 << 10;
 const ANSWER: std::time::Duration = std::time::Duration::from_secs(15);
 /// Replies awaited past this means tmux stopped answering: the client ends.
 const MAX_PENDING: usize = 1 << 16;
+/// How long the client stays with no pane shown while windows remain in
+/// tmux. A tab that closes detaches at once; this bounds the rest.
+const UNSEEN_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    Duration::from_secs(10)
+};
+
 /// History lines drawn into a pane when it is first shown.
 const HISTORY: u32 = 2000;
 
@@ -224,6 +233,8 @@ struct Control {
     shown: AtomicBool,
     /// The windows were listed at start: listings before that are its own.
     started: AtomicBool,
+    /// A detach is waiting out its grace.
+    grace: AtomicBool,
 }
 
 struct StartingControl<'a>(Option<&'a dyn Terminator>);
@@ -305,6 +316,7 @@ impl TmuxSessions {
             terminator: stream.terminator,
             shown: AtomicBool::new(false),
             started: AtomicBool::new(false),
+            grace: AtomicBool::new(false),
         });
         let mut cancellation = StartingControl(Some(control.terminator.as_ref()));
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -554,6 +566,36 @@ impl Control {
         self.send(TmuxCommand::Pause { pane: window.pane });
     }
 
+    /// What to do once no pane is shown. With no window left in tmux there
+    /// is nothing to show: the client detaches now. With windows left, a
+    /// tab may be about to show another one (a window closed on the host, or
+    /// a switch in progress), so the client stays for [`UNSEEN_GRACE`] and
+    /// detaches then only if still nothing is shown. O(1).
+    fn nothing_shown(self: &Arc<Self>) {
+        if lock(&self.windows).is_empty() {
+            self.send(TmuxCommand::Detach);
+            return;
+        }
+        if self.grace.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let control = Arc::downgrade(self);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            self.grace.store(false, Ordering::Release);
+            self.send(TmuxCommand::Detach);
+            return;
+        };
+        runtime.spawn(async move {
+            tokio::time::sleep(UNSEEN_GRACE).await;
+            if let Some(control) = control.upgrade() {
+                control.grace.store(false, Ordering::Release);
+                if !control.shows_any() {
+                    control.send(TmuxCommand::Detach);
+                }
+            }
+        });
+    }
+
     /// Whether any pane is shown; the client detaches when the last is
     /// closed.
     fn shows_any(&self) -> bool {
@@ -755,8 +797,11 @@ impl Reader {
     /// Once a pane was shown and none is now, the client goes: it would
     /// hold window sizes, and no tab is left to detach it from.
     fn detach_if_unseen(&mut self, control: &Control) {
-        if control.shown.load(Ordering::Relaxed) && !control.shows_any() {
-            self.command(TmuxCommand::Detach);
+        if control.shown.load(Ordering::Relaxed)
+            && !control.shows_any()
+            && let Some(arc) = self.control.upgrade()
+        {
+            arc.nothing_shown();
         }
     }
 
@@ -954,7 +999,8 @@ impl Terminator for PaneTerminator {
             if control.shows_any() {
                 control.send(TmuxCommand::Pause { pane: self.id });
             } else {
-                control.send(TmuxCommand::Detach);
+                control.send(TmuxCommand::Pause { pane: self.id });
+                control.nothing_shown();
             }
         }
     }

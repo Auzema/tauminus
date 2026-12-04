@@ -1958,6 +1958,26 @@ impl tauminus_app::LoginSource for NoBackground {
     }
 }
 
+/// The topology events a control client reported, for the test to read.
+#[derive(Clone, Default)]
+struct Events(Arc<std::sync::Mutex<Vec<tauminus_app::TopologyEvent>>>);
+
+impl Events {
+    fn seen(&self) -> Vec<tauminus_app::TopologyEvent> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl tauminus_app::TopologySink for Events {
+    fn send(
+        &self,
+        event: tauminus_app::TopologyEvent,
+    ) -> Result<(), tauminus_app::ports::SinkClosed> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
 struct NoTopology;
 
 impl tauminus_app::TopologySink for NoTopology {
@@ -2074,6 +2094,29 @@ impl AttachRig {
             .replace('\n', " ")
             .trim()
             .to_owned()
+    }
+
+    async fn attach_events(
+        &self,
+        key: &tauminus_domain::SessionKey,
+        witness: u64,
+        events: Events,
+    ) -> Result<tauminus_app::Attached, tauminus_app::TmuxError> {
+        self.tmux
+            .attach(
+                self.connections.reserve_dial(&self.host).await.unwrap(),
+                &self.login,
+                tauminus_app::AttachRequest {
+                    key: key.clone(),
+                    witness: Some(witness),
+                    size: SIZE(),
+                },
+                prompter(&ScriptedPrompter::trust()),
+                events,
+                Collect::default(),
+                &self.access,
+            )
+            .await
     }
 
     async fn attach(
@@ -2350,6 +2393,74 @@ async fn sessions_attach_by_verified_key_over_a_real_host_with_a_real_tmux() {
     phase_restart(&rig, &key, witness).await;
     phase_create(&rig).await;
     phase_hostile_folder(&rig).await;
+    phase_active_window_close(&rig).await;
+}
+
+/// The window on screen closes on the host while others remain: the control
+/// client stays, so the tab can show another window, and the host still sees
+/// it attached.
+async fn phase_active_window_close(rig: &AttachRig) {
+    use tauminus_app::{AttachedHow, TopologyEvent};
+    rig.isolated.kill().await;
+    rig.start("winclose").await;
+    for name in ["logs", "build"] {
+        rig.isolated
+            .run(&["new-window", "-t", "winclose:", "-n", name])
+            .await;
+    }
+    let (key, witness) = rig.identity("winclose").await.unwrap();
+    let events = Events::default();
+    let opened = rig
+        .attach_events(&key, witness, events.clone())
+        .await
+        .unwrap();
+    let AttachedHow::Control(control) = &opened.how else {
+        panic!("{opened:?}");
+    };
+    assert_eq!(control.windows.len(), 3);
+    let shown = control.windows[0].clone();
+    rig.tmux
+        .attach_pane(control.control, shown.pane, SIZE(), Collect::default())
+        .await
+        .unwrap();
+    rig.isolated
+        .run(&["kill-window", "-t", "winclose:editor"])
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !events.seen().contains(&TopologyEvent::Closed {
+            window: shown.window,
+        }) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the close reaches the tab");
+    // Well inside the grace: the client has not detached, and tmux agrees.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !events
+            .seen()
+            .iter()
+            .any(|e| matches!(e, TopologyEvent::Ended { .. })),
+        "{:?}",
+        events.seen()
+    );
+    let clients = tokio::process::Command::from(rig.isolated.command())
+        .args(["list-clients", "-F", "#{client_control_mode}"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&clients.stdout).contains('1'),
+        "the control client was detached: {clients:?}"
+    );
+    // The replacement attaches on the same client.
+    let next = control.windows[1].clone();
+    rig.tmux
+        .attach_pane(control.control, next.pane, SIZE(), Collect::default())
+        .await
+        .expect("another window shows on the client that stayed");
+    rig.tmux.detach(control.control).unwrap();
 }
 
 /// A login to a scratch sshd that forwards Unix sockets and serves SFTP.

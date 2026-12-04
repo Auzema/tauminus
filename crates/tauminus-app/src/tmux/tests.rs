@@ -689,8 +689,55 @@ async fn an_attach_the_session_table_refuses_leaves_the_pane_to_show_later() {
     .await;
 }
 
+fn detaches(world: &World) -> usize {
+    world
+        .tmux
+        .commands()
+        .iter()
+        .filter(|c| *c == "detach-client")
+        .count()
+}
+
 #[tokio::test]
-async fn the_client_detaches_once_the_last_shown_window_exits() {
+async fn closing_the_shown_window_keeps_the_client_for_a_replacement() {
+    let world = world("3.4", &["@1 %1 1 shown", "@2 %2 1 hidden"]);
+    let opened = world.open().await.unwrap();
+    world
+        .tmuxes
+        .attach_pane(
+            opened.control,
+            PaneId(1),
+            TerminalSize::default(),
+            Sink::default(),
+        )
+        .await
+        .unwrap();
+    // The window on screen closes on the host while another one remains.
+    world.tmux.emit(b"%window-close @1\n").await;
+    until("the close", || {
+        world.topology.events().contains(&TopologyEvent::Closed {
+            window: WindowId(1),
+        })
+    })
+    .await;
+    assert_eq!(detaches(&world), 0, "the client stays for the replacement");
+    // The tab shows the other window in time: the client goes on.
+    world
+        .tmuxes
+        .attach_pane(
+            opened.control,
+            PaneId(2),
+            TerminalSize::default(),
+            Sink::default(),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(UNSEEN_GRACE + Duration::from_millis(250)).await;
+    assert_eq!(detaches(&world), 0, "a shown pane keeps the client");
+}
+
+#[tokio::test]
+async fn a_client_nobody_replaces_detaches_after_the_grace_and_not_before() {
     let world = world("3.4", &["@1 %1 1 shown", "@2 %2 1 hidden"]);
     let opened = world.open().await.unwrap();
     world
@@ -704,10 +751,59 @@ async fn the_client_detaches_once_the_last_shown_window_exits() {
         .await
         .unwrap();
     world.tmux.emit(b"%window-close @1\n").await;
-    until("the detach", || {
-        world.tmux.commands().contains(&"detach-client".to_owned())
-    })
-    .await;
+    tokio::time::sleep(UNSEEN_GRACE / 4).await;
+    assert_eq!(detaches(&world), 0);
+    until("the detach after the grace", || detaches(&world) == 1).await;
+}
+
+#[tokio::test]
+async fn the_client_detaches_at_once_when_no_window_is_left() {
+    let world = world("3.4", &["@1 %1 1 only"]);
+    let opened = world.open().await.unwrap();
+    world
+        .tmuxes
+        .attach_pane(
+            opened.control,
+            PaneId(1),
+            TerminalSize::default(),
+            Sink::default(),
+        )
+        .await
+        .unwrap();
+    world.tmux.emit(b"%window-close @1\n").await;
+    until("the detach", || detaches(&world) == 1).await;
+}
+
+#[tokio::test]
+async fn closing_the_shown_pane_session_keeps_the_client_for_the_next_one() {
+    // A switch that closes the old pane before the new one is attached.
+    let world = world("3.4", &["@1 %1 1 one", "@2 %2 1 two"]);
+    let opened = world.open().await.unwrap();
+    let first = world
+        .tmuxes
+        .attach_pane(
+            opened.control,
+            PaneId(1),
+            TerminalSize::default(),
+            Sink::default(),
+        )
+        .await
+        .unwrap();
+    world.sessions.close(first).unwrap();
+    tokio::time::sleep(UNSEEN_GRACE / 4).await;
+    assert_eq!(detaches(&world), 0);
+    world
+        .tmuxes
+        .attach_pane(
+            opened.control,
+            PaneId(2),
+            TerminalSize::default(),
+            Sink::default(),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(UNSEEN_GRACE + Duration::from_millis(250)).await;
+    assert_eq!(detaches(&world), 0);
 }
 
 #[tokio::test]
