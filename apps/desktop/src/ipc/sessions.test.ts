@@ -27,6 +27,7 @@ const commands = vi.hoisted(() => ({
   runtimeDetach: vi
     .fn<typeof wireCommands.runtimeDetach>()
     .mockResolvedValue({ status: "ok", data: null }),
+  runtimeEnd: vi.fn<typeof wireCommands.runtimeEnd>(),
   sessionClose: vi
     .fn<typeof wireCommands.sessionClose>()
     .mockResolvedValue({ status: "ok", data: null }),
@@ -53,7 +54,7 @@ vi.mock("./bindings.ts", () => ({
   },
 }));
 
-const { promptChannel, tauriSessions } = await import("./sessions.ts");
+const { promptChannel, tauriRuntime, tauriSessions } = await import("./sessions.ts");
 
 const SAVED: Extract<SessionSpec, { kind: "host" }> = {
   kind: "host",
@@ -575,5 +576,38 @@ describe("tauriSessions", () => {
     const size = { cols: 80, rows: 24 };
     await tauriSessions.open({ kind: "local", project: "api", shell: "/bin/zsh" }, size, events);
     expect(shells).toEqual([["api", "/bin/zsh"]]);
+  });
+});
+
+describe("tauriRuntime.end", () => {
+  afterEach(() => vi.clearAllMocks());
+
+  it("forwards key, witness and SSH prompts to commands.runtimeEnd", async () => {
+    replies.length = 0;
+    commands.runtimeEnd.mockImplementationOnce(async (_id, _key, _witness, channel) => {
+      channel.onmessage({ id: 5, prompt: { kind: "password", endpoint: "u@db" } });
+      await vi.waitFor(() => expect(replies).toContainEqual([5, { kind: "secret", value: "pw" }]));
+      return ok("requested");
+    });
+    const result = await tauriRuntime.end("db", KEY, 1700000005, async () => ({
+      kind: "secret",
+      value: "pw",
+    }));
+    expect(result).toBe("requested");
+    expect(commands.runtimeEnd.mock.calls[0]?.slice(0, 3)).toEqual(["db", KEY, 1700000005]);
+  });
+
+  it("returns alreadyGone and turns command errors into SessionCommandError", async () => {
+    commands.runtimeEnd.mockResolvedValueOnce(ok("alreadyGone"));
+    await expect(tauriRuntime.end("db", KEY, 1700000005)).resolves.toBe("alreadyGone");
+
+    commands.runtimeEnd.mockResolvedValueOnce({
+      status: "error",
+      error: { code: "unconfirmed", message: "not confirmed" },
+    });
+    await expect(tauriRuntime.end("db", KEY, 1700000005)).rejects.toMatchObject({
+      code: "unconfirmed",
+      message: "not confirmed",
+    });
   });
 });

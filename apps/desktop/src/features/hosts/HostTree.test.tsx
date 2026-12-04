@@ -4,6 +4,9 @@
 import "@/app/styles.css";
 
 import { useState } from "react";
+import { Button } from "@/design/Button.tsx";
+import { Dialog } from "@/design/Dialog.tsx";
+import { Info } from "@/design/icons.tsx";
 import { Menu } from "@/design/Menu.tsx";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -695,7 +698,115 @@ describe("HostTree", () => {
     await item("web").click();
     expect(tabbable().map((el) => el.getAttribute("aria-label"))).toEqual(["web"]);
   });
+
+  it("opens Session info from a tab row menu with Shift+F10 and closes it on Escape", async () => {
+    await renderTreeWithSessionInfo();
+    item("web").element().focus();
+    await userEvent.keyboard("{ArrowDown}{ArrowRight}{ArrowRight}");
+    const tabRow = item("title t2");
+    await expect.element(tabRow).toHaveFocus();
+    await expect.element(tabRow).toHaveAttribute("aria-haspopup", "menu");
+
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    const menu = page.getByRole("menu", { name: "Actions for title t2" });
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(menu.getByRole("menuitem", { name: "Session info" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+
+    await expect.element(menu).not.toBeInTheDocument();
+    const dialog = page.getByRole("dialog", { name: "Session info" });
+    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog.getByText("Info for t2")).toBeVisible();
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(tabRow).toHaveFocus();
+  });
+
+  it("opens Session info from a tab row menu with the Menu key and closes it on Escape", async () => {
+    await renderTreeWithSessionInfo("home");
+    const tabRow = item("title t1");
+    tabRow.element().focus();
+    await expect.element(tabRow).toHaveFocus();
+
+    await userEvent.keyboard("{ContextMenu}");
+    const menu = page.getByRole("menu", { name: "Actions for title t1" });
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+
+    const dialog = page.getByRole("dialog", { name: "Session info" });
+    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog.getByText("Info for t1")).toBeVisible();
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(tabRow).toHaveFocus();
+  });
 });
+
+function renderTreeWithSessionInfo(initialOpen?: string) {
+  function TreeWithSessionInfo() {
+    const [tree] = useState(() => {
+      const next = new TreeState();
+      if (initialOpen) next.setOpen(projectKey(initialOpen), true);
+      return next;
+    });
+    const [infoTab, setInfoTab] = useState<string | undefined>();
+    return (
+      <div style={{ width: 280, height: 600, display: "flex", flexDirection: "column" }}>
+        <HostTree
+          hosts={[LOCAL, WEB, DB]}
+          projects={PROJECTS}
+          tabs={TABS}
+          tree={tree}
+          sessionTabs={new Set(["t2"])}
+          activeTab="t1"
+          selectedProject="home"
+          localOs="Linux"
+          titleOf={(id) => ({
+            subscribe: () => () => {},
+            title: `title ${id}`,
+            defaultTitle: "",
+          })}
+          onSelectProject={() => {}}
+          onActivateTab={() => {}}
+          onNewTerminal={() => {}}
+          onAddProject={() => {}}
+          renderHostMenu={(host, props) => (
+            <Menu {...props} items={[{ label: `Connect ${host.label}`, run: () => {} }]} />
+          )}
+          renderTabMenu={(tabId, props, rename) => (
+            <Menu
+              {...props}
+              items={[
+                { label: "Share session…", reason: "No relay" },
+                { label: "Session info", icon: <Info />, run: () => setInfoTab(tabId) },
+                { label: "Rename tab", run: rename },
+              ]}
+            />
+          )}
+        />
+        {infoTab !== undefined && (
+          <Dialog
+            size="sm"
+            title="Session info"
+            description={`title ${infoTab}`}
+            onClose={() => setInfoTab(undefined)}
+            footer={
+              <Button variant="primary" onClick={() => setInfoTab(undefined)}>
+                Done
+              </Button>
+            }
+          >
+            <p>Info for {infoTab}</p>
+          </Dialog>
+        )}
+      </div>
+    );
+  }
+  return render(<TreeWithSessionInfo />);
+}
 
 function pointer(
   type: string,

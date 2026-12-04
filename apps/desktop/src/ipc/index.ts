@@ -254,6 +254,7 @@ export {
 export {
   type AnswerSpec,
   type EndpointSpec,
+  type EndView,
   type ErrorCode,
   type GridSize,
   type LocalShellView,

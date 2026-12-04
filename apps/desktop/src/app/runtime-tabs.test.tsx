@@ -1684,6 +1684,57 @@ describe("closing a tab of a session", () => {
   });
 });
 
+describe("ending a runtime session via RuntimeTabs.end", () => {
+  it("ends the session once for a multi-pane tab and never detaches or reattaches", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    await waitFor(() => expect(paneIds(app.workspace.activeTab!.root)).toHaveLength(2));
+    const panes = paneIds(app.workspace.activeTab!.root);
+    const [first, second] = await Promise.all([
+      app.runtimeTabs.end(panes[0]!),
+      app.runtimeTabs.end(panes[1]!),
+    ]);
+    expect(first).toEqual({ kind: "requested" });
+    expect(second).toEqual({ kind: "requested" });
+    // Calling end on the second pane afterwards does not send a second end command.
+    expect(await app.runtimeTabs.end(panes[1]!)).toEqual({ kind: "none" });
+    expect(fakeRuntimeControls.commands().filter((c) => c === "end $0")).toHaveLength(1);
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).not.toContain("$0");
+
+    // Closing the tab now sends no detach, and the session never reattaches on %exit.
+    app.workspace.closeTab(app.workspace.activeTab!.id);
+    await settle();
+    expect(detaches()).toEqual([]);
+    expect(attaches()).toHaveLength(1);
+  });
+
+  it("reports alreadyGone, failed/unconfirmed, and cancelled outcomes honestly", async () => {
+    const { app, host } = await setup();
+    const toasts: string[] = [];
+    app.onToast((message) => toasts.push(message));
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    const pane = app.workspace.activeTab!.focused;
+
+    fakeRuntimeControls.failNextEnd({ code: "cancelled", message: "cancelled" });
+    expect(await app.runtimeTabs.end(pane)).toEqual({ kind: "cancelled" });
+    expect(toasts).toEqual([]);
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
+
+    fakeRuntimeControls.failNextEnd({ code: "unconfirmed", message: "unconfirmed" });
+    expect(await app.runtimeTabs.end(pane)).toEqual({
+      kind: "failed",
+      message: "work: could not confirm the session ended; the next scan decides",
+    });
+    expect(toasts.at(-1)).toBe("work: could not confirm the session ended; the next scan decides");
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
+
+    fakeRuntimeControls.failNextEnd("alreadyGone");
+    expect(await app.runtimeTabs.end(pane)).toEqual({ kind: "alreadyGone" });
+    expect(toasts.at(-1)).toBe("work: the session had already ended on the host");
+  });
+});
+
 describe("a new terminal", () => {
   it("opens a plain connection on a host whose default runtime is plain", async () => {
     const { app, host } = await setup();

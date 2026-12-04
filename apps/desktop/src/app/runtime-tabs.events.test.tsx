@@ -30,6 +30,7 @@ const client: RuntimeClient = {
   detach: async () => undefined,
   windowsPage: async () => ({ total: 0, matched: 0, windows: [] }),
   resolveWindow: async (_control, window) => ({ window, pane: window + 1, name: `w${window}` }),
+  end: async () => "requested",
 };
 
 type Step = "oldEnd" | "newAttach" | "oldTopology" | "newTopology";
