@@ -16,7 +16,7 @@ pub const MIN_WIDTH: u16 = 184;
 /// Widest tree in CSS px.
 pub const MAX_WIDTH: u16 = 420;
 /// The tree's width on a device that saved none.
-pub const DEFAULT_WIDTH: u16 = 256;
+pub const DEFAULT_WIDTH: u16 = 232;
 
 /// Which form the sidebar takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

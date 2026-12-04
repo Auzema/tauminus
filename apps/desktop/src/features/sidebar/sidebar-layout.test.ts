@@ -20,7 +20,7 @@ const at = (width: number) => ({ form: "tree", width }) as const;
 
 describe("sidebar layout", () => {
   it("matches the bounds the backend clamps to", () => {
-    expect([RAIL_WIDTH, MIN_WIDTH, MAX_WIDTH, DEFAULT_WIDTH]).toEqual([60, 184, 420, 256]);
+    expect([RAIL_WIDTH, MIN_WIDTH, MAX_WIDTH, DEFAULT_WIDTH]).toEqual([60, 184, 420, 232]);
     expect([COLLAPSE_AT, EXPAND_AT]).toEqual([120, 200]);
   });
 
@@ -29,8 +29,8 @@ describe("sidebar layout", () => {
     expect(clampWidth(-40)).toBe(184);
     expect(clampWidth(300.6)).toBe(301);
     expect(clampWidth(9000)).toBe(420);
-    expect(clampWidth(Number.NaN)).toBe(256);
-    expect(clampWidth(Number.POSITIVE_INFINITY)).toBe(256);
+    expect(clampWidth(Number.NaN)).toBe(232);
+    expect(clampWidth(Number.POSITIVE_INFINITY)).toBe(232);
     expect(clampWidth(400, 280)).toBe(280);
     // A window with less room than the narrowest tree still gets the narrowest tree.
     expect(clampWidth(400, 100)).toBe(184);
@@ -40,8 +40,8 @@ describe("sidebar layout", () => {
   it("keeps a saved layout with a known form and clamps its width, else drops it", () => {
     expect(sanitize({ form: "rail", width: 300 })).toEqual({ form: "rail", width: 300 });
     expect(sanitize({ form: "tree", width: 9000 })).toEqual({ form: "tree", width: 420 });
-    expect(sanitize({ form: "tree", width: "wide" })).toEqual({ form: "tree", width: 256 });
-    expect(sanitize({ form: "tree" })).toEqual({ form: "tree", width: 256 });
+    expect(sanitize({ form: "tree", width: "wide" })).toEqual({ form: "tree", width: 232 });
+    expect(sanitize({ form: "tree" })).toEqual({ form: "tree", width: 232 });
     expect(sanitize({ form: "hidden", width: 300 })).toBeUndefined();
     expect(sanitize(null)).toBeUndefined();
     expect(sanitize("tree")).toBeUndefined();

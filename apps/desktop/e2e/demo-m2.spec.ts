@@ -209,7 +209,7 @@ test("M2 demo: add, split, maximise, flyout, reorder and restart", async ({ page
       names: ["Build", "Review"],
       active: buildId,
       direction: "row",
-      sizes: [40, 60],
+      sizes: [50, 50],
       children: 2,
     });
   const before = logical(await savedWorkspace(page));

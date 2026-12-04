@@ -231,3 +231,63 @@ pub(crate) async fn layout_save_inspector(
         .await?;
     Ok(())
 }
+
+#[derive(Clone, Copy, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PaneLayoutClass {
+    Desktop,
+    Phone,
+}
+
+impl From<PaneLayoutClass> for DeviceClass {
+    fn from(value: PaneLayoutClass) -> Self {
+        match value {
+            PaneLayoutClass::Desktop => Self::Desktop,
+            PaneLayoutClass::Phone => Self::Phone,
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn layout_pane_ratios(
+    state: State<'_, LayoutsState>,
+    device: PaneLayoutClass,
+) -> Result<tauminus_app::layout::PaneRatios, CommandError> {
+    state
+        .layouts()?
+        .pane_ratios(device.into())
+        .await
+        .map_err(|e| CommandError::new(ErrorCode::StoreFailed, e.to_string()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn layout_save_pane_ratios(
+    state: State<'_, LayoutsState>,
+    device: PaneLayoutClass,
+    tab: String,
+    ratios: tauminus_app::layout::SplitSizes,
+) -> Result<(), CommandError> {
+    if tab.is_empty()
+        || tab.len() > 64
+        || ratios.len() > 16
+        || ratios.iter().any(|(key, sizes)| {
+            key.len() > 512
+                || !(2..=16).contains(&sizes.len())
+                || sizes
+                    .iter()
+                    .any(|n| !n.is_finite() || *n <= 0.0 || *n > 100.0)
+        })
+    {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "Invalid pane ratios",
+        ));
+    }
+    state
+        .layouts()?
+        .save_pane_ratios(device.into(), &tab, &ratios)
+        .await?;
+    Ok(())
+}

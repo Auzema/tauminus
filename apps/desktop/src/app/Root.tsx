@@ -47,6 +47,9 @@ export function Root({ shell, inspector }: { shell: AppShell; inspector?: Inspec
   // The compiler owns memoization; subscribing does not create or close a terminal.
   const subscribeFocused = (listener: () => void) =>
     focusedController?.subscribe(listener) ?? (() => {});
+  const clipboardSkipped = useSyncExternalStore(subscribeFocused, () =>
+    focusedController?.getClipboardSkipped(),
+  );
   const clipboardBlocked = useSyncExternalStore(subscribeFocused, () =>
     focusedController?.getClipboardBlocked(),
   );
@@ -128,46 +131,56 @@ export function Root({ shell, inspector }: { shell: AppShell; inspector?: Inspec
       <Frame
         status={statusHostOf(focusedSpec)}
         statusExtra={
-          clipboardBlocked && focusedController ? (
-            <span
-              data-testid="clipboard-blocked"
-              className="flex items-center gap-2 text-[11px] text-muted"
-            >
-              <span>Clipboard write blocked</span>
-              <button
-                type="button"
-                className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
-                onClick={() => {
-                  void focusedController
-                    .allowClipboard("session")
-                    .catch((error: unknown) => shell.toast(messageOf(error)));
-                }}
-              >
-                Allow for this session
-              </button>
-              {clipboardBlocked.hostId !== null ? (
-                <button
-                  type="button"
-                  className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
-                  onClick={() => {
-                    void focusedController
-                      .allowClipboard("host")
-                      .catch((error: unknown) => shell.toast(messageOf(error)));
-                  }}
+          (clipboardSkipped || clipboardBlocked) && (
+            <>
+              {clipboardSkipped && (
+                <output>
+                  Skipped {clipboardSkipped.count} older clipboard
+                  {clipboardSkipped.count === 1 ? "write" : "writes"}
+                </output>
+              )}
+              {clipboardBlocked && focusedController ? (
+                <span
+                  data-testid="clipboard-blocked"
+                  className="flex items-center gap-2 text-[11px] text-muted"
                 >
-                  Allow for this host
-                </button>
-              ) : null}
-              <button
-                type="button"
-                aria-label="Dismiss clipboard notice"
-                className="hover:text-foreground"
-                onClick={() => focusedController.dismissClipboardNotice()}
-              >
-                ×
-              </button>
-            </span>
-          ) : undefined
+                  <span>Clipboard write blocked</span>
+                  <button
+                    type="button"
+                    className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
+                    onClick={() => {
+                      void focusedController
+                        .allowClipboard("session")
+                        .catch((error: unknown) => shell.toast(messageOf(error)));
+                    }}
+                  >
+                    Allow for this session
+                  </button>
+                  {clipboardBlocked.hostId !== null ? (
+                    <button
+                      type="button"
+                      className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
+                      onClick={() => {
+                        void focusedController
+                          .allowClipboard("host")
+                          .catch((error: unknown) => shell.toast(messageOf(error)));
+                      }}
+                    >
+                      Allow for this host
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label="Dismiss clipboard notice"
+                    className="hover:text-foreground"
+                    onClick={() => focusedController.dismissClipboardNotice()}
+                  >
+                    ×
+                  </button>
+                </span>
+              ) : undefined}
+            </>
+          )
         }
         sidebarLayout={sidebar}
         onSidebarLayoutChange={(next) => shell.setSidebar(next)}

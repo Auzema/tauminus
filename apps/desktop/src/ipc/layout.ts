@@ -22,7 +22,13 @@ export const MAX_FLIPPED = 512;
  * and width, and the Inspector's width. A failed command throws a
  * `SessionCommandError`.
  */
+export type LayoutClass = "desktop" | "phone";
+export type TabRatios = Record<string, (number | null)[]>;
+export type ClassRatios = Partial<Record<string, TabRatios>>;
+
 export interface LayoutClient {
+  paneRatios(device: LayoutClass): Promise<ClassRatios>;
+  savePaneRatios(device: LayoutClass, tab: string, ratios: TabRatios): Promise<void>;
   /** Hosts open and tab lists closed when nothing was saved. */
   openBranches(): Promise<OpenBranchesSpec>;
   saveOpenBranches(branches: OpenBranchesSpec): Promise<void>;
@@ -48,6 +54,10 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 }
 
 export const tauriLayout: LayoutClient = {
+  paneRatios: (device) => unwrap(commands.layoutPaneRatios(device)),
+  savePaneRatios: async (device, tab, ratios) => {
+    await unwrap(commands.layoutSavePaneRatios(device, tab, ratios));
+  },
   openBranches: () => unwrap(commands.layoutOpenBranches()),
   saveOpenBranches: async (branches) => {
     await unwrap(commands.layoutSaveOpenBranches(branches));

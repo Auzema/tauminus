@@ -140,6 +140,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         layout::layout_sidebar,
         layout::layout_save_sidebar,
         layout::layout_inspector,
+        layout::layout_pane_ratios,
+        layout::layout_save_pane_ratios,
         layout::layout_save_inspector,
         recents::recent_projects,
         recents::recent_project_note,

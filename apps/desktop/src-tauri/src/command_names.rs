@@ -73,6 +73,8 @@ const COMMANDS: &[&str] = &[
     "layout_sidebar",
     "layout_save_sidebar",
     "layout_inspector",
+    "layout_pane_ratios",
+    "layout_save_pane_ratios",
     "layout_save_inspector",
     "recent_projects",
     "recent_project_note",

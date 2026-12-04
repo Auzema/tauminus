@@ -250,6 +250,8 @@ export const commands = {
 	layoutInspector: () => typedError<{
 	width: number,
 } | null, CommandError>(__TAURI_INVOKE("layout_inspector")),
+	layoutPaneRatios: (device: PaneLayoutClass) => typedError<{ [key in string]: { [key in string]: (number | null)[] } }, CommandError>(__TAURI_INVOKE("layout_pane_ratios", { device })),
+	layoutSavePaneRatios: (device: PaneLayoutClass, tab: string, ratios: { [key in string]: (number | null)[] }) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_pane_ratios", { device, tab, ratios })),
 	/**  Saves the Inspector of this device. A width out of range is clamped. */
 	layoutSaveInspector: (inspector: InspectorSpec) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_inspector", { inspector })),
 	/**
@@ -1663,6 +1665,8 @@ export type OverrideView = {
 export type PaneLaunchSpec = { kind: "local"; folder?: string | null } | { kind: "host"; hostId: string; transport: TransportSpec } | { kind: "serial"; port: SerialSpec } | 
 /**  Shown in an error state; opens nothing. */
 { kind: "unavailable"; label: string; reason: UnavailableReasonSpec };
+
+export type PaneLayoutClass = "desktop" | "phone";
 
 /**
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the

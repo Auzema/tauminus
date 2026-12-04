@@ -344,7 +344,8 @@ export function flatten(
 ): Row[] {
   const index = "marks" in source ? source : createTreeIndex(folders, source);
   const q = query.toLowerCase();
-  const matchedChildren = q ? match(index, q, hidden).children : undefined;
+  const matches = q ? match(index, q, hidden) : undefined;
+  const matchedChildren = matches?.children;
   const rows: Row[] = [];
   const visit = (parent: string, depth: number) => {
     const entries = q
@@ -363,7 +364,8 @@ export function flatten(
       let emptyLabel: Row["emptyLabel"];
       if (expanded && folder?.state === "ready") {
         if (folder.entries.length === 0) emptyLabel = "Empty folder";
-        else if (q && !matchingChildren) emptyLabel = "No listed children match";
+        else if (matches && !matches.limited && !matchingChildren)
+          emptyLabel = "No listed children match";
       }
       const mark = index.marks.get(path);
       rows.push({

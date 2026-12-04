@@ -406,7 +406,7 @@ async fn the_inspector_the_sidebar_and_the_tree_keep_each_other() {
     let text = store.layout(DeviceClass::Desktop).await.unwrap().unwrap();
     assert_eq!(
         text,
-        "tree 0 1 h: h:web p:api\ninspector 400\nsidebar tree 256"
+        "tree 0 1 h: h:web p:api\ninspector 400\nsidebar tree 232"
     );
 }
 

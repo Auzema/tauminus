@@ -455,7 +455,7 @@ it("keeps Files selected and Changes disabled with its reason for a plain folder
 
 it("tells the user when a filter only checked the first listed names", async () => {
   const f = await fixture();
-  const dirs = [0, 1, 2, 3, 4].map((d) => `big${d}`);
+  const dirs = ["big0", "big1", "big2", "big3", "needle-big4"];
   vi.mocked(f.client.branches).mockResolvedValue(branches(dirs));
   vi.mocked(f.client.list).mockImplementation(async (_p, path) => ({
     path,
@@ -476,7 +476,12 @@ it("tells the user when a filter only checked the first listed names", async () 
   await expect
     .element(view.getByRole("status").filter({ hasText: "Filter checked the first 20,000" }))
     .toBeVisible();
-  await filter.fill("needle-big0-12");
+  row("big0").focus();
+  await userEvent.keyboard("{End}");
+  await vi.waitFor(() => expect(row("needle-big4")?.getAttribute("aria-expanded")).toBe("true"));
+  expect(row("needle-big4")?.textContent).not.toContain("No listed children match");
+  await filter.fill("needle-needle-big4-1234");
+  await vi.waitFor(() => expect(row("needle-big4/needle-needle-big4-1234.txt")).not.toBeNull());
   expect(document.body.textContent).not.toContain("Filter checked the first");
 });
 

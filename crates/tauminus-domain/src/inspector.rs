@@ -14,7 +14,7 @@ pub const MIN_WIDTH: u16 = 200;
 /// Widest Inspector in CSS px.
 pub const MAX_WIDTH: u16 = 460;
 /// The Inspector's width on a device that saved none.
-pub const DEFAULT_WIDTH: u16 = 320;
+pub const DEFAULT_WIDTH: u16 = 248;
 
 /// The Inspector of one device: its width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

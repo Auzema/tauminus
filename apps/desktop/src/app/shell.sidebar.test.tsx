@@ -76,7 +76,7 @@ describe("AppShell sidebar", () => {
     const layout = fakeLayout();
     await layout.saveSidebar({ form: "rail", width: 300 });
     const app = shell(layout);
-    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
     await app.loadSidebar();
     expect(app.getState().sidebar).toEqual({ form: "rail", width: 300 });
   });
@@ -96,21 +96,21 @@ describe("AppShell sidebar", () => {
     };
     const other = shell(unknown);
     await other.loadSidebar();
-    expect(other.getState().sidebar).toEqual({ form: "tree", width: 256 });
+    expect(other.getState().sidebar).toEqual({ form: "tree", width: 232 });
   });
 
   it("moves an older build's hidden sidebar into state.db once, as the rail", async () => {
     localStorage.setItem(LEGACY, "0");
     const layout = fakeLayout();
     const app = shell(layout);
-    expect(app.getState().sidebar).toEqual({ form: "rail", width: 256 });
+    expect(app.getState().sidebar).toEqual({ form: "rail", width: 232 });
     await app.loadSidebar();
-    await expect.poll(() => layout.sidebar()).toEqual({ form: "rail", width: 256 });
+    await expect.poll(() => layout.sidebar()).toEqual({ form: "rail", width: 232 });
     // The old key is read, never written.
     app.setSidebarForm("tree");
     expect(localStorage.getItem(LEGACY)).toBe("0");
     // Once state.db holds a sidebar, the old key no longer counts.
-    await expect.poll(() => layout.sidebar()).toEqual({ form: "tree", width: 256 });
+    await expect.poll(() => layout.sidebar()).toEqual({ form: "tree", width: 232 });
     const again = shell(layout);
     await again.loadSidebar();
     expect(again.getState().sidebar.form).toBe("tree");
@@ -121,8 +121,8 @@ describe("AppShell sidebar", () => {
     const layout = fakeLayout();
     const app = shell(layout);
     await app.loadSidebar();
-    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
-    await expect.poll(() => layout.sidebar()).toEqual({ form: "tree", width: 256 });
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
+    await expect.poll(() => layout.sidebar()).toEqual({ form: "tree", width: 232 });
   });
 
   it("keeps a change made while the sidebar loads", async () => {
@@ -141,7 +141,7 @@ describe("AppShell sidebar", () => {
     const app = shell(layout);
     await app.loadSidebar();
     expect(app.hosts.getSnapshot().notice).toMatch(/^The sidebar layout could not be read: /u);
-    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
     app.setSidebarForm("rail");
     expect(app.getState().sidebar.form).toBe("rail");
     await expect
@@ -270,7 +270,7 @@ describe("AppShell Inspector width", () => {
     const layout = fakeLayout();
     const fresh = shell(layout);
     await fresh.loadInspector();
-    expect(fresh.getState().inspectorWidth).toBe(320);
+    expect(fresh.getState().inspectorWidth).toBe(248);
     // Nothing is written for a width nobody chose.
     expect(layout.saves).toBe(0);
     await layout.saveInspector({ width: 400 });
@@ -287,7 +287,7 @@ describe("AppShell Inspector width", () => {
     };
     const app = shell(corrupt);
     await app.loadInspector();
-    expect(app.getState().inspectorWidth).toBe(320);
+    expect(app.getState().inspectorWidth).toBe(248);
     expect(app.hosts.getSnapshot().notice).toBeUndefined();
     const wide: LayoutClient = { ...fakeLayout(), inspector: async () => ({ width: 9000 }) };
     const clamped = shell(wide);
@@ -344,7 +344,7 @@ describe("AppShell Inspector width", () => {
     const app = shell(layout);
     await app.loadInspector();
     expect(app.hosts.getSnapshot().notice).toMatch(/^The Inspector layout could not be read: /u);
-    expect(app.getState().inspectorWidth).toBe(320);
+    expect(app.getState().inspectorWidth).toBe(248);
     app.setInspectorWidth(400);
     expect(app.getState().inspectorWidth).toBe(400);
     await expect
@@ -357,6 +357,152 @@ describe("AppShell Inspector width", () => {
 function splitSizes(node: LayoutNode): number[][] {
   return node.kind === "pane" ? [] : [[...node.sizes], ...node.children.flatMap(splitSizes)];
 }
+
+function createSplitTab(target: AppShell, savedId: string) {
+  target.workspace.openTemplate(
+    {
+      kind: "split",
+      direction: "row",
+      sizes: [40, 60],
+      children: [
+        { kind: "pane", spec: undefined },
+        { kind: "pane", spec: undefined },
+      ],
+    },
+    HOME_TERMINAL,
+    { savedId, restored: true },
+  );
+  return target.workspace.activeTab!;
+}
+
+it("isolates both tabs' split sizes by device class through a pending save and restart", async () => {
+  const storage = sessionStorage;
+  const inner = fakeLayout({ storage });
+  let release!: () => void;
+  const hold = new Promise<void>((done) => {
+    release = done;
+  });
+  let first = true;
+  const app = shell({
+    ...inner,
+    savePaneRatios: async (...args) => {
+      if (first) {
+        first = false;
+        await hold;
+      }
+      await inner.savePaneRatios(...args);
+    },
+  });
+  const a = createSplitTab(app, "layout-test-a");
+  const b = createSplitTab(app, "layout-test-b");
+  const resize = (id: string, size: number) => {
+    const root = app.workspace.tab(id)!.root;
+    if (root.kind !== "split") throw new Error("expected split");
+    app.workspace.resize(id, root.id, [size, 100 - size]);
+  };
+  const sizes = (target: AppShell) =>
+    target.workspace.getSnapshot().tabs.map((tab) => splitSizes(tab.root));
+  const panes = app.workspace.getSnapshot().tabs.flatMap((tab) => paneIds(tab.root));
+  expect(sizes(app)).toEqual([[[40, 60]], [[40, 60]]]);
+  resize(a.id, 25);
+  resize(b.id, 35);
+  app.setFrameMode("narrow");
+  expect(sizes(app)).toEqual([[[40, 60]], [[40, 60]]]);
+  resize(a.id, 65);
+  resize(b.id, 75);
+  app.setFrameMode("wide");
+  expect(sizes(app)).toEqual([[[25, 75]], [[35, 65]]]);
+  release();
+  await app.workspace.drainPaneRatios();
+  expect(app.workspace.getSharedSnapshot().tabs.map((t) => splitSizes(t.root))).toEqual([
+    [[40, 60]],
+    [[40, 60]],
+  ]);
+  const reloaded = shell(fakeLayout({ storage }));
+  createSplitTab(reloaded, a.id);
+  createSplitTab(reloaded, b.id);
+  await expect.poll(() => sizes(reloaded)).toEqual([[[25, 75]], [[35, 65]]]);
+  reloaded.setFrameMode("narrow");
+  await expect.poll(() => sizes(reloaded)).toEqual([[[65, 35]], [[75, 25]]]);
+  await reloaded.resetLayout();
+  expect(sizes(reloaded)).toEqual([[[50, 50]], [[50, 50]]]);
+  reloaded.setFrameMode("wide");
+  expect(sizes(reloaded)).toEqual([[[25, 75]], [[35, 65]]]);
+  app.workspace.split("column");
+  expect(app.workspace.getSnapshot().tabs.flatMap((t) => paneIds(t.root))).toEqual(
+    expect.arrayContaining(panes),
+  );
+  expect(splitSizes(app.workspace.tab(b.id)!.root)).toEqual([
+    [35, 65],
+    [50, 50],
+  ]);
+  app.setFrameMode("narrow");
+  expect(splitSizes(app.workspace.tab(b.id)!.root)).toEqual([
+    [75, 25],
+    [50, 50],
+  ]);
+  expect(splitSizes(app.workspace.tab(a.id)!.root)).toEqual([[65, 35]]);
+  await app.workspace.drainPaneRatios();
+  storage.removeItem("tauminus.e2e.paneRatios.desktop");
+  storage.removeItem("tauminus.e2e.paneRatios.phone");
+});
+
+it("merges pending resizes after a failed ratio read and suppresses a superseded reset", async () => {
+  const backing = fakeLayout();
+  await backing.savePaneRatios("desktop", "saved", { "root:row(p,p)": [30, 70] });
+  let reads = 0;
+  const writes: string[] = [];
+  let release!: () => void;
+  const parked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const app = shell({
+    ...backing,
+    paneRatios: async (device) => {
+      if (++reads === 1) throw new Error("read unavailable");
+      return backing.paneRatios(device);
+    },
+    savePaneRatios: async (device, tab, ratios) => {
+      writes.push(tab);
+      await parked;
+      await backing.savePaneRatios(device, tab, ratios);
+    },
+  });
+  createSplitTab(app, "saved");
+  const other = createSplitTab(app, "other");
+  if (other.root.kind !== "split") throw new Error("expected split");
+  const toasts: string[] = [];
+  app.onToast((message) => toasts.push(message));
+  app.workspace.resize(other.id, other.root.id, [20, 80]);
+  await expect.poll(() => writes.length).toBe(1);
+  expect(splitSizes(app.workspace.tab("saved")!.root)).toEqual([[30, 70]]);
+  const reset = app.resetLayout();
+  app.workspace.resize(other.id, other.root.id, [45, 55]);
+  release();
+  await reset;
+  await app.workspace.drainPaneRatios();
+  expect(toasts.filter((t) => t.startsWith("Layout reset"))).toEqual([]);
+  expect((await backing.paneRatios("desktop"))["other"]).toEqual({ "root:row(p,p)": [45, 55] });
+});
+
+it("keeps a live launch pane when a restored tab claims its legacy ID", async () => {
+  const layout = fakeLayout();
+  const app = shell(layout);
+  app.workspace.newTab(HOME_TERMINAL, undefined, { savedId: "tab-2" });
+  const launch = app.workspace.activeTab!;
+  const [pane] = paneIds(launch.root);
+  const terminal = app.workspace.terminal(pane!);
+  terminal!.type("pwd\r");
+  await layout.savePaneRatios("desktop", "tab-2", { "root:row(p,p)": [35, 65] });
+  createSplitTab(app, "tab-2");
+  const [live, saved] = app.workspace.getSnapshot().tabs;
+  expect(saved?.id).toBe("tab-2");
+  expect(live?.id).not.toBe(saved?.id);
+  expect(paneIds(live!.root)).toEqual([pane]);
+  expect(app.workspace.terminal(pane!)).toBe(terminal);
+  expect(app.workspace.getSnapshot().activeTabId).toBe(saved?.id);
+  await expect.poll(() => splitSizes(app.workspace.tab("tab-2")!.root)).toEqual([[35, 65]]);
+});
 
 describe("AppShell Reset layout", () => {
   it("puts sizes back to their defaults, says what it reset, and keeps every tab and the open branches", async () => {
@@ -379,8 +525,8 @@ describe("AppShell Reset layout", () => {
 
     app.commands.run("layout.reset");
 
-    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
-    expect(app.getState().inspectorWidth).toBe(320);
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
+    expect(app.getState().inspectorWidth).toBe(248);
     expect(app.getState().maximized).toBeUndefined();
     const { tabs } = app.workspace.getSnapshot();
     expect(tabs.map((tab) => paneIds(tab.root))).toEqual(panes);
@@ -392,8 +538,8 @@ describe("AppShell Reset layout", () => {
       .toEqual([
         "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open.",
       ]);
-    expect(await layout.sidebar()).toEqual({ form: "tree", width: 256 });
-    expect(await layout.inspector()).toEqual({ width: 320 });
+    expect(await layout.sidebar()).toEqual({ form: "tree", width: 232 });
+    expect(await layout.inspector()).toEqual({ width: 248 });
   });
 
   it("says nothing about the reset when a resize made before its save ends wins", async () => {
@@ -428,7 +574,7 @@ describe("AppShell Reset layout", () => {
     await resetting;
     expect(held.written).toEqual([
       { form: "tree", width: 300 },
-      { form: "rail", width: 256 },
+      { form: "rail", width: 232 },
     ]);
     expect(toasts).toEqual([]);
   });
@@ -445,8 +591,8 @@ describe("AppShell Reset layout", () => {
     layout.fail(true);
     await app.resetLayout();
     // The panels show the defaults, and the toast does not claim they are saved.
-    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
-    expect(app.getState().inspectorWidth).toBe(320);
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
+    expect(app.getState().inspectorWidth).toBe(248);
     expect(toasts).toEqual([
       "Layout reset for now, but the panel sizes could not be saved, so a restart brings the old ones back. Choose Reset layout again to retry.",
     ]);
@@ -461,7 +607,7 @@ describe("AppShell Reset layout", () => {
       "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open.",
     );
     // A restart reads the defaults back.
-    expect(await layout.sidebar()).toEqual({ form: "tree", width: 256 });
-    expect(await layout.inspector()).toEqual({ width: 320 });
+    expect(await layout.sidebar()).toEqual({ form: "tree", width: 232 });
+    expect(await layout.inspector()).toEqual({ width: 248 });
   });
 });

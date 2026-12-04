@@ -20,6 +20,7 @@ import "@/app/styles.css";
 
 import type { GuardSource } from "./command-guard.ts";
 import { type ConfigFeed, DEFAULT_TERMINAL_CONFIG, type TerminalConfig } from "./config.ts";
+import { OutputScheduler } from "./output-scheduler.ts";
 import { TerminalController } from "./controller.ts";
 import { MAX_OSC52_PAYLOAD } from "./paste.ts";
 import { TerminalView } from "./TerminalView.tsx";
@@ -143,12 +144,204 @@ const hostSpec = (hostId: string, label: string): SessionSpec => ({
   },
 });
 
+const clipboardSequence = (text: string) =>
+  new TextEncoder().encode(`\u001b]52;c;${btoa(text)}\u0007`);
+
 const writeOut = (controller: TerminalController, text: string) =>
   new Promise<void>((resolve) => {
     controller.terminal.write(text, resolve);
   });
 
 describe("OSC 52 clipboard policy", () => {
+  it("authorizes a startup write only after the opening session is identified", async () => {
+    const backend = new FakeClipboardBackend();
+    const sessions = new FakeSessions();
+    const regular = sessions.open.bind(sessions);
+    let finish!: () => void;
+    vi.spyOn(sessions, "open").mockImplementation(async (...args) => {
+      const session = await regular(...args);
+      backend.registerSession(session.id, "h-1");
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return session;
+    });
+    const gate = vi.spyOn(backend.client, "osc52Write");
+    const controller = new TerminalController(sessions, {
+      spec: hostSpec("h-1", "app-box"),
+      clipboardGate: backend.client,
+    });
+    controllers.push(controller);
+    await render(
+      <div style={{ width: 640, height: 320 }}>
+        <TerminalView controller={controller} className="h-full w-full" />
+      </div>,
+    );
+    await vi.waitUntil(() => Boolean(finish));
+    await writeOut(controller, `\u001b]52;c;${btoa("startup")}\u0007`);
+    await writeOut(controller, `\u001b]52;c;${btoa("second")}\u0007`);
+    expect(gate).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(controller.getClipboardBlocked()?.hostId).toBe("h-1"));
+    expect(gate.mock.calls).toEqual([
+      [controller.sessionId, btoa("startup")],
+      [controller.sessionId, btoa("second")],
+    ]);
+    expect(controller.getClipboardBlocked()?.count).toBe(2);
+    expect(backend.systemClipboard).toBe("initial-clipboard");
+  });
+
+  it.each(["end", "dispose", "fail"])("discards a startup write on %s", async (outcome) => {
+    const backend = new FakeClipboardBackend();
+    const sessions = new FakeSessions();
+    const regular = sessions.open.bind(sessions);
+    let finish!: () => void;
+    let events!: SessionEvents;
+    vi.spyOn(sessions, "open").mockImplementation(async (...args) => {
+      events = args[2];
+      const session = await regular(...args);
+      await new Promise<void>((resolve, reject) => {
+        finish = outcome === "fail" ? () => reject(new Error("opening failed")) : resolve;
+      });
+      return session;
+    });
+    const gate = vi.spyOn(backend.client, "osc52Write");
+    const controller = new TerminalController(sessions, {
+      spec: hostSpec("h-1", "app-box"),
+      clipboardGate: backend.client,
+    });
+    controllers.push(controller);
+    await render(
+      <div style={{ width: 640, height: 320 }}>
+        <TerminalView controller={controller} className="h-full w-full" />
+      </div>,
+    );
+    await vi.waitUntil(() => Boolean(finish));
+    events.onOutput(new TextEncoder().encode(`\u001b]52;c;${btoa("old")}\u0007`));
+    await writeOut(controller, "x");
+    if (outcome === "end") events.onExit(0, false);
+    if (outcome === "dispose") controller.dispose();
+    finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(gate).not.toHaveBeenCalled();
+    expect(backend.systemClipboard).toBe("initial-clipboard");
+  });
+
+  it("drops native clipboard output parsed after reconnect and authorizes the new session's write", async () => {
+    const backend = new FakeClipboardBackend();
+    const sessions = new FakeSessions();
+    const regular = sessions.open.bind(sessions);
+    const events: SessionEvents[] = [];
+    vi.spyOn(sessions, "open").mockImplementation(async (...args) => {
+      events.push(args[2]);
+      const session = await regular(...args);
+      backend.registerSession(session.id, "h-1");
+      return session;
+    });
+    const tasks: (() => void)[] = [];
+    const output = new OutputScheduler({
+      slice: 1024,
+      direct: 1,
+      turnMs: 1000,
+      stallMs: 5000,
+      post: (task) => tasks.push(task),
+      hidden: () => false,
+    });
+    const gate = vi.spyOn(backend.client, "osc52Write");
+    const controller = new TerminalController(sessions, {
+      spec: {
+        kind: "ssh",
+
+        target: { destination: { user: "ops", host: "test", port: 22 }, route: { kind: "direct" } },
+      },
+      clipboardGate: backend.client,
+      output,
+    });
+    controllers.push(controller);
+    await render(
+      <div style={{ width: 640, height: 320 }}>
+        <TerminalView controller={controller} className="h-full w-full" />
+      </div>,
+    );
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const oldId = controller.sessionId;
+
+    events[0]!.onOutput(clipboardSequence("old"));
+    expect(tasks).toHaveLength(1);
+    events[0]!.onExit(1, true);
+    controller.retry();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    expect(controller.sessionId).not.toBe(oldId);
+    events[1]!.onOutput(clipboardSequence("new"));
+    tasks.shift()!();
+    await vi.waitFor(() => expect(gate.mock.calls).toEqual([[controller.sessionId, btoa("new")]]));
+    expect(backend.systemClipboard).toBe("initial-clipboard");
+  });
+
+  it.each(["count", "bytes"])(
+    "applies the newest permitted startup write under %s pressure",
+    async (pressure) => {
+      const backend = new FakeClipboardBackend();
+      const sessions = new FakeSessions();
+      const regular = sessions.open.bind(sessions);
+      let finish!: () => void;
+      vi.spyOn(sessions, "open").mockImplementation(async (...args) => {
+        const session = await regular(...args);
+        backend.registerSession(session.id, "host");
+        await backend.client.allowSession(session.id, "write");
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return session;
+      });
+      const write = backend.client.osc52Write.bind(backend.client);
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const gate = vi
+        .spyOn(backend.client, "osc52Write")
+        .mockImplementation(async (id, payload) => {
+          await hold;
+          return write(id, payload);
+        });
+      const controller = new TerminalController(sessions, {
+        spec: hostSpec("host", "test"),
+        clipboardGate: backend.client,
+      });
+
+      controllers.push(controller);
+      await render(
+        <div style={{ width: 640, height: 320 }}>
+          <TerminalView controller={controller} className="h-full w-full" />
+        </div>,
+      );
+      await vi.waitUntil(() => Boolean(finish));
+      const values =
+        pressure === "count"
+          ? Array.from({ length: 65 }, (_, i) => String(i))
+          : ["a".repeat(500000), "b".repeat(500000)];
+      // oxlint-disable-next-line no-await-in-loop -- Finish parsing each complete request before sending the next one.
+      for (const value of values) await writeOut(controller, `\u001b]52;c;${btoa(value)}\u0007`);
+      expect(gate).not.toHaveBeenCalled();
+      finish();
+      await vi.waitFor(() => expect(gate).toHaveBeenCalledTimes(1));
+      expect(controller.getClipboardSkipped()).toEqual({
+        sessionId: controller.sessionId,
+        count: 1,
+      });
+      release();
+      await vi.waitFor(() => expect(backend.systemClipboard === values.at(-1)).toBe(true));
+      expect(gate.mock.calls.map(([id, payload]) => [id, payload.length])).toEqual(
+        values.slice(1).map((value) => [controller.sessionId, btoa(value).length]),
+      );
+      expect(
+        gate.mock.calls.every(([, payload], index) => atob(payload) === values[index + 1]),
+      ).toBe(true);
+    },
+  );
+
   it("denies OSC 52 write by default and leaves the system clipboard unchanged", async () => {
     const backend = new FakeClipboardBackend();
     const sessions = new FakeSessions();

@@ -64,6 +64,8 @@
     "allow-layout-sidebar",
     "allow-layout-save-sidebar",
     "allow-layout-inspector",
+    "allow-layout-pane-ratios",
+    "allow-layout-save-pane-ratios",
     "allow-layout-save-inspector",
     "allow-recent-projects",
     "allow-recent-project-note",

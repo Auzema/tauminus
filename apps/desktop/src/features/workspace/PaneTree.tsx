@@ -1,9 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   Group,
+  useGroupRef,
   type Layout,
   type LayoutChangedMeta,
   Panel,
@@ -267,9 +275,19 @@ function SplitGroup({
 }) {
   const element = useRef<HTMLDivElement | null>(null);
   const room = useRoom(element, node.direction, minSpan(node, node.direction));
+  const group = useGroupRef();
+  useLayoutEffect(() => {
+    if (group.current) {
+      const sizes = Object.fromEntries(
+        node.children.map((child, index) => [child.id, node.sizes[index] ?? 0]),
+      );
+      group.current.setLayout(sizes);
+    }
+  }, [group, node.sizes, node.children]);
   return (
     <Group
       elementRef={element}
+      groupRef={group}
       id={node.id}
       orientation={node.direction === "row" ? "horizontal" : "vertical"}
       onLayoutChanged={onLayoutChanged}
