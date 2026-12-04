@@ -51,6 +51,8 @@ struct Source {
     revision: watch::Sender<u64>,
     authorization: watch::Sender<u64>,
     logins: AtomicUsize,
+    /// The connect limit the next login carries, as the settings would give it.
+    tuning: Mutex<LinkTuning>,
     rotate_after_read: AtomicUsize,
     snapshot: watch::Sender<Snapshot>,
 }
@@ -76,6 +78,7 @@ impl LinkSource for Source {
         }
         let mut login = login(host.as_str(), *self.address.lock().unwrap())
             .with_sign_in_sources([self.authorization.subscribe()]);
+        login.target.tuning = *self.tuning.lock().unwrap();
         if let Some(password) = *self.password.lock().unwrap() {
             login.identity = Some(IdentityId::parse("ops").unwrap());
             login.credentials = Arc::new(Credentials {
@@ -352,6 +355,7 @@ impl Rig {
             revision: watch::Sender::new(0),
             authorization: watch::Sender::new(0),
             logins: AtomicUsize::new(0),
+            tuning: Mutex::new(LinkTuning::default()),
             rotate_after_read: AtomicUsize::new(0),
             snapshot: watch::Sender::new(snapshot),
         });
@@ -1437,4 +1441,74 @@ async fn a_host_with_no_identity_still_asks_the_gate_and_resolves_when_it_allows
             .unwrap();
     assert_eq!(gate.asked.load(Ordering::Relaxed), 1);
     assert_eq!(login.identity, None);
+}
+
+fn tuned(connect_timeout: u64) -> LinkTuning {
+    LinkTuning {
+        connect_timeout: seconds(connect_timeout),
+        keepalive: None,
+    }
+}
+
+/// Drops a connected link and lets its automatic retry dial against a host that never
+/// answers. Returns the rig with that dial pending.
+async fn stalled_automatic_dial(connect_timeout: u64) -> Rig {
+    let mut rig = Rig::new(Snapshot::Fresh);
+    *rig.source.tuning.lock().unwrap() = tuned(connect_timeout);
+    rig.online().await.disconnect();
+    *rig.connector.reply.lock().unwrap() = DialReply::Stall;
+    // The first retry waits its backoff; then it dials, and stalls.
+    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { attempt: 1, .. }))
+        .await;
+    tick(Duration::from_secs(5)).await;
+    rig.wait_for_dials(2).await;
+    rig
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_automatic_dial_ends_at_the_saved_connect_timeout_not_at_sixty_seconds() {
+    // (saved timeout, a moment the dial is still pending, the moment it has ended)
+    for (saved, pending, ended) in [(120_u64, 119_u64, 121_u64), (5, 4, 6), (30, 29, 31)] {
+        let mut rig = stalled_automatic_dial(saved).await;
+        assert_eq!(*rig.status.borrow(), LinkStatus::Connecting);
+        tick(seconds(pending)).await;
+        assert_eq!(
+            *rig.status.borrow(),
+            LinkStatus::Connecting,
+            "saved {saved}"
+        );
+        assert_eq!(
+            rig.connector.in_flight.load(Ordering::Relaxed),
+            1,
+            "saved {saved}"
+        );
+        tick(seconds(ended - pending)).await;
+        let status = rig
+            .wait_for(|status| matches!(status, LinkStatus::Reconnecting { attempt: 2, .. }))
+            .await;
+        assert!(
+            matches!(status, LinkStatus::Reconnecting { .. }),
+            "saved {saved}"
+        );
+        assert_eq!(
+            rig.connector.in_flight.load(Ordering::Relaxed),
+            0,
+            "saved {saved}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_hop_of_an_automatic_dial_gets_the_saved_connect_timeout() {
+    let hop = |host: &str| {
+        let user = UserName::parse("me").unwrap();
+        tauminus_domain::Endpoint::new(user, HostName::parse(host).unwrap(), 22).unwrap()
+    };
+    let mut target = login("db", ADDRESS).target;
+    target.tuning = tuned(10);
+    assert_eq!(dial_deadline(&target), seconds(10));
+    target.jumps = vec![hop("a.example"), hop("b.example")];
+    assert_eq!(dial_deadline(&target), seconds(30));
+    target.tuning = tuned(120);
+    assert_eq!(dial_deadline(&target), seconds(360));
 }
