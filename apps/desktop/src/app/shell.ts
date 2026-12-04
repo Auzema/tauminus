@@ -103,8 +103,9 @@ import type {
 } from "@/ipc/index.ts";
 import { SessionCommandError } from "@/ipc/index.ts";
 
-import type { FrameMode } from "./frame.ts";
+import { type FrameMode, INSPECTOR_WIDTH, clampInspector } from "./frame.ts";
 import { CommandRegistry, registerCommands } from "./commands.ts";
+import { LatestSave } from "./latest-save.ts";
 import { LegacyBridge } from "./legacy-bridge.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 import { StartStore } from "@/features/start/start-store.ts";
@@ -148,6 +149,8 @@ interface ShellState {
   tabLauncher: TabLauncher | undefined;
   /** The sidebar's form and the tree's width, saved per device in `state.db`. */
   sidebar: SidebarLayout;
+  /** The Inspector's width, saved per device in `state.db`. */
+  inspectorWidth: number;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
   frameMode: FrameMode;
   /** Whether the narrow window's tree sheet is open. Never saved. */
@@ -435,6 +438,7 @@ export class AppShell {
       paletteScope: "all",
       tabLauncher: undefined,
       sidebar: legacySidebar(options.storage),
+      inspectorWidth: INSPECTOR_WIDTH,
       frameMode: "wide",
       navSheet: false,
       addingHost: false,
@@ -738,9 +742,21 @@ export class AppShell {
   readonly #layout: LayoutClient | undefined;
   /** The user changed the sidebar, so a load that finishes later keeps the change. */
   #sidebarTouched = false;
-  /** The sidebar a save is writing, and the one to write after it. */
-  #sidebarSaving: Promise<void> | undefined;
-  #sidebarNext: SidebarLayout | undefined;
+  /** Writes the sidebar one save at a time; a failed save is written again. */
+  readonly #sidebarSave = new LatestSave<SidebarLayout>(
+    async (sidebar) => {
+      await this.#layout?.saveSidebar({ form: sidebar.form, width: sidebar.width });
+    },
+    (error) => this.hosts.notify(`The sidebar layout could not be saved: ${messageOf(error)}`),
+  );
+  /** As for the sidebar: a change the user made wins over a late load, and saves run one at a time. */
+  #inspectorTouched = false;
+  readonly #inspectorSave = new LatestSave<number>(
+    async (width) => {
+      await this.#layout?.saveInspector({ width });
+    },
+    (error) => this.hosts.notify(`The Inspector layout could not be saved: ${messageOf(error)}`),
+  );
   /** The pane that fills the maximised tab: focus on another pane restores the tab. */
   #maximizedPane: PaneId | undefined;
   /** Broadcast panes the maximised tab hid while their source was typed into. */
@@ -2414,45 +2430,101 @@ export class AppShell {
     if (this.#sidebarTouched) return;
     const sidebar = sanitize(saved);
     if (sidebar) this.#set({ ...this.#state, sidebar });
-    else this.#saveSidebar(this.#state.sidebar);
+    else void this.#saveSidebar(this.#state.sidebar);
   }
 
   /**
    * Sets the sidebar's form and the tree's width, the width clamped, and
    * saves them for this device. O(1); saves run one at a time and only the
-   * latest waiting one is written.
+   * latest waiting one is written. The same layout again saves nothing,
+   * unless the last save failed: then it is written again.
    */
   setSidebar(next: SidebarLayout): void {
     const sidebar = { form: next.form, width: clampWidth(next.width) };
     this.#sidebarTouched = true;
     const now = this.#state.sidebar;
-    if (now.form === sidebar.form && now.width === sidebar.width) return;
-    this.#set({ ...this.#state, sidebar });
-    this.#saveSidebar(sidebar);
+    const same = now.form === sidebar.form && now.width === sidebar.width;
+    if (same && !this.#sidebarSave.unsaved) return;
+    if (!same) this.#set({ ...this.#state, sidebar });
+    void this.#saveSidebar(sidebar);
   }
 
   setSidebarForm(form: SidebarForm): void {
     this.setSidebar({ ...this.#state.sidebar, form });
   }
 
-  #saveSidebar(sidebar: SidebarLayout): void {
-    const layout = this.#layout;
-    if (!layout) return;
-    if (this.#sidebarSaving) {
-      this.#sidebarNext = sidebar;
+  /** Resolves whether `sidebar` is stored; true when there is no store to write to. */
+  #saveSidebar(sidebar: SidebarLayout): Promise<boolean> {
+    return this.#layout ? this.#sidebarSave.save(sidebar) : Promise.resolve(true);
+  }
+
+  /**
+   * Loads this device's Inspector width from `state.db`. A device with none
+   * keeps the default. A change the user made while it loaded wins. A failed
+   * load keeps the default and says why.
+   */
+  async loadInspector(): Promise<void> {
+    if (!this.#layout) return;
+    let saved: { width?: unknown } | null;
+    try {
+      saved = await this.#layout.inspector();
+    } catch (error) {
+      this.hosts.notify(`The Inspector layout could not be read: ${messageOf(error)}`);
       return;
     }
-    this.#sidebarSaving = layout
-      .saveSidebar({ form: sidebar.form, width: sidebar.width })
-      .catch((error: unknown) => {
-        this.hosts.notify(`The sidebar layout could not be saved: ${messageOf(error)}`);
-      })
-      .finally(() => {
-        this.#sidebarSaving = undefined;
-        const next = this.#sidebarNext;
-        this.#sidebarNext = undefined;
-        if (next) this.#saveSidebar(next);
-      });
+    if (this.#inspectorTouched || typeof saved?.width !== "number") return;
+    this.#set({ ...this.#state, inspectorWidth: clampInspector(saved.width) });
+  }
+
+  /**
+   * Sets the Inspector's width, clamped to 200 to 460 px, and saves it for
+   * this device. O(1); saves run one at a time and only the latest waiting
+   * one is written. The same width again saves nothing, unless the last save
+   * failed: then it is written again.
+   */
+  setInspectorWidth(width: number): void {
+    const next = clampInspector(width);
+    this.#inspectorTouched = true;
+    const same = this.#state.inspectorWidth === next;
+    if (same && !this.#inspectorSave.unsaved) return;
+    if (!same) this.#set({ ...this.#state, inspectorWidth: next });
+    void this.#saveInspector(next);
+  }
+
+  /** Resolves whether `width` is stored; true when there is no store to write to. */
+  #saveInspector(width: number): Promise<boolean> {
+    return this.#layout ? this.#inspectorSave.save(width) : Promise.resolve(true);
+  }
+
+  /**
+   * Reset layout (spec 7.5-R2): the sidebar back to the tree at its default
+   * width, the Inspector at its default width, every split of every tab
+   * even, and a maximised pane back among its tab's. Sizes only: every tab
+   * and session stays, and so do the open branches of the tree. Both panel
+   * widths are written for this device whatever the panels show, so Reset
+   * again retries a write that failed. A toast says what was reset once both
+   * are stored, or that a restart would bring the old sizes back. O(n) in
+   * the panes of all tabs.
+   */
+  async resetLayout(): Promise<void> {
+    this.#sidebarTouched = true;
+    this.#inspectorTouched = true;
+    this.#set({
+      ...this.#state,
+      sidebar: DEFAULT_SIDEBAR,
+      inspectorWidth: INSPECTOR_WIDTH,
+      maximized: undefined,
+    });
+    this.workspace.balanceAll();
+    const saved = await Promise.all([
+      this.#saveSidebar(DEFAULT_SIDEBAR),
+      this.#saveInspector(INSPECTOR_WIDTH),
+    ]);
+    this.#toast(
+      saved.every(Boolean)
+        ? "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open."
+        : "Layout reset for now, but the panel sizes could not be saved, so a restart brings the old ones back. Choose Reset layout again to retry.",
+    );
   }
 
   /** The frame's layout changed. A sheet that no longer applies closes. */

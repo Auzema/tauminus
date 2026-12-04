@@ -63,6 +63,8 @@
     "allow-layout-save-open-branches",
     "allow-layout-sidebar",
     "allow-layout-save-sidebar",
+    "allow-layout-inspector",
+    "allow-layout-save-inspector",
     "allow-recent-projects",
     "allow-recent-project-note",
     "allow-trigger-defaults-save",

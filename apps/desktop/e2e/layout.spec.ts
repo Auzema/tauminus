@@ -182,6 +182,31 @@ test("keeps the saved host-list choice through a narrow window", async ({ page }
   await expect(sidebar(page)).toBeVisible();
 });
 
+test("keeps the sidebar's width through a restart, and Reset layout puts it back and keeps the tabs", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(focusedScreen(page)).toContainText("$");
+  const edge = frame(page).sidebarEdge;
+  await expect(edge).toHaveAttribute("aria-valuenow", "256");
+  await edge.focus();
+  await edge.press("ArrowRight");
+  await edge.press("ArrowRight");
+  await expect(edge).toHaveAttribute("aria-valuetext", "288 px");
+  // A restart finds the sidebar as it was left on this device.
+  await page.reload();
+  await expect(focusedScreen(page)).toContainText("$");
+  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "288");
+  const tabs = await frame(page).tabs.count();
+  await sidebar(page).getByRole("button", { name: "More sidebar actions" }).click();
+  await page.getByRole("menuitem", { name: "Reset layout" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Layout reset" })).toBeVisible();
+  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "256");
+  await expect(frame(page).tabs).toHaveCount(tabs);
+  await page.reload();
+  await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "256");
+});
+
 test("names hosts as written, whatever their typeface", async ({ page }) => {
   await page.goto("/");
   await importConfig(page);

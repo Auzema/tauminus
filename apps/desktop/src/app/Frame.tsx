@@ -27,14 +27,19 @@ import {
   dragTo,
   keyTo,
   MAX_WIDTH,
+  MIN_WIDTH,
 } from "@/features/sidebar/sidebar-layout.ts";
 
 import {
   type FrameMode,
+  INSPECTOR_MAX,
+  INSPECTOR_MIN,
   INSPECTOR_WIDTH,
   MAIN_MIN,
   type StatusHost,
+  clampInspector,
   frameMode,
+  inspectorKeyTo,
   statusText,
 } from "./frame.ts";
 
@@ -60,6 +65,10 @@ export interface FrameProps {
   /** The Inspector's content. Absent until the Inspector exists; its toggle then says why it is off. */
   inspector?: ReactNode;
   inspectorReason?: string;
+  /** The docked Inspector's width, saved per device. The window may show it narrower. */
+  inspectorWidth?: number;
+  /** The user moved the Inspector's edge, by drag or key. */
+  onInspectorWidthChange?: (width: number) => void;
   /** The work area. */
   children: ReactNode;
   /** Shown between the header and the body, such as the update banner. */
@@ -103,6 +112,8 @@ export function Frame({
   rail,
   inspector,
   inspectorReason,
+  inspectorWidth = INSPECTOR_WIDTH,
+  onInspectorWidthChange,
   children,
   banner,
   cover,
@@ -168,9 +179,6 @@ export function Frame({
   // again must not bring the modal back without a click.
   if (mode === "wide" && inspectorSheet) setInspectorSheet(false);
   const inspectorDocked = mode === "wide" && inspectorOpen && inspector !== undefined;
-  // The widest tree: the window's room after the work area's minimum, capped
-  // at the tree's own widest. The edge advertises, drags and keys to this one value.
-  const maxTree = clampWidth(MAX_WIDTH, width - MAIN_MIN - (inspectorDocked ? INSPECTOR_WIDTH : 0));
   // A drag shows its sidebar live and saves it once, on release.
   const [drag, setDrag] = useState<SidebarLayout | undefined>();
   // A narrow window takes the edge away mid-drag, with no release to end
@@ -181,7 +189,29 @@ export function Frame({
   // draft is never left with nowhere to show; the rail comes back when it closes.
   const navDocked = mode !== "narrow" && (shownLayout.form === "tree" || editing || treeHeld);
   const railDocked = !navDocked;
+  // Each panel keeps its pixel width and the work area takes the rest. A
+  // window too small for both narrows the tree first, then the Inspector,
+  // each to its narrowest at most.
+  const inspectorKept = clampInspector(
+    inspectorWidth,
+    width - MAIN_MIN - (navDocked ? MIN_WIDTH : RAIL_WIDTH),
+  );
+  // The widest tree: the window's room after the work area's minimum and the
+  // Inspector, capped at the tree's own widest. The edge advertises, drags
+  // and keys to this one value.
+  const maxTree = clampWidth(MAX_WIDTH, width - MAIN_MIN - (inspectorDocked ? inspectorKept : 0));
   const treeWidth = clampWidth(shownLayout.width, maxTree);
+  // The widest Inspector: the room the sidebar and the work area's minimum
+  // leave, so its edge takes room from the work area only.
+  const maxInspector = clampInspector(
+    INSPECTOR_MAX,
+    width - MAIN_MIN - (navDocked ? treeWidth : RAIL_WIDTH),
+  );
+  // A drag of the Inspector's edge shows live and saves once, on release; an
+  // Inspector that stops docking drops it.
+  const [inspectorDrag, setInspectorDrag] = useState<number | undefined>();
+  if (!inspectorDocked && inspectorDrag !== undefined) setInspectorDrag(undefined);
+  const inspectorPx = clampInspector(inspectorDrag ?? inspectorWidth, maxInspector);
   const dismiss = useCallback(() => {
     onNavSheetChange(false);
     onDismiss?.();
@@ -282,10 +312,22 @@ export function Frame({
           )}
           <main className="min-w-0 flex-1 bg-terminal">{children}</main>
           {inspectorDocked && (
+            <InspectorEdge
+              width={inspectorPx}
+              max={maxInspector}
+              body={body}
+              onDrag={setInspectorDrag}
+              onCommit={(next) => {
+                setInspectorDrag(undefined);
+                if (next !== inspectorWidth) onInspectorWidthChange?.(next);
+              }}
+            />
+          )}
+          {inspectorDocked && (
             <Mount
               host={inspectorHost}
               className="flex min-h-0 shrink-0 border-l border-line"
-              style={{ width: INSPECTOR_WIDTH }}
+              style={{ width: inspectorPx }}
             />
           )}
         </div>
@@ -401,6 +443,91 @@ function SidebarEdge({
         // the window allows shows clamped.
         const next = keyTo({ form: layout.form, width: clampWidth(layout.width, max) }, e.key, max);
         if (!next) return;
+        e.preventDefault();
+        onCommit(next);
+      }}
+    />
+  );
+}
+
+/**
+ * The Inspector's left edge, a separator the user moves by pointer or by key
+ * (spec 7.5, 24-R1). A drag shows the width live through `onDrag` and hands
+ * it to `onCommit` on release; Escape or a cancelled pointer puts the
+ * Inspector back. Each move is O(1).
+ */
+function InspectorEdge({
+  width,
+  max,
+  body,
+  onDrag,
+  onCommit,
+}: {
+  /** The width the Inspector shows now. */
+  width: number;
+  max: number;
+  body: React.RefObject<HTMLDivElement | null>;
+  onDrag: (width: number | undefined) => void;
+  onCommit: (width: number) => void;
+}) {
+  const dragging = useRef<{ pointer: number; width: number } | undefined>(undefined);
+  /** Ends the drag; `pointer` limits it to the drag's own pointer. */
+  const end = (el: HTMLElement, commit: boolean, pointer?: number) => {
+    const was = dragging.current;
+    if (!was || (pointer !== undefined && pointer !== was.pointer)) return;
+    dragging.current = undefined;
+    if (el.hasPointerCapture(was.pointer)) el.releasePointerCapture(was.pointer);
+    if (commit) onCommit(was.width);
+    else onDrag(undefined);
+  };
+  return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- a focusable separator is the WAI-ARIA window splitter
+    <hr
+      aria-orientation="vertical"
+      aria-label="Resize Inspector"
+      aria-valuemin={INSPECTOR_MIN}
+      aria-valuemax={max}
+      aria-valuenow={width}
+      aria-valuetext={`${width} px`}
+      // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a window splitter takes focus
+      tabIndex={0}
+      className="tm-inspector-edge"
+      onPointerDown={(e) => {
+        // One pointer owns a drag; a second one pressed meanwhile is ignored.
+        if (e.button !== 0 || dragging.current) return;
+        e.preventDefault();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // A pointer the browser no longer tracks; the drag still follows its moves here.
+        }
+        dragging.current = { pointer: e.pointerId, width };
+        e.currentTarget.focus({ preventScroll: true });
+      }}
+      onPointerMove={(e) => {
+        const was = dragging.current;
+        if (!was || was.pointer !== e.pointerId) return;
+        const right = body.current?.getBoundingClientRect().right ?? 0;
+        const next = clampInspector(right - e.clientX, max);
+        if (next === was.width) return;
+        dragging.current = { ...was, width: next };
+        onDrag(next);
+      }}
+      onPointerUp={(e) => end(e.currentTarget, true, e.pointerId)}
+      onPointerCancel={(e) => end(e.currentTarget, false, e.pointerId)}
+      // Capture lost with no release, as when the window loses focus: the drag is dropped.
+      onLostPointerCapture={(e) => end(e.currentTarget, false, e.pointerId)}
+      onKeyDown={(e) => {
+        if (dragging.current) {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            end(e.currentTarget, false);
+          }
+          return;
+        }
+        const next = inspectorKeyTo(width, e.key, max);
+        if (next === undefined) return;
         e.preventDefault();
         onCommit(next);
       }}

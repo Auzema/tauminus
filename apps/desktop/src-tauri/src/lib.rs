@@ -138,6 +138,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         layout::layout_save_open_branches,
         layout::layout_sidebar,
         layout::layout_save_sidebar,
+        layout::layout_inspector,
+        layout::layout_save_inspector,
         recents::recent_projects,
         recents::recent_project_note,
         triggers::trigger_defaults_save,

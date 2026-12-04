@@ -372,6 +372,9 @@ export function HostsPanel({
   const sidebarMenu = useMenu();
   const groups = state.view.groups.toSorted((a, b) => a.name.localeCompare(b.name));
   const sidebarEntries: MenuEntry[] = [
+    // Sizes only: tabs, sessions and the open branches stay (spec 7.5-R2).
+    { label: "Reset layout", hint: "sizes only", run: () => shell.commands.run("layout.reset") },
+    "sep",
     ...(onOpenVault ? [{ label: "Vault", run: onOpenVault }] : []),
     ...(onOpenSync ? [{ label: "Sync", run: onOpenSync }] : []),
     { label: "New group", run: () => setEditing({ kind: "group", group: undefined }) },

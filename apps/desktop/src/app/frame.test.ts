@@ -4,10 +4,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  INSPECTOR_MAX,
+  INSPECTOR_MIN,
   INSPECTOR_WIDTH,
   MAIN_MIN,
   SIDEBAR_WIDTH,
+  clampInspector,
   frameMode,
+  inspectorKeyTo,
   statusHostOf,
   statusText,
 } from "./frame.ts";
@@ -56,5 +60,33 @@ describe("the status bar text", () => {
       "router",
     );
     expect(statusText(statusHostOf({ kind: "ssh", target }))).toBe("me@10.0.0.2");
+  });
+});
+
+describe("the Inspector's width", () => {
+  it("clamps to 200 to 460 px, and below 460 when the window has less room", () => {
+    expect(clampInspector(150)).toBe(INSPECTOR_MIN);
+    expect(clampInspector(200)).toBe(200);
+    expect(clampInspector(300.6)).toBe(301);
+    expect(clampInspector(460)).toBe(460);
+    expect(clampInspector(9000)).toBe(INSPECTOR_MAX);
+    expect(clampInspector(400, 350)).toBe(350);
+    // The window's room never pushes it below its narrowest.
+    expect(clampInspector(400, 100)).toBe(INSPECTOR_MIN);
+    expect(clampInspector(Number.NaN)).toBe(INSPECTOR_WIDTH);
+    expect(clampInspector(Number.NaN, 250)).toBe(250);
+  });
+
+  it("moves its edge by 16 px per arrow the way the arrow points, and Home and End to its bounds", () => {
+    expect(inspectorKeyTo(320, "ArrowLeft")).toBe(336);
+    expect(inspectorKeyTo(320, "ArrowRight")).toBe(304);
+    expect(inspectorKeyTo(456, "ArrowLeft")).toBe(460);
+    expect(inspectorKeyTo(204, "ArrowRight")).toBe(200);
+    expect(inspectorKeyTo(320, "Home")).toBe(200);
+    expect(inspectorKeyTo(320, "End")).toBe(460);
+    expect(inspectorKeyTo(320, "End", 380)).toBe(380);
+    expect(inspectorKeyTo(372, "ArrowLeft", 380)).toBe(380);
+    expect(inspectorKeyTo(320, "ArrowUp")).toBeUndefined();
+    expect(inspectorKeyTo(320, "a")).toBeUndefined();
   });
 });

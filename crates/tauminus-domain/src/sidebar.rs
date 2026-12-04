@@ -48,20 +48,10 @@ impl Sidebar {
     /// that is not a number takes [`DEFAULT_WIDTH`]. O(1).
     #[must_use]
     pub fn new(form: SidebarForm, width: f64) -> Self {
-        let width = if width.is_finite() {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "in range after the clamp, so the cast loses nothing"
-            )]
-            let px = width
-                .round()
-                .clamp(f64::from(MIN_WIDTH), f64::from(MAX_WIDTH)) as u16;
-            px
-        } else {
-            DEFAULT_WIDTH
-        };
-        Self { form, width }
+        Self {
+            form,
+            width: clamp_px(width, MIN_WIDTH, MAX_WIDTH, DEFAULT_WIDTH),
+        }
     }
 
     #[must_use]
@@ -74,6 +64,21 @@ impl Sidebar {
     pub fn width(&self) -> u16 {
         self.width
     }
+}
+
+/// `width` rounded and clamped to `[min, max]` CSS px; a width that is not a
+/// number takes `default`. Shared by the panels of the device layout. O(1).
+pub(crate) fn clamp_px(width: f64, min: u16, max: u16, default: u16) -> u16 {
+    if !width.is_finite() {
+        return default;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "in range after the clamp, so the cast loses nothing"
+    )]
+    let px = width.round().clamp(f64::from(min), f64::from(max)) as u16;
+    px
 }
 
 #[cfg(test)]

@@ -72,6 +72,8 @@ const COMMANDS: &[&str] = &[
     "layout_save_open_branches",
     "layout_sidebar",
     "layout_save_sidebar",
+    "layout_inspector",
+    "layout_save_inspector",
     "recent_projects",
     "recent_project_note",
     "trigger_defaults_save",

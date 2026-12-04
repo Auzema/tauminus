@@ -421,6 +421,24 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (tab) this.#replaceTab({ ...tab, root: balanced(tab.root) });
   }
 
+  /**
+   * Gives every pane of every split, in every tab, the same share, as Reset
+   * layout does. Tabs and panes stay. O(n) in the panes of all tabs.
+   */
+  balanceAll(): void {
+    const tabs: Tab[] = [];
+    let changed = false;
+    for (const tab of this.#snapshot.tabs) {
+      if (tab.root.kind === "split") {
+        tabs.push({ ...tab, root: balanced(tab.root) });
+        changed = true;
+      } else {
+        tabs.push(tab);
+      }
+    }
+    if (changed) this.#update({ ...this.#snapshot, tabs });
+  }
+
   resize(tabId: string, splitId: string, sizes: readonly number[]): void {
     const tab = this.#byId.get(tabId);
     if (!tab) return;

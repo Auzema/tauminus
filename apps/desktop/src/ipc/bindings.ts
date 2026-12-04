@@ -244,6 +244,15 @@ export const commands = {
 	/**  Saves the sidebar of this device. A width out of range is clamped. */
 	layoutSaveSidebar: (sidebar: SidebarSpec) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_sidebar", { sidebar })),
 	/**
+	 *  The Inspector saved on this device, clamped to its bounds, or `null`
+	 *  when none was saved or the save cannot be read.
+	 */
+	layoutInspector: () => typedError<{
+	width: number,
+} | null, CommandError>(__TAURI_INVOKE("layout_inspector")),
+	/**  Saves the Inspector of this device. A width out of range is clamped. */
+	layoutSaveInspector: (inspector: InspectorSpec) => typedError<null, CommandError>(__TAURI_INVOKE("layout_save_inspector", { inspector })),
+	/**
 	 *  The ids of the projects used last on this device, newest first, at
 	 *  most 50. Home is never listed.
 	 */
@@ -1468,6 +1477,14 @@ export type ImportResult = {
 	skippedCount: number,
 	skipped: SkippedHost[],
 	view: HostsView,
+};
+
+/**
+ *  The Inspector of this device. `width` is in whole CSS px; the backend
+ *  clamps it to 200 to 460.
+ */
+export type InspectorSpec = {
+	width: number,
 };
 
 export type InventoryView = {
