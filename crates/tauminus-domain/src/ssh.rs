@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -567,6 +568,26 @@ pub struct SessionOptions {
     pub shell: Option<(String, Vec<String>)>,
 }
 
+/// How long a connect may take and how often a quiet link is probed. A
+/// connect reads them once, when it starts (settings group Connections).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkTuning {
+    /// Limit on each TCP connect, proxy handshake and SSH handshake up to
+    /// the host key check.
+    pub connect_timeout: Duration,
+    /// Interval of SSH keepalives on a quiet link; `None` sends none.
+    pub keepalive: Option<Duration>,
+}
+
+impl Default for LinkTuning {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(15),
+            keepalive: Some(Duration::from_secs(15)),
+        }
+    }
+}
+
 /// A complete connection: jump hosts in order, then the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {
@@ -576,6 +597,7 @@ pub struct SshTarget {
     pub auth: AuthOptions,
     /// Applies to the last hop only; jump hosts get neither.
     pub session: SessionOptions,
+    pub tuning: LinkTuning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -612,6 +634,7 @@ impl SshTarget {
             route,
             auth,
             session: SessionOptions::default(),
+            tuning: LinkTuning::default(),
         })
     }
 

@@ -233,7 +233,7 @@ fn kind(kind: &Kind) -> SettingKindSpec {
         Kind::Choice(options) => SettingKindSpec::Choice {
             options: options.iter().map(|o| (*o).to_owned()).collect(),
         },
-        Kind::Text { max } => SettingKindSpec::Text {
+        Kind::Text { max, .. } => SettingKindSpec::Text {
             max: number(i64::try_from(*max).unwrap_or(i64::MAX)),
         },
     }
