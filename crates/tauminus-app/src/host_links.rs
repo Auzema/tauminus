@@ -670,7 +670,7 @@ async fn dial(
             .await?
     } else {
         // The saved connect timeout for this host, read with the login at
-        // this connect: each hop may take that long, as the connector allows.
+        // this connect, for each phase of each hop, as the connector bounds them.
         let deadline = dial_deadline(&login.target);
         timeout(deadline, connections.connect_background(&login, admitted))
             .await
@@ -700,11 +700,11 @@ async fn dial(
     Ok(lease)
 }
 
-/// How long an automatic dial of `target` may take: the connect timeout (5 to
-/// 120 s, from the Connections setting) for each hop. O(1).
+/// How long an automatic dial of `target` may take: every connect phase of
+/// every hop (resolve, each address, proxy, handshake, sign-in) may use the
+/// saved connect timeout (5 to 120 s), up to 30 minutes. O(1).
 fn dial_deadline(target: &tauminus_domain::SshTarget) -> Duration {
-    let hops = u32::try_from(target.jumps.len() + 1).unwrap_or(u32::MAX);
-    target.tuning.connect_timeout.saturating_mul(hops)
+    target.tuning.dial_budget(target.jumps.len() + 1)
 }
 
 async fn monitor(lease: Arc<dyn SshConnection>, probe: Arc<Notify>) {

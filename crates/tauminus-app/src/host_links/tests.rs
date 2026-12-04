@@ -53,6 +53,8 @@ struct Source {
     logins: AtomicUsize,
     /// The connect limit the next login carries, as the settings would give it.
     tuning: Mutex<LinkTuning>,
+    /// How many jump hosts the next login has.
+    jumps: Mutex<usize>,
     rotate_after_read: AtomicUsize,
     snapshot: watch::Sender<Snapshot>,
 }
@@ -79,6 +81,13 @@ impl LinkSource for Source {
         let mut login = login(host.as_str(), *self.address.lock().unwrap())
             .with_sign_in_sources([self.authorization.subscribe()]);
         login.target.tuning = *self.tuning.lock().unwrap();
+        login.target.jumps = (0..*self.jumps.lock().unwrap())
+            .map(|n| {
+                let user = UserName::parse("me").unwrap();
+                let host = HostName::parse(&format!("hop{n}.example")).unwrap();
+                tauminus_domain::Endpoint::new(user, host, 22).unwrap()
+            })
+            .collect();
         if let Some(password) = *self.password.lock().unwrap() {
             login.identity = Some(IdentityId::parse("ops").unwrap());
             login.credentials = Arc::new(Credentials {
@@ -145,6 +154,8 @@ enum DialReply {
     Stall,
     Wait,
     Password,
+    /// The first address never answers: the dial takes this long, then connects.
+    Delay(Duration),
 }
 
 struct Connector {
@@ -190,6 +201,7 @@ impl SshConnector for Connector {
                 DialReply::Up => {}
                 DialReply::Stall => pending::<()>().await,
                 DialReply::Wait => self.release.notified().await,
+                DialReply::Delay(wait) => sleep(wait).await,
                 DialReply::Password => {
                     let answer = prompter
                         .ask(Prompt::Password {
@@ -356,6 +368,7 @@ impl Rig {
             authorization: watch::Sender::new(0),
             logins: AtomicUsize::new(0),
             tuning: Mutex::new(LinkTuning::default()),
+            jumps: Mutex::new(0),
             rotate_after_read: AtomicUsize::new(0),
             snapshot: watch::Sender::new(snapshot),
         });
@@ -1480,9 +1493,10 @@ async fn stalled_automatic_dial(connect_timeout: u64) -> Rig {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_automatic_dial_ends_at_the_saved_connect_timeout_not_at_sixty_seconds() {
-    // (saved timeout, a moment the dial is still pending, the moment it has ended)
-    for (saved, pending, ended) in [(120_u64, 119_u64, 121_u64), (5, 4, 6), (30, 29, 31)] {
+async fn an_automatic_dial_ends_at_the_budget_the_saved_timeout_gives_not_at_sixty_seconds() {
+    // (saved timeout, a moment the dial is still pending, the moment it has ended):
+    // the budget is eight phases of the timeout, so 960, 40 and 240 seconds.
+    for (saved, pending, ended) in [(120_u64, 959_u64, 961_u64), (5, 39, 41), (30, 239, 241)] {
         let mut rig = stalled_automatic_dial(saved).await;
         assert_eq!(*rig.status.borrow(), LinkStatus::Connecting);
         tick(seconds(pending)).await;
@@ -1512,19 +1526,82 @@ async fn an_automatic_dial_ends_at_the_saved_connect_timeout_not_at_sixty_second
     }
 }
 
+/// An automatic reconnect whose first address never answers: the dial takes `wait`
+/// before the next address connects. Returns the status `observe` after the dial began.
+async fn reconnect_after(
+    connect_timeout: u64,
+    jumps: usize,
+    wait: Duration,
+    observe: Duration,
+) -> LinkStatus {
+    let mut rig = Rig::new(Snapshot::Fresh);
+    *rig.source.tuning.lock().unwrap() = tuned(connect_timeout);
+    *rig.source.jumps.lock().unwrap() = jumps;
+    rig.online().await.disconnect();
+    *rig.connector.reply.lock().unwrap() = DialReply::Delay(wait);
+    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { attempt: 1, .. }))
+        .await;
+    // The retry waits its backoff, then dials and takes `wait` to get through.
+    tick(Duration::from_secs(5)).await;
+    rig.wait_for_dials(2).await;
+    tick(observe).await;
+    rig.status.borrow().clone()
+}
+
 #[tokio::test(start_paused = true)]
-async fn each_hop_of_an_automatic_dial_gets_the_saved_connect_timeout() {
+async fn an_automatic_reconnect_still_reaches_the_second_address() {
+    // Default 15 s: the first address burns a whole timeout (and a second more
+    // for the lookup), then the second answers. One timeout for the whole dial
+    // would cancel it; the budget leaves each address its turn.
+    let status = reconnect_after(15, 0, seconds(16), seconds(17)).await;
+    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+    // Four addresses that all time out and then one that answers.
+    let status = reconnect_after(15, 0, seconds(15 * 4 + 1), seconds(62)).await;
+    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_hop_of_a_jump_chain_gets_its_own_phases() {
+    // Two jump hosts and the host: three hops of eight phases of 10 s, 240 s.
+    // A dial that spends 100 s on slow first addresses along the way, more than
+    // one hop's budget of 80 s, still connects.
+    let status = reconnect_after(10, 2, seconds(100), seconds(101)).await;
+    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+    // The same delay with no jump hosts is past its single hop's budget.
+    let status = reconnect_after(10, 0, seconds(100), Duration::from_millis(80_100)).await;
+    assert!(
+        matches!(status, LinkStatus::Reconnecting { .. }),
+        "{status:?}"
+    );
+}
+
+#[test]
+fn the_dial_budget_counts_every_phase_of_every_hop_and_is_bounded() {
     let hop = |host: &str| {
         let user = UserName::parse("me").unwrap();
         tauminus_domain::Endpoint::new(user, HostName::parse(host).unwrap(), 22).unwrap()
     };
     let mut target = login("db", ADDRESS).target;
-    target.tuning = tuned(10);
-    assert_eq!(dial_deadline(&target), seconds(10));
-    target.jumps = vec![hop("a.example"), hop("b.example")];
-    assert_eq!(dial_deadline(&target), seconds(30));
-    target.tuning = tuned(120);
-    assert_eq!(dial_deadline(&target), seconds(360));
+    // (saved timeout, jump hosts, budget in seconds): 8 phases per hop, 30 minutes at most.
+    let table = [
+        (5_u64, 0_usize, 40_u64),
+        (15, 0, 120),
+        (15, 1, 240),
+        (120, 0, 960),
+        (120, 1, 1_800),
+        (120, 8, 1_800),
+    ];
+    for (saved, jumps, budget) in table {
+        target.tuning = tuned(saved);
+        target.jumps = (0..jumps)
+            .map(|n| hop(&format!("hop{n}.example")))
+            .collect();
+        assert_eq!(
+            dial_deadline(&target),
+            seconds(budget),
+            "{saved} s, {jumps} jumps"
+        );
+    }
 }
 
 /// The Connections default identity, switchable while a login waits.
