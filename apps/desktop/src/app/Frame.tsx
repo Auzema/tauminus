@@ -45,6 +45,8 @@ import {
 
 /** What the frame tells what sits in its sidebar slot. */
 export interface FrameApi {
+  /** Synchronous visibility for read-only Inspector consumers, including covered startup. */
+  inspectorVisible?: boolean;
   mode: FrameMode;
   /** Closes the sidebar sheet of a narrow window, so the work area shows. A no-op when docked. */
   dismiss: () => void;
@@ -69,6 +71,7 @@ export interface FrameProps {
   inspectorWidth?: number;
   /** The user moved the Inspector's edge, by drag or key. */
   onInspectorWidthChange?: (width: number) => void;
+  onInspectorVisibilityChange?: (visible: boolean) => void;
   /** The work area. */
   children: ReactNode;
   /** Shown between the header and the body, such as the update banner. */
@@ -114,6 +117,7 @@ export function Frame({
   inspectorReason,
   inspectorWidth = INSPECTOR_WIDTH,
   onInspectorWidthChange,
+  onInspectorVisibilityChange,
   children,
   banner,
   cover,
@@ -131,7 +135,7 @@ export function Frame({
   shortcuts,
 }: FrameProps) {
   const body = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(1280);
+  const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
     const node = body.current;
     if (!node) return undefined;
@@ -231,9 +235,17 @@ export function Frame({
         ? "Collapse sidebar"
         : "Expand sidebar";
   const inspectorShown =
-    inspector !== undefined && (mode === "wide" ? inspectorOpen : inspectorSheetOpen);
+    width > 0 && inspector !== undefined && (mode === "wide" ? inspectorOpen : inspectorSheetOpen);
 
-  const api = useMemo(() => ({ mode, dismiss }), [mode, dismiss]);
+  useEffect(
+    () => onInspectorVisibilityChange?.(inspectorShown && !cover),
+    [inspectorShown, cover, onInspectorVisibilityChange],
+  );
+
+  const api = useMemo(
+    () => ({ mode, dismiss, inspectorVisible: inspectorShown && !cover }),
+    [mode, dismiss, inspectorShown, cover],
+  );
 
   return (
     <FrameContext value={api}>

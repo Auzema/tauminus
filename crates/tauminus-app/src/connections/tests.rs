@@ -16,6 +16,48 @@ fn registry(connector: &Arc<FakeConnector>) -> Connections {
 }
 
 #[tokio::test]
+async fn live_context_exposes_only_the_compatible_authorized_account_without_dialing() {
+    let connector = Arc::new(FakeConnector::default());
+    let connections = registry(&connector);
+    let mut account = login("db", "db.internal");
+    account.identity = Some(IdentityId::parse("identity-a").unwrap());
+    account.target.destination.user = UserName::parse("actual-account").unwrap();
+    account.credentials = Arc::new(Credentials {
+        user: Some("actual-account".into()),
+        ..Credentials::default()
+    });
+    let live = connections.acquire(&account, prompter()).await.unwrap();
+    let mut key = LiveKey::of(&account);
+    key.target.destination.user = UserName::parse("configured-fallback").unwrap();
+    let epoch = connections.host_epoch(&key.host);
+    let authorized = connections
+        .authorized_live_target_by(&key, epoch)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&live, &authorized.connection));
+    assert_eq!(
+        authorized.target.destination.user.as_str(),
+        "actual-account"
+    );
+    key.identity = Some(IdentityId::parse("identity-b").unwrap());
+    assert!(
+        connections
+            .authorized_live_target_by(&key, epoch)
+            .unwrap()
+            .is_none()
+    );
+    let (approval, changed) = watch::channel(0);
+    let key = LiveKey::of(&account).with_sign_in_sources([changed]);
+    approval.send_replace(2);
+    assert!(matches!(
+        connections.authorized_live_target_by(&key, epoch),
+        Err(ConnectError::LoginChanged)
+    ));
+    assert!(live.is_open());
+    assert_eq!(connector.logins(), 1);
+}
+
+#[tokio::test]
 async fn a_live_connection_is_reused_while_held() {
     let connector = Arc::new(FakeConnector::default());
     let connections = registry(&connector);

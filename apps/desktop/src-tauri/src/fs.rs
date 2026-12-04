@@ -266,7 +266,10 @@ pub(crate) async fn fs_list(
     files: State<'_, Arc<ProjectFiles>>,
     project_id: String,
     path: String,
+    live_only: Option<bool>,
 ) -> Result<FsListingView, CommandError> {
+    let passive = live_only.unwrap_or(false).then(|| files.live_only());
+    let files = passive.as_ref().unwrap_or(files.as_ref());
     let scope = resolve_scope(&projects, &project_id)?;
     let listing = files.list(&scope, &path).await.map_err(fs_error)?;
     Ok(FsListingView {
@@ -283,7 +286,10 @@ pub(crate) async fn fs_stat(
     files: State<'_, Arc<ProjectFiles>>,
     project_id: String,
     path: String,
+    live_only: Option<bool>,
 ) -> Result<FsEntryView, CommandError> {
+    let passive = live_only.unwrap_or(false).then(|| files.live_only());
+    let files = passive.as_ref().unwrap_or(files.as_ref());
     let scope = resolve_scope(&projects, &project_id)?;
     let entry = files.stat(&scope, &path).await.map_err(fs_error)?;
     Ok(entry.into())
@@ -300,10 +306,23 @@ pub(crate) async fn fs_read(
     path: String,
     encoding: Option<String>,
     on_data: Channel<OutputChunk>,
+    live_only: Option<bool>,
 ) -> Result<FsReadView, CommandError> {
+    let passive = live_only.unwrap_or(false).then(|| files.live_only());
+    let files = passive.as_ref().unwrap_or(files.as_ref());
     let scope = resolve_scope(&projects, &project_id)?;
-    let forced = parse_encoding(encoding.as_deref())?;
-    match files.read(&scope, &path, forced).await.map_err(fs_error)? {
+    read_in_scope(files, &scope, &path, encoding.as_deref(), &on_data).await
+}
+
+pub(crate) async fn read_in_scope(
+    files: &ProjectFiles,
+    scope: &ProjectScope,
+    path: &str,
+    encoding: Option<&str>,
+    on_data: &Channel<OutputChunk>,
+) -> Result<FsReadView, CommandError> {
+    let forced = parse_encoding(encoding)?;
+    match files.read(scope, path, forced).await.map_err(fs_error)? {
         ReadOutcome::Text {
             entry,
             bytes,
@@ -314,7 +333,7 @@ pub(crate) async fn fs_read(
             sha256,
         } => {
             let byte_length = as_number(bytes.len() as u64);
-            stream_bytes(&on_data, &bytes)?;
+            stream_bytes(on_data, &bytes)?;
             Ok(FsReadView::Text {
                 entry: entry.into(),
                 encoding: encoding.label().to_owned(),
@@ -340,6 +359,10 @@ pub(crate) async fn fs_read(
 /// the raw bytes over `on_data` (`ArrayBuffer`).
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "typed IPC arguments include the raw output channel and live-only read policy"
+)]
 pub(crate) async fn fs_read_range(
     projects: State<'_, ProjectsState>,
     files: State<'_, Arc<ProjectFiles>>,
@@ -348,8 +371,22 @@ pub(crate) async fn fs_read_range(
     offset: f64,
     length: f64,
     on_data: Channel<OutputChunk>,
+    live_only: Option<bool>,
 ) -> Result<FsRangeView, CommandError> {
+    let passive = live_only.unwrap_or(false).then(|| files.live_only());
+    let files = passive.as_ref().unwrap_or(files.as_ref());
     let scope = resolve_scope(&projects, &project_id)?;
+    range_in_scope(files, &scope, &path, offset, length, &on_data).await
+}
+
+pub(crate) async fn range_in_scope(
+    files: &ProjectFiles,
+    scope: &ProjectScope,
+    path: &str,
+    offset: f64,
+    length: f64,
+    on_data: &Channel<OutputChunk>,
+) -> Result<FsRangeView, CommandError> {
     let offset_u64 = parse_u64(offset, "offset")?;
     let len_u64 = parse_u64(length, "length")?;
     let RangeOutcome {
@@ -358,11 +395,11 @@ pub(crate) async fn fs_read_range(
         bytes,
         eof,
     } = files
-        .read_range(&scope, &path, offset_u64, len_u64)
+        .read_range(scope, path, offset_u64, len_u64)
         .await
         .map_err(fs_error)?;
     let length = bytes.len() as u64;
-    stream_bytes(&on_data, &bytes)?;
+    stream_bytes(on_data, &bytes)?;
     Ok(FsRangeView {
         entry: entry.into(),
         offset: as_number(offset),
@@ -495,7 +532,10 @@ pub(crate) async fn fs_copy(
     Ok(entry.into())
 }
 
-fn resolve_scope(projects: &ProjectsState, project_id: &str) -> Result<ProjectScope, CommandError> {
+pub(crate) fn resolve_scope(
+    projects: &ProjectsState,
+    project_id: &str,
+) -> Result<ProjectScope, CommandError> {
     let id = ProjectId::parse(project_id)
         .map_err(|e| CommandError::new(ErrorCode::InvalidArgument, e.to_string()))?;
     let project = projects
@@ -544,7 +584,10 @@ fn as_number(n: u64) -> f64 {
     n as f64
 }
 
-fn stream_bytes(channel: &Channel<OutputChunk>, bytes: &[u8]) -> Result<(), CommandError> {
+pub(crate) fn stream_bytes(
+    channel: &Channel<OutputChunk>,
+    bytes: &[u8],
+) -> Result<(), CommandError> {
     for chunk in bytes.chunks(CHANNEL_CHUNK) {
         channel
             .send(OutputChunk(chunk.to_vec()))

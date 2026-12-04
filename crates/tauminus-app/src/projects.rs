@@ -14,8 +14,7 @@ use tokio::sync::{Mutex, watch};
 
 use crate::hosts::HostBook;
 use crate::ports::{
-    ExecError, ExecRequest, FolderProblem, FolderScan, HostExec, HostFolders, ProjectStore,
-    StoreError,
+    ExecError, FolderProblem, FolderScan, HostExec, HostFolders, ProjectStore, StoreError,
 };
 
 /// Output cap of the two `git` calls: a path and a branch name.
@@ -802,31 +801,7 @@ impl Projects {
         git_args: &[&str],
         live_only: bool,
     ) -> Result<Option<String>, ExecError> {
-        let null = match path.family() {
-            OsFamily::Posix => "/dev/null",
-            OsFamily::Windows => "NUL",
-        };
-        // `path` is absolute, so it can never be read as an option.
-        let mut command: Vec<String> = [
-            "git",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            &format!("core.hooksPath={null}"),
-            "--no-optional-locks",
-            "-C",
-            path.as_str(),
-        ]
-        .iter()
-        .map(|a| (*a).to_owned())
-        .collect();
-        command.extend(git_args.iter().map(|a| (*a).to_owned()));
-        let mut request = ExecRequest::new(command).limited(GIT_OUTPUT, GIT_TIMEOUT);
-        request.env = vec![
-            ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
-            ("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned()),
-        ];
-        request.env_remove = GIT_SCRUB.iter().map(|n| (*n).to_owned()).collect();
+        let mut request = crate::project_git::request(path, git_args, GIT_OUTPUT, GIT_TIMEOUT);
         request.live_only = live_only;
         let output = self.exec.run(host, request).await?;
         if output.code != Some(0) || output.truncated {
@@ -850,24 +825,6 @@ pub enum ForgeLookup {
     /// The host did not answer: the forge is unknown.
     Unreachable,
 }
-
-/// Inherited variables that move git's repository, config or helpers.
-const GIT_SCRUB: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_PREFIX",
-    "GIT_CONFIG*",
-    "GIT_SSH",
-    "GIT_SSH_COMMAND",
-    "GIT_EXTERNAL_DIFF",
-    "GIT_ASKPASS",
-    "GIT_EXEC_PATH",
-];
 
 /// A root as git prints it. On a Windows family, git built for MSYS or
 /// Cygwin prints `/c/Work/x` for `C:\Work\x`.

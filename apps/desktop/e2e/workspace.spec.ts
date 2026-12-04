@@ -79,12 +79,16 @@ test("closes a pane whose shell exits cleanly, and keeps one that fails", async 
 
   await typeIn(page, "exit 3");
   await expect(panes(page)).toHaveCount(1);
-  await expect(page.getByRole("status")).toContainText("Process exited with code 3");
+  await expect(frame(page).focusedPane.getByRole("status")).toContainText(
+    "Process exited with code 3",
+  );
 });
 
 test("an ended pane stays ended when a neighbour closes", async ({ page }) => {
   await typeIn(page, "exit 3");
-  await expect(page.getByRole("status")).toContainText("Process exited with code 3");
+  await expect(frame(page).focusedPane.getByRole("status")).toContainText(
+    "Process exited with code 3",
+  );
   const ended = await frame(page).focusedPaneId();
   await page.keyboard.press("Control+Shift+D");
   await expect(panes(page)).toHaveCount(2);
@@ -98,7 +102,9 @@ test("an ended pane stays ended when a neighbour closes", async ({ page }) => {
   await expect(panes(page)).toHaveCount(1);
   // The remount must not start a new shell under the old screen.
   const screen = frame(page).screenOf(frame(page).pane(ended));
-  await expect(page.getByRole("status")).toContainText("Process exited with code 3");
+  await expect(frame(page).focusedPane.getByRole("status")).toContainText(
+    "Process exited with code 3",
+  );
   await expect(screen).toHaveText(/^\$ exit 3\s*$/);
 });
 
@@ -307,6 +313,8 @@ test("maximises a pane from the tab menu and restores the panes", async ({ page 
 });
 
 test("keeps a keyboard resize of the panes across a reload", async ({ page }) => {
+  // Leave room for the real docked Inspector and the deliberate asymmetric split.
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.keyboard.press("Control+Shift+D");
   await expect(panes(page)).toHaveCount(2);
   const separator = page.getByRole("separator", { name: "Resize panes side by side" });

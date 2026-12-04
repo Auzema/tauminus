@@ -34,7 +34,7 @@ fn app_with_config(
     app_with_builder(name, seed, mock_builder())
 }
 
-fn app_with_builder(
+pub(crate) fn app_with_builder(
     name: &str,
     seed: impl FnOnce(&std::path::Path),
     builder: tauri::Builder<tauri::test::MockRuntime>,

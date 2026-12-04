@@ -216,6 +216,17 @@ impl std::fmt::Debug for ProjectFiles {
     }
 }
 
+/// A separate capability for passive readers; writes are not exposed by its IPC consumer.
+struct LiveFiles(Arc<dyn HostFs>);
+impl HostFs for LiveFiles {
+    fn open<'a>(
+        &'a self,
+        host: &'a HostRef,
+    ) -> crate::ports::BoxFuture<'a, Result<Arc<dyn ProjectFs>, FsError>> {
+        self.0.open_live(host)
+    }
+}
+
 impl ProjectFiles {
     #[must_use]
     pub fn new(hosts: Arc<dyn HostFs>, codec: Arc<dyn FileCodec>) -> Self {
@@ -224,6 +235,66 @@ impl ProjectFiles {
             codec,
             nonce: AtomicU64::new(0),
         }
+    }
+
+    /// Passive Inspector reads cannot authenticate or create a saved-host connection.
+    #[must_use]
+    pub fn live_only(&self) -> Self {
+        Self::new(
+            Arc::new(LiveFiles(Arc::clone(&self.hosts))),
+            Arc::clone(&self.codec),
+        )
+    }
+
+    /// A local Reveal selects the entry itself (including a symlink), after
+    /// verifying its parent through the anchored project capability. Never follows
+    /// the final component and never returns a remote path for the OS opener.
+    pub async fn reveal_path(
+        &self,
+        scope: &ProjectScope,
+        path: &str,
+    ) -> Result<HostPath, ProjectFilesError> {
+        if scope.host != HostRef::Local {
+            return Err(FsError::Unsupported("Reveal works on This computer only".into()).into());
+        }
+        let fs = self.open_root(scope).await?;
+        let (root, lexical) = prepare_root_and_lexical(fs.as_ref(), &scope.root, path).await?;
+        if lexical == root {
+            fs.lstat(root.as_str()).await?;
+            return Ok(root);
+        }
+        let (parent, name) = split_parent_and_name(&lexical)?;
+        let parent = parse_host_path(fs.family(), &fs.canonicalize(&parent).await?)?;
+        if !parent.within(&root) {
+            return Err(ProjectFilesError::EscapesRoot);
+        }
+        let path = parse_host_path(fs.family(), &join_child(&parent, name))?;
+        fs.lstat(path.as_str()).await?;
+        Ok(path)
+    }
+
+    /// Explicit link activation resolves only a target inside the anchored project.
+    /// Returning its canonical relative path lets the tree reveal the real directory
+    /// rather than recursively expanding aliases (and therefore symlink loops).
+    pub async fn link_target(
+        &self,
+        scope: &ProjectScope,
+        path: &str,
+    ) -> Result<(String, bool), ProjectFilesError> {
+        let fs = self.open_root(scope).await?;
+        let (root, lexical) = prepare_root_and_lexical(fs.as_ref(), &scope.root, path).await?;
+        let resolved = parse_host_path(fs.family(), &fs.canonicalize(lexical.as_str()).await?)?;
+        if !resolved.within(&root) {
+            return Err(ProjectFilesError::EscapesRoot);
+        }
+        let entry = fs.stat(resolved.as_str()).await?;
+        let relative = resolved
+            .as_str()
+            .get(root.as_str().trim_end_matches('/').len()..)
+            .ok_or(ProjectFilesError::EscapesRoot)?
+            .trim_start_matches('/')
+            .to_owned();
+        Ok((relative, entry.entry.kind == EntryKind::Dir))
     }
 
     fn next_nonce(&self) -> u64 {
@@ -298,6 +369,61 @@ impl ProjectFiles {
             }
             Err(err) => Err(err.into()),
         }
+    }
+
+    /// Backend-only exact bytes for a bounded comparison. One anchored handle
+    /// prevents path replacements from redirecting reads; previews must classify
+    /// the returned bytes before crossing IPC.
+    /// The owner executable bit is unknown if absent or changed during the read.
+    pub(crate) async fn comparison_snapshot(
+        &self,
+        scope: &ProjectScope,
+        path: &str,
+        max: usize,
+        budget: &mut usize,
+    ) -> Result<(Vec<u8>, Option<bool>), ProjectFilesError> {
+        let fs = self.open_root(scope).await?;
+        let (original, resolved) = confine_existing(fs.as_ref(), &scope.root, path).await?;
+        if fs.lstat(original.as_str()).await?.entry.kind != EntryKind::File {
+            return Err(FsError::NotAFile(path.into()).into());
+        }
+        let handle = fs.open_read(resolved.as_str()).await?;
+        let result = async {
+            let stat = handle.stat().await?;
+            if stat.entry.kind != EntryKind::File {
+                return Err(ProjectFilesError::Fs(FsError::NotAFile(path.into())));
+            }
+            let size = stat
+                .known_size
+                .ok_or_else(|| FsError::Io("Comparison size is unknown".into()))?;
+            if size > u64::try_from(max).unwrap_or(u64::MAX) {
+                return Err(ProjectFilesError::TooLargeToEdit);
+            }
+            let requested = usize::try_from(size).map_err(|_| ProjectFilesError::TooLargeToEdit)?;
+            *budget = budget
+                .checked_sub(requested)
+                .ok_or(ProjectFilesError::TooLargeToEdit)?;
+            let bytes = handle.read_at(0, size).await?;
+            let after = handle.stat().await?;
+            if after.known_size != Some(size) {
+                return Err(ProjectFilesError::Fs(FsError::Io(
+                    "File changed during comparison".into(),
+                )));
+            }
+            if bytes.len() > max || u64::try_from(bytes.len()).unwrap_or(u64::MAX) != size {
+                return Err(ProjectFilesError::Fs(FsError::Io(
+                    "File changed during comparison".into(),
+                )));
+            }
+            let executable = stat.entry.mode.map(|mode| mode & 0o100 != 0);
+            let after_executable = after.entry.mode.map(|mode| mode & 0o100 != 0);
+            Ok((bytes, executable.filter(|_| executable == after_executable)))
+        }
+        .await;
+        let closed = handle.close().await;
+        let bytes = result?;
+        closed?;
+        Ok(bytes)
     }
 
     /// Reads a file inside the project root according to ADR 0041's size,

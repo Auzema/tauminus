@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { Channel } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commands } from "./bindings.ts";
+import { tauriInspector } from "./inspector.ts";
 import { FakeProjectFilesClient } from "./fake-project-files.ts";
 import { asciiJsonHeader, createByteCollector, tauriProjectFiles } from "./project-files.ts";
 
@@ -28,6 +29,46 @@ describe("project file byte channel", () => {
     const pending = collector.collect(3);
     collector.channel.onmessage(chunk(3));
     expect(await pending).toEqual(Uint8Array.of(1, 2, 3));
+  });
+
+  it("carries the preview scope and collects raw bytes through both inspector commands", async () => {
+    const scope = { host: "saved", root: "/work", context: "effective-target" };
+    const files = new FakeProjectFilesClient();
+    await files.write("project", "notes", "hello");
+    const entry = await files.stat("project", "notes");
+    const received: string[] = [];
+    mockIPC((command, args) => {
+      received.push(command);
+      expect(args).toMatchObject({ projectId: "project", scope, path: "notes" });
+      if (!args || !("onData" in args) || !(args["onData"] instanceof Channel)) {
+        throw new Error("Missing preview output channel");
+      }
+      const { onData } = args;
+      if (command === "inspector_read") {
+        onData.onmessage(chunk(10, 11));
+        return {
+          kind: "text",
+          entry,
+          byteLength: 2,
+          encoding: "utf-8",
+          bom: false,
+          lineEnding: "lf",
+          mixedLineEndings: false,
+          sha256: "test",
+        };
+      }
+      expect(command).toBe("inspector_read_range");
+      expect(args).toHaveProperty("range", { offset: 1, length: 1 });
+      onData.onmessage(chunk(11));
+      return { entry, offset: 1, length: 1, eof: true };
+    });
+    await expect(tauriInspector.read("project", "notes", scope)).resolves.toMatchObject({
+      bytes: Uint8Array.of(10, 11),
+    });
+    await expect(tauriInspector.readRange("project", "notes", 1, 1, scope)).resolves.toMatchObject({
+      bytes: Uint8Array.of(11),
+    });
+    expect(received).toEqual(["inspector_read", "inspector_read_range"]);
   });
 
   it("resolves a zero-byte reply immediately", async () => {
