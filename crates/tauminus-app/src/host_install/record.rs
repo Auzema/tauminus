@@ -115,74 +115,58 @@ impl HostInstalls {
         // row carries the original time and the older row is closed in the same write, so a stop
         // between the two neither loses the interruption (this run's row is open) nor revives a
         // closed one. On another binding nothing is inherited: that interruption stays pending on
-        // its own row until a check of its own endpoint ends it.
-        let taken = {
-            let slots = locked(&self.slots);
-            slots.get(host).and_then(|slot| {
-                slot.pending
-                    .iter()
-                    .find(|p| p.binding == plan.binding)
-                    .cloned()
-            })
-        };
-        let record = RunRecord {
-            inherits_since_ms: taken.as_ref().map(|p| p.since_ms),
-            ..record
-        };
-        let mut rows = vec![StoredRun {
-            record: record.clone(),
-            phase: RunPhase::Running,
-            outcome: None,
-            ended_ms: None,
-            why: None,
-        }];
-        if let Some(old) = &taken {
-            rows.push(StoredRun {
-                record: old.record.clone(),
-                phase: RunPhase::Ended,
-                outcome: Some(StoredOutcome::Interrupted),
-                ended_ms: Some(self.clock.unix_ms()),
-                why: None,
-            });
-        }
-        if self.runs.put_all(rows).await.is_err() {
-            return false;
-        }
-        let mut stale = None;
-        if let Some(slot) = locked(&self.slots).get_mut(host) {
-            slot.record = Some(record.clone());
-            slot.sent = false;
+        // its own row until a check of its own endpoint ends it. The entry moves and the rows are
+        // queued in one step, so a check that resolves it later queues its close behind them.
+        let (record, taken, ack) = {
+            let mut slots = locked(&self.slots);
+            let Some(slot) = slots.get_mut(host) else {
+                return false;
+            };
+            let taken = slot
+                .pending
+                .iter()
+                .find(|p| p.binding == plan.binding)
+                .cloned();
+            let record = RunRecord {
+                inherits_since_ms: taken.as_ref().map(|p| p.since_ms),
+                ..record
+            };
+            let mut rows = vec![machine::row(
+                record.clone(),
+                RunPhase::Running,
+                None,
+                None,
+                None,
+            )];
             if let Some(old) = &taken {
+                rows.push(machine::ended_row(old.record.clone(), self.clock.unix_ms()));
                 // The entry moves to this run's row, with its confirmation sequence: the earlier
-                // installer is still gone. If a check ended it while the write was in flight,
-                // there is nothing to carry and the row is rewritten without the inheritance.
-                match slot.pending.iter_mut().find(|p| p.run == old.run) {
-                    Some(entry) => {
-                        entry.run.clone_from(&record.id);
-                        entry.record = record.clone();
-                    }
-                    None => {
-                        if let Some(own) = slot.record.as_mut() {
-                            own.inherits_since_ms = None;
-                            stale = Some(own.clone());
-                        }
-                    }
+                // installer is still gone.
+                if let Some(entry) = slot.pending.iter_mut().find(|p| p.run == old.run) {
+                    entry.run.clone_from(&record.id);
+                    entry.record = record.clone();
                 }
             }
+            slot.record = Some(record.clone());
+            slot.sent = false;
+            (record, taken, self.queue_atomic(rows))
+        };
+        if machine::written(ack).await.is_ok() {
+            return true;
         }
-        if let Some(record) = stale {
-            let _ = self
-                .runs
-                .put(StoredRun {
-                    record,
-                    phase: RunPhase::Running,
-                    outcome: None,
-                    ended_ms: None,
-                    why: None,
-                })
-                .await;
+        // The store refused: the run does not start and the interruption stays where it was.
+        if let Some(slot) = locked(&self.slots).get_mut(host) {
+            if slot.record.as_ref().is_some_and(|r| r.id == record.id) {
+                slot.record = None;
+            }
+            if let Some(old) = taken
+                && let Some(entry) = slot.pending.iter_mut().find(|p| p.run == record.id)
+            {
+                entry.run = old.run;
+                entry.record = old.record;
+            }
         }
-        true
+        false
     }
 
     /// Updates the row of the run `run` to `phase`. `outcome` and `why` go with the phases that
@@ -200,80 +184,28 @@ impl HostInstalls {
         outcome: Option<StoredOutcome>,
         why: Option<Interruption>,
     ) {
-        let Some(record) = self.own_record(host, run) else {
-            return;
+        let ack = {
+            let slots = locked(&self.slots);
+            let Some(slot) = slots.get(host) else {
+                return;
+            };
+            let Some(row) = self.own_row(slot, run, phase, outcome, why) else {
+                return;
+            };
+            self.queue(vec![row])
         };
-        let ended_ms = matches!(phase, RunPhase::Ended | RunPhase::AwaitingCheck)
-            .then(|| self.clock.unix_ms());
-        let _ = self
-            .runs
-            .put(StoredRun {
-                record,
-                phase,
-                outcome,
-                ended_ms,
-                why,
-            })
-            .await;
-    }
-
-    /// The record the slot keeps, when it is the one of the run `run`.
-    fn own_record(&self, host: &HostRef, run: &PlanId) -> Option<RunRecord> {
-        locked(&self.slots)
-            .get(host)
-            .and_then(|slot| slot.record.clone())
-            .filter(|record| record.id == run.as_str())
-    }
-
-    /// The run `run` was interrupted and its installer is gone, but the host has not been checked:
-    /// the row stays open and the slot keeps the interruption as pending on the run's binding, so
-    /// the view says the host is unknown until a check. A run that wrote no record changes nothing.
-    pub(super) async fn record_awaiting(&self, host: &HostRef, run: &PlanId, why: Interruption) {
-        // The installer is confirmed gone now: a check that began sampling before this number may
-        // have read tmux while it still ran, so only a later one ends the unknown state. A run
-        // that dispatched nothing changed nothing: the earlier confirmation stands.
-        let confirmed_at = self.preflight.sampled();
-        {
-            let mut slots = locked(&self.slots);
-            let Some(slot) = slots.get_mut(host) else {
-                return;
-            };
-            let Some(own) = slot.record.clone().filter(|r| r.id == run.as_str()) else {
-                return;
-            };
-            let kept = slot
-                .pending
-                .iter()
-                .find(|p| p.run == own.id && !slot.sent)
-                .map(|p| p.confirmed_at);
-            slot.pending.retain(|p| p.run != own.id);
-            slot.pending.push(Pending {
-                run: own.id.clone(),
-                binding: own.binding.clone(),
-                since_ms: own.inherits_since_ms.unwrap_or(own.started_ms),
-                why,
-                confirmed_at: kept.unwrap_or(confirmed_at),
-                record: own,
-            });
-        }
-        self.record(
-            host,
-            run,
-            RunPhase::AwaitingCheck,
-            Some(StoredOutcome::Interrupted),
-            Some(why),
-        )
-        .await;
+        let _ = machine::written(ack).await;
     }
 
     /// Ends every interruption that `inventory`, stored by a check that began at `started`,
     /// resolves: on the binding it was read on, after the installer was confirmed gone. Each entry
-    /// leaves the slot in the same step that decides how its row is written, so the slot never
-    /// holds a row that was closed and a later write cannot bring it back. A row that is not the
-    /// current run's is closed as ended; the current run's own row, if it carried the entry, stays
-    /// open as what it is without the inheritance.
+    /// leaves the slot in the same step that queues the write of its row, so a write decided
+    /// earlier (the row that was just opened as awaiting) is ahead of the close in the queue and
+    /// can never land after it. A row that is not the current run's is closed as ended; the
+    /// current run's own row, if it carried the entry, stays open as what it is without the
+    /// inheritance.
     async fn resolve(&self, host: &HostRef, inventory: &HostInventory, started: u64) {
-        let writes = {
+        let ack = {
             let mut slots = locked(&self.slots);
             let Some(slot) = slots.get_mut(host) else {
                 return;
@@ -283,7 +215,7 @@ impl HostInstalls {
                 .drain(..)
                 .partition(|p| p.binding == inventory.host_binding && started > p.confirmed_at);
             slot.pending = kept;
-            let mut writes = Vec::new();
+            let mut rows = Vec::new();
             for entry in due {
                 let current = slot
                     .record
@@ -297,26 +229,23 @@ impl HostInstalls {
                     };
                     if let Some(record) = slot.record.as_mut() {
                         record.inherits_since_ms = None;
-                        writes.push((record.clone(), phase));
+                        let ended = phase == RunPhase::Ended;
+                        rows.push(machine::row(
+                            record.clone(),
+                            phase,
+                            ended.then_some(StoredOutcome::Interrupted),
+                            ended.then(|| self.clock.unix_ms()),
+                            None,
+                        ));
                     }
                 } else {
-                    writes.push((entry.record, RunPhase::Ended));
+                    rows.push(machine::ended_row(entry.record, self.clock.unix_ms()));
                 }
             }
-            writes
+            (!rows.is_empty()).then(|| self.queue(rows))
         };
-        for (record, phase) in writes {
-            let ended = phase == RunPhase::Ended;
-            let _ = self
-                .runs
-                .put(StoredRun {
-                    record,
-                    phase,
-                    outcome: ended.then_some(StoredOutcome::Interrupted),
-                    ended_ms: ended.then(|| self.clock.unix_ms()),
-                    why: None,
-                })
-                .await;
+        if let Some(ack) = ack {
+            let _ = machine::written(ack).await;
         }
     }
 

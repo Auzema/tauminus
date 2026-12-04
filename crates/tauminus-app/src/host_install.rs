@@ -27,6 +27,7 @@
 mod commands;
 mod facts;
 mod log;
+mod machine;
 mod record;
 mod run;
 #[cfg(test)]
@@ -297,6 +298,8 @@ pub struct HostInstalls {
     slots: Mutex<HashMap<HostRef, Slot>>,
     counter: std::sync::atomic::AtomicU64,
     runs: Arc<dyn InstallRuns>,
+    /// The ordered queue to `runs`: every row is written in the order its transition ran.
+    writer: machine::Writer,
     /// The record of earlier runs could not be read at start: no install starts.
     recovery_failed: std::sync::atomic::AtomicBool,
 }
@@ -411,6 +414,7 @@ impl HostInstalls {
             slots: Mutex::new(HashMap::new()),
             counter: std::sync::atomic::AtomicU64::new(0),
             runs,
+            writer: machine::Writer::default(),
             recovery_failed: std::sync::atomic::AtomicBool::new(false),
         }
     }

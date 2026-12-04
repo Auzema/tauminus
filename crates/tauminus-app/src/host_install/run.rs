@@ -167,54 +167,7 @@ impl HostInstalls {
             }
         };
         match ending {
-            Ending::Done(outcome) => {
-                let kind = record::stored_outcome(&outcome);
-                let interrupted = match &outcome {
-                    Outcome::Interrupted(why) => Some(*why),
-                    _ => None,
-                };
-                let finished = {
-                    let mut slots = locked(&self.slots);
-                    slots.get_mut(host).map(|slot| {
-                        let result = slot.phase.apply(Event::Finish {
-                            plan: claimed.plan.id.clone(),
-                            binding: claimed.plan.binding.clone(),
-                            outcome,
-                        });
-                        slot.stop = None;
-                        slot.committing = false;
-                        result
-                    })
-                };
-                if finished == Some(Ok(())) {
-                    // An interrupted run leaves the host unknown until a check: its row stays
-                    // open.
-                    let id = &claimed.plan.id;
-                    // A run that inherited an interruption and was not ended by a check that
-                    // read the runtimes keeps the host unknown: its row awaits a check, with the
-                    // original time. Only a qualifying check ends it, never this run's end.
-                    let pending = locked(&self.slots).get(host).and_then(|slot| {
-                        slot.pending
-                            .iter()
-                            .find(|p| p.run == id.as_str())
-                            .map(|p| p.why)
-                    });
-                    match interrupted.or(pending) {
-                        Some(why) => self.record_awaiting(host, id, why).await,
-                        None => {
-                            self.record(host, id, RunPhase::Ended, Some(kind), None)
-                                .await;
-                        }
-                    }
-                }
-                // A cancel that came in while the last check ran moved the slot to `Stopping`
-                // with no command alive: settle it at once.
-                if finished == Some(Err(Refusal::PlanGone))
-                    && self.is_stopping(host, &claimed.plan.id)
-                {
-                    self.settle(host, &claimed.plan.id, None, true).await;
-                }
-            }
+            Ending::Done(outcome) => self.finished(host, &claimed, outcome).await,
             Ending::Stopped {
                 why,
                 adapter_confirmed,
@@ -224,12 +177,6 @@ impl HostInstalls {
             }
         }
         Ok(self.status(host))
-    }
-
-    fn is_stopping(&self, host: &HostRef, plan: &PlanId) -> bool {
-        locked(&self.slots)
-            .get(host)
-            .is_some_and(|slot| matches!(&slot.phase, Phase::Stopping { plan: p, .. } if p == plan))
     }
 
     /// Whether the run still holds its claim: the phase is `Running` for this plan.
@@ -252,29 +199,6 @@ impl HostInstalls {
         let guard = self.read_guard(host).await.ok();
         let claimed = self.is_claimed(host, &plan.id);
         decide_dispatch(plan, guard.as_ref(), binding_current, claimed)
-    }
-
-    /// Ends a claimed run that sent nothing and leaves the slot free for a new plan.
-    ///
-    /// A cancel that came in while the host was read again has moved the slot to `Stopping`,
-    /// where a run cannot finish. Nothing was dispatched, so the stop is settled as confirmed
-    /// (nothing ran): the slot ends as cancelled and the host can plan again.
-    async fn withdraw(self: &Arc<Self>, host: &HostRef, claimed: &Claimed) {
-        if self.is_stopping(host, &claimed.plan.id) {
-            self.settle(host, &claimed.plan.id, None, true).await;
-            return;
-        }
-        if let Some(slot) = locked(&self.slots).get_mut(host) {
-            let _ = slot.phase.apply(Event::Finish {
-                plan: claimed.plan.id.clone(),
-                binding: claimed.plan.binding.clone(),
-                outcome: Outcome::Rejected(Difference::Host),
-            });
-            let _ = slot.phase.apply(Event::Dismiss);
-            slot.plan = None;
-            slot.stop = None;
-            slot.committing = false;
-        }
     }
 
     /// Everything the approval stood on, read again before any command. `Ok(Some(ending))` is a
@@ -495,32 +419,15 @@ impl HostInstalls {
         why: Option<Interruption>,
         adapter_confirmed: bool,
     ) {
-        if let Some(why) = why
-            && let Some(slot) = locked(&self.slots).get_mut(host)
-        {
-            let _ = slot.phase.apply(Event::Stop {
-                plan: plan.clone(),
-                why,
-            });
-        }
         // The binding the run was claimed under, as the slot remembers it. No slot, or a slot of
         // another plan, leaves nothing to confirm against: the checks read it as not gone.
-        let held = self.held_run(host, plan);
+        let held = self.stopped(host, plan, why);
         let gone = adapter_confirmed
             || match &held {
                 Some(held) => self.confirm_gone(host, held).await,
                 None => false,
             };
-        self.apply_settled(host, plan, gone);
-        if gone {
-            // The installer is gone, but the host has not been checked: the row stays open.
-            let why = self
-                .interruption_of(host, plan)
-                .unwrap_or(Interruption::AppClosed);
-            self.record_awaiting(host, plan, why).await;
-        } else {
-            self.record(host, plan, RunPhase::Held, None, None).await;
-        }
+        self.settled(host, plan, gone).await;
         // A slot that is gone has nothing to watch.
         if let (false, Some(held)) = (gone, held) {
             let installs = Arc::clone(self);
@@ -528,50 +435,6 @@ impl HostInstalls {
             let plan = plan.clone();
             tokio::spawn(async move { installs.watch_held(&host, &plan, held).await });
         }
-    }
-
-    /// Why the run `plan`, which has just ended in the slot, was interrupted.
-    fn interruption_of(&self, host: &HostRef, plan: &PlanId) -> Option<Interruption> {
-        match &locked(&self.slots).get(host)?.phase {
-            Phase::Ended {
-                plan: ended,
-                outcome: Outcome::Interrupted(why),
-            } if ended == plan => Some(*why),
-            _ => None,
-        }
-    }
-
-    fn apply_settled(&self, host: &HostRef, plan: &PlanId, confirmed: bool) {
-        if let Some(slot) = locked(&self.slots).get_mut(host) {
-            let _ = slot.phase.apply(Event::Settled {
-                plan: plan.clone(),
-                confirmed,
-            });
-            if !slot.phase.holds_slot() {
-                slot.stop = None;
-                slot.committing = false;
-            }
-        }
-    }
-
-    /// What a held slot stands for: the endpoint the run was claimed under and whether its
-    /// installer ran as root. `None` when the slot holds no run of `plan`.
-    fn held_run(&self, host: &HostRef, plan: &PlanId) -> Option<Held> {
-        let slots = locked(&self.slots);
-        let slot = slots.get(host)?;
-        let binding = match &slot.phase {
-            Phase::Running { plan: p, binding }
-            | Phase::Stopping {
-                plan: p, binding, ..
-            }
-            | Phase::Unconfirmed {
-                plan: p, binding, ..
-            } if p == plan => binding.clone(),
-            _ => return None,
-        };
-        // A run with no record is judged as root: the stricter view.
-        let root = slot.record.as_ref().is_none_or(|r| r.root);
-        Some(Held { binding, root })
     }
 
     /// One check that no package manager is running where the run was: through a fresh lease
@@ -632,11 +495,7 @@ impl HostInstalls {
                 return;
             }
             if self.installer_gone(host, &held).await {
-                self.apply_settled(host, plan, true);
-                let why = self
-                    .interruption_of(host, plan)
-                    .unwrap_or(Interruption::AppClosed);
-                self.record_awaiting(host, plan, why).await;
+                self.watched_gone(host, plan).await;
                 return;
             }
         }
