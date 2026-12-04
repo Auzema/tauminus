@@ -713,6 +713,73 @@ describe("a session whose control client ended while its tab was in the backgrou
   });
 });
 
+const detaches = () => fakeRuntimeControls.commands().filter((c) => /^detach \d+$/u.test(c));
+
+async function attachedZero() {
+  const { app, host } = await setup();
+  app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+  await waitFor(() =>
+    expect(
+      paneIds(app.workspace.activeTab!.root).map(
+        (pane) => app.workspace.terminal(pane)?.getStatus().kind,
+      ),
+    ).toEqual(["running", "running"]),
+  );
+  return { app, host };
+}
+
+describe("Detach from tmux, chosen by the person", () => {
+  it("leaves the tab detached and attaches nothing while the session runs on", async () => {
+    const { app, host } = await attachedZero();
+    const before = attaches().length;
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(detaches()).toHaveLength(1));
+    await settle();
+    await settle();
+    // No recovery ran: no attach, and the session is still on the host.
+    expect(attaches()).toHaveLength(before);
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
+    expect(app.focusedDetached()).toBe(true);
+    // The person attaches again, on purpose: the same key, a control of its own.
+    app.commands.run("tmux.attachAgain");
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    await waitFor(() => expect(app.focusedDetached()).toBe(false));
+    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+  });
+
+  it("holds over any order of detach and attach: only an explicit attach attaches", async () => {
+    const { app } = await attachedZero();
+    // The model: attached or not. Only attachAgain on a detached tab attaches.
+    let live = true;
+    let expected = attaches().length;
+    let state = 12_345;
+    for (let step = 0; step < 24; step += 1) {
+      state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+      const op = state % 3;
+      if (op === 0 && live) {
+        app.commands.run("tmux.detach");
+        live = false;
+      } else if (op === 1 && !live) {
+        app.commands.run("tmux.attachAgain");
+        live = true;
+        expected += 1;
+      }
+      // Whatever came, the tab settles in the model's state, and nothing
+      // attached by itself.
+      // oxlint-disable-next-line no-await-in-loop -- each step settles before the next
+      await waitFor(() =>
+        expect(live ? app.runtimeTabs.focused()?.kind === "control" : app.focusedDetached()).toBe(
+          true,
+        ),
+      );
+      // oxlint-disable-next-line no-await-in-loop -- a moment for anything extra
+      await settle();
+      expect(attaches(), `step ${step}`).toHaveLength(expected);
+    }
+  });
+});
+
 describe("closing a tab of a session", () => {
   it("tells a control client to detach and never ends the session", async () => {
     const { app, host } = await setup();

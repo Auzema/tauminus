@@ -76,6 +76,11 @@ interface Record {
    * keeps one pane under a bar until capacity frees and all of them fit.
    */
   degraded?: boolean;
+  /**
+   * The person chose Detach: the control client ends on purpose, and the
+   * tab stays detached until they attach it again.
+   */
+  detached?: boolean;
 }
 
 /** `host`, instance and id: the identity of a session. */
@@ -249,6 +254,7 @@ export class RuntimeTabs {
     record.witness = info.witness;
     record.primary = paneId;
     record.ended = false;
+    record.detached = false;
     record.path = info.path;
     if (info.path === "control") {
       record.control = info.control;
@@ -293,6 +299,9 @@ export class RuntimeTabs {
       record.control = undefined;
       if (event.lost) {
         this.#host.notify(`${record.label}: tmux connection lost`);
+      } else if (record.detached === true) {
+        // Asked for by the person: the tab stays as it is, detached.
+        this.#host.notify(`${record.label}: detached, the session keeps running on the host`);
       } else if (this.#reattachEnded(record)) {
         // The control client ended while the tab is open, as after the
         // backend's grace with nothing shown: the tab attaches its key and
@@ -426,7 +435,7 @@ export class RuntimeTabs {
    */
   reattach(paneId: PaneId): void {
     const record = this.#recordOf(paneId);
-    if (!record) return;
+    if (!record || record.detached === true) return;
     const { workspace } = this.#host;
     if (record.reattaching !== undefined && holds(workspace.terminal(record.reattaching))) return;
     // The pane that opened the client attaches the key by itself. Only when
@@ -459,6 +468,34 @@ export class RuntimeTabs {
   }
 
   /**
+   * Detach on purpose: the intent is recorded before the client is told, so
+   * the end it causes is not mistaken for a handoff that ran out of time and
+   * the tab does not attach itself again. The tab stays, detached, until
+   * [`attachAgain`]. O(P).
+   */
+  detach(paneId: PaneId): Promise<unknown> | undefined {
+    const record = this.#recordOf(paneId);
+    const client = this.#host.client;
+    if (!record || record.control === undefined || !client) return undefined;
+    record.detached = true;
+    return client.detach(record.control);
+  }
+
+  /** The pane of the focused tab that belongs to a detached session. */
+  detachedPane(paneId: PaneId): PaneId | undefined {
+    const record = this.#recordOf(paneId);
+    return record?.detached === true ? paneId : undefined;
+  }
+
+  /** The explicit Attach of a detached tab: the key and witness again. */
+  attachAgain(paneId: PaneId): void {
+    const record = this.#recordOf(paneId);
+    if (!record?.detached) return;
+    record.detached = false;
+    this.reattach(paneId);
+  }
+
+  /**
    * The control client of `record` ended and its tab is still open: the pane
    * that opened it, or the first one shown, is replaced by a pane that
    * attaches the key, so the next open uses a new control. `false` when the
@@ -480,6 +517,8 @@ export class RuntimeTabs {
   retryPane(paneId: PaneId): boolean {
     const record = this.#recordOf(paneId);
     if (!record || record.control !== undefined) return false;
+    // Try again on a detached session is the explicit attach.
+    record.detached = false;
     this.reattach(paneId);
     return record.reattaching !== undefined;
   }

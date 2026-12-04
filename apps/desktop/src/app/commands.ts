@@ -413,10 +413,18 @@ export function registerCommands(shell: AppShell): void {
         const tab = shell.workspace.activeTab;
         if (tab) shell.workspace.closeTab(tab.id);
       } else {
-        runtimeCall((client, control) => client.detach(control))();
+        shell.detachRuntime();
       }
     },
-    noRuntime,
+    () => (shell.focusedDetached() ? "This tab is detached already" : noRuntime()),
+  );
+  add(
+    "tmux.attachAgain",
+    "Attach this tmux session again",
+    "Terminal & agents",
+    ["reattach"],
+    () => shell.attachRuntimeAgain(),
+    () => (shell.focusedDetached() ? undefined : "This tab is not detached"),
   );
 
   for (const [id, label] of [

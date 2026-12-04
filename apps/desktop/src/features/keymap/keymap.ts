@@ -63,6 +63,7 @@ export type Action =
   | "terminal.complete"
   | "tmux.newWindow"
   | "tmux.detach"
+  | "tmux.attachAgain"
   | "updates.check"
   | "updates.auto";
 
@@ -113,6 +114,7 @@ export const ACTIONS: readonly Action[] = [
   "terminal.complete",
   "tmux.newWindow",
   "tmux.detach",
+  "tmux.attachAgain",
   "updates.check",
   "updates.auto",
 ];
@@ -170,6 +172,7 @@ const OTHER: Bindings = {
   "terminal.complete": ["ctrl+shift+space"],
   "tmux.newWindow": [],
   "tmux.detach": [],
+  "tmux.attachAgain": [],
   "updates.check": [],
   "updates.auto": [],
 };
@@ -223,6 +226,7 @@ const MAC: Bindings = {
   "terminal.complete": ["ctrl+shift+space"],
   "tmux.newWindow": [],
   "tmux.detach": [],
+  "tmux.attachAgain": [],
   "updates.check": [],
   "updates.auto": [],
 };

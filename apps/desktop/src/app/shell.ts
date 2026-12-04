@@ -1002,6 +1002,25 @@ export class AppShell {
     return this.runtimeTabs.focused();
   }
 
+  /** Detach the focused control-mode tab on purpose; it stays, detached. */
+  detachRuntime(): void {
+    const focused = this.workspace.activeTab?.focused;
+    const done = focused === undefined ? undefined : this.runtimeTabs.detach(focused);
+    done?.catch((error: unknown) => this.hosts.notify(`tmux: ${messageOf(error)}`));
+  }
+
+  /** The focused tab is a detached session: it can attach again. */
+  focusedDetached(): boolean {
+    const focused = this.workspace.activeTab?.focused;
+    return focused !== undefined && this.runtimeTabs.detachedPane(focused) !== undefined;
+  }
+
+  /** Attach the focused detached tab again, by its key and witness. */
+  attachRuntimeAgain(): void {
+    const focused = this.workspace.activeTab?.focused;
+    if (focused !== undefined) this.runtimeTabs.attachAgain(focused);
+  }
+
   /** The saved host the focused pane opened over SSH or Mosh, if any. */
   focusedHost(): HostView | undefined {
     const spec = this.workspace.focusedSpec();
