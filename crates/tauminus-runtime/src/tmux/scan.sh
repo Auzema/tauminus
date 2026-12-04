@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The tmux inventory scan (ADR 0044). Fixed text: nothing from the host is put in it.
 unset TMUX TMUX_PANE HC_SESSION HC_SOCKET HC_TERMINAL_ID
 if ! command -v tmux >/dev/null 2>&1; then
   printf '#end\t0\tabsent\n'

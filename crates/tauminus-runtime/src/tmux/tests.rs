@@ -546,6 +546,10 @@ fn the_command_is_one_fixed_posix_script_and_windows_has_none() {
     assert_eq!(SCAN_SCRIPT.matches("tmux -u -S").count(), 1);
     // The environment that redirects tmux is cleared first, and the script
     // never reads a name from the host to build a command.
-    assert!(SCAN_SCRIPT.starts_with("unset TMUX TMUX_PANE HC_SESSION HC_SOCKET HC_TERMINAL_ID\n"));
+    let first_command = SCAN_SCRIPT.lines().find(|l| !l.starts_with('#')).unwrap();
+    assert_eq!(
+        first_command,
+        "unset TMUX TMUX_PANE HC_SESSION HC_SOCKET HC_TERMINAL_ID"
+    );
     assert!(!SCAN_SCRIPT.contains("$1") && !SCAN_SCRIPT.contains("$@"));
 }
