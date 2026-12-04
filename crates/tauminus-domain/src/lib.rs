@@ -14,6 +14,7 @@ pub mod forge;
 mod forward;
 mod guard;
 mod history;
+pub mod host_install;
 mod hosts;
 mod keys;
 mod mosh;

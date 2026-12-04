@@ -1,0 +1,490 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The rules of installing a runtime on a host (ADR 0043), with no I/O.
+//!
+//! Everything a person is told about an install comes from the closed sets of this module:
+//! [`Refusal`] (nothing ran), [`Outcome`] (something ran or was tried). Each has a fixed
+//! message, so no text a host printed can become a reason.
+//!
+//! [`Phase`] is the state of the install slot of one host. Its invariants hold for every
+//! order of events, and the tests walk all orders up to a fixed length:
+//!
+//! 1. One install per host at a time: a slot is in one phase, and `Running` refuses a new offer.
+//! 2. A plan is claimed once. `Claim` succeeds only from `Offered` with the same plan id and
+//!    the same endpoint binding, and moves to `Running`. A claimed plan is never offered again.
+//! 3. A result applies only to the run it belongs to. `Finish` is accepted only from `Running`
+//!    with the same plan id and binding. A stale result (an older plan, an older binding, a
+//!    run that was cancelled) leaves the phase as it is.
+//! 4. Success is reachable only through `Finish` with [`Outcome::Succeeded`] from `Running`.
+//!    A cancel, a refusal, a rejection or a stale event never produces it.
+//! 5. `Cancel` of a running install ends it as interrupted. It never reads as success and
+//!    never as a failure of the package manager.
+//! 6. A phase other than `Ended` with `Succeeded` is never ready: [`Phase::is_ready`].
+
+use std::fmt;
+
+/// What a person can ask to install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InstallRuntime {
+    Tmux,
+    /// No package-manager source is known (ADR 0043, ADR 0044): always refused.
+    HerdrCore,
+}
+
+impl InstallRuntime {
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Tmux => "tmux",
+            Self::HerdrCore => "herdr-core",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        [Self::Tmux, Self::HerdrCore]
+            .into_iter()
+            .find(|r| r.id() == id)
+    }
+}
+
+/// A package manager the install table of ADR 0043 names, and that this version can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PackageManager {
+    Apt,
+    Dnf,
+    Yum,
+    Zypper,
+    Apk,
+    Pacman,
+    Pkg,
+    Port,
+}
+
+impl PackageManager {
+    /// Every manager, in the order the probe looks for them.
+    pub const ALL: [Self; 8] = [
+        Self::Apt,
+        Self::Dnf,
+        Self::Yum,
+        Self::Zypper,
+        Self::Apk,
+        Self::Pacman,
+        Self::Pkg,
+        Self::Port,
+    ];
+
+    /// The program name looked up on the host.
+    #[must_use]
+    pub const fn program(self) -> &'static str {
+        match self {
+            Self::Apt => "apt-get",
+            Self::Dnf => "dnf",
+            Self::Yum => "yum",
+            Self::Zypper => "zypper",
+            Self::Apk => "apk",
+            Self::Pacman => "pacman",
+            Self::Pkg => "pkg",
+            Self::Port => "port",
+        }
+    }
+
+    #[must_use]
+    pub fn from_program(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.program() == name)
+    }
+
+    /// What the dialog says the command changes besides the package.
+    #[must_use]
+    pub const fn changes(self) -> &'static str {
+        match self {
+            Self::Apt => {
+                "Refreshes the package index, then installs tmux and the dependencies apt-get resolves for it."
+            }
+            Self::Dnf
+            | Self::Yum
+            | Self::Zypper
+            | Self::Apk
+            | Self::Pacman
+            | Self::Pkg
+            | Self::Port => {
+                "Installs tmux and the dependencies the package manager resolves for it."
+            }
+        }
+    }
+
+    /// The command a person runs themselves in a terminal tab, shown with every refusal that
+    /// leaves the install to them.
+    #[must_use]
+    pub const fn manual(self) -> &'static str {
+        match self {
+            Self::Apt => "sudo apt-get update && sudo apt-get install tmux",
+            Self::Dnf => "sudo dnf install tmux",
+            Self::Yum => "sudo yum install tmux",
+            Self::Zypper => "sudo zypper install tmux",
+            Self::Apk => "sudo apk add tmux",
+            Self::Pacman => "sudo pacman -S tmux",
+            Self::Pkg => "sudo pkg install tmux",
+            Self::Port => "sudo port install tmux",
+        }
+    }
+}
+
+/// Instructions when no manager is known.
+pub const MANUAL_GENERIC: &str =
+    "Install tmux with the package manager of this system, or from its source release.";
+
+/// Why nothing ran. A refusal runs no command on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A Windows host, or an OS family the table does not name.
+    NoMethod,
+    /// More than one Linux package manager is present: which one owns the system is unknown.
+    AmbiguousManager,
+    /// Homebrew is the only manager on this macOS host. Its scope check is not built yet.
+    HomebrewNotOffered,
+    /// Herdr Core has no package-manager source.
+    HerdrUnsupported,
+    /// Not root, and `sudo -n` does not run without a password.
+    NeedsRoot,
+    /// A tmux that no package manager owns is on the host.
+    ManagedOutside,
+    /// A packaged tmux is already on the host.
+    AlreadyInstalled,
+    /// The inventory has no check of the runtimes yet, or shows a tmux the host no longer has.
+    NeedsCheck,
+    /// The host or the approval changed after the plan was built.
+    HostChanged,
+    /// The plan is older than five minutes.
+    PlanExpired,
+    /// The plan was already claimed, or is not the one on offer.
+    PlanGone,
+    /// Another install is running on this host.
+    InProgress,
+    /// The link is not Connected.
+    NoLiveLink,
+    /// The host's facts could not be read.
+    ProbeFailed,
+    /// The prod guard of the host could not be read in time. A guard that fails denies.
+    GuardUnavailable,
+    /// The typed host name does not match.
+    NameMismatch,
+    /// Nothing to cancel.
+    NothingToCancel,
+    /// The result is not ready to dismiss.
+    NotEnded,
+}
+
+impl Refusal {
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::NoMethod => "no-method",
+            Self::AmbiguousManager => "ambiguous-manager",
+            Self::HomebrewNotOffered => "homebrew-not-offered",
+            Self::HerdrUnsupported => "herdr-unsupported",
+            Self::NeedsRoot => "needs-root",
+            Self::ManagedOutside => "managed-outside",
+            Self::AlreadyInstalled => "already-installed",
+            Self::NeedsCheck => "needs-check",
+            Self::HostChanged => "host-changed",
+            Self::PlanExpired => "plan-expired",
+            Self::PlanGone => "plan-gone",
+            Self::InProgress => "in-progress",
+            Self::NoLiveLink => "no-live-link",
+            Self::ProbeFailed => "probe-failed",
+            Self::GuardUnavailable => "guard-unavailable",
+            Self::NameMismatch => "name-mismatch",
+            Self::NothingToCancel => "nothing-to-cancel",
+            Self::NotEnded => "not-ended",
+        }
+    }
+
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NoMethod => "No supported install method for this operating system.",
+            Self::AmbiguousManager => {
+                "More than one package manager is present, so Tauminus cannot tell which one owns this system."
+            }
+            Self::HomebrewNotOffered => "Installs through Homebrew are not offered yet.",
+            Self::HerdrUnsupported => "Herdr Core has no package-manager source to install from.",
+            Self::NeedsRoot => {
+                "Installing needs root, and sudo asks for a password. Run the command in a terminal tab."
+            }
+            Self::ManagedOutside => {
+                "tmux is installed outside a package manager. Tauminus does not add a second copy."
+            }
+            Self::AlreadyInstalled => "tmux is already installed on this host.",
+            Self::NeedsCheck => "Check the environment of this host first.",
+            Self::HostChanged => "The host or the approval changed since this plan was built.",
+            Self::PlanExpired => "The plan is older than 5 minutes. Review it again.",
+            Self::PlanGone => "This approval was already used or replaced.",
+            Self::InProgress => "An install is already running on this host.",
+            Self::NoLiveLink => "The host is not connected.",
+            Self::ProbeFailed => "The host could not be read for the plan.",
+            Self::GuardUnavailable => "The guard of this host could not be read, so nothing runs.",
+            Self::NameMismatch => "The typed name does not match the host.",
+            Self::NothingToCancel => "No install is running on this host.",
+            Self::NotEnded => "The install has not ended.",
+        }
+    }
+
+    /// Whether the dialog shows the manual instructions with this refusal.
+    #[must_use]
+    pub const fn shows_manual(self) -> bool {
+        matches!(
+            self,
+            Self::NoMethod
+                | Self::AmbiguousManager
+                | Self::HomebrewNotOffered
+                | Self::HerdrUnsupported
+                | Self::NeedsRoot
+                | Self::ManagedOutside
+        )
+    }
+}
+
+/// What differed between the approved plan and the host at the claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difference {
+    Account,
+    GuardPolicy,
+    Inventory,
+    Manager,
+    Commands,
+    Binding,
+    Expired,
+}
+
+impl Difference {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Account => "The account the commands run as changed.",
+            Self::GuardPolicy => "The guard policy of the host changed.",
+            Self::Inventory => "The host's check changed.",
+            Self::Manager => "The package manager changed.",
+            Self::Commands => "The commands changed.",
+            Self::Binding => "The saved host now points elsewhere.",
+            Self::Expired => "The plan is older than 5 minutes.",
+        }
+    }
+}
+
+/// Why a started install did not end as installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailCause {
+    /// The `sudo -n` step failed: sudo needs a password.
+    NeedsRoot,
+    /// A command of the plan exited non-zero.
+    CommandFailed,
+    /// Every command exited 0 and the check found no tmux.
+    NotFoundAfter,
+}
+
+impl FailCause {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NeedsRoot => "sudo needs a password, so the install did not run.",
+            Self::CommandFailed => "The install command failed.",
+            Self::NotFoundAfter => "The install finished but tmux is not on the host's PATH.",
+        }
+    }
+}
+
+/// Why a started install has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interruption {
+    LinkLost,
+    Deadline,
+    Cancelled,
+    HostChanged,
+}
+
+impl Interruption {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::LinkLost => "The connection was lost during the install.",
+            Self::Deadline => "The install did not finish in 10 minutes.",
+            Self::Cancelled => "The install was cancelled.",
+            Self::HostChanged => "The saved host changed during the install.",
+        }
+    }
+}
+
+/// How an install ended. The version is the token the fresh check read, never the installer's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Exit 0 on every command and the check found tmux at or above the minimum.
+    Succeeded {
+        version: String,
+    },
+    /// Exit 0 and the check found tmux below the minimum (3.2).
+    TooOld {
+        version: String,
+    },
+    /// Exit 0 and the check could not say.
+    CheckFailed,
+    Failed {
+        cause: FailCause,
+        exit: Option<i32>,
+    },
+    Interrupted(Interruption),
+    /// The host differed from the plan at the claim. No command ran.
+    Rejected(Difference),
+}
+
+impl Outcome {
+    #[must_use]
+    pub const fn is_success(&self) -> bool {
+        matches!(self, Self::Succeeded { .. })
+    }
+
+    /// Whether Retry is offered. Everything but success offers it; a rejection builds a new plan.
+    #[must_use]
+    pub const fn offers_retry(&self) -> bool {
+        !self.is_success()
+    }
+}
+
+/// An opaque plan id.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlanId(String);
+
+impl PlanId {
+    #[must_use]
+    pub fn new(id: String) -> Self {
+        Self(id)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for PlanId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The login binding a plan was built under (`None` for This computer).
+pub type Binding = Option<String>;
+
+/// The install slot of one host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Idle,
+    Offered { plan: PlanId, binding: Binding },
+    Running { plan: PlanId, binding: Binding },
+    Ended { plan: PlanId, outcome: Outcome },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    Offer {
+        plan: PlanId,
+        binding: Binding,
+    },
+    Claim {
+        plan: PlanId,
+        binding: Binding,
+    },
+    Finish {
+        plan: PlanId,
+        binding: Binding,
+        outcome: Outcome,
+    },
+    Cancel,
+    Dismiss,
+}
+
+impl Phase {
+    /// Applies an event. `Err` leaves the phase exactly as it was, except that a claim under
+    /// a changed binding ends the offered plan as rejected: a claimed plan is never reopened.
+    pub fn apply(&mut self, event: Event) -> Result<(), Refusal> {
+        match (&*self, event) {
+            (Self::Running { .. }, Event::Offer { .. }) => Err(Refusal::InProgress),
+            (_, Event::Offer { plan, binding }) => {
+                *self = Self::Offered { plan, binding };
+                Ok(())
+            }
+            (
+                Self::Offered {
+                    plan: offered,
+                    binding: offered_binding,
+                },
+                Event::Claim { plan, binding },
+            ) if *offered == plan => {
+                if *offered_binding == binding {
+                    *self = Self::Running { plan, binding };
+                    Ok(())
+                } else {
+                    *self = Self::Ended {
+                        plan,
+                        outcome: Outcome::Rejected(Difference::Binding),
+                    };
+                    Err(Refusal::HostChanged)
+                }
+            }
+            (Self::Running { plan: running, .. }, Event::Claim { plan, .. })
+                if *running != plan =>
+            {
+                Err(Refusal::InProgress)
+            }
+            (
+                Self::Running {
+                    plan: running,
+                    binding: running_binding,
+                },
+                Event::Finish {
+                    plan,
+                    binding,
+                    outcome,
+                },
+            ) if *running == plan && *running_binding == binding => {
+                *self = Self::Ended { plan, outcome };
+                Ok(())
+            }
+            (_, Event::Claim { .. } | Event::Finish { .. }) => Err(Refusal::PlanGone),
+            (Self::Running { plan, .. }, Event::Cancel) => {
+                *self = Self::Ended {
+                    plan: plan.clone(),
+                    outcome: Outcome::Interrupted(Interruption::Cancelled),
+                };
+                Ok(())
+            }
+            (Self::Offered { .. }, Event::Cancel) | (Self::Ended { .. }, Event::Dismiss) => {
+                *self = Self::Idle;
+                Ok(())
+            }
+            (_, Event::Cancel) => Err(Refusal::NothingToCancel),
+            (_, Event::Dismiss) => Err(Refusal::NotEnded),
+        }
+    }
+
+    /// Whether the runtime is ready because of this install: only a verified success.
+    #[must_use]
+    pub const fn is_ready(&self) -> bool {
+        matches!(
+            self,
+            Self::Ended {
+                outcome: Outcome::Succeeded { .. },
+                ..
+            }
+        )
+    }
+
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests;
