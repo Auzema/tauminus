@@ -160,6 +160,10 @@ impl HostInstalls {
         match ending {
             Ending::Done(outcome) => {
                 let kind = record::stored_outcome(&outcome);
+                let interrupted = match &outcome {
+                    Outcome::Interrupted(why) => Some(*why),
+                    _ => None,
+                };
                 let finished = {
                     let mut slots = locked(&self.slots);
                     slots.get_mut(host).map(|slot| {
@@ -174,7 +178,12 @@ impl HostInstalls {
                     })
                 };
                 if finished == Some(Ok(())) {
-                    self.record(host, RunPhase::Ended, Some(kind)).await;
+                    // An interrupted run leaves the host unknown until a check: its row stays
+                    // open.
+                    match interrupted {
+                        Some(why) => self.record_awaiting(host, why).await,
+                        None => self.record(host, RunPhase::Ended, Some(kind), None).await,
+                    }
                 }
                 // A cancel that came in while the last check ran moved the slot to `Stopping`
                 // with no command alive: settle it at once.
@@ -463,10 +472,13 @@ impl HostInstalls {
             };
         self.apply_settled(host, plan, gone);
         if gone {
-            self.record(host, RunPhase::Ended, Some(StoredOutcome::Interrupted))
-                .await;
+            // The installer is gone, but the host has not been checked: the row stays open.
+            let why = self
+                .interruption_of(host)
+                .unwrap_or(Interruption::AppClosed);
+            self.record_awaiting(host, why).await;
         } else {
-            self.record(host, RunPhase::Held, None).await;
+            self.record(host, RunPhase::Held, None, None).await;
         }
         // A slot that is gone has nothing to watch.
         if let (false, Some(held)) = (gone, held) {
@@ -474,6 +486,17 @@ impl HostInstalls {
             let host = host.clone();
             let plan = plan.clone();
             tokio::spawn(async move { installs.watch_held(&host, &plan, held).await });
+        }
+    }
+
+    /// Why the run of a slot that has just ended was interrupted.
+    fn interruption_of(&self, host: &HostRef) -> Option<Interruption> {
+        match &locked(&self.slots).get(host)?.phase {
+            Phase::Ended {
+                outcome: Outcome::Interrupted(why),
+                ..
+            } => Some(*why),
+            _ => None,
         }
     }
 
@@ -569,8 +592,10 @@ impl HostInstalls {
             }
             if self.installer_gone(host, &held).await {
                 self.apply_settled(host, plan, true);
-                self.record(host, RunPhase::Ended, Some(StoredOutcome::Interrupted))
-                    .await;
+                let why = self
+                    .interruption_of(host)
+                    .unwrap_or(Interruption::AppClosed);
+                self.record_awaiting(host, why).await;
                 return;
             }
         }

@@ -1132,6 +1132,7 @@ fn install_run(id: &str, host: &str, phase: &str, started_ms: i64) -> InstallRun
         ended_ms: ended.then_some(started_ms + 5),
         phase: phase.into(),
         outcome: ended.then(|| "interrupted".to_owned()),
+        why: None,
     }
 }
 
@@ -1173,6 +1174,25 @@ pub async fn install_runs_round_trip_and_keep_open_rows(store: Arc<dyn StateStor
     bad.phase = "weird".into();
     assert!(store.put_install_run(bad).await.is_err());
     assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    // A held run whose installer is gone carries its outcome and reason and stays open; the
+    // outcome without the reason, or the reason without the outcome, is refused.
+    let mut waiting = install_run("w", "h2", "held", 15);
+    waiting.outcome = Some("interrupted".into());
+    waiting.ended_ms = Some(16);
+    waiting.why = Some("cancelled".into());
+    store.put_install_run(waiting.clone()).await.unwrap();
+    assert!(store.open_install_runs().await.unwrap().contains(&waiting));
+    let mut no_reason = waiting.clone();
+    no_reason.id = "w2".into();
+    no_reason.why = None;
+    assert!(store.put_install_run(no_reason).await.is_err());
+    let mut reason_only = install_run("w3", "h2", "held", 15);
+    reason_only.why = Some("cancelled".into());
+    assert!(store.put_install_run(reason_only).await.is_err());
+    store
+        .put_install_run(install_run("w", "h2", "ended", 15))
+        .await
+        .unwrap();
     // Deleting a host removes its rows, and only its rows.
     assert_eq!(store.delete_install_runs("h1".into()).await.unwrap(), 2);
     assert_eq!(store.open_install_runs().await.unwrap().len(), 1);

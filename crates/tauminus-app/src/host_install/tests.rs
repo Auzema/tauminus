@@ -536,6 +536,7 @@ fn rig(facts: &str) -> Rig {
         Arc::clone(&clock) as Arc<dyn Clock>,
         Arc::clone(&runs) as Arc<dyn InstallRuns>,
     ));
+    installs.observe_checks();
     Rig {
         installs,
         runs,

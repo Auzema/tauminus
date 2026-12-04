@@ -1605,15 +1605,15 @@ impl StateStore for SqliteStateStore {
             write(conn, |tx| {
                 db(tx.execute(
                     "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
-                        binding, root, started_ms, ended_ms, phase, outcome)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                        binding, root, started_ms, ended_ms, phase, outcome, why)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT (id) DO UPDATE SET
                         host_id = excluded.host_id, runtime = excluded.runtime,
                         account = excluded.account, argv = excluded.argv,
                         argv_digest = excluded.argv_digest, binding = excluded.binding,
                         root = excluded.root, started_ms = excluded.started_ms,
                         ended_ms = excluded.ended_ms, phase = excluded.phase,
-                        outcome = excluded.outcome",
+                        outcome = excluded.outcome, why = excluded.why",
                     params![
                         run.id,
                         run.host_id,
@@ -1626,7 +1626,8 @@ impl StateStore for SqliteStateStore {
                         run.started_ms,
                         run.ended_ms,
                         run.phase,
-                        run.outcome
+                        run.outcome,
+                        run.why
                     ],
                 ))?;
                 // Over the cap, the oldest ended rows go first; an open row is never dropped.
@@ -1651,7 +1652,7 @@ impl StateStore for SqliteStateStore {
         self.run_sized(0, move |conn| {
             let mut statement = db(conn.prepare(
                 "SELECT id, host_id, runtime, account, argv, argv_digest, binding, root,
-                        started_ms, ended_ms, phase, outcome
+                        started_ms, ended_ms, phase, outcome, why
                  FROM install_runs WHERE phase != 'ended' ORDER BY started_ms, id",
             ))?;
             let rows = db(statement.query_map([], |r| {
@@ -1668,6 +1669,7 @@ impl StateStore for SqliteStateStore {
                     ended_ms: r.get(9)?,
                     phase: r.get(10)?,
                     outcome: r.get(11)?,
+                    why: r.get(12)?,
                 })
             }))?;
             let mut runs = Vec::new();

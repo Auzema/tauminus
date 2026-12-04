@@ -156,7 +156,8 @@ pub(crate) struct InstallStatusView {
     /// A fixed sentence while the slot is held: the installer is not yet known to be gone.
     note: Option<String>,
     /// When the run of this slot started, in unix milliseconds: the time an interrupted run is
-    /// shown with, also after a restart.
+    /// shown with, also after a restart. Set while the host is unknown (the run is held, or its
+    /// installer is gone and no check has read the host since), and unset once a check has.
     since_ms: Option<f64>,
 }
 

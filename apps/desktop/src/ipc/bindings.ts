@@ -1534,7 +1534,8 @@ export type InstallStatusView = {
 	note: string | null,
 	/**
 	 *  When the run of this slot started, in unix milliseconds: the time an interrupted run is
-	 *  shown with, also after a restart.
+	 *  shown with, also after a restart. Set while the host is unknown (the run is held, or its
+	 *  installer is gone and no check has read the host since), and unset once a check has.
 	 */
 	sinceMs: number | null,
 };

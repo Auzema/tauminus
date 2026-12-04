@@ -17,13 +17,15 @@ async fn settle() {
 
 /// A new process over the same record, the same host and the same checks: what a restart is.
 fn restarted(r: &Rig) -> Arc<HostInstalls> {
-    Arc::new(HostInstalls::new(
+    let installs = Arc::new(HostInstalls::new(
         Arc::clone(&r.leases) as Arc<dyn InstallLeases>,
         Arc::clone(&r.guard) as Arc<dyn InstallGuard>,
         Arc::clone(&r.preflight),
         Arc::clone(&r.clock) as Arc<dyn Clock>,
         Arc::clone(&r.runs) as Arc<dyn InstallRuns>,
-    ))
+    ));
+    installs.observe_checks();
+    installs
 }
 
 /// Starts a run whose install command never ends, and returns once it is running.
@@ -102,9 +104,11 @@ async fn a_stop_is_held_in_the_record_until_the_installer_is_gone() {
     r.host.answer_idle(&[]);
     tokio::time::advance(Duration::from_secs(30)).await;
     settle().await;
+    // The installer is gone, but the host has not been checked: the row stays open.
     let rows = r.runs.rows();
-    assert_eq!(rows[0].phase, RunPhase::Ended);
+    assert_eq!(rows[0].phase, RunPhase::AwaitingCheck);
     assert_eq!(rows[0].outcome, Some(StoredOutcome::Interrupted));
+    assert_eq!(rows[0].why, Some(Interruption::Cancelled));
 }
 
 #[tokio::test(start_paused = true)]
@@ -170,8 +174,8 @@ async fn a_restart_mid_run_shows_the_interrupted_run_and_keeps_the_host_locked()
             .message
             .starts_with("Tauminus was closed during the install.")
     );
-    assert_eq!(r.runs.rows()[0].phase, RunPhase::Ended);
-    assert_eq!(r.runs.rows()[0].outcome, Some(StoredOutcome::Interrupted));
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    assert_eq!(r.runs.rows()[0].why, Some(Interruption::AppClosed));
     second.dismiss(&r.web).unwrap();
     assert!(second.plan(&r.web, InstallRuntime::Tmux).await.is_ok());
 }
@@ -245,4 +249,88 @@ async fn an_ended_run_is_not_recovered_as_interrupted() {
     let second = restarted(&r);
     second.recover().await;
     assert_eq!(second.status(&r.web).phase, PhaseName::Idle);
+}
+
+/// The ends of one interrupted run, as the store sees them: how many times its row was written as
+/// ended.
+fn ended_writes(r: &Rig) -> usize {
+    locked(&r.runs.seen)
+        .iter()
+        .filter(|row| row.phase == RunPhase::Ended)
+        .count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_restarts_without_a_check_keep_the_interruption_until_a_successful_check_closes_it() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.answer_idle(&["busy"; 1000]);
+    let old = running(&r).await;
+    let started = r.runs.rows()[0].record.started_ms;
+    old.abort();
+    // First restart: held, then the installer is gone. The row is not closed by that.
+    let first = restarted(&r);
+    first.recover().await;
+    settle().await;
+    r.host.answer_idle(&["idle"; 1000]);
+    tokio::time::advance(Duration::from_secs(30)).await;
+    settle().await;
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    assert_eq!(ended_writes(&r), 0);
+    // Second and third restarts, still with no check: the interruption and its original time are
+    // rebuilt from the row each time, over the cached result.
+    for restart in 0..2 {
+        let next = restarted(&r);
+        next.recover().await;
+        let status = next.status(&r.web);
+        assert_eq!(status.phase, PhaseName::Ended, "restart {restart}");
+        assert_eq!(status.since_ms, Some(started), "restart {restart}");
+        let outcome = status.outcome.unwrap();
+        assert_eq!(
+            outcome.outcome,
+            Outcome::Interrupted(Interruption::AppClosed),
+            "restart {restart}"
+        );
+        assert!(!status.ready);
+        assert_eq!(
+            r.tmux_in_inventory(),
+            None,
+            "the cached result is untouched"
+        );
+        assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    }
+    // A check that fails to read the runtimes closes nothing.
+    r.host
+        .set_runtimes(Err(ExecError::Unreachable("gone".into())));
+    let last = restarted(&r);
+    last.recover().await;
+    r.rescan().await;
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    assert_eq!(last.status(&r.web).since_ms, Some(started));
+    // A check on another endpoint closes nothing either.
+    *locked(&r.bind.0) = Some("b2".into());
+    *locked(&r.leases.binding) = Some("b2".into());
+    r.host.set_runtimes(Ok(""));
+    r.preflight
+        .run_with(&r.web, OsFamily::Posix, 5, Some("b2".into()), &*r.host)
+        .await
+        .unwrap();
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    *locked(&r.bind.0) = Some("b1".into());
+    *locked(&r.leases.binding) = Some("b1".into());
+    // A successful fresh check of the runtimes on the recorded endpoint closes it, once.
+    r.rescan().await;
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::Ended);
+    assert_eq!(r.runs.rows()[0].outcome, Some(StoredOutcome::Interrupted));
+    assert_eq!(ended_writes(&r), 1);
+    assert_eq!(last.status(&r.web).since_ms, None);
+    r.rescan().await;
+    assert_eq!(
+        ended_writes(&r),
+        1,
+        "a second check does not write it again"
+    );
+    // And a restart after the check finds nothing to recover.
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
 }

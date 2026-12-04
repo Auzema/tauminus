@@ -590,6 +590,8 @@ fn manage_host_discovery<R: tauri::Runtime>(
                     Arc::clone(state),
                 )),
             ));
+            // A successful check of a host's runtimes ends the unknown state of an interrupted run.
+            installs.observe_checks();
             // A run a stop left open is read back before any plan: its host stays locked.
             tauri::async_runtime::block_on(installs.recover());
             installs

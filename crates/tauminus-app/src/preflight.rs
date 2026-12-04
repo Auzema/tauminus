@@ -55,7 +55,13 @@ pub trait HostBindings: Send + Sync + 'static {
     fn current<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<Option<String>, String>>;
 }
 
+/// Told when a check of a host stored an inventory.
+pub trait CheckObserver: Send + Sync + 'static {
+    fn checked<'a>(&'a self, host: &'a HostRef, inventory: &'a HostInventory) -> BoxFuture<'a, ()>;
+}
+
 pub struct Preflight {
+    observer: std::sync::Mutex<Option<std::sync::Weak<dyn CheckObserver>>>,
     exec: Arc<dyn HostExec>,
     store: Arc<dyn InventoryStore>,
     bindings: Arc<dyn HostBindings>,
@@ -70,11 +76,20 @@ impl Preflight {
         bindings: Arc<dyn HostBindings>,
     ) -> Self {
         Self {
+            observer: std::sync::Mutex::new(None),
             exec,
             store,
             bindings,
             writer: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Sets the one observer of stored checks. A later call replaces it; it is held weakly.
+    pub fn observe(&self, observer: std::sync::Weak<dyn CheckObserver>) {
+        *self
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
     }
 
     /// Facts recorded for another endpoint or account are never returned.
@@ -259,6 +274,15 @@ impl Preflight {
             return Ok((inventory, false));
         }
         self.store.put(host, &inventory, checked_ms).await?;
+        let observer = self
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        if let Some(observer) = observer {
+            observer.checked(host, &inventory).await;
+        }
         Ok((inventory, true))
     }
 

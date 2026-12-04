@@ -375,6 +375,34 @@ pub enum Interruption {
 }
 
 impl Interruption {
+    /// Every interruption.
+    pub const ALL: [Self; 6] = [
+        Self::LinkLost,
+        Self::Deadline,
+        Self::Cancelled,
+        Self::HostChanged,
+        Self::PolicyChanged,
+        Self::AppClosed,
+    ];
+
+    /// A closed code for a store.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::LinkLost => "link-lost",
+            Self::Deadline => "deadline",
+            Self::Cancelled => "cancelled",
+            Self::HostChanged => "host-changed",
+            Self::PolicyChanged => "policy-changed",
+            Self::AppClosed => "app-closed",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|i| i.id() == id)
+    }
+
     #[must_use]
     pub const fn message(self) -> &'static str {
         match self {

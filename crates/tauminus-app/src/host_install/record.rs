@@ -16,6 +16,8 @@
 
 use super::run::Held;
 use super::*;
+use crate::preflight::CheckObserver;
+use std::sync::Weak;
 
 /// The facts of a run that a restart needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +42,10 @@ pub enum RunPhase {
     Running,
     /// Interrupted, the installer not yet known to be gone.
     Held,
+    /// Interrupted, the installer gone, and no successful check of the host since: what is
+    /// installed there is unknown. The row stays open, so a restart still says so, until a check
+    /// that reads the runtimes succeeds.
+    AwaitingCheck,
     Ended,
 }
 
@@ -56,7 +62,10 @@ pub struct StoredRun {
     pub record: RunRecord,
     pub phase: RunPhase,
     pub outcome: Option<StoredOutcome>,
+    /// When the run ended, or, for a run awaiting a check, when its installer was gone.
     pub ended_ms: Option<u64>,
+    /// Why a run awaiting a check was interrupted.
+    pub why: Option<Interruption>,
 }
 
 /// Where runs are kept. A write that fails is an `Err`: a run whose first write fails never starts.
@@ -82,6 +91,9 @@ impl HostInstalls {
     /// Writes the run before its first command. `false` when the store would not take it: the
     /// run then does not start.
     pub(super) async fn begin_record(&self, host: &HostRef, plan: &InstallPlan) -> bool {
+        // A new run replaces the one that awaited a check: that host is about to change again,
+        // so the old row is closed rather than left to be recovered as unknown.
+        self.close_awaiting(host).await;
         let record = RunRecord {
             id: plan.id.as_str().to_owned(),
             host: host.clone(),
@@ -98,6 +110,7 @@ impl HostInstalls {
             phase: RunPhase::Running,
             outcome: None,
             ended_ms: None,
+            why: None,
         };
         if self.runs.put(stored).await.is_err() {
             return false;
@@ -108,13 +121,15 @@ impl HostInstalls {
         true
     }
 
-    /// Updates the run of a host: held, or ended with `outcome`. A failed write leaves the older
-    /// row, which a restart reads as an interrupted run: the safer way to be wrong.
+    /// Updates the run of a host to `phase`. `outcome` and `why` go with the phases that carry
+    /// them. A failed write leaves the older row, which a restart reads as an interrupted run:
+    /// the safer way to be wrong.
     pub(super) async fn record(
         &self,
         host: &HostRef,
         phase: RunPhase,
         outcome: Option<StoredOutcome>,
+        why: Option<Interruption>,
     ) {
         let Some(record) = locked(&self.slots)
             .get(host)
@@ -122,7 +137,8 @@ impl HostInstalls {
         else {
             return;
         };
-        let ended_ms = (phase == RunPhase::Ended).then(|| self.clock.unix_ms());
+        let ended_ms = matches!(phase, RunPhase::Ended | RunPhase::AwaitingCheck)
+            .then(|| self.clock.unix_ms());
         let _ = self
             .runs
             .put(StoredRun {
@@ -130,8 +146,40 @@ impl HostInstalls {
                 phase,
                 outcome,
                 ended_ms,
+                why,
             })
             .await;
+    }
+
+    /// A run whose installer is gone but whose host has not been checked: the row stays open and
+    /// the slot remembers why, so the view says the host is unknown until a check.
+    pub(super) async fn record_awaiting(&self, host: &HostRef, why: Interruption) {
+        if let Some(slot) = locked(&self.slots).get_mut(host) {
+            slot.awaiting = Some(why);
+        }
+        self.record(
+            host,
+            RunPhase::AwaitingCheck,
+            Some(StoredOutcome::Interrupted),
+            Some(why),
+        )
+        .await;
+    }
+
+    /// Closes the row of a run that awaited a check, once.
+    async fn close_awaiting(&self, host: &HostRef) {
+        let taken = locked(&self.slots)
+            .get_mut(host)
+            .and_then(|slot| slot.awaiting.take());
+        if taken.is_some() {
+            self.record(
+                host,
+                RunPhase::Ended,
+                Some(StoredOutcome::Interrupted),
+                None,
+            )
+            .await;
+        }
     }
 
     /// Reads the runs a stop left open and holds each host's slot for them. Call it once at
@@ -149,6 +197,25 @@ impl HostInstalls {
             let record = stored.record;
             let host = record.host.clone();
             let plan = PlanId::new(record.id.clone());
+            if stored.phase == RunPhase::AwaitingCheck {
+                // The installer was gone before the last stop and no check has read the host
+                // since: the slot is free, and the host still shows the interrupted run with its
+                // original time until a check succeeds.
+                let why = stored.why.unwrap_or(Interruption::AppClosed);
+                let mut slots = locked(&self.slots);
+                let slot = slots.entry(host).or_insert_with(Slot::new);
+                slot.phase = Phase::Ended {
+                    plan,
+                    outcome: Outcome::Interrupted(why),
+                };
+                slot.plan = None;
+                slot.record = Some(record);
+                slot.awaiting = Some(why);
+                slot.step = None;
+                slot.stop = None;
+                slot.committing = false;
+                continue;
+            }
             let held = Held {
                 binding: record.binding.clone(),
                 root: record.root,
@@ -164,15 +231,45 @@ impl HostInstalls {
                 };
                 slot.plan = None;
                 slot.record = Some(record.clone());
+                slot.awaiting = None;
                 slot.step = None;
                 slot.stop = None;
                 slot.committing = false;
             }
             if stored.phase == RunPhase::Running {
-                self.record(&host, RunPhase::Held, None).await;
+                self.record(&host, RunPhase::Held, None, None).await;
             }
             let installs = Arc::clone(self);
             tokio::spawn(async move { installs.watch_held(&host, &plan, held).await });
         }
+    }
+
+    /// Makes this the observer of the checks of the host: a successful check of the runtimes
+    /// closes the row of a run that awaited one.
+    pub fn observe_checks(self: &Arc<Self>) {
+        self.preflight
+            .observe(Arc::downgrade(self) as Weak<dyn CheckObserver>);
+    }
+}
+
+impl CheckObserver for HostInstalls {
+    /// A check stored `inventory` for `host`. It ends the unknown state of an interrupted run
+    /// when it read the runtimes on the endpoint the run was claimed under, and the installer is
+    /// gone. A failed or partial check, another endpoint and a run still held do not.
+    fn checked<'a>(&'a self, host: &'a HostRef, inventory: &'a HostInventory) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let read = inventory
+                .probe("runtimes")
+                .is_some_and(|p| matches!(p.status, CheckStatus::Found | CheckStatus::NotFound));
+            let due = read
+                && locked(&self.slots).get(host).is_some_and(|slot| {
+                    slot.awaiting.is_some()
+                        && !slot.phase.holds_slot()
+                        && slot.record.as_ref().map(|r| &r.binding) == Some(&inventory.host_binding)
+                });
+            if due {
+                self.close_awaiting(host).await;
+            }
+        })
     }
 }

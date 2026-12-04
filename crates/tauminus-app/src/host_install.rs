@@ -238,6 +238,9 @@ struct Slot {
     committing: bool,
     /// The run as written to the store before its first command, kept for the updates.
     record: Option<RunRecord>,
+    /// The run was interrupted, its installer is gone and no successful check of the host has
+    /// read it since: why, until that check closes the row.
+    awaiting: Option<Interruption>,
 }
 
 impl Slot {
@@ -250,6 +253,7 @@ impl Slot {
             stop: None,
             committing: false,
             record: None,
+            awaiting: None,
         }
     }
 }
@@ -640,7 +644,13 @@ impl HostInstalls {
                 Phase::Unconfirmed { .. } => Some(UNCONFIRMED_NOTE),
                 _ => None,
             },
-            since_ms: slot.record.as_ref().map(|r| r.started_ms),
+            // The time of an interrupted run, while its host is still unknown: held, or gone and
+            // waiting for a check.
+            since_ms: slot
+                .record
+                .as_ref()
+                .filter(|_| slot.phase.holds_slot() || slot.awaiting.is_some())
+                .map(|r| r.started_ms),
         }
     }
 
@@ -702,6 +712,7 @@ impl HostInstalls {
         slot.step = None;
         slot.committing = false;
         slot.record = None;
+        slot.awaiting = None;
         let (stop, watcher) = watch::channel(false);
         slot.stop = Some(stop);
         Ok(Claimed {

@@ -239,8 +239,11 @@ pub struct InstallRunRecord {
     pub ended_ms: Option<i64>,
     /// `running`, `held` (interrupted, the installer not yet known to be gone) or `ended`.
     pub phase: String,
-    /// `succeeded`, `failed` or `interrupted`; set when the phase is `ended`.
+    /// `succeeded`, `failed` or `interrupted`; set when the phase is `ended`, and for a `held`
+    /// run whose installer is gone but whose host has not been checked since (it stays open).
     pub outcome: Option<String>,
+    /// Why the run was interrupted, as a closed code, for a `held` run with an outcome.
+    pub why: Option<String>,
 }
 
 /// One recent item of a kind (hosts, folders, commands).
@@ -702,16 +705,22 @@ impl InstallRunRecord {
                 "the outcome is not one of succeeded, failed, interrupted",
             ));
         }
-        let ended = self.phase == "ended";
-        if ended != (self.outcome.is_some() && self.ended_ms.is_some()) {
-            return Err(bad(
-                "an ended run has an outcome and an end time, an open one has neither",
-            ));
+        opt_text("install reason", self.why.as_deref(), MAX_NAME_BYTES)?;
+        let finished = self.outcome.is_some() && self.ended_ms.is_some();
+        if (self.outcome.is_some() || self.ended_ms.is_some()) != finished {
+            return Err(bad("an outcome and an end time come together"));
         }
-        if !ended && (self.outcome.is_some() || self.ended_ms.is_some()) {
-            return Err(bad("an open run has no outcome or end time"));
+        match self.phase.as_str() {
+            "ended" if !finished => Err(bad("an ended run has an outcome and an end time")),
+            "running" if finished => Err(bad("a running run has no outcome or end time")),
+            // A held run is open; with an outcome it is one whose installer is gone and whose
+            // host is waiting for a check, and it carries the reason.
+            "held" if finished != self.why.is_some() => Err(bad(
+                "a held run has a reason exactly when it has an outcome",
+            )),
+            "running" | "ended" if self.why.is_some() => Err(bad("only a held run has a reason")),
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 

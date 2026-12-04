@@ -111,7 +111,10 @@ export function EnvironmentPanel({
         const open =
           status.phase === "held" ||
           status.phase === "stopping" ||
-          (status.phase === "ended" && status.outcome?.kind === "interrupted");
+          // An interrupted run whose installer is gone stays unknown until a check: it has a time.
+          (status.phase === "ended" &&
+            status.outcome?.kind === "interrupted" &&
+            status.sinceMs !== null);
         setInterrupted(open ? { host, since: status.sinceMs } : undefined);
       },
       () => undefined,

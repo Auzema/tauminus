@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tauminus_app::host_install::{InstallRuns, RunPhase, RunRecord, StoredOutcome, StoredRun};
 use tauminus_app::ports::BoxFuture;
 use tauminus_app::state::{InstallRunRecord, StateStore};
-use tauminus_domain::host_install::InstallRuntime;
+use tauminus_domain::host_install::{InstallRuntime, Interruption};
 use tauminus_domain::{HostId, HostRef};
 
 pub struct StateInstallRuns {
@@ -49,7 +49,8 @@ fn parse_host(key: &str) -> Option<HostRef> {
 fn phase_text(phase: RunPhase) -> &'static str {
     match phase {
         RunPhase::Running => "running",
-        RunPhase::Held => "held",
+        // An interrupted run whose installer is gone is a held row that carries its outcome.
+        RunPhase::Held | RunPhase::AwaitingCheck => "held",
         RunPhase::Ended => "ended",
     }
 }
@@ -77,15 +78,17 @@ fn encode(run: &StoredRun) -> Option<InstallRunRecord> {
         ended_ms: run.ended_ms.map(i64::try_from).transpose().ok()?,
         phase: phase_text(run.phase).to_owned(),
         outcome: run.outcome.map(|o| outcome_text(o).to_owned()),
+        why: run.why.map(|w| w.id().to_owned()),
     })
 }
 
 fn decode(row: &InstallRunRecord) -> Option<StoredRun> {
     row.check().ok()?;
-    let phase = match row.phase.as_str() {
-        "running" => RunPhase::Running,
-        "held" => RunPhase::Held,
-        "ended" => RunPhase::Ended,
+    let phase = match (row.phase.as_str(), row.outcome.is_some()) {
+        ("running", _) => RunPhase::Running,
+        ("held", false) => RunPhase::Held,
+        ("held", true) => RunPhase::AwaitingCheck,
+        ("ended", _) => RunPhase::Ended,
         _ => return None,
     };
     let outcome = match row.outcome.as_deref() {
@@ -110,6 +113,10 @@ fn decode(row: &InstallRunRecord) -> Option<StoredRun> {
         phase,
         outcome,
         ended_ms: row.ended_ms.map(u64::try_from).transpose().ok()?,
+        why: match row.why.as_deref() {
+            None => None,
+            Some(why) => Some(Interruption::parse(why)?),
+        },
     })
 }
 
@@ -141,6 +148,7 @@ mod tests {
 
     fn run(id: &str, phase: RunPhase) -> StoredRun {
         let ended = phase == RunPhase::Ended;
+        let awaiting = phase == RunPhase::AwaitingCheck;
         StoredRun {
             record: RunRecord {
                 id: id.into(),
@@ -154,8 +162,13 @@ mod tests {
                 started_ms: 1_700_000_000_000,
             },
             phase,
-            outcome: ended.then_some(StoredOutcome::Failed),
-            ended_ms: ended.then_some(1_700_000_001_000),
+            outcome: if awaiting {
+                Some(StoredOutcome::Interrupted)
+            } else {
+                ended.then_some(StoredOutcome::Failed)
+            },
+            ended_ms: (ended || awaiting).then_some(1_700_000_001_000),
+            why: awaiting.then_some(Interruption::Cancelled),
         }
     }
 
@@ -180,6 +193,7 @@ mod tests {
         );
         // The same id moves on.
         runs.put(run("a", RunPhase::Ended)).await.unwrap();
+        runs.put(run("d", RunPhase::Ended)).await.unwrap();
         assert_eq!(runs.open().await.unwrap(), vec![run("b", RunPhase::Held)]);
     }
 

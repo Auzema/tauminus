@@ -277,6 +277,43 @@ describe("Terminal group install offer", () => {
       .toBeVisible();
   });
 
+  it("keeps saying an install was interrupted after its installer is gone, until a check", async () => {
+    const installs = new FakeInstalls();
+    const base = await installs.status(null);
+    const ended = (sinceMs: number | null): InstallClient => ({
+      plan: (host, runtime) => installs.plan(host, runtime),
+      run: (host, id, name, on) => installs.run(host, id, name, on),
+      status: () =>
+        Promise.resolve({
+          ...base,
+          phase: "ended",
+          outcome: {
+            kind: "interrupted",
+            message: "Tauminus was closed during the install.",
+            retry: true,
+            exit: null,
+            version: null,
+          },
+          sinceMs,
+        }),
+      cancel: (host) => installs.cancel(host),
+      dismiss: (host) => installs.dismiss(host),
+    });
+    // The installer is gone but no check has read the host: the time is still reported.
+    const view = await withRuntimes(
+      runtimesView("notFound", []),
+      ended(Date.UTC(2026, 11, 4, 9, 30)),
+    );
+    await expect
+      .element(page.getByText(/An install on This computer was interrupted/))
+      .toBeVisible();
+    await view.unmount();
+    // After a successful check the backend reports no time, and the panel says nothing.
+    await withRuntimes(runtimesView("notFound", []), ended(null));
+    await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+    expect(page.getByText(/was interrupted/).elements()).toHaveLength(0);
+  });
+
   it("says nothing of an interruption when no install is held", async () => {
     await withRuntimes(runtimesView("notFound", []), new FakeInstalls());
     await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();

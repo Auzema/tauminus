@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 const V1: &str = "
 CREATE TABLE workspaces (
@@ -131,6 +131,12 @@ CREATE TABLE install_runs (
 ) WITHOUT ROWID;
 CREATE INDEX install_runs_by_host ON install_runs (host_id);
 CREATE INDEX install_runs_by_phase ON install_runs (phase, started_ms);
+";
+
+/// Why a run was interrupted. A run that is held with an outcome has a gone installer and waits
+/// for a check of its host: the reason is what the host shows until then.
+const V6: &str = "
+ALTER TABLE install_runs ADD COLUMN why TEXT;
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and
