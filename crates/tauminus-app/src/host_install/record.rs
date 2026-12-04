@@ -130,7 +130,10 @@ impl HostInstalls {
             let Some(slot) = slots.get_mut(host) else {
                 return false;
             };
-            let taken = slot.pending.iter_mut().find(|p| p.binding == plan.binding);
+            let taken = slot
+                .pending
+                .iter_mut()
+                .find(|p| p.binding == plan.binding && !p.closing);
             let mut record = record;
             let mut rows = Vec::new();
             if let Some(entry) = taken {
@@ -176,6 +179,12 @@ impl HostInstalls {
         }
         let mut record = record;
         match handed {
+            // A check began closing the interruption while the handoff was in flight: it stays
+            // with its own row, whose close is queued, and this run carries nothing.
+            Some(entry) if entry.closing => {
+                entry.handoff = None;
+                record.inherits_since_ms = None;
+            }
             Some(entry) => {
                 entry.run.clone_from(&record.id);
                 entry.record = record.clone();
@@ -198,18 +207,27 @@ impl HostInstalls {
     /// current run's own row, if it carried the entry, stays open as what it is without the
     /// inheritance.
     async fn resolve(&self, host: &HostRef, inventory: &HostInventory, started: u64) {
-        let ack = {
+        let (closing, ack) = {
             let mut slots = locked(&self.slots);
             let Some(slot) = slots.get_mut(host) else {
                 return;
             };
-            let (due, kept): (Vec<_>, Vec<_>) = slot
+            // An entry already being closed waits for its own write: this check adds nothing.
+            let due: Vec<usize> = slot
                 .pending
-                .drain(..)
-                .partition(|p| p.binding == inventory.host_binding && started > p.confirmed_at);
-            slot.pending = kept;
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    !p.closing && p.binding == inventory.host_binding && started > p.confirmed_at
+                })
+                .map(|(i, _)| i)
+                .collect();
             let mut rows = Vec::new();
-            for entry in due {
+            let mut closing = Vec::new();
+            for i in due {
+                slot.pending[i].closing = true;
+                let entry = slot.pending[i].clone();
+                closing.push((entry.run.clone(), entry.since_ms));
                 let current = slot
                     .record
                     .as_ref()
@@ -242,10 +260,30 @@ impl HostInstalls {
                     rows.push(machine::ended_row(entry.record, self.clock.unix_ms()));
                 }
             }
-            (!rows.is_empty()).then(|| self.queue(rows))
+            if rows.is_empty() {
+                return;
+            }
+            (closing, self.queue(rows))
         };
-        if let Some(ack) = ack {
-            let _ = machine::written(ack).await;
+        let closed = machine::written(ack).await.is_ok();
+        // The entries leave the slot only now that the store has the close. A refused close puts
+        // them back to waiting, so the next qualifying check closes them again.
+        let mut slots = locked(&self.slots);
+        let Some(slot) = slots.get_mut(host) else {
+            return;
+        };
+        for (run, since_ms) in closing {
+            let Some(at) = slot.pending.iter().position(|p| p.run == run && p.closing) else {
+                continue;
+            };
+            if closed {
+                slot.pending.remove(at);
+            } else {
+                slot.pending[at].closing = false;
+                if let Some(record) = slot.record.as_mut().filter(|r| r.id == run) {
+                    record.inherits_since_ms = Some(since_ms);
+                }
+            }
         }
     }
 
@@ -314,6 +352,7 @@ impl HostInstalls {
                 confirmed_at: u64::MAX,
                 record: shown,
                 handoff: None,
+                closing: false,
             });
         }
         slot.phase = Phase::Unconfirmed {
@@ -337,6 +376,7 @@ impl HostInstalls {
                 confirmed_at: u64::MAX,
                 record: record.clone(),
                 handoff: None,
+                closing: false,
             });
         }
         slot.step = None;
@@ -377,6 +417,7 @@ impl HostInstalls {
             confirmed_at: 0,
             record,
             handoff: None,
+            closing: false,
         });
     }
 

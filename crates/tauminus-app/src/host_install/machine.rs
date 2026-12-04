@@ -193,6 +193,7 @@ impl HostInstalls {
             confirmed_at: kept.unwrap_or(confirmed_at),
             record: own.clone(),
             handoff: None,
+            closing: false,
         });
         Some(row(
             own,

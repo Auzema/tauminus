@@ -44,11 +44,15 @@ enum Ev {
     StoreFailsNext,
     /// The store refuses the write after the next one.
     StoreFailsSecond,
+    /// The store refuses the next write that closes an interruption.
+    CloseFailsOnce,
+    /// The store refuses the next two writes that close an interruption.
+    CloseFailsTwice,
     /// A claim whose first write is slow: a check in flight completes while it is pending.
     ClaimSlow,
 }
 
-const EVENTS: [Ev; 15] = [
+const EVENTS: [Ev; 17] = [
     Ev::Claim,
     Ev::Retry,
     Ev::Cancel,
@@ -64,6 +68,8 @@ const EVENTS: [Ev; 15] = [
     Ev::StoreFailsNext,
     Ev::StoreFailsSecond,
     Ev::ClaimSlow,
+    Ev::CloseFailsOnce,
+    Ev::CloseFailsTwice,
 ];
 
 async fn settle() {
@@ -126,6 +132,8 @@ struct Sim {
     log: Vec<Ev>,
     /// Bindings with a row that a refused write left behind the memory: their rows may lag.
     ghost: Vec<&'static str>,
+    /// The interruptions the last event resolved: put back if the store refused the close.
+    removed: Vec<Open>,
     /// How many refused writes have been looked at.
     failures_seen: usize,
     /// A refused write left rows that a restart reads differently from the model: the sequence
@@ -158,6 +166,7 @@ impl Sim {
             n: 0,
             log: Vec::new(),
             ghost: Vec::new(),
+            removed: Vec::new(),
             failures_seen: 0,
             diverged: false,
             r,
@@ -209,6 +218,8 @@ impl Sim {
         match ev {
             Ev::Claim | Ev::Retry => self.claim(ev, false).await,
             Ev::ClaimSlow => self.claim(ev, true).await,
+            Ev::CloseFailsOnce => self.r.runs.fail_closes.store(1, Ordering::SeqCst),
+            Ev::CloseFailsTwice => self.r.runs.fail_closes.store(2, Ordering::SeqCst),
             Ev::StoreFailsNext | Ev::StoreFailsSecond => {
                 let ahead = if ev == Ev::StoreFailsNext { 1 } else { 2 };
                 *locked(&self.r.runs.fail_at) =
@@ -278,9 +289,15 @@ impl Sim {
     fn absorb_failures(&mut self) -> bool {
         let failed = locked(&self.r.runs.failed).clone();
         let mut created = false;
-        for (creates, ids) in &failed[self.failures_seen..] {
-            if *creates {
+        for failure in &failed[self.failures_seen..] {
+            let ids = &failure.ids;
+            if failure.creates {
                 created = true;
+                continue;
+            }
+            if failure.closes {
+                // A refused close leaves the interruption pending, in memory and in its row.
+                self.model.open.append(&mut self.removed);
                 continue;
             }
             let rows = self.r.runs.rows();
@@ -306,9 +323,6 @@ impl Sim {
         if ev == Ev::Retry {
             let _ = self.installs.dismiss(&self.r.web);
         }
-        if slow {
-            self.r.runs.hold_batches.store(true, Ordering::SeqCst);
-        }
         // The clock moves backward from one run to the next.
         self.r
             .clock
@@ -326,6 +340,9 @@ impl Sim {
             let gate = Arc::clone(&self.gate);
             self.r.host.on_step(move |_| Reply::Gate(Arc::clone(&gate)));
             self.answers("busy");
+            if slow {
+                self.r.runs.hold_batches.store(true, Ordering::SeqCst);
+            }
             let installs = Arc::clone(&self.installs);
             let events = Arc::clone(&self.r.events);
             let web = self.r.web.clone();
@@ -377,10 +394,19 @@ impl Sim {
     fn apply_check(&mut self, check: &Check) {
         if self.model.now == check.binding {
             self.model.inventory = Some((check.binding, false));
-            self.model.open.retain(|o| {
-                !(o.binding == check.binding && !o.blocked && o.gone_at < check.started_at)
-            });
+            self.resolve_model(check.binding, check.started_at);
         }
+    }
+
+    /// A check of `binding` that began at event `started` resolves what it may.
+    fn resolve_model(&mut self, binding: &'static str, started: usize) {
+        let (due, kept): (Vec<_>, Vec<_>) = self
+            .model
+            .open
+            .drain(..)
+            .partition(|o| o.binding == binding && !o.blocked && o.gone_at < started);
+        self.model.open = kept;
+        self.removed.extend(due);
     }
 
     /// A check that is in the middle of sampling the host, held on its gate.
@@ -429,10 +455,7 @@ impl Sim {
                 .await
                 .unwrap();
             self.model.inventory = Some((to, false));
-            let started = self.n;
-            self.model
-                .open
-                .retain(|o| !(o.binding == to && !o.blocked && o.gone_at < started));
+            self.resolve_model(to, self.n);
         }
     }
 
@@ -457,7 +480,7 @@ impl Sim {
         if self.model.now == hold.binding {
             // The run's own check read the host after the installer was gone.
             self.model.inventory = Some((hold.binding, true));
-            self.model.open.retain(|o| o.binding != hold.binding);
+            self.resolve_model(hold.binding, self.n);
         } else {
             // The host points elsewhere: the check cannot be stored and the run ends interrupted.
             self.model.open.retain(|o| o.binding != hold.binding);
@@ -538,6 +561,8 @@ impl Sim {
             Ev::RepointChecked,
             Ev::StoreFailsNext,
             Ev::StoreFailsSecond,
+            Ev::CloseFailsOnce,
+            Ev::CloseFailsTwice,
         ];
         if self.plannable() {
             events.extend([Ev::Claim, Ev::Retry, Ev::Withdraw, Ev::ClaimSlow]);
@@ -914,6 +939,44 @@ fn a_refused_write_at_each_step_of_the_named_sequences_keeps_the_invariants() {
         // The result recovered for endpoint A is not B's after the host is pointed at B.
         vec![Claim, Cancel, ConfirmStop, Restart, RepointChecked],
         vec![Claim, Cancel, ConfirmStop, Restart, Repoint, Repoint],
+    ];
+    run_all(named);
+}
+
+/// A close the store refused leaves the interruption pending, and the next qualifying check
+/// closes it, with a restart between the refusals or not.
+#[test]
+fn a_refused_close_is_retried_by_the_next_qualifying_check_in_every_named_order() {
+    use Ev::{
+        Cancel, CheckComplete, CheckStart, Claim, CloseFailsOnce, CloseFailsTwice, ConfirmStop,
+        Restart,
+    };
+    let named: Vec<Vec<Ev>> = vec![
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            CloseFailsOnce,
+            CheckStart,
+            CheckComplete,
+            CheckStart,
+            CheckComplete,
+            Restart,
+        ],
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            CloseFailsTwice,
+            CheckStart,
+            CheckComplete,
+            Restart,
+            CheckStart,
+            CheckComplete,
+            CheckStart,
+            CheckComplete,
+            Restart,
+        ],
     ];
     run_all(named);
 }

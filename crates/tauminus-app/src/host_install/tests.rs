@@ -470,6 +470,16 @@ impl InstallEvents for Recorder {
     }
 }
 
+/// A write the store refused.
+#[derive(Clone)]
+pub(super) struct Failure {
+    /// It would have created a row that did not exist.
+    creates: bool,
+    /// It closed an interruption: an ended row for an older run, or a row that stops carrying one.
+    closes: bool,
+    ids: Vec<String>,
+}
+
 /// The durable runs, in memory. `fail_puts` makes every write fail, `fail_open` the read.
 #[derive(Default)]
 pub(super) struct Runs {
@@ -489,7 +499,9 @@ pub(super) struct Runs {
     /// The write (counted from 1) that fails, once.
     fail_at: Mutex<Option<usize>>,
     /// Each write that failed: whether it created a row that did not exist, and the ids in it.
-    failed: Mutex<Vec<(bool, Vec<String>)>>,
+    failed: Mutex<Vec<Failure>>,
+    /// The next writes that close an interruption are refused, this many of them.
+    fail_closes: AtomicUsize,
     /// Called with each run as it is written.
     seen: Mutex<Vec<StoredRun>>,
     /// The runs of each `put_all`, in order: one entry per atomic write.
@@ -506,6 +518,22 @@ impl Runs {
     /// Counts one write and says whether the injected failure is this one.
     fn fails(&self, runs: &[StoredRun]) -> bool {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let stored = locked(&self.rows).clone();
+        let creates = runs
+            .iter()
+            .any(|run| !stored.iter().any(|r| r.record.id == run.record.id));
+        let closes = !creates
+            && runs.iter().any(|run| {
+                let ends = run.phase == RunPhase::Ended
+                    && run.outcome == Some(StoredOutcome::Interrupted)
+                    && run.why.is_none();
+                let drops = run.record.inherits_since_ms.is_none()
+                    && matches!(run.phase, RunPhase::Running | RunPhase::Held)
+                    && stored.iter().any(|r| {
+                        r.record.id == run.record.id && r.record.inherits_since_ms.is_some()
+                    });
+                ends || drops
+            });
         let injected = {
             let mut at = locked(&self.fail_at);
             if *at == Some(call) {
@@ -515,13 +543,17 @@ impl Runs {
                 false
             }
         };
-        if injected || self.fail_puts.load(Ordering::SeqCst) {
-            let stored = locked(&self.rows);
-            let creates = runs
-                .iter()
-                .any(|run| !stored.iter().any(|r| r.record.id == run.record.id));
-            locked(&self.failed)
-                .push((creates, runs.iter().map(|r| r.record.id.clone()).collect()));
+        let close_injected = closes
+            && self
+                .fail_closes
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+        if injected || close_injected || self.fail_puts.load(Ordering::SeqCst) {
+            locked(&self.failed).push(Failure {
+                creates,
+                closes,
+                ids: runs.iter().map(|r| r.record.id.clone()).collect(),
+            });
             return true;
         }
         false

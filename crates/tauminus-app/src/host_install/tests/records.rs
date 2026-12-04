@@ -853,7 +853,8 @@ async fn a_check_that_resolves_the_interruption_before_its_row_lands_is_not_undo
             .unwrap();
     });
     settle().await;
-    assert!(r.installs.status(&r.web).unknown_since_ms.is_none());
+    // The close is not durable yet: the host stays unknown until the store has it.
+    assert!(r.installs.status(&r.web).unknown_since_ms.is_some());
     // The slow row lands now. The close was queued behind it, so it is the last word.
     r.runs.release.notify_one();
     check.await.unwrap();
@@ -1051,4 +1052,35 @@ async fn an_install_on_another_endpoint_has_its_own_result_beside_the_interrupti
     assert_eq!(on_a.phase, PhaseName::Idle);
     assert!(!on_a.ready);
     assert!(on_a.unknown_since_ms.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_close_the_store_refused_is_retried_by_the_next_qualifying_check() {
+    for refused in [1, 2] {
+        let r = rig(FACTS_APT_USER).checked().await;
+        awaiting_a_check(&r).await;
+        // The store refuses the close of the interruption `refused` times.
+        r.runs.fail_closes.store(refused, Ordering::SeqCst);
+        for attempt in 0..refused {
+            r.rescan().await;
+            // The close is not durable: the host is still unknown, in memory and in its row.
+            assert!(
+                r.installs.status(&r.web).unknown_since_ms.is_some(),
+                "{refused} {attempt}"
+            );
+            assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+        }
+        // A restart between the refusals still shows the interruption.
+        let after = restarted(&r);
+        after.recover().await;
+        assert!(after.status(&r.web).unknown_since_ms.is_some());
+        // The next check closes it, and nothing comes back.
+        r.rescan().await;
+        assert!(after.status(&r.web).unknown_since_ms.is_none());
+        assert_eq!(r.runs.rows()[0].phase, RunPhase::Ended);
+        let again = restarted(&r);
+        again.recover().await;
+        assert_eq!(again.status(&r.web).phase, PhaseName::Idle);
+        assert!(again.status(&r.web).unknown_since_ms.is_none());
+    }
 }

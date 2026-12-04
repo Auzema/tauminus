@@ -297,6 +297,10 @@ struct Pending {
     /// acknowledged. Until then the interruption stays with `run`: a write that failed leaves it
     /// where it was, and a check that resolves it meanwhile closes `run`'s row and the retry's.
     handoff: Option<RunRecord>,
+    /// A check resolved it and the close of its row is in the queue. The entry stays, and the
+    /// host stays unknown, until the store acknowledges the close: a refused close puts it back
+    /// to waiting, and the next qualifying check closes it again.
+    closing: bool,
 }
 
 impl Slot {
