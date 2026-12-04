@@ -120,6 +120,28 @@ struct Model {
     results: Vec<&'static str>,
 }
 
+/// What the panel and the dialog derive from a status: whether they say the host is unknown, and
+/// which buttons they offer.
+struct View {
+    /// The Unknown warning, from the pending-check state or from an interrupted result.
+    unknown: bool,
+    /// Retry, offered with a result that can be retried.
+    retry: bool,
+}
+
+fn view(status: &StatusView) -> View {
+    let ended = status.phase == PhaseName::Ended;
+    View {
+        unknown: status.unknown_since_ms.is_some()
+            || (ended
+                && status
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|o| matches!(o.outcome, Outcome::Interrupted(_)))),
+        retry: ended && status.outcome.as_ref().is_some_and(|o| o.retry),
+    }
+}
+
 struct Sim {
     r: Rig,
     installs: Arc<HostInstalls>,
@@ -134,6 +156,8 @@ struct Sim {
     ghost: Vec<&'static str>,
     /// The interruptions the last event resolved: put back if the store refused the close.
     removed: Vec<Open>,
+    /// The endpoints whose interruption the last event closed for good.
+    closed: Vec<&'static str>,
     /// How many refused writes have been looked at.
     failures_seen: usize,
     /// A refused write left rows that a restart reads differently from the model: the sequence
@@ -167,6 +191,7 @@ impl Sim {
             log: Vec::new(),
             ghost: Vec::new(),
             removed: Vec::new(),
+            closed: Vec::new(),
             failures_seen: 0,
             diverged: false,
             r,
@@ -281,6 +306,17 @@ impl Sim {
         }
         self.drain().await;
         self.absorb_failures();
+        self.closed = self.removed.iter().map(|o| o.binding).collect();
+    }
+
+    /// An interruption of the endpoint the host points at is still pending.
+    fn pending_now(&self) -> bool {
+        self.model.open.iter().any(|o| o.binding == self.model.now)
+            || self
+                .model
+                .hold
+                .as_ref()
+                .is_some_and(|h| h.binding == self.model.now && h.stopped)
     }
 
     /// Looks at the writes the store refused since the last look. A refused first write of a run
@@ -584,6 +620,24 @@ impl Sim {
         events
     }
 
+    /// What the panel and the dialog derive from the status the host's endpoint gets.
+    fn check_view(&self, log: &str, status: &StatusView) {
+        let seen = view(status);
+        let pending = self.pending_now();
+        // V1: the Unknown warning is shown if and only if an interruption for the current
+        // endpoint is pending, never from a result that was kept.
+        assert_eq!(seen.unknown, pending, "V1 {log}: {status:?}");
+        // V3: a Retry belongs to a result of the current endpoint.
+        assert!(
+            !seen.retry || self.model.results.contains(&self.model.now),
+            "V3 {log}: {status:?}"
+        );
+        // V4: once a check closed the interruption of an endpoint, no view of it says unknown.
+        if self.closed.contains(&self.model.now) && !pending {
+            assert!(!seen.unknown, "V4 {log}: {status:?}");
+        }
+    }
+
     /// The invariants that hold after every event.
     async fn check_invariants(&self) {
         let log = format!("{:?}", self.log);
@@ -605,6 +659,7 @@ impl Sim {
             "I7 {log}: {status:?} {:?}",
             self.model.results
         );
+        self.check_view(&log, &status);
         let rows = self.r.runs.rows();
         let open_rows = |binding: &str| {
             rows.iter()
@@ -676,6 +731,21 @@ impl Sim {
         copy.reverse_open
             .store(self.n.is_multiple_of(2), Ordering::SeqCst);
         replay.recover().await;
+        if self.ghost.is_empty() {
+            // V4 after a restart: the rows alone say the host is unknown exactly when an
+            // interruption of this endpoint is pending, or a run on it was cut off.
+            let seen = view(&replay.status_now(&self.r.web).await);
+            let cut_off = self
+                .model
+                .hold
+                .as_ref()
+                .is_some_and(|h| h.binding == self.model.now);
+            assert_eq!(
+                seen.unknown,
+                self.pending_now() || cut_off,
+                "V4 replay {log}"
+            );
+        }
         let again = replay.status(&self.r.web);
         let mine = self.installs.status(&self.r.web);
         let held = |s: &StatusView| {

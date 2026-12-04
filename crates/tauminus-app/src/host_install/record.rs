@@ -227,7 +227,7 @@ impl HostInstalls {
             for i in due {
                 slot.pending[i].closing = true;
                 let entry = slot.pending[i].clone();
-                closing.push((entry.run.clone(), entry.since_ms));
+                closing.push((entry.run.clone(), entry.since_ms, entry.binding.clone()));
                 let current = slot
                     .record
                     .as_ref()
@@ -272,12 +272,23 @@ impl HostInstalls {
         let Some(slot) = slots.get_mut(host) else {
             return;
         };
-        for (run, since_ms) in closing {
+        for (run, since_ms, binding) in closing {
             let Some(at) = slot.pending.iter().position(|p| p.run == run && p.closing) else {
                 continue;
             };
             if closed {
                 slot.pending.remove(at);
+                // The result of that interruption said the host was unknown. A check has read
+                // it since, so the slot no longer holds the result: the record of it stays in
+                // its row, and the message comes only from what is still pending.
+                if matches!(
+                    &slot.phase,
+                    Phase::Ended { plan, outcome: Outcome::Interrupted(_) } if plan.as_str() == run
+                ) && slot.result_binding.as_ref() == Some(&binding)
+                {
+                    slot.phase = Phase::Idle;
+                    slot.plan = None;
+                }
             } else {
                 slot.pending[at].closing = false;
                 if let Some(record) = slot.record.as_mut().filter(|r| r.id == run) {

@@ -1084,3 +1084,43 @@ async fn a_close_the_store_refused_is_retried_by_the_next_qualifying_check() {
         assert!(again.status(&r.web).unknown_since_ms.is_none());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_qualifying_check_clears_the_unknown_result_it_closed_with_no_second_restart() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.runs.rows) = vec![stored(&r, "run-a", "b1", 5_000, RunPhase::AwaitingCheck)];
+    let after = restarted(&r);
+    after.recover().await;
+    // Before the check: the result and the warning.
+    let before = after.status_now(&r.web).await;
+    assert_eq!(before.phase, PhaseName::Ended);
+    assert!(before.outcome.is_some() && before.unknown_since_ms.is_some());
+    // A check of the same endpoint reads the runtimes.
+    r.rescan().await;
+    // Right after it, with no other restart: nothing says the host is unknown, and there is no
+    // result to retry. The record of the interruption is only in its row.
+    let now = after.status_now(&r.web).await;
+    assert_eq!(now.phase, PhaseName::Idle);
+    assert!(now.outcome.is_none() && !now.ready && now.plan.is_none());
+    assert_eq!(now.unknown_since_ms, None);
+    assert_eq!(now.interrupted, Vec::new());
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::Ended);
+    // And after a restart again.
+    let again = restarted(&r);
+    again.recover().await;
+    let last = again.status_now(&r.web).await;
+    assert_eq!(last.phase, PhaseName::Idle);
+    assert_eq!(last.unknown_since_ms, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_ended_interrupted_here_loses_its_unknown_result_to_a_qualifying_check() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Ended);
+    r.rescan().await;
+    let status = r.installs.status_now(&r.web).await;
+    assert_eq!(status.phase, PhaseName::Idle);
+    assert!(status.outcome.is_none());
+    assert_eq!(status.unknown_since_ms, None);
+}
