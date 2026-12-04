@@ -81,6 +81,11 @@ export type SessionSpec =
       key: SessionKeyView;
       /** The creation second kept beside the key. */
       witness: number;
+      /**
+       * Restored from a tab the person had detached: it opens nothing and
+       * shows the tab detached, until they attach it.
+       */
+      detached?: boolean;
       project?: string;
       control?: number;
       window?: number;

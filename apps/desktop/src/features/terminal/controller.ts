@@ -209,6 +209,7 @@ export class TerminalController {
   readonly #reattach: (() => void) | undefined;
   readonly #retryByKey: (() => boolean) | undefined;
   readonly #mayReattach: (() => boolean) | undefined;
+  readonly #specChanged: (() => void) | undefined;
   /** Settles once this terminal's session is closed; at once when it had none. */
   closed: Promise<void> = Promise.resolve();
   #openGate: Promise<unknown> | undefined;
@@ -388,6 +389,12 @@ export class TerminalController {
        * the session detached on purpose.
        */
       mayReattach?: () => boolean;
+      /**
+       * Called when the spec this terminal opens changes by itself, as when a
+       * created session becomes an attach of its key: what is kept of the
+       * pane changes with it, though no tab or pane did.
+       */
+      specChanged?: () => void;
       /** Files hosts send with `sz`, or take with `rz`. */
       zmodem?: ZmodemHub;
       /** The Terminal settings for this pane's host; the shipped values without it. */
@@ -420,6 +427,7 @@ export class TerminalController {
     this.#reattach = options.reattach;
     this.#retryByKey = options.retryByKey;
     this.#mayReattach = options.mayReattach;
+    this.#specChanged = options.specChanged;
     this.#openLink = options.openLink;
     this.#mac = options.mac ?? false;
     this.#webglRetired =
@@ -716,6 +724,7 @@ export class TerminalController {
         witness: info.witness,
         ...(spec.project === undefined ? {} : { project: spec.project }),
       };
+      this.#specChanged?.();
     }
     this.#runtime?.attached(info);
   }
@@ -736,6 +745,7 @@ export class TerminalController {
       witness: info.witness,
       ...(spec.project === undefined ? {} : { project: spec.project }),
     };
+    this.#specChanged?.();
   }
 
   /**
@@ -1723,6 +1733,13 @@ export class TerminalController {
   }
 
   #open(): void {
+    // Restored from a tab the person had detached: nothing attaches, and the
+    // pane shows it so, as it did when they detached it. The explicit attach
+    // replaces this pane with one that opens the key.
+    if (this.#spec.kind === "runtime" && this.#spec.detached === true) {
+      this.#setStatus({ kind: "exited", code: null });
+      return;
+    }
     // A create keeps one token for all its tries.
     if (this.#spec.kind === "runtime-new" && this.#spec.token === undefined) {
       this.#spec = { ...this.#spec, token: creationToken() };

@@ -17,6 +17,7 @@ import {
   fakeRuntimeControls,
 } from "@/ipc/fake-runtime.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import type { SessionKeyView } from "@/ipc/index.ts";
 import "@/app/styles.css";
@@ -1192,6 +1193,26 @@ describe("a new terminal", () => {
     const controller = app.workspace.terminal(app.workspace.activeTab!.focused)!;
     await waitFor(() => expect(controller.spec.kind).toBe("runtime"));
     expect(controller.spec).toMatchObject({ key: { runtimeId: expect.stringMatching(/^\$/u) } });
+  });
+  it("is kept by its key as soon as it is made, with no other change to the tabs", async () => {
+    const { app, host } = await setup({ defaultRuntime: () => "tmux" });
+    const store = fakeWorkspace();
+    await app.restoreWorkspace(store);
+    await settle();
+    app.connectHost(host);
+    const controller = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    await waitFor(() => expect(controller().spec.kind).toBe("runtime"));
+    const tabs = app.workspace.getSnapshot().tabs.length;
+    // Nothing else changes: quitting now must keep the session, not a
+    // placeholder from before it existed.
+    await settle();
+    await settle();
+    const saved = store.saved!;
+    expect(saved.tabs).toHaveLength(tabs);
+    expect(saved.tabs.at(-1)!.tree).toMatchObject({
+      kind: "pane",
+      launch: { kind: "session", runtimeId: expect.stringMatching(/^\$/u) },
+    });
   });
 });
 

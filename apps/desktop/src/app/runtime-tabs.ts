@@ -139,6 +139,11 @@ export class RuntimeTabs {
   #adopting: Record | undefined;
   /** The panes of the workspace when a session was last put in order. */
   #lastPaneCount = 0;
+  /**
+   * Called when what is kept of a tab changes with no change to its panes:
+   * the person detached it, or attached it again.
+   */
+  onKeptChange: (() => void) | undefined;
 
   constructor(host: RuntimeTabsHost) {
     this.#host = host;
@@ -218,7 +223,13 @@ export class RuntimeTabs {
       active: undefined,
       shown: new Map(),
       ended: false,
+      ...(spec.detached === true ? { detached: true } : {}),
     });
+  }
+
+  /** Whether the person detached the session this pane belongs to. O(K). */
+  isDetached(paneId: PaneId): boolean {
+    return this.#recordOf(paneId)?.detached === true;
   }
 
   /** What a pane that opens a session hears. */
@@ -283,6 +294,7 @@ export class RuntimeTabs {
     record.witness = info.witness;
     record.primary = paneId;
     record.ended = false;
+    if (record.detached === true) this.onKeptChange?.();
     record.detached = false;
     record.path = info.path;
     if (info.path === "control") {
@@ -520,6 +532,7 @@ export class RuntimeTabs {
     const client = this.#host.client;
     if (!record || record.control === undefined || !client) return undefined;
     record.detached = true;
+    this.onKeptChange?.();
     return client.detach(record.control);
   }
 
@@ -545,6 +558,7 @@ export class RuntimeTabs {
     const record = this.#recordOf(paneId);
     if (!record?.detached) return;
     record.detached = false;
+    this.onKeptChange?.();
     this.reattach(paneId);
   }
 
@@ -571,6 +585,7 @@ export class RuntimeTabs {
     const record = this.#recordOf(paneId);
     if (!record || record.control !== undefined) return false;
     // Try again on a detached session is the explicit attach.
+    if (record.detached === true) this.onKeptChange?.();
     record.detached = false;
     this.reattach(paneId);
     return record.reattaching !== undefined;

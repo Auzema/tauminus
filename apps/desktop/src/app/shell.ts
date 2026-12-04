@@ -283,6 +283,8 @@ export class AppShell {
   readonly broadcast = new Broadcast();
   /** Stops saving the open tabs, once restoring started it. */
   #stopSaving: (() => void) | undefined;
+  /** Tells the saver that what is kept of a pane changed by itself. */
+  #specChanged: (() => void) | undefined;
   /** The saved workspace held for Restore session, and the tab launch opened instead. */
   #heldWorkspace: HeldWorkspace | undefined;
   /** What launch did with the saved workspace, for Start and the first-launch hint. */
@@ -571,6 +573,7 @@ export class AppShell {
             : {}),
           mac: this.platform === "mac",
           ...(this.zmodem ? { zmodem: this.zmodem } : {}),
+          specChanged: () => this.#specChanged?.(),
           ...(spec?.kind === "runtime"
             ? { mayReattach: () => this.runtimeTabs.mayReattach(paneId) }
             : {}),
@@ -1955,6 +1958,7 @@ export class AppShell {
               label: host.label,
               key: { instance: launch.instance, runtimeId: launch.runtimeId },
               witness: launch.witness ?? 0,
+              ...(launch.detached === true ? { detached: true } : {}),
               ...(placement.host === host.id && placement.project !== null
                 ? { project: placement.project }
                 : {}),
@@ -2071,9 +2075,20 @@ export class AppShell {
     this.#stopSaving?.();
     this.#stopSaving = undefined;
     const saver = new WorkspaceSaver(client, () =>
-      workspaceSpecOf(this.workspace.getSnapshot(), (pane) => this.workspace.terminal(pane)?.spec),
+      workspaceSpecOf(
+        this.workspace.getSnapshot(),
+        (pane) => this.workspace.terminal(pane)?.spec,
+        (pane) => this.runtimeTabs.isDetached(pane),
+      ),
     );
-    this.#stopSaving = this.workspace.subscribe(() => saver.changed());
+    const stop = this.workspace.subscribe(() => saver.changed());
+    this.#specChanged = () => saver.changed();
+    this.runtimeTabs.onKeptChange = this.#specChanged;
+    this.#stopSaving = () => {
+      stop();
+      this.#specChanged = undefined;
+      this.runtimeTabs.onKeptChange = undefined;
+    };
     saver.changed();
     // A change still on its way when the window closes reaches the backend
     // before its last write.

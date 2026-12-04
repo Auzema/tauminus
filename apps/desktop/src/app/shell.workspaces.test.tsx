@@ -8,13 +8,13 @@ import { Root } from "@/app/Root.tsx";
 import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
 import { restoreNote, restoreUnavailable } from "@/features/start/start-store.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
-import { fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
+import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeSync } from "@/ipc/fake-sync.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
-import type { SessionClient, WorkspacesClient } from "@/ipc/index.ts";
+import type { RuntimeClient, SessionClient, WorkspacesClient } from "@/ipc/index.ts";
 import "@/app/styles.css";
 
 import { AppShell } from "./shell.ts";
@@ -24,9 +24,14 @@ afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
-function shell(hosts = fakeHosts(), sessions: SessionClient = fakeSessions): AppShell {
+function shell(
+  hosts = fakeHosts(),
+  sessions: SessionClient = fakeSessions,
+  runtime?: RuntimeClient,
+): AppShell {
   const made = new AppShell({
     sessions,
+    ...(runtime ? { runtime } : {}),
     hosts,
     vault: fakeVault(),
     snippets: fakeSnippets(() => []),
@@ -93,6 +98,8 @@ function row(id: string, kind: string | null) {
     tree: { kind: "pane", launch: { kind: "local" } },
   };
 }
+
+const attaches = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("attach"));
 
 describe("AppShell restore outcome", () => {
   it("opens a Home terminal and keeps Restore available when the only saved tab is unreadable", async () => {
@@ -495,6 +502,53 @@ describe("AppShell workspaces", () => {
       expect(fakeRuntimeControls.commands().slice(before.length)).toContain("attach $0"),
     );
     expect(fakeRuntimeControls.commands().join("\n")).not.toContain("create");
+  });
+
+  it("restores a tab the person detached as detached, and attaches nothing until they do", async () => {
+    fakeRuntimeControls.reset();
+    const hosts = fakeHosts();
+    await hosts.saveHost({ label: "work", address: "reconnect.test" });
+    const store = fakeWorkspace();
+    const first = shell(hosts, fakeSessions, fakeRuntimeClient);
+    await first.restoreWorkspace(store);
+    await render(<Root shell={first} />);
+    const { id } = first.hosts.getSnapshot().view.hosts[0]!;
+    first.attachRuntimeSession(
+      id,
+      { instance: fakeRuntimeControls.instance(id), runtimeId: "$0" },
+      1_700_000_100,
+    );
+    await vi.waitFor(() => expect(first.workspace.paneCount).toBe(3));
+    await vi.waitFor(() => expect(first.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    first.commands.run("tmux.detach");
+    await vi.waitFor(() => expect(first.focusedDetached()).toBe(true));
+    await vi.waitFor(() =>
+      expect(store.saved!.tabs.at(-1)!.tree).toMatchObject({
+        kind: "pane",
+        launch: { kind: "session", runtimeId: "$0", detached: true },
+      }),
+    );
+    first.dispose();
+    const before = attaches().length;
+
+    // The app starts again: the tab is detached, and nothing attaches.
+    const fresh = shell(hosts, fakeSessions, fakeRuntimeClient);
+    await fresh.restoreWorkspace(store);
+    await render(<Root shell={fresh} />);
+    await vi.waitFor(() => expect(fresh.focusedDetached()).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(attaches()).toHaveLength(before);
+    const tab = fresh.workspace.activeTab!;
+    expect(fresh.workspace.terminal(tab.focused)!.getStatus().kind).toBe("exited");
+    // It keeps being saved as detached.
+    expect(store.saved!.tabs.at(-1)!.tree).toMatchObject({ launch: { detached: true } });
+    // The person attaches it: the same key, and the bit is gone.
+    fresh.commands.run("tmux.attachAgain");
+    await vi.waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    await vi.waitFor(() => expect(fresh.focusedDetached()).toBe(false));
+    await vi.waitFor(() =>
+      expect(store.saved!.tabs.at(-1)!.tree).not.toMatchObject({ launch: { detached: true } }),
+    );
   });
 
   it("keeps the tab of a session whose server restarted, with the cause and New session", async () => {

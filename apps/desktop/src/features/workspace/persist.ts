@@ -16,14 +16,14 @@ import type {
   WorkspacesClient,
 } from "@/ipc/index.ts";
 
-import { type LayoutNode, type PaneId, type Template, paneIds } from "./layout.ts";
+import type { LayoutNode, PaneId, Template } from "./layout.ts";
 import type { WorkspaceSnapshot } from "./workspace.ts";
 
 /** What a pane opened over a typed-in connection is called once kept. */
 export const NOT_SAVED_LABEL = "SSH connection typed in by hand";
 
 /** How a pane was launched, as the backend keeps it. O(1). */
-export function launchOf(spec: SessionSpec | undefined): PaneLaunchSpec {
+export function launchOf(spec: SessionSpec | undefined, detached = false): PaneLaunchSpec {
   switch (spec?.kind) {
     case undefined:
     case "local":
@@ -41,6 +41,7 @@ export function launchOf(spec: SessionSpec | undefined): PaneLaunchSpec {
         instance: spec.key.instance,
         runtimeId: spec.key.runtimeId,
         witness: spec.witness,
+        ...(detached ? { detached: true } : {}),
       };
     case "runtime-new":
       // Nothing was created yet, and restoring never creates.
@@ -56,13 +57,45 @@ export function launchOf(spec: SessionSpec | undefined): PaneLaunchSpec {
   }
 }
 
-function treeOf(root: LayoutNode, launch: (pane: PaneId) => PaneLaunchSpec): PaneTreeSpec {
-  if (root.kind === "pane") return { kind: "pane", launch: launch(root.id) };
+/** The session a pane belongs to, as one text, or `undefined` for any other pane. */
+function sessionOf(spec: SessionSpec | undefined): string | undefined {
+  return spec?.kind === "runtime"
+    ? `${spec.hostId}\u0000${spec.key.instance}\u0000${spec.key.runtimeId}`
+    : undefined;
+}
+
+/**
+ * The tree of panes as kept. The panes that show windows of one session are
+ * kept as one, the first, since a restore attaches the key and the host says
+ * which windows it has. Every other pane stays where it is, and a split left
+ * with one child is that child. O(P).
+ */
+function treeOf(
+  root: LayoutNode,
+  launch: (pane: PaneId) => PaneLaunchSpec,
+  session: (pane: PaneId) => string | undefined,
+  seen: Set<string>,
+): PaneTreeSpec | undefined {
+  if (root.kind === "pane") {
+    const key = session(root.id);
+    if (key !== undefined) {
+      if (seen.has(key)) return undefined;
+      seen.add(key);
+    }
+    return { kind: "pane", launch: launch(root.id) };
+  }
+  const kept = root.children.flatMap((child, index) => {
+    const tree = treeOf(child, launch, session, seen);
+    return tree ? [{ tree, size: root.sizes[index] ?? 1 }] : [];
+  });
+  if (kept.length === 0) return undefined;
+  const [only] = kept;
+  if (kept.length === 1 && only) return only.tree;
   return {
     kind: "split",
     direction: root.direction,
-    sizes: [...root.sizes],
-    children: root.children.map((child) => treeOf(child, launch)),
+    sizes: kept.map((k) => k.size),
+    children: kept.map((k) => k.tree),
   };
 }
 
@@ -75,11 +108,10 @@ function treeOf(root: LayoutNode, launch: (pane: PaneId) => PaneLaunchSpec): Pan
 export function workspaceSpecOf(
   snapshot: WorkspaceSnapshot,
   specOf: (pane: PaneId) => SessionSpec | undefined,
+  detachedOf: (pane: PaneId) => boolean = () => false,
 ): WorkspaceSpec {
   return {
     tabs: snapshot.tabs.map((tab) => {
-      const panes = paneIds(tab.root);
-      const session = panes.map((pane) => specOf(pane)).find((spec) => spec?.kind === "runtime");
       return {
         id: tab.id,
         // Only a name the user gave is kept. A tab without one is named by
@@ -89,9 +121,12 @@ export function workspaceSpecOf(
         projectId: tab.project,
         kind: tab.kind,
         folder: null,
-        tree: session
-          ? ({ kind: "pane", launch: launchOf(session) } satisfies PaneTreeSpec)
-          : treeOf(tab.root, (pane) => launchOf(specOf(pane))),
+        tree: treeOf(
+          tab.root,
+          (pane) => launchOf(specOf(pane), detachedOf(pane)),
+          (pane) => sessionOf(specOf(pane)),
+          new Set(),
+        ) ?? { kind: "pane", launch: { kind: "local" } },
       };
     }),
     activeTab: snapshot.tabs.some((tab) => tab.id === snapshot.activeTabId)

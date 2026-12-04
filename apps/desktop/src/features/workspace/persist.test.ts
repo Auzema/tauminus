@@ -215,4 +215,97 @@ describe("a persistent session in a saved tab", () => {
       launch: expect.objectContaining({ kind: "session", runtimeId: "$3" }),
     });
   });
+  it("keeps the other panes of a tab beside the one pane of the session", () => {
+    const tree = {
+      kind: "split" as const,
+      id: "s1",
+      direction: "row" as const,
+      sizes: [1, 2, 3],
+      children: [pane("p1"), pane("p2"), pane("p3")],
+    };
+    const specs = new Map<string, SessionSpec>([
+      ["p1", { ...attach, control: 1, window: 0, pane: 1 }],
+      ["p2", { kind: "local", project: "home" }],
+      ["p3", { ...attach, control: 1, window: 1, pane: 2 }],
+    ]);
+    const saved = workspaceSpecOf(
+      {
+        tabs: [
+          { id: "t1", host: null, project: "home", kind: "terminal", root: tree, focused: "p1" },
+        ],
+        activeTabId: "t1",
+      },
+      (id) => specs.get(id),
+    );
+    // The session once, the local pane kept, and the shares of what is left.
+    const kept = saved.tabs[0]?.tree;
+    expect(kept).toMatchObject({
+      kind: "split",
+      direction: "row",
+      sizes: [1, 2],
+      children: [
+        { kind: "pane", launch: { kind: "session", runtimeId: "$3" } },
+        { kind: "pane", launch: { kind: "local" } },
+      ],
+    });
+    // Restored, the same two panes come back.
+    const back = templateOf(kept!, (launch) =>
+      launch.kind === "local" ? { kind: "local", project: "home" } : attach,
+    );
+    expect(back).toMatchObject({
+      kind: "split",
+      children: [{ spec: { kind: "runtime" } }, { spec: { kind: "local" } }],
+    });
+  });
+
+  it("keeps two different sessions of one tab, each once", () => {
+    const other = { ...attach, key: { instance: key.instance, runtimeId: "$4" } };
+    const tree = {
+      kind: "split" as const,
+      id: "s1",
+      direction: "column" as const,
+      sizes: [1, 1, 1, 1],
+      children: [pane("p1"), pane("p2"), pane("p3"), pane("p4")],
+    };
+    const specs = new Map<string, SessionSpec>([
+      ["p1", { ...attach, control: 1, window: 0, pane: 1 }],
+      ["p2", { ...other, control: 2, window: 0, pane: 1 }],
+      ["p3", { ...attach, control: 1, window: 1, pane: 2 }],
+      ["p4", { ...other, control: 2, window: 1, pane: 2 }],
+    ]);
+    const saved = workspaceSpecOf(
+      {
+        tabs: [
+          { id: "t1", host: null, project: "home", kind: "terminal", root: tree, focused: "p1" },
+        ],
+        activeTabId: "t1",
+      },
+      (id) => specs.get(id),
+    );
+    expect(saved.tabs[0]?.tree).toMatchObject({
+      kind: "split",
+      sizes: [1, 1],
+      children: [
+        { kind: "pane", launch: { kind: "session", runtimeId: "$3" } },
+        { kind: "pane", launch: { kind: "session", runtimeId: "$4" } },
+      ],
+    });
+  });
+
+  it("keeps the person's detach, and a session that was not detached writes nothing extra", () => {
+    expect(launchOf(attach, true)).toMatchObject({ kind: "session", detached: true });
+    expect(launchOf(attach, false)).not.toHaveProperty("detached");
+    const tree = pane("p1");
+    const saved = workspaceSpecOf(
+      {
+        tabs: [
+          { id: "t1", host: null, project: "home", kind: "terminal", root: tree, focused: "p1" },
+        ],
+        activeTabId: "t1",
+      },
+      () => attach,
+      () => true,
+    );
+    expect(saved.tabs[0]?.tree).toMatchObject({ kind: "pane", launch: { detached: true } });
+  });
 });
