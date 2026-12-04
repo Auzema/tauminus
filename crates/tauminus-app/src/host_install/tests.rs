@@ -58,6 +58,8 @@ struct Host {
     on_facts: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The fake spawns the command before it looks at a stop request, as the local adapter does.
     spawn_first: AtomicBool,
+    /// The fake reports a stop as confirmed, as an adapter that saw the exit does.
+    confirm_stops: AtomicBool,
     /// Runs while the runtimes group of a check is answered.
     on_runtimes: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -74,6 +76,7 @@ impl Host {
             on_facts: Mutex::new(None),
             on_runtimes: Mutex::new(None),
             spawn_first: AtomicBool::new(false),
+            confirm_stops: AtomicBool::new(false),
         })
     }
 
@@ -269,7 +272,9 @@ impl HostExec for Host {
             };
             tokio::select! {
                 biased;
-                () = stopped => Ok(crate::ports::Run::Stopped { confirmed: false }),
+                () = stopped => Ok(crate::ports::Run::Stopped {
+                    confirmed: self.confirm_stops.load(Ordering::SeqCst),
+                }),
                 done = self.answer(request, Some(sink)) => done.map(crate::ports::Run::Finished),
             }
         })
@@ -357,11 +362,27 @@ impl InventoryStore for Memory {
     }
 }
 
-struct Bind(Mutex<Option<String>>);
+struct Bind(
+    Mutex<Option<String>>,
+    /// Runs while the binding of a host is looked up, as an edit that lands during the await.
+    Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+);
+
+impl Bind {
+    fn during_lookup(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *locked(&self.1) = Some(Arc::new(hook));
+    }
+}
 
 impl HostBindings for Bind {
     fn current<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<Option<String>, String>> {
-        Box::pin(async { Ok(locked(&self.0).clone()) })
+        Box::pin(async {
+            let hook = locked(&self.1).clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+            Ok(locked(&self.0).clone())
+        })
     }
 }
 
@@ -416,7 +437,7 @@ fn rig(facts: &str) -> Rig {
     });
     let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
     let store = Arc::new(Memory::default());
-    let bind = Arc::new(Bind(Mutex::new(Some("b1".into()))));
+    let bind = Arc::new(Bind(Mutex::new(Some("b1".into())), Mutex::new(None)));
     let preflight = Arc::new(Preflight::new(
         Arc::clone(&host) as Arc<dyn HostExec>,
         Arc::clone(&store) as Arc<dyn InventoryStore>,

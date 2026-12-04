@@ -25,15 +25,38 @@ pub(super) fn script() -> String {
         r#"set -u
 export LC_ALL=C
 rec() {{ printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }}
-owned() {{
+# Whether the package database owns the file AND the file is what the package shipped. The
+# database looks a path up, so it still names the package after an admin replaced the file:
+# every manager's own verification (a checksum compare) must also pass, or the copy counts as
+# manual. A manager with no verification here (MacPorts) never proves it.
+modified_in() {{ awk -v p="$1" '$NF == p {{ found = 1 }} END {{ exit !found }}'; }}
+classify() {{
   p=$1
-  if command -v dpkg >/dev/null 2>&1 && dpkg -S "$p" >/dev/null 2>&1; then return 0; fi
-  if command -v rpm >/dev/null 2>&1 && rpm -qf "$p" >/dev/null 2>&1; then return 0; fi
-  if command -v apk >/dev/null 2>&1 && apk info -W "$p" 2>/dev/null | grep -q 'is owned by'; then return 0; fi
-  if command -v pacman >/dev/null 2>&1 && pacman -Qo "$p" >/dev/null 2>&1; then return 0; fi
-  if command -v pkg >/dev/null 2>&1 && pkg which "$p" >/dev/null 2>&1; then return 0; fi
-  if command -v port >/dev/null 2>&1 && port provides "$p" 2>/dev/null | grep -q 'is provided by'; then return 0; fi
-  return 1
+  if command -v dpkg >/dev/null 2>&1 && dpkg -S "$p" >/dev/null 2>&1; then
+    pkg=$(dpkg -S "$p" 2>/dev/null | head -n 1 | cut -d: -f1)
+    if [ -n "$pkg" ] && ! dpkg --verify "$pkg" 2>/dev/null | modified_in "$p"; then echo owned; else echo manual; fi
+    return
+  fi
+  if command -v rpm >/dev/null 2>&1 && rpm -qf "$p" >/dev/null 2>&1; then
+    if rpm -Vf "$p" 2>/dev/null | modified_in "$p"; then echo manual; else echo owned; fi
+    return
+  fi
+  if command -v apk >/dev/null 2>&1 && apk info -W "$p" 2>/dev/null | grep -q 'is owned by'; then
+    pkg=$(apk info -W "$p" 2>/dev/null | sed -n 's/.* is owned by //p' | head -n 1 | sed 's/-[0-9][^-]*-r[0-9]*$//')
+    if [ -n "$pkg" ] && apk verify "$pkg" >/dev/null 2>&1; then echo owned; else echo manual; fi
+    return
+  fi
+  if command -v pacman >/dev/null 2>&1 && pacman -Qo "$p" >/dev/null 2>&1; then
+    pkg=$(pacman -Qoq "$p" 2>/dev/null | head -n 1)
+    if [ -n "$pkg" ] && pacman -Qkk "$pkg" >/dev/null 2>&1; then echo owned; else echo manual; fi
+    return
+  fi
+  if command -v pkg >/dev/null 2>&1 && pkg which "$p" >/dev/null 2>&1; then
+    pkg=$(pkg which -q "$p" 2>/dev/null | head -n 1)
+    if [ -n "$pkg" ] && pkg check -s "$pkg" >/dev/null 2>&1; then echo owned; else echo manual; fi
+    return
+  fi
+  echo manual
 }}
 rec uid "$(id -u)" ''
 rec user "$(id -un)" ''
@@ -52,7 +75,7 @@ for p in "$(command -v tmux 2>/dev/null)" {TMUX_PLACES}; do
   [ -f "$p" ] && [ -x "$p" ] || continue
   case "$seen" in *" $p "*) continue;; esac
   seen="$seen$p "
-  if owned "$p"; then rec tmux "$p" owned; else rec tmux "$p" manual; fi
+  rec tmux "$p" "$(classify "$p")"
 done
 "#
     )
@@ -77,6 +100,8 @@ pub(super) enum Sudo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TmuxCopy {
     pub(super) path: String,
+    /// The package database owns the file and the manager's checksum compare passes. A file the
+    /// database names but that no longer matches the package counts as not owned.
     pub(super) owned: bool,
 }
 
@@ -321,7 +346,11 @@ pub(super) fn idle_script() -> String {
     names.extend(["apt", "dpkg", "rpm"]);
     format!(
         r"export LC_ALL=C
-if ! ps -A -o comm= >/dev/null 2>&1; then echo unknown; exit 0; fi
+if ! ps -A -o pid= >/dev/null 2>&1; then echo unknown; exit 0; fi
+# A listing that cannot see other users' processes (hidepid, a restricted view) proves nothing
+# about a root-owned package manager. Process 1 belongs to root: when it is not listed, the
+# answer is unknown.
+if ! ps -A -o pid= 2>/dev/null | grep -q -x -E ' *1'; then echo unknown; exit 0; fi
 if ps -A -o comm= 2>/dev/null | awk -F/ '{{print $NF}}' | grep -q -x -E '{}'; then echo busy; else echo idle; fi
 ",
         names.join("|")
@@ -583,5 +612,167 @@ mod tests {
             decide(&host, InstallRuntime::HerdrCore, false).unwrap_err(),
             Refusal::HerdrUnsupported
         );
+    }
+
+    /// Runs the real scripts against stub programs, with only the stubs and a few plain tools
+    /// on `PATH`. Nothing here reads or changes the machine's own package database.
+    #[cfg(unix)]
+    struct Sandbox {
+        dir: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Sandbox {
+        fn new(name: &str) -> Self {
+            use std::os::unix::fs::symlink;
+            let dir =
+                std::env::temp_dir().join(format!("tauminus-facts-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            std::fs::create_dir_all(dir.join("home")).unwrap();
+            for tool in ["id", "uname", "grep", "awk", "cut", "sed", "head"] {
+                let found = ["/usr/bin", "/bin"]
+                    .iter()
+                    .map(|d| std::path::Path::new(d).join(tool))
+                    .find(|p| p.exists())
+                    .unwrap_or_else(|| panic!("{tool} is missing on this machine"));
+                symlink(found, dir.join("bin").join(tool)).unwrap();
+            }
+            Self { dir }
+        }
+
+        fn stub(&self, name: &str, body: &str) -> String {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.dir.join("bin").join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_str().unwrap().to_owned()
+        }
+
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a test runs a fixed script once, with no async runtime to block"
+        )]
+        fn run(&self, script: &str) -> String {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env_clear()
+                .env("PATH", self.dir.join("bin"))
+                .env("HOME", self.dir.join("home"))
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// The stub of each manager, claiming the path: `modified` makes its own verification say
+    /// the file no longer matches the package.
+    #[cfg(unix)]
+    fn claiming_stub(manager: &str, path: &str, modified: bool) -> String {
+        let bad = if modified { "1" } else { "0" };
+        match manager {
+            "dpkg" => format!(
+                "case \"$1\" in -S) echo \"tmux: $2\";; --verify) [ {bad} = 1 ] && echo \"??5?????? {path}\";; esac; exit 0"
+            ),
+            "rpm" => format!(
+                "case \"$1\" in -qf) exit 0;; -Vf) [ {bad} = 1 ] && echo \"S.5....T.    {path}\";; esac; exit 0"
+            ),
+            "apk" => format!(
+                "case \"$1\" in info) echo \"$3 is owned by tmux-3.3a-r0\";; verify) exit {bad};; esac; exit 0"
+            ),
+            "pacman" => format!(
+                "case \"$1\" in -Qo) echo \"$2 is owned by tmux 3.3\";; -Qoq) echo tmux;; -Qkk) exit {bad};; esac; exit 0"
+            ),
+            "pkg" => format!(
+                "case \"$1\" in which) if [ \"$2\" = -q ]; then echo tmux-3.3a; else echo \"$2 was installed by package tmux-3.3a\"; fi;; check) exit {bad};; esac; exit 0"
+            ),
+            "port" => "case \"$1\" in provides) echo \"$2 is provided by: tmux\";; esac; exit 0"
+                .to_owned(),
+            other => panic!("{other}"),
+        }
+    }
+
+    #[cfg(unix)]
+    fn tmux_record(box_: &Sandbox, manager: &str, modified: bool) -> (Option<HostFacts>, String) {
+        let tmux = box_.stub("tmux", "exit 0");
+        box_.stub(manager, &claiming_stub(manager, &tmux, modified));
+        let output = box_.run(&script());
+        let record = output
+            .lines()
+            .find(|l| l.starts_with("tmux\t") && l.contains(&tmux))
+            .unwrap_or_else(|| panic!("no tmux record in {output:?}"))
+            .rsplit('\t')
+            .next()
+            .unwrap()
+            .to_owned();
+        (parse(output.as_bytes()), record)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_package_path_the_database_claims_is_owned_only_while_its_checksum_matches() {
+        // Every manager the code supports, with a clean file and with a replaced one.
+        for manager in ["dpkg", "rpm", "apk", "pacman", "pkg", "port"] {
+            let clean = Sandbox::new(&format!("{manager}-clean"));
+            let (_, record) = tmux_record(&clean, manager, false);
+            // MacPorts has no checksum compare here, so it never proves ownership.
+            let want = if manager == "port" { "manual" } else { "owned" };
+            assert_eq!(record, want, "{manager} clean");
+            let replaced = Sandbox::new(&format!("{manager}-replaced"));
+            let (_, record) = tmux_record(&replaced, manager, true);
+            assert_eq!(record, "manual", "{manager} replaced");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manually_replaced_package_path_is_never_offered_a_repair_with_a_stale_inventory() {
+        for manager in ["dpkg", "rpm", "apk", "pacman", "pkg", "port"] {
+            let replaced = Sandbox::new(&format!("{manager}-stale"));
+            let (facts, _) = tmux_record(&replaced, manager, true);
+            let facts = facts.unwrap_or_else(|| panic!("{manager}: the read did not parse"));
+            // The inventory does not list a tmux (`known` false): this is the stale case.
+            assert_eq!(
+                decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
+                Refusal::ManagedOutside,
+                "{manager}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_check_without_sight_of_the_privileged_process_reads_unknown() {
+        // A listing as under hidepid=2: the caller's own processes only, no process 1.
+        let hidden = Sandbox::new("ps-hidden");
+        hidden.stub(
+            "ps",
+            "case \"$*\" in *pid=*) printf '  500\\n  501\\n';; *comm=*) printf 'bash\\nps\\n';; esac",
+        );
+        let answer = hidden.run(&idle_script());
+        assert_eq!(parse_idle(answer.as_bytes()), None, "{answer:?}");
+        assert_eq!(answer.trim(), "unknown");
+        // A listing that shows process 1 and a running manager reads busy; without one, idle.
+        for (listing, want) in [("apt-get", "busy"), ("bash", "idle")] {
+            let seen = Sandbox::new(&format!("ps-{want}"));
+            seen.stub(
+                "ps",
+                &format!(
+                    "case \"$*\" in *pid=*) printf '    1\\n  500\\n';; *comm=*) printf 'init\\n{listing}\\n';; esac"
+                ),
+            );
+            assert_eq!(seen.run(&idle_script()).trim(), want);
+        }
+        // No `ps` at all is unknown too.
+        let none = Sandbox::new("ps-none");
+        assert_eq!(none.run(&idle_script()).trim(), "unknown");
     }
 }

@@ -186,14 +186,16 @@ impl HostInstalls {
     }
 
     /// The checks right before a command is sent, read now and decided by [`decide_dispatch`].
-    /// The claim is read last and under the slot lock; the command is sent by the caller in the
-    /// next statement, with no await between.
+    /// Every await comes first and the guard is the last of them: the binding, then the guard,
+    /// then the claim under the slot lock. The command is sent by the caller in the next
+    /// statements, with no await in between, so the guard decided on is the last one read
+    /// before the send.
     async fn gate(&self, host: &HostRef, plan: &InstallPlan) -> Gate {
-        let guard = self.read_guard(host).await.ok();
         let binding_current = self
             .preflight
             .binding_is_current(host, plan.binding.as_deref())
             .await;
+        let guard = self.read_guard(host).await.ok();
         let claimed = self.is_claimed(host, &plan.id);
         decide_dispatch(plan, guard.as_ref(), binding_current, claimed)
     }

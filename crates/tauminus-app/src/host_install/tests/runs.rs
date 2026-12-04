@@ -448,3 +448,33 @@ async fn a_cancel_while_the_claim_reads_the_host_runs_nothing() {
     );
     assert_eq!(r.host.steps_run().len(), 0);
 }
+
+#[tokio::test]
+async fn a_policy_only_edit_while_the_binding_check_is_pending_stops_the_next_command() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let plan = r.plan().await.unwrap();
+    // The first command runs; the policy changes while the binding of the next gate is looked up.
+    let armed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&armed);
+    r.host.on_step(move |_| {
+        flag.store(true, Ordering::SeqCst);
+        Reply::Exit(0, "")
+    });
+    let guard = Arc::clone(&r.guard);
+    r.bind.during_lookup(move || {
+        if armed.swap(false, Ordering::SeqCst) {
+            // The host is marked production: only the guard changes, the binding does not.
+            *locked(&guard.read) = Ok(guarded(2));
+        }
+    });
+    let status = r.run(&plan.id).await.unwrap();
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Interrupted(Interruption::PolicyChanged)
+    );
+    assert_eq!(
+        r.host.steps_run().len(),
+        1,
+        "the second command was not sent"
+    );
+}

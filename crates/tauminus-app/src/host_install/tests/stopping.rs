@@ -125,3 +125,31 @@ async fn a_check_that_cannot_run_never_frees_the_slot() {
     assert_eq!(status.phase, PhaseName::Held);
     assert_eq!(r.plan().await.unwrap_err().refusal, Refusal::InProgress);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_listing_that_cannot_see_the_privileged_process_never_frees_the_slot() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    // The check reads unknown, as under hidepid=2: a root-owned manager may be running.
+    r.host.answer_idle(&["unknown"; 1000]);
+    let run = running(&r).await;
+    r.installs.cancel(&r.web).unwrap();
+    let status = run.await.unwrap().unwrap();
+    assert_eq!(status.phase, PhaseName::Held);
+    settle().await;
+    tokio::time::advance(CONFIRM_BOUND * 3).await;
+    settle().await;
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Held);
+    assert_eq!(r.plan().await.unwrap_err().refusal, Refusal::InProgress);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_adapter_that_confirmed_the_exit_frees_the_slot_without_asking_the_host() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.confirm_stops.store(true, Ordering::SeqCst);
+    r.host.answer_idle(&["busy"; 1000]);
+    let run = running(&r).await;
+    r.installs.cancel(&r.web).unwrap();
+    let status = run.await.unwrap().unwrap();
+    assert_eq!(status.phase, PhaseName::Ended);
+    assert_eq!(r.host.idle_checks(), 0);
+}
