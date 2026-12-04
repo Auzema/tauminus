@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use rand::{TryRng as _, rngs::SysRng};
-use russh_sftp::protocol::OpenFlags;
+use russh_sftp::protocol::{OpenFlags, Packet};
 use tauminus_app::ports::{
     BoxFuture, EntryKind, FsError, FsStat, ProjectFs, ProjectReadHandle, ProjectStage,
     PublishTarget, RemoteEntry, SftpError,
@@ -384,6 +384,41 @@ impl SftpProjectFs {
         let count = MAX_CHUNK.min(self.sftp.read_len).min(self.sftp.write_len);
         let mut offset = 0;
         let handle = source.handle()?;
+        if self.sftp.copy_data {
+            // draft-ietf-secsh-filexfer-extensions: two SSH strings and three
+            // uint64 offsets/length. Zero length requests copying through EOF.
+            let mut payload = Vec::new();
+            for (index, value) in [handle, stage.handle()].into_iter().enumerate() {
+                let length = u32::try_from(value.len())
+                    .map_err(|_| FsError::Io("invalid SFTP handle".into()))?;
+                payload.extend(length.to_be_bytes());
+                payload.extend(value.as_bytes());
+                payload.extend(0_u64.to_be_bytes());
+                if index == 0 {
+                    payload.extend(0_u64.to_be_bytes());
+                }
+            }
+            // Copy to EOF has no predeclared bound, even when a previous
+            // FSTAT included a size: the source may grow during the request.
+            // Cleanup still requires the private stage identity or a random
+            // marker written through its handle before removing the pathname.
+            stage.pending.written_range = Some((0, u64::MAX));
+            match self.sftp.raw.extended("copy-data", payload).await {
+                Ok(Packet::Status(status)) if status.status_code == StatusCode::Ok => {
+                    return Ok(());
+                }
+                Ok(Packet::Status(status)) | Err(RawError::Status(status))
+                    if status.status_code == StatusCode::OpUnsupported =>
+                {
+                    stage.pending.written_range = Some((0, 0));
+                }
+                Ok(Packet::Status(status)) => {
+                    return Err(self.raw_error(&source.path, RawError::Status(status)));
+                }
+                Err(error) => return Err(self.raw_error(&source.path, error)),
+                Ok(_) => return Err(FsError::Io("unexpected SFTP copy-data reply".into())),
+            }
+        }
         while let Some(chunk) = self.read_chunk(&source.path, handle, offset, count).await? {
             offset = stage.write_chunk(offset, chunk).await?;
         }

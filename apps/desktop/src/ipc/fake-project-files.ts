@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { InspectorReadScope, InspectorAction } from "./bindings.ts";
 import type {
   CreateKindSpec,
   FsEntryView,
@@ -297,6 +298,52 @@ export class FakeProjectFilesClient implements ProjectFilesClient {
     t.delete(src);
     t.set(dst, node);
     return entryView(dst, node);
+  }
+
+  async mutate(
+    project: string,
+    _scope: InspectorReadScope,
+    action: InspectorAction,
+  ): Promise<number> {
+    if (action.kind === "create") {
+      await this.create(project, action.path, action.entry);
+      return 0;
+    }
+    if (!action.replace && this.tree(project).has(normalize(action.to))) {
+      throw new SessionCommandError({
+        code: "already_exists",
+        message: "Destination already exists.",
+      });
+    }
+    if (action.kind === "rename") {
+      await this.rename(project, action.from, action.to, action.replace);
+      return 0;
+    }
+    const source = await this.stat(project, action.from);
+    if (source.kind !== "dir") {
+      await this.copy(project, action.from, action.to, action.replace);
+      return 1;
+    }
+    if (action.to === action.from || action.to.startsWith(action.from + "/"))
+      throw new Error("Cannot copy into the source.");
+    if (this.tree(project).has(normalize(action.to))) {
+      throw new SessionCommandError({
+        code: "invalid_argument",
+        message: "Cannot replace a directory or merge into an existing directory.",
+      });
+    }
+    await this.create(project, action.to, "dir");
+    let count = 0;
+    for (const child of (await this.list(project, action.from)).entries) {
+      // oxlint-disable-next-line no-await-in-loop -- mirror ordered native traversal and partial failures.
+      count += await this.mutate(project, _scope, {
+        kind: "copy",
+        from: action.from + "/" + child.rawName,
+        to: action.to + "/" + child.rawName,
+        replace: false,
+      });
+    }
+    return count;
   }
 
   async copy(projectId: string, from: string, to: string, replace: boolean): Promise<FsEntryView> {

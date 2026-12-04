@@ -208,6 +208,64 @@ async fn resolve_preview<R: tauri::Runtime>(
     })
 }
 
+#[derive(Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum InspectorAction {
+    Create {
+        path: String,
+        entry: fs::CreateKindSpec,
+    },
+    Rename {
+        from: String,
+        to: String,
+        replace: bool,
+    },
+    Copy {
+        from: String,
+        to: String,
+        replace: bool,
+    },
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn inspector_mutate<R: tauri::Runtime>(
+    project_id: String,
+    scope: InspectorReadScope,
+    action: InspectorAction,
+    app: tauri::AppHandle<R>,
+) -> Result<u32, CommandError> {
+    let current = resolve_preview(&app, &project_id).await?;
+    scope.check(&current.scope, &current.context)?;
+    let files = current.files;
+    let scope = current.scope;
+    if let InspectorAction::Rename {
+        to, replace: false, ..
+    }
+    | InspectorAction::Copy {
+        to, replace: false, ..
+    } = &action
+        && files.stat(&scope, to).await.is_ok()
+    {
+        return Err(CommandError::new(
+            ErrorCode::AlreadyExists,
+            format!("destination already exists: {to}"),
+        ));
+    }
+    match action {
+        InspectorAction::Create { path, entry } => {
+            files.create(&scope, &path, entry.into()).await.map(|_| 0)
+        }
+        InspectorAction::Rename { from, to, replace } => {
+            files.rename(&scope, &from, &to, replace).await.map(|_| 0)
+        }
+        InspectorAction::Copy { from, to, replace } => {
+            files.copy_tree(&scope, &from, &to, replace).await
+        }
+    }
+    .map_err(fs::fs_error)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn inspector_read<R: tauri::Runtime>(

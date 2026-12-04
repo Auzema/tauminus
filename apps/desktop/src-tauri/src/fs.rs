@@ -600,7 +600,7 @@ pub(crate) fn stream_bytes(
     clippy::needless_pass_by_value,
     reason = "used directly as a `Result::map_err` callback"
 )]
-fn fs_error(error: ProjectFilesError) -> CommandError {
+pub(crate) fn fs_error(error: ProjectFilesError) -> CommandError {
     CommandError::new(fs_error_code(&error), error.to_string())
 }
 
