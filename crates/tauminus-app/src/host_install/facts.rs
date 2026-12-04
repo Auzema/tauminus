@@ -18,7 +18,7 @@ const MAX_LINES: usize = 64;
 /// Places a tmux may be: where packages put it, and where the login shell may find one that
 /// `PATH` of an exec channel does not list. A file there counts whether or not this account can
 /// run or read it.
-const TMUX_PLACES: &str = r#"/usr/bin/tmux /bin/tmux /usr/local/bin/tmux /opt/homebrew/bin/tmux /home/linuxbrew/.linuxbrew/bin/tmux /snap/bin/tmux /opt/local/bin/tmux /nix/var/nix/profiles/default/bin/tmux "$HOME/.local/bin/tmux" "$HOME/bin/tmux" "$HOME/.nix-profile/bin/tmux" "$HOME/.asdf/shims/tmux" "$HOME/miniconda3/bin/tmux" "$HOME/anaconda3/bin/tmux""#;
+const TMUX_PLACES: &str = r#"/usr/bin/tmux /bin/tmux /usr/local/bin/tmux /opt/homebrew/bin/tmux /home/linuxbrew/.linuxbrew/bin/tmux /snap/bin/tmux /opt/local/bin/tmux /nix/var/nix/profiles/default/bin/tmux "${HOME:-/nonexistent}/.local/bin/tmux" "${HOME:-/nonexistent}/bin/tmux" "${HOME:-/nonexistent}/.nix-profile/bin/tmux" "${HOME:-/nonexistent}/.asdf/shims/tmux" "${HOME:-/nonexistent}/miniconda3/bin/tmux" "${HOME:-/nonexistent}/anaconda3/bin/tmux""#;
 
 /// The shell function `classify PATH`: `owned` only on affirmative evidence that the file is
 /// what a package shipped, else `manual`. Shared by the facts read and the guard of a writing
@@ -1671,5 +1671,29 @@ mod tests {
         std::fs::remove_file(b.dir.join("bin").join("grep")).unwrap();
         b.stub("grep", "exit 2");
         assert_eq!(b.run(&idle_script(true)).trim(), "unknown");
+    }
+
+    /// A shell with no HOME at all (a service account, a bare `env -i`) still reads the host: the
+    /// script does not abort on an unset variable.
+    #[cfg(unix)]
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test runs a fixed script once, with no async runtime to block"
+    )]
+    fn a_host_with_no_home_is_still_read() {
+        let box_ = Sandbox::new("no-home");
+        box_.stub("tmux", "exit 0");
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(sandboxed(&script()))
+            .env_clear()
+            .env("PATH", box_.dir.join("bin"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let facts = parse(text.as_bytes()).unwrap_or_else(|| panic!("unreadable: {text:?}"));
+        // The loop over the tmux places ran to its end: the stub on PATH was found.
+        assert_eq!(facts.tmux.len(), 1, "{text:?}");
     }
 }
