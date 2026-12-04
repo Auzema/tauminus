@@ -75,9 +75,9 @@ use rusqlite::{
 };
 use tauminus_app::ports::BoxFuture;
 use tauminus_app::state::{
-    DeviceClass, InventoryCacheRecord, MAX_ID_BYTES, MAX_INVENTORY_BYTES, MAX_INVENTORY_HOSTS,
-    MAX_LAYOUT_BYTES, MAX_MAPPINGS, MAX_NAME_BYTES, MAX_PANE_TREE_BYTES, MAX_PATH_BYTES,
-    MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSIONS, MAX_SETTING_BYTES,
+    DeviceClass, InventoryCacheRecord, MAX_ID_BYTES, MAX_INVENTORY_HOSTS, MAX_LAYOUT_BYTES,
+    MAX_MAPPINGS, MAX_NAME_BYTES, MAX_PANE_TREE_BYTES, MAX_PATH_BYTES, MAX_RECENT_KINDS,
+    MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSION_ROW_BYTES, MAX_SESSIONS, MAX_SETTING_BYTES,
     MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, QuarantineNotice, RecentRecord,
     SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet, check_import,
     check_inventory, check_key, check_layout, check_lookup, check_pane_tree, check_seen, check_set,
@@ -1574,7 +1574,7 @@ impl StateStore for SqliteStateStore {
         self.run_sized(len(&host_id), move |conn| {
             let sql = format!(
                 "SELECT payload, fetched_ms, {} FROM inventory_cache WHERE host_id = ?1",
-                over(&[("payload", MAX_INVENTORY_BYTES)])
+                over(&[("payload", MAX_SESSION_ROW_BYTES)])
             );
             db(conn
                 .query_row(&sql, [&host_id], |r| {
