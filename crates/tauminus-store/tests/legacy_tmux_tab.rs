@@ -67,7 +67,7 @@ async fn an_upgraded_split_with_the_old_tmux_leaf_loads_whole_and_saves() {
         "{:?}",
         loaded.unreadable_tabs
     );
-    assert!(loaded.failed_tabs.is_empty());
+    assert_eq!(loaded.failed_tabs.len(), 0);
     let expected = PaneTree::Split {
         direction: Direction::Row,
         sizes: vec![30.0, 70.0],

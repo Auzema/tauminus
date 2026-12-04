@@ -442,26 +442,25 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
                     output: on_output,
                     exit: on_exit,
                 };
-                Ok(tmux
-                    .create(
-                        dial,
-                        &login,
-                        &name,
-                        folder.as_deref(),
-                        &token,
-                        size,
-                        prompter(&broker, on_prompt),
-                        ChannelTopology(on_topology),
-                        sink,
-                        &access,
-                    )
-                    .await
-                    .map_err(|error| {
-                        if let Some(view) = created_of(&error) {
-                            *created.lock().unwrap_or_else(PoisonError::into_inner) = Some(view);
-                        }
-                        CommandError::from(error)
-                    })?)
+                tmux.create(
+                    dial,
+                    &login,
+                    &name,
+                    folder.as_deref(),
+                    &token,
+                    size,
+                    prompter(&broker, on_prompt),
+                    ChannelTopology(on_topology),
+                    sink,
+                    &access,
+                )
+                .await
+                .map_err(|error| {
+                    if let Some(view) = created_of(&error) {
+                        *created.lock().unwrap_or_else(PoisonError::into_inner) = Some(view);
+                    }
+                    CommandError::from(error)
+                })
             },
             |attached| close_attached(&tmux, &sessions, attached),
         )
