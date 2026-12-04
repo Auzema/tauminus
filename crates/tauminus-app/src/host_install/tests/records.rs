@@ -1322,3 +1322,55 @@ async fn a_success_is_not_ready_while_the_close_of_the_interruption_it_inherited
     assert_eq!(after.unknown_since_ms, None);
     assert!(after.ready);
 }
+
+/// Against slots that hold something (an offer, a held run, an interruption that waits for a
+/// check), a link that drops and comes back, a rescan and a read of the inventory never send an
+/// install command: only reads reach the host.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_and_restored_link_and_a_rescan_send_no_command_to_a_populated_slot() {
+    async fn quiet(r: &Rig, what: &str, steps_before: usize) {
+        // The link drops and comes back, the host is checked, and the slot is read.
+        r.leases.live.store(false, Ordering::SeqCst);
+        assert!(r.leases.lease(&r.web).await.is_err(), "{what}");
+        r.leases.live.store(true, Ordering::SeqCst);
+        r.rescan().await;
+        let _ = r.preflight.inventory_get(&r.web).await.unwrap();
+        let _ = r.installs.status_now(&r.web).await;
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_secs(30)).await;
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(r.host.steps_run().len(), steps_before, "{what}");
+    }
+    // An offer that nobody claimed.
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.plan().await.unwrap();
+    quiet(&r, "offer", 0).await;
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Offered);
+    // A run that was cancelled and whose installer still runs: the watcher reads, never writes.
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.answer_idle(&["busy"; 1000]);
+    r.host.on_step(|_| Reply::Hang);
+    let plan = r.plan().await.unwrap();
+    let installs = Arc::clone(&r.installs);
+    let events = Arc::clone(&r.events);
+    let web = r.web.clone();
+    let id = plan.id.clone();
+    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+    let sent = r.host.steps_run().len();
+    r.installs.cancel(&r.web).unwrap();
+    run.await.unwrap().unwrap();
+    quiet(&r, "held", sent).await;
+    // An interruption waiting for a check, after a restart.
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.runs.rows) = vec![stored(&r, "run-a", "b1", 5_000, RunPhase::AwaitingCheck)];
+    let after = restarted(&r);
+    after.recover().await;
+    quiet(&r, "awaiting", 0).await;
+}
