@@ -407,29 +407,37 @@ enum Wire {
     Client,
 }
 
+/// The folder tmux keeps its default socket in is checked before `-S` names a
+/// socket in it. `-S` skips the check tmux makes of its own folder, so on a
+/// shared host another account could create `tmux-<uid>` first and run a
+/// server there. The folder, when it exists, must be a real directory (not a
+/// link), ours, and closed to others and not writable by the group, as tmux
+/// itself requires of the folder it makes. A missing folder is a missing
+/// server, as before. It exits with [`UNSAFE_SOCKET_FOLDER`] otherwise.
+const GUARD: &str = r#"d="${TMUX_TMPDIR:-/tmp}/tmux-$uid"; if [ -e "$d" ] || [ -L "$d" ]; then [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || exit 126; case $(ls -ldn "$d") in d??????---*) ;; *) exit 126;; esac; case $(ls -ldn "$d") in d????w*) exit 126;; esac; fi;"#;
+
+/// The status the guard exits with for a socket folder that is not safe.
+const UNSAFE_SOCKET_FOLDER: i32 = 126;
+
 fn tmux_command<'a>(
     wire: Wire,
     args: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, ExecError> {
     let script = match wire {
         Wire::Listing => {
-            r#"uid=$(id -u) || exit 125; exec tmux -S "${TMUX_TMPDIR:-/tmp}/tmux-$uid/default" "$@" 2>&1"#
+            format!(r#"uid=$(id -u) || exit 125; {GUARD} exec tmux -S "$d/default" "$@" 2>&1"#)
         }
         // The client's own terminal is read once, and written in place of
         // @TTY@ in the arguments that name it, so what the server writes goes
         // to this attempt and to no other client.
-        Wire::Client => {
-            r#"uid=$(id -u) || exit 125; T=$(tty) || exit 125; n=$#; while [ $n -gt 0 ]; do a=$1; shift; case $a in *@TTY@*) a=${a%%@TTY@*}$T${a#*@TTY@};; esac; set -- "$@" "$a"; n=$((n-1)); done; exec tmux -S "${TMUX_TMPDIR:-/tmp}/tmux-$uid/default" "$@" 2>&1"#
-        }
-        Wire::Starting => r#"exec tmux -L default "$@" 2>&1"#,
+        Wire::Client => format!(
+            r#"uid=$(id -u) || exit 125; {GUARD} T=$(tty) || exit 125; n=$#; while [ $n -gt 0 ]; do a=$1; shift; case $a in *@TTY@*) a=${{a%%@TTY@*}}$T${{a#*@TTY@}};; esac; set -- "$@" "$a"; n=$((n-1)); done; exec tmux -S "$d/default" "$@" 2>&1"#
+        ),
+        Wire::Starting => r#"exec tmux -L default "$@" 2>&1"#.to_owned(),
     };
-    let mut request = ExecRequest::new(
-        ["sh", "-c", script, "sh"]
-            .into_iter()
-            .chain(args)
-            .map(str::to_owned)
-            .collect(),
-    );
+    let mut words = vec!["sh".to_owned(), "-c".to_owned(), script, "sh".to_owned()];
+    words.extend(args.into_iter().map(str::to_owned));
+    let mut request = ExecRequest::new(words);
     if wire != Wire::Client {
         request.env = vec![("LC_ALL".into(), "C".into())];
     }
@@ -501,8 +509,12 @@ pub(crate) fn attach_refusal(nonce: &str) -> Vec<u8> {
 
 /// A shell snippet for the server's `run-shell` that writes `text` to this
 /// attempt's own terminal, `@TTY@`, which the outer shell fills in. The nonce
-/// is built from two parts at run time, so the text a reader waits for is in
-/// no command line, echo or error message.
+/// is built from two parts at run time, so the whole marker is in no echo or
+/// error message. Both parts are in the command line, which any account on
+/// the host can read with `ps`, so the marker can be forged by one. It stops
+/// a greeting, a prompt or stray output from being taken for the
+/// acknowledgement. It is not authentication. What keeps the attach on the
+/// verified session is tmux itself, which runs the guard in its own queue.
 fn write_to_own_tty(nonce: &str, text: &str) -> String {
     let (first, second) = nonce.split_at(nonce.len() / 2);
     format!("run-shell 'A={first}; B={second}; printf \"{text}\" > @TTY@'")
@@ -564,6 +576,12 @@ fn parse(host: &HostId, output: &ExecOutput) -> Result<TmuxSessionScan, ExecErro
     match output.code {
         Some(1) if no_server(text) => return Ok(TmuxSessionScan::NotRunning),
         Some(127) => return Ok(TmuxSessionScan::NotInstalled),
+        Some(UNSAFE_SOCKET_FOLDER) => {
+            return Err(ExecError::Spawn(
+                "The default tmux socket folder is not private to this account, so it was not used."
+                    .into(),
+            ));
+        }
         Some(0) => {}
         _ => {
             return Err(ExecError::Spawn(
@@ -698,6 +716,64 @@ mod tests {
             TmuxSessionScan::NotInstalled
         );
         assert!(parse(&host, &reply("sh: id: not found\n", Some(125))).is_err());
+        let refused = parse(&host, &reply("", Some(UNSAFE_SOCKET_FOLDER))).unwrap_err();
+        assert!(refused.to_string().contains("not private"), "{refused}");
+    }
+
+    /// Runs the real wire script with tmux's own socket folder under `tmp`.
+    async fn run_listing(tmp: &std::path::Path) -> (Option<i32>, String) {
+        run_wire(Wire::Listing, tmp).await
+    }
+
+    async fn run_wire(wire: Wire, tmp: &std::path::Path) -> (Option<i32>, String) {
+        let command = tmux_command(wire, ["list-sessions"]).unwrap();
+        let out = tokio::process::Command::new("sh")
+            .args(["-c", &command])
+            .env("TMUX_TMPDIR", tmp)
+            .output()
+            .await
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_socket_folder_another_account_could_have_made_is_refused() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("tauminus-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let uid = std::fs::metadata(&root).unwrap().uid();
+        let folder = root.join(format!("tmux-{uid}"));
+        // Missing folder: a missing server, as before.
+        assert_ne!(run_listing(&root).await.0, Some(UNSAFE_SOCKET_FOLDER));
+        std::fs::create_dir(&folder).unwrap();
+        for (mode, safe) in [
+            (0o700, true),
+            (0o777, false),
+            (0o770, false),
+            (0o755, false),
+            (0o750, true),
+        ] {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            let (code, text) = run_listing(&root).await;
+            assert_eq!(code != Some(UNSAFE_SOCKET_FOLDER), safe, "{mode:o} {text}");
+        }
+        // A link to a folder is refused even when the target is safe.
+        std::fs::remove_dir(&folder).unwrap();
+        let target = root.join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&target, &folder).unwrap();
+        assert_eq!(run_listing(&root).await.0, Some(UNSAFE_SOCKET_FOLDER));
+        assert_eq!(
+            run_wire(Wire::Client, &root).await.0,
+            Some(UNSAFE_SOCKET_FOLDER)
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

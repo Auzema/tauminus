@@ -541,7 +541,11 @@ impl Drop for Unconfirmed {
 /// acknowledgement the server's shell writes to this terminal after the
 /// attach succeeded (`acknowledgement`), or the refusal it writes when the
 /// guard failed (`refusal`). Both carry the attempt's nonce, so a greeting, an
-/// echo, an escape sequence or another client's output decides nothing.
+/// echo, an escape sequence or another client's output decides nothing. The
+/// nonce is in the host's process list while the command runs, so another
+/// account there could forge the marker: it is not authentication. It tells
+/// this attempt's outcome apart from accidental output, and tmux enforces the
+/// guard.
 ///
 /// The acknowledgement is written by a process of its own, after tmux began
 /// to draw, so a full redraw may come first and is no sign of failure. What
@@ -643,8 +647,8 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// A nonce for one attach: 128 bits from the process's randomly keyed
-/// hasher, a counter and the clock. It is sent to the host inside the command
-/// and never reused.
+/// hasher, a counter and the clock. It is sent to the host inside the command,
+/// where it can be read, and never reused.
 fn attach_nonce() -> String {
     use std::fmt::Write as _;
     use std::hash::{BuildHasher as _, Hasher as _};

@@ -1002,7 +1002,9 @@ async fn tmux_state_uses_the_exact_lease_and_its_existing_open_slots() {
     assert!(command.contains(
         "'-u' 'TMUX' '-u' 'TMUX_PANE' '-u' 'HC_SESSION' '-u' 'HC_SOCKET' '-u' 'HC_TERMINAL_ID'"
     ));
-    assert!(command.contains("tmux -S \"${TMUX_TMPDIR:-/tmp}/tmux-$uid/default\""));
+    assert!(command.contains("d=\"${TMUX_TMPDIR:-/tmp}/tmux-$uid\""));
+    assert!(command.contains("exit 126"));
+    assert!(command.contains("tmux -S \"$d/default\""));
     assert!(command.contains("'list-sessions' '-F'"));
     assert!(command.contains("2>&1"));
 }
