@@ -1301,3 +1301,24 @@ async fn a_deleted_host_keeps_no_row_and_recovery_builds_no_slot_for_it() {
     assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
     assert!(after.slots_of(&r.web).is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_success_is_not_ready_while_the_close_of_the_interruption_it_inherited_is_refused() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    r.installs.dismiss(&r.web).unwrap();
+    r.host.on_step(|_| Reply::Exit(0, ""));
+    r.host.set_runtimes(Ok(TMUX_34));
+    // The retry installs and its own check reads tmux, which ends the inherited interruption,
+    // and the store refuses that close.
+    r.runs.fail_closes.store(1, Ordering::SeqCst);
+    let status = r.install().await;
+    assert_eq!(status.phase, PhaseName::Ended);
+    assert!(status.unknown_since_ms.is_some());
+    assert!(!status.ready, "ready beside an unknown host");
+    // The next check closes it, and the success reads as ready again.
+    r.rescan().await;
+    let after = r.installs.status_now(&r.web).await;
+    assert_eq!(after.unknown_since_ms, None);
+    assert!(after.ready);
+}

@@ -710,7 +710,9 @@ impl HostInstalls {
             plan: slot.plan.as_deref().map(plan_view),
             step: slot.step,
             outcome,
-            ready: slot.phase.is_ready(),
+            // A verified success is not shown as ready while an interruption of this endpoint
+            // is still pending, as when the close of one it inherited was refused.
+            ready: slot.phase.is_ready() && unknown_since(slot, current).is_none(),
             log,
             log_cut,
             note: match slot.phase {
