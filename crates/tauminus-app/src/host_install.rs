@@ -533,8 +533,14 @@ impl HostInstalls {
 
     async fn read_facts(&self, host: &HostRef, lease: &InstallLease) -> Result<HostFacts, Refusal> {
         // The lease puts the script on the wire as one plain word, as for a preflight.
-        let mut probe =
-            crate::ports::ExecRequest::new(vec!["sh".to_owned(), "-c".to_owned(), facts::script()]);
+        let token = self.new_id().to_string();
+        let mut probe = crate::ports::ExecRequest::new(vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            facts::script(),
+            "tauminus".to_owned(),
+            token.clone(),
+        ]);
         probe.max_output = facts::FACTS_CAP;
         probe.timeout = FACTS_TIMEOUT;
         probe.live_only = true;
@@ -547,7 +553,7 @@ impl HostInstalls {
         if output.truncated || output.code != Some(0) {
             return Err(Refusal::ProbeFailed);
         }
-        let parsed = facts::parse(&output.stdout).ok_or(Refusal::ProbeFailed)?;
+        let parsed = facts::parse(&output.stdout, &token).ok_or(Refusal::ProbeFailed)?;
         Ok(parsed)
     }
 
@@ -807,7 +813,13 @@ pub(crate) fn sample_requests(
 /// The request of the read-only probe of the host.
 #[cfg(test)]
 pub(crate) fn facts_request() -> crate::ports::ExecRequest {
-    crate::ports::ExecRequest::new(vec!["sh".to_owned(), "-c".to_owned(), facts::script()])
+    crate::ports::ExecRequest::new(vec![
+        "sh".to_owned(),
+        "-c".to_owned(),
+        facts::script(),
+        "tauminus".to_owned(),
+        "t0".to_owned(),
+    ])
 }
 
 struct Claimed {

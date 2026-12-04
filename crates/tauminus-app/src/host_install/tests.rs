@@ -203,6 +203,7 @@ impl Host {
         sink: Option<ExecSink<'_>>,
     ) -> Result<ExecOutput, ExecError> {
         let seen = Self::classify(&request);
+        let token = request.argv.get(4).cloned().unwrap_or_default();
         locked(&self.seen).push(seen.clone());
         locked(&self.requests).push(request);
         let done = |code: i32, text: &str| ExecOutput {
@@ -230,7 +231,11 @@ impl Host {
                 if let Some(hook) = hook {
                     hook();
                 }
-                Ok(done(0, &locked(&self.facts).clone()))
+                // A login banner before and after, outside the frame the script prints.
+                let facts = locked(&self.facts).clone();
+                let framed = format!("tauminus-begin {token}\n{facts}tauminus-end {token}\n");
+                let body = format!("Last login: Mon Dec  4 09:30 from 10.0.0.2\n{framed}logout\n");
+                Ok(done(0, &body))
             }
             Seen::Idle => {
                 let hook = locked(&self.on_idle).clone();

@@ -85,7 +85,7 @@ classify() {
 ///
 /// The loop reads from a here-document, so `each` runs in the shell itself: an `exit` in it ends
 /// the script.
-fn tmux_loop(each: &str) -> String {
+fn tmux_loop(each: &str, skipped: &str) -> String {
     format!(
         r#"# The distinct paths that exist, kept in numbered variables `cand_1` .. `cand_N`. Every
 # comparison below is an exact test of two whole values, so a path that contains another as text
@@ -93,6 +93,9 @@ fn tmux_loop(each: &str) -> String {
 n=0
 for q in "$(command -v tmux 2>/dev/null)" {TMUX_PLACES}; do
   case "$q" in /*) ;; *) continue;; esac
+  # A path with a control character, a tab or a space could forge a record: it is never printed.
+  # It could also be a manual copy, so the read says it skipped one and the plan is refused.
+  case "$q" in *[[:cntrl:][:space:]]*) {skipped}; continue;; esac
   # Whether the path exists needs no permission on the file: a copy this account cannot run or
   # read (mode 0700 owned by root) is still a copy that a package step would overwrite.
   [ -e "$q" ] || [ -L "$q" ] || continue
@@ -156,7 +159,11 @@ pub(super) fn guarded_step_script() -> String {
     let each = format!(
         r#"[ "$v" = owned ] || {{ echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}; }}"#
     );
-    format!("exec 2>&1\n{CLASSIFY_SH}\n{}exec \"$@\"", tmux_loop(&each))
+    let refused = format!("echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}");
+    format!(
+        "exec 2>&1\n{CLASSIFY_SH}\n{}exec \"$@\"",
+        tmux_loop(&each, &refused)
+    )
 }
 
 /// The read-only script. The only variable text is the shell's own: `$HOME`, `$1`, the
@@ -165,6 +172,9 @@ pub(super) fn script() -> String {
     format!(
         r#"set -u
 export LC_ALL=C
+# The read is framed by two lines carrying the token of this run (the first word after the script):
+# whatever the shell printed before or after, a login banner for one, is outside them.
+printf 'tauminus-begin %s\n' "${{1:-}}"
 rec() {{ printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }}
 # `T` is a root prefix and `U` the owner a file must have. They are fixed here and replaced only by
 # a test that runs the script in a sandbox.
@@ -201,9 +211,10 @@ if [ "$(id -u)" = 0 ]; then rec sudo none ''
 elif [ -f "$T$S" ] && trusted "$T$S"; then
   if "$T$S" -n true >/dev/null 2>&1; then rec sudo yes ''; else rec sudo no ''; fi
 else rec sudo none ''; fi
-{tmux_loop}"#,
+{tmux_loop}printf 'tauminus-end %s\n' "${{1:-}}"
+"#,
         classify = CLASSIFY_SH,
-        tmux_loop = tmux_loop(r#"rec tmux "$p" "$v""#),
+        tmux_loop = tmux_loop(r#"rec tmux "$p" "$v""#, "rec bad '' ''"),
     )
 }
 
@@ -243,6 +254,9 @@ pub(super) struct HostFacts {
     pub(super) homebrew: bool,
     /// Managers found at their fixed location that someone other than root can change.
     pub(super) untrusted: Vec<PackageManager>,
+    /// A candidate tmux path held a control character or a space and was skipped, so a copy may
+    /// be hidden: the install is refused as for a copy no manager owns.
+    pub(super) bad_path: bool,
     pub(super) sudo: Sudo,
     pub(super) tmux: Vec<TmuxCopy>,
 }
@@ -308,6 +322,7 @@ struct Draft {
     managers: Vec<(PackageManager, String)>,
     homebrew: bool,
     untrusted: Vec<PackageManager>,
+    bad_path: bool,
     sudo: Option<Sudo>,
     tmux: Vec<TmuxCopy>,
 }
@@ -328,6 +343,7 @@ impl Draft {
                     }
                 });
             }
+            "bad" if a.is_empty() && b.is_empty() => self.bad_path = true,
             "untrusted" => {
                 let manager = PackageManager::from_program(a)?;
                 fixed_location(manager, b)?;
@@ -378,15 +394,35 @@ impl Draft {
     }
 }
 
+/// The lines of `text` between the begin line and the end line that carry `token`: what the
+/// shell printed before the first or after the second is not part of the read. `None` when the
+/// frame is not there, or is there twice.
+pub(super) fn framed<'a>(text: &'a str, token: &str) -> Option<impl Iterator<Item = &'a str>> {
+    let begin = format!("tauminus-begin {token}");
+    let end = format!("tauminus-end {token}");
+    let mut lines = text.lines();
+    lines.find(|l| *l == begin)?;
+    let mut inside = Vec::new();
+    let mut closed = false;
+    for line in lines.by_ref() {
+        if line == end {
+            closed = true;
+            break;
+        }
+        inside.push(line);
+    }
+    (closed && !inside.contains(&begin.as_str())).then(|| inside.into_iter())
+}
+
 /// Reads the output of [`script`]. Any line outside the records above, a repeated fact, or a
 /// missing account fails the read (`None`).
-pub(super) fn parse(bytes: &[u8]) -> Option<HostFacts> {
+pub(super) fn parse(bytes: &[u8], token: &str) -> Option<HostFacts> {
     if bytes.len() > FACTS_CAP {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
     let mut draft = Draft::default();
-    for (i, line) in text.lines().enumerate() {
+    for (i, line) in framed(text, token)?.enumerate() {
         if i >= MAX_LINES {
             return None;
         }
@@ -403,6 +439,7 @@ pub(super) fn parse(bytes: &[u8]) -> Option<HostFacts> {
         managers: draft.managers,
         homebrew: draft.homebrew,
         untrusted: draft.untrusted,
+        bad_path: draft.bad_path,
         sudo: draft.sudo?,
         tmux: draft.tmux,
     })
@@ -430,7 +467,7 @@ pub(super) fn decide(
     if runtime == InstallRuntime::HerdrCore {
         return Err(Refusal::HerdrUnsupported);
     }
-    if facts.tmux.iter().any(|t| !t.owned) {
+    if facts.bad_path || facts.tmux.iter().any(|t| !t.owned) {
         return Err(Refusal::ManagedOutside);
     }
     if !facts.tmux.is_empty() && known {
@@ -571,6 +608,20 @@ pub(super) fn parse_idle(bytes: &[u8]) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    /// The read of a script that ran with no token, or of hand-written records, which are framed
+    /// here so each test can say only what it is about.
+    fn parse(bytes: &[u8]) -> Option<HostFacts> {
+        let text = String::from_utf8_lossy(bytes);
+        if text.starts_with("tauminus-begin ") {
+            super::parse(bytes, "")
+        } else {
+            super::parse(
+                format!("tauminus-begin \n{text}tauminus-end \n").as_bytes(),
+                "",
+            )
+        }
+    }
+
     use super::*;
     use std::fmt::Write as _;
 
@@ -587,6 +638,7 @@ mod tests {
                 .collect(),
             homebrew: false,
             untrusted: Vec::new(),
+            bad_path: false,
             sudo,
             tmux: Vec::new(),
         }
@@ -1607,13 +1659,19 @@ mod tests {
                 "{name}: {text:?}"
             );
             assert!(!text.contains("ran\n"), "{name}");
-            // Without the manual copy the same packaged file runs the step.
+            // Without the manual copy the link's path still has spaces in it: a path that could
+            // forge a record is never printed or compared, and the host is refused as for a copy
+            // no manager owns, for the packaged file and the manual one alike.
             std::fs::remove_file(&manual).unwrap();
             let out = b.run(&format!(
                 "PATH=\"$PATH:{dir}\"; ( set -- ran; {guard} ); echo rc=$?"
             ));
             let (text, rc) = out.rsplit_once("rc=").unwrap();
-            assert_eq!((text, rc.trim()), ("ran\n", "0"), "{name}: packaged alone");
+            assert_eq!(
+                (text, rc.trim()),
+                ("tauminus-managed-outside\n", "97"),
+                "{name}: a path with spaces is refused"
+            );
         }
     }
 
@@ -1828,5 +1886,62 @@ mod tests {
                 Refusal::UntrustedProgram
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_directory_named_like_records_forges_none() {
+        // The directory's own name carries a tab and a line break: printed raw, its tmux path
+        // would read as an owned copy and a manager record.
+        let box_ = Sandbox::new("forged");
+        let dir = box_.dir.join("q\towned\nmanager\tzypper\t/h/z\ntmux\t/x");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmux = dir.join("tmux");
+        std::fs::write(&tmux, "#!/bin/sh\nexit 0\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = box_.run(&format!(
+            "PATH=\"$PATH:{}\"; {}",
+            dir.display(),
+            sandboxed(&script())
+        ));
+        // Nothing of the directory's name reaches the output but the fixed `bad` line.
+        assert!(!out.contains("zypper"), "{out:?}");
+        assert!(out.contains("bad\t\t\n"), "{out:?}");
+        let facts = parse(out.as_bytes()).unwrap_or_else(|| panic!("{out:?}"));
+        assert_eq!(facts.managers, Vec::new());
+        assert_eq!(facts.tmux, Vec::new());
+        assert!(facts.bad_path);
+        assert_eq!(
+            decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
+            Refusal::ManagedOutside
+        );
+    }
+
+    #[test]
+    fn only_what_is_between_the_frame_lines_of_this_run_is_read() {
+        let records = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nsudo\tno\t\n";
+        let read = |text: &str, token: &str| super::parse(text.as_bytes(), token);
+        // A login banner before and after is outside the frame.
+        let noisy = format!(
+            "Welcome to host\nLast login: now\ntauminus-begin t1\n{records}tauminus-end t1\nlogout\n"
+        );
+        assert_eq!(read(&noisy, "t1").unwrap().user, "deploy");
+        // Another run's token, a missing end, a missing begin or a second begin read nothing.
+        assert!(read(&noisy, "t2").is_none());
+        assert!(read(&format!("tauminus-begin t1\n{records}"), "t1").is_none());
+        assert!(read(&format!("{records}tauminus-end t1\n"), "t1").is_none());
+        assert!(
+            read(
+                &format!("tauminus-begin t1\ntauminus-begin t1\n{records}tauminus-end t1\n"),
+                "t1"
+            )
+            .is_none()
+        );
+        // A record outside the frame is not a record.
+        let forged = format!("uid\t0\t\ntauminus-begin t1\n{records}tauminus-end t1\n");
+        assert_eq!(read(&forged, "t1").unwrap().uid, 1000);
     }
 }
