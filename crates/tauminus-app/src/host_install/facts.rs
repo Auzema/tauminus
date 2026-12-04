@@ -30,9 +30,9 @@ const CLASSIFY_SH: &str = r#"# A copy is `owned` only on AFFIRMATIVE evidence th
 # database naming the package proves where the file came from, never that it is unchanged. A
 # manager with no way to produce positive evidence here (apk, MacPorts) never proves it.
 #
-# `$R` runs the commands that read the file: empty for the facts read, set in the guard of a
-# privileged step (sudo with no prompt), so the evidence is gathered with the privilege that will write the package
-# and a file this account cannot read is not mistaken for a copy nobody owns.
+# The commands that read the file run with the account's own rights and never through sudo: a
+# helper found through PATH must not run as root, and a file this account cannot read gives no
+# evidence, so it reads as `manual`, which refuses the step. A copy only root can read is refused.
 classify() {
   p=$1
   if command -v dpkg >/dev/null 2>&1 && dpkg -S "$p" >/dev/null 2>&1; then
@@ -42,14 +42,14 @@ classify() {
     [ -n "$pkg" ] && ms=$(dpkg-query --control-path "$pkg" md5sums 2>/dev/null | head -n 1)
     sum=''
     [ -n "$ms" ] && [ -r "$ms" ] && sum=$(awk -v r="${p#/}" '$2 == r { print $1; exit }' "$ms" 2>/dev/null)
-    if [ -n "$sum" ] && printf '%s  %s\n' "$sum" "$p" | $R md5sum -c - >/dev/null 2>&1; then echo owned; else echo manual; fi
+    if [ -n "$sum" ] && printf '%s  %s\n' "$sum" "$p" | md5sum -c - >/dev/null 2>&1; then echo owned; else echo manual; fi
     return
   fi
   if command -v rpm >/dev/null 2>&1 && rpm -qf "$p" >/dev/null 2>&1; then
     # The header holds a digest for this path, and the verbose verification shows the path with
     # every check passed (nine dots). A missing or unreadable file shows other text.
     digest=$(rpm -qf --qf '[%{FILENAMES}\t%{FILEDIGESTS}\n]' "$p" 2>/dev/null | awk -F '\t' -v p="$p" '$1 == p && $2 != "" { print $2; exit }')
-    if [ -n "$digest" ] && $R rpm -Vvf "$p" 2>/dev/null | awk -v p="$p" '$NF == p && substr($0, 1, 9) ~ /^[.]+$/ { ok = 1 } END { exit !ok }'; then echo owned; else echo manual; fi
+    if [ -n "$digest" ] && rpm -Vvf "$p" 2>/dev/null | awk -v p="$p" '$NF == p && substr($0, 1, 9) ~ /^[.]+$/ { ok = 1 } END { exit !ok }'; then echo owned; else echo manual; fi
     return
   fi
   if command -v pacman >/dev/null 2>&1 && pacman -Qo "$p" >/dev/null 2>&1; then
@@ -57,7 +57,7 @@ classify() {
     # the package has no mtree to compare against.
     pkg=$(pacman -Qoq "$p" 2>/dev/null | head -n 1)
     out=''
-    [ -n "$pkg" ] && out=$($R pacman -Qkk "$pkg" 2>&1)
+    [ -n "$pkg" ] && out=$(pacman -Qkk "$pkg" 2>&1)
     if [ -n "$out" ] && printf '%s\n' "$out" | awk -v w="$pkg: " 'index($0, w) == 1 && $0 ~ /, 0 altered files$/ { ok = 1 } /mtree/ { bad = 1 } END { exit !(ok && !bad) }'; then echo owned; else echo manual; fi
     return
   fi
@@ -66,7 +66,7 @@ classify() {
     pkg=$(pkg which -q "$p" 2>/dev/null | head -n 1)
     want=''
     [ -n "$pkg" ] && want=$(pkg query '%Fp %Fs' "$pkg" 2>/dev/null | awk -v p="$p" '$1 == p { print $2; exit }')
-    got=$($R sha256 -q "$p" 2>/dev/null || $R sha256sum "$p" 2>/dev/null | cut -d ' ' -f1)
+    got=$(sha256 -q "$p" 2>/dev/null || sha256sum "$p" 2>/dev/null | cut -d ' ' -f1)
     if [ -n "$want" ] && [ "$want" = "$got" ]; then echo owned; else echo manual; fi
     return
   fi
@@ -156,10 +156,7 @@ pub(super) fn guarded_step_script() -> String {
     let each = format!(
         r#"[ "$v" = owned ] || {{ echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}; }}"#
     );
-    format!(
-        "exec 2>&1\nR=''\nif [ \"${{1:-}}\" = sudo ] && [ \"${{2:-}}\" = -n ]; then R='sudo -n'; fi\n{CLASSIFY_SH}\n{}exec \"$@\"",
-        tmux_loop(&each)
-    )
+    format!("exec 2>&1\n{CLASSIFY_SH}\n{}exec \"$@\"", tmux_loop(&each))
 }
 
 /// The read-only script. The only variable text is the shell's own: `$HOME`, `$1`, the
@@ -169,7 +166,6 @@ pub(super) fn script() -> String {
         r#"set -u
 export LC_ALL=C
 rec() {{ printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }}
-R=''
 {classify}
 rec uid "$(id -u)" ''
 rec user "$(id -un)" ''
@@ -1617,22 +1613,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_privileged_step_gathers_its_evidence_with_the_privilege_that_writes() {
+    fn a_privileged_step_runs_no_command_of_its_own_as_root() {
         // `md5sum` stands for a file only root can read: it refuses unless `sudo` ran it.
         let real = ["/usr/bin/md5sum", "/bin/md5sum"]
             .into_iter()
             .find(|p| std::path::Path::new(p).exists())
             .unwrap();
-        let build = |name: &str| {
+        let build = |name: &str, root_only: bool| {
             let b = Sandbox::new(name);
             b.stub("ran", "echo ran");
             let tmux = b.stub("tmux", "exit 0");
             install_manager(&b, "dpkg", &tmux, Evidence::Positive);
-            std::fs::remove_file(b.dir.join("bin/md5sum")).unwrap();
-            b.stub(
-                "md5sum",
-                &format!("[ \"${{AS_ROOT:-}}\" = 1 ] || {{ echo denied >&2; exit 1; }}; exec {real} \"$@\""),
-            );
+            if root_only {
+                std::fs::remove_file(b.dir.join("bin/md5sum")).unwrap();
+                b.stub(
+                    "md5sum",
+                    &format!("[ \"${{AS_ROOT:-}}\" = 1 ] || {{ echo denied >&2; exit 1; }}; exec {real} \"$@\""),
+                );
+            }
             let log = b.dir.join("sudo.log");
             b.stub(
                 "sudo",
@@ -1643,23 +1641,18 @@ mod tests {
             );
             (b, log)
         };
-        // The step is `sudo -n ran`: the evidence runs through `sudo -n` too, so it can read the
-        // file, finds it owned and unchanged, and the step runs.
-        let (b, log) = build("guard-privileged");
+        // A copy the account can read and that checks out: the step runs, and the only command
+        // that went through sudo is the planned one.
+        let (b, log) = build("guard-readable", false);
         let (text, rc) = guarded_run(&b, "sudo -n ran");
-        assert_eq!((text.as_str(), rc), ("ran\n", 0), "privileged");
-        let calls = std::fs::read_to_string(&log).unwrap();
-        assert!(calls.contains("-n md5sum -c -"), "{calls}");
-        // The same file with an unprivileged step cannot be read: ownership is not established,
-        // so the step is refused rather than guessed at.
-        let (b, log) = build("guard-unprivileged");
-        let (text, rc) = guarded_run(&b, "ran");
+        assert_eq!((text.as_str(), rc), ("ran\n", 0), "readable");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "-n ran\n");
+        // A copy only root can read gives no evidence without privilege and is refused: no
+        // helper ran as root to look at it, and nothing went through sudo at all.
+        let (b, log) = build("guard-root-only", true);
+        let (text, rc) = guarded_run(&b, "sudo -n ran");
         assert_eq!(rc, MANAGED_OUTSIDE_EXIT, "{text:?}");
-        assert!(
-            !std::fs::read_to_string(&log)
-                .unwrap_or_default()
-                .contains("md5sum")
-        );
+        assert_eq!(std::fs::read_to_string(&log).unwrap_or_default(), "");
     }
 
     #[cfg(unix)]
