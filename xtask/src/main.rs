@@ -272,6 +272,7 @@ const ADAPTERS: &[&str] = &[
     "tauminus-mosh",
     "tauminus-presence",
     "tauminus-pty",
+    "tauminus-runtime",
     "tauminus-secrets",
     "tauminus-serial",
     "tauminus-ssh",
@@ -502,11 +503,22 @@ mod tests {
             ("tauminus-sync", "tauminus-store"),
             ("tauminus-cloud", "tauminus-cli"),
             ("tauminus-import", "tauminus-charset"),
+            ("tauminus-runtime", "tauminus-cli"),
         ];
         assert_eq!(
             adapter_violations(&adapters(&edges, &[])),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn the_runtime_adapter_reaches_the_cli_leaf_and_no_other_adapter() {
+        let allowed = adapter_violations(&adapters(&[("tauminus-runtime", "tauminus-cli")], &[]));
+        assert_eq!(allowed, Vec::<String>::new());
+        assert!(ADAPTERS.contains(&"tauminus-runtime"));
+        let refused = adapter_violations(&adapters(&[("tauminus-runtime", "tauminus-ssh")], &[]));
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].starts_with("tauminus-runtime must not depend on tauminus-ssh"));
     }
 
     #[test]

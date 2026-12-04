@@ -5729,6 +5729,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauminus-runtime"
+version = "0.0.0"
+dependencies = [
+ "tauminus-app",
+ "tauminus-cli",
+ "tauminus-domain",
+ "tokio",
+]
+
+[[package]]
 name = "tauminus-secrets"
 version = "0.0.0"
 dependencies = [
