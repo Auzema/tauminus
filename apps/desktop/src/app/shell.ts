@@ -569,6 +569,9 @@ export class AppShell {
             : {}),
           mac: this.platform === "mac",
           ...(this.zmodem ? { zmodem: this.zmodem } : {}),
+          ...(spec?.kind === "runtime" && spec.control !== undefined
+            ? { reattach: () => this.runtimeTabs.reattach(paneId) }
+            : {}),
           ...((spec?.kind === "runtime" && spec.control === undefined) ||
           spec?.kind === "runtime-new"
             ? {

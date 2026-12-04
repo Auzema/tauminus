@@ -63,6 +63,18 @@ declare global {
 const hosts = new Map<string, HostState>();
 /** Keys with a live client: `host key`. */
 const held = new Map<string, () => void>();
+/** What ends each live pane of a host when its link is lost, by host. */
+const losers = new Map<string, Set<() => void>>();
+
+function onLoss(hostId: string, lose: () => void): () => void {
+  let set = losers.get(hostId);
+  if (!set) {
+    set = new Set();
+    losers.set(hostId, set);
+  }
+  set.add(lose);
+  return () => set.delete(lose);
+}
 const controls = new Map<number, Client>();
 let nextControl = 1;
 /** One entry per command the app sent, in order: `attach $0`, `create work`, and so on. */
@@ -112,6 +124,7 @@ export const fakeRuntimeControls = {
   reset() {
     hosts.clear();
     held.clear();
+    losers.clear();
     controls.clear();
     log.length = 0;
     checkFailure = null;
@@ -150,6 +163,15 @@ export const fakeRuntimeControls = {
     const state = host(hostId);
     state.sessions = [...state.sessions.filter((s) => s.id !== session.id), session];
     state.running = true;
+  },
+  /**
+   * The SSH link of a host drops: every client of it ends as the backend
+   * ends them, with the link lost. The sessions stay on the host.
+   */
+  loseLink(hostId: string) {
+    const lose = [...(losers.get(hostId) ?? [])];
+    losers.delete(hostId);
+    for (const end of lose) end();
   },
   /** A window of a control's session is renamed on the host. */
   remoteRename(control: number, window: number, name: string) {
@@ -232,7 +254,20 @@ function showWindow(
     hide();
     await close();
   };
-  void events;
+  const forget = onLoss(hostId, () => {
+    hidden = true;
+    client.shown.delete(window);
+    if (client.alive) {
+      release(client, keyOf(hostId, state.instance, session.id));
+      client.topology?.({ kind: "ended", reason: null, lost: true });
+    }
+    events.onExit(null, true);
+  });
+  const closing = inner.close.bind(inner);
+  inner.close = async () => {
+    forget();
+    await closing();
+  };
   return inner;
 }
 
@@ -320,8 +355,13 @@ export const fakeRuntime = {
         held.delete(key);
       };
       held.set(key, end);
+      const forget = onLoss(spec.hostId, () => {
+        if (live) end();
+        events.onExit(null, true);
+      });
       const close = shell.close.bind(shell);
       shell.close = async () => {
+        forget();
         if (live) end();
         await close();
       };

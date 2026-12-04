@@ -69,6 +69,8 @@ interface Record {
   /** The pane each shown window has. */
   shown: Map<number, PaneId>;
   ended: boolean;
+  /** The pane that is attaching the key again after its link returned. */
+  reattaching?: PaneId | undefined;
 }
 
 /** `host`, instance and id: the identity of a session. */
@@ -229,6 +231,12 @@ export class RuntimeTabs {
       };
       this.#byKey.set(text, record);
     }
+    // Panes of an earlier client of this key, cut off with its link: the new
+    // client shows the windows again.
+    const stale = [...record.shown.values()].filter((pane) => pane !== paneId);
+    record.shown = new Map();
+    for (const pane of stale) this.#host.workspace.closePane(pane);
+    record.reattaching = undefined;
     record.key = info.key;
     record.witness = info.witness;
     record.primary = paneId;
@@ -271,7 +279,9 @@ export class RuntimeTabs {
       // Other panes first, so that closing the one that went does not close the tab.
       this.#reconcile(record, pane);
     } else {
-      record.ended = true;
+      // A lost link leaves the tab in place: it attaches the key again when
+      // the link returns (`reattach`).
+      record.ended = !event.lost;
       record.control = undefined;
       if (event.lost || event.reason) {
         this.#host.notify(`${record.label}: tmux ${event.lost ? "connection lost" : event.reason}`);
@@ -354,6 +364,47 @@ export class RuntimeTabs {
     }
     if (gone) workspace.closePane(gone);
     this.#publish();
+  }
+
+  /**
+   * The link of a session returned. The pane that asks cannot attach by
+   * itself, being a window of a client that is gone, so a pane that attaches
+   * the key and the witness replaces it: `attach-session`, never a new
+   * session. A server that restarted since answers with the changed-instance
+   * error, and the tab offers New session. Once per client. O(P).
+   */
+  reattach(paneId: PaneId): void {
+    const record = this.#recordOf(paneId);
+    if (!record) return;
+    const { workspace } = this.#host;
+    if (record.reattaching !== undefined && holds(workspace.terminal(record.reattaching))) return;
+    // The pane that opened the client attaches the key by itself. Only when
+    // it is gone, as after a window bar switch, does another pane stand in.
+    const opener = [record.primary, ...record.shown.values()].some((pane) => {
+      const spec = workspace.terminal(pane)?.spec;
+      return (
+        pane !== paneId &&
+        spec?.kind === "runtime" &&
+        spec.control === undefined &&
+        holds(workspace.terminal(pane))
+      );
+    });
+    if (opener) return;
+    for (const [window, pane] of record.shown) if (pane === paneId) record.shown.delete(window);
+    const fresh = workspace.replacePane(
+      paneId,
+      {
+        kind: "runtime",
+        hostId: record.hostId,
+        label: record.label,
+        key: record.key,
+        witness: record.witness,
+      },
+      (terminal) => settled(terminal),
+    );
+    if (fresh === undefined) return;
+    record.reattaching = fresh;
+    if (record.primary === paneId) record.primary = fresh;
   }
 
   /** Shows `window` under a window bar, keeping the other windows' output in tmux. */

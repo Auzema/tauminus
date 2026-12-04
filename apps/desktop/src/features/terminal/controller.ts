@@ -172,6 +172,11 @@ export interface ClipboardBlocked {
 
 type Listener = () => void;
 
+/** A link on which a session can attach: SSH is up, with or without the host state. */
+function linkIsUp(link: LinkView | undefined): boolean {
+  return link?.kind === "connected" || link?.kind === "stateUnavailable";
+}
+
 /**
  * One terminal and the session behind it, independent of React.
  *
@@ -193,6 +198,9 @@ export class TerminalController {
   readonly openFresh: (() => void) | undefined;
   /** Starts a new session after the key this pane held stopped answering. */
   readonly newSession: (() => void) | undefined;
+  readonly #reattach: (() => void) | undefined;
+  /** Whether the link was seen down since this pane was cached, or the user asked. */
+  #linkWasDown = false;
   #stopLink: (() => void) | undefined;
   #link: LinkView | undefined;
   #linkError: string | undefined;
@@ -341,6 +349,12 @@ export class TerminalController {
       runtime?: RuntimeEvents;
       /** Starts a new session in this pane's place, offered once its session is gone. */
       newSession?: () => void;
+      /**
+       * For a pane of a session that is attached by its key: the app
+       * reattaches the tab when the link returns. Used by panes that
+       * cannot attach by themselves (a window's pane of a control client).
+       */
+      reattach?: () => void;
       /** Files hosts send with `sz`, or take with `rz`. */
       zmodem?: ZmodemHub;
       /** The Terminal settings for this pane's host; the shipped values without it. */
@@ -369,6 +383,7 @@ export class TerminalController {
     this.openFresh = options.openFresh;
     this.#runtime = options.runtime;
     this.newSession = options.newSession;
+    this.#reattach = options.reattach;
     this.#openLink = options.openLink;
     this.#mac = options.mac ?? false;
     this.#webglRetired =
@@ -591,9 +606,37 @@ export class TerminalController {
         this.#link = link;
         this.#linkError = undefined;
         this.#refreshCached();
+        this.#linkChanged(link);
       },
       (error) => this.#linkFailed(error),
     );
+  }
+
+  /**
+   * A session attached by its key does not stay cached when its link comes
+   * back: it attaches the same key and witness again, with `attach-session`
+   * and never `new-session`. The host is asked first, so a server that
+   * restarted shows its error, with New session, and not a stale screen.
+   * Only a link seen down since the pane was cached counts, or a reconnect
+   * the user asked for.
+   */
+  #linkChanged(link: LinkView): void {
+    const spec = this.#spec;
+    if (this.#disposed || this.#status.kind !== "cached" || spec.kind !== "runtime") return;
+    if (!linkIsUp(link)) {
+      this.#linkWasDown = true;
+      return;
+    }
+    if (!this.#linkWasDown) return;
+    this.#linkWasDown = false;
+    if (spec.control !== undefined) {
+      this.#reattach?.();
+      return;
+    }
+    // The screen is the user's work: it stays, as after any lost connection.
+    this.#afterLoss = true;
+    this.#setStatus({ kind: "starting" });
+    this.#open();
   }
 
   #linkFailed(error: unknown): void {
@@ -609,6 +652,7 @@ export class TerminalController {
   /** Reconnects the supervised host now. */
   reconnectNow(): void {
     if (this.#status.kind !== "cached" || !this.#savedLinkHost || !this.#hostLinks) return;
+    this.#linkWasDown = true;
     void this.#hostLinks
       .reconnect(this.#savedLinkHost, (prompt, withdrawn) => this.#ask(prompt, withdrawn))
       .catch((error: unknown) => this.#linkFailed(error));
@@ -1733,6 +1777,7 @@ export class TerminalController {
     const now = Date.now();
     if (this.#savedLinkHost) {
       this.#watchLink();
+      this.#linkWasDown = !linkIsUp(this.#link);
       this.#setStatus({ kind: "cached", since: now, link: this.#link, error: this.#linkError });
       return;
     }
