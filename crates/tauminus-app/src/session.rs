@@ -62,6 +62,9 @@ pub enum SessionError {
     Transferring,
 }
 
+/// The longest [`SessionManager::close_and_wait`] waits for a permit.
+const RELEASE_WAIT: Duration = Duration::from_secs(10);
+
 /// A reserved place for one session. Reserve before starting a process or a
 /// connection, so a full session table never leaves a stray process behind.
 /// Dropping the slot returns it; the pump holds it until the stream ends.
@@ -107,6 +110,9 @@ struct SessionEntry {
 /// Signals from the manager to one session's pump.
 #[derive(Debug, Default)]
 struct SessionControl {
+    /// The pump has ended and the session's permit is back.
+    released: AtomicBool,
+    released_wake: Notify,
     /// Acknowledged bytes not yet applied by the pump. A flood of small acks
     /// costs one wake-up.
     acked_bytes: AtomicUsize,
@@ -415,6 +421,8 @@ impl SessionManager {
             }
             lock(&registry).remove(&id);
             drop(slot);
+            ending.released.store(true, Ordering::Release);
+            ending.released_wake.notify_waiters();
             debug!(%id, "session ended");
         });
         debug!(%id, "session opened");
@@ -529,6 +537,33 @@ impl SessionManager {
             .remove(&id)
             .ok_or(SessionError::NotFound(id))?;
         entry.control.closed.notify_one();
+        Ok(())
+    }
+
+    /// Ends the session and waits until its pump has ended and its permit is
+    /// back, so a replacement that reserves next cannot meet the limit
+    /// because the old session is still winding down. Waits at most
+    /// [`RELEASE_WAIT`]; a session that does not end by then is left to its
+    /// close grace and this returns.
+    ///
+    /// # Errors
+    /// [`SessionError::NotFound`] when no such session is open.
+    pub async fn close_and_wait(&self, id: SessionId) -> Result<(), SessionError> {
+        let control = lock(&self.sessions)
+            .get(&id)
+            .map(|entry| Arc::clone(&entry.control))
+            .ok_or(SessionError::NotFound(id))?;
+        self.close(id)?;
+        let released = async {
+            loop {
+                let woken = control.released_wake.notified();
+                if control.released.load(Ordering::Acquire) {
+                    return;
+                }
+                woken.await;
+            }
+        };
+        let _ = tokio::time::timeout(RELEASE_WAIT, released).await;
         Ok(())
     }
 

@@ -107,6 +107,30 @@ afterEach(() => {
 });
 
 describe("TerminalController with TerminalView", () => {
+  it("holds its first open until the pane it replaces has closed its session", async () => {
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "runtime",
+        hostId: "web",
+        label: "web",
+        key: { instance: "tmux:1:2", runtimeId: "$0" },
+        witness: 1,
+      },
+    });
+    let release: () => void = () => undefined;
+    controller.holdOpenUntil(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await mount(controller);
+    // The old session's permit is not back yet: nothing is opened.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sessions.opened).toHaveLength(0);
+    release();
+    await vi.waitFor(() => expect(sessions.opened).toHaveLength(1));
+  });
+
   it("opens one session sized to the terminal grid on first attach", async () => {
     const { sessions, controller } = setup();
     expect(sessions.opened).toHaveLength(0);

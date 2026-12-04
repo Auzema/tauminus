@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { assertValid, paneIds } from "./layout.ts";
 import {
@@ -40,8 +40,15 @@ class FakeTerminal implements PaneTerminal {
   closed: Promise<void> = Promise.resolve();
   heldUntil: Promise<unknown> | undefined;
 
+  /** Whether the terminal opened its session: after what it waited for settled. */
+  opened = true;
+
   holdOpenUntil(until: Promise<unknown>) {
     this.heldUntil = until;
+    this.opened = false;
+    void until.then(() => {
+      this.opened = true;
+    });
   }
 
   exit(code: number | null) {
@@ -391,6 +398,24 @@ describe("Workspace panes", () => {
     );
     expect(next).toBeDefined();
     expect(terminals.get(next!)!.heldUntil).toBeUndefined();
+  });
+
+  it("opens the replacement at the limit only after the old session's close settled", async () => {
+    const { workspace, terminals } = setup();
+    for (let i = 0; i < MAX_PANES; i += 1) workspace.newTab(HOME_TERMINAL);
+    const [first] = paneIds(workspace.getSnapshot().tabs[0]!.root);
+    // The backend answers the close late: its permit is back only then.
+    let release: () => void = () => undefined;
+    terminals.get(first!)!.closed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fresh = workspace.replacePane(first!, undefined);
+    if (fresh === undefined) throw new Error("no pane");
+    const replacement = terminals.get(fresh)!;
+    await Promise.resolve();
+    expect(replacement.opened).toBe(false);
+    release();
+    await vi.waitFor(() => expect(replacement.opened).toBe(true));
   });
 
   it("closing the last pane closes its tab", () => {
