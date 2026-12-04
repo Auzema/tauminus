@@ -161,7 +161,7 @@ impl HostInstalls {
                     // fixed message (sudo asks for a password, a manual copy appeared, tmux is
                     // there). Nothing was sent. The slot is released and the plan is withdrawn,
                     // and the person gets that cause and its manual guidance, as at plan time.
-                    self.withdraw(host, &claimed);
+                    self.withdraw(host, &claimed).await;
                     return Err(refused);
                 }
             }
@@ -249,8 +249,16 @@ impl HostInstalls {
         decide_dispatch(plan, guard.as_ref(), binding_current, claimed)
     }
 
-    /// Ends a claimed run that sent nothing and leaves the slot as if no plan had been offered.
-    fn withdraw(&self, host: &HostRef, claimed: &Claimed) {
+    /// Ends a claimed run that sent nothing and leaves the slot free for a new plan.
+    ///
+    /// A cancel that came in while the host was read again has moved the slot to `Stopping`,
+    /// where a run cannot finish. Nothing was dispatched, so the stop is settled as confirmed
+    /// (nothing ran): the slot ends as cancelled and the host can plan again.
+    async fn withdraw(self: &Arc<Self>, host: &HostRef, claimed: &Claimed) {
+        if self.is_stopping(host, &claimed.plan.id) {
+            self.settle(host, &claimed.plan.id, None, true).await;
+            return;
+        }
         if let Some(slot) = locked(&self.slots).get_mut(host) {
             let _ = slot.phase.apply(Event::Finish {
                 plan: claimed.plan.id.clone(),

@@ -628,3 +628,56 @@ async fn a_host_that_refuses_the_install_at_the_claim_says_why_with_its_manual_g
         assert!(r.plan().await.is_ok(), "{name}");
     }
 }
+
+/// A cancel that lands while the confirmation reads the host again, whatever that read then says,
+/// settles the slot: nothing was dispatched, the host can plan again, and it is not held.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_during_the_reread_settles_the_slot_whatever_the_read_says() {
+    const GARBAGE: &str = "not records";
+    const SUDO_ASKS: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tno\t\n";
+    const NO_METHOD: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nsudo\tyes\t\n";
+    const MAC: &str =
+        "uid\t501\t\nuser\tme\t\nos\tDarwin\t\nmanager\tbrew\t/opt/homebrew/bin/brew\nsudo\tno\t\n";
+    let manual = format!("{FACTS_APT_USER}tmux\t/home/deploy/.local/bin/tmux\tmanual\n");
+    // A difference with its own message (the account is another one now) takes the other early
+    // exit of the reread.
+    const OTHER_ACCOUNT: &str =
+        "uid\t0\t\nuser\troot\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tnone\t\n";
+    let cases: [(&str, String); 7] = [
+        ("the account changed", OTHER_ACCOUNT.to_owned()),
+        ("the read fails", GARBAGE.to_owned()),
+        ("sudo asks for a password", SUDO_ASKS.to_owned()),
+        ("a manual tmux appeared", manual),
+        ("no method", NO_METHOD.to_owned()),
+        ("Homebrew is the manager", MAC.to_owned()),
+        ("the read succeeds", FACTS_APT_USER.to_owned()),
+    ];
+    for (name, facts) in cases {
+        let r = rig(FACTS_APT_USER).checked().await;
+        let plan = r.plan().await.unwrap();
+        // The cancel arrives while the claim reads the host; what that read returns is `facts`.
+        let installs = Arc::clone(&r.installs);
+        let web = r.web.clone();
+        let host = Arc::clone(&r.host);
+        let facts = facts.clone();
+        r.host.during_facts(move || {
+            installs.cancel(&web).unwrap();
+            host.set_facts(&facts);
+        });
+        let _ = r.run(&plan.id).await;
+        // Nothing was sent, and the slot is not held in any phase of a stop.
+        assert_eq!(r.host.steps_run().len(), 0, "{name}");
+        let phase = r.installs.status(&r.web).phase;
+        assert!(
+            !matches!(
+                phase,
+                PhaseName::Running | PhaseName::Stopping | PhaseName::Held
+            ),
+            "{name}: {phase:?}"
+        );
+        // The host can plan again once it allows it.
+        *locked(&r.host.on_facts) = None;
+        r.host.set_facts(FACTS_APT_USER);
+        assert!(r.plan().await.is_ok(), "{name}: the host is locked");
+    }
+}
