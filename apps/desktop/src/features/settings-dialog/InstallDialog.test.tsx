@@ -8,7 +8,7 @@ import { render } from "vitest-browser-react";
 import "@/design/tokens.css";
 import "@/design/primitives.css";
 import { FakeInstalls } from "@/ipc/fake-install.ts";
-import type { InstallClient, InstallStatusView } from "@/ipc/index.ts";
+import type { InstallClient, InstallEvent, InstallStatusView } from "@/ipc/index.ts";
 
 import { InstallDialog, STILL_RUNNING_MS } from "./InstallDialog.tsx";
 
@@ -67,6 +67,23 @@ async function waiting(first: Partial<InstallStatusView>, then: Partial<InstallS
     />,
   );
   return { installs, onEnded };
+}
+
+/** A client whose run sends the events itself and then waits for the test. */
+function flooding(send: (emit: (event: InstallEvent) => void) => void) {
+  const installs = new FakeInstalls();
+  const client: InstallClient = {
+    plan: (host, runtime) => installs.plan(host, runtime),
+    status: (host) => installs.status(host),
+    cancel: (host) => installs.cancel(host),
+    dismiss: (host) => installs.dismiss(host),
+    run: async (host, id, name, on) => {
+      send(on);
+      await new Promise<void>(() => undefined);
+      return installs.run(host, id, name, on);
+    },
+  };
+  return { client };
 }
 
 describe("InstallDialog", () => {
@@ -396,6 +413,55 @@ describe("InstallDialog", () => {
       const { onEnded } = await waiting(running, ended);
       await expect.element(page.getByText("The install was cancelled.")).toBeVisible();
       expect(onEnded).toHaveBeenCalled();
+    });
+  });
+
+  describe("when the host floods the log", () => {
+    it("draws once a frame however many events arrive", async () => {
+      const { client } = flooding((emit) => {
+        for (let n = 0; n < 5000; n++) emit({ kind: "log", line: `line ${n}` });
+      });
+      const frames = vi.spyOn(window, "requestAnimationFrame");
+      void render(
+        <InstallDialog
+          client={client}
+          host="h1"
+          label="dev-box"
+          runtime="tmux"
+          onClose={() => undefined}
+          onEnded={() => undefined}
+        />,
+      );
+      await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+      const before = frames.mock.calls.length;
+      await userEvent.click(page.getByRole("button", { name: "Install tmux" }));
+      await expect.element(page.getByText(/Step 0 of|Log/).first()).toBeVisible();
+      // Five thousand events, a handful of frames, and the draws are in frames at all.
+      const drawn = frames.mock.calls.length - before;
+      expect(drawn).toBeGreaterThan(0);
+      expect(drawn).toBeLessThan(20);
+      frames.mockRestore();
+    });
+
+    it("takes a batch as one line to a row", async () => {
+      const { client } = flooding((emit) => {
+        emit({ kind: "log", line: "first\nsecond\nthird" });
+      });
+      void render(
+        <InstallDialog
+          client={client}
+          host="h1"
+          label="dev-box"
+          runtime="tmux"
+          onClose={() => undefined}
+          onEnded={() => undefined}
+        />,
+      );
+      await userEvent.click(page.getByRole("button", { name: "Install tmux" }));
+      await userEvent.click(page.getByText("Log", { exact: true }));
+      const log = page.getByLabelText("Install log");
+      await expect.poll(() => log.element().textContent).toContain("first");
+      expect(log.element().textContent).toMatch(/first\s+second\s+third/);
     });
   });
 });

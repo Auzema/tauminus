@@ -303,6 +303,7 @@ impl HostInstalls {
             if let Some(line) = locked(ring).finish() {
                 events.log(&line);
             }
+            events.flush();
             // The adapter took the step unless it said nothing was sent: from here a command
             // may have run, and the host is no longer exactly as it was.
             if !matches!(called, Ok(Ok(Run::NotSent)))

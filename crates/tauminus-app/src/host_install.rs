@@ -50,7 +50,7 @@ use tauminus_domain::preflight::{CheckStatus, HostInventory};
 use tauminus_domain::{HostRef, OsFamily, TmuxVersion};
 use tokio::sync::watch;
 
-pub use log::{LINE_CAP, LOG_CAP, VIEW_CAP};
+pub use log::{BATCH_CAP, BATCH_EVERY_MS, LINE_CAP, LOG_CAP, LogBatcher, VIEW_CAP};
 pub use record::{InstallRuns, RunPhase, RunRecord, StoredOutcome, StoredRun};
 
 /// The whole run, all commands together.
@@ -110,6 +110,8 @@ pub trait InstallEvents: Send + Sync {
     fn step(&self, index: usize, total: usize, command: &str);
     /// Sanitized text, one line without its newline.
     fn log(&self, line: &str);
+    /// The end of a step or of the run: whatever an implementation held back goes now.
+    fn flush(&self) {}
 }
 
 /// A plan the dialog shows, and nothing else of it.

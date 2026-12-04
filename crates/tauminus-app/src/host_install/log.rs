@@ -76,6 +76,41 @@ impl PidMarker {
     }
 }
 
+/// Longest text one log event carries to the view.
+pub const BATCH_CAP: usize = 64 * 1024;
+/// How long lines wait to travel together.
+pub const BATCH_EVERY_MS: u64 = 50;
+
+/// Lines that go to the view together. A hostile host can print a hundred thousand short lines a
+/// second, and one message and one render per line would flood the view: lines are held and sent
+/// as one text, one line to a row, when 50 ms passed since the first of them or 64 KiB
+/// gathered, and at the end of each step. Pure: the caller says what time it is.
+#[derive(Debug, Default)]
+pub struct LogBatcher {
+    text: String,
+    first_ms: u64,
+}
+
+impl LogBatcher {
+    /// Adds a line at `now_ms`. Returns the text to send when the batch is due.
+    pub fn push(&mut self, line: &str, now_ms: u64) -> Option<String> {
+        if self.text.is_empty() {
+            self.first_ms = now_ms;
+        } else {
+            self.text.push('\n');
+        }
+        self.text.push_str(line);
+        let due =
+            self.text.len() >= BATCH_CAP || now_ms.saturating_sub(self.first_ms) >= BATCH_EVERY_MS;
+        due.then(|| std::mem::take(&mut self.text))
+    }
+
+    /// Whatever is held, at the end of a step or of the run.
+    pub fn take(&mut self) -> Option<String> {
+        (!self.text.is_empty()).then(|| std::mem::take(&mut self.text))
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct LogRing {
     lines: VecDeque<String>,
@@ -386,5 +421,33 @@ mod tests {
             let done = ring.push(format!("a{hidden}b\n").as_bytes());
             assert_eq!(done, vec!["ab".to_owned()], "{:04x}", u32::from(hidden));
         }
+    }
+
+    #[test]
+    fn a_flood_of_short_lines_travels_in_a_bounded_number_of_messages() {
+        let mut batcher = LogBatcher::default();
+        let mut messages = Vec::new();
+        // A hundred thousand lines inside one second.
+        for n in 0..100_000_u64 {
+            if let Some(text) = batcher.push("x", n / 100) {
+                messages.push(text);
+            }
+        }
+        messages.extend(batcher.take());
+        // 1 s is 20 windows of 50 ms; the 64 KiB cap never matters for short lines.
+        assert!(messages.len() <= 21, "{} messages", messages.len());
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| m.split('\n').count())
+                .sum::<usize>(),
+            100_000
+        );
+        // A message is never much over the cap.
+        let mut batcher = LogBatcher::default();
+        let long = "y".repeat(1000);
+        let big: Vec<_> = (0..500).filter_map(|_| batcher.push(&long, 0)).collect();
+        assert!(big.iter().all(|m| m.len() < BATCH_CAP + 1100));
+        assert_eq!(big.len(), 7);
     }
 }

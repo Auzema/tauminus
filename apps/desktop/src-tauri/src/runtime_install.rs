@@ -312,11 +312,31 @@ fn refused_error(refusal: Refusal) -> CommandError {
     CommandError::new(code, refusal.message())
 }
 
-struct ChannelEvents(Channel<InstallEvent>);
+/// The channel of one run. Log lines travel in batches, one text with a line to a row.
+struct ChannelEvents {
+    channel: Channel<InstallEvent>,
+    batch: std::sync::Mutex<tauminus_app::host_install::LogBatcher>,
+    start: std::time::Instant,
+}
+
+impl ChannelEvents {
+    fn new(channel: Channel<InstallEvent>) -> Self {
+        Self {
+            channel,
+            batch: std::sync::Mutex::default(),
+            start: std::time::Instant::now(),
+        }
+    }
+
+    fn send(&self, line: String) {
+        let _ = self.channel.send(InstallEvent::Log { line });
+    }
+}
 
 impl InstallEvents for ChannelEvents {
     fn step(&self, index: usize, total: usize, command: &str) {
-        let _ = self.0.send(InstallEvent::Step {
+        self.flush();
+        let _ = self.channel.send(InstallEvent::Step {
             index: count(index),
             total: count(total),
             command: command.to_owned(),
@@ -324,9 +344,26 @@ impl InstallEvents for ChannelEvents {
     }
 
     fn log(&self, line: &str) {
-        let _ = self.0.send(InstallEvent::Log {
-            line: line.to_owned(),
-        });
+        let now_ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let due = self
+            .batch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line, now_ms);
+        if let Some(text) = due {
+            self.send(text);
+        }
+    }
+
+    fn flush(&self) {
+        let rest = self
+            .batch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(text) = rest {
+            self.send(text);
+        }
     }
 }
 
@@ -363,7 +400,7 @@ pub(crate) async fn runtime_install(
     on_event: Channel<InstallEvent>,
 ) -> Result<RunReply, CommandError> {
     let installs = state.ready()?;
-    let events = ChannelEvents(on_event);
+    let events = ChannelEvents::new(on_event);
     Ok(
         match installs
             .run(&host(host_id)?, &plan_id, typed_name.as_deref(), &events)

@@ -123,6 +123,14 @@ export function InstallDialog({
   const [, rerender] = useState(0);
   const [logOpen, setLogOpen] = useState(false);
   const touch = useCallback(() => rerender((n) => n + 1), []);
+  const frame = useRef<number | undefined>(undefined);
+  const scheduleTouch = useCallback(() => {
+    if (frame.current !== undefined) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = undefined;
+      touch();
+    });
+  }, [touch]);
   const replaceLog = useCallback(
     (status: InstallStatusView) => {
       tail.clear();
@@ -200,6 +208,7 @@ export function InstallDialog({
     return () => {
       alive.current = false;
       clearTimeout(silence.current);
+      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
     };
   }, [client, host, runtime, plan, ask, replaceLog]);
 
@@ -237,8 +246,10 @@ export function InstallDialog({
           : now,
       );
     } else {
-      tail.push(event.line);
-      touch();
+      // The backend sends lines in batches, one line to a row. A hundred thousand lines a second
+      // from a hostile host are a few messages, and the view draws once a frame, not once a line.
+      for (const line of event.line.split("\n")) tail.push(line);
+      scheduleTouch();
     }
   };
 
