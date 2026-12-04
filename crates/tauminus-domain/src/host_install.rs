@@ -310,6 +310,8 @@ pub enum Difference {
     Link,
     /// The host could not be read again, or now refuses the install.
     Host,
+    /// The run was stopped before any command was sent: nothing ran and nothing changed.
+    Stopped,
 }
 
 impl Difference {
@@ -326,6 +328,7 @@ impl Difference {
             Self::Expired => "The plan is older than 5 minutes.",
             Self::Link => "The host is no longer connected.",
             Self::Host => "The host changed since this plan was built.",
+            Self::Stopped => "The install was stopped before any command was sent.",
         }
     }
 }

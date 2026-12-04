@@ -48,11 +48,21 @@ enum Ev {
     CloseFailsOnce,
     /// The store refuses the next two writes that close an interruption.
     CloseFailsTwice,
+    /// A plan with no run: an offer waits.
+    OfferOnly,
+    /// The result in the slot is closed.
+    Dismiss,
+    /// The installer's command exits with a failure.
+    FailedFinish,
+    /// The link drops while the installer's command runs.
+    LostLink,
+    /// A claim whose channel is still opening when the person cancels.
+    CancelWhileOpening,
     /// A claim whose first write is slow: a check in flight completes while it is pending.
     ClaimSlow,
 }
 
-const EVENTS: [Ev; 17] = [
+const EVENTS: [Ev; 22] = [
     Ev::Claim,
     Ev::Retry,
     Ev::Cancel,
@@ -68,6 +78,11 @@ const EVENTS: [Ev; 17] = [
     Ev::StoreFailsNext,
     Ev::StoreFailsSecond,
     Ev::ClaimSlow,
+    Ev::OfferOnly,
+    Ev::Dismiss,
+    Ev::FailedFinish,
+    Ev::LostLink,
+    Ev::CancelWhileOpening,
     Ev::CloseFailsOnce,
     Ev::CloseFailsTwice,
 ];
@@ -118,6 +133,8 @@ struct Model {
     /// The endpoints the result in the slot may belong to: the last run claimed, or the runs
     /// found at start.
     results: Vec<&'static str>,
+    /// An offer is on the slot: a plan was made and no run claimed it.
+    offered: bool,
 }
 
 /// What the panel and the dialog derive from a status: whether they say the host is unknown, and
@@ -189,6 +206,7 @@ impl Sim {
                 check: None,
                 alive: false,
                 results: Vec::new(),
+                offered: false,
             },
             n: 0,
             log: Vec::new(),
@@ -246,6 +264,16 @@ impl Sim {
         match ev {
             Ev::Claim | Ev::Retry => self.claim(ev, false).await,
             Ev::ClaimSlow => self.claim(ev, true).await,
+            Ev::CancelWhileOpening => self.cancel_while_opening().await,
+            Ev::OfferOnly => {
+                let planned = self.installs.plan(&self.r.web, InstallRuntime::Tmux).await;
+                assert_eq!(planned.is_ok(), self.plannable(), "{:?}", self.log);
+                self.model.offered = planned.is_ok();
+            }
+            Ev::Dismiss => {
+                let _ = self.installs.dismiss(&self.r.web);
+            }
+            Ev::FailedFinish | Ev::LostLink => self.end_running(ev).await,
             Ev::CloseFailsOnce => self.r.runs.fail_closes.store(1, Ordering::SeqCst),
             Ev::CloseFailsTwice => self.r.runs.fail_closes.store(2, Ordering::SeqCst),
             Ev::StoreFailsNext | Ev::StoreFailsSecond => {
@@ -256,7 +284,10 @@ impl Sim {
             Ev::Cancel => {
                 let result = self.installs.cancel(&self.r.web);
                 let running = self.model.hold.as_ref().is_some_and(|h| !h.stopped);
-                assert_eq!(result.is_ok(), running, "{:?}: {result:?}", self.log);
+                // A cancel withdraws an offer or stops a run.
+                let expected = running || self.model.offered;
+                assert_eq!(result.is_ok(), expected, "{:?}: {result:?}", self.log);
+                self.model.offered = false;
                 if let Some(hold) = self.model.hold.as_mut() {
                     hold.stopped = true;
                 }
@@ -266,6 +297,7 @@ impl Sim {
             }
             Ev::Withdraw => {
                 if self.plannable() {
+                    self.model.offered = false;
                     self.model.results = vec![self.model.now];
                     let plan = self
                         .installs
@@ -375,6 +407,7 @@ impl Sim {
             self.log
         );
         if let Ok(plan) = planned {
+            self.model.offered = false;
             self.model.results = vec![self.model.now];
             let gate = Arc::clone(&self.gate);
             self.r.host.on_step(move |_| Reply::Gate(Arc::clone(&gate)));
@@ -446,6 +479,81 @@ impl Sim {
             .partition(|o| o.binding == binding && !o.blocked && o.gone_at < started);
         self.model.open = kept;
         self.removed.extend(due);
+    }
+
+    /// A claim whose channel is still opening when the person cancels: nothing is sent, so the
+    /// run ends with nothing changed and the host is not unknown.
+    async fn cancel_while_opening(&mut self) {
+        if !self.plannable() {
+            return;
+        }
+        let gate = Arc::new(Notify::new());
+        *locked(&self.r.host.open_gate) = Some(Arc::clone(&gate));
+        let planned = self.installs.plan(&self.r.web, InstallRuntime::Tmux).await;
+        let plan = planned.expect("plannable");
+        self.model.offered = false;
+        self.model.results = vec![self.model.now];
+        let running = Arc::clone(&self.gate);
+        self.r
+            .host
+            .on_step(move |_| Reply::Gate(Arc::clone(&running)));
+        let installs = Arc::clone(&self.installs);
+        let events = Arc::clone(&self.r.events);
+        let web = self.r.web.clone();
+        self.run = Some(tokio::spawn(async move {
+            let _ = installs.run(&web, &plan.id, None, &*events).await;
+        }));
+        settle().await;
+        // The run is at the channel. If its first write was refused it never got there, and the
+        // cancel finds nothing to cancel.
+        let _ = self.installs.cancel(&self.r.web);
+        *locked(&self.r.host.open_gate) = None;
+        gate.notify_waiters();
+        settle().await;
+        self.absorb_failures();
+        // Nothing was dispatched: the installer never existed.
+        self.answers("idle");
+    }
+
+    /// The installer's command ends on its own, with a failure or a dropped link.
+    async fn end_running(&mut self, ev: Ev) {
+        let Some(hold) = self.model.hold.clone() else {
+            return;
+        };
+        if hold.stopped || self.model.check.is_some() || self.model.now != hold.binding {
+            return;
+        }
+        if ev == Ev::LostLink {
+            self.r.host.gate_lost.store(true, Ordering::SeqCst);
+        } else {
+            self.r.host.gate_exit.store(1, Ordering::SeqCst);
+        }
+        for _ in 0..6 {
+            self.gate.notify_waiters();
+            settle().await;
+            if self
+                .run
+                .as_ref()
+                .is_none_or(tokio::task::JoinHandle::is_finished)
+            {
+                break;
+            }
+        }
+        self.r.host.gate_lost.store(false, Ordering::SeqCst);
+        self.r.host.gate_exit.store(0, Ordering::SeqCst);
+        if ev == Ev::LostLink {
+            // The link dropped: the installer may still run, and only a confirmation frees it.
+            if let Some(held) = self.model.hold.as_mut() {
+                held.stopped = true;
+            }
+            self.confirm();
+        } else {
+            // The command failed and ended: the installer is gone, nothing stored, and the
+            // interruption an earlier run left on this endpoint is still there.
+            self.model.hold = None;
+            self.model.alive = false;
+            self.answers("idle");
+        }
     }
 
     /// A check that is in the middle of sampling the host, held on its gate.
@@ -578,6 +686,7 @@ impl Sim {
         for open in &mut self.model.open {
             open.gone_at = 0;
         }
+        self.model.offered = false;
         self.model.results = match &self.model.hold {
             Some(hold) => vec![hold.binding],
             None => self.model.open.iter().map(|o| o.binding).collect(),
@@ -602,11 +711,23 @@ impl Sim {
             Ev::StoreFailsSecond,
             Ev::CloseFailsOnce,
             Ev::CloseFailsTwice,
+            Ev::Dismiss,
         ];
         if self.plannable() {
-            events.extend([Ev::Claim, Ev::Retry, Ev::Withdraw, Ev::ClaimSlow]);
+            events.extend([
+                Ev::Claim,
+                Ev::Retry,
+                Ev::Withdraw,
+                Ev::ClaimSlow,
+                Ev::OfferOnly,
+                Ev::CancelWhileOpening,
+            ]);
+        }
+        if self.model.offered {
+            events.push(Ev::Cancel);
         }
         if hold.is_some_and(|h| !h.stopped) {
+            events.extend([Ev::FailedFinish, Ev::LostLink]);
             events.push(Ev::Cancel);
             if self.model.check.is_none() {
                 events.push(Ev::Finish);

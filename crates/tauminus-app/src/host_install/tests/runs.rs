@@ -430,11 +430,36 @@ async fn a_cancel_while_the_claim_reads_the_host_runs_nothing() {
         installs.cancel(&web).unwrap();
     });
     let status = r.run(&plan.id).await.unwrap();
-    assert_eq!(
-        outcome_of(&status),
-        Outcome::Interrupted(Interruption::Cancelled)
-    );
+    assert_eq!(outcome_of(&status), Outcome::Rejected(Difference::Stopped));
     assert_eq!(r.host.steps_run().len(), 0);
+    nothing_changed(&r).await;
+}
+
+/// A run that sent no command changed nothing: the host is not unknown, no interruption is
+/// pending and no row stays open, in the status and after a restart.
+async fn nothing_changed(r: &Rig) {
+    let status = r.installs.status_now(&r.web).await;
+    assert_eq!(status.unknown_since_ms, None);
+    assert_eq!(status.interrupted, Vec::new());
+    assert!(
+        status
+            .outcome
+            .is_none_or(|o| !o.message.contains("unknown")),
+        "the result says the host is unknown"
+    );
+    assert!(r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended));
+    let after = HostInstalls::new(
+        Arc::clone(&r.leases) as Arc<dyn InstallLeases>,
+        Arc::clone(&r.guard) as Arc<dyn InstallGuard>,
+        Arc::clone(&r.preflight),
+        Arc::clone(&r.clock) as Arc<dyn Clock>,
+        Arc::clone(&r.runs) as Arc<dyn InstallRuns>,
+    );
+    let after = Arc::new(after);
+    after.recover().await;
+    let again = after.status(&r.web);
+    assert_eq!(again.phase, PhaseName::Idle);
+    assert_eq!(again.unknown_since_ms, None);
 }
 
 #[tokio::test]
@@ -499,12 +524,10 @@ async fn a_cancel_accepted_while_the_channel_opens_sends_no_command() {
     r.installs.cancel(&r.web).unwrap();
     release(&r, &open);
     let status = run.await.unwrap().unwrap();
-    assert_eq!(
-        outcome_of(&status),
-        Outcome::Interrupted(Interruption::Cancelled)
-    );
+    assert_eq!(outcome_of(&status), Outcome::Rejected(Difference::Stopped));
     assert_eq!(r.host.steps_run().len(), 0, "the command was sent");
     assert_eq!(r.host.refused.load(Ordering::SeqCst), 1);
+    nothing_changed(&r).await;
 }
 
 #[tokio::test]
@@ -721,4 +744,23 @@ async fn a_program_outside_the_fixed_locations_is_never_planned() {
         assert_eq!(refused.refusal, Refusal::ProbeFailed, "{facts}");
         assert_eq!(r.host.steps_run().len(), 0);
     }
+}
+
+/// The first write is refused and the person cancels: nothing ran and the result does not say
+/// the host is unknown while the host says nothing.
+#[tokio::test]
+async fn a_cancel_with_a_refused_first_write_leaves_a_result_that_claims_nothing_unknown() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let plan = r.plan().await.unwrap();
+    *locked(&r.runs.fail_at) = Some(r.runs.calls.load(Ordering::SeqCst) + 1);
+    let installs = Arc::clone(&r.installs);
+    let web = r.web.clone();
+    r.host.during_facts(move || {
+        installs.cancel(&web).unwrap();
+    });
+    let status = r.run(&plan.id).await.unwrap();
+    assert_eq!(r.host.steps_run().len(), 0);
+    assert_eq!(outcome_of(&status), Outcome::Rejected(Difference::Stopped));
+    assert_eq!(status.unknown_since_ms, None);
+    assert_eq!(r.runs.rows().len(), 0, "no row for a run that never began");
 }

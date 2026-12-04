@@ -179,6 +179,20 @@ impl HostInstalls {
         // changed nothing: the earlier confirmation stands.
         let confirmed_at = self.preflight.sampled();
         let own = slot.record.clone().filter(|r| r.id == run.as_str())?;
+        // A run that sent nothing changed nothing: with no interruption of its own endpoint to
+        // carry, it leaves nothing pending and its row ends. It does not make the host unknown.
+        if !slot.sent
+            && own.inherits_since_ms.is_none()
+            && !slot.pending.iter().any(|p| p.run == own.id)
+        {
+            return Some(row(
+                own,
+                RunPhase::Ended,
+                Some(StoredOutcome::Failed),
+                Some(self.clock.unix_ms()),
+                None,
+            ));
+        }
         let kept = slot
             .pending
             .iter()
@@ -216,6 +230,20 @@ impl HostInstalls {
             slot.committing = false;
         }
         if gone {
+            // Nothing was sent and no earlier interruption rides on this run: the result says
+            // so, and the host is not unknown.
+            if !slot.sent
+                && !slot.pending.iter().any(|p| p.run == plan.as_str())
+                && matches!(
+                    &slot.phase,
+                    Phase::Ended { plan: ended, outcome: Outcome::Interrupted(_) } if ended == plan
+                )
+            {
+                slot.phase = Phase::Ended {
+                    plan: plan.clone(),
+                    outcome: Outcome::Rejected(Difference::Stopped),
+                };
+            }
             let why = match &slot.phase {
                 Phase::Ended {
                     plan: ended,

@@ -83,6 +83,10 @@ struct Host {
     /// adapter waits for a channel to open. `opening` is told when a call starts to wait.
     open_gate: Mutex<Option<Arc<Notify>>>,
     opening: Notify,
+    /// The exit code of a step that waits on a gate, once it is released.
+    gate_exit: std::sync::atomic::AtomicI32,
+    /// A step that waits on a gate loses its link when it is released.
+    gate_lost: AtomicBool,
     /// Stoppable calls that the dispatch check refused: the channel was closed, nothing sent.
     refused: AtomicUsize,
 }
@@ -107,6 +111,8 @@ impl Host {
             confirm_stops: AtomicBool::new(false),
             open_gate: Mutex::new(None),
             opening: Notify::new(),
+            gate_exit: std::sync::atomic::AtomicI32::new(0),
+            gate_lost: AtomicBool::new(false),
             refused: AtomicUsize::new(0),
         })
     }
@@ -289,7 +295,10 @@ impl Host {
                     }
                     Reply::Gate(gate) => {
                         gate.notified().await;
-                        Ok(done(0, "done\n"))
+                        if self.gate_lost.load(Ordering::SeqCst) {
+                            return Err(ExecError::Unreachable("the link dropped".into()));
+                        }
+                        Ok(done(self.gate_exit.load(Ordering::SeqCst), "done\n"))
                     }
                     Reply::SpawnFails => Err(ExecError::Spawn("no such program".into())),
                 }
