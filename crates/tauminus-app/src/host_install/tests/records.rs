@@ -1156,3 +1156,38 @@ async fn another_endpoint_sees_idle_while_a_run_goes_and_after_it_ends() {
     assert_eq!(on_b.interrupted.len(), 1);
     assert!(!on_b.interrupted[0].current);
 }
+
+#[tokio::test(start_paused = true)]
+async fn two_open_runs_on_one_host_both_settle_in_either_order() {
+    for first_is_a in [true, false] {
+        let r = rig(FACTS_APT_USER).checked().await;
+        let a = stored(&r, "run-a", "b1", 1_000, RunPhase::Running);
+        let b = stored(&r, "run-b", "b1", 2_000, RunPhase::Held);
+        *locked(&r.runs.rows) = if first_is_a { vec![a, b] } else { vec![b, a] };
+        r.host.answer_idle(&["busy"; 1000]);
+        let after = restarted(&r);
+        after.recover().await;
+        settle().await;
+        assert_eq!(after.status(&r.web).phase, PhaseName::Held, "{first_is_a}");
+        // Both installers exit: the one the slot shows and the one it displaced.
+        r.host.answer_idle(&["idle"; 1000]);
+        tokio::time::advance(Duration::from_secs(25)).await;
+        settle().await;
+        let rows = r.runs.rows();
+        assert!(
+            rows.iter().all(|row| row.phase == RunPhase::AwaitingCheck),
+            "{first_is_a}: {:?}",
+            rows.iter()
+                .map(|x| (x.record.id.clone(), x.phase))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(after.status(&r.web).phase, PhaseName::Ended, "{first_is_a}");
+        // A check that began after that ends both interruptions for good.
+        r.rescan().await;
+        assert!(
+            r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended),
+            "{first_is_a}"
+        );
+        assert_eq!(after.status(&r.web).unknown_since_ms, None, "{first_is_a}");
+    }
+}

@@ -96,6 +96,17 @@ pub(super) fn stored_outcome(outcome: &Outcome) -> StoredOutcome {
     }
 }
 
+/// What recovering one run that may still be going leaves to do.
+struct Adopted {
+    /// The write of its `held` row, when it was found `running`.
+    ack: Option<machine::Ack>,
+    /// What its watcher needs.
+    watcher: (HostRef, PlanId, Held),
+    /// An earlier run on the same host that this one displaced from the slot (a damaged record),
+    /// with what a watcher of it needs.
+    displaced: Option<(HostRef, String, Held)>,
+}
+
 impl HostInstalls {
     /// Writes the run before its first command. `false` when the store would not take it: the
     /// run then does not start.
@@ -321,16 +332,22 @@ impl HostInstalls {
             .partition(|stored| stored.phase == RunPhase::AwaitingCheck);
         let mut acks = Vec::new();
         let mut watchers = Vec::new();
+        let mut displaced = Vec::new();
         for stored in active {
-            let (ack, watcher) = self.adopt_active(stored);
-            acks.extend(ack);
-            watchers.push(watcher);
+            let adopted = self.adopt_active(stored);
+            acks.extend(adopted.ack);
+            watchers.push(adopted.watcher);
+            displaced.extend(adopted.displaced);
         }
         for stored in awaiting {
             self.adopt_awaiting(stored);
         }
         for ack in acks {
             let _ = machine::written(ack).await;
+        }
+        for (host, run, held) in displaced {
+            let installs = Arc::clone(self);
+            tokio::spawn(async move { installs.watch_displaced(&host, &run, held).await });
         }
         for (host, plan, held) in watchers {
             let installs = Arc::clone(self);
@@ -340,7 +357,7 @@ impl HostInstalls {
 
     /// One run that may still be going becomes the phase of its host's slot. Returns the write
     /// of its `held` row, when it was found `running`, and what its watcher needs.
-    fn adopt_active(&self, stored: StoredRun) -> (Option<machine::Ack>, (HostRef, PlanId, Held)) {
+    fn adopt_active(&self, stored: StoredRun) -> Adopted {
         let record = stored.record;
         let host = record.host.clone();
         let plan = PlanId::new(record.id.clone());
@@ -353,9 +370,19 @@ impl HostInstalls {
         let slot = slots.entry(host.clone()).or_insert_with(Slot::new);
         // A host with two runs that may still go is damage: the later one shows, and the earlier
         // one stays pending on its own row.
+        let mut displaced = None;
         if let (Phase::Unconfirmed { .. }, Some(shown)) = (&slot.phase, slot.record.clone())
             && !slot.pending.iter().any(|p| p.run == shown.id)
         {
+            displaced = Some((
+                host.clone(),
+                shown.id.clone(),
+                Held {
+                    binding: shown.binding.clone(),
+                    root: shown.root,
+                    pid: None,
+                },
+            ));
             slot.pending.push(Pending {
                 run: shown.id.clone(),
                 binding: shown.binding.clone(),
@@ -396,7 +423,11 @@ impl HostInstalls {
         slot.committing = false;
         let ack = (stored.phase == RunPhase::Running)
             .then(|| self.queue(vec![machine::row(record, RunPhase::Held, None, None, None)]));
-        (ack, (host, plan, held))
+        Adopted {
+            ack,
+            watcher: (host, plan, held),
+            displaced,
+        }
     }
 
     /// One interruption that only awaits a check becomes a pending entry on its own binding. The

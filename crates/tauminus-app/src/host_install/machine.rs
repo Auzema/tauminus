@@ -298,6 +298,35 @@ impl HostInstalls {
         }
     }
 
+    /// The installer of a run that lost the slot at start reads gone: the interruption it left
+    /// is confirmed from now on, and its row awaits a check.
+    pub(super) async fn displaced_gone(&self, host: &HostRef, run: &str) {
+        let confirmed_at = self.preflight.sampled();
+        let ack = {
+            let mut slots = locked(&self.slots);
+            let Some(slot) = slots.get_mut(host) else {
+                return;
+            };
+            let Some(entry) = slot
+                .pending
+                .iter_mut()
+                .find(|p| p.run == run && p.confirmed_at == u64::MAX && !p.closing)
+            else {
+                return;
+            };
+            entry.confirmed_at = confirmed_at;
+            let row = row(
+                entry.record.clone(),
+                RunPhase::AwaitingCheck,
+                Some(StoredOutcome::Interrupted),
+                Some(self.clock.unix_ms()),
+                Some(entry.why),
+            );
+            self.queue(vec![row])
+        };
+        let _ = written(ack).await;
+    }
+
     /// A run whose commands ended asks the stop to hold: moves the phase and reads what the
     /// confirmation needs, in one step.
     pub(super) fn stopped(

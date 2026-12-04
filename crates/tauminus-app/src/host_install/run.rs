@@ -525,6 +525,28 @@ impl HostInstalls {
             }
         }
     }
+
+    /// Keeps checking an installer whose run lost the slot to another one at start (two open runs
+    /// on one host is a damaged record). Its interruption waits in the slot behind a confirmation
+    /// that nothing else would ever give: when its installer reads gone, the confirmation is
+    /// recorded and its row says so, so that a check can end it.
+    pub(super) async fn watch_displaced(&self, host: &HostRef, run: &str, held: Held) {
+        loop {
+            tokio::time::sleep(WATCH_EVERY).await;
+            let waiting = locked(&self.slots).get(host).is_some_and(|slot| {
+                slot.pending
+                    .iter()
+                    .any(|p| p.run == run && p.confirmed_at == u64::MAX && !p.closing)
+            });
+            if !waiting {
+                return;
+            }
+            if self.installer_gone(host, &held).await {
+                self.displaced_gone(host, run).await;
+                return;
+            }
+        }
+    }
 }
 
 /// The run a held slot stands for.
