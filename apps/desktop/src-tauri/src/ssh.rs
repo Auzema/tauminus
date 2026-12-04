@@ -596,10 +596,11 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
                     .await
                     .map_err(SshOpenError::from)?;
                 let mark = forwards.host_mark(&host);
-                let mut login = login(&hosts, &vault, &gate, &id).await?;
-                if plain == Some(true) {
-                    login.target.session.tmux = None;
-                }
+                let login = login(&hosts, &vault, &gate, &id).await?;
+                // Nothing joins a session on connect any more (ADR 0044), so
+                // a plain shell is the only shell. The flag stays for the
+                // view's specs of saved tabs.
+                let _ = plain;
                 let mut project_login = project
                     .as_deref()
                     .map(|id| login_in_project(&app.state::<ProjectsState>(), &login, id))

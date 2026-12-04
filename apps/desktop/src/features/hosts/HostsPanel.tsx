@@ -212,12 +212,15 @@ export function HostsPanel({
     }
   };
   // A pane's session kind never changes, so the set follows the tabs. O(panes).
-  const tmuxTabs = useMemo(
+  const sessionTabs = useMemo(
     () =>
       new Set(
         tabs
           .filter((tab) =>
-            paneIds(tab.root).some((id) => shell.workspace.terminal(id)?.spec.kind === "tmux"),
+            paneIds(tab.root).some((id) => {
+              const kind = shell.workspace.terminal(id)?.spec.kind;
+              return kind === "runtime" || kind === "runtime-new";
+            }),
           )
           .map((tab) => tab.id),
       ),
@@ -458,7 +461,7 @@ export function HostsPanel({
         tabs={tabRefs}
         tree={shell.tree}
         avatars={shell.avatars}
-        tmuxTabs={tmuxTabs}
+        sessionTabs={sessionTabs}
         addProject={projectsReady}
         missingReason={
           projects.status === "ready"

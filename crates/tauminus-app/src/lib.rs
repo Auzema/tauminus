@@ -82,6 +82,7 @@ pub use ssh::{SshOpenError, SshSessions};
 pub use sync::{SyncRunError, SyncService, SyncServiceError, Syncer};
 pub use telnet::TelnetSessions;
 pub use tmux::{
-    ControlId, Opened, TabWindow, TmuxError, TmuxSessions, TopologyEvent, TopologySink,
+    AttachRequest, Attached, AttachedHow, Change, ControlId, EndOutcome, Opened, TabWindow,
+    TmuxError, TmuxSessions, TopologyEvent, TopologySink,
 };
 pub use triggers::{Prepared, TriggerBook, TriggerBookError};

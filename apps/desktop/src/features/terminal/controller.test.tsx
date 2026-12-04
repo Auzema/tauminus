@@ -378,8 +378,10 @@ describe("TerminalController with TerminalView", () => {
       expect(screen).toMatch(/kept[\s\S]*\[connection lost\]/u);
     });
 
-    it.each(["mosh", "tmux"] as const)("keeps the lost host link on a %s exit", async (kind) => {
-      const { sessions, controller } = setup({ spec: { kind, hostId: "web", label: "web" } });
+    it("keeps the lost host link on a mosh exit", async () => {
+      const { sessions, controller } = setup({
+        spec: { kind: "mosh", hostId: "web", label: "web" },
+      });
       await mount(controller);
       sessions.resolveOpen();
       await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
@@ -1459,9 +1461,11 @@ describe("saved panes with a host link", () => {
     target: { destination: { user: "ops", host: "db", port: 22 }, route: { kind: "direct" } },
   };
   const TMUX: SessionSpec = {
-    kind: "tmux",
+    kind: "runtime",
     hostId: "db",
     label: "Database",
+    key: { instance: "tmux:1:2", runtimeId: "$0" },
+    witness: 3,
     control: 1,
     window: 1,
     pane: 1,
@@ -1519,7 +1523,16 @@ describe("saved panes with a host link", () => {
 describe("TerminalController showing a tmux pane", () => {
   it("drops what xterm.js answers, but not a key that looks like an answer", async () => {
     const { sessions, controller } = setup({
-      spec: { kind: "tmux", hostId: "db", label: "db", control: 1, window: 1, pane: 1 },
+      spec: {
+        kind: "runtime",
+        hostId: "db",
+        label: "db",
+        key: { instance: "tmux:1:2", runtimeId: "$0" },
+        witness: 3,
+        control: 1,
+        window: 1,
+        pane: 1,
+      },
     });
     await mount(controller);
     sessions.resolveOpen();

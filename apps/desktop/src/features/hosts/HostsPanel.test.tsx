@@ -172,6 +172,7 @@ function inventoryAnswer(sessionNames: string[], failure?: string): SessionInven
       runtime: "tmux",
       instance: "tmux:1:2",
       id: `$${i}`,
+      witness: 1_700_000_000 + i,
       name,
       attached: 0,
       windows: [],

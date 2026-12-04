@@ -93,6 +93,15 @@ export function splitPane(
 }
 
 /**
+ * The tree with the pane `from` named `to`, nothing else changed: the same
+ * shape and sizes. Unchanged when `from` is not in it. O(n).
+ */
+export function renamePane(root: LayoutNode, from: PaneId, to: PaneId): LayoutNode {
+  if (root.kind === "pane") return root.id === from ? pane(to) : root;
+  return { ...root, children: root.children.map((child) => renamePane(child, from, to)) };
+}
+
+/**
  * Removes pane `target`. Its space goes to the previous sibling, or to the
  * next one when it was first. Returns `null` when the last pane is removed,
  * and the tree unchanged when `target` is not in it.

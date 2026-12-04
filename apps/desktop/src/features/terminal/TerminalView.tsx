@@ -41,7 +41,7 @@ export function TerminalView({
   const completion = useSyncExternalStore(controller.subscribe, controller.getCompletion);
   const receive = useSyncExternalStore(controller.subscribe, controller.getZmodem);
   const remote = controller.spec.kind !== "local";
-  const reattach = controller.spec.kind === "tmux" && controller.spec.reattach !== undefined;
+  const runtime = controller.spec.kind === "runtime" || controller.spec.kind === "runtime-new";
 
   useEffect(() => {
     const host = hostRef.current;
@@ -93,9 +93,8 @@ export function TerminalView({
             target={controller.defaultTitle}
             code={status.code}
             message={status.message}
-            docked={reattach || status.afterLoss === true}
-            reattach={reattach}
-            {...(reattach && controller.openFresh ? { onOpenFresh: controller.openFresh } : {})}
+            docked={runtime || status.afterLoss === true}
+            {...(runtime && controller.newSession ? { onNewSession: controller.newSession } : {})}
             onRetry={() => controller.retry()}
             {...(onUnlockVault ? { onUnlockVault } : {})}
             {...(onReview

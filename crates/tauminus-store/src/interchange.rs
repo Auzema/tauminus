@@ -214,7 +214,7 @@ mod tests {
         // keeps the build's version.
         let bytes = hosts_to_json(&host_with_rule(None)).unwrap();
         assert_eq!(hosts_version(&bytes), Some(12));
-        assert_eq!(HOSTS_VERSION, 16);
+        assert_eq!(HOSTS_VERSION, 17);
     }
 
     #[test]

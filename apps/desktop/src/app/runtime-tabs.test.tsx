@@ -1,0 +1,309 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render } from "vitest-browser-react";
+
+import { Root } from "@/app/Root.tsx";
+import type { TerminalController } from "@/features/terminal/controller.ts";
+import { paneIds } from "@/features/workspace/layout.ts";
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
+import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import {
+  fakeMigrationNotice,
+  fakeMigrationNoticeControls,
+  fakeRuntimeClient,
+  fakeRuntimeControls,
+} from "@/ipc/fake-runtime.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import type { SessionKeyView } from "@/ipc/index.ts";
+import "@/app/styles.css";
+
+import { AppShell } from "./shell.ts";
+
+const shells: AppShell[] = [];
+beforeEach(() => fakeRuntimeControls.reset());
+afterEach(() => {
+  for (const made of shells.splice(0)) made.dispose();
+});
+
+async function setup(options: { defaultRuntime?: (host: string) => "plain" | "tmux" } = {}) {
+  const hosts = fakeHosts();
+  await hosts.saveHost({ label: "work", address: "reconnect.test" });
+  const app = new AppShell({
+    sessions: fakeSessions,
+    runtime: fakeRuntimeClient,
+    hosts,
+    vault: fakeVault(),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+    ...options,
+  });
+  shells.push(app);
+  await app.hosts.load();
+  const host = app.hosts.getSnapshot().view.hosts[0]!;
+  await render(
+    <div style={{ height: 600, width: 1200 }}>
+      <Root shell={app} />
+    </div>,
+  );
+  return { app, host };
+}
+
+const keyOf = (host: string, id: string): SessionKeyView => ({
+  instance: fakeRuntimeControls.instance(host),
+  runtimeId: id,
+});
+const WITNESSES = new Map([
+  ["$0", 1_700_000_100],
+  ["$1", 1_700_000_101],
+  ["$2", 1_700_000_102],
+]);
+const witness = (id: string) => WITNESSES.get(id) ?? 0;
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 25));
+const attaches = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("attach"));
+
+/** The text a terminal shows. */
+function screen(terminal: TerminalController): string {
+  const buffer = terminal.terminal.buffer.active;
+  const lines: string[] = [];
+  for (let row = 0; row < buffer.length; row += 1) {
+    lines.push(buffer.getLine(row)?.translateToString(true) ?? "");
+  }
+  return lines.join("\n");
+}
+
+describe("attaching a session by its key", () => {
+  it("opens one tab, with a pane for each window of a two-window session", async () => {
+    const { app, host } = await setup();
+    const before = app.workspace.getSnapshot().tabs.length;
+    expect(app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+    await vi.waitFor(() => expect(app.workspace.paneCount).toBe(before + 2));
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(before + 1);
+    await vi.waitFor(() =>
+      expect(app.workspace.getSnapshot().tabs.at(-1)!.root.kind).toBe("split"),
+    );
+    expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+  });
+
+  it("selects the open tab of a key and sends nothing to the host", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    await vi.waitFor(() => expect(attaches()).toHaveLength(1));
+    const first = app.workspace.activeTab!.id;
+    void app.newLocalTerminal();
+    expect(app.workspace.activeTab!.id).not.toBe(first);
+    const commands = fakeRuntimeControls.commands().length;
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    await settle();
+    expect(app.workspace.activeTab!.id).toBe(first);
+    expect(fakeRuntimeControls.commands()).toHaveLength(commands);
+  });
+
+  it("keeps at most one live tab per key over any sequence of attaches and closes", async () => {
+    const { app, host } = await setup();
+    const ids = ["$0", "$1", "$2"];
+    for (let seed = 1; seed <= 2; seed += 1) {
+      fakeRuntimeControls.reset();
+      let state = seed * 7919;
+      const next = (n: number) => {
+        state = (state * 1103515245 + 12345) % 2147483648;
+        return state % n;
+      };
+      // The model: which keys are open, and how many attaches a host should have seen.
+      const open = new Set<string>();
+      let expected = 0;
+      for (let step = 0; step < 14; step += 1) {
+        const id = ids[next(ids.length)]!;
+        if (next(3) === 0 && open.has(id)) {
+          const tab = app.runtimeTabs.openTab(host.id, keyOf(host.id, id));
+          app.workspace.closeTab(tab!.id);
+          open.delete(id);
+        } else {
+          app.attachRuntimeSession(host.id, keyOf(host.id, id), witness(id));
+          if (!open.has(id)) expected += 1;
+          open.add(id);
+        }
+        // oxlint-disable-next-line no-await-in-loop -- each step settles before the next
+        await vi.waitFor(() => expect(attaches()).toHaveLength(expected));
+        // oxlint-disable-next-line no-await-in-loop -- and then a moment for anything extra
+        await settle();
+        // One live tab per key, and the host heard what the model says.
+        for (const key of ids) {
+          const holding = app.workspace.getSnapshot().tabs.filter((tab) => {
+            return app.runtimeTabs.openTab(host.id, keyOf(host.id, key))?.id === tab.id;
+          });
+          expect(holding.length, `${key} at step ${step}`).toBe(open.has(key) ? 1 : 0);
+        }
+        expect(attaches(), `seed ${seed} step ${step}`).toHaveLength(expected);
+      }
+      for (const id of open) {
+        app.workspace.closeTab(app.runtimeTabs.openTab(host.id, keyOf(host.id, id))!.id);
+      }
+      // oxlint-disable-next-line no-await-in-loop -- the host frees the keys before the next seed
+      await settle();
+    }
+  }, 90_000);
+
+  it("selects the tab that holds a key when the backend says it is open already", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    await settle();
+    const first = app.workspace.activeTab!.id;
+    const tabs = app.workspace.getSnapshot().tabs.length;
+    // A second pane opened for the same key without the shell's own check.
+    app.workspace.newTab(HOME_TERMINAL, {
+      kind: "runtime",
+      hostId: host.id,
+      label: host.label,
+      key: keyOf(host.id, "$1"),
+      witness: witness("$1"),
+    });
+    await vi.waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs));
+    expect(app.workspace.activeTab!.id).toBe(first);
+  });
+});
+
+describe("a session of many windows", () => {
+  it("shows a pane for each window to four, then one pane under a window bar", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    const tab = () => app.workspace.activeTab!;
+    const panes = () => paneIds(tab().root).length;
+    await vi.waitFor(() => expect(panes()).toBe(2));
+    expect(app.runtimeTabs.getBars().size).toBe(0);
+    const control = Number(
+      fakeRuntimeControls
+        .commands()
+        .find((c) => c.startsWith("pane "))!
+        .split(" ")[1],
+    );
+    for (const expected of [3, 4]) {
+      // oxlint-disable-next-line no-await-in-loop -- one window at a time
+      await fakeRuntimeClient.newWindow(control);
+      // oxlint-disable-next-line no-await-in-loop -- the panes follow the windows
+      await vi.waitFor(() => expect(panes()).toBe(expected));
+      expect(app.runtimeTabs.getBars().size).toBe(0);
+    }
+    // A fifth window crosses the line: one pane and a bar, the first window selected.
+    await fakeRuntimeClient.newWindow(control);
+    await vi.waitFor(() => expect(panes()).toBe(1));
+    const bar = app.runtimeTabs.getBars().get(tab().id);
+    expect(bar?.windows).toHaveLength(5);
+    expect(bar?.active).toBe(0);
+  });
+
+  it("keeps each window's output when the bar switches between them", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    await vi.waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    const tabId = app.workspace.activeTab!.id;
+    const focused = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    await vi.waitFor(() => expect(focused().getStatus().kind).toBe("running"));
+    focused().type("echo kept-in-editor\r");
+    await vi.waitFor(() => expect(screen(focused())).toContain("kept-in-editor"));
+    expect(app.runtimeTabs.getBars().get(tabId)?.active).toBe(0);
+
+    app.runtimeTabs.switchWindow(tabId, 3);
+    await vi.waitFor(() => expect(screen(focused())).toContain("window 3: build"));
+    expect(app.runtimeTabs.getBars().get(tabId)?.active).toBe(3);
+    expect(screen(focused())).not.toContain("kept-in-editor");
+    // The window that was left is gone from the tab, and tmux still has it.
+    app.runtimeTabs.switchWindow(tabId, 0);
+    await vi.waitFor(() => expect(screen(focused())).toContain("kept-in-editor"));
+    // Windows switch without the client ever having no pane to show.
+    expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("detach"))).toEqual([]);
+  });
+});
+
+describe("closing a tab of a session", () => {
+  it("tells a control client to detach and never ends the session", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    await vi.waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    app.workspace.closeTab(app.workspace.activeTab!.id);
+    await vi.waitFor(() =>
+      expect(fakeRuntimeControls.commands().some((c) => /^detach \d+/u.test(c))).toBe(true),
+    );
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
+    // The key is free: the same session attaches again.
+    expect(app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0")).ok).toBe(true);
+  });
+
+  it("closes the session of a tmux client on a PTY with its terminal", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$1"), witness("$1"));
+    await vi.waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "pty" }));
+    await settle();
+    app.workspace.closeTab(app.workspace.activeTab!.id);
+    await settle();
+    expect(app.runtimeTabs.openTab(host.id, keyOf(host.id, "$1"))).toBeUndefined();
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$1");
+  });
+});
+
+describe("a new terminal", () => {
+  it("opens a plain connection on a host whose default runtime is plain", async () => {
+    const { app, host } = await setup();
+    app.connectHost(host);
+    expect(app.workspace.focusedSpec()?.kind).toBe("host");
+    await settle();
+    expect(fakeRuntimeControls.commands()).toEqual([]);
+  });
+
+  it("creates a detached session and attaches it where the default runtime is tmux", async () => {
+    const { app, host } = await setup({ defaultRuntime: () => "tmux" });
+    app.connectHost(host);
+    expect(app.workspace.focusedSpec()?.kind).toBe("runtime-new");
+    await vi.waitFor(() =>
+      expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("create"))).toHaveLength(1),
+    );
+    await vi.waitFor(() => expect(app.workspace.focusedSpec()?.kind).toBe("runtime-new"));
+    // Once attached, the pane holds the key of the session it made, so a
+    // reconnect attaches it and a retry cannot create another.
+    const controller = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    await vi.waitFor(() => expect(controller.spec.kind).toBe("runtime"));
+    expect(controller.spec).toMatchObject({ key: { runtimeId: expect.stringMatching(/^\$/u) } });
+  });
+});
+
+describe("the notice for dropped settings", () => {
+  it("is shown once and dismissed", async () => {
+    fakeMigrationNoticeControls.set("Tauminus no longer joins a tmux session when it connects.");
+    const hosts = fakeHosts();
+    const app = new AppShell({
+      sessions: fakeSessions,
+      hosts,
+      vault: fakeVault(),
+      migrationNotice: fakeMigrationNotice,
+      userAgent: "test",
+      storage: localStorage,
+      root: document.documentElement,
+      clipboard: undefined,
+    });
+    shells.push(app);
+    await vi.waitFor(() =>
+      expect(app.hosts.getSnapshot().notice).toBe(
+        "Tauminus no longer joins a tmux session when it connects.",
+      ),
+    );
+    expect(fakeMigrationNoticeControls.calls).toEqual(["get", "dismiss"]);
+    // A second shell finds nothing to show.
+    const again = new AppShell({
+      sessions: fakeSessions,
+      hosts: fakeHosts(),
+      vault: fakeVault(),
+      migrationNotice: fakeMigrationNotice,
+      userAgent: "test",
+      storage: localStorage,
+      root: document.documentElement,
+      clipboard: undefined,
+    });
+    shells.push(again);
+    await settle();
+    expect(again.hosts.getSnapshot().notice).toBeUndefined();
+  });
+});

@@ -1,13 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A saved host's tmux session as tabs, through tmux control mode
-//! (`tmux -C`). See ADR 0024.
+//! Persistent tmux sessions by verified key (ADR 0044, which replaces the
+//! join-on-connect part of ADR 0024).
 //!
-//! One channel with no PTY carries the control client. Each tmux window
-//! shows one pane, and each shown pane is a session of its own in the
-//! [`SessionManager`], so output batching, flow control, recording,
-//! triggers, and the prod guard work on it unchanged.
+//! A session is attached, created, renamed and ended by its
+//! [`SessionKey`](tauminus_domain::SessionKey). Every action first asks the
+//! host's server who it is and judges the answer against the key and the
+//! witness, and the command that acts carries the same identity into the
+//! server's own queue. Nothing here runs `new-session -A`: only an explicit
+//! create makes a session.
+//!
+//! A session whose windows each hold one pane attaches through control mode
+//! (path A): one channel with no PTY carries the control client. Each shown
+//! pane is a session of its own in the [`SessionManager`], so output
+//! batching, flow control, recording, triggers, and the prod guard work on
+//! it unchanged. Any other session attaches with tmux's own client in a PTY
+//! (path B) and keeps tmux's layout.
 //!
 //! One task reads the channel and hands each pane's output to that pane's
 //! queue without waiting: a pane the view falls behind on never holds up
@@ -23,15 +32,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 
 use tauminus_domain::{
-    ControlEvent, ControlParser, Encoding, PaneCursor, PaneId, SavedHost, SessionId, SessionKind,
-    SessionMeta, TerminalSize, TmuxCommand, TmuxVersion, WindowId, WindowInfo, layout_panes,
+    Acted, AttachPath, ControlEvent, ControlParser, Encoding, HostRef, PaneCursor, PaneId,
+    SavedHost, SessionId, SessionKey, SessionKind, SessionMeta, SessionName, TerminalSize,
+    TmuxCommand, TmuxVersion, WindowId, WindowInfo, choose_path, layout_panes,
 };
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc, oneshot};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::connections::{DialPermit, Login};
-use crate::host_access::{SshHosts, verified_tmux_attach};
+use crate::host_access::{Attach, Guarded, SshHosts, verified_tmux_attach};
+use crate::host_links::TmuxSessionIdentity;
 use crate::ports::{
     ConnectError, OutputSink, Prompter, SinkClosed, TerminalEvent, TerminalInput, TerminalStream,
     Terminator,
@@ -52,19 +63,48 @@ const HISTORY: u32 = 2000;
 /// One control client, as the view names it.
 pub type ControlId = u64;
 
+/// Why a session on the host differs from the one the key names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// Another server answers: restarted, or its pid or start time differ.
+    InstanceChanged,
+    /// The same server holds another session under this id.
+    WitnessChanged,
+    /// The same server, and the session ended.
+    Gone,
+    /// No server runs on the default socket.
+    NotRunning,
+    /// The guard of a rename or an end failed in the server: nothing ran.
+    Mismatch,
+}
+
 #[derive(Debug, Error)]
 pub enum TmuxError {
     #[error(transparent)]
     Connect(#[from] ConnectError),
     #[error(transparent)]
     Session(#[from] SessionError),
-    #[error("the host names no tmux session to show as tabs")]
-    NoSession,
-    #[error("tmux windows show as tabs only on a host whose character set is UTF-8")]
-    Encoding,
+    #[error("this session is not on this host")]
+    WrongHost,
+    #[error("this session is already open")]
+    AlreadyOpen,
+    #[error("the session on the host is not the one this tab holds")]
+    Changed(Change),
+    /// The check could not run or its answer cannot be trusted. The tab keeps
+    /// its state and offers Retry.
+    #[error("{0}")]
+    CheckFailed(String),
+    #[error("tmux is not installed, or not on the login shell's PATH")]
+    NotInstalled,
+    #[error("tmux {0} is too old to start sessions: 3.2 or later is needed")]
+    TooOld(String),
+    #[error("a tmux session named {0} exists")]
+    NameTaken(String),
+    #[error("the request was sent and its result is not known")]
+    Unconfirmed,
     #[error("tmux {0} is too old to show its windows as tabs: 3.2 or later is needed")]
     Version(String),
-    #[error("a window of this tmux session is split into panes, which tabs do not show yet")]
+    #[error("a window of this tmux session is split into panes, which tabs do not show")]
     Split,
     #[error("tmux said no: {0}")]
     Refused(String),
@@ -122,6 +162,9 @@ pub struct TmuxSessions {
     sessions: Arc<SessionManager>,
     controls: StdMutex<HashMap<ControlId, Arc<Control>>>,
     next: AtomicU64,
+    /// The keys open now, each held by one client: [`attach::Slot`].
+    open: StdMutex<HashMap<SessionKey, attach::Slot>>,
+    claims: AtomicU64,
 }
 
 impl std::fmt::Debug for TmuxSessions {
@@ -231,81 +274,8 @@ impl TmuxSessions {
             sessions,
             controls: StdMutex::default(),
             next: AtomicU64::new(1),
-        }
-    }
-
-    /// Joins (or makes) `login`'s tmux session as a control client and
-    /// lists its windows. Refused, after detaching, for tmux before 3.2 and
-    /// for a session with a split window: the caller joins it the plain way
-    /// instead.
-    pub async fn open(
-        &self,
-        dial: DialPermit<'_>,
-        login: &Login,
-        size: TerminalSize,
-        prompter: Arc<dyn Prompter>,
-        topology: impl TopologySink,
-    ) -> Result<Opened, TmuxError> {
-        let tmux = login
-            .target
-            .session
-            .tmux
-            .clone()
-            .ok_or(TmuxError::NoSession)?;
-        if login.target.session.encoding != Encoding::Utf8 {
-            return Err(TmuxError::Encoding);
-        }
-        let connection = dial
-            .connect(login, prompter, Arc::clone(&login.credentials), false)
-            .await?;
-        let stream = connection.open_control(&tmux.control_command()).await?;
-        self.open_client(login, size, topology, stream, false).await
-    }
-
-    /// Attaches an explicitly selected existing default-socket session.
-    /// The private SSH lease is authorized before the read and kept for
-    /// the conditional attach. No command starts a server or session.
-    pub async fn open_existing(
-        &self,
-        dial: DialPermit<'_>,
-        login: &Login,
-        size: TerminalSize,
-        prompter: Arc<dyn Prompter>,
-        topology: impl TopologySink,
-        access: &SshHosts,
-    ) -> Result<Opened, TmuxError> {
-        let name = login
-            .target
-            .session
-            .tmux
-            .as_ref()
-            .ok_or(TmuxError::NoSession)?;
-        if login.target.session.encoding != Encoding::Utf8 {
-            return Err(TmuxError::Encoding);
-        }
-        let revoked = dial.revoked();
-        let connection = dial
-            .connect(login, prompter, Arc::clone(&login.credentials), false)
-            .await?;
-        let attach = async {
-            let identity = access
-                .verify_named_tmux(&login.host, &connection, name)
-                .await
-                .map_err(|error| TmuxError::AttachUnavailable(error.to_string()))?;
-            let unavailable = || {
-                TmuxError::AttachUnavailable("The tmux session could not be verified.".to_owned())
-            };
-            let command = verified_tmux_attach(&identity).ok_or_else(unavailable)?;
-            let stream = tokio::time::timeout(ANSWER, connection.open_control(&command))
-                .await
-                .map_err(|_| unavailable())??;
-            self.open_client(login, size, topology, stream, true).await
-        };
-        tokio::select! {
-            biased;
-            () = revoked => Err(ConnectError::HostDisabled.into()),
-            () = login.sign_in_changed() => Err(ConnectError::LoginChanged.into()),
-            result = attach => result,
+            open: StdMutex::default(),
+            claims: AtomicU64::new(1),
         }
     }
 
@@ -358,15 +328,20 @@ impl TmuxSessions {
             }
             .run(stream.events, requests),
         );
-        if let Some(attached) = attached
-            && !matches!(
-                tokio::time::timeout(ANSWER, attached).await,
-                Ok(Ok(Reply { ok: true, lines })) if lines.is_empty()
-            )
-        {
-            return Err(TmuxError::AttachUnavailable(
-                "The tmux session changed or disappeared before attachment.".into(),
-            ));
+        if let Some(attached) = attached {
+            match tokio::time::timeout(ANSWER, attached).await {
+                Ok(Ok(Reply { ok: true, lines })) if lines.is_empty() => {}
+                // The guard failed in the server: another server or session
+                // answers to this key now, and nothing attached.
+                Ok(Ok(Reply { ok: true, lines })) if lines == ["MISMATCH"] => {
+                    return Err(TmuxError::Changed(Change::Mismatch));
+                }
+                _ => {
+                    return Err(TmuxError::AttachUnavailable(
+                        "The tmux session changed or disappeared before attachment.".into(),
+                    ));
+                }
+            }
         }
         let started = match self.start(&control, size).await {
             Err(TmuxError::Ended) => Err(TmuxError::NotStarted),
@@ -520,6 +495,7 @@ impl TmuxSessions {
         for (_, control) in std::mem::take(&mut *lock(&self.controls)) {
             control.terminator.terminate();
         }
+        lock(&self.open).clear();
     }
 
     /// Leaves the session running and stops showing it.
@@ -975,5 +951,11 @@ impl Terminator for PaneTerminator {
     }
 }
 
+mod attach;
+
+pub use attach::{AttachRequest, Attached, AttachedHow, EndOutcome};
+
+#[cfg(test)]
+mod key_tests;
 #[cfg(test)]
 mod tests;

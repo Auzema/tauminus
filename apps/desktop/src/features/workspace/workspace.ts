@@ -15,6 +15,7 @@ import {
   pane,
   paneIds,
   paneReceivingSpace,
+  renamePane,
   resizeSplit,
   splitPane,
   templatePanes,
@@ -373,6 +374,49 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const root = splitPane(tab.root, tab.focused, direction, paneId, this.#id("split"));
     this.#replaceTab({ ...tab, root, focused: paneId });
     return OPENED;
+  }
+
+  /**
+   * Adds a pane opening `spec` beside `target` in tab `tabId`, without taking
+   * focus or the active tab. At a pane limit it opens nothing and says why.
+   */
+  splitIn(
+    tabId: string,
+    target: PaneId,
+    direction: Direction,
+    spec: S,
+  ): Opened & { pane?: PaneId } {
+    const tab = this.#byId.get(tabId);
+    if (!tab || !paneIds(tab.root).includes(target)) return NO_TAB;
+    if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
+    if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
+    const paneId = this.#newPane(spec);
+    const root = splitPane(tab.root, target, direction, paneId, this.#id("split"));
+    this.#replaceTab({ ...tab, root });
+    return { ok: true, pane: paneId };
+  }
+
+  /**
+   * Shows `spec` where `paneId` is, with the same place and size. The old
+   * terminal is disposed once `ready` says the new one is up (or failed), so
+   * a session client that serves both never sees a moment with no pane
+   * shown. Without `ready` it is disposed at once. Returns the new pane.
+   */
+  replacePane(paneId: PaneId, spec: S, ready?: (fresh: T) => Promise<unknown>): PaneId | undefined {
+    const tab = this.#tabOf(paneId);
+    if (!tab || this.#disposed || this.#terminals.size >= MAX_PANES) return undefined;
+    const fresh = this.#newPane(spec);
+    const root = renamePane(tab.root, paneId, fresh);
+    this.#replaceTab({ ...tab, root, focused: tab.focused === paneId ? fresh : tab.focused });
+    const terminal = this.#terminals.get(fresh)?.terminal;
+    if (ready && terminal) {
+      void ready(terminal)
+        .catch(() => undefined)
+        .finally(() => this.#disposePane(paneId));
+    } else {
+      this.#disposePane(paneId);
+    }
+    return fresh;
   }
 
   /** Closes a pane, the focused one by default. Closing the last pane closes its tab. */

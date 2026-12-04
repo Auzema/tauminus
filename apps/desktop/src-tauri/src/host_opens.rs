@@ -24,7 +24,7 @@ const CLAIM_WITHIN: Duration = Duration::from_secs(30);
 #[serde(rename_all = "camelCase")]
 pub(crate) enum HostOpenKind {
     Shell,
-    Tmux,
+    Runtime,
 }
 
 struct Ticket {
@@ -161,7 +161,7 @@ impl Opening<'_> {
             result = work => result,
         };
         // A cancellation that removed the ticket during the last poll still
-        // wins, even when that poll opened a shell or tmux control.
+        // wins, even when that poll opened a shell or a runtime session.
         if self.tickets.lock().tickets.remove(&self.id).is_none() {
             if let Ok(opened) = result.as_ref() {
                 close(opened);
@@ -229,7 +229,7 @@ mod tests {
             opens.begin(busy.clone(), HostOpenKind::Shell).unwrap();
         }
         assert!(matches!(
-            opens.begin(busy, HostOpenKind::Tmux).unwrap_err().code,
+            opens.begin(busy, HostOpenKind::Runtime).unwrap_err().code,
             ErrorCode::LimitReached
         ));
         assert!(

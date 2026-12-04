@@ -1,0 +1,455 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The tabs of persistent sessions (spec 6.4, ADR 0044). One tab holds one
+// session, found by its key (host, runtime instance, session id), never by
+// its name. Through control mode a session's windows show as one pane, as two
+// to four panes of the tab, or, past four, as one pane under a window bar. A
+// session attached with tmux's own client is one pane that tmux draws itself.
+//
+// Invariants, each tested in runtime-tabs.test.ts against a model:
+//   1. One live tab per key. Attaching an open key selects its tab and sends
+//      nothing to the backend.
+//   2. Nothing here ever creates a session on its own. Only `newSession`,
+//      which a person chose, sends `runtime-new`.
+//   3. A tab that closes detaches: a control client is told to detach, a
+//      tmux client ends with its terminal.
+//   4. The panes a tab shows follow the windows the host has: they never
+//      hold a window that is gone, and a window that is shown again draws what
+//      it showed before (the backend reads it back from tmux).
+
+import type { TerminalController } from "@/features/terminal/controller.ts";
+import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
+import { shownWindows, windowLayout } from "@/features/workspace/runtime-layout.ts";
+import type { Opened, Placement, Tab, Workspace } from "@/features/workspace/workspace.ts";
+import type {
+  RuntimeAttached,
+  RuntimeClient,
+  RuntimeEvents,
+  SessionKeyView,
+  SessionSpec,
+  TabWindowView,
+  TopologyView,
+} from "@/ipc/index.ts";
+
+type RuntimeSpec = Extract<SessionSpec, { kind: "runtime" }>;
+type RuntimeNewSpec = Extract<SessionSpec, { kind: "runtime-new" }>;
+type Workspace_ = Workspace<TerminalController, SessionSpec>;
+
+/** What a window bar shows for one tab. */
+export interface RuntimeBar {
+  readonly label: string;
+  readonly windows: readonly { readonly window: number; readonly name: string }[];
+  readonly active: number;
+}
+
+export type RuntimeBars = ReadonlyMap<string, RuntimeBar>;
+
+/** What the tabs ask of the app around them. */
+export interface RuntimeTabsHost {
+  readonly workspace: Workspace_;
+  readonly client: RuntimeClient | undefined;
+  notify(message: string): void;
+  /** The folder of the project a tab is placed in on its host, if it has one. */
+  folderOf(tab: Tab, hostId: string): string | undefined;
+}
+
+interface Record {
+  readonly hostId: string;
+  readonly label: string;
+  key: SessionKeyView;
+  witness: number;
+  /** The pane that opened the session. */
+  primary: PaneId;
+  control: number | undefined;
+  path: "control" | "pty" | undefined;
+  windows: TabWindowView[];
+  /** The window shown under a window bar. */
+  active: number | undefined;
+  /** The pane each shown window has. */
+  shown: Map<number, PaneId>;
+  ended: boolean;
+}
+
+/** `host`, instance and id: the identity of a session. */
+export function keyText(hostId: string, key: SessionKeyView): string {
+  return `${hostId}\u0000${key.instance}\u0000${key.runtimeId}`;
+}
+
+/** Whether a controller still holds, or is getting, a session. */
+function holds(terminal: TerminalController | undefined): boolean {
+  const kind = terminal?.getStatus().kind;
+  return kind === "starting" || kind === "running" || kind === "cached";
+}
+
+/** Resolves once a terminal stopped starting: it is up, or it failed. */
+function settled(terminal: TerminalController): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => terminal.getStatus().kind !== "starting";
+    if (done()) {
+      resolve();
+      return;
+    }
+    const stop = terminal.subscribe(() => {
+      if (!done()) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
+export class RuntimeTabs {
+  readonly #host: RuntimeTabsHost;
+  readonly #byKey = new Map<string, Record>();
+  readonly #listeners = new Set<() => void>();
+  #bars: RuntimeBars = new Map();
+
+  constructor(host: RuntimeTabsHost) {
+    this.#host = host;
+    // A tab that closes detaches. Read from the layout, which changes first.
+    host.workspace.subscribe(() => this.#prune());
+  }
+
+  /** The window bars, by tab; for `useSyncExternalStore`. */
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+
+  readonly getBars = (): RuntimeBars => this.#bars;
+
+  /** The tab holding a live client of this key, if one is open. O(P). */
+  openTab(hostId: string, key: SessionKeyView): Tab | undefined {
+    const record = this.#byKey.get(keyText(hostId, key));
+    if (!record || record.ended) return undefined;
+    const panes = [record.primary, ...record.shown.values()];
+    if (!panes.some((pane) => holds(this.#host.workspace.terminal(pane)))) return undefined;
+    return this.#host.workspace
+      .getSnapshot()
+      .tabs.find((tab) => paneIds(tab.root).some((pane) => panes.includes(pane)));
+  }
+
+  /** The control client of the focused pane, or `pty` when tmux draws it. O(1). */
+  focused(): { kind: "control"; control: number } | { kind: "pty" } | undefined {
+    const tab = this.#host.workspace.activeTab;
+    if (!tab) return undefined;
+    for (const record of this.#byKey.values()) {
+      if (record.ended) continue;
+      const panes = [record.primary, ...record.shown.values()];
+      if (!panes.includes(tab.focused)) continue;
+      return record.control === undefined
+        ? { kind: "pty" }
+        : { kind: "control", control: record.control };
+    }
+    return undefined;
+  }
+
+  /** A pane of a session that is attached by its key came up: remember it. */
+  register(paneId: PaneId, spec: RuntimeSpec): void {
+    if (spec.control !== undefined) return;
+    this.#byKey.set(keyText(spec.hostId, spec.key), {
+      hostId: spec.hostId,
+      label: spec.label,
+      key: spec.key,
+      witness: spec.witness,
+      primary: paneId,
+      control: undefined,
+      path: undefined,
+      windows: [],
+      active: undefined,
+      shown: new Map(),
+      ended: false,
+    });
+  }
+
+  /** What a pane that opens a session hears. */
+  events(paneId: PaneId, spec: RuntimeSpec | RuntimeNewSpec): RuntimeEvents {
+    return {
+      attached: (info) => this.#attached(paneId, spec, info),
+      topology: (event) => this.#topology(paneId, spec.hostId, event),
+    };
+  }
+
+  /** The record a pane opened, found by pane and not by key: the key of a created session is new. */
+  #recordOf(paneId: PaneId): Record | undefined {
+    for (const record of this.#byKey.values()) {
+      if (record.primary === paneId || [...record.shown.values()].includes(paneId)) return record;
+    }
+    return undefined;
+  }
+
+  #attached(paneId: PaneId, spec: RuntimeSpec | RuntimeNewSpec, info: RuntimeAttached): void {
+    const text = keyText(spec.hostId, info.key);
+    let record = this.#byKey.get(text);
+    if (!record) {
+      record = {
+        hostId: spec.hostId,
+        label: spec.label,
+        key: info.key,
+        witness: info.witness,
+        primary: paneId,
+        control: undefined,
+        path: undefined,
+        windows: [],
+        active: undefined,
+        shown: new Map(),
+        ended: false,
+      };
+      this.#byKey.set(text, record);
+    }
+    record.key = info.key;
+    record.witness = info.witness;
+    record.primary = paneId;
+    record.ended = false;
+    record.path = info.path;
+    if (info.path === "control") {
+      record.control = info.control;
+      record.windows = [...info.windows];
+      const [first] = info.windows;
+      record.shown = new Map(first ? [[first.window, paneId]] : []);
+      record.active = first?.window;
+      this.#reconcile(record);
+    }
+    this.#publish();
+  }
+
+  #topology(paneId: PaneId, hostId: string, event: TopologyView): void {
+    const record = this.#recordOf(paneId);
+    if (!record || record.hostId !== hostId) return;
+    if (event.kind === "window") {
+      const known = record.windows.findIndex((w) => w.window === event.window);
+      const view: TabWindowView = { window: event.window, pane: event.pane, name: event.name };
+      if (known >= 0) {
+        record.windows[known] = view;
+        const pane = record.shown.get(event.window);
+        // A window shown before whose pane changed: it shows the new pane.
+        if (pane) this.#showAgain(record, event.window, pane);
+      } else {
+        record.windows.push(view);
+      }
+      this.#reconcile(record);
+    } else if (event.kind === "renamed") {
+      const window = record.windows.find((w) => w.window === event.window);
+      if (window) window.name = event.name;
+    } else if (event.kind === "closed") {
+      record.windows = record.windows.filter((w) => w.window !== event.window);
+      const pane = record.shown.get(event.window);
+      record.shown.delete(event.window);
+      if (record.active === event.window) record.active = record.windows[0]?.window;
+      // Other panes first, so that closing the one that went does not close the tab.
+      this.#reconcile(record, pane);
+    } else {
+      record.ended = true;
+      record.control = undefined;
+      if (event.lost || event.reason) {
+        this.#host.notify(`${record.label}: tmux ${event.lost ? "connection lost" : event.reason}`);
+      }
+    }
+    this.#publish();
+  }
+
+  /** The spec of the pane that shows `window` of a control client's session. */
+  #specFor(record: Record, window: TabWindowView): SessionSpec {
+    return {
+      kind: "runtime",
+      hostId: record.hostId,
+      label: record.label,
+      key: record.key,
+      witness: record.witness,
+      ...(record.control === undefined ? {} : { control: record.control }),
+      window: window.window,
+      pane: window.pane,
+    };
+  }
+
+  #showAgain(record: Record, window: number, pane: PaneId): void {
+    const view = record.windows.find((w) => w.window === window);
+    if (!view) return;
+    const fresh = this.#host.workspace.replacePane(pane, this.#specFor(record, view), (t) =>
+      settled(t),
+    );
+    if (fresh) this.#swap(record, window, pane, fresh);
+  }
+
+  #swap(record: Record, window: number, from: PaneId, to: PaneId): void {
+    record.shown.set(window, to);
+    if (record.primary === from) record.primary = to;
+  }
+
+  /**
+   * Makes the panes of the tab the ones the windows call for: all of them for
+   * one to four windows, the active one under a bar. New panes are added
+   * before the ones that left are closed, so a tab never goes empty midway.
+   * `gone` is a pane whose window closed. O(w).
+   */
+  #reconcile(record: Record, gone?: PaneId): void {
+    const { workspace } = this.#host;
+    const want = shownWindows(
+      record.windows.map((w) => w.window),
+      record.active,
+    );
+    if (record.windows.length > 0 && record.active === undefined) record.active = want[0];
+    const anchor =
+      [...record.shown.values()].find((pane) => workspace.terminal(pane)) ??
+      (gone && workspace.terminal(gone) ? gone : undefined);
+    const tab = anchor
+      ? workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(anchor))
+      : undefined;
+    if (tab && anchor) {
+      let last = anchor;
+      let flip = 0;
+      for (const window of want) {
+        if (record.shown.has(window)) continue;
+        const view = record.windows.find((w) => w.window === window);
+        if (!view) continue;
+        const opened = workspace.splitIn(
+          tab.id,
+          last,
+          flip % 2 === 0 ? "row" : "column",
+          this.#specFor(record, view),
+        );
+        if (opened.ok && opened.pane) {
+          record.shown.set(window, opened.pane);
+          last = opened.pane;
+          flip += 1;
+        }
+      }
+    }
+    for (const [window, pane] of record.shown) {
+      if (want.includes(window)) continue;
+      record.shown.delete(window);
+      workspace.closePane(pane);
+    }
+    if (gone) workspace.closePane(gone);
+    this.#publish();
+  }
+
+  /** Shows `window` under a window bar, keeping the other windows' output in tmux. */
+  switchWindow(tabId: string, window: number): void {
+    const tab = this.#host.workspace.tab(tabId);
+    if (!tab) return;
+    const inTab = new Set(paneIds(tab.root));
+    const record = [...this.#byKey.values()].find((r) =>
+      [...r.shown.values()].some((pane) => inTab.has(pane)),
+    );
+    if (!record || windowLayout(record.windows.length) !== "bar") return;
+    const view = record.windows.find((w) => w.window === window);
+    const was = record.active;
+    if (!view || was === undefined || was === window) return;
+    const pane = record.shown.get(was);
+    if (!pane) return;
+    record.active = window;
+    record.shown.delete(was);
+    const fresh = this.#host.workspace.replacePane(pane, this.#specFor(record, view), (t) =>
+      settled(t),
+    );
+    if (fresh) {
+      this.#swap(record, window, pane, fresh);
+    } else {
+      record.active = was;
+      record.shown.set(was, pane);
+    }
+    this.#publish();
+  }
+
+  /** Opens a tab for a session by its key: attach only, never create. */
+  open(
+    hostId: string,
+    label: string,
+    key: SessionKeyView,
+    witness: number,
+    placement: Placement,
+  ): Opened & { selected: boolean } {
+    const existing = this.openTab(hostId, key);
+    if (existing) {
+      this.#host.workspace.activateTab(existing.id);
+      return { ok: true, selected: true };
+    }
+    const opened = this.#host.workspace.newTab(placement, {
+      kind: "runtime",
+      hostId,
+      label,
+      key,
+      witness,
+    });
+    return { ...opened, selected: false };
+  }
+
+  /** The tab of a session that is already open, for a backend that said so. */
+  select(hostId: string, key: SessionKeyView): boolean {
+    const tab = this.openTab(hostId, key);
+    if (!tab) return false;
+    this.#host.workspace.activateTab(tab.id);
+    return true;
+  }
+
+  /**
+   * A new session in the place of the one that pane held: a new tab with the
+   * same placement, in the folder of its project. The old tab stays.
+   */
+  newSession(paneId: PaneId, hostId: string, label: string): Opened {
+    const { workspace } = this.#host;
+    const tab = workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(paneId));
+    const folder = tab ? this.#host.folderOf(tab, hostId) : undefined;
+    const placement: Placement = tab
+      ? { host: tab.host, project: tab.project, kind: tab.kind }
+      : { host: null, project: "home", kind: "terminal" };
+    return workspace.newTab(placement, {
+      kind: "runtime-new",
+      hostId,
+      label,
+      ...(folder === undefined ? {} : { folder }),
+    });
+  }
+
+  /** Closes what a closed tab opened: the client is told to detach. */
+  #prune(): void {
+    const { workspace } = this.#host;
+    for (const [text, record] of this.#byKey) {
+      const panes = [record.primary, ...record.shown.values()];
+      if (panes.some((pane) => workspace.terminal(pane))) continue;
+      this.#byKey.delete(text);
+      const { control } = record;
+      if (control !== undefined && !record.ended) {
+        this.#host.client?.detach(control).catch(() => undefined);
+      }
+    }
+    this.#publish();
+  }
+
+  #publish(): void {
+    const next = new Map<string, RuntimeBar>();
+    const { workspace } = this.#host;
+    for (const record of this.#byKey.values()) {
+      if (record.ended || windowLayout(record.windows.length) !== "bar") continue;
+      const panes = new Set(record.shown.values());
+      const tab = workspace
+        .getSnapshot()
+        .tabs.find((t) => paneIds(t.root).some((pane) => panes.has(pane)));
+      if (!tab || record.active === undefined) continue;
+      next.set(tab.id, {
+        label: record.label,
+        windows: record.windows.map((w) => ({ window: w.window, name: w.name })),
+        active: record.active,
+      });
+    }
+    const before = this.#bars;
+    const same =
+      before.size === next.size &&
+      [...next].every(([id, bar]) => {
+        const old = before.get(id);
+        return (
+          old !== undefined &&
+          old.active === bar.active &&
+          old.label === bar.label &&
+          old.windows.length === bar.windows.length &&
+          old.windows.every(
+            (w, i) => w.name === bar.windows[i]?.name && w.window === bar.windows[i]?.window,
+          )
+        );
+      });
+    if (same) return;
+    this.#bars = next;
+    for (const listener of this.#listeners) listener();
+  }
+}

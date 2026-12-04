@@ -92,6 +92,9 @@ struct SessionView {
     /// Opaque: compared for equality, shown only in Session info.
     instance: String,
     id: String,
+    /// The creation second the runtime reported, kept beside the key and sent
+    /// back with an attach, a rename and an end.
+    witness: f64,
     name: String,
     attached: u32,
     windows: Vec<WindowView>,
@@ -162,6 +165,7 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
                 .to_owned(),
                 instance: record.session.key.instance.to_string(),
                 id: record.session.key.runtime_id.to_string(),
+                witness: crate::runtime_sessions::witness_f64(record.witness),
                 name: record.session.name.clone(),
                 attached: record.attached,
                 windows: record

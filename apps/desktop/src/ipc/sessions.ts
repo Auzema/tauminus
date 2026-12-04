@@ -18,6 +18,8 @@ import {
   type SessionExit,
   type SshTargetSpec,
   type SerialSpec,
+  type RuntimeAttachedView,
+  type SessionKeyView,
   type TabWindowView,
   type TopologyView,
   commands,
@@ -31,6 +33,7 @@ export type {
   LocalShellView,
   PromptKind,
   RouteSpec,
+  SessionKeyView,
   SshTargetSpec,
   TabWindowView,
   TopologyView,
@@ -65,20 +68,36 @@ export type SessionSpec =
   /** A serial port and its line settings. */
   | { kind: "serial"; port: SerialSpec }
   /**
-   * A saved host's tmux session as tabs (ADR 0024). Without `control`, it
-   * starts the control client and shows the first window; with it, the
-   * pane of one window that client showed.
+   * A persistent session on a saved host, attached by its key (ADR 0044).
+   * The backend checks the runtime instance, the session id and the witness
+   * before it attaches, and never creates a session for this spec. Without
+   * `control`, it attaches the session and shows its first window; with it,
+   * the pane of one window that attach showed.
    */
   | {
-      kind: "tmux";
+      kind: "runtime";
       hostId: string;
       label: string;
-      /** A legacy workspace record can choose its currently configured existing session. */
-      reattach?: "ssh" | "tmux";
+      key: SessionKeyView;
+      /** The creation second kept beside the key. */
+      witness: number;
+      project?: string;
       control?: number;
-      primaryPane?: string;
       window?: number;
       pane?: number;
+    }
+  /**
+   * An explicit create: a detached session is made on the host and attached.
+   * Once it is attached the pane's spec becomes the `runtime` spec of the
+   * session it made, so a reconnect only attaches.
+   */
+  | {
+      kind: "runtime-new";
+      hostId: string;
+      label: string;
+      name?: string;
+      folder?: string;
+      project?: string;
     }
   /**
    * A restored pane that opens nothing: its connection was typed in and
@@ -87,13 +106,26 @@ export type SessionSpec =
    */
   | { kind: "unavailable"; label: string; message: string; saved: PaneLaunchSpec };
 
-/** What a tmux session shown as tabs tells the app that opened it. */
-export interface TmuxEvents {
-  /** The client started, showing `first` here; `rest` want tabs of their own. */
-  opened(control: number, first: TabWindowView, rest: TabWindowView[]): void;
+/** How a session reached the view, once the backend confirmed its key. */
+export type RuntimeAttached = {
+  key: SessionKeyView;
+  witness: number;
+} & (
+  | { path: "pty" }
+  | {
+      path: "control";
+      control: number;
+      /** Every window of the session; the first one is shown in the pane that attached. */
+      windows: TabWindowView[];
+    }
+);
+
+/** What an attached session tells the app that opened it. */
+export interface RuntimeEvents {
+  /** The session is attached and its first pane shows. */
+  attached(info: RuntimeAttached): void;
+  /** Windows that come, go or are renamed; the client ending. */
   topology(event: TopologyView): void;
-  /** The host's tmux cannot show tabs; the session joined it the plain way. */
-  fellBack(reason: string): void;
 }
 
 /** Asks the user during a connect. Must settle: answer `cancel` rather than hang. */
@@ -155,8 +187,8 @@ export interface SessionEvents {
   onPrompt?: PromptHandler;
   /** Stops a pending saved-host open. An opened session is closed separately. */
   signal?: AbortSignal;
-  /** For a `tmux` session that starts its control client. */
-  tmux?: TmuxEvents;
+  /** For a `runtime` session that starts a client of its own. */
+  runtime?: RuntimeEvents;
 }
 
 export interface TerminalSession {
@@ -260,10 +292,10 @@ export const tauriSessions: SessionClient = {
     };
     const prompts = () => promptChannel(events.onPrompt);
     let opening: CommandResult<number>;
-    if (spec.kind === "tmux" && spec.control !== undefined && spec.pane !== undefined) {
-      opening = commands.tmuxPaneAttach(spec.control, spec.pane, size, ...channels());
-    } else if (spec.kind === "tmux") {
-      opening = openTmux(spec, size, channels, events);
+    if (spec.kind === "runtime" && spec.control !== undefined && spec.pane !== undefined) {
+      opening = commands.runtimePaneAttach(spec.control, spec.pane, size, ...channels());
+    } else if (spec.kind === "runtime" || spec.kind === "runtime-new") {
+      opening = openRuntime(spec, size, channels, events);
     } else if (spec.kind === "local") {
       opening = commands.sessionOpen(spec.project, size, spec.shell ?? null, ...channels());
     } else if (spec.kind === "telnet") {
@@ -288,7 +320,10 @@ export const tauriSessions: SessionClient = {
       opening = commands.sshOpen(spec.target, size, ...channels(), prompts());
     }
     const id = await unwrap(opening);
-    if (events.signal?.aborted && (spec.kind === "host" || spec.kind === "tmux")) {
+    if (
+      events.signal?.aborted &&
+      (spec.kind === "host" || spec.kind === "runtime" || spec.kind === "runtime-new")
+    ) {
       await commands.sessionClose(id).catch(openCleanupFailed);
       throw openCancelled();
     }
@@ -307,17 +342,17 @@ export const tauriSessions: SessionClient = {
 };
 
 /**
- * Starts host `hostId`'s tmux control client and shows its first window's
- * pane; the other windows go to `tmux.opened`. A host whose tmux cannot
- * (`unsupported`) is joined the plain way instead.
+ * Attaches (or, for `runtime-new`, creates and attaches) a session. A `pty`
+ * answer is the session itself. A `control` answer gives the windows, and the
+ * first window's pane is attached here; the others are the app's to show.
  */
-async function openTmux(
-  { hostId, reattach }: Extract<SessionSpec, { kind: "tmux" }>,
+async function openRuntime(
+  spec: Extract<SessionSpec, { kind: "runtime" | "runtime-new" }>,
   size: GridSize,
   channels: () => readonly [Channel<ArrayBuffer>, Channel<SessionExit>],
-  { onPrompt, signal, tmux }: SessionEvents,
+  { onPrompt, signal, runtime }: SessionEvents,
 ): CommandResult<number> {
-  const publish = (event: TopologyView) => tmux?.topology(event);
+  const publish = (event: TopologyView) => runtime?.topology(event);
   const pending: TopologyView[] = [];
   let overflow = false;
   const buffer = (event: TopologyView) => {
@@ -329,44 +364,55 @@ async function openTmux(
   const deliver = (event: TopologyView) => {
     if (adopted || !signal?.aborted) receive?.(event);
   };
-  const opened = await withHostOpen(hostId, "tmux", signal, (attempt) => {
+  const opened = await withHostOpen(spec.hostId, "runtime", signal, (attempt) => {
     const topology = new Channel<TopologyView>();
     topology.onmessage = deliver;
-    return commands.tmuxOpen(
-      hostId,
-      attempt,
-      reattach ? true : null,
-      size,
-      topology,
-      promptChannel(onPrompt),
-    );
+    const [output, exit] = channels();
+    return spec.kind === "runtime"
+      ? commands.runtimeAttach(
+          spec.hostId,
+          attempt,
+          spec.key,
+          spec.witness,
+          size,
+          topology,
+          output,
+          exit,
+          promptChannel(onPrompt),
+        )
+      : commands.runtimeCreate(
+          spec.hostId,
+          attempt,
+          spec.name ?? null,
+          spec.folder ?? null,
+          size,
+          topology,
+          output,
+          exit,
+          promptChannel(onPrompt),
+        );
   });
   if (opened.status === "error") {
     receive = undefined;
     pending.length = 0;
     if (signal?.aborted) throw openCancelled();
-    if (reattach || opened.error.code !== "unsupported") return opened;
-    tmux?.fellBack(opened.error.message);
-    return withHostOpen(hostId, "shell", signal, (attempt) =>
-      commands.hostConnect(
-        hostId,
-        attempt,
-        null,
-        size,
-        null,
-        ...channels(),
-        promptChannel(onPrompt),
-      ),
-    );
+    return opened;
   }
-  const { control, windows } = opened.data;
+  const view: RuntimeAttachedView = opened.data;
+  if (view.path === "pty") {
+    receive = publish;
+    adopted = true;
+    runtime?.attached({ path: "pty", key: view.key, witness: view.witness ?? 0 });
+    return { status: "ok", data: view.session };
+  }
+  const { control, windows } = view;
   let detaching: Promise<unknown> | undefined;
-  const detach = () => (detaching ??= commands.tmuxDetach(control).catch(openCleanupFailed));
+  const detach = () => (detaching ??= commands.runtimeDetach(control).catch(openCleanupFailed));
   const abort = () => void detach();
   try {
     if (signal?.aborted) throw openCancelled();
     if (overflow) throw topologyOverflow();
-    const [first, ...rest] = windows;
+    const [first] = windows;
     if (!first) {
       return {
         status: "error",
@@ -378,7 +424,7 @@ async function openTmux(
       if (overflow) void detach();
     };
     signal?.addEventListener("abort", abort, { once: true });
-    const attached = await commands.tmuxPaneAttach(control, first.pane, size, ...channels());
+    const attached = await commands.runtimePaneAttach(control, first.pane, size, ...channels());
     if (signal?.aborted || overflow) {
       if (attached.status === "ok")
         await commands.sessionClose(attached.data).catch(openCleanupFailed);
@@ -387,7 +433,13 @@ async function openTmux(
     }
     if (attached.status === "ok") {
       signal?.removeEventListener("abort", abort);
-      tmux?.opened(control, first, rest);
+      runtime?.attached({
+        path: "control",
+        key: view.key,
+        witness: view.witness ?? 0,
+        control,
+        windows,
+      });
       adopted = true;
       receive = publish;
       for (const event of pending) deliver(event);
@@ -404,15 +456,15 @@ async function openTmux(
   }
 }
 
-/** What the app asks of a tmux session shown as tabs. */
-export interface TmuxClient {
+/** What the app asks of an attached session. */
+export interface RuntimeClient {
   /** A new window, which comes back as a topology event. */
   newWindow(control: number): Promise<void>;
   /** Leaves the session running in tmux and stops showing it. */
   detach(control: number): Promise<void>;
 }
 
-export const tauriTmux: TmuxClient = {
-  newWindow: (control) => done(commands.tmuxNewWindow(control)),
-  detach: (control) => done(commands.tmuxDetach(control)),
+export const tauriRuntime: RuntimeClient = {
+  newWindow: (control) => done(commands.runtimeWindowNew(control)),
+  detach: (control) => done(commands.runtimeDetach(control)),
 };

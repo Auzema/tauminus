@@ -26,7 +26,8 @@ import {
   SessionCommandError,
   type SessionSpec,
   type TerminalSession,
-  type TmuxEvents,
+  type RuntimeAttached,
+  type RuntimeEvents,
 } from "@/ipc/index.ts";
 
 import { ACK_THRESHOLD_BYTES, AckBatcher } from "./ack-batcher.ts";
@@ -158,11 +159,14 @@ type Listener = () => void;
  */
 export class TerminalController {
   readonly terminal: Terminal;
-  readonly spec: SessionSpec;
+  /** What the session opens: the runtime spec of a created session once it is attached. */
+  #spec: SessionSpec;
   readonly #sessions: SessionClient;
   readonly #hostLinks: HostLinkClient | undefined;
   readonly #savedLinkHost: string | undefined;
   readonly openFresh: (() => void) | undefined;
+  /** Starts a new session after the key this pane held stopped answering. */
+  readonly newSession: (() => void) | undefined;
   #stopLink: (() => void) | undefined;
   #link: LinkView | undefined;
   #linkError: string | undefined;
@@ -175,7 +179,9 @@ export class TerminalController {
   readonly #input: InputQueue;
   readonly #listeners = new Set<Listener>();
   readonly #openLink: ((url: string) => void) | undefined;
-  readonly #tmux: TmuxEvents | undefined;
+  readonly #runtime: RuntimeEvents | undefined;
+  /** Whether this pane is a pane of a control-mode client, whose queries tmux answers itself. */
+  #controlPane = false;
   /** Cursor position queries (DSR 6) a tmux pane's program sent, not yet answered. */
   #cursorQueries = 0;
   /** The last bytes of output, where a query may have started. */
@@ -282,8 +288,10 @@ export class TerminalController {
       highlights?: HighlightSource;
       /** The trigger rules for this pane's host, and what to do when one fires. */
       triggers?: { source: TriggerSource; fired: (batch: FiredBatch) => void };
-      /** For a pane that starts a tmux session's tabs. */
-      tmux?: TmuxEvents;
+      /** For a pane that attaches a persistent session. */
+      runtime?: RuntimeEvents;
+      /** Starts a new session in this pane's place, offered once its session is gone. */
+      newSession?: () => void;
       /** Files hosts send with `sz`, or take with `rz`. */
       zmodem?: ZmodemHub;
     } = {},
@@ -291,14 +299,17 @@ export class TerminalController {
     this.#sessions = sessions;
     this.#zmodem = options.zmodem;
     this.#stopZmodem = options.zmodem?.subscribe(() => this.#notify());
-    this.spec = options.spec ?? LOCAL;
+    this.#spec = options.spec ?? LOCAL;
+    this.#controlPane = this.#spec.kind === "runtime" && this.#spec.control !== undefined;
     this.#savedLinkHost =
-      this.spec.kind === "host" || (this.spec.kind === "tmux" && options.hostLinks)
-        ? this.spec.hostId
+      this.#spec.kind === "host" ||
+      ((this.#spec.kind === "runtime" || this.#spec.kind === "runtime-new") && options.hostLinks)
+        ? this.#spec.hostId
         : undefined;
     this.#hostLinks = options.hostLinks;
     this.openFresh = options.openFresh;
-    this.#tmux = options.tmux;
+    this.#runtime = options.runtime;
+    this.newSession = options.newSession;
     this.#openLink = options.openLink;
     this.#mac = options.mac ?? false;
     this.#webglRetired =
@@ -437,7 +448,7 @@ export class TerminalController {
       if (this.#inputLocked()) return;
       // tmux answers its panes' queries itself: an answer from here would
       // reach the program twice.
-      if (this.spec.kind === "tmux" && this.#isReply(raw)) return;
+      if (this.#controlPane && this.#isReply(raw)) return;
       // While files come, keys would go into the protocol; the backend
       // refuses them too. Ctrl+C stops the transfer.
       if (this.#transferring()) {
@@ -512,6 +523,32 @@ export class TerminalController {
       .catch((error: unknown) => this.#linkFailed(error));
   }
 
+  /** What this terminal opens: the spec it was made with, or the key of the session it made. */
+  get spec(): SessionSpec {
+    return this.#spec;
+  }
+
+  /**
+   * The backend confirmed the session. A created session becomes an attach
+   * of its key, so a reconnect or a retry can never create another.
+   */
+  #attached(info: RuntimeAttached): void {
+    if (this.#disposed) return;
+    this.#controlPane = info.path === "control";
+    const spec = this.#spec;
+    if (spec.kind === "runtime-new") {
+      this.#spec = {
+        kind: "runtime",
+        hostId: spec.hostId,
+        label: spec.label,
+        key: info.key,
+        witness: info.witness,
+        ...(spec.project === undefined ? {} : { project: spec.project }),
+      };
+    }
+    this.#runtime?.attached(info);
+  }
+
   /** Cancels the supervised host's current reconnect. */
   stopReconnecting(): void {
     if (this.#status.kind !== "cached" || !this.#savedLinkHost || !this.#hostLinks) return;
@@ -521,11 +558,7 @@ export class TerminalController {
   }
 
   #inputLocked(): boolean {
-    return (
-      this.#afterLoss ||
-      this.#status.kind === "cached" ||
-      (this.spec.kind === "tmux" && this.spec.reattach !== undefined && this.#session === undefined)
-    );
+    return this.#afterLoss || this.#status.kind === "cached";
   }
 
   /** Hears what the user types here, for broadcast input. */
@@ -1115,7 +1148,8 @@ export class TerminalController {
       case "host":
       case "telnet":
       case "mosh":
-      case "tmux":
+      case "runtime":
+      case "runtime-new":
         return this.spec.label;
       case "ssh":
         return formatEndpoint(this.spec.target.destination);
@@ -1208,16 +1242,7 @@ export class TerminalController {
     this.#observer.observe(host);
     if (!this.#started) {
       this.#started = true;
-      if (this.spec.kind === "tmux" && this.spec.reattach) {
-        this.#setStatus({
-          kind: "failed",
-          code: undefined,
-          message:
-            "Reattach checks the currently configured tmux session. It may differ from the session this tab showed.",
-        });
-      } else {
-        this.#open();
-      }
+      this.#open();
     }
   }
 
@@ -1303,7 +1328,10 @@ export class TerminalController {
     this.#parsedBytes = 0;
     this.#sessions
       .open(this.spec, this.#sentSize, {
-        ...(this.#tmux ? { tmux: this.#tmux } : {}),
+        runtime: {
+          attached: (info) => this.#attached(info),
+          topology: (event) => this.#runtime?.topology(event),
+        },
         signal: abort.signal,
         onPrompt: (prompt, withdrawn) =>
           current() ? this.#ask(prompt, withdrawn) : Promise.resolve(CANCEL),
@@ -1322,7 +1350,7 @@ export class TerminalController {
             this.#lost();
           } else {
             this.#afterLoss = false;
-            const hostLinkLost = lost && (this.spec.kind === "mosh" || this.spec.kind === "tmux");
+            const hostLinkLost = lost && this.spec.kind === "mosh";
             this.#setStatus({ kind: "exited", code, ...(hostLinkLost ? { lost: true } : {}) });
           }
         },
@@ -1446,7 +1474,7 @@ export class TerminalController {
     if (this.#disposed) {
       return;
     }
-    if (this.spec.kind === "tmux") {
+    if (this.#controlPane) {
       // A query may straddle two chunks: the end of the last goes first.
       const seen = new Uint8Array(this.#queryTail.length + data.length);
       seen.set(this.#queryTail);

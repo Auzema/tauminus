@@ -50,13 +50,8 @@ async function setup({
   await hosts.saveHost({ label: "router", address: "10.0.0.1", tags: [], protocol: "telnet" });
   // Guarded by its prod tag.
   await hosts.saveHost({ label: "live", address: "web.test", tags: ["prod"] });
-  // Joins tmux as one terminal: its tmux is too old to show tabs.
-  await hosts.saveHost({
-    label: "jobs",
-    address: "jobs.test",
-    tags: [],
-    settings: { tmux: "main", tmuxTabs: true },
-  });
+  // Holds a tmux session that is attached by its key.
+  await hosts.saveHost({ label: "jobs", address: "jobs.test", tags: [] });
   const saved = await hosts.list().then((list) => list.hosts.find((h) => h.label === "web"));
   if (!saved) throw new Error("no host");
   const projects = fakeProjects({
@@ -141,6 +136,19 @@ function connect(app: AppShell, label: string): string {
   const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === label);
   if (!host) throw new Error(`no host ${label}`);
   app.connectHost(host);
+  const id = app.workspace.activeTab?.id;
+  if (!id) throw new Error("no tab");
+  return id;
+}
+/** Attaches the fake tmux session `$1` of a host in a tab, as tmux's own client draws it. */
+function attach(app: AppShell, label: string): string {
+  const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === label);
+  if (!host) throw new Error(`no host ${label}`);
+  app.attachRuntimeSession(
+    host.id,
+    { instance: "tmux:4242:1700000000", runtimeId: "$1" },
+    1700000101,
+  );
   const id = app.workspace.activeTab?.id;
   if (!id) throw new Error("no tab");
   return id;
@@ -478,10 +486,10 @@ describe("TabStrip", () => {
 
   it("says closing a tmux tab detaches it, with Close tab as the answer", async () => {
     const { app } = await setup();
-    const jobs = connect(app, "jobs");
+    const jobs = attach(app, "jobs");
     await show(app);
     await running(app, jobs);
-    expect(focusedOf(app, jobs).spec.kind).toBe("tmux");
+    expect(focusedOf(app, jobs).spec.kind).toBe("runtime");
     tabEl(jobs)!.dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }));
     const dialog = page.getByRole("dialog", { name: "Close jobs?" });
     await expect
@@ -584,7 +592,7 @@ describe("TabStrip", () => {
   it("marks where a tab runs when its project does not say it", async () => {
     const { app, home } = await setup();
     const [shell] = open(app, home, 1);
-    const jobs = connect(app, "jobs");
+    const jobs = attach(app, "jobs");
     const router = connect(app, "router");
     const web = connect(app, "web");
     await show(app);

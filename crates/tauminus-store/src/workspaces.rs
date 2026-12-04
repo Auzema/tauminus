@@ -60,7 +60,6 @@ enum TransportRecord {
     PlainSsh,
     Telnet,
     Mosh,
-    Tmux,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -80,6 +79,13 @@ enum Launch {
     Host {
         host: String,
         transport: TransportRecord,
+    },
+    #[serde(rename_all = "camelCase")]
+    Session {
+        host: String,
+        instance: String,
+        runtime_id: String,
+        witness: u64,
     },
     #[serde(rename_all = "camelCase")]
     Serial {
@@ -151,8 +157,18 @@ fn launch_of(launch: &PaneLaunch) -> Launch {
                 Transport::PlainSsh => TransportRecord::PlainSsh,
                 Transport::Telnet => TransportRecord::Telnet,
                 Transport::Mosh => TransportRecord::Mosh,
-                Transport::Tmux => TransportRecord::Tmux,
             },
+        },
+        PaneLaunch::Session {
+            host,
+            instance,
+            runtime_id,
+            witness,
+        } => Launch::Session {
+            host: host.clone(),
+            instance: instance.clone(),
+            runtime_id: runtime_id.clone(),
+            witness: *witness,
         },
         PaneLaunch::Serial(port) => Launch::Serial {
             path: port.path().to_owned(),
@@ -207,8 +223,18 @@ fn launch_from(launch: Launch) -> Result<PaneLaunch, String> {
                 TransportRecord::PlainSsh => Transport::PlainSsh,
                 TransportRecord::Telnet => Transport::Telnet,
                 TransportRecord::Mosh => Transport::Mosh,
-                TransportRecord::Tmux => Transport::Tmux,
             },
+        },
+        Launch::Session {
+            host,
+            instance,
+            runtime_id,
+            witness,
+        } => PaneLaunch::Session {
+            host,
+            instance,
+            runtime_id,
+            witness,
         },
         Launch::Serial {
             path,

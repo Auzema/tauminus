@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The file format, versions 1 to 16. Domain types stay free of serde; these types
+//! The file format, versions 1 to 17. Domain types stay free of serde; these types
 //! translate at the boundary and validate everything they read.
 
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use tauminus_domain::{
     AuthMethod, Bind, BindAddress, Destination, Encoding, EnvVar, Forward, ForwardId, ForwardRule,
     Group, GroupId, GuardSettings, Hop, Host, HostId, HostName, IdentityAgent, IdentityId,
     Inventory, Label, MAX_HOSTS, Origin, Pattern, PolicyRevision, ProjectId, Protocol, Route,
-    Settings, SnippetId, Tag, Tmux, TmuxSession, TriggerSetId, UserName,
+    Settings, SnippetId, Tag, TriggerSetId, UserName,
 };
 
 /// Bump when a change would make an older build misread the file. An older
@@ -30,9 +30,11 @@ use tauminus_domain::{
 /// also holds the highest revision the device has handed out,
 /// `policyHighWater`, so a host removed and added again starts above it.
 /// Version 16 adds the optional top-level `hostOrder` list for the saved
-/// sidebar host order. Every save writes version 16, which an older build
-/// refuses in place.
-pub(crate) const VERSION: u32 = 16;
+/// sidebar host order. Version 17 drops the per-host `tmux` and tmux-tabs
+/// settings (ADR 0044): a file of any older version reads them, reports what
+/// they held once ([`TmuxLeftover`]) and never writes them. Every save writes
+/// version 17, which an older build refuses in place.
+pub(crate) const VERSION: u32 = 17;
 /// The oldest version this build reads.
 const VERSION_OLDEST: u32 = 1;
 
@@ -166,14 +168,17 @@ struct SettingsRecord {
     /// read and dropped, never written.
     #[serde(default, rename = "aiOutput", skip_serializing)]
     _retired: Option<serde::de::IgnoredAny>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tmux_tabs: Option<bool>,
+    /// Written by versions 10 to 16, read for the migration notice, never
+    /// written.
+    #[serde(default, rename = "tmuxTabs", skip_serializing)]
+    retired_tabs: Option<bool>,
     /// A WHATWG label from the list the app offers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     encoding: Option<String>,
-    /// A tmux session name, or "" for none even where a group sets one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tmux: Option<String>,
+    /// Written by versions 6 to 16 (a session name, or "" for none), read for
+    /// the migration notice, never written.
+    #[serde(default, rename = "tmux", skip_serializing)]
+    retired_tmux: Option<String>,
     /// Highlight and trigger set ids, nearest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     triggers: Vec<String>,
@@ -210,9 +215,7 @@ impl SettingsRecord {
             && self.forward_agent.is_none()
             && self.identity.is_none()
             && self.history.is_none()
-            && self.tmux_tabs.is_none()
             && self.encoding.is_none()
-            && self.tmux.is_none()
             && self.triggers.is_empty()
             && self.env.is_empty()
             && self.user.is_none()
@@ -320,13 +323,16 @@ fn write(
     Ok(bytes)
 }
 
-pub(crate) fn from_json(bytes: &[u8]) -> Result<Inventory, String> {
+/// As [`from_json`], with the tmux settings the file held and the inventory
+/// drops.
+pub(crate) fn from_json_reporting(bytes: &[u8]) -> Result<(Inventory, Vec<TmuxLeftover>), String> {
     let Parts {
         groups,
         hosts,
         order,
         revisions,
         high_water,
+        dropped,
     } = parts(bytes)?;
     let mut inventory =
         Inventory::new_with_order(groups, hosts, order).map_err(|e| e.to_string())?;
@@ -338,7 +344,7 @@ pub(crate) fn from_json(bytes: &[u8]) -> Result<Inventory, String> {
     if let Some(high_water) = high_water {
         inventory.raise_high_water(high_water);
     }
-    Ok(inventory)
+    Ok((inventory, dropped))
 }
 
 /// A stored revision: 1 to [`PolicyRevision::MAX`], the bound no change
@@ -361,6 +367,51 @@ pub(crate) struct Parts {
     pub(crate) order: Vec<HostId>,
     pub(crate) revisions: Vec<(HostId, PolicyRevision)>,
     pub(crate) high_water: Option<PolicyRevision>,
+    /// The tmux settings the file held and this build drops.
+    pub(crate) dropped: Vec<TmuxLeftover>,
+}
+
+/// Whose setting a [`TmuxLeftover`] was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftoverOwner {
+    Group,
+    Host,
+}
+
+/// The `tmux` and tmux-tabs values of one host or group in a file written
+/// before version 17. The session name keeps only characters a session name
+/// may hold (anything else reads `invalid`), so a hand-edited file cannot
+/// carry text into a notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TmuxLeftover {
+    pub owner: LeftoverOwner,
+    pub id: String,
+    /// The session name; empty when the setting said `off`.
+    pub session: Option<String>,
+    pub tabs: Option<bool>,
+}
+
+fn leftover(owner: LeftoverOwner, id: &str, record: &SettingsRecord) -> Option<TmuxLeftover> {
+    if record.retired_tmux.is_none() && record.retired_tabs.is_none() {
+        return None;
+    }
+    let clean = |name: &String| {
+        let valid = name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+        if valid {
+            name.clone()
+        } else {
+            "invalid".to_owned()
+        }
+    };
+    Some(TmuxLeftover {
+        owner,
+        id: id.to_owned(),
+        session: record.retired_tmux.as_ref().map(clean),
+        tabs: record.retired_tabs,
+    })
 }
 
 /// The groups, hosts, and order a file holds, each checked on its own, before
@@ -385,10 +436,12 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
         .map(|id| HostId::parse(id))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| err("host order id", &e))?;
+    let mut dropped = Vec::new();
     let groups = file
         .groups
         .into_iter()
         .map(|g| {
+            dropped.extend(leftover(LeftoverOwner::Group, &g.id, &g.settings));
             Ok(Group {
                 id: GroupId::parse(&g.id).map_err(|e| err("group id", &e))?,
                 name: Label::parse(&g.name).map_err(|e| err("group name", &e))?,
@@ -406,6 +459,7 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
         .hosts
         .into_iter()
         .map(|h| {
+            dropped.extend(leftover(LeftoverOwner::Host, &h.id, &h.settings));
             let mut host = Host::new(
                 HostId::parse(&h.id).map_err(|e| err("host id", &e))?,
                 Label::parse(&h.label).map_err(|e| err("host label", &e))?,
@@ -458,6 +512,7 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
         order,
         revisions,
         high_water,
+        dropped,
     })
 }
 
@@ -516,12 +571,9 @@ fn settings_record(s: &Settings) -> SettingsRecord {
         identity: s.identity.as_ref().map(ToString::to_string),
         history: s.history,
         _retired: None,
-        tmux_tabs: s.tmux_tabs,
+        retired_tabs: None,
         encoding: s.encoding.map(|e| e.label().to_owned()),
-        tmux: s.tmux.as_ref().map(|t| {
-            t.session()
-                .map_or_else(String::new, |session| session.as_str().to_owned())
-        }),
+        retired_tmux: None,
         triggers: s.triggers.iter().map(ToString::to_string).collect(),
         env: s
             .env
@@ -620,23 +672,10 @@ fn settings(r: SettingsRecord) -> Result<Settings, String> {
         guard: guard(r.guard)?,
         forward_agent: r.forward_agent,
         history: r.history,
-        tmux_tabs: r.tmux_tabs,
         encoding: r
             .encoding
             .map(|label| {
                 Encoding::parse(&label).ok_or_else(|| format!("unknown encoding {label:?}"))
-            })
-            .transpose()?,
-        tmux: r
-            .tmux
-            .map(|name| {
-                if name.is_empty() {
-                    Ok(Tmux::Off)
-                } else {
-                    TmuxSession::parse(&name)
-                        .map(Tmux::Join)
-                        .map_err(|e| e.to_string())
-                }
             })
             .transpose()?,
         identity: r

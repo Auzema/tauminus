@@ -65,9 +65,7 @@ describe("withSession", () => {
     const settings = {
       forwardAgent: true,
       history: false,
-      tmuxTabs: true,
       encoding: "Shift_JIS" as const,
-      tmux: "work",
       env: [
         { name: "LANG", value: "C.UTF-8" },
         { name: "MOTD", value: "a=b c" },
@@ -77,9 +75,7 @@ describe("withSession", () => {
     expect(withSession(settings, sessionFields({}))).toEqual({
       forwardAgent: null,
       history: null,
-      tmuxTabs: null,
       encoding: null,
-      tmux: null,
       env: null,
     });
   });
@@ -90,9 +86,7 @@ describe("withSession", () => {
       {
         forwardAgent: "inherit",
         history: "inherit",
-        tmuxTabs: "inherit",
         encoding: "inherit",
-        tmux: "inherit",
         env: "X=a \r\nY=b=c\r\n",
       },
     );
@@ -111,9 +105,7 @@ describe("withSession", () => {
         {
           forwardAgent: "inherit",
           history: "inherit",
-          tmuxTabs: "inherit",
           encoding: "inherit",
-          tmux: "inherit",
           env: "LANG",
         },
       ),
@@ -124,9 +116,7 @@ describe("withSession", () => {
         {
           forwardAgent: "inherit",
           history: "inherit",
-          tmuxTabs: "inherit",
           encoding: "inherit",
-          tmux: "inherit",
           env: "=x",
         },
       ),

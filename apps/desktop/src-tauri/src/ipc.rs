@@ -140,6 +140,19 @@ pub(crate) enum ErrorCode {
     CannotReplace,
     /// The host took longer than the limit to answer. Trying again may work.
     TimedOut,
+    /// The runtime instance or the witness a tab holds is not the one the
+    /// host has now: the server restarted, or another session took the id.
+    /// The tab keeps its place and offers a new session.
+    SessionChanged,
+    /// The runtime instance is the same and the session ended, or no server
+    /// runs. The tab keeps its place and offers a new session.
+    SessionGone,
+    /// The host could not be asked, or its answer cannot be trusted. The tab
+    /// keeps its state and offers Retry.
+    CheckFailed,
+    /// A request was sent and its result is not known. It is never repeated
+    /// by itself.
+    Unconfirmed,
     Internal,
 }
 

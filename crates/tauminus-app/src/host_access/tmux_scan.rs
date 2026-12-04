@@ -4,9 +4,13 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use tauminus_domain::{HostRef, RuntimeId, RuntimeInstance, SessionKey, TmuxSession};
+use tauminus_domain::{
+    Acted, CreateError, HostRef, Probe, ProbeError, RuntimeId, RuntimeInstance, SessionKey,
+    SessionName, SessionVerdict, TmuxVersion, judge, read_action, read_created, read_probe,
+};
 
 use crate::host_links::{TmuxSessionIdentity, TmuxSessionScan};
+use crate::tmux::{Change, TmuxError};
 
 use super::{
     Arc, ExecError, ExecOutput, ExecRequest, HostId, OpenClass, OsFamily, SshConnection, SshHosts,
@@ -17,6 +21,12 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 const MAX_SESSIONS: usize = 20_000;
 const IDENTITY_FORMAT: &str = "#{pid} #{start_time} #{session_id} #{session_created}";
+/// A probe reads a handful of lines: 1 000 windows at 32 bytes is the bound.
+const PROBE_OUTPUT: usize = 64 * 1024;
+const FORMAT_PROBE_SERVER: &str = "P #{pid} #{start_time} #{session_id} #{session_created}";
+const FORMAT_PROBE_VERSION: &str = "V #{version}";
+const FORMAT_PROBE_WINDOWS: &str = "W #{window_id} #{window_panes}";
+const FORMAT_CREATED: &str = "P #{pid} #{start_time} #{session_id} #{session_created}";
 
 impl SshHosts {
     /// Reads identities from the default tmux server on the authorized lease.
@@ -62,61 +72,265 @@ impl SshHosts {
         parse(host, &output)
     }
 
-    /// Gives an explicit selection of the configured name a current key on
-    /// the same private lease that will attach. The name itself is no witness.
-    pub(crate) async fn verify_named_tmux(
+    /// Asks the default tmux server about one session on the lease that will
+    /// attach, and judges the answer against the stored key and witness
+    /// (10-R2). One exec call, one invocation of tmux: the server, the session
+    /// and its windows are read at one instant. Nothing here changes a
+    /// session, and a reply that is not in the documented shape is a failed
+    /// check, never "gone".
+    pub(crate) async fn probe_tmux_session(
         &self,
         host: &HostId,
         connection: &Arc<dyn SshConnection>,
-        name: &TmuxSession,
-    ) -> Result<TmuxSessionIdentity, ExecError> {
+        key: &SessionKey,
+        witness: Option<u64>,
+    ) -> Result<Probe, TmuxError> {
+        let id = key.runtime_id.as_str();
+        if !tmux_id(id) {
+            return Err(TmuxError::CheckFailed(
+                "The session id is not a tmux id.".into(),
+            ));
+        }
+        let command = default_tmux_command([
+            "display-message",
+            "-p",
+            "-t",
+            id,
+            FORMAT_PROBE_SERVER,
+            ";",
+            "display-message",
+            "-p",
+            FORMAT_PROBE_VERSION,
+            ";",
+            "list-windows",
+            "-t",
+            id,
+            "-F",
+            FORMAT_PROBE_WINDOWS,
+        ])
+        .map_err(|e| exec_failure(&e))?;
+        let output = self.exec_tmux(host, connection, &command).await?;
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
+        if output.truncated {
+            return Err(unreadable());
+        }
+        match read_probe(&key.runtime_id, output.code, text) {
+            Ok(probe) => match judge(&key.instance, witness, &probe) {
+                SessionVerdict::Match => Ok(probe),
+                SessionVerdict::InstanceChanged => Err(TmuxError::Changed(Change::InstanceChanged)),
+                SessionVerdict::WitnessChanged => Err(TmuxError::Changed(Change::WitnessChanged)),
+            },
+            Err(ProbeError::Gone(Some(answering))) if answering != key.instance => {
+                Err(TmuxError::Changed(Change::InstanceChanged))
+            }
+            Err(ProbeError::Gone(_)) => Err(TmuxError::Changed(Change::Gone)),
+            Err(ProbeError::NotRunning) => Err(TmuxError::Changed(Change::NotRunning)),
+            Err(ProbeError::NotInstalled) => Err(TmuxError::NotInstalled),
+            Err(ProbeError::Unreadable) => Err(unreadable()),
+        }
+    }
+
+    /// Makes a detached session with `new-session -d`, never `-A`: an
+    /// existing name fails with "duplicate session" and attaches to nothing.
+    /// It is the one command here that starts a server, and only an explicit
+    /// create sends it. tmux before 3.2 refuses (`-e` needs it). `token` is
+    /// the 128-bit `TAUMINUS_SESSION` value, 32 lowercase hex digits.
+    pub(crate) async fn create_tmux_session(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        name: &SessionName,
+        folder: Option<&str>,
+        token: &str,
+    ) -> Result<TmuxSessionIdentity, TmuxError> {
+        let token_ok = token.len() == 32
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !token_ok {
+            return Err(TmuxError::Refused(
+                "the session token is not 128 bits".into(),
+            ));
+        }
+        // The folder goes to `-c`, which tmux expands as a format: `#(...)` in
+        // a directory name would run a command as this user, so `#` is
+        // doubled, which tmux reads as a plain `#`. A `;` ends a tmux command
+        // when it closes an argument, so a folder with one is refused.
+        if folder.is_some_and(|f| {
+            !f.starts_with('/') || f.contains(';') || f.chars().any(char::is_control)
+        }) {
+            return Err(TmuxError::Refused(
+                "the folder is not an absolute path without ';' or control characters".into(),
+            ));
+        }
+        let folder = folder.map(|f| f.replace('#', "##"));
+        let version = self
+            .exec_tmux(
+                host,
+                connection,
+                &default_tmux_command(["-V"]).map_err(|e| exec_failure(&e))?,
+            )
+            .await?;
+        let text = std::str::from_utf8(&version.stdout).map_err(|_| unreadable())?;
+        let found = (version.code == Some(0))
+            .then(|| text.strip_suffix('\n')?.strip_prefix("tmux "))
+            .flatten()
+            .and_then(TmuxVersion::parse);
+        match found {
+            Some(v) if v >= TmuxVersion::MIN => {}
+            Some(v) => {
+                return Err(TmuxError::TooOld(format!("{}.{}", v.major, v.minor)));
+            }
+            None if version.code == Some(127) => return Err(TmuxError::NotInstalled),
+            None => return Err(unreadable()),
+        }
+        let environment = format!("TAUMINUS_SESSION={token}");
+        let mut args = vec![
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            FORMAT_CREATED,
+            "-s",
+            name.as_str(),
+            "-e",
+            &environment,
+        ];
+        if let Some(folder) = &folder {
+            args.extend(["-c", folder.as_str()]);
+        }
+        let command = created_tmux_command(args).map_err(|e| exec_failure(&e))?;
+        let output = self.exec_tmux(host, connection, &command).await?;
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
+        if output.truncated {
+            return Err(unreadable());
+        }
+        match read_created(name, output.code, text) {
+            Ok((instance, runtime_id, created_seconds)) => Ok(TmuxSessionIdentity {
+                key: SessionKey::new(HostRef::Saved(host.clone()), instance, runtime_id),
+                created_seconds,
+            }),
+            Err(CreateError::Duplicate) => Err(TmuxError::NameTaken(name.as_str().to_owned())),
+            Err(CreateError::Refused) => {
+                Err(TmuxError::Refused("tmux did not create the session".into()))
+            }
+        }
+    }
+
+    /// Runs `action` on the session in one tmux invocation that carries the
+    /// server's and the session's identity, so the server that executes it
+    /// evaluates them: a restart between the check and this call leaves a
+    /// different `#{pid}` and nothing runs (ADR 0044, End is bound to the
+    /// verified server). The reply is read as [`Acted`].
+    pub(crate) async fn run_guarded_tmux(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        identity: &TmuxSessionIdentity,
+        action: &Guarded,
+    ) -> Result<Acted, TmuxError> {
+        let (id, guard) = identity_guard(identity).ok_or_else(|| {
+            TmuxError::CheckFailed("The session identity is not a tmux one.".into())
+        })?;
+        let then = match action {
+            Guarded::Rename(name) => format!("rename-session -t '{id}' '{}'", name.as_str()),
+            Guarded::End => format!("kill-session -t '{id}'"),
+        };
+        let command = default_tmux_command([
+            "if-shell",
+            "-F",
+            "-t",
+            &format!("{id}:"),
+            &guard,
+            &then,
+            "display-message -p MISMATCH",
+        ])
+        .map_err(|e| exec_failure(&e))?;
+        let output = self.exec_tmux(host, connection, &command).await?;
+        let text = std::str::from_utf8(&output.stdout).unwrap_or("\u{fffd}");
+        Ok(if output.truncated {
+            Acted::Unclear
+        } else {
+            read_action(output.code, text)
+        })
+    }
+
+    async fn exec_tmux(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        command: &str,
+    ) -> Result<ExecOutput, TmuxError> {
         let slots = self.slots(host, connection);
-        let name = name.as_str().replace('.', "_");
-        let filter = format!("#{{==:#{{session_name}},{name}}}");
-        let command =
-            default_tmux_command(["list-sessions", "-f", &filter, "-F", IDENTITY_FORMAT])?;
-        let output = tokio::time::timeout(
+        tokio::time::timeout(
             SCAN_TIMEOUT,
             run_command(
                 &slots,
                 OpenClass::Regular,
                 connection,
-                &command,
-                4096,
+                command,
+                PROBE_OUTPUT,
                 SCAN_TIMEOUT,
             ),
         )
         .await
-        .unwrap_or(Err(ExecError::TimedOut))?;
-        match parse(host, &output)? {
-            TmuxSessionScan::Sessions(mut sessions) if sessions.len() == 1 => {
-                Ok(sessions.swap_remove(0))
-            }
-            TmuxSessionScan::NotInstalled => Err(ExecError::Spawn(
-                "Tmux is not installed or is unavailable on PATH.".into(),
-            )),
-            _ => Err(ExecError::Spawn(
-                "No existing tmux session has the configured name.".into(),
-            )),
-        }
+        .unwrap_or(Err(ExecError::TimedOut))
+        .map_err(|e| exec_failure(&e))
     }
 }
 
-fn default_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<String, ExecError> {
+/// An action that runs only on the verified server and session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Guarded {
+    Rename(SessionName),
+    End,
+}
+
+fn unreadable() -> TmuxError {
+    TmuxError::CheckFailed("The reply of tmux could not be read.".into())
+}
+
+fn exec_failure(error: &ExecError) -> TmuxError {
+    TmuxError::CheckFailed(match error {
+        ExecError::Unreachable(_) => "The host could not be reached.".to_owned(),
+        ExecError::TimedOut => "The host did not answer within 15 s.".to_owned(),
+        ExecError::Spawn(_) => "The command could not start on the host.".to_owned(),
+    })
+}
+
+/// How a command finds the server and prints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wire {
+    /// `-S` on the default socket: never creates a socket directory. The
+    /// locale is C, so tmux's own messages read as documented.
+    Listing,
+    /// `-L default`: creates the socket directory, for the one command that
+    /// may start a server.
+    Starting,
+    /// A client that draws on the channel's PTY: the user's locale stays.
+    Client,
+}
+
+fn tmux_command<'a>(
+    wire: Wire,
+    args: impl IntoIterator<Item = &'a str>,
+) -> Result<String, ExecError> {
+    let script = match wire {
+        Wire::Listing | Wire::Client => {
+            r#"uid=$(id -u) || exit 125; exec tmux -S "${TMUX_TMPDIR:-/tmp}/tmux-$uid/default" "$@" 2>&1"#
+        }
+        Wire::Starting => r#"exec tmux -L default "$@" 2>&1"#,
+    };
     let mut request = ExecRequest::new(
-        [
-            "sh",
-            "-c",
-            // -L creates the default socket directory even for a listing.
-            r#"uid=$(id -u) || exit 125; exec tmux -S "${TMUX_TMPDIR:-/tmp}/tmux-$uid/default" "$@" 2>&1"#,
-            "sh",
-        ]
-        .into_iter()
-        .chain(args)
-        .map(str::to_owned)
-        .collect(),
+        ["sh", "-c", script, "sh"]
+            .into_iter()
+            .chain(args)
+            .map(str::to_owned)
+            .collect(),
     );
-    request.env = vec![("LC_ALL".into(), "C".into())];
+    if wire != Wire::Client {
+        request.env = vec![("LC_ALL".into(), "C".into())];
+    }
     request.env_remove = [
         "TMUX",
         "TMUX_PANE",
@@ -129,7 +343,18 @@ fn default_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<S
     remote_command(&request)
 }
 
-pub(crate) fn verified_tmux_attach(identity: &TmuxSessionIdentity) -> Option<String> {
+fn default_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<String, ExecError> {
+    tmux_command(Wire::Listing, args)
+}
+
+fn created_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<String, ExecError> {
+    tmux_command(Wire::Starting, args)
+}
+
+/// The session id and the format that is true only on the server and session
+/// the identity names: pid and start time of the server, id and creation
+/// second of the session. `None` when the identity is not a tmux one.
+fn identity_guard(identity: &TmuxSessionIdentity) -> Option<(String, String)> {
     let (pid, start) = identity
         .key
         .instance
@@ -141,24 +366,45 @@ pub(crate) fn verified_tmux_attach(identity: &TmuxSessionIdentity) -> Option<Str
         return None;
     }
     let created = identity.created_seconds;
-    // Check and attach in one server queue, including if a restarted server
-    // reused the old ID between the listing and this channel's open.
     let server = format!("#{{&&:#{{==:#{{pid}},{pid}}},#{{==:#{{start_time}},{start}}}}}");
     let session =
         format!("#{{&&:#{{==:#{{session_id}},{id}}},#{{==:#{{session_created}},{created}}}}}");
-    let guard = format!("#{{&&:{server},{session}}}");
-    default_tmux_command([
-        "-u",
-        "-C",
+    Some((id.to_owned(), format!("#{{&&:{server},{session}}}")))
+}
+
+/// How an attach reaches tmux.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attach {
+    /// `-C`, for a channel with no PTY.
+    Control,
+    /// tmux's own client on a PTY; `-u` when the host's character set is UTF-8.
+    Pty { utf8: bool },
+}
+
+/// The command that attaches to the identified session, and only to it. The
+/// check and the attach run in one server queue, so a server that restarted
+/// and reused the id between the probe and this channel's open prints
+/// `MISMATCH` and attaches nothing. `-d` is never passed: another client
+/// keeps its view.
+pub(crate) fn verified_tmux_attach(identity: &TmuxSessionIdentity, how: Attach) -> Option<String> {
+    let (id, guard) = identity_guard(identity)?;
+    let (wire, flags): (Wire, &[&str]) = match how {
+        Attach::Control => (Wire::Listing, &["-u", "-C"]),
+        Attach::Pty { utf8: true } => (Wire::Client, &["-u"]),
+        Attach::Pty { utf8: false } => (Wire::Client, &[]),
+    };
+    let attach = format!("attach-session -t '{id}'");
+    let target = format!("{id}:");
+    let args = flags.iter().copied().chain([
         "if-shell",
         "-F",
         "-t",
-        &format!("{id}:"),
+        &target,
         &guard,
-        &format!("attach-session -t '{id}'"),
+        &attach,
         "display-message -p MISMATCH",
-    ])
-    .ok()
+    ]);
+    tmux_command(wire, args).ok()
 }
 
 fn parse(host: &HostId, output: &ExecOutput) -> Result<TmuxSessionScan, ExecError> {
@@ -223,11 +469,7 @@ fn positive<T: std::str::FromStr>(value: Option<&str>) -> Option<T> {
 }
 
 fn tmux_id(value: &str) -> bool {
-    value.strip_prefix('$').is_some_and(|id| {
-        !id.is_empty()
-            && (id == "0" || !id.starts_with('0'))
-            && id.bytes().all(|digit| digit.is_ascii_digit())
-    })
+    tauminus_domain::tmux_session_id(value).is_some()
 }
 
 fn no_server(text: &str) -> bool {

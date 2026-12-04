@@ -154,3 +154,74 @@ fn legacy_nesting_is_bounded() {
     assert_eq!(payload.workspaces.len(), 0);
     assert_eq!(payload.skipped[0].workspace, "Deep");
 }
+
+fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
+    PaneTree::Pane(PaneLaunch::Session {
+        host: "web".into(),
+        instance: instance.into(),
+        runtime_id: id.into(),
+        witness,
+    })
+}
+
+#[test]
+fn a_session_pane_round_trips_and_keeps_every_part_of_its_key() {
+    for (instance, id, witness) in [
+        ("tmux:4242:1700000000", "$0", 1_700_000_005),
+        ("tmux:1:1", "$12345", 0),
+        ("tmux:4294967295:18446744073709551615", "$9", (1 << 53) - 1),
+        ("herdr:core-1", "t7", 42),
+    ] {
+        let tree = session(instance, id, witness);
+        let text = JsonPaneTrees.encode(&tree);
+        // The writer's own text reads back, and what reads back passes the
+        // bound the use case checks before it opens anything.
+        let back = JsonPaneTrees.decode(&text).unwrap();
+        assert_eq!(back, tree, "{text}");
+        assert_eq!(back.check().unwrap(), tree);
+    }
+}
+
+#[test]
+fn the_text_of_a_session_pane_is_tagged_and_holds_no_name_or_window() {
+    let text = JsonPaneTrees.encode(&session("tmux:4242:1700000000", "$3", 1_700_000_005));
+    assert_eq!(
+        text,
+        r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:4242:1700000000","runtimeId":"$3","witness":1700000005}}}"#
+    );
+}
+
+#[test]
+fn hostile_session_text_is_refused_by_the_reader_or_the_bound_never_opened() {
+    // A field the writer never writes fails to read.
+    for text in [
+        r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:1:1","runtimeId":"$0","witness":1,"name":"work"}}}"#,
+        r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:1:1","runtimeId":"$0"}}}"#,
+        r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:1:1","runtimeId":"$0","witness":-1}}}"#,
+        r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:1:1","runtimeId":"$0","witness":1.5}}}"#,
+        r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:1:1","runtimeId":"$0","witness":"1"}}}"#,
+        r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:1:1","witness":1}}}"#,
+    ] {
+        assert!(JsonPaneTrees.decode(text).is_err(), "{text}");
+    }
+    // A field that reads but that no runtime would write passes the reader
+    // and fails the bound, which the restore applies to every tree it reads.
+    for (instance, id, witness) in [
+        ("", "$0", "1"),
+        ("tmux:1", "$0", "1"),
+        ("tmux:1:1", "bad id", "1"),
+        ("tmux:1:1", "$0", "9007199254740992"),
+    ] {
+        let text = format!(
+            r#"{{"version":1,"tree":{{"pane":{{"kind":"session","host":"web","instance":"{instance}","runtimeId":"{id}","witness":{witness}}}}}}}"#
+        );
+        let read = JsonPaneTrees.decode(&text).unwrap();
+        assert!(read.check().is_err(), "{text}");
+    }
+}
+
+#[test]
+fn a_tree_saved_with_the_removed_tmux_transport_no_longer_reads() {
+    let text = r#"{"version":1,"tree":{"pane":{"kind":"host","host":"web","transport":"tmux"}}}"#;
+    assert!(JsonPaneTrees.decode(text).is_err());
+}

@@ -13,8 +13,8 @@ use tauminus_app::{Forwards, HostBook, HostBookError, ImportReport};
 use tauminus_domain::{
     Decision, Encoding, EnvError, EnvVar, Group, GroupId, GuardSettings, Hop, Host, HostId,
     HostName, HostsError, IdentityAgent, IdentityId, Inventory, Label, MAX_ENV, MAX_HOSTS,
-    MAX_PATTERNS, Pattern, Protocol, Route, Settings, SnippetId, Tag, Tmux, TmuxSession,
-    TriggerSetId, UserName, VerdictClass, env_list, pane_decision,
+    MAX_PATTERNS, Pattern, Protocol, Route, Settings, SnippetId, Tag, TriggerSetId, UserName,
+    VerdictClass, env_list, pane_decision,
 };
 use tauminus_ssh::OpenSshConfig;
 use tauri::State;
@@ -76,10 +76,6 @@ pub(crate) struct SettingsSpec {
     /// Record commands in the history; `null` inherits (on at the root).
     #[serde(default)]
     pub(crate) history: Option<bool>,
-    /// Show the tmux session's windows as tabs; `null` inherits (off at
-    /// the root).
-    #[serde(default)]
-    pub(crate) tmux_tabs: Option<bool>,
     /// Variables sent before the shell starts. A host's value for a name
     /// wins over its groups'.
     #[serde(default)]
@@ -90,10 +86,6 @@ pub(crate) struct SettingsSpec {
     /// The shell's character set; `null` inherits (UTF-8 at the root).
     #[serde(default)]
     pub(crate) encoding: Option<EncodingSpec>,
-    /// A tmux session joined on every connect; `""` is none even where a
-    /// group sets one, and `null` inherits.
-    #[serde(default)]
-    pub(crate) tmux: Option<String>,
     /// Highlight set ids, in precedence order; they add up with the
     /// groups', this level's first.
     #[serde(default)]
@@ -238,10 +230,6 @@ pub(crate) struct GroupView {
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts the host list shows about each host"
-)]
 pub(crate) struct HostView {
     pub(crate) id: String,
     pub(crate) label: String,
@@ -261,11 +249,6 @@ pub(crate) struct HostView {
     /// Ids of the snippets typed into each new shell, in order.
     pub(crate) startup: Vec<String>,
     pub(crate) protocol: ProtocolSpec,
-    /// Each connect joins a tmux session, by the host's setting or a group's.
-    pub(crate) joins_tmux: bool,
-    /// That session's windows show as tabs, by the host's setting or a
-    /// group's.
-    pub(crate) tmux_tabs: bool,
 }
 
 /// How a saved host is reached.
@@ -456,11 +439,6 @@ fn view(inventory: &Inventory) -> HostsView {
                     forwards: h.forwards.iter().map(ForwardSpec::from).collect(),
                     startup: h.startup.iter().map(ToString::to_string).collect(),
                     protocol: h.protocol.into(),
-                    joins_tmux: h.protocol == Protocol::Ssh
-                        && inventory.tmux(&h.id).is_ok_and(|t| t.is_some()),
-                    tmux_tabs: h.protocol == Protocol::Ssh
-                        && inventory.tmux(&h.id).is_ok_and(|t| t.is_some())
-                        && inventory.shows_tmux_tabs(&h.id).unwrap_or(false),
                 }
             })
             .collect(),
@@ -490,12 +468,7 @@ fn settings_spec(s: &Settings) -> SettingsSpec {
         identity_agent: s.identity_agent.as_ref().map(IdentityAgent::to_config),
         forward_agent: s.forward_agent,
         history: s.history,
-        tmux_tabs: s.tmux_tabs,
         encoding: s.encoding.map(EncodingSpec::from),
-        tmux: s.tmux.as_ref().map(|t| {
-            t.session()
-                .map_or_else(String::new, |session| session.as_str().to_owned())
-        }),
         identity: s.identity.as_ref().map(ToString::to_string),
         triggers: (!s.triggers.is_empty())
             .then(|| s.triggers.iter().map(ToString::to_string).collect()),
@@ -551,20 +524,6 @@ fn guard_settings(spec: Option<GuardSpec>) -> Result<GuardSettings, CommandError
 const MAX_LIST: usize = 32;
 /// Longest identity file path accepted, in bytes; `PATH_MAX` on Linux.
 const MAX_PATH: usize = 4096;
-
-/// `""` turns a group's tmux session off here; a name joins that session.
-fn tmux(name: Option<String>) -> Result<Option<Tmux>, CommandError> {
-    name.map(|name| {
-        let name = name.trim();
-        if name.is_empty() {
-            Ok(Tmux::Off)
-        } else {
-            TmuxSession::parse(name).map(Tmux::Join)
-        }
-    })
-    .transpose()
-    .map_err(invalid)
-}
 
 #[expect(
     clippy::too_many_lines,
@@ -660,9 +619,7 @@ fn settings(spec: SettingsSpec) -> Result<Settings, CommandError> {
         guard: guard_settings(spec.guard)?,
         forward_agent: spec.forward_agent,
         history: spec.history,
-        tmux_tabs: spec.tmux_tabs,
         encoding: spec.encoding.map(Encoding::from),
-        tmux: tmux(spec.tmux)?,
         triggers: spec
             .triggers
             .unwrap_or_default()

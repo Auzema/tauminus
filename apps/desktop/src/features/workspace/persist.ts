@@ -34,10 +34,17 @@ export function launchOf(spec: SessionSpec | undefined): PaneLaunchSpec {
       return { kind: "host", hostId: spec.hostId, transport: "telnet" };
     case "mosh":
       return { kind: "host", hostId: spec.hostId, transport: "mosh" };
-    case "tmux":
-      return spec.control === undefined
-        ? { kind: "host", hostId: spec.hostId, transport: spec.reattach ?? "tmux" }
-        : { kind: "unavailable", label: spec.label, reason: "notRestorable" };
+    case "runtime":
+      return {
+        kind: "session",
+        hostId: spec.hostId,
+        instance: spec.key.instance,
+        runtimeId: spec.key.runtimeId,
+        witness: spec.witness,
+      };
+    case "runtime-new":
+      // Nothing was created yet, and restoring never creates.
+      return { kind: "unavailable", label: spec.label, reason: "notRestorable" };
     case "serial":
       return { kind: "serial", port: spec.port };
     case "ssh":
@@ -59,50 +66,20 @@ function treeOf(root: LayoutNode, launch: (pane: PaneId) => PaneLaunchSpec): Pan
   };
 }
 
-function tmuxWindow(spec: SessionSpec | undefined) {
-  if (spec?.kind !== "tmux" || spec.control === undefined) return undefined;
-  return { hostId: spec.hostId, control: spec.control, primaryPane: spec.primaryPane };
-}
-
 /**
  * The open tabs as the backend keeps them, each with its placement. No
- * project's selection is kept yet. O(P) for P panes.
+ * project's selection is kept yet. A session attached as a tab is kept once,
+ * by its key, however many of its windows show as panes: a restore attaches
+ * it again and the host says which windows it has. O(P) for P panes.
  */
 export function workspaceSpecOf(
   snapshot: WorkspaceSnapshot,
   specOf: (pane: PaneId) => SessionSpec | undefined,
 ): WorkspaceSpec {
-  const paneTabs = new Map<PaneId, string>();
-  const windows = new Map<PaneId, NonNullable<ReturnType<typeof tmuxWindow>>>();
-  const active = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
-  for (const tab of snapshot.tabs) {
-    for (const pane of paneIds(tab.root)) {
-      paneTabs.set(pane, tab.id);
-      const window = tmuxWindow(specOf(pane));
-      if (window) windows.set(pane, window);
-    }
-  }
-  // A control client's windows are listed again on attach. Keep one way back
-  // to that session even after its first pane closes.
-  const anchors = new Map<number, PaneId>();
-  for (const [pane, window] of windows) {
-    const primary = window.primaryPane;
-    if (primary !== undefined && paneTabs.has(primary)) {
-      anchors.set(window.control, primary);
-    } else if (pane === active?.focused || !anchors.has(window.control)) {
-      anchors.set(window.control, pane);
-    }
-  }
-  const tabs = snapshot.tabs.filter(({ root }) => {
-    if (root.kind !== "pane") return true;
-    const window = windows.get(root.id);
-    return !window || anchors.get(window.control) === root.id;
-  });
-  const activeWindow = active?.root.kind === "pane" ? windows.get(active.root.id) : undefined;
-  const activeAnchor = activeWindow && anchors.get(activeWindow.control);
-  const activeTab = (activeAnchor && paneTabs.get(activeAnchor)) ?? active?.id;
   return {
-    tabs: tabs.map((tab) => {
+    tabs: snapshot.tabs.map((tab) => {
+      const panes = paneIds(tab.root);
+      const session = panes.map((pane) => specOf(pane)).find((spec) => spec?.kind === "runtime");
       return {
         id: tab.id,
         // Only a name the user gave is kept. A tab without one is named by
@@ -112,15 +89,14 @@ export function workspaceSpecOf(
         projectId: tab.project,
         kind: tab.kind,
         folder: null,
-        tree: treeOf(tab.root, (pane) => {
-          const window = windows.get(pane);
-          return window && anchors.get(window.control) === pane
-            ? { kind: "host", hostId: window.hostId, transport: "tmux" }
-            : launchOf(specOf(pane));
-        }),
+        tree: session
+          ? ({ kind: "pane", launch: launchOf(session) } satisfies PaneTreeSpec)
+          : treeOf(tab.root, (pane) => launchOf(specOf(pane))),
       };
     }),
-    activeTab: tabs.some((tab) => tab.id === activeTab) ? (activeTab ?? null) : null,
+    activeTab: snapshot.tabs.some((tab) => tab.id === snapshot.activeTabId)
+      ? (snapshot.activeTabId ?? null)
+      : null,
     selections: [],
   };
 }

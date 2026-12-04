@@ -74,7 +74,8 @@ function effectOf(
         ends: false,
         closesPort: true,
       };
-    case "tmux":
+    case "runtime":
+    case "runtime-new":
       return {
         line: `This ${what} shows a tmux session. Closing the ${what} detaches it; the session keeps running.`,
         ends: false,

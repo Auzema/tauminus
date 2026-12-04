@@ -9,8 +9,8 @@ interface ConnectFailureProps {
   message: string;
   onRetry: () => void;
   docked?: boolean;
-  reattach?: boolean;
-  onOpenFresh?: () => void;
+  /** Starts a new session in place of one that is gone; an explicit choice. */
+  onNewSession?: () => void;
   /** Opens the vault, then retries; for a host whose identity is in it. */
   onUnlockVault?: (retry: () => void) => void;
   /** Shows what another device changed, then retries once it is accepted. */
@@ -24,14 +24,13 @@ export function ConnectFailure({
   message,
   onRetry,
   docked = false,
-  reattach = false,
-  onOpenFresh,
+  onNewSession,
   onUnlockVault,
   onReview,
 }: ConnectFailureProps) {
   const danger = code === "host_key_changed" || code === "host_key_revoked";
-  const showGuidance =
-    !reattach || (code !== undefined && code !== "not_found" && code !== "unsupported");
+  // A session that is gone cannot be attached by trying again.
+  const gone = code === "session_changed" || code === "session_gone";
   return (
     <div
       className={
@@ -46,12 +45,8 @@ export function ConnectFailure({
           danger ? "border-red-500/60 bg-red-500/10" : "border-current/15"
         }`}
       >
-        {showGuidance && (
-          <>
-            <h2 className="mb-2 font-semibold">{heading(code, target)}</h2>
-            <p className="mb-2 opacity-80">{advice(code)}</p>
-          </>
-        )}
+        <h2 className="mb-2 font-semibold">{heading(code, target)}</h2>
+        <p className="mb-2 opacity-80">{advice(code)}</p>
         <p className="mb-4 font-mono text-xs break-words opacity-70">{message}</p>
         {code === "vault_locked" && onUnlockVault && (
           <button
@@ -67,14 +62,14 @@ export function ConnectFailure({
             Review the change
           </button>
         )}
-        {!danger && (
+        {!danger && !gone && (
           <button type="button" onClick={onRetry} className="btn">
-            {reattach ? "Reattach" : "Try again"}
+            {code === "check_failed" ? "Retry" : "Try again"}
           </button>
         )}
-        {reattach && onOpenFresh && (
-          <button type="button" onClick={onOpenFresh} className="btn btn-ghost ml-2">
-            New terminal
+        {gone && onNewSession && (
+          <button type="button" onClick={onNewSession} className="btn btn-primary">
+            New session
           </button>
         )}
       </div>
@@ -100,6 +95,12 @@ function heading(code: ErrorCode | undefined, target: string): string {
       return `Unlock the vault to sign in to ${target}`;
     case "needs_review":
       return `Another device changed ${target}`;
+    case "session_changed":
+      return `This session is gone from ${target}`;
+    case "session_gone":
+      return `This session has ended on ${target}`;
+    case "check_failed":
+      return `Cannot check the sessions on ${target}`;
     default:
       return `Could not connect to ${target}`;
   }
@@ -127,6 +128,12 @@ function advice(code: ErrorCode | undefined): string {
       return "This host signs in with an identity kept in the vault.";
     case "needs_review":
       return "Sync brought a change to how this host connects. Nothing was sent; check what it runs and accept it first.";
+    case "session_changed":
+      return "The tab stays here. Nothing was attached and nothing was created. A new session is yours to start.";
+    case "session_gone":
+      return "The tab stays here. Nothing was created. A new session is yours to start.";
+    case "check_failed":
+      return "The tab stays here with what it showed. Nothing was attached or created; try the check again.";
     default:
       return "The server or a proxy ended the connection unexpectedly.";
   }

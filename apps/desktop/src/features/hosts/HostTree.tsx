@@ -121,7 +121,7 @@ export interface HostTreeProps {
   tabs: readonly TabRef[];
   tree: TreeState;
   /** Tabs that hold a tmux pane. */
-  tmuxTabs?: ReadonlySet<string>;
+  sessionTabs?: ReadonlySet<string>;
   /** Whether a host with no project shows Add project; off while the projects are not in. */
   addProject?: boolean;
   /** Why tabs sit in Missing project: the project was removed, or the list is not in. */
@@ -206,7 +206,7 @@ export function HostTree({
   projects,
   tabs,
   tree,
-  tmuxTabs = NO_TMUX,
+  sessionTabs = NO_TMUX,
   addProject = true,
   missingReason = "The project of these tabs is not in the list",
   activeTab,
@@ -234,8 +234,8 @@ export function HostTree({
   const open = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const index = useMemo(() => indexTree(projects, tabs), [projects, tabs]);
   const rows = useMemo(
-    () => treeRows(hosts, index, (key) => open.isOpen(key), { tmuxTabs, addProject }),
-    [hosts, index, open, tmuxTabs, addProject],
+    () => treeRows(hosts, index, (key) => open.isOpen(key), { sessionTabs, addProject }),
+    [hosts, index, open, sessionTabs, addProject],
   );
   // Row index and lookup by key, for the tab stop, keys and drag hit-testing. O(V) per change.
   const at = useMemo(() => new Map(rows.map((row, i) => [row.key, i])), [rows]);

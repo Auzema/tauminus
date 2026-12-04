@@ -8,7 +8,13 @@ import type { SessionSpec } from "@/ipc/index.ts";
 import { closeImpact, isLive } from "./close-tab.ts";
 
 const local: SessionSpec = { kind: "local", project: "home" };
-const tmux: SessionSpec = { kind: "tmux", hostId: "h", label: "web" };
+const tmux: SessionSpec = {
+  kind: "runtime",
+  hostId: "h",
+  label: "web",
+  key: { instance: "tmux:1:2", runtimeId: "$0" },
+  witness: 3,
+};
 const mosh: SessionSpec = { kind: "mosh", hostId: "h", label: "web" };
 const serial: SessionSpec = {
   kind: "serial",

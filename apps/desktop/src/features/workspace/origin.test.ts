@@ -5,11 +5,17 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionSpec } from "@/ipc/index.ts";
 
-import { originOf, tabOriginOf } from "./origin.ts";
+import { lifecycleOf, originOf, tabLifecycleOf, tabOriginOf } from "./origin.ts";
 
 const DIRECT = { kind: "direct" } as const;
 const local: SessionSpec = { kind: "local", project: "home" };
-const tmux: SessionSpec = { kind: "tmux", hostId: "h", label: "jobs" };
+const tmux: SessionSpec = {
+  kind: "runtime",
+  hostId: "h",
+  label: "jobs",
+  key: { instance: "tmux:1:2", runtimeId: "$0" },
+  witness: 3,
+};
 const serial: SessionSpec = {
   kind: "serial",
   port: {
@@ -78,5 +84,36 @@ describe("tabOriginOf", () => {
     expect(tabOriginOf(panes, null)).toEqual({ kind: "remote", label: "SSH to web" });
     expect(tabOriginOf(panes, "a")).toEqual({ kind: "remote", label: "SSH to db" });
     expect(tabOriginOf([onHost("a", "web")], "a")).toBeUndefined();
+  });
+});
+
+describe("lifecycleOf", () => {
+  it("records that a plain terminal ends with its process or its connection", () => {
+    expect(lifecycleOf(local)).toBe("process");
+    expect(lifecycleOf(undefined)).toBe("process");
+    expect(lifecycleOf(onHost("h", "web"))).toBe("connection");
+    expect(lifecycleOf(serial)).toBe("connection");
+    expect(lifecycleOf({ kind: "telnet", hostId: "h", label: "t" })).toBe("connection");
+    expect(lifecycleOf({ kind: "mosh", hostId: "h", label: "m" })).toBe("connection");
+  });
+
+  it("says a runtime session keeps running and gives a placeholder none", () => {
+    expect(lifecycleOf(tmux)).toBe("persistent");
+    expect(lifecycleOf({ kind: "runtime-new", hostId: "h", label: "jobs" })).toBe("persistent");
+    expect(
+      lifecycleOf({
+        kind: "unavailable",
+        label: "x",
+        message: "m",
+        saved: { kind: "local", folder: null },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("shows no runtime mark on a plain terminal, whatever its lifecycle", () => {
+    for (const spec of [local, onHost("h", "web"), serial]) {
+      expect(originOf(spec, "h")?.kind).not.toBe("tmux");
+    }
+    expect(tabLifecycleOf([onHost("h", "web")])).toBe("connection");
   });
 });

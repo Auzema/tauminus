@@ -83,6 +83,26 @@ export function paletteCommands(
       },
       run: () => shell.connectHost(host),
     })),
+    // The sessions a scan found on a host, to attach by their key. Where each
+    // belongs in a project is a later choice; this opens one tab on the host.
+    ...hosts.flatMap((host) =>
+      (shell.inventory?.state(host.id).view?.sessions ?? [])
+        .filter((session) => session.runtime === "tmux")
+        .map((session): Command => ({
+          id: `runtime.attach.${host.id}.${session.id}`,
+          group: "Project & sessions",
+          label: `Attach tmux session ${session.name}`,
+          target: host.label,
+          keywords: ["tmux", "session", "attach", session.name, host.label],
+          run: () => {
+            shell.attachRuntimeSession(
+              host.id,
+              { instance: session.instance, runtimeId: session.id },
+              session.witness ?? 0,
+            );
+          },
+        })),
+    ),
     ...snippets.map((snippet): Command => ({
       id: `snippet.run.${snippet.id}`,
       group: "Terminal & agents",

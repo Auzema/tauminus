@@ -35,6 +35,7 @@ pub mod vault;
 mod vault_backend;
 mod workspaces;
 
+pub use format::{LeftoverOwner, TmuxLeftover};
 pub use history_backend::FileHistoryBackend;
 pub use keychain::OsKeychain;
 pub use layout::JsonLayouts;
@@ -244,17 +245,58 @@ impl JsonFile {
 
 /// Hosts kept in `path`, usually `hosts.json` in the app's config directory.
 #[derive(Debug, Clone)]
-pub struct JsonHostStore(JsonFile);
+pub struct JsonHostStore {
+    file: JsonFile,
+    notice: Arc<Mutex<TmuxNotice>>,
+}
+
+/// The tmux settings a file written before version 17 held, waiting for the
+/// code that reports them.
+#[derive(Debug, Default)]
+struct TmuxNotice {
+    /// The fingerprint of the file the last report came from: reading the
+    /// same bytes again reports nothing, so it is one report per file state.
+    reported: Option<u64>,
+    pending: Vec<TmuxLeftover>,
+}
 
 impl JsonHostStore {
     pub fn new(path: PathBuf) -> Self {
-        Self(JsonFile::new(path, "host list"))
+        Self {
+            file: JsonFile::new(path, "host list"),
+            notice: Arc::default(),
+        }
+    }
+
+    /// What the loaded file held in the `tmux` and tmux-tabs settings this
+    /// build drops, once per state of the file. The next save writes version
+    /// 17 without them, so a later load reports nothing. O(H + G).
+    pub fn take_tmux_notice(&self) -> Vec<TmuxLeftover> {
+        std::mem::take(
+            &mut self
+                .notice
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pending,
+        )
     }
 }
 
 impl HostStore for JsonHostStore {
     fn load(&self) -> BoxFuture<'_, Result<(Inventory, StoreVersion), StoreError>> {
-        Box::pin(self.0.load_at(Inventory::default, format::from_json))
+        let notice = Arc::clone(&self.notice);
+        Box::pin(self.file.load_at(Inventory::default, move |bytes| {
+            let (inventory, dropped) = format::from_json_reporting(bytes)?;
+            let mut notice = notice.lock().unwrap_or_else(PoisonError::into_inner);
+            let seen = fingerprint(bytes);
+            if dropped.is_empty() {
+                notice.reported = None;
+            } else if notice.reported != Some(seen) {
+                notice.reported = Some(seen);
+                notice.pending = dropped;
+            }
+            Ok(inventory)
+        }))
     }
 
     fn save<'a>(
@@ -264,7 +306,7 @@ impl HostStore for JsonHostStore {
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>> {
         // Serialize here, write on the blocking pool. O(H + G).
         let bytes = format::to_json(inventory);
-        Box::pin(self.0.save_at(bytes, read))
+        Box::pin(self.file.save_at(bytes, read))
     }
 
     fn new_id(&self) -> String {

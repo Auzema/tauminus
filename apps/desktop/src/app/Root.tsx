@@ -18,6 +18,7 @@ import { StartScreen as Start } from "@/features/start/StartScreen.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
 import type { PaneId } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
+import { WindowBar } from "@/features/workspace/WindowBar.tsx";
 import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
 import { TabStrip } from "@/features/workspace/TabStrip.tsx";
 import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
@@ -163,23 +164,28 @@ export function Root({ shell }: { shell: AppShell }) {
           <FirstLaunchHint shell={shell} />
           <div data-work-area className="min-h-0 min-w-0 flex-1 overflow-hidden p-2">
             {active ? (
-              <PaneTree
-                key={active.id}
-                workspace={workspace}
-                broadcast={shell.broadcast}
-                tab={active}
-                maximized={maximized === active.id}
-                onRestore={() => shell.toggleMaximize(active.id)}
-                onSpace={shell.setWorkArea}
-                projectOf={projectOf}
-                onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
-                {...(shell.sync
-                  ? {
-                      onReview: (retry: () => void, host: string | undefined) =>
-                        shell.reviewSyncThen(retry, host),
-                    }
-                  : {})}
-              />
+              <div className="flex h-full min-h-0 flex-col">
+                <WindowBar shell={shell} tabId={active.id} />
+                <div className="min-h-0 flex-1">
+                  <PaneTree
+                    key={active.id}
+                    workspace={workspace}
+                    broadcast={shell.broadcast}
+                    tab={active}
+                    maximized={maximized === active.id}
+                    onRestore={() => shell.toggleMaximize(active.id)}
+                    onSpace={shell.setWorkArea}
+                    projectOf={projectOf}
+                    onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
+                    {...(shell.sync
+                      ? {
+                          onReview: (retry: () => void, host: string | undefined) =>
+                            shell.reviewSyncThen(retry, host),
+                        }
+                      : {})}
+                  />
+                </div>
+              </div>
             ) : picked ? (
               <ProjectEmpty
                 message={`No open tabs in ${picked.name}`}

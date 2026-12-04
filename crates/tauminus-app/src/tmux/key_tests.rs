@@ -1,0 +1,1532 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Attach, create, rename and end by key, against a model of the host's tmux
+//! server that answers the exact commands the app sends and evaluates the
+//! guard formats in them.
+//!
+//! The model is the oracle: each expectation below is computed from the
+//! server's state before the call, never from what the code under test
+//! returned. A second table of interleavings (a restart between the probe and
+//! the attach, two attaches at once) checks the invariants: nothing but an
+//! explicit create runs `new-session`, a key has at most one client, and a
+//! stale key never attaches, renames or ends anything.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::sync::Mutex as StdMutex;
+
+use tauminus_domain::{
+    Encoding, HostRef, RuntimeId, RuntimeInstance, SessionKey, SessionName, SessionOptions,
+};
+
+use super::tests::{FakeTmux, Sink, Topology, control_stream};
+use super::*;
+use crate::fakes::{login, prompter};
+use crate::host_access::{LoginSource, SshHosts};
+use crate::ports::{
+    BoxFuture, ControlChannel, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection,
+    SshConnector, TunnelError,
+};
+use crate::{Connections, LiveKey, SessionConfig};
+
+/// A session of the model.
+#[derive(Debug, Clone)]
+struct Sess {
+    id: u32,
+    created: u64,
+    name: String,
+    /// Panes of each window.
+    windows: Vec<u32>,
+}
+
+/// The host's tmux server, as far as the app can see it.
+#[derive(Debug, Clone)]
+struct Server {
+    running: bool,
+    pid: u32,
+    start: u64,
+    next_id: u32,
+    version: String,
+    sessions: Vec<Sess>,
+    now: u64,
+    /// Every name `new-session` made.
+    created: Vec<String>,
+}
+
+const NO_SERVER: &str = "no server running on /tmp/tmux-1000/default\n";
+
+impl Server {
+    fn new(version: &str) -> Self {
+        Self {
+            running: true,
+            pid: 4000,
+            start: 1_700_000_000,
+            next_id: 0,
+            version: version.to_owned(),
+            sessions: Vec::new(),
+            now: 1_700_000_100,
+            created: Vec::new(),
+        }
+    }
+
+    fn instance(&self) -> RuntimeInstance {
+        RuntimeInstance::tmux(self.pid, self.start)
+    }
+
+    fn add(&mut self, name: &str, windows: &[u32]) -> Sess {
+        self.now += 1;
+        let session = Sess {
+            id: self.next_id,
+            created: self.now,
+            name: name.to_owned(),
+            windows: windows.to_vec(),
+        };
+        self.next_id += 1;
+        self.sessions.push(session.clone());
+        self.created.push(name.to_owned());
+        session
+    }
+
+    fn key(&self, session: &Sess) -> (SessionKey, u64) {
+        (
+            SessionKey::new(
+                HostRef::Saved(login("db", "db.example").host),
+                self.instance(),
+                RuntimeId::parse(&format!("${}", session.id)).unwrap(),
+            ),
+            session.created,
+        )
+    }
+
+    /// A restart: another pid and start second, no sessions, ids from `$0`.
+    fn restart(&mut self) {
+        self.pid += 1;
+        self.start += 7;
+        self.next_id = 0;
+        self.sessions.clear();
+        self.running = true;
+    }
+
+    fn find(&self, target: &str) -> Option<&Sess> {
+        let id = target.trim_end_matches(':').strip_prefix('$')?;
+        let id: u32 = id.parse().ok()?;
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// `#{name}` replaced from the server and, when there is one, a session.
+    fn expand(&self, format: &str, session: Option<&Sess>) -> String {
+        let mut out = String::new();
+        let mut rest = format;
+        while let Some(at) = rest.find("#{") {
+            out.push_str(&rest[..at]);
+            let end = matching(&rest[at + 2..]);
+            let name = &rest[at + 2..at + 2 + end];
+            out.push_str(&self.variable(name, session));
+            rest = &rest[at + 2 + end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn variable(&self, name: &str, session: Option<&Sess>) -> String {
+        match name {
+            "pid" => self.pid.to_string(),
+            "start_time" => self.start.to_string(),
+            "version" => self.version.clone(),
+            "session_id" => session.map_or_else(String::new, |s| format!("${}", s.id)),
+            "session_created" => session.map_or_else(String::new, |s| s.created.to_string()),
+            "session_name" => session.map_or_else(String::new, |s| s.name.clone()),
+            "window_id" | "window_panes" => String::new(),
+            other => panic!("the model does not know #{{{other}}}"),
+        }
+    }
+
+    /// The truth of a guard: `#{&&:A,B}` and `#{==:A,B}` over the variables.
+    fn truth(&self, guard: &str, session: &Sess) -> bool {
+        let text = self.eval(guard, session);
+        !text.is_empty() && text != "0"
+    }
+
+    fn eval(&self, text: &str, session: &Sess) -> String {
+        let Some(inner) = text.strip_prefix("#{").and_then(|t| t.strip_suffix('}')) else {
+            return text.to_owned();
+        };
+        if let Some(args) = inner.strip_prefix("&&:") {
+            let (a, b) = split_args(args);
+            let both = [a, b].iter().all(|x| {
+                let v = self.eval(x, session);
+                !v.is_empty() && v != "0"
+            });
+            return if both { "1" } else { "0" }.to_owned();
+        }
+        if let Some(args) = inner.strip_prefix("==:") {
+            let (a, b) = split_args(args);
+            let same = self.eval(a, session) == self.eval(b, session);
+            return if same { "1" } else { "0" }.to_owned();
+        }
+        self.variable(inner, Some(session))
+    }
+
+    /// Runs the arguments after `tmux`. `Attach` for a command line that
+    /// attaches a client.
+    fn run(&mut self, args: &[String]) -> Outcome {
+        let args: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .filter(|a| !matches!(*a, "-u" | "-C"))
+            .collect();
+        match args.as_slice() {
+            ["-V"] => Outcome::exit(0, format!("tmux {}\n", self.version)),
+            ["display-message", ..] => self.probe(&args),
+            ["new-session", ..] => self.new_session(&args),
+            ["if-shell", "-F", "-t", target, guard, then, otherwise] => {
+                self.guarded(target, guard, then, otherwise)
+            }
+            other => panic!("the model does not know {other:?}"),
+        }
+    }
+
+    fn probe(&self, args: &[&str]) -> Outcome {
+        if !self.running {
+            return Outcome::exit(1, NO_SERVER.to_owned());
+        }
+        // display-message -p -t ID P-FORMAT ; display-message -p V-FORMAT ;
+        // list-windows -t ID -F W-FORMAT
+        let id = args[3];
+        let session = self.find(id);
+        let mut out = format!("{}\n", self.expand(args[4], session));
+        writeln!(out, "{}", self.expand("V #{version}", None)).unwrap();
+        match session {
+            None => {
+                writeln!(out, "can't find session: {id}").unwrap();
+                Outcome::exit(1, out)
+            }
+            Some(s) => {
+                for (n, panes) in s.windows.iter().enumerate() {
+                    writeln!(out, "W @{n} {panes}").unwrap();
+                }
+                Outcome::exit(0, out)
+            }
+        }
+    }
+
+    fn new_session(&mut self, args: &[&str]) -> Outcome {
+        let arg = |flag: &str| {
+            args.iter()
+                .position(|a| *a == flag)
+                .and_then(|i| args.get(i + 1))
+                .copied()
+        };
+        let name = arg("-s").unwrap_or("0");
+        let format = arg("-F").unwrap_or("");
+        if !self.running {
+            self.restart();
+        }
+        if self.sessions.iter().any(|s| s.name == name) {
+            return Outcome::exit(1, format!("duplicate session: {name}\n"));
+        }
+        let session = self.add(name, &[1]);
+        Outcome::exit(0, format!("{}\n", self.expand(format, Some(&session))))
+    }
+
+    fn guarded(&mut self, target: &str, guard: &str, then: &str, otherwise: &str) -> Outcome {
+        if !self.running {
+            return Outcome::exit(1, NO_SERVER.to_owned());
+        }
+        // tmux evaluates a guard on a session that does not exist as false:
+        // the else branch prints, and the target error is not raised.
+        let Some(session) = self.find(target).cloned() else {
+            assert_eq!(otherwise, "display-message -p MISMATCH");
+            return Outcome::Mismatch;
+        };
+        if !self.truth(guard, &session) {
+            assert_eq!(otherwise, "display-message -p MISMATCH");
+            return Outcome::Mismatch;
+        }
+        if then.starts_with("attach-session") {
+            return Outcome::Attach(session);
+        }
+        if let Some(rest) = then.strip_prefix("rename-session -t ") {
+            let name = rest.split('\'').nth(3).expect("the new name, quoted");
+            self.sessions
+                .iter_mut()
+                .find(|s| s.id == session.id)
+                .unwrap()
+                .name = name.to_owned();
+        } else if then.starts_with("kill-session") {
+            self.sessions.retain(|s| s.id != session.id);
+            if self.sessions.is_empty() {
+                self.running = false;
+            }
+        } else {
+            panic!("the model does not know {then:?}");
+        }
+        Outcome::exit(0, String::new())
+    }
+}
+
+/// Index of the `}` that closes a `#{` whose text starts at `text`.
+fn matching(text: &str) -> usize {
+    let mut depth = 1;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced format {text:?}");
+}
+
+/// The two arguments of `&&:` or `==:`, split at the comma outside `#{}`.
+fn split_args(text: &str) -> (&str, &str) {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => return (&text[..i], &text[i + 1..]),
+            _ => {}
+        }
+    }
+    panic!("no comma in {text:?}");
+}
+
+#[derive(Debug)]
+enum Outcome {
+    Exit(i32, String),
+    Attach(Sess),
+    Mismatch,
+}
+
+impl Outcome {
+    fn exit(code: i32, text: String) -> Self {
+        Self::Exit(code, text)
+    }
+}
+
+/// What the app asked of the host, as the tmux arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seen {
+    Exec(Vec<String>),
+    Control(Vec<String>),
+    Pty(Vec<String>),
+}
+
+impl Seen {
+    fn args(&self) -> &[String] {
+        match self {
+            Self::Exec(a) | Self::Control(a) | Self::Pty(a) => a,
+        }
+    }
+}
+
+type Hook = Box<dyn FnOnce(&mut Server) + Send>;
+
+struct HostState {
+    server: Server,
+    seen: Vec<Seen>,
+    /// Runs once, when a client opens and before the server judges its
+    /// guard: the moment between the probe and the attach.
+    before_attach: Option<Hook>,
+    /// Makes the next exec answer with this, whatever was asked.
+    garble: Option<(Option<u32>, String)>,
+}
+
+#[derive(Clone)]
+struct Host(Arc<StdMutex<HostState>>);
+
+impl Host {
+    fn new(server: Server) -> Self {
+        Self(Arc::new(StdMutex::new(HostState {
+            server,
+            seen: Vec::new(),
+            before_attach: None,
+            garble: None,
+        })))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, HostState> {
+        lock(&self.0)
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        self.state().seen.clone()
+    }
+
+    /// Whether any command the app ever sent starts a session.
+    fn created_any(&self) -> bool {
+        self.state()
+            .seen
+            .iter()
+            .any(|s| s.args().iter().any(|a| a == "new-session"))
+    }
+
+    fn clients(&self) -> usize {
+        self.state()
+            .seen
+            .iter()
+            .filter(|s| matches!(s, Seen::Control(_) | Seen::Pty(_)))
+            .count()
+    }
+}
+
+/// Undoes `sh_quote`: single-quoted runs, `"c"` for a quote character, and a
+/// backslash before one character.
+fn words(command: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' => {
+                if started {
+                    out.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            '\'' => {
+                started = true;
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                    word.push(c);
+                }
+            }
+            '"' => {
+                started = true;
+                for c in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                    word.push(c);
+                }
+            }
+            '\\' => {
+                started = true;
+                word.push(chars.next().expect("a character after the backslash"));
+            }
+            c => {
+                started = true;
+                word.push(c);
+            }
+        }
+    }
+    if started {
+        out.push(word);
+    }
+    out
+}
+
+/// The tmux arguments in a command the app built: the words after the script.
+fn tmux_args(command: &str) -> Vec<String> {
+    let words = words(command);
+    let script = words
+        .iter()
+        .position(|w| w.starts_with("uid=$(id -u)") || w.starts_with("exec tmux -L default"))
+        .unwrap_or_else(|| panic!("no tmux script in {command}"));
+    words[script + 2..].to_vec()
+}
+
+struct ExecChannel(Host, StdMutex<Option<String>>);
+
+impl ControlChannel for ExecChannel {
+    fn exec(&self, command: String) -> BoxFuture<'_, Result<(), ConnectError>> {
+        *lock(&self.1) = Some(command);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn stream(self: Box<Self>) -> TerminalStream {
+        let command = lock(&self.1).take().unwrap_or_default();
+        let args = tmux_args(&command);
+        let (code, text) = {
+            let mut state = self.0.state();
+            state.seen.push(Seen::Exec(args.clone()));
+            if let Some(garbled) = state.garble.take() {
+                (garbled.0, garbled.1)
+            } else {
+                match state.server.run(&args) {
+                    Outcome::Exit(code, text) => (Some(u32::try_from(code).unwrap()), text),
+                    Outcome::Mismatch => (Some(0), "MISMATCH\n".to_owned()),
+                    other @ Outcome::Attach(_) => panic!("an exec channel got {other:?}"),
+                }
+            }
+        };
+        let (to_app, events) = mpsc::channel(8);
+        let (input, _inputs) = mpsc::channel(1);
+        to_app
+            .try_send(TerminalEvent::Output(text.into_bytes()))
+            .unwrap();
+        to_app.try_send(TerminalEvent::Exited { code }).unwrap();
+        TerminalStream {
+            input,
+            events,
+            terminator: Box::new(Ended),
+        }
+    }
+
+    fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct Ended;
+
+impl Terminator for Ended {
+    fn terminate(&self) {}
+}
+
+/// A PTY client the fake can end.
+struct PtyEnd(Arc<AtomicBool>);
+
+impl Terminator for PtyEnd {
+    fn terminate(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl SshConnection for Host {
+    fn open_shell<'a>(
+        &'a self,
+        _size: TerminalSize,
+        options: &'a SessionOptions,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        let args = tmux_args(options.command.as_deref().expect("an attach command"));
+        Box::pin(async move {
+            let outcome = self.client(Seen::Pty(args.clone()), &args);
+            let (to_app, events) = mpsc::channel(8);
+            let (input, mut inputs) = mpsc::channel(8);
+            tokio::spawn(async move { while inputs.recv().await.is_some() {} });
+            let held = match outcome {
+                Outcome::Attach(_) => {
+                    to_app
+                        .try_send(TerminalEvent::Output(b"\x1b[?1049h\x1b[H".to_vec()))
+                        .unwrap();
+                    // The client stays attached: keep the sender alive.
+                    tokio::spawn(async move {
+                        let _keep = to_app;
+                        std::future::pending::<()>().await;
+                    });
+                    None
+                }
+                Outcome::Mismatch => {
+                    to_app
+                        .try_send(TerminalEvent::Output(b"MISMATCH\r\n".to_vec()))
+                        .unwrap();
+                    to_app
+                        .try_send(TerminalEvent::Exited { code: Some(0) })
+                        .unwrap();
+                    Some(())
+                }
+                Outcome::Exit(code, text) => {
+                    to_app
+                        .try_send(TerminalEvent::Output(text.into_bytes()))
+                        .unwrap();
+                    to_app
+                        .try_send(TerminalEvent::Exited {
+                            code: u32::try_from(code).ok(),
+                        })
+                        .unwrap();
+                    Some(())
+                }
+            };
+            let _ = held;
+            Ok(TerminalStream {
+                input,
+                events,
+                terminator: Box::new(PtyEnd(Arc::default())),
+            })
+        })
+    }
+
+    fn open_control<'a>(
+        &'a self,
+        command: &'a str,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        let args = tmux_args(command);
+        Box::pin(async move {
+            let outcome = self.client(Seen::Control(args.clone()), &args);
+            let (version, windows) = {
+                let state = self.state();
+                let windows: Vec<String> = match &outcome {
+                    Outcome::Attach(s) => s
+                        .windows
+                        .iter()
+                        .enumerate()
+                        .map(|(n, panes)| format!("@{n} %{n} {panes} w{n}"))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                (state.server.version.clone(), windows)
+            };
+            let windows: Vec<&str> = windows.iter().map(String::as_str).collect();
+            let tmux = FakeTmux::new(&version, &windows);
+            match outcome {
+                Outcome::Attach(_) => tmux.state().guarded = Some(true),
+                Outcome::Mismatch => tmux.state().guarded = Some(false),
+                Outcome::Exit(..) => tmux.state().absent = true,
+            }
+            Ok(control_stream(&tmux))
+        })
+    }
+
+    fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {
+        let host = self.clone();
+        Box::pin(async move {
+            Ok(Box::new(ExecChannel(host, StdMutex::new(None))) as Box<dyn ControlChannel>)
+        })
+    }
+
+    fn start_forward<'a>(
+        &'a self,
+        _forward: &'a tauminus_domain::Forward,
+    ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
+        Box::pin(async { Err(TunnelError::Closed) })
+    }
+
+    fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {
+        Box::pin(async { Err(ConnectError::Cancelled) })
+    }
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    fn closed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+impl Host {
+    /// A client opens: the hook runs, then the server judges the guard.
+    fn client(&self, seen: Seen, args: &[String]) -> Outcome {
+        let mut state = self.state();
+        state.seen.push(seen);
+        if let Some(hook) = state.before_attach.take() {
+            hook(&mut state.server);
+        }
+        state.server.run(args)
+    }
+}
+
+struct Connector(Host);
+
+impl SshConnector for Connector {
+    fn connection<'a>(
+        &'a self,
+        _target: &'a tauminus_domain::SshTarget,
+        _prompter: Arc<dyn Prompter>,
+        _credentials: Arc<Credentials>,
+        _forward_agent: bool,
+    ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
+        let host = self.0.clone();
+        Box::pin(async move { Ok(Arc::new(host) as Arc<dyn SshConnection>) })
+    }
+
+    fn connect_with<'a>(
+        &'a self,
+        _target: &'a tauminus_domain::SshTarget,
+        _size: TerminalSize,
+        _prompter: Arc<dyn Prompter>,
+        _credentials: Arc<Credentials>,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        Box::pin(async { Err(ConnectError::Cancelled) })
+    }
+
+    fn run_script<'a>(
+        &'a self,
+        _target: &'a tauminus_domain::SshTarget,
+        _prompter: Arc<dyn Prompter>,
+        _credentials: Arc<Credentials>,
+        _script: &'a str,
+    ) -> BoxFuture<'a, Result<ScriptOutcome, ConnectError>> {
+        Box::pin(async { Err(ConnectError::Cancelled) })
+    }
+}
+
+struct NoLogins;
+
+impl LoginSource for NoLogins {
+    fn login<'a>(&'a self, _: &'a tauminus_domain::HostId) -> BoxFuture<'a, Result<Login, String>> {
+        Box::pin(async { Err("no background login".into()) })
+    }
+
+    fn live_key<'a>(
+        &'a self,
+        _: &'a tauminus_domain::HostId,
+    ) -> BoxFuture<'a, Result<LiveKey, String>> {
+        Box::pin(async { Err("no background login".into()) })
+    }
+}
+
+struct Rig {
+    host: Host,
+    sessions: Arc<SessionManager>,
+    tmuxes: TmuxSessions,
+    connections: Arc<Connections>,
+    access: SshHosts,
+    login: Login,
+    topology: Topology,
+}
+
+fn rig(server: Server) -> Rig {
+    let host = Host::new(server);
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let connections = Arc::new(Connections::new(Arc::new(Connector(host.clone()))));
+    Rig {
+        access: SshHosts::new(Arc::new(NoLogins), Arc::clone(&connections)),
+        tmuxes: TmuxSessions::new(Arc::clone(&sessions)),
+        connections,
+        sessions,
+        login: login("db", "db.example"),
+        topology: Topology::default(),
+        host,
+    }
+}
+
+impl Rig {
+    fn server(&self) -> Server {
+        self.host.state().server.clone()
+    }
+
+    async fn attach(&self, key: &SessionKey, witness: Option<u64>) -> Result<Attached, TmuxError> {
+        self.attach_as(&self.login, key, witness).await
+    }
+
+    async fn attach_as(
+        &self,
+        login: &Login,
+        key: &SessionKey,
+        witness: Option<u64>,
+    ) -> Result<Attached, TmuxError> {
+        let dial = self.connections.reserve_dial(&login.host).await.unwrap();
+        self.tmuxes
+            .attach(
+                dial,
+                login,
+                AttachRequest {
+                    key: key.clone(),
+                    witness,
+                    size: TerminalSize::new(100, 30).unwrap(),
+                },
+                prompter(),
+                self.topology.clone(),
+                Sink::default(),
+                &self.access,
+            )
+            .await
+    }
+
+    async fn create(&self, name: &str, folder: Option<&str>) -> Result<Attached, TmuxError> {
+        let dial = self
+            .connections
+            .reserve_dial(&self.login.host)
+            .await
+            .unwrap();
+        self.tmuxes
+            .create(
+                dial,
+                &self.login,
+                &SessionName::parse(name).unwrap(),
+                folder,
+                "0123456789abcdef0123456789abcdef",
+                TerminalSize::new(100, 30).unwrap(),
+                prompter(),
+                self.topology.clone(),
+                Sink::default(),
+                &self.access,
+            )
+            .await
+    }
+
+    async fn rename(&self, key: &SessionKey, witness: u64, name: &str) -> Result<(), TmuxError> {
+        let dial = self
+            .connections
+            .reserve_dial(&self.login.host)
+            .await
+            .unwrap();
+        self.tmuxes
+            .rename(
+                dial,
+                &self.login,
+                key,
+                witness,
+                SessionName::parse(name).unwrap(),
+                prompter(),
+                &self.access,
+            )
+            .await
+    }
+
+    async fn end(&self, key: &SessionKey, witness: u64) -> Result<EndOutcome, TmuxError> {
+        let dial = self
+            .connections
+            .reserve_dial(&self.login.host)
+            .await
+            .unwrap();
+        self.tmuxes
+            .end(dial, &self.login, key, witness, prompter(), &self.access)
+            .await
+    }
+
+    /// Ends the client an attach opened.
+    fn close(&self, attached: &Attached) {
+        match &attached.how {
+            AttachedHow::Control(opened) => self.tmuxes.retire(opened.control),
+            AttachedHow::Pty(session) => self.sessions.close(*session).unwrap(),
+        }
+    }
+}
+
+fn is_control(attached: &Attached) -> bool {
+    matches!(attached.how, AttachedHow::Control(_))
+}
+
+fn changed(result: &Result<Attached, TmuxError>) -> Option<Change> {
+    match result {
+        Err(TmuxError::Changed(change)) => Some(*change),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_session_whose_windows_hold_one_pane_attaches_through_control_mode() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1, 1, 1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    let attached = rig.attach(&key, Some(witness)).await.unwrap();
+    let AttachedHow::Control(opened) = &attached.how else {
+        panic!("{attached:?}");
+    };
+    assert_eq!(opened.windows.len(), 3);
+    assert_eq!(
+        (attached.key.clone(), attached.witness),
+        (key.clone(), witness)
+    );
+    assert!(rig.tmuxes.is_open(&key));
+    // One probe, then one control client whose command carries the guard.
+    let seen = rig.host.seen();
+    assert!(matches!(&seen[0], Seen::Exec(a) if a[0] == "display-message"));
+    let Seen::Control(args) = &seen[1] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(&args[..2], ["-u", "-C"]);
+    assert_eq!(&args[2..5], ["if-shell", "-F", "-t"]);
+    assert_eq!(args[5], "$0:");
+    assert_eq!(args[7], "attach-session -t '$0'");
+    assert!(!rig.host.created_any());
+}
+
+#[tokio::test]
+async fn a_session_with_a_split_window_an_old_tmux_or_another_character_set_uses_the_pty() {
+    let cases: [(&str, &[u32], Encoding); 5] = [
+        ("3.4", &[1, 2], Encoding::Utf8),
+        ("3.4", &[2], Encoding::Utf8),
+        ("3.1c", &[1], Encoding::Utf8),
+        ("3.4", &[1, 1], Encoding::parse("euc-kr").unwrap()),
+        ("3.2", &[3, 1, 1], Encoding::Utf8),
+    ];
+    for (version, windows, encoding) in cases {
+        let mut server = Server::new(version);
+        let session = server.add("work", windows);
+        let (key, witness) = server.key(&session);
+        let rig = rig(server);
+        let mut login = rig.login.clone();
+        login.target.session.encoding = encoding;
+        let attached = rig.attach_as(&login, &key, Some(witness)).await.unwrap();
+        assert!(!is_control(&attached), "{version} {windows:?}");
+        let seen = rig.host.seen();
+        let Seen::Pty(args) = seen.last().unwrap() else {
+            panic!("{seen:?}");
+        };
+        // tmux's own client: no -C, -u only on a UTF-8 host, never -d.
+        assert!(!args.contains(&"-C".to_owned()));
+        assert_eq!(args.contains(&"-u".to_owned()), encoding == Encoding::Utf8);
+        assert!(!args.contains(&"-d".to_owned()));
+        assert!(!rig.host.created_any());
+    }
+}
+
+#[tokio::test]
+async fn an_attach_reads_its_path_again_each_time_and_a_split_added_later_switches_it() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    let first = rig.attach(&key, Some(witness)).await.unwrap();
+    assert!(is_control(&first));
+    rig.close(&first);
+    // A split appears while nobody is attached: nothing in the tab changes,
+    // and the next attach takes the other path.
+    rig.host.state().server.sessions[0].windows = vec![1, 2];
+    let second = rig.attach(&key, Some(witness)).await.unwrap();
+    assert!(!is_control(&second));
+}
+
+#[tokio::test]
+async fn a_split_added_between_the_probe_and_the_attach_falls_back_to_the_pty_once_verified() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    // The probe saw one pane in one window. A pane appears before the
+    // control client lists the windows.
+    rig.host.state().before_attach = Some(Box::new(|s| s.sessions[0].windows = vec![2]));
+    let attached = rig.attach(&key, Some(witness)).await.unwrap();
+    assert!(!is_control(&attached));
+    let seen = rig.host.seen();
+    assert!(matches!(seen[0], Seen::Exec(_)));
+    // Each client the app opened carried the guard: the fallback was verified
+    // again, not trusted on the first probe.
+    let clients: Vec<_> = seen
+        .iter()
+        .filter(|s| matches!(s, Seen::Control(_) | Seen::Pty(_)))
+        .collect();
+    assert_eq!(clients.len(), 2);
+    for client in clients {
+        assert!(client.args().iter().any(|a| a == "if-shell"), "{client:?}");
+    }
+    assert!(!rig.host.created_any());
+    assert!(rig.tmuxes.is_open(&key));
+}
+
+#[tokio::test]
+async fn a_stale_key_attaches_nothing_and_says_why() {
+    // Each row changes the server after the key was saved. The expectation
+    // follows from the model's truth, in the order the ADR lists.
+    type Change_ = fn(&mut Server, &Sess);
+    let table: [(&str, Change_, Change); 6] = [
+        ("restart", |s, _| s.restart(), Change::InstanceChanged),
+        (
+            "restart, a session of the same id again",
+            |s, _| {
+                s.restart();
+                s.add("other", &[1]);
+            },
+            Change::InstanceChanged,
+        ),
+        (
+            "the session ended",
+            |s, old| s.sessions.retain(|x| x.id != old.id),
+            Change::Gone,
+        ),
+        (
+            "the last session ended and the server stopped",
+            |s, _| {
+                s.sessions.clear();
+                s.running = false;
+            },
+            Change::NotRunning,
+        ),
+        (
+            "another session under the same id",
+            |s, old| {
+                s.sessions.retain(|x| x.id != old.id);
+                s.sessions.push(Sess {
+                    id: old.id,
+                    created: old.created + 5,
+                    name: "other".into(),
+                    windows: vec![1],
+                });
+            },
+            Change::WitnessChanged,
+        ),
+        (
+            "the server stopped, another started with a session of the id",
+            |s, _| {
+                s.running = false;
+                s.restart();
+                s.add("x", &[1]);
+            },
+            Change::InstanceChanged,
+        ),
+    ];
+    for (what, mutate, expected) in table {
+        let mut server = Server::new("3.4");
+        let session = server.add("work", &[1]);
+        let (key, witness) = server.key(&session);
+        mutate(&mut server, &session);
+        let rig = rig(server);
+        let result = rig.attach(&key, Some(witness)).await;
+        assert_eq!(changed(&result), Some(expected), "{what}: {result:?}");
+        // No client opened, no claim held, nothing created.
+        assert_eq!(rig.host.clients(), 0, "{what}");
+        assert!(!rig.tmuxes.is_open(&key), "{what}");
+        assert!(!rig.host.created_any(), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn hostile_probe_output_is_a_failed_check_and_never_gone() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    let garbled: [(Option<u32>, &str); 6] = [
+        (Some(0), ""),
+        (Some(0), "P 1 2 $0 3\nV 3.4\nW @0 1\nrm -rf /\n"),
+        (Some(1), "no server running on /tmp/tmux-1000/other\n"),
+        (Some(1), "can't find session: $0\nand something else\n"),
+        (Some(255), "can't find session: $0\n"),
+        (None, "can't find session: $0\n"),
+    ];
+    for (code, text) in garbled {
+        rig.host.state().garble = Some((code, text.to_owned()));
+        let result = rig.attach(&key, Some(witness)).await;
+        assert!(
+            matches!(result, Err(TmuxError::CheckFailed(_))),
+            "{code:?} {text:?}: {result:?}"
+        );
+        assert_eq!(rig.host.clients(), 0);
+        assert!(!rig.tmuxes.is_open(&key));
+    }
+    // And the same session attaches once the host answers properly.
+    assert!(rig.attach(&key, Some(witness)).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_restart_between_the_probe_and_the_attach_attaches_nothing() {
+    for windows in [&[1_u32][..], &[1, 2][..]] {
+        let mut server = Server::new("3.4");
+        let session = server.add("work", windows);
+        let (key, witness) = server.key(&session);
+        let rig = rig(server);
+        // The server restarts and a stranger takes `$0`, after the probe
+        // read the old one and before the guard is judged.
+        rig.host.state().before_attach = Some(Box::new(|s| {
+            s.restart();
+            s.add("stranger", &[1]);
+        }));
+        let result = rig.attach(&key, Some(witness)).await;
+        assert_eq!(
+            changed(&result),
+            Some(Change::Mismatch),
+            "{windows:?}: {result:?}"
+        );
+        assert!(!rig.tmuxes.is_open(&key));
+        assert!(!rig.host.created_any());
+        // The stranger is untouched.
+        assert_eq!(rig.server().sessions[0].name, "stranger");
+    }
+}
+
+#[tokio::test]
+async fn an_open_key_is_never_opened_twice_and_is_free_once_its_client_ends() {
+    for windows in [&[1_u32][..], &[2][..]] {
+        let mut server = Server::new("3.4");
+        let session = server.add("work", windows);
+        let (key, witness) = server.key(&session);
+        let rig = rig(server);
+        let first = rig.attach(&key, Some(witness)).await.unwrap();
+        let before = rig.host.seen().len();
+        let second = rig.attach(&key, Some(witness)).await;
+        assert!(matches!(second, Err(TmuxError::AlreadyOpen)), "{second:?}");
+        // The refusal sent nothing to the host: no probe, no second client.
+        assert_eq!(rig.host.seen().len(), before);
+        rig.close(&first);
+        assert!(!rig.tmuxes.is_open(&key));
+        let third = rig.attach(&key, Some(witness)).await.unwrap();
+        assert_eq!(rig.host.clients(), 2);
+        rig.close(&third);
+    }
+}
+
+#[tokio::test]
+async fn two_attaches_at_once_open_one_client() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    let (a, b) = tokio::join!(
+        rig.attach(&key, Some(witness)),
+        rig.attach(&key, Some(witness))
+    );
+    let results = [a, b];
+    let opened = results.iter().filter(|r| r.is_ok()).count();
+    let refused = results
+        .iter()
+        .filter(|r| matches!(r, Err(TmuxError::AlreadyOpen)))
+        .count();
+    assert_eq!((opened, refused), (1, 1), "{results:?}");
+    assert_eq!(rig.host.clients(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_attach_frees_the_key_for_the_next_one() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    rig.host.state().garble = Some((Some(0), "nonsense\n".into()));
+    assert!(rig.attach(&key, Some(witness)).await.is_err());
+    assert!(!rig.tmuxes.is_open(&key));
+    assert!(rig.attach(&key, Some(witness)).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_key_of_another_host_is_refused_before_any_command() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (mut key, witness) = server.key(&session);
+    key.host = HostRef::Saved(login("web", "web.example").host);
+    let rig = rig(server);
+    let result = rig.attach(&key, Some(witness)).await;
+    assert!(matches!(result, Err(TmuxError::WrongHost)), "{result:?}");
+    assert_eq!(rig.host.seen(), []);
+}
+
+#[tokio::test]
+async fn a_reconnect_runs_attach_session_and_never_new_session() {
+    // A tab is saved and the link drops. The app attaches again while the
+    // key holds, and keeps the tab with the cause when it does not.
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    for _ in 0..2 {
+        let attached = rig.attach(&key, Some(witness)).await.unwrap();
+        rig.close(&attached);
+    }
+    // The server restarts while the app is away.
+    rig.host.state().server.restart();
+    for _ in 0..2 {
+        let result = rig.attach(&key, Some(witness)).await;
+        assert_eq!(changed(&result), Some(Change::InstanceChanged));
+    }
+    // Every session ends and the server stops.
+    {
+        let mut state = rig.host.state();
+        state.server.sessions.clear();
+        state.server.running = false;
+    }
+    let result = rig.attach(&key, Some(witness)).await;
+    assert_eq!(changed(&result), Some(Change::NotRunning));
+    assert!(!rig.host.created_any(), "no command started a session");
+    let attaches = rig
+        .host
+        .seen()
+        .iter()
+        .filter(|s| matches!(s, Seen::Control(_) | Seen::Pty(_)))
+        .filter(|s| s.args().iter().any(|a| a == "attach-session -t '$0'"))
+        .count();
+    assert_eq!(attaches, 2, "attach-session ran only while the key held");
+}
+
+#[tokio::test]
+async fn create_makes_a_detached_session_and_attaches_it_without_dash_a() {
+    let rig = rig(Server::new("3.4"));
+    let attached = rig.create("work", Some("/srv/app")).await.unwrap();
+    assert!(is_control(&attached));
+    let server = rig.server();
+    assert_eq!(server.sessions.len(), 1);
+    assert_eq!(server.sessions[0].name, "work");
+    assert_eq!(attached.key.runtime_id.as_str(), "$0");
+    assert_eq!(attached.witness, server.sessions[0].created);
+    let seen = rig.host.seen();
+    let Seen::Exec(args) = seen
+        .iter()
+        .find(|s| s.args().first().is_some_and(|a| a == "new-session"))
+        .unwrap()
+    else {
+        panic!("{seen:?}");
+    };
+    // Detached, with the folder and the token, and no -A.
+    assert!(args.contains(&"-d".to_owned()));
+    assert!(!args.contains(&"-A".to_owned()));
+    assert!(args.windows(2).any(|w| w == ["-c", "/srv/app"]));
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["-e", "TAUMINUS_SESSION=0123456789abcdef0123456789abcdef"])
+    );
+    assert!(args.windows(2).any(|w| w == ["-s", "work"]));
+    // It attached by the key it was just given.
+    assert!(rig.tmuxes.is_open(&attached.key));
+    let creates = seen
+        .iter()
+        .filter(|s| s.args().iter().any(|a| a == "new-session"))
+        .count();
+    assert_eq!(creates, 1);
+}
+
+#[tokio::test]
+async fn a_folder_is_escaped_so_tmux_never_runs_a_command_found_in_its_name() {
+    // tmux expands `-c` as a format, and `#(...)` runs a command. A directory
+    // name on a shared host is the host's to choose, so each `#` is doubled.
+    let rig = rig(Server::new("3.4"));
+    rig.create("work", Some("/shared/#(touch pwned)/a#b"))
+        .await
+        .unwrap();
+    let seen = rig.host.seen();
+    let Seen::Exec(args) = seen
+        .iter()
+        .find(|s| s.args().first().is_some_and(|a| a == "new-session"))
+        .unwrap()
+    else {
+        panic!("{seen:?}");
+    };
+    let at = args.iter().position(|a| a == "-c").unwrap();
+    assert_eq!(args[at + 1], "/shared/##(touch pwned)/a##b");
+    // Every `#` of the folder is half of a pair, which tmux reads as one `#`.
+    assert!(!args[at + 1].replace("##", "").contains('#'));
+    // A `;` could end the command early; those folders never reach the host.
+    let other = self::rig(Server::new("3.4"));
+    for folder in ["/srv/a;", "/srv/a; kill-server", "/srv/a\n", "rel", ""] {
+        let refused = other.create("work", Some(folder)).await;
+        assert!(
+            matches!(refused, Err(TmuxError::Refused(_))),
+            "{folder:?}: {refused:?}"
+        );
+    }
+    assert_eq!(other.host.seen(), Vec::<Seen>::new());
+}
+
+#[tokio::test]
+async fn create_refuses_a_name_that_exists_an_old_tmux_and_a_bad_request() {
+    let mut server = Server::new("3.4");
+    server.add("work", &[1]);
+    let rig = rig(server);
+    let taken = rig.create("work", None).await;
+    assert!(
+        matches!(taken, Err(TmuxError::NameTaken(ref n)) if n == "work"),
+        "{taken:?}"
+    );
+    assert_eq!(
+        rig.server().sessions.len(),
+        1,
+        "the existing session was not joined"
+    );
+    assert_eq!(rig.host.clients(), 0);
+
+    let old = self::rig(Server::new("3.1c"));
+    let refused = old.create("work", None).await;
+    assert!(
+        matches!(refused, Err(TmuxError::TooOld(ref v)) if v == "3.1"),
+        "{refused:?}"
+    );
+    assert!(
+        !old.host.created_any(),
+        "an old tmux was never asked to create"
+    );
+    assert_eq!(old.server().created, Vec::<String>::new());
+
+    // A relative folder never reaches the host.
+    let bad = self::rig(Server::new("3.4"));
+    let relative = bad.create("work", Some("relative/dir")).await;
+    assert!(
+        matches!(relative, Err(TmuxError::Refused(_))),
+        "{relative:?}"
+    );
+    assert_eq!(bad.host.seen(), Vec::<Seen>::new());
+}
+
+#[tokio::test]
+async fn rename_and_end_are_bound_to_the_verified_server_and_session() {
+    // A stranger holds the saved id after a restart: both calls reach the
+    // host, its server judges the guard, and nothing of the stranger changes.
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    server.restart();
+    let stranger = server.add("stranger", &[1]);
+    assert_eq!(stranger.id, session.id);
+    let rig = rig(server);
+    let renamed = rig.rename(&key, witness, "hijacked").await;
+    assert!(
+        matches!(renamed, Err(TmuxError::Changed(Change::Mismatch))),
+        "{renamed:?}"
+    );
+    let ended = rig.end(&key, witness).await;
+    assert!(
+        matches!(ended, Err(TmuxError::Changed(Change::Mismatch))),
+        "{ended:?}"
+    );
+    let after = rig.server();
+    assert_eq!(after.sessions.len(), 1);
+    assert_eq!(after.sessions[0].name, "stranger");
+    // The same call with the stranger's key and witness does act.
+    let (own, own_witness) = after.key(&after.sessions[0]);
+    rig.rename(&own, own_witness, "renamed").await.unwrap();
+    assert_eq!(rig.server().sessions[0].name, "renamed");
+    assert_eq!(
+        rig.end(&own, own_witness).await.unwrap(),
+        EndOutcome::Requested
+    );
+    assert!(rig.server().sessions.is_empty());
+    // The server stopped with its last session: the next end finds none.
+    assert_eq!(
+        rig.end(&own, own_witness).await.unwrap(),
+        EndOutcome::AlreadyGone
+    );
+    // One guarded command each, and never a probe-then-kill pair.
+    let kills = rig
+        .host
+        .seen()
+        .iter()
+        .filter(|s| s.args().iter().any(|a| a.starts_with("kill-session")))
+        .count();
+    assert_eq!(kills, 3);
+    assert!(
+        rig.host
+            .seen()
+            .iter()
+            .all(|s| !s.args().iter().any(|a| a == "kill-session"))
+    );
+}
+
+#[tokio::test]
+async fn an_end_whose_answer_is_unclear_is_not_repeated_and_says_so() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    for (code, text) in [
+        (Some(0_u32), "something\n"),
+        (Some(2), ""),
+        (None, ""),
+        (Some(1), "can't find session: $0\n"),
+    ] {
+        rig.host.state().garble = Some((code, text.to_owned()));
+        let before = rig.host.seen().len();
+        let result = rig.end(&key, witness).await;
+        assert!(
+            matches!(result, Err(TmuxError::Unconfirmed)),
+            "{code:?} {text:?}: {result:?}"
+        );
+        assert_eq!(rig.host.seen().len(), before + 1, "one call, no retry");
+    }
+    let renamed = {
+        rig.host.state().garble = Some((Some(0), "huh\n".into()));
+        rig.rename(&key, witness, "x").await
+    };
+    assert!(
+        matches!(renamed, Err(TmuxError::Unconfirmed)),
+        "{renamed:?}"
+    );
+}
+
+/// A small deterministic generator: the table of operations is the same on
+/// every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % u64::try_from(below).unwrap()).unwrap()
+    }
+}
+
+/// The model's verdict on a saved key: the session it names, or why not.
+fn verdict(truth: &Server, key: &SessionKey, witness: u64) -> Result<Sess, Change> {
+    if !truth.running {
+        return Err(Change::NotRunning);
+    }
+    if truth.instance() != key.instance {
+        return Err(Change::InstanceChanged);
+    }
+    let id: u32 = key.runtime_id.as_str()[1..].parse().unwrap();
+    match truth.sessions.iter().find(|s| s.id == id) {
+        None => Err(Change::Gone),
+        Some(s) if s.created != witness => Err(Change::WitnessChanged),
+        Some(s) => Ok(s.clone()),
+    }
+}
+
+/// One run of random operations over one rig.
+struct Walk {
+    rig: Rig,
+    dice: Dice,
+    saved: Vec<(SessionKey, u64)>,
+    open: Vec<(SessionKey, Attached)>,
+    explicit_creates: usize,
+}
+
+impl Walk {
+    fn new(seed: u64) -> Self {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut server = Server::new(if seed.is_multiple_of(4) {
+            "3.1c"
+        } else {
+            "3.4"
+        });
+        let mut saved = Vec::new();
+        for n in 0..3 {
+            let s = server.add(
+                &format!("s{n}"),
+                &[1 + u32::try_from(dice.next(2)).unwrap()],
+            );
+            saved.push(server.key(&s));
+        }
+        Self {
+            rig: rig(server),
+            dice,
+            saved,
+            open: Vec::new(),
+            explicit_creates: 0,
+        }
+    }
+
+    fn held(&self, key: &SessionKey) -> bool {
+        self.open
+            .iter()
+            .any(|(k, a)| k == key && self.rig.tmuxes.is_open(&a.key))
+    }
+
+    async fn attach(&mut self, context: &str, key: &SessionKey, witness: u64) {
+        let truth = self.rig.server();
+        let held = self.held(key);
+        let before = self.rig.host.clients();
+        let result = self.rig.attach(key, Some(witness)).await;
+        match (held, verdict(&truth, key, witness)) {
+            (true, _) => assert!(
+                matches!(result, Err(TmuxError::AlreadyOpen)),
+                "{context}: {result:?}"
+            ),
+            (false, Ok(s)) => {
+                let attached = result.unwrap_or_else(|e| panic!("{context}: {e:?}"));
+                let modern = truth.version == "3.4";
+                let single = s.windows.iter().all(|&p| p == 1);
+                assert_eq!(is_control(&attached), modern && single, "{context}");
+                self.open.push((key.clone(), attached));
+            }
+            (false, Err(why)) => {
+                assert_eq!(changed(&result), Some(why), "{context}: {result:?}");
+                assert_eq!(self.rig.host.clients(), before, "{context}");
+                assert_eq!(self.rig.server().sessions.len(), truth.sessions.len());
+            }
+        }
+    }
+
+    async fn rename(&self, context: &str, key: &SessionKey, witness: u64, name: &str) {
+        let truth = self.rig.server();
+        let result = self.rig.rename(key, witness, name).await;
+        match verdict(&truth, key, witness) {
+            Ok(_) => result.unwrap_or_else(|e| panic!("{context}: {e:?}")),
+            Err(why) => {
+                // A server that is not running says so; any other server
+                // judges the guard false, a missing id included.
+                let expected = if why == Change::NotRunning {
+                    Change::NotRunning
+                } else {
+                    Change::Mismatch
+                };
+                let ok = matches!(result, Err(TmuxError::Changed(c)) if c == expected);
+                assert!(ok, "{context}: {why:?} {result:?}");
+                let names = |s: &Server| {
+                    s.sessions
+                        .iter()
+                        .map(|x| x.name.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    names(&self.rig.server()),
+                    names(&truth),
+                    "{context}: a stale rename changed a name"
+                );
+            }
+        }
+    }
+
+    async fn create_or_hand(&mut self, context: &str, step: usize) {
+        let truth = self.rig.server();
+        if self.dice.next(2) == 0 && truth.running && truth.version == "3.4" {
+            let attached = self
+                .rig
+                .create(&format!("made{step}"), None)
+                .await
+                .unwrap_or_else(|e| panic!("{context}: {e:?}"));
+            self.explicit_creates += 1;
+            self.open.push((attached.key.clone(), attached));
+        } else {
+            // A user starts a session by hand.
+            self.rig
+                .host
+                .state()
+                .server
+                .add(&format!("hand{step}"), &[1]);
+        }
+    }
+
+    fn lose_a_session(&self) {
+        let mut state = self.rig.host.state();
+        if !state.server.sessions.is_empty() {
+            let at = Dice(state.server.now).next(state.server.sessions.len());
+            state.server.sessions.remove(at);
+            if state.server.sessions.is_empty() {
+                state.server.running = false;
+            }
+        }
+    }
+
+    async fn step(&mut self, step: usize, seed: u64) {
+        let (key, witness) = self.saved[self.dice.next(self.saved.len())].clone();
+        let context = format!("seed {seed} step {step}");
+        match self.dice.next(8) {
+            0..=2 => self.attach(&context, &key, witness).await,
+            3 => {
+                // The client ends: the key is free again.
+                if !self.open.is_empty() {
+                    let (k, attached) = self.open.remove(self.dice.next(self.open.len()));
+                    self.rig.close(&attached);
+                    assert!(!self.rig.tmuxes.is_open(&k), "{context}");
+                }
+            }
+            4 => self.rig.host.state().server.restart(),
+            5 => self.lose_a_session(),
+            6 => {
+                self.rename(&context, &key, witness, &format!("n{step}"))
+                    .await;
+            }
+            _ => self.create_or_hand(&context, step).await,
+        }
+        // The rule that holds for the whole run: only an explicit create
+        // starts a session.
+        let creates = self
+            .rig
+            .host
+            .seen()
+            .iter()
+            .filter(|s| s.args().iter().any(|a| a == "new-session"))
+            .count();
+        assert_eq!(creates, self.explicit_creates, "{context}");
+    }
+}
+
+/// Every attach, rename and end against a server that restarts, loses
+/// sessions and gets strangers at random. For each call the expectation is
+/// computed from the server's state just before it. Invariants held at every
+/// step: only an explicit create starts a session, a call that is not
+/// expected to succeed changes nothing on the server, and a key has at most
+/// one live client.
+#[tokio::test]
+async fn random_interleavings_hold_the_invariants() {
+    for seed in 1..=12_u64 {
+        let mut walk = Walk::new(seed);
+        for step in 0..60 {
+            walk.step(step, seed).await;
+        }
+        // A key has at most one live client.
+        let live: Vec<_> = walk
+            .open
+            .iter()
+            .filter(|(_, a)| walk.rig.tmuxes.is_open(&a.key))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let unique: HashSet<_> = live.iter().collect();
+        assert_eq!(
+            unique.len(),
+            live.len(),
+            "seed {seed}: two live clients on one key"
+        );
+    }
+}

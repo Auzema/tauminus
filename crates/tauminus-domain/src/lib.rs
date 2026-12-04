@@ -105,19 +105,19 @@ pub use snippet::{
 };
 pub use ssh::{
     AuthMethod, AuthOptions, Encoding, Endpoint, EnvError, EnvVar, HostName, IdentityAgent,
-    MAX_ENV, NameError, ProxyCommandError, Route, SessionOptions, SshTarget, TargetError, Tmux,
-    TmuxSession, UserName, env_list, expand_proxy_command,
+    MAX_ENV, NameError, ProxyCommandError, Route, SessionOptions, SshTarget, TargetError, UserName,
+    env_list, expand_proxy_command,
 };
 pub use telnet::{TELNET_PORT, TelnetTarget};
 pub use terminal::{TerminalSize, TerminalSizeError};
+pub use tmux_control::{
+    Command as TmuxCommand, ControlError, ControlEvent, ControlParser, MAX_CONTROL_LINE,
+    MAX_REPLY_LINES, PaneCursor, PaneId, TmuxVersion, WindowId, WindowInfo, layout_panes,
+};
 pub use tmux_session::{
     Acted, AttachPath, CreateError, MAX_PROBE_WINDOWS, MAX_SESSION_NAME, Probe, ProbeError,
     SessionName, SessionNameError, SessionVerdict, WindowLayout, choose_path, judge, read_action,
     read_created, read_probe, tmux_session_id, window_layout,
-};
-pub use tmux_control::{
-    Command as TmuxCommand, ControlError, ControlEvent, ControlParser, MAX_CONTROL_LINE,
-    MAX_REPLY_LINES, PaneCursor, PaneId, TmuxVersion, WindowId, WindowInfo, layout_panes,
 };
 pub use transfer::{
     DEFAULT_CONCURRENT, DEFAULT_HISTORY, Effect as TransferEffect, Limits as TransferLimits,

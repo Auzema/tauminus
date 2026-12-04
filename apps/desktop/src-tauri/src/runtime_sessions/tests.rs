@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use tauminus_app::{Change, TmuxError};
+
+use super::*;
+
+#[test]
+fn a_witness_is_a_whole_number_of_seconds_below_two_to_the_53() {
+    let largest = 9_007_199_254_740_991.0_f64;
+    for ok in [0.0, -0.0, 1.0, 1_700_000_005.0, largest] {
+        let witness = witness_of(ok).unwrap_or_else(|e| panic!("{ok}: {}", e.message));
+        // What reaches the view reads back to the same number.
+        assert!((witness_f64(witness) - ok.abs()).abs() < f64::EPSILON, "{ok}");
+    }
+    for bad in [
+        -1.0,
+        1.5,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        largest + 2.0,
+        1e300,
+        f64::MIN_POSITIVE,
+    ] {
+        assert_eq!(
+            witness_of(bad).unwrap_err().code,
+            ErrorCode::InvalidArgument,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn every_stored_witness_survives_the_view_and_back() {
+    // The domain bounds what is stored, and the view number is exact there.
+    for witness in [0_u64, 1, 1_700_000_005, (1 << 53) - 2, (1 << 53) - 1] {
+        assert_eq!(witness_of(witness_f64(witness)).unwrap(), witness);
+    }
+    // A stored value past the bound cannot be shown wrongly: it is clamped,
+    // and the domain refused it before it was stored.
+    assert_eq!(witness_of(witness_f64(u64::MAX)).unwrap(), (1 << 53) - 1);
+}
+
+fn view(instance: &str, runtime_id: &str) -> SessionKeyView {
+    SessionKeyView {
+        instance: instance.to_owned(),
+        runtime_id: runtime_id.to_owned(),
+    }
+}
+
+#[test]
+fn the_key_of_a_view_is_checked_in_all_three_parts_and_only_for_tmux() {
+    let host = HostId::parse("web").unwrap();
+    let key = key_of(&host, &view("tmux:4242:1700000000", "$3")).unwrap();
+    assert_eq!(key.host, HostRef::Saved(host.clone()));
+    assert_eq!(view_of(&key).instance, "tmux:4242:1700000000");
+    for (instance, id) in [
+        ("herdr:core1", "t7"),
+        ("tmux:4242", "$3"),
+        ("tmux:4242:1700000000", ""),
+        ("tmux:4242:1700000000", "a b"),
+        ("", "$3"),
+    ] {
+        assert_eq!(
+            key_of(&host, &view(instance, id)).unwrap_err().code,
+            ErrorCode::InvalidArgument,
+            "{instance} {id}"
+        );
+    }
+}
+
+#[test]
+fn each_failure_has_the_code_the_view_acts_on() {
+    use tauminus_app::ports::ConnectError;
+    let cases: Vec<(TmuxError, ErrorCode)> = vec![
+        (TmuxError::WrongHost, ErrorCode::InvalidArgument),
+        (TmuxError::AlreadyOpen, ErrorCode::AlreadyExists),
+        (TmuxError::NameTaken("x".into()), ErrorCode::AlreadyExists),
+        (
+            TmuxError::Changed(Change::InstanceChanged),
+            ErrorCode::SessionChanged,
+        ),
+        (
+            TmuxError::Changed(Change::WitnessChanged),
+            ErrorCode::SessionChanged,
+        ),
+        (
+            TmuxError::Changed(Change::Mismatch),
+            ErrorCode::SessionChanged,
+        ),
+        (TmuxError::Changed(Change::Gone), ErrorCode::SessionGone),
+        (
+            TmuxError::Changed(Change::NotRunning),
+            ErrorCode::SessionGone,
+        ),
+        (TmuxError::CheckFailed("x".into()), ErrorCode::CheckFailed),
+        (TmuxError::Unconfirmed, ErrorCode::Unconfirmed),
+        (TmuxError::NotInstalled, ErrorCode::Unsupported),
+        (TmuxError::TooOld("3.1".into()), ErrorCode::Unsupported),
+        (TmuxError::Refused("x".into()), ErrorCode::ProtocolError),
+        (TmuxError::Ended, ErrorCode::NotFound),
+        (TmuxError::NoSuchPane, ErrorCode::NotFound),
+        (
+            TmuxError::AttachUnavailable("x".into()),
+            ErrorCode::NotFound,
+        ),
+        (
+            TmuxError::Connect(ConnectError::Cancelled),
+            ErrorCode::Cancelled,
+        ),
+    ];
+    for (error, code) in cases {
+        let text = format!("{error:?}");
+        assert_eq!(CommandError::from(error).code, code, "{text}");
+    }
+}
+
+#[test]
+fn a_changed_or_gone_session_names_what_happened_in_plain_words() {
+    for (change, words) in [
+        (Change::InstanceChanged, "restarted"),
+        (Change::Gone, "ended"),
+        (Change::NotRunning, "not running"),
+        (Change::Mismatch, "Nothing was done"),
+    ] {
+        let error = CommandError::from(TmuxError::Changed(change));
+        assert!(
+            error.message.contains(words),
+            "{change:?}: {}",
+            error.message
+        );
+    }
+}

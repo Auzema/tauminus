@@ -28,7 +28,8 @@ export function originOf(
   placeHost: string | null,
 ): TabOrigin | undefined {
   switch (spec?.kind) {
-    case "tmux":
+    case "runtime":
+    case "runtime-new":
       return { kind: "tmux", label: `tmux session on ${spec.label}` };
     case "serial":
       return { kind: "serial", label: `Serial port ${spec.port.path}` };
@@ -61,6 +62,50 @@ export function tabOriginOf(
   for (const spec of specs) {
     const origin = originOf(spec, placeHost);
     if (origin) return origin;
+  }
+  return undefined;
+}
+
+/**
+ * What ends a session (spec 6.4-R4). A plain terminal ends with its process
+ * or its connection and never implies persistence; a runtime session keeps
+ * running on the host when the tab detaches or the link is lost.
+ */
+export type Lifecycle = "process" | "connection" | "persistent";
+
+/** The lifecycle of one pane's session; none for a pane that opens nothing. O(1). */
+export function lifecycleOf(spec: SessionSpec | undefined): Lifecycle | undefined {
+  switch (spec?.kind) {
+    case undefined:
+    case "local":
+      return "process";
+    case "ssh":
+    case "host":
+    case "mosh":
+    case "telnet":
+    case "serial":
+      return "connection";
+    case "runtime":
+    case "runtime-new":
+      return "persistent";
+    case "unavailable":
+    default:
+      return undefined;
+  }
+}
+
+/** The words that say how a session ends, for the tab's description. */
+export const LIFECYCLE_LABEL: Record<Lifecycle, string> = {
+  process: "Ends with its process",
+  connection: "Ends with its connection",
+  persistent: "Keeps running on the host",
+};
+
+/** The lifecycle of a tab: that of its first pane that has one. O(p). */
+export function tabLifecycleOf(specs: readonly (SessionSpec | undefined)[]): Lifecycle | undefined {
+  for (const spec of specs) {
+    const lifecycle = lifecycleOf(spec);
+    if (lifecycle) return lifecycle;
   }
   return undefined;
 }

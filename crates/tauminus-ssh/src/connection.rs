@@ -280,10 +280,10 @@ impl Connection {
         if self.forward_agent && options.forward_agent {
             channel.agent_forward(false).await.map_err(protocol)?;
         }
-        match (&options.tmux, &options.folder) {
-            // The session survives the connection: the next connect joins it.
-            (Some(tmux), _) => channel
-                .exec(true, tmux.command(options.encoding == Encoding::Utf8))
+        match (&options.command, &options.folder) {
+            // An attach the app verified: the session survives the connection.
+            (Some(command), _) => channel
+                .exec(true, command.clone())
                 .await
                 .map_err(protocol)?,
             (None, _) if options.shell.is_some() => channel

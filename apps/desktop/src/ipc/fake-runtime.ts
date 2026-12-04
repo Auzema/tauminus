@@ -1,0 +1,379 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// An in-memory tmux for the e2e build and the unit tests. It keeps the rules
+// of the backend the view depends on: an attach checks the runtime instance,
+// the session id and the witness before it opens anything; a key is held by
+// one client at a time; a session whose windows hold one pane attaches in
+// control mode and any other uses tmux's own client; a window that is shown
+// again draws what it showed before; and every command is recorded, so a test
+// can assert that nothing but an explicit create ever creates.
+
+import type { MigrationNoticeClient } from "./migration-notice.ts";
+import { FAKE_SESSIONS } from "./fake-inventory.ts";
+import {
+  type GridSize,
+  type RuntimeClient,
+  SessionCommandError,
+  type SessionEvents,
+  type SessionSpec,
+  type TabWindowView,
+  type TerminalSession,
+  type TopologyView,
+} from "./sessions.ts";
+import type { CommandError } from "./bindings.ts";
+
+export interface FakeWindow {
+  index: number;
+  name: string;
+  panes: number;
+}
+
+export interface FakeSession {
+  id: string;
+  name: string;
+  witness: number;
+  windows: FakeWindow[];
+}
+
+interface HostState {
+  instance: string;
+  running: boolean;
+  nextId: number;
+  clock: number;
+  sessions: FakeSession[];
+  /** What each window drew, by session id and window index. */
+  transcripts: Map<string, string>;
+}
+
+interface Client {
+  host: string;
+  session: string;
+  topology: ((event: TopologyView) => void) | undefined;
+  /** Panes shown now. */
+  shown: Set<number>;
+  alive: boolean;
+}
+
+declare global {
+  /** Controls of the fake tmux for tests: set up by this module in the e2e build. */
+  var tauminusFakeRuntime: typeof fakeRuntimeControls | undefined;
+}
+
+const hosts = new Map<string, HostState>();
+/** Keys with a live client: `host key`. */
+const held = new Map<string, () => void>();
+const controls = new Map<number, Client>();
+let nextControl = 1;
+/** One entry per command the app sent, in order: `attach $0`, `create work`, and so on. */
+const log: string[] = [];
+let checkFailure: string | null = null;
+
+function fail(code: CommandError["code"], message: string): SessionCommandError {
+  return new SessionCommandError({ code, message });
+}
+
+function seeded(): FakeSession[] {
+  return FAKE_SESSIONS.map((s) => ({
+    id: s.id,
+    name: s.name,
+    witness: s.witness ?? 0,
+    windows: s.windows.map((w) => ({ index: w.index, name: w.name, panes: w.panes })),
+  }));
+}
+
+function host(id: string): HostState {
+  let state = hosts.get(id);
+  if (!state) {
+    state = {
+      instance: "tmux:4242:1700000000",
+      running: true,
+      nextId: 10,
+      clock: 1_700_000_200,
+      sessions: seeded(),
+      transcripts: new Map(),
+    };
+    hosts.set(id, state);
+  }
+  return state;
+}
+
+const keyOf = (hostId: string, instance: string, id: string) =>
+  `${hostId}\u0000${instance}\u0000${id}`;
+
+function windowViews(session: FakeSession): TabWindowView[] {
+  return session.windows.map((w) => ({ window: w.index, pane: w.index + 1, name: w.name }));
+}
+
+/** What tests may change in, or read from, the fake tmux. */
+export const fakeRuntimeControls = {
+  /** Every command sent, in order. */
+  commands: () => [...log],
+  reset() {
+    hosts.clear();
+    held.clear();
+    controls.clear();
+    log.length = 0;
+    checkFailure = null;
+    nextControl = 1;
+  },
+  /** The server restarts: another instance, no sessions, ids from `$0` again. */
+  restart(hostId: string) {
+    const state = host(hostId);
+    const pid = Number(state.instance.split(":")[1]) + 1;
+    state.instance = `tmux:${pid}:${1_700_000_000 + pid}`;
+    state.sessions = [];
+    state.nextId = 0;
+    state.running = true;
+  },
+  /** Every host's server restarts. */
+  restartAll() {
+    for (const id of hosts.keys()) fakeRuntimeControls.restart(id);
+  },
+  /** A session ends on the host. */
+  end(hostId: string, id: string) {
+    const state = host(hostId);
+    state.sessions = state.sessions.filter((s) => s.id !== id);
+    if (state.sessions.length === 0) state.running = false;
+  },
+  /** Another session takes the id of the one that was there. */
+  replace(hostId: string, id: string, name: string, windows: FakeWindow[]) {
+    const state = host(hostId);
+    state.clock += 1;
+    state.sessions = [
+      ...state.sessions.filter((s) => s.id !== id),
+      { id, name, witness: state.clock, windows },
+    ];
+  },
+  /** A session of the test's own on the host. */
+  add(hostId: string, session: FakeSession) {
+    const state = host(hostId);
+    state.sessions = [...state.sessions.filter((s) => s.id !== session.id), session];
+    state.running = true;
+  },
+  /** The next check cannot run: it fails with `message`, once. */
+  failNextCheck(message: string | null) {
+    checkFailure = message;
+  },
+  instance: (hostId: string) => host(hostId).instance,
+  sessions: (hostId: string) => host(hostId).sessions.map((s) => Object.assign({}, s)),
+  /** The fake client of a control, to end the session from the host's side. */
+  hostEnds(control: number) {
+    const client = controls.get(control);
+    client?.topology?.({ kind: "ended", reason: null, lost: false });
+  },
+};
+
+if (import.meta.env.MODE === "e2e") globalThis.tauminusFakeRuntime = fakeRuntimeControls;
+
+function release(client: Client, key: string) {
+  client.alive = false;
+  held.delete(key);
+}
+
+/** A shell the fake draws a window in, by the fake shell factory of `fake.ts`. */
+export type NewShell = (banner: string, record: (text: string) => void) => TerminalSession;
+
+function showWindow(
+  hostId: string,
+  clientId: number,
+  window: number,
+  newShell: NewShell,
+  events: SessionEvents,
+): TerminalSession {
+  const client = controls.get(clientId);
+  if (!client || !client.alive) throw fail("not_found", "the tmux session ended");
+  const state = host(hostId);
+  const session = state.sessions.find((s) => s.id === client.session);
+  const shown = session?.windows.find((w) => w.index === window);
+  if (!session || !shown) throw fail("not_found", "no such tmux pane");
+  log.push(`pane ${clientId} ${window}`);
+  const slot = `${session.id}\u0000${window}`;
+  const before = state.transcripts.get(slot);
+  const banner =
+    before === undefined ? `window ${window}: ${shown.name}\r\n` : before.replace(/\$ $/, "");
+  let text = before ?? banner;
+  client.shown.add(window);
+  const inner = newShell(banner, (printed) => {
+    text += printed;
+    state.transcripts.set(slot, text);
+  });
+  let hidden = false;
+  const hide = () => {
+    if (hidden) return;
+    hidden = true;
+    client.shown.delete(window);
+    // As the backend does: with no pane shown the client detaches.
+    if (client.alive && client.shown.size === 0) {
+      log.push(`detach ${clientId} (no pane shown)`);
+      release(client, keyOf(hostId, state.instance, session.id));
+    }
+  };
+  const close = inner.close.bind(inner);
+  inner.close = async () => {
+    hide();
+    await close();
+  };
+  void events;
+  return inner;
+}
+
+export const fakeRuntime = {
+  async open(
+    spec: Extract<SessionSpec, { kind: "runtime" | "runtime-new" }>,
+    size: GridSize,
+    events: SessionEvents,
+    newShell: NewShell,
+  ): Promise<TerminalSession> {
+    void size;
+    const state = host(spec.hostId);
+    if (spec.kind === "runtime" && spec.control !== undefined && spec.window !== undefined) {
+      return showWindow(spec.hostId, spec.control, spec.window, newShell, events);
+    }
+    // The backend answers after a round trip.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    let session: FakeSession;
+    let instance = state.instance;
+    if (spec.kind === "runtime-new") {
+      log.push(`create ${spec.name ?? "(unnamed)"}`);
+      if (!state.running) {
+        state.running = true;
+        state.instance = fakeRuntimeControls.instance(spec.hostId);
+      }
+      state.clock += 1;
+      const name = spec.name ?? `tauminus-${state.nextId}`;
+      if (state.sessions.some((s) => s.name === name)) {
+        throw fail("already_exists", `a tmux session named ${name} exists`);
+      }
+      session = {
+        id: `$${state.nextId}`,
+        name,
+        witness: state.clock,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      };
+      state.nextId += 1;
+      state.sessions.push(session);
+      instance = state.instance;
+    } else {
+      log.push(`attach ${spec.key.runtimeId}`);
+      if (checkFailure !== null) {
+        const message = checkFailure;
+        checkFailure = null;
+        throw fail("check_failed", message);
+      }
+      if (!state.running) {
+        throw fail(
+          "session_gone",
+          "tmux is not running on this host. The session no longer exists.",
+        );
+      }
+      if (spec.key.instance !== state.instance) {
+        throw fail(
+          "session_changed",
+          "The tmux server on this host restarted, or another session now has this id. This session is gone.",
+        );
+      }
+      const found = state.sessions.find((s) => s.id === spec.key.runtimeId);
+      if (!found) throw fail("session_gone", "Session ended on host.");
+      if (found.witness !== spec.witness) {
+        throw fail(
+          "session_changed",
+          "The tmux server on this host restarted, or another session now has this id. This session is gone.",
+        );
+      }
+      session = found;
+    }
+    const key = keyOf(spec.hostId, instance, session.id);
+    if (held.has(key)) throw fail("already_exists", "this session is already open");
+    const info = {
+      key: { instance, runtimeId: session.id },
+      witness: session.witness,
+    };
+    const split = session.windows.some((w) => w.panes > 1);
+    if (split) {
+      // tmux's own client draws its layout in one terminal.
+      const shell = newShell(
+        `[${session.name}] ${session.windows.map((w) => `${w.index}:${w.name}`).join(" ")}\r\n`,
+        () => {},
+      );
+      let live = true;
+      const end = () => {
+        live = false;
+        held.delete(key);
+      };
+      held.set(key, end);
+      const close = shell.close.bind(shell);
+      shell.close = async () => {
+        if (live) end();
+        await close();
+      };
+      events.runtime?.attached({ path: "pty", ...info });
+      return shell;
+    }
+    const control = nextControl;
+    nextControl += 1;
+    const client: Client = {
+      host: spec.hostId,
+      session: session.id,
+      topology: events.runtime ? (event) => events.runtime?.topology(event) : undefined,
+      shown: new Set(),
+      alive: true,
+    };
+    controls.set(control, client);
+    held.set(key, () => release(client, key));
+    const windows = windowViews(session);
+    const [first] = session.windows;
+    if (!first) throw fail("not_found", "the tmux session has no window");
+    const shell = showWindow(spec.hostId, control, first.index, newShell, events);
+    events.runtime?.attached({
+      path: "control",
+      ...info,
+      control,
+      windows,
+    });
+    return shell;
+  },
+};
+
+export const fakeRuntimeClient: RuntimeClient = {
+  async newWindow(control) {
+    const client = controls.get(control);
+    if (!client?.alive) throw fail("not_found", "the tmux session ended");
+    log.push(`newWindow ${control}`);
+    const state = host(client.host);
+    const session = state.sessions.find((s) => s.id === client.session);
+    if (!session) return;
+    const index = Math.max(-1, ...session.windows.map((w) => w.index)) + 1;
+    session.windows.push({ index, name: "new", panes: 1 });
+    client.topology?.({ kind: "window", window: index, pane: index + 1, name: "new" });
+  },
+  async detach(control) {
+    const client = controls.get(control);
+    log.push(`detach ${control}`);
+    if (!client?.alive) throw fail("not_found", "the tmux session ended");
+    const state = host(client.host);
+    release(client, keyOf(client.host, state.instance, client.session));
+    client.topology?.({ kind: "ended", reason: "detached", lost: false });
+  },
+};
+
+/** The migration notice a test sets: shown once, then dismissed. */
+let notice: string | null = null;
+export const fakeMigrationNoticeControls = {
+  set(text: string | null) {
+    notice = text;
+    fakeMigrationNoticeControls.calls.length = 0;
+  },
+  calls: [] as string[],
+};
+
+export const fakeMigrationNotice: MigrationNoticeClient = {
+  async get() {
+    fakeMigrationNoticeControls.calls.push("get");
+    return notice;
+  },
+  async dismiss() {
+    fakeMigrationNoticeControls.calls.push("dismiss");
+    notice = null;
+  },
+};

@@ -40,7 +40,7 @@ import type { AppShell } from "@/app/shell.ts";
 
 import { Launcher } from "./Launcher.tsx";
 import { paneIds } from "./layout.ts";
-import { type OriginKind, tabOriginOf } from "./origin.ts";
+import { LIFECYCLE_LABEL, type OriginKind, tabLifecycleOf, tabOriginOf } from "./origin.ts";
 import { useKeymap } from "@/app/use-keymap.ts";
 
 import { TabRenameField, tabActions } from "./TabActions.tsx";
@@ -302,6 +302,7 @@ function TabItem({
     paneIds(tab.root).map((id) => workspace.terminal(id)?.spec),
     shell.tabPlace(tab).host,
   );
+  const lifecycle = tabLifecycleOf(paneIds(tab.root).map((id) => workspace.terminal(id)?.spec));
   // The tab's name overrides what it holds, so the marks describe it.
   const described = [
     origin ? originId : undefined,
@@ -364,6 +365,8 @@ function TabItem({
           role="tab"
           id={`tab-${tab.id}`}
           data-tab-id={tab.id}
+          data-lifecycle={lifecycle}
+          data-lifecycle-label={lifecycle ? LIFECYCLE_LABEL[lifecycle] : undefined}
           data-activity={activity}
           aria-selected={selected}
           aria-label={name}

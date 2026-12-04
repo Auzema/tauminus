@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
-use tauminus_domain::{SshTarget, TmuxSession};
+use tauminus_domain::SshTarget;
 
 use super::*;
 use crate::fakes::{login, prompter};
@@ -19,30 +19,33 @@ use crate::{Connections, SessionConfig};
 
 /// What the fake tmux holds, and what it was sent.
 #[derive(Default)]
-struct State {
-    version: String,
+pub(super) struct State {
+    pub(super) version: String,
     /// `@W %P PANES NAME`.
-    windows: Vec<String>,
-    screens: HashMap<u32, Vec<String>>,
-    keys: HashMap<u32, Vec<u8>>,
-    commands: Vec<String>,
+    pub(super) windows: Vec<String>,
+    pub(super) screens: HashMap<u32, Vec<String>>,
+    pub(super) keys: HashMap<u32, Vec<u8>>,
+    pub(super) commands: Vec<String>,
     /// Printed just before a capture's reply: output the capture holds.
-    before_capture: Vec<u8>,
+    pub(super) before_capture: Vec<u8>,
     /// What the login shell prints before tmux starts, with no line break.
-    greeting: Vec<u8>,
+    pub(super) greeting: Vec<u8>,
     /// No tmux on the host: the command ends at once.
-    absent: bool,
+    pub(super) absent: bool,
     /// tmux announces the session's window before the app lists them.
-    early_window: bool,
-    to_app: Option<mpsc::Sender<TerminalEvent>>,
-    next_window: u32,
+    pub(super) early_window: bool,
+    /// The client came from a guarded attach: a second reply follows the
+    /// command line's, empty when the guard held and `MISMATCH` when not.
+    pub(super) guarded: Option<bool>,
+    pub(super) to_app: Option<mpsc::Sender<TerminalEvent>>,
+    pub(super) next_window: u32,
 }
 
 #[derive(Clone, Default)]
-struct FakeTmux(Arc<StdMutex<State>>);
+pub(super) struct FakeTmux(Arc<StdMutex<State>>);
 
 impl FakeTmux {
-    fn new(version: &str, windows: &[&str]) -> Self {
+    pub(super) fn new(version: &str, windows: &[&str]) -> Self {
         let tmux = Self::default();
         {
             let mut state = lock(&tmux.0);
@@ -53,7 +56,7 @@ impl FakeTmux {
         tmux
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+    pub(super) fn state(&self) -> std::sync::MutexGuard<'_, State> {
         lock(&self.0)
     }
 
@@ -76,10 +79,20 @@ impl FakeTmux {
         // The reply to the command line's `new-session`.
         let mut first = self.state().greeting.clone();
         first.extend_from_slice(b"%begin 1 0 1\n%end 1 0 1\n");
+        let guarded = self.state().guarded;
+        match guarded {
+            Some(true) => first.extend_from_slice(b"%begin 1 1 1\n%end 1 1 1\n"),
+            Some(false) => first.extend_from_slice(b"%begin 1 1 1\nMISMATCH\n%end 1 1 1\n%exit\n"),
+            None => {}
+        }
         if self.state().early_window {
             first.extend_from_slice(b"%window-add @1\n");
         }
         self.emit(&first).await;
+        if guarded == Some(false) {
+            self.state().to_app = None;
+            return;
+        }
         let mut number = 1;
         while let Some(input) = inputs.recv().await {
             let text = match input {
@@ -159,9 +172,7 @@ impl FakeTmux {
     }
 }
 
-struct FakeConnection(FakeTmux);
-
-struct Ends(FakeTmux);
+pub(super) struct Ends(pub(super) FakeTmux);
 
 impl Terminator for Ends {
     fn terminate(&self) {
@@ -169,94 +180,21 @@ impl Terminator for Ends {
     }
 }
 
-impl SshConnection for FakeConnection {
-    fn open_shell<'a>(
-        &'a self,
-        _size: TerminalSize,
-        _options: &'a tauminus_domain::SessionOptions,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        Box::pin(async { Err(ConnectError::Cancelled) })
-    }
-
-    fn open_control<'a>(
-        &'a self,
-        command: &'a str,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        assert!(
-            command.contains("tmux -u -C new-session -A -s work"),
-            "{command}"
-        );
-        let tmux = self.0.clone();
-        Box::pin(async move {
-            let (to_app, events) = mpsc::channel(64);
-            let (input, inputs) = mpsc::channel(64);
-            tmux.state().to_app = Some(to_app);
-            tokio::spawn(tmux.clone().serve(inputs));
-            Ok(TerminalStream {
-                input,
-                events,
-                terminator: Box::new(Ends(tmux)),
-            })
-        })
-    }
-
-    fn start_forward<'a>(
-        &'a self,
-        _forward: &'a tauminus_domain::Forward,
-    ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
-        Box::pin(async { Err(TunnelError::Closed) })
-    }
-
-    fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {
-        Box::pin(async { Err(ConnectError::Cancelled) })
-    }
-
-    fn is_open(&self) -> bool {
-        true
-    }
-
-    fn closed(&self) -> BoxFuture<'_, ()> {
-        Box::pin(std::future::pending())
-    }
-}
-
-struct Connector(FakeTmux);
-
-impl SshConnector for Connector {
-    fn connection<'a>(
-        &'a self,
-        _target: &'a SshTarget,
-        _prompter: Arc<dyn Prompter>,
-        _credentials: Arc<Credentials>,
-        _forward_agent: bool,
-    ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
-        let tmux = self.0.clone();
-        Box::pin(async move { Ok(Arc::new(FakeConnection(tmux)) as Arc<dyn SshConnection>) })
-    }
-
-    fn connect_with<'a>(
-        &'a self,
-        _target: &'a SshTarget,
-        _size: TerminalSize,
-        _prompter: Arc<dyn Prompter>,
-        _credentials: Arc<Credentials>,
-    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-        Box::pin(async { Err(ConnectError::Cancelled) })
-    }
-
-    fn run_script<'a>(
-        &'a self,
-        _target: &'a SshTarget,
-        _prompter: Arc<dyn Prompter>,
-        _credentials: Arc<Credentials>,
-        _script: &'a str,
-    ) -> BoxFuture<'a, Result<ScriptOutcome, ConnectError>> {
-        Box::pin(async { Err(ConnectError::Cancelled) })
+/// A control client's channel, served by `tmux`.
+pub(super) fn control_stream(tmux: &FakeTmux) -> TerminalStream {
+    let (to_app, events) = mpsc::channel(64);
+    let (input, inputs) = mpsc::channel(64);
+    tmux.state().to_app = Some(to_app);
+    tokio::spawn(tmux.clone().serve(inputs));
+    TerminalStream {
+        input,
+        events,
+        terminator: Box::new(Ends(tmux.clone())),
     }
 }
 
 #[derive(Clone, Default)]
-struct Topology(Arc<StdMutex<Vec<TopologyEvent>>>);
+pub(super) struct Topology(Arc<StdMutex<Vec<TopologyEvent>>>);
 
 impl TopologySink for Topology {
     fn send(&self, event: TopologyEvent) -> Result<(), SinkClosed> {
@@ -266,13 +204,13 @@ impl TopologySink for Topology {
 }
 
 impl Topology {
-    fn events(&self) -> Vec<TopologyEvent> {
+    pub(super) fn events(&self) -> Vec<TopologyEvent> {
         lock(&self.0).clone()
     }
 }
 
 #[derive(Clone, Default)]
-struct Sink {
+pub(super) struct Sink {
     output: Arc<StdMutex<Vec<u8>>>,
     exits: Arc<StdMutex<Vec<Option<u32>>>>,
 }
@@ -297,7 +235,6 @@ impl Sink {
 struct World {
     tmux: FakeTmux,
     tmuxes: TmuxSessions,
-    connections: Connections,
     sessions: Arc<SessionManager>,
     topology: Topology,
 }
@@ -307,7 +244,6 @@ fn world(version: &str, windows: &[&str]) -> World {
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     World {
         tmuxes: TmuxSessions::new(Arc::clone(&sessions)),
-        connections: Connections::new(Arc::new(Connector(tmux.clone()))),
         tmux,
         sessions,
         topology: Topology::default(),
@@ -315,9 +251,7 @@ fn world(version: &str, windows: &[&str]) -> World {
 }
 
 fn work_login() -> Login {
-    let mut login = login("db", "db.example");
-    login.target.session.tmux = Some(TmuxSession::parse("work").unwrap());
-    login
+    login("db", "db.example")
 }
 
 #[tokio::test]
@@ -349,22 +283,25 @@ async fn cancelling_before_the_attach_reply_terminates_the_control_stream() {
 }
 
 impl World {
+    /// A control client on the fake server, as an attach by key gives one
+    /// once the host confirmed the key: the stream starts, and its windows
+    /// are listed.
     async fn open(&self) -> Result<Opened, TmuxError> {
         let login = work_login();
-        let dial = self.connections.reserve_dial(&login.host).await.unwrap();
+        let stream = control_stream(&self.tmux);
         self.tmuxes
-            .open(
-                dial,
+            .open_client(
                 &login,
                 TerminalSize::new(100, 30).unwrap(),
-                prompter(),
                 self.topology.clone(),
+                stream,
+                false,
             )
             .await
     }
 }
 
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     for _ in 0..400 {
         if done() {
             return;
@@ -694,6 +631,13 @@ async fn the_login_shell_s_greeting_before_tmux_is_skipped() {
     assert_eq!(opened.windows.len(), 1);
 }
 
+#[test]
+fn the_key_path_keeps_the_pause_and_resume_bounds_of_adr_0024() {
+    assert_eq!(HIGH, 1 << 20, "a pane's queue pauses at 1 MiB");
+    assert_eq!(LOW, 256 << 10, "and resumes below 256 KiB");
+    assert_eq!(MAX_PENDING, 65_536, "unanswered commands end the client");
+}
+
 #[tokio::test]
 async fn a_host_without_tmux_is_refused_so_it_joins_the_plain_way() {
     let world = world("3.4", &["@1 %1 1 shell"]);
@@ -710,7 +654,6 @@ async fn an_attach_the_session_table_refuses_leaves_the_pane_to_show_later() {
     }));
     let world = World {
         tmuxes: TmuxSessions::new(Arc::clone(&sessions)),
-        connections: Connections::new(Arc::new(Connector(tmux.clone()))),
         tmux,
         sessions,
         topology: Topology::default(),
@@ -826,40 +769,10 @@ async fn a_lost_link_ends_every_pane_as_lost() {
     .await;
 }
 
-#[tokio::test]
-async fn a_host_without_a_tmux_session_or_utf_8_is_refused() {
-    let world = world("3.4", &[]);
-    let mut plain = login("db", "db.example");
-    let error = world
-        .tmuxes
-        .open(
-            world.connections.reserve_dial(&plain.host).await.unwrap(),
-            &plain,
-            TerminalSize::default(),
-            prompter(),
-            Topology::default(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(error, TmuxError::NoSession));
-    plain.target.session.tmux = Some(TmuxSession::parse("work").unwrap());
-    plain.target.session.encoding = Encoding::parse("euc-kr").unwrap();
-    let error = world
-        .tmuxes
-        .open(
-            world.connections.reserve_dial(&plain.host).await.unwrap(),
-            &plain,
-            TerminalSize::default(),
-            prompter(),
-            Topology::default(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(error, TmuxError::Encoding));
-}
-
-/// A real tmux on a socket of its own (`-L`), never the default one, with
-/// no config file: `cargo test -p tauminus-app -- --ignored real_tmux`.
+/// A real tmux in a temporary directory of its own, never the user's server:
+/// `cargo test -p tauminus-app -- --ignored real_tmux`. The connection runs
+/// the exact command strings the app sends, through `sh -c`, with
+/// `TMUX_TMPDIR` set, so what runs is what a host would run.
 mod real {
     use std::process::Stdio;
 
@@ -867,9 +780,14 @@ mod real {
     use tokio::process::{Child, Command};
 
     use super::*;
+    use crate::host_access::SshHosts;
+    use crate::host_links::TmuxSessionIdentity;
+    use crate::ports::ControlChannel;
+    use crate::{AttachRequest, Attached, AttachedHow, LiveKey, LoginSource};
+    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
 
     struct Local {
-        socket: String,
+        tmp: std::path::PathBuf,
     }
 
     struct Kill(StdMutex<Option<Child>>);
@@ -879,6 +797,109 @@ mod real {
             if let Some(child) = lock(&self.0).as_mut() {
                 let _ = child.start_kill();
             }
+        }
+    }
+
+    impl Local {
+        /// Runs `command` as the host's shell would, with no PTY.
+        fn spawn(&self, command: &str) -> TerminalStream {
+            let mut child = Command::new("sh")
+                .args(["-c", command])
+                .env_remove("TMUX")
+                .env("TMUX_TMPDIR", &self.tmp)
+                .env("SHELL", "/bin/sh")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let mut stdout = child.stdout.take().unwrap();
+            let (to_app, events) = mpsc::channel(64);
+            let (input, mut inputs) = mpsc::channel::<TerminalInput>(64);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16 * 1024];
+                loop {
+                    match stdout.read(&mut buf).await {
+                        Ok(0) | Err(_) => {
+                            let _ = to_app.send(TerminalEvent::Exited { code: None }).await;
+                            return;
+                        }
+                        Ok(n) => {
+                            if to_app
+                                .send(TerminalEvent::Output(buf[..n].to_vec()))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                while let Some(input) = inputs.recv().await {
+                    let bytes = match input {
+                        TerminalInput::Data(bytes) => bytes,
+                        TerminalInput::Secret(secret) => secret.as_bytes().to_vec(),
+                        _ => continue,
+                    };
+                    if stdin.write_all(&bytes).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            TerminalStream {
+                input,
+                events,
+                terminator: Box::new(Kill(StdMutex::new(Some(child)))),
+            }
+        }
+    }
+
+    struct Exec {
+        tmp: std::path::PathBuf,
+        command: StdMutex<Option<String>>,
+    }
+
+    impl ControlChannel for Exec {
+        fn exec(&self, command: String) -> BoxFuture<'_, Result<(), ConnectError>> {
+            *lock(&self.command) = Some(command);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn stream(self: Box<Self>) -> TerminalStream {
+            let command = lock(&self.command).take().unwrap_or_default();
+            let (to_app, events) = mpsc::channel(64);
+            let (input, _unused) = mpsc::channel(1);
+            let tmp = self.tmp.clone();
+            tokio::spawn(async move {
+                let output = Command::new("sh")
+                    .args(["-c", &command])
+                    .env_remove("TMUX")
+                    .env("TMUX_TMPDIR", &tmp)
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                    .await
+                    .unwrap();
+                let _ = to_app.send(TerminalEvent::Output(output.stdout)).await;
+                let _ = to_app
+                    .send(TerminalEvent::Exited {
+                        code: output.status.code().and_then(|c| u32::try_from(c).ok()),
+                    })
+                    .await;
+            });
+            TerminalStream {
+                input,
+                events,
+                terminator: Box::new(Ends(FakeTmux::default())),
+            }
+        }
+
+        fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
         }
     }
 
@@ -893,62 +914,17 @@ mod real {
 
         fn open_control<'a>(
             &'a self,
-            _command: &'a str,
+            command: &'a str,
         ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
-            Box::pin(async move {
-                let mut child = Command::new("tmux")
-                    .args(["-L", &self.socket, "-f", "/dev/null", "-u", "-C"])
-                    .args(["new-session", "-A", "-s", "work", "-x", "100", "-y", "30"])
-                    .env_remove("TMUX")
-                    .env("TMUX_TMPDIR", dir(&self.socket))
-                    .env("SHELL", "/bin/sh")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true)
-                    .spawn()
-                    .unwrap();
-                let mut stdin = child.stdin.take().unwrap();
-                let mut stdout = child.stdout.take().unwrap();
-                let (to_app, events) = mpsc::channel(64);
-                let (input, mut inputs) = mpsc::channel::<TerminalInput>(64);
-                tokio::spawn(async move {
-                    let mut buf = vec![0u8; 16 * 1024];
-                    loop {
-                        match stdout.read(&mut buf).await {
-                            Ok(0) | Err(_) => {
-                                let _ = to_app.send(TerminalEvent::Exited { code: None }).await;
-                                return;
-                            }
-                            Ok(n) => {
-                                if to_app
-                                    .send(TerminalEvent::Output(buf[..n].to_vec()))
-                                    .await
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                });
-                tokio::spawn(async move {
-                    while let Some(input) = inputs.recv().await {
-                        let bytes = match input {
-                            TerminalInput::Data(bytes) => bytes,
-                            TerminalInput::Secret(secret) => secret.as_bytes().to_vec(),
-                            _ => continue,
-                        };
-                        if stdin.write_all(&bytes).await.is_err() {
-                            return;
-                        }
-                    }
-                });
-                Ok(TerminalStream {
-                    input,
-                    events,
-                    terminator: Box::new(Kill(StdMutex::new(Some(child)))),
-                })
+            Box::pin(async move { Ok(self.spawn(command)) })
+        }
+
+        fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {
+            Box::pin(async {
+                Ok(Box::new(Exec {
+                    tmp: self.tmp.clone(),
+                    command: StdMutex::new(None),
+                }) as Box<dyn ControlChannel>)
             })
         }
 
@@ -972,7 +948,7 @@ mod real {
         }
     }
 
-    struct LocalConnector(String);
+    struct LocalConnector(std::path::PathBuf);
 
     impl SshConnector for LocalConnector {
         fn connection<'a>(
@@ -982,8 +958,8 @@ mod real {
             _credentials: Arc<Credentials>,
             _forward_agent: bool,
         ) -> BoxFuture<'a, Result<Arc<dyn SshConnection>, ConnectError>> {
-            let socket = self.0.clone();
-            Box::pin(async move { Ok(Arc::new(Local { socket }) as Arc<dyn SshConnection>) })
+            let tmp = self.0.clone();
+            Box::pin(async move { Ok(Arc::new(Local { tmp }) as Arc<dyn SshConnection>) })
         }
 
         fn connect_with<'a>(
@@ -1007,49 +983,172 @@ mod real {
         }
     }
 
-    /// Where this test's tmux keeps its socket: a folder of its own.
-    fn dir(socket: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(socket)
+    struct NoLogins;
+
+    impl LoginSource for NoLogins {
+        fn login<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
+            Box::pin(async { Err("no background login".into()) })
+        }
+
+        fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+            Box::pin(async { Err("no background login".into()) })
+        }
     }
 
-    /// Ends this test's tmux server, on its own socket only, and removes
-    /// its folder.
-    struct Server(String);
+    /// The folder that holds this test's tmux socket, and the tmux server
+    /// in it: ended on drop through its own socket path, and removed.
+    struct Server(std::path::PathBuf);
 
     impl Server {
-        fn new(socket: String) -> Self {
-            std::fs::create_dir_all(dir(&socket)).unwrap();
-            Self(socket)
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        /// The socket the app's commands use under this `TMUX_TMPDIR`.
+        fn socket(&self) -> std::path::PathBuf {
+            use std::os::unix::fs::MetadataExt as _;
+            // tmux names its folder after the account's uid: the owner of a
+            // file this process just made.
+            let probe = self.0.join("owner");
+            std::fs::write(&probe, b"").unwrap();
+            let uid = std::fs::metadata(&probe).unwrap().uid();
+            self.0.join(format!("tmux-{uid}")).join("default")
+        }
+
+        async fn tmux(&self, args: &[&str]) -> String {
+            std::fs::create_dir_all(self.socket().parent().unwrap()).unwrap();
+            let output = Command::new("tmux")
+                .arg("-S")
+                .arg(self.socket())
+                .args(["-f", "/dev/null"])
+                .args(args)
+                .env_remove("TMUX")
+                .output()
+                .await
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        }
+
+        /// The key and witness of the session named `name`.
+        async fn identity(&self, name: &str) -> TmuxSessionIdentity {
+            let text = self
+                .tmux(&[
+                    "list-sessions",
+                    "-F",
+                    "#{pid} #{start_time} #{session_id} #{session_created} #{session_name}",
+                ])
+                .await;
+            let line = text
+                .lines()
+                .find(|l| l.ends_with(&format!(" {name}")))
+                .unwrap_or_else(|| panic!("no session {name}: {text}"));
+            let mut f = line.split(' ');
+            let (pid, start) = (f.next().unwrap(), f.next().unwrap());
+            let (id, created) = (f.next().unwrap(), f.next().unwrap());
+            TmuxSessionIdentity {
+                key: SessionKey::new(
+                    HostRef::Saved(work_login().host),
+                    RuntimeInstance::tmux(pid.parse().unwrap(), start.parse().unwrap()),
+                    RuntimeId::parse(id).unwrap(),
+                ),
+                created_seconds: created.parse().unwrap(),
+            }
         }
     }
 
     impl Drop for Server {
         fn drop(&mut self) {
+            // Only the server on this test's own socket path.
             let _ = std::process::Command::new("tmux")
-                .args(["-L", &self.0, "kill-server"])
+                .arg("-S")
+                .arg(self.socket())
+                .arg("kill-server")
                 .env_remove("TMUX")
-                .env("TMUX_TMPDIR", dir(&self.0))
+                .stderr(Stdio::null())
                 .status();
-            let _ = std::fs::remove_dir_all(dir(&self.0));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Rig {
+        server: Server,
+        sessions: Arc<SessionManager>,
+        tmuxes: TmuxSessions,
+        connections: Arc<Connections>,
+        access: SshHosts,
+        login: Login,
+    }
+
+    fn rig(name: &str) -> Rig {
+        let server = Server::new(name);
+        let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+        let connections = Arc::new(Connections::new(Arc::new(LocalConnector(server.0.clone()))));
+        Rig {
+            access: SshHosts::new(Arc::new(NoLogins), Arc::clone(&connections)),
+            connections,
+            tmuxes: TmuxSessions::new(Arc::clone(&sessions)),
+            sessions,
+            server,
+            login: work_login(),
+        }
+    }
+
+    impl Rig {
+        async fn attach(
+            &self,
+            identity: &TmuxSessionIdentity,
+            topology: &Topology,
+            sink: &Sink,
+        ) -> Result<Attached, TmuxError> {
+            let dial = self
+                .connections
+                .reserve_dial(&self.login.host)
+                .await
+                .unwrap();
+            self.tmuxes
+                .attach(
+                    dial,
+                    &self.login,
+                    AttachRequest {
+                        key: identity.key.clone(),
+                        witness: Some(identity.created_seconds),
+                        size: TerminalSize::new(100, 30).unwrap(),
+                    },
+                    prompter(),
+                    topology.clone(),
+                    sink.clone(),
+                    &self.access,
+                )
+                .await
+        }
+    }
+
+    fn control(attached: Attached) -> Opened {
+        match attached.how {
+            AttachedHow::Control(opened) => opened,
+            other @ AttachedHow::Pty(_) => panic!("expected control mode: {other:?}"),
         }
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "runs tmux, on a socket of its own"]
+    #[ignore = "runs tmux, in a folder of its own"]
     async fn real_tmux_survives_a_flood_the_view_falls_behind_on() {
-        let socket = format!("tauminus-flood-{}", std::process::id());
-        let _server = Server::new(socket.clone());
-        let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
-        let tmuxes = TmuxSessions::new(Arc::clone(&sessions));
-        let connections = Connections::new(Arc::new(LocalConnector(socket)));
-        let login = work_login();
-        let dial = connections.reserve_dial(&login.host).await.unwrap();
+        let rig = rig("tauminus-flood");
+        rig.server
+            .tmux(&["new-session", "-d", "-s", "work", "-x", "100", "-y", "30"])
+            .await;
+        let identity = rig.server.identity("work").await;
         let topology = Topology::default();
+        let opened = control(
+            rig.attach(&identity, &topology, &Sink::default())
+                .await
+                .unwrap(),
+        );
+        let (sessions, tmuxes) = (&rig.sessions, &rig.tmuxes);
         let size = TerminalSize::new(100, 30).unwrap();
-        let opened = tmuxes
-            .open(dial, &login, size, prompter(), topology.clone())
-            .await
-            .unwrap();
         let flood = Sink::default();
         let id = tmuxes
             .attach_pane(opened.control, opened.windows[0].pane, size, flood.clone())
@@ -1116,26 +1215,20 @@ mod real {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "runs tmux, on a socket of its own"]
+    #[ignore = "runs tmux, in a folder of its own"]
     async fn real_tmux_shows_windows_as_sessions_and_types_into_them() {
-        let socket = format!("tauminus-test-{}", std::process::id());
-        let _server = Server::new(socket.clone());
-        let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
-        let tmuxes = TmuxSessions::new(Arc::clone(&sessions));
-        let connections = Connections::new(Arc::new(LocalConnector(socket)));
-        let login = work_login();
-        let dial = connections.reserve_dial(&login.host).await.unwrap();
+        let rig = rig("tauminus-windows");
+        rig.server
+            .tmux(&["new-session", "-d", "-s", "work", "-x", "100", "-y", "30"])
+            .await;
+        let identity = rig.server.identity("work").await;
         let topology = Topology::default();
-        let opened = tmuxes
-            .open(
-                dial,
-                &login,
-                TerminalSize::new(100, 30).unwrap(),
-                prompter(),
-                topology.clone(),
-            )
-            .await
-            .unwrap();
+        let opened = control(
+            rig.attach(&identity, &topology, &Sink::default())
+                .await
+                .unwrap(),
+        );
+        let (sessions, tmuxes) = (&rig.sessions, &rig.tmuxes);
         assert_eq!(opened.windows.len(), 1);
         let first = opened.windows[0].clone();
         let sink = Sink::default();
