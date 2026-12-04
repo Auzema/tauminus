@@ -208,6 +208,7 @@ export class TerminalController {
   readonly rescan: (() => void) | undefined;
   readonly #reattach: (() => void) | undefined;
   readonly #retryByKey: (() => boolean) | undefined;
+  readonly #mayReattach: (() => boolean) | undefined;
   /** Settles once this terminal's session is closed; at once when it had none. */
   closed: Promise<void> = Promise.resolve();
   #openGate: Promise<unknown> | undefined;
@@ -382,6 +383,11 @@ export class TerminalController {
        * when it did, `false` when the pane may open again as it was.
        */
       retryByKey?: () => boolean;
+      /**
+       * Asked before any reattach on its own: `false` while the person has
+       * the session detached on purpose.
+       */
+      mayReattach?: () => boolean;
       /** Files hosts send with `sz`, or take with `rz`. */
       zmodem?: ZmodemHub;
       /** The Terminal settings for this pane's host; the shipped values without it. */
@@ -413,6 +419,7 @@ export class TerminalController {
     this.rescan = options.rescan;
     this.#reattach = options.reattach;
     this.#retryByKey = options.retryByKey;
+    this.#mayReattach = options.mayReattach;
     this.#openLink = options.openLink;
     this.#mac = options.mac ?? false;
     this.#webglRetired =
@@ -655,6 +662,8 @@ export class TerminalController {
     if (this.#disposed || this.#status.kind !== "cached" || spec.kind !== "runtime") return;
     if (!linkIsUp(link)) return;
     if (!this.#linkWasDown) return;
+    // Detached on purpose: the link coming back attaches nothing.
+    if (this.#mayReattach?.() === false) return;
     this.#linkWasDown = false;
     if (spec.control !== undefined) {
       this.#reattach?.();

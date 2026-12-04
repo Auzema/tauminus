@@ -87,6 +87,8 @@ const log: string[] = [];
 let checkFailure: string | null = null;
 /** The next create makes its session, and its reply is lost. */
 let loseCreateReply = false;
+/** The next detach request is sent, and its end never arrives. */
+let loseDetach = false;
 /** The next create's first pane fails to attach, after its reply came. */
 let failFirstPaneAttach = false;
 
@@ -141,6 +143,7 @@ export const fakeRuntimeControls = {
     log.length = 0;
     checkFailure = null;
     loseCreateReply = false;
+    loseDetach = false;
     failFirstPaneAttach = false;
     nextControl = 1;
   },
@@ -208,6 +211,10 @@ export const fakeRuntimeControls = {
   /** The next create makes its session on the host, and its reply never arrives. */
   loseNextCreateReply() {
     loseCreateReply = true;
+  },
+  /** The next Detach is sent, then the link drops: its end never arrives. */
+  loseNextDetach() {
+    loseDetach = true;
   },
   /** The link drops after the next create answered, before its first pane attaches. */
   failNextFirstPaneAttach() {
@@ -473,6 +480,10 @@ export const fakeRuntimeClient: RuntimeClient = {
   async detach(control) {
     const client = controls.get(control);
     log.push(`detach ${control}`);
+    if (loseDetach) {
+      loseDetach = false;
+      return;
+    }
     if (!client?.alive) throw fail("not_found", "the tmux session ended");
     const state = host(client.host);
     release(client, keyOf(client.host, state.instance, client.session));

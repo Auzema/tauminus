@@ -445,7 +445,7 @@ export class RuntimeTabs {
    */
   reattach(paneId: PaneId): void {
     const record = this.#recordOf(paneId);
-    if (!record || record.detached === true) return;
+    if (!record || !this.mayReattach(paneId)) return;
     const { workspace } = this.#host;
     if (record.reattaching !== undefined && holds(workspace.terminal(record.reattaching))) return;
     // The pane that opened the client attaches the key by itself. Only when
@@ -495,6 +495,17 @@ export class RuntimeTabs {
     if (!record || record.control === undefined || !client) return undefined;
     record.detached = true;
     return client.detach(record.control);
+  }
+
+  /**
+   * The one question every way of attaching a session again asks first:
+   * whether the person detached it on purpose. The intent lives on the tab's
+   * record, and only the explicit Attach, or Try again, clears it. A pane's
+   * own reconnect after a lost link, the handler for an ended client and the
+   * return of a link all go through here. O(P).
+   */
+  mayReattach(paneId: PaneId): boolean {
+    return this.#recordOf(paneId)?.detached !== true;
   }
 
   /** The pane of the focused tab that belongs to a detached session. */

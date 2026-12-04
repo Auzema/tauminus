@@ -893,7 +893,45 @@ describe("Detach from tmux, chosen by the person", () => {
   });
 });
 
-describe("repeated detach and attach of a session", () => {
+async function twoWindows(link = links()) {
+  const { app, host } = await setup({ hostLinks: link.client });
+  app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+  await waitFor(() =>
+    expect(
+      paneIds(app.workspace.activeTab!.root).map(
+        (pane) => app.workspace.terminal(pane)?.getStatus().kind,
+      ),
+    ).toEqual(["running", "running"]),
+  );
+  return { app, host, link };
+}
+
+const DOWN: LinkView = { kind: "reconnecting", attempt: 1, retryAtMs: Date.now() + 1000 };
+const UP: LinkView = { kind: "connected" };
+
+describe("a detach the person asked for survives every way of reattaching", () => {
+  it("does not reattach when the link drops after the request and returns before the end arrived", async () => {
+    const { app, host, link } = await twoWindows();
+    const before = attaches().length;
+    fakeRuntimeControls.loseNextDetach();
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(detaches()).toHaveLength(1));
+    // The request was sent, the link drops before the end came, and returns.
+    fakeRuntimeControls.loseLink(host.id);
+    link.publish(DOWN);
+    await settle();
+    link.publish(UP);
+    await settle();
+    await settle();
+    // The original pane did not open itself again, and nothing else attached.
+    expect(attaches()).toHaveLength(before);
+    expect(app.focusedDetached()).toBe(true);
+    // Only the explicit attach attaches.
+    app.commands.run("tmux.attachAgain");
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    await waitFor(() => expect(app.focusedDetached()).toBe(false));
+  });
+
   it.each([
     ["$7", 1, "one window"],
     ["$0", 2, "two windows"],
@@ -946,6 +984,84 @@ describe("repeated detach and attach of a session", () => {
       expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
     },
   );
+
+  it("holds for every sequence of up to three of detach, a detach whose end is lost, a link bounce and the explicit attach", async () => {
+    type Op = "detach" | "detachLost" | "bounce" | "attachAgain";
+    const ops: Op[] = ["detach", "detachLost", "bounce", "attachAgain"];
+    const sequences: Op[][] = [];
+    const grow = (prefix: Op[]) => {
+      if (prefix.length > 0) sequences.push(prefix);
+      if (prefix.length === 3) return;
+      for (const op of ops) grow([...prefix, op]);
+    };
+    grow([]);
+    // One app for all of them: each sequence starts from the same place, an
+    // hosted tab with no intent, and the model says where each step leads.
+    const { app, host, link } = await twoWindows();
+    let hosted = true;
+    let detached = false;
+    let expected = attaches().length;
+    const normalise = async () => {
+      if (detached && hosted) {
+        // A detach whose end never came: the link taking the client down ends it.
+        fakeRuntimeControls.loseLink(host.id);
+        link.publish(DOWN);
+        link.publish(UP);
+        hosted = false;
+        await settle();
+      }
+      if (detached) {
+        app.commands.run("tmux.attachAgain");
+        detached = false;
+        hosted = true;
+        expected += 1;
+      }
+      await settle();
+      await waitFor(() => expect(attaches()).toHaveLength(expected));
+      await waitFor(() => expect(app.focusedDetached()).toBe(false));
+      await waitFor(() =>
+        expect(
+          paneIds(app.workspace.activeTab!.root).map(
+            (pane) => app.workspace.terminal(pane)?.getStatus().kind,
+          ),
+        ).toEqual(["running", "running"]),
+      );
+    };
+    for (const sequence of sequences) {
+      // oxlint-disable-next-line no-await-in-loop -- each sequence starts from a settled tab
+      await normalise();
+      for (const op of sequence) {
+        if (op === "detach" && hosted && !detached) {
+          app.commands.run("tmux.detach");
+          hosted = false;
+          detached = true;
+        } else if (op === "detachLost" && hosted && !detached) {
+          fakeRuntimeControls.loseNextDetach();
+          app.commands.run("tmux.detach");
+          detached = true;
+        } else if (op === "bounce") {
+          fakeRuntimeControls.loseLink(host.id);
+          link.publish(DOWN);
+          link.publish(UP);
+          // The link took the client down; with no intent the tab attaches again.
+          if (!detached && hosted) expected += 1;
+          if (detached) hosted = false;
+        } else if (op === "attachAgain" && detached && !hosted) {
+          // While the old client is still on the host the key is held, and an
+          // attach would be refused: the model only attaches once it is gone.
+          app.commands.run("tmux.attachAgain");
+          detached = false;
+          hosted = true;
+          expected += 1;
+        }
+        // oxlint-disable-next-line no-await-in-loop -- the tab settles before the next step
+        await settle();
+        // oxlint-disable-next-line no-await-in-loop -- and anything extra has landed
+        await waitFor(() => expect(attaches()).toHaveLength(expected));
+        expect(app.focusedDetached()).toBe(detached);
+      }
+    }
+  }, 600_000);
 });
 
 describe("closing a tab of a session", () => {
