@@ -162,6 +162,7 @@ impl HostInstalls {
                     // there). Nothing was sent. The slot is released and the plan is withdrawn,
                     // and the person gets that cause and its manual guidance, as at plan time.
                     self.withdraw(host, &claimed).await;
+                    events.flush();
                     return Err(refused);
                 }
             }
@@ -176,6 +177,9 @@ impl HostInstalls {
                     .await;
             }
         }
+        // Whatever the run printed last (the diagnosis of its final check, a line after the last
+        // step) reaches the dialog before the result does.
+        events.flush();
         Ok(self.status_after(host, &claimed.plan.id).await)
     }
 

@@ -312,24 +312,22 @@ fn refused_error(refusal: Refusal) -> CommandError {
     CommandError::new(code, refusal.message())
 }
 
-/// The channel of one run. Log lines travel in batches, one text with a line to a row.
+/// The channel of one run. Log lines travel in batches, one text with a line to a row, and a
+/// timer sends a batch that nobody follows.
 struct ChannelEvents {
     channel: Channel<InstallEvent>,
-    batch: std::sync::Mutex<tauminus_app::host_install::LogBatcher>,
-    start: std::time::Instant,
+    log: Arc<tauminus_app::host_install::LogFlusher>,
 }
 
 impl ChannelEvents {
     fn new(channel: Channel<InstallEvent>) -> Self {
+        let sender = channel.clone();
         Self {
             channel,
-            batch: std::sync::Mutex::default(),
-            start: std::time::Instant::now(),
+            log: tauminus_app::host_install::LogFlusher::new(move |line| {
+                let _ = sender.send(InstallEvent::Log { line });
+            }),
         }
-    }
-
-    fn send(&self, line: String) {
-        let _ = self.channel.send(InstallEvent::Log { line });
     }
 }
 
@@ -344,26 +342,11 @@ impl InstallEvents for ChannelEvents {
     }
 
     fn log(&self, line: &str) {
-        let now_ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let due = self
-            .batch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(line, now_ms);
-        if let Some(text) = due {
-            self.send(text);
-        }
+        self.log.line(line);
     }
 
     fn flush(&self) {
-        let rest = self
-            .batch
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(text) = rest {
-            self.send(text);
-        }
+        self.log.flush();
     }
 }
 

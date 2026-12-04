@@ -50,7 +50,7 @@ use tauminus_domain::preflight::{CheckStatus, HostInventory};
 use tauminus_domain::{HostRef, OsFamily, TmuxVersion};
 use tokio::sync::watch;
 
-pub use log::{BATCH_CAP, BATCH_EVERY_MS, LINE_CAP, LOG_CAP, LogBatcher, VIEW_CAP};
+pub use log::{BATCH_CAP, BATCH_EVERY_MS, LINE_CAP, LOG_CAP, LogBatcher, LogFlusher, VIEW_CAP};
 pub use record::{InstallRuns, RunPhase, RunRecord, StoredOutcome, StoredRun};
 
 /// The whole run, all commands together.

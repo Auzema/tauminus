@@ -9,7 +9,9 @@
 //! sanitized text exists: escape sequences, control characters and bidirectional or
 //! zero-width marks never survive, and no line is longer than [`LINE_CAP`] characters.
 
+use super::locked;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 /// The log a run keeps, in bytes of sanitized text (ADR 0043: the last 1 MiB).
 pub const LOG_CAP: usize = 1024 * 1024;
@@ -105,9 +107,68 @@ impl LogBatcher {
         due.then(|| std::mem::take(&mut self.text))
     }
 
+    /// Nothing is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
     /// Whatever is held, at the end of a step or of the run.
     pub fn take(&mut self) -> Option<String> {
         (!self.text.is_empty()).then(|| std::mem::take(&mut self.text))
+    }
+}
+
+/// A [`LogBatcher`] with its own clock and a timer: lines go to `send` as batches, and a line
+/// that is alone in its batch goes out when the deadline passes, not when the next line arrives,
+/// so a command that prints one line and then runs silently still shows it live.
+impl std::fmt::Debug for LogFlusher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LogFlusher").finish_non_exhaustive()
+    }
+}
+
+pub struct LogFlusher {
+    batch: std::sync::Mutex<LogBatcher>,
+    send: Box<dyn Fn(String) + Send + Sync>,
+    start: tokio::time::Instant,
+}
+
+impl LogFlusher {
+    pub fn new(send: impl Fn(String) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            batch: std::sync::Mutex::default(),
+            send: Box::new(send),
+            start: tokio::time::Instant::now(),
+        })
+    }
+
+    /// Adds a line. A batch that fills or ages out goes at once, and the first line of a new
+    /// batch arms a timer for the deadline. Call it inside a runtime.
+    pub fn line(self: &Arc<Self>, line: &str) {
+        let now_ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (due, armed) = {
+            let mut batch = locked(&self.batch);
+            let was_empty = batch.is_empty();
+            (batch.push(line, now_ms), was_empty)
+        };
+        if let Some(text) = due {
+            (self.send)(text);
+        } else if armed {
+            let me = Arc::clone(self);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(BATCH_EVERY_MS)).await;
+                me.flush();
+            });
+        }
+    }
+
+    /// Sends whatever is held: at the end of a step, of a run, and when the timer runs out.
+    pub fn flush(&self) {
+        let rest = locked(&self.batch).take();
+        if let Some(text) = rest {
+            (self.send)(text);
+        }
     }
 }
 
