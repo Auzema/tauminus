@@ -125,18 +125,23 @@ impl SavedSource {
             kind: Failure::MissingPermission,
             reason: "The local SSH user name is unavailable".into(),
         })?;
-        let login = Login::resolve_transport(&self.hosts, &self.vault, host, user)
-            .await
-            .map_err(|error| match error {
-                LoginError::Vault(VaultError::Locked) => LinkFailure {
-                    kind: Failure::SignInRequired,
-                    reason: "Sign-in needs you".into(),
-                },
-                error => LinkFailure {
-                    kind: Failure::MissingPermission,
-                    reason: error.to_string(),
-                },
-            })?;
+        let login =
+            Login::resolve_transport_gated(&self.hosts, &self.vault, host, user, Some(&self.gate))
+                .await
+                .map_err(|error| match error {
+                    LoginError::Refused(reason) => LinkFailure {
+                        kind: Failure::MissingPermission,
+                        reason,
+                    },
+                    LoginError::Vault(VaultError::Locked) => LinkFailure {
+                        kind: Failure::SignInRequired,
+                        reason: "Sign-in needs you".into(),
+                    },
+                    error => LinkFailure {
+                        kind: Failure::MissingPermission,
+                        reason: error.to_string(),
+                    },
+                })?;
         let revisions = self.gate.sign_in_changes(host, login.identity.as_ref());
         let login = login.with_sign_in_sources(revisions);
         self.gate

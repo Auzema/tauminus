@@ -584,11 +584,12 @@ impl Trust {
             return Ok(());
         }
         let host = notes.get(&Subject::Host(id.clone())).copied();
-        let identity = hosts
-            .reading()
-            .await
-            .identity(id)?
-            .map(|i| i.as_str().to_owned());
+        // The identity the login resolves: the same function it asks.
+        let identity = {
+            let inventory = hosts.reading().await;
+            hosts.identity_in(&inventory, id)?
+        }
+        .map(|i| i.as_str().to_owned());
         let identity_note = identity
             .as_ref()
             .and_then(|i| notes.get(&Subject::Identity(i.clone())).copied());

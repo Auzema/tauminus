@@ -1364,3 +1364,77 @@ async fn a_default_identity_is_used_by_a_host_without_one_and_not_by_a_host_with
     );
     drop(rig);
 }
+
+/// Answers the login gate with a fixed decision and counts the questions.
+struct FixedGate {
+    refuse: bool,
+    asked: AtomicUsize,
+}
+
+impl crate::LoginGate for FixedGate {
+    fn allow<'a>(
+        &'a self,
+        _book: &'a HostBook,
+        _host: &'a HostId,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let refuse = self.refuse;
+        Box::pin(async move {
+            if refuse {
+                Err("waits for review".to_owned())
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_login_asks_the_gate_before_it_reads_the_identity() {
+    let (_rig, saved) = saved_rig(true).await;
+    // Locked, reading the identity fails with Locked. So the answer a refused login gets
+    // shows which came first: the gate's refusal means no credential was asked for.
+    saved.vault.lock().await;
+    let host = HostId::parse("db").unwrap();
+    for (refuse, resolve_transport) in [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let gate = FixedGate {
+            refuse,
+            asked: AtomicUsize::new(0),
+        };
+        let got = if resolve_transport {
+            Login::resolve_transport_gated(
+                &saved.book,
+                &saved.vault,
+                &host,
+                &saved.user,
+                Some(&gate),
+            )
+            .await
+        } else {
+            Login::resolve_gated(&saved.book, &saved.vault, &host, &saved.user, Some(&gate)).await
+        };
+        assert_eq!(gate.asked.load(Ordering::Relaxed), 1);
+        match (refuse, got) {
+            (true, Err(crate::LoginError::Refused(why))) => assert_eq!(why, "waits for review"),
+            (false, Err(crate::LoginError::Vault(crate::vault::VaultError::Locked))) => {}
+            (refuse, other) => panic!("refuse {refuse}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_host_with_no_identity_still_asks_the_gate_and_resolves_when_it_allows() {
+    let (_rig, saved) = saved_rig(false).await;
+    let host = HostId::parse("db").unwrap();
+    let gate = FixedGate {
+        refuse: false,
+        asked: AtomicUsize::new(0),
+    };
+    let login =
+        Login::resolve_transport_gated(&saved.book, &saved.vault, &host, &saved.user, Some(&gate))
+            .await
+            .unwrap();
+    assert_eq!(gate.asked.load(Ordering::Relaxed), 1);
+    assert_eq!(login.identity, None);
+}

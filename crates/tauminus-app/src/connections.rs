@@ -137,8 +137,22 @@ impl Login {
     }
 }
 
+/// Asked before a login reads the credentials of a saved host, with the
+/// identity the login resolved: the answer is `Err(why)` when the host or
+/// that identity waits for a review (ADR 0030). A refusal reads no credential.
+pub trait LoginGate: Send + Sync {
+    fn allow<'a>(
+        &'a self,
+        book: &'a HostBook,
+        host: &'a HostId,
+    ) -> BoxFuture<'a, Result<(), String>>;
+}
+
 #[derive(Debug, Error)]
 pub enum LoginError {
+    /// The gate refused: nothing of the identity was read.
+    #[error("{0}")]
+    Refused(String),
     #[error(transparent)]
     Hosts(#[from] HostsError),
     #[error(transparent)]
@@ -157,7 +171,19 @@ impl Login {
         host: &HostId,
         local_user: &UserName,
     ) -> Result<Self, LoginError> {
-        Self::resolve_with(book, vault, host, |book, inventory| {
+        Self::resolve_gated(book, vault, host, local_user, None).await
+    }
+
+    /// [`resolve`](Self::resolve) with `gate` asked before the identity's
+    /// credentials are read.
+    pub async fn resolve_gated(
+        book: &HostBook,
+        vault: &Vault,
+        host: &HostId,
+        local_user: &UserName,
+        gate: Option<&dyn LoginGate>,
+    ) -> Result<Self, LoginError> {
+        Self::resolve_with(book, vault, host, gate, |book, inventory| {
             let mut target = inventory.resolve(host, local_user)?;
             book.tune(inventory, &mut target, host, local_user)?;
             Ok((target, book.login_changes(host, local_user)))
@@ -172,7 +198,19 @@ impl Login {
         host: &HostId,
         local_user: &UserName,
     ) -> Result<Self, LoginError> {
-        Self::resolve_with(book, vault, host, |book, inventory| {
+        Self::resolve_transport_gated(book, vault, host, local_user, None).await
+    }
+
+    /// [`resolve_transport`](Self::resolve_transport) with `gate` asked
+    /// before the identity's credentials are read.
+    pub async fn resolve_transport_gated(
+        book: &HostBook,
+        vault: &Vault,
+        host: &HostId,
+        local_user: &UserName,
+        gate: Option<&dyn LoginGate>,
+    ) -> Result<Self, LoginError> {
+        Self::resolve_with(book, vault, host, gate, |book, inventory| {
             let mut target = inventory.resolve_route(host, local_user)?;
             book.tune(inventory, &mut target, host, local_user)?;
             Ok((target, book.transport_changes(host, local_user)))
@@ -184,6 +222,7 @@ impl Login {
         book: &HostBook,
         vault: &Vault,
         host: &HostId,
+        gate: Option<&dyn LoginGate>,
         resolve: impl FnOnce(
             &HostBook,
             &Inventory,
@@ -194,6 +233,11 @@ impl Login {
             let (target, changes) = resolve(book, &inventory)?;
             (target, book.identity_in(&inventory, host)?, changes)
         };
+        // Before the credentials are read, never after: a host that waits for
+        // a review, or an identity that does, reads nothing of the vault.
+        if let Some(gate) = gate {
+            gate.allow(book, host).await.map_err(LoginError::Refused)?;
+        }
         let vault_revision = identity.is_some().then(|| vault.sign_in_changes());
         let credentials = match &identity {
             Some(identity) => vault.credentials(identity.as_str()).await?,

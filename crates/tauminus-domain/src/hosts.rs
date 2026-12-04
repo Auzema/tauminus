@@ -1007,6 +1007,22 @@ impl Inventory {
         Ok(self.chain(id)?.iter().find_map(|s| s.identity.clone()))
     }
 
+    /// The identity a connect to `id` logs in with, in the one order every
+    /// reader uses: the host's own, then the nearest group's, then
+    /// `fallback`, the Connections default. The login and the trust gate
+    /// both ask this, so they never disagree about which identity a host
+    /// uses. O(d).
+    ///
+    /// # Errors
+    /// [`HostsError::NoSuchHost`] for an unknown host.
+    pub fn effective_identity(
+        &self,
+        id: &HostId,
+        fallback: Option<&IdentityId>,
+    ) -> Result<Option<IdentityId>, HostsError> {
+        Ok(self.identity(id)?.or_else(|| fallback.cloned()))
+    }
+
     /// The tmux session a host joins, by its own setting or the nearest
     /// group's. O(d), no allocation: the host list asks it of every host.
     pub fn tmux(&self, id: &HostId) -> Result<Option<&TmuxSession>, HostsError> {

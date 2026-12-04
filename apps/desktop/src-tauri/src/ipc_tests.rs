@@ -2177,6 +2177,7 @@ fn a_project_finds_a_live_connection_without_the_vault() {
                 &app,
             )),
             local_user: Some(tauminus_domain::UserName::parse("me").unwrap()),
+            gate: None,
         },
         gate: tauri::Manager::state::<crate::sync::Gate>(&app)
             .inner()

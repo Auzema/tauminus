@@ -264,6 +264,20 @@ impl Gate {
     }
 }
 
+impl tauminus_app::LoginGate for Gate {
+    fn allow<'a>(
+        &'a self,
+        book: &'a HostBook,
+        host: &'a HostId,
+    ) -> tauminus_app::ports::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.check_in(book, host)
+                .await
+                .map_err(|error| error.message)
+        })
+    }
+}
+
 /// Sync, when the saved lists and the review list could be read; and
 /// where its runs are told.
 pub(crate) struct SyncState {

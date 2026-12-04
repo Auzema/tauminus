@@ -454,6 +454,8 @@ fn manage_projects<R: tauri::Runtime>(
             local_user: ssh::local_user()
                 .ok()
                 .and_then(|name| tauminus_domain::UserName::parse(&name).ok()),
+            // Asked before the identity's credentials are read.
+            gate: Some(Arc::new(app.state::<sync::Gate>().inner().clone())),
         },
         gate: app.state::<sync::Gate>().inner().clone(),
     });

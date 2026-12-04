@@ -486,10 +486,7 @@ impl HostBook {
         inventory: &Inventory,
         id: &HostId,
     ) -> Result<Option<IdentityId>, HostsError> {
-        Ok(match inventory.identity(id)? {
-            Some(own) => Some(own),
-            None => self.link_settings(id).identity,
-        })
+        inventory.effective_identity(id, self.link_settings(id).identity.as_ref())
     }
 
     /// Lays the Connections settings over `target`, resolved from
