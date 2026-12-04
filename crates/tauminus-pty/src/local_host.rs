@@ -1807,10 +1807,11 @@ while kill -0 $child 2>/dev/null; do wait $child; done
             .unwrap();
         let (stop, signal) = tokio::sync::watch::channel(false);
         let sink = |_: &[u8]| {};
-        let script = format!("touch {}", marker.display());
+        // A program that does not exist: any attempt to start it is an error, so the test sees a
+        // spawn whatever the timing of the program itself.
         let call = host.run_stoppable(
             &HostRef::Local,
-            run(&["sh", "-c", &script]),
+            run(&["/nonexistent/tauminus-queued", marker.to_str().unwrap()]),
             &sink,
             signal,
             false,
@@ -1838,11 +1839,10 @@ while kill -0 $child 2>/dev/null; do wait $child; done
         let _ = std::fs::remove_file(&marker);
         let (_stop, signal) = tokio::sync::watch::channel(true);
         let sink = |_: &[u8]| {};
-        let script = format!("touch {}", marker.display());
         let result = host
             .run_stoppable(
                 &HostRef::Local,
-                run(&["sh", "-c", &script]),
+                run(&["/nonexistent/tauminus-early", marker.to_str().unwrap()]),
                 &sink,
                 signal,
                 false,
