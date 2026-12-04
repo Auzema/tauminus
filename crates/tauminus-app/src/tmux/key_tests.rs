@@ -383,6 +383,9 @@ struct HostState {
     garble_after_create: Option<(Option<u32>, String)>,
     /// The next `new-session` runs and its reply is lost.
     lose_create_reply: bool,
+    /// The next exec runs on the server and its reply is lost to a link that
+    /// dropped: the channel reports the connection lost.
+    lose_next_reply_to_a_dropped_link: bool,
     /// The lost reply of that create also takes the link down.
     drop_link_with_reply: bool,
     /// Every exec fails as a dropped link does, until cleared.
@@ -407,6 +410,7 @@ impl Host {
             pty_greeting: None,
             garble_after_create: None,
             lose_create_reply: false,
+            lose_next_reply_to_a_dropped_link: false,
             drop_link_with_reply: false,
             fail_execs: false,
             drop_clients: false,
@@ -535,8 +539,22 @@ impl ControlChannel for ExecChannel {
                 }
             }
         };
+        // Only a command that changes something loses its reply.
+        let lost = args
+            .first()
+            .is_some_and(|a| a == "new-session" || a == "if-shell")
+            && std::mem::take(&mut self.0.state().lose_next_reply_to_a_dropped_link);
         let (to_app, events) = mpsc::channel(8);
         let (input, _inputs) = mpsc::channel(1);
+        if lost {
+            // The command ran above. The link drops before any reply.
+            to_app.try_send(TerminalEvent::Lost).unwrap();
+            return TerminalStream {
+                input,
+                events,
+                terminator: Box::new(Ended),
+            };
+        }
         to_app
             .try_send(TerminalEvent::Output(text.into_bytes()))
             .unwrap();
@@ -1277,6 +1295,62 @@ async fn a_session_of_the_same_name_under_another_token_is_never_adopted() {
         matches!(refused, Err(TmuxError::NameTaken(_))),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn an_action_whose_reply_is_lost_after_the_send_is_unconfirmed_not_a_failed_check() {
+    // End: the server kills the session, then the link drops before the reply.
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    server.add("other", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    rig.host.state().lose_next_reply_to_a_dropped_link = true;
+    let ended = rig.end(&key, witness).await;
+    assert!(matches!(ended, Err(TmuxError::Unconfirmed)), "{ended:?}");
+    // It took effect on the host, which the app could not know.
+    assert_eq!(rig.host.state().server.sessions.len(), 1);
+
+    // Rename: the same.
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = self::rig(server);
+    rig.host.state().lose_next_reply_to_a_dropped_link = true;
+    let renamed = rig.rename(&key, witness, "renamed").await;
+    assert!(
+        matches!(renamed, Err(TmuxError::Unconfirmed)),
+        "{renamed:?}"
+    );
+    assert_eq!(rig.host.state().server.sessions[0].name, "renamed");
+
+    // Create: unconfirmed inside, then reconciled: the session it made is
+    // found and attached, so the person sees neither a failure nor a repeat.
+    let rig = self::rig(Server::new("3.4"));
+    rig.host.state().lose_next_reply_to_a_dropped_link = true;
+    let attached = rig.create("work", None).await;
+    assert_eq!(made(&rig), (1, 1));
+    assert!(attached.is_ok(), "{attached:?}");
+}
+
+#[tokio::test]
+async fn only_a_failure_before_the_send_is_a_failed_check() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    // The link is down before anything was sent.
+    rig.host.state().fail_execs = true;
+    let ended = rig.end(&key, witness).await;
+    assert!(matches!(ended, Err(TmuxError::CheckFailed(_))), "{ended:?}");
+    let renamed = rig.rename(&key, witness, "renamed").await;
+    assert!(
+        matches!(renamed, Err(TmuxError::CheckFailed(_))),
+        "{renamed:?}"
+    );
+    // Nothing ran.
+    assert_eq!(rig.host.state().server.sessions.len(), 1);
+    assert_eq!(rig.host.state().server.sessions[0].name, "work");
 }
 
 #[tokio::test]

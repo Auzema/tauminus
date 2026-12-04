@@ -15,6 +15,8 @@ interface ConnectFailureProps {
   onUnlockVault?: (retry: () => void) => void;
   /** Shows what another device changed, then retries once it is accepted. */
   onReview?: (retry: () => void) => void;
+  /** Reads the host's sessions again, to see what an unconfirmed request did. */
+  onRescan?: () => void;
 }
 
 /** Why an SSH connect failed, and what to do next. */
@@ -27,10 +29,14 @@ export function ConnectFailure({
   onNewSession,
   onUnlockVault,
   onReview,
+  onRescan,
 }: ConnectFailureProps) {
   const danger = code === "host_key_changed" || code === "host_key_revoked";
   // A session that is gone cannot be attached by trying again.
   const gone = code === "session_changed" || code === "session_gone";
+  // A request was sent and its result is not known: it is never sent again by
+  // trying, and a rescan of the host's sessions decides.
+  const unconfirmed = code === "unconfirmed";
   return (
     <div
       className={
@@ -62,7 +68,12 @@ export function ConnectFailure({
             Review the change
           </button>
         )}
-        {!danger && !gone && (
+        {unconfirmed && onRescan && (
+          <button type="button" onClick={onRescan} className="btn btn-primary">
+            Rescan sessions
+          </button>
+        )}
+        {!danger && !gone && !unconfirmed && (
           <button type="button" onClick={onRetry} className="btn">
             {code === "check_failed" ? "Retry" : "Try again"}
           </button>
@@ -101,6 +112,8 @@ function heading(code: ErrorCode | undefined, target: string): string {
       return `This session has ended on ${target}`;
     case "check_failed":
       return `Cannot check the sessions on ${target}`;
+    case "unconfirmed":
+      return `Not confirmed on ${target}`;
     default:
       return `Could not connect to ${target}`;
   }
@@ -134,6 +147,8 @@ function advice(code: ErrorCode | undefined): string {
       return "The tab stays here. Nothing was created. A new session is yours to start.";
     case "check_failed":
       return "The tab stays here with what it showed. Nothing was attached or created; try the check again.";
+    case "unconfirmed":
+      return "The request was sent, and the link ended before the host answered, so it may have run. Nothing is sent again. Rescan the sessions to see what the host has.";
     default:
       return "The server or a proxy ended the connection unexpectedly.";
   }

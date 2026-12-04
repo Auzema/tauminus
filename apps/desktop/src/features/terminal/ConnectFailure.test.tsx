@@ -11,6 +11,7 @@ import { ConnectFailure } from "./ConnectFailure.tsx";
 async function show(code: ErrorCode) {
   const onRetry = vi.fn<() => void>();
   const onNewSession = vi.fn<() => void>();
+  const onRescan = vi.fn<() => void>();
   const view = await render(
     <ConnectFailure
       target="web"
@@ -18,9 +19,10 @@ async function show(code: ErrorCode) {
       message="the host said no"
       onRetry={onRetry}
       onNewSession={onNewSession}
+      onRescan={onRescan}
     />,
   );
-  return { view, onRetry, onNewSession };
+  return { view, onRetry, onNewSession, onRescan };
 }
 
 describe("what a failed session attach offers", () => {
@@ -45,4 +47,14 @@ describe("what a failed session attach offers", () => {
       expect(onRetry).toHaveBeenCalledOnce();
     },
   );
+
+  it("shows an unconfirmed request with a rescan action, and no retry or new session", async () => {
+    const { view, onRescan, onRetry } = await show("unconfirmed");
+    await expect.element(view.getByRole("button", { name: "Rescan sessions" })).toBeVisible();
+    expect(view.getByRole("button", { name: "Try again" }).query()).toBeNull();
+    expect(view.getByRole("button", { name: "New session" }).query()).toBeNull();
+    await view.getByRole("button", { name: "Rescan sessions" }).click();
+    expect(onRescan).toHaveBeenCalledOnce();
+    expect(onRetry).not.toHaveBeenCalled();
+  });
 });

@@ -580,6 +580,7 @@ export class AppShell {
             ? {
                 runtime: this.runtimeTabs.events(paneId, spec),
                 newSession: () => this.#newSessionFrom(paneId, spec),
+                rescan: () => void this.inventory?.scan(spec.hostId),
               }
             : {}),
           ...(links

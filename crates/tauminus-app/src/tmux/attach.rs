@@ -230,7 +230,11 @@ impl TmuxSessions {
                     Ok(identity) => identity,
                     // The reply was lost or cannot be read: the session may
                     // exist. Ask again; what cannot be settled stays the error.
-                    Err(error @ (TmuxError::CheckFailed(_) | TmuxError::Refused(_))) => {
+                    Err(
+                        error @ (TmuxError::CheckFailed(_)
+                        | TmuxError::Refused(_)
+                        | TmuxError::Unconfirmed),
+                    ) => {
                         match access
                             .find_created_tmux_session(&login.host, &connection, token)
                             .await

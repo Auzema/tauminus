@@ -14,8 +14,9 @@ use crate::host_links::{TmuxSessionIdentity, TmuxSessionScan};
 use crate::tmux::{Change, TmuxError};
 
 use super::{
-    Arc, ExecError, ExecOutput, ExecRequest, HostId, OpenClass, OsFamily, SshConnection, SshHosts,
-    family_of_login_dir, open_sftp, remote_command, run_command,
+    Arc, AtomicBool, ExecError, ExecOutput, ExecRequest, HostId, OpenClass, OsFamily,
+    SshConnection, SshHosts, family_of_login_dir, open_sftp, remote_command, run_command,
+    run_command_noting,
 };
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
@@ -215,7 +216,7 @@ impl SshHosts {
             args.extend(["-c", folder.as_str()]);
         }
         let command = created_tmux_command(args).map_err(|e| exec_failure(&e))?;
-        let output = self.exec_tmux(host, connection, &command).await?;
+        let output = self.exec_tmux_acting(host, connection, &command).await?;
         let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
         if output.truncated {
             return Err(unreadable());
@@ -298,12 +299,49 @@ impl SshHosts {
             "display-message -p MISMATCH",
         ])
         .map_err(|e| exec_failure(&e))?;
-        let output = self.exec_tmux(host, connection, &command).await?;
+        let output = self.exec_tmux_acting(host, connection, &command).await?;
         let text = std::str::from_utf8(&output.stdout).unwrap_or("\u{fffd}");
         Ok(if output.truncated {
             Acted::Unclear
         } else {
             read_action(output.code, text)
+        })
+    }
+
+    /// As [`exec_tmux`](Self::exec_tmux) for a command that changes something
+    /// (create, rename, end). Once the request was sent the command may have
+    /// run, so a lost link, a closed channel or a timeout after that is
+    /// [`TmuxError::Unconfirmed`] and never a failed check: the caller does not
+    /// repeat it, and a rescan decides. Only a failure before the send is
+    /// `CheckFailed`. ADR 0044, "Interrupted End".
+    async fn exec_tmux_acting(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        command: &str,
+    ) -> Result<ExecOutput, TmuxError> {
+        let slots = self.slots(host, connection);
+        let sent = Arc::new(AtomicBool::new(false));
+        let outcome = tokio::time::timeout(
+            SCAN_TIMEOUT,
+            run_command_noting(
+                &slots,
+                OpenClass::Regular,
+                connection,
+                command,
+                PROBE_OUTPUT,
+                SCAN_TIMEOUT,
+                &sent,
+            ),
+        )
+        .await
+        .unwrap_or(Err(ExecError::TimedOut));
+        outcome.map_err(|error| {
+            if sent.load(std::sync::atomic::Ordering::SeqCst) {
+                TmuxError::Unconfirmed
+            } else {
+                exec_failure(&error)
+            }
         })
     }
 

@@ -101,6 +101,7 @@ export function TerminalView({
             docked={runtime || status.afterLoss === true}
             {...(runtime && controller.newSession ? { onNewSession: controller.newSession } : {})}
             onRetry={() => controller.retry()}
+            {...(controller.rescan ? { onRescan: controller.rescan } : {})}
             {...(onUnlockVault ? { onUnlockVault } : {})}
             {...(onReview
               ? {

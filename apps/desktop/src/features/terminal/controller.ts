@@ -204,6 +204,8 @@ export class TerminalController {
   readonly openFresh: (() => void) | undefined;
   /** Starts a new session after the key this pane held stopped answering. */
   readonly newSession: (() => void) | undefined;
+  /** Reads the host's sessions again: what an unconfirmed request did. */
+  readonly rescan: (() => void) | undefined;
   readonly #reattach: (() => void) | undefined;
   readonly #retryByKey: (() => boolean) | undefined;
   /** Settles once this terminal's session is closed; at once when it had none. */
@@ -367,6 +369,7 @@ export class TerminalController {
       runtime?: RuntimeEvents;
       /** Starts a new session in this pane's place, offered once its session is gone. */
       newSession?: () => void;
+      rescan?: () => void;
       /**
        * For a pane of a session that is attached by its key: the app
        * reattaches the tab when the link returns. Used by panes that
@@ -407,6 +410,7 @@ export class TerminalController {
     this.openFresh = options.openFresh;
     this.#runtime = options.runtime;
     this.newSession = options.newSession;
+    this.rescan = options.rescan;
     this.#reattach = options.reattach;
     this.#retryByKey = options.retryByKey;
     this.#openLink = options.openLink;
