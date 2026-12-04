@@ -250,3 +250,42 @@ async fn an_interrupted_homebrew_install_is_judged_by_the_accounts_own_processes
     );
     assert!(!asked.contains(&facts::idle_script(true)), "no root check");
 }
+
+#[tokio::test]
+async fn a_prefix_missing_what_the_install_check_would_create_runs_no_dry_run() {
+    // Homebrew's own preflight check creates missing directories, so a dry run in this prefix
+    // would change the host before approval. The refusal comes first, and nothing is run.
+    let incomplete = MAC.replace("/opt/homebrew\tyes", "/opt/homebrew\tmissing");
+    let r = rig(&incomplete).checked().await;
+    brew(&r, DRY, "");
+    let refused = r.plan().await.unwrap_err();
+    assert_eq!(refused.refusal, Refusal::HomebrewPrefix);
+    assert_eq!(refused.manual.as_deref(), Some("brew install tmux"));
+    assert_eq!(r.host.steps_run().len(), 0, "the dry run was run");
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Idle);
+}
+
+#[tokio::test]
+async fn every_homebrew_command_a_plan_runs_carries_the_no_cleanup_variable() {
+    let r = rig(MAC).checked().await;
+    brew(&r, DRY, "");
+    let plan = r.plan().await.unwrap();
+    r.host.set_runtimes(Ok(TMUX_34));
+    r.run(&plan.id).await.unwrap();
+    // The dry run and the list built the plan, then the run repeated the dry run and installed.
+    let brews: Vec<Vec<String>> = locked(&r.host.requests)
+        .iter()
+        .filter(|q| q.argv.iter().any(|w| w.ends_with("/brew")))
+        .map(|q| q.argv.clone())
+        .collect();
+    assert!(brews.len() >= 4, "{brews:?}");
+    for argv in brews {
+        for variable in [
+            "HOMEBREW_NO_AUTO_UPDATE=1",
+            "HOMEBREW_NO_INSTALL_CLEANUP=1",
+            "HOMEBREW_NO_INSTALL_UPGRADE=1",
+        ] {
+            assert!(argv.iter().any(|w| w == variable), "{variable} in {argv:?}");
+        }
+    }
+}

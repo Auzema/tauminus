@@ -373,7 +373,7 @@ async fn the_homebrew_commands_go_out_with_the_environment_that_stops_an_update(
     let lease = r.hosts.install_lease(&r.web).await.unwrap();
     r.conn.reply_with("tauminus", Reply::Out("done\n", 0));
     let program = "/opt/homebrew/bin/brew";
-    let env = "'env' 'HOMEBREW_NO_INSTALL_UPGRADE=1' 'HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1' 'HOMEBREW_NO_AUTO_UPDATE=1' 'HOMEBREW_NO_ANALYTICS=1' 'HOMEBREW_NO_ENV_HINTS=1'";
+    let env = "'env' 'HOMEBREW_NO_INSTALL_UPGRADE=1' 'HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1' 'HOMEBREW_NO_AUTO_UPDATE=1' 'HOMEBREW_NO_INSTALL_CLEANUP=1' 'HOMEBREW_NO_ANALYTICS=1' 'HOMEBREW_NO_ENV_HINTS=1'";
     let sent = |text: &str| {
         let commands = r.conn.commands.lock().unwrap();
         assert!(

@@ -48,12 +48,16 @@ fn words(parts: &[&str]) -> Vec<String> {
 /// What every Homebrew command of a plan runs with. The first two are the ADR 0043 pair: no
 /// upgrade of an installed formula, no upgrade or reinstall of dependents. `NO_AUTO_UPDATE` stops
 /// `brew install` from running `brew update` first, which would change the host while a plan is
-/// only being built. Analytics and environment hints would write to the host or into the output
-/// the scope is read from. `NO_INSTALL_FROM_API` is not set: nothing here needs it.
-pub(super) const BREW_ENV: [&str; 5] = [
+/// only being built. `NO_INSTALL_CLEANUP` is read by Homebrew 7.0.19 before its periodic cleanup
+/// check touches the marker file in the cache and before it prints "Would run `brew cleanup`",
+/// so a dry run neither writes the marker nor prints what the scope reader would refuse.
+/// Analytics and environment hints would write to the host or into the output the scope is read
+/// from. `NO_INSTALL_FROM_API` is not set: nothing here needs it.
+pub(super) const BREW_ENV: [&str; 6] = [
     "HOMEBREW_NO_INSTALL_UPGRADE=1",
     "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1",
     "HOMEBREW_NO_AUTO_UPDATE=1",
+    "HOMEBREW_NO_INSTALL_CLEANUP=1",
     "HOMEBREW_NO_ANALYTICS=1",
     "HOMEBREW_NO_ENV_HINTS=1",
 ];

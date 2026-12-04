@@ -170,6 +170,9 @@ pub enum Refusal {
     NoUsableHomebrew,
     /// The dry run of Homebrew lists a formula other than tmux and the ones it still misses.
     HomebrewScope,
+    /// Homebrew's prefix or cache lacks directories its own pre-install check would create, so a
+    /// dry run would change the host before approval and is not run.
+    HomebrewPrefix,
     /// Herdr Core has no package-manager source.
     HerdrUnsupported,
     /// Not root, and `sudo -n` does not run without a password.
@@ -217,6 +220,7 @@ impl Refusal {
             Self::AmbiguousManager => "ambiguous-manager",
             Self::NoUsableHomebrew => "no-usable-homebrew",
             Self::HomebrewScope => "homebrew-scope",
+            Self::HomebrewPrefix => "homebrew-prefix",
             Self::HerdrUnsupported => "herdr-unsupported",
             Self::NeedsRoot => "needs-root",
             Self::ManagedOutside => "managed-outside",
@@ -249,6 +253,9 @@ impl Refusal {
                 "Homebrew is not usable here: it is missing, its prefix is not writable by this account, or the account is root."
             }
             Self::HomebrewScope => "Homebrew would change other packages.",
+            Self::HomebrewPrefix => {
+                "Homebrew's prefix or cache is missing directories that its install check would create, so Tauminus does not run it. Run brew doctor, or install tmux with Homebrew yourself."
+            }
             Self::HerdrUnsupported => "Herdr Core has no package-manager source to install from.",
             Self::NeedsRoot => {
                 "Installing needs root, and sudo asks for a password. Run the command in a terminal tab."
@@ -287,6 +294,7 @@ impl Refusal {
                 | Self::AmbiguousManager
                 | Self::NoUsableHomebrew
                 | Self::HomebrewScope
+                | Self::HomebrewPrefix
                 | Self::HerdrUnsupported
                 | Self::NeedsRoot
                 | Self::ManagedOutside

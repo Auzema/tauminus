@@ -131,7 +131,20 @@ b=$(command -v brew 2>/dev/null) || b=''
 case "$b" in /*)
   pfx=$("$b" --prefix 2>/dev/null) || pfx=''
   case "$pfx" in /*)
-    if [ -d "$pfx" ] && [ -O "$pfx" ] && [ -w "$pfx" ]; then rec brewprefix "$pfx" yes; else rec brewprefix "$pfx" no; fi;;
+    if [ -d "$pfx" ] && [ -O "$pfx" ] && [ -w "$pfx" ]; then
+      # Homebrew's own preflight check creates the directories it needs when they are missing,
+      # and its cache holds what a dry run downloads. Every one of them must already be there,
+      # or the dry run would change the host before anyone approved anything.
+      state=yes
+      cellar=$("$b" --cellar 2>/dev/null) || cellar=''
+      cache=$("$b" --cache 2>/dev/null) || cache=''
+      for d in "$pfx/bin" "$pfx/etc" "$pfx/include" "$pfx/lib" "$pfx/sbin" "$pfx/share" "$pfx/opt" "$pfx/var/homebrew/linked" "$cellar" "$cache"; do
+        case "$d" in /*) ;; *) state=missing; break;; esac
+        [ -d "$d" ] || {{ state=missing; break; }}
+      done
+      [ "$state" = yes ] && {{ [ -w "$cache" ] || state=missing; }}
+      rec brewprefix "$pfx" "$state"
+    else rec brewprefix "$pfx" no; fi;;
   esac;;
 esac
 if [ "$(id -u)" = 0 ]; then rec sudo none ''
@@ -174,6 +187,8 @@ pub(super) struct Homebrew {
     pub(super) program: String,
     /// The prefix exists, belongs to the account and is writable by it.
     pub(super) usable: bool,
+    /// Every directory Homebrew's pre-install check would create, and its cache, already exist.
+    pub(super) complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,7 +250,7 @@ struct Draft {
     managers: Vec<(PackageManager, String)>,
     brew: Option<String>,
     /// What the read said of the Homebrew prefix: owned and writable by the account.
-    brew_prefix: Option<bool>,
+    brew_prefix: Option<(bool, bool)>,
     sudo: Option<Sudo>,
     tmux: Vec<TmuxCopy>,
 }
@@ -273,9 +288,12 @@ impl Draft {
             }
             "brewprefix" if self.brew_prefix.is_none() => {
                 program_path(a)?;
+                // (usable, complete): owned and writable; and nothing missing that a dry run
+                // would create.
                 self.brew_prefix = Some(match b {
-                    "yes" => true,
-                    "no" => false,
+                    "yes" => (true, true),
+                    "missing" => (true, false),
+                    "no" => (false, false),
                     _ => return None,
                 });
             }
@@ -330,7 +348,8 @@ pub(super) fn parse(bytes: &[u8]) -> Option<HostFacts> {
         managers: draft.managers,
         brew: draft.brew.map(|program| Homebrew {
             program,
-            usable: draft.brew_prefix == Some(true),
+            usable: draft.brew_prefix.is_some_and(|(usable, _)| usable),
+            complete: draft.brew_prefix == Some((true, true)),
         }),
         sudo: draft.sudo?,
         tmux: draft.tmux,
@@ -418,9 +437,11 @@ fn pick_manager(facts: &HostFacts) -> Result<(PackageManager, String), Refusal> 
             (Some(_), Some(_)) => Err(Refusal::AmbiguousManager),
             (Some(port), None) => Ok(port),
             // Homebrew is run by the owner of its prefix and never as root.
-            (None, Some(brew)) if brew.usable && facts.uid != 0 => {
+            (None, Some(brew)) if brew.usable && facts.uid != 0 && brew.complete => {
                 Ok((PackageManager::Brew, brew.program.clone()))
             }
+            // The owner's prefix lacks what a dry run would create: no dry run is run.
+            (None, Some(brew)) if brew.usable && facts.uid != 0 => Err(Refusal::HomebrewPrefix),
             (None, Some(_)) => Err(Refusal::NoUsableHomebrew),
             (None, None) => Err(Refusal::NoMethod),
         },
@@ -433,6 +454,11 @@ pub(super) fn manual_for(facts: &HostFacts) -> Option<&'static str> {
     pick_manager(facts)
         .ok()
         .map(|(manager, _)| manager.manual())
+        // Homebrew that cannot be used or run here still names how to install with it.
+        .or_else(|| {
+            (facts.os == Os::Darwin && facts.brew.is_some())
+                .then_some(PackageManager::Brew.manual())
+        })
 }
 
 /// What Homebrew's dry run said it would do.
@@ -748,7 +774,8 @@ mod tests {
             parsed.brew,
             Some(Homebrew {
                 program: "/home/linuxbrew/.linuxbrew/bin/brew".into(),
-                usable: false
+                usable: false,
+                complete: false,
             })
         );
         assert_eq!(parsed.sudo, Sudo::Passwordless);
@@ -881,6 +908,7 @@ mod tests {
             Some(Homebrew {
                 program: "/opt/homebrew/bin/brew".into(),
                 usable,
+                complete: usable,
             })
         };
         let mut host = facts(Os::Darwin, 501, Sudo::NeedsPassword, &[]);
@@ -900,6 +928,17 @@ mod tests {
             decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
             Refusal::NoUsableHomebrew
         );
+        // The owner's prefix lacks what Homebrew's own pre-install check would create: refused
+        // before any dry run, with its own reason.
+        host.brew = Some(Homebrew {
+            program: "/opt/homebrew/bin/brew".into(),
+            usable: true,
+            complete: false,
+        });
+        assert_eq!(
+            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
+            Refusal::HomebrewPrefix
+        );
         host.brew = brew(true);
         host.uid = 0;
         assert_eq!(
@@ -915,13 +954,59 @@ mod tests {
         );
     }
 
+    /// A Homebrew prefix in the sandbox with `dirs` made, and a `brew` stub that answers the three
+    /// read-only questions the facts script asks.
+    #[cfg(unix)]
+    fn brew_prefix(name: &str, make: &[&str], cache: bool) -> (Sandbox, std::path::PathBuf) {
+        let b = Sandbox::new(name);
+        let prefix = b.dir.join("prefix");
+        let cache_dir = b.dir.join("cache");
+        std::fs::create_dir_all(&prefix).unwrap();
+        for dir in make {
+            std::fs::create_dir_all(prefix.join(dir)).unwrap();
+        }
+        if cache {
+            std::fs::create_dir_all(&cache_dir).unwrap();
+        }
+        b.stub(
+            "brew",
+            &format!(
+                "case \"$1\" in --prefix) echo {p};; --cellar) echo {p}/Cellar;; --cache) echo {c};; esac",
+                p = prefix.display(),
+                c = cache_dir.display()
+            ),
+        );
+        (b, prefix)
+    }
+
+    /// Every directory Homebrew 7.0.19's pre-install check creates (`Keg.must_exist_directories`).
+    #[cfg(unix)]
+    const BREW_DIRS: [&str; 9] = [
+        "bin",
+        "etc",
+        "include",
+        "lib",
+        "sbin",
+        "share",
+        "opt",
+        "var/homebrew/linked",
+        "Cellar",
+    ];
+
+    #[cfg(unix)]
+    fn brew_facts(b: &Sandbox) -> Homebrew {
+        let output = b.run(&sandboxed(&script()));
+        parse(output.as_bytes())
+            .unwrap_or_else(|| panic!("{output:?}"))
+            .brew
+            .expect("brew was found")
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_read_says_whether_the_account_owns_and_can_write_the_homebrew_prefix() {
         for (owned, want) in [(true, true), (false, false)] {
-            let b = Sandbox::new(&format!("brew-{owned}"));
-            let prefix = b.dir.join("prefix");
-            std::fs::create_dir_all(&prefix).unwrap();
+            let (b, prefix) = brew_prefix(&format!("brew-{owned}"), &BREW_DIRS, true);
             if !owned {
                 // Not writable: the account cannot install there.
                 std::fs::set_permissions(
@@ -930,13 +1015,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            b.stub(
-                "brew",
-                &format!("case \"$1\" in --prefix) echo {};; esac", prefix.display()),
-            );
-            let output = b.run(&sandboxed(&script()));
-            let facts = parse(output.as_bytes()).unwrap_or_else(|| panic!("{output:?}"));
-            let brew = facts.brew.expect("brew was found");
+            let brew = brew_facts(&b);
             assert!(brew.program.ends_with("/bin/brew"));
             // A directory made read-only is still writable to root, so the check follows `-w`.
             let root = b.run("id -u").trim() == "0";
@@ -945,6 +1024,30 @@ mod tests {
             std::fs::set_permissions(&prefix, std::os::unix::fs::PermissionsExt::from_mode(0o755))
                 .unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_prefix_or_cache_missing_a_directory_the_install_check_would_create_is_not_complete() {
+        // Complete: every directory is there, and the cache.
+        let (b, _) = brew_prefix("brew-complete", &BREW_DIRS, true);
+        let brew = brew_facts(&b);
+        assert!(brew.usable && brew.complete);
+        // Each directory missing in turn, and the cache missing: the prefix is usable and
+        // incomplete, so no dry run is allowed to run.
+        for missing in BREW_DIRS {
+            let rest: Vec<&str> = BREW_DIRS.into_iter().filter(|d| *d != missing).collect();
+            let (b, _) = brew_prefix(
+                &format!("brew-no-{}", missing.replace('/', "-")),
+                &rest,
+                true,
+            );
+            let brew = brew_facts(&b);
+            assert!(brew.usable && !brew.complete, "{missing} is missing");
+        }
+        let (b, _) = brew_prefix("brew-no-cache", &BREW_DIRS, false);
+        let brew = brew_facts(&b);
+        assert!(brew.usable && !brew.complete, "the cache is missing");
     }
 
     #[test]
@@ -1396,6 +1499,18 @@ mod tests {
         // A warning before the plan is not part of it.
         let warned = "Warning: something\n==> Would install 1 formula:\ntmux 3.5a\n";
         assert_eq!(parse_dry_run(warned.as_bytes()), names(&["tmux"]));
+    }
+
+    #[test]
+    fn the_periodic_cleanup_output_of_homebrew_is_never_read_as_a_scope() {
+        // What 7.0.19 prints when a cleanup is due (`Cleanup.periodic_clean!` in dry-run mode):
+        // HOMEBREW_NO_INSTALL_CLEANUP keeps it from being printed, and if it ever is, the reader
+        // refuses it instead of ignoring text it does not know.
+        let due = "==> Would install 1 formula:\ntmux 3.5a\n\
+            ==> Would run `brew cleanup` which has not been run in the last 30 days\n\
+            Disable this behaviour by setting `HOMEBREW_NO_INSTALL_CLEANUP=1`.\n\
+            Hide these hints with `HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).\n";
+        assert_eq!(parse_dry_run(due.as_bytes()), DryRun::Other);
     }
 
     #[test]
