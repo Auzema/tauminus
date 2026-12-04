@@ -680,6 +680,10 @@ fn plan_view(plan: &InstallPlan) -> PlanView {
             format!("{} (uid {})", plan.user, plan.uid),
             "Runs through sudo -n, which needs no password for this account.".to_owned(),
         ),
+        Privilege::Owner => (
+            format!("{} (uid {})", plan.user, plan.uid),
+            "Runs as the owner of the Homebrew prefix, never as root.".to_owned(),
+        ),
     };
     PlanView {
         id: plan.id.to_string(),

@@ -166,7 +166,7 @@ impl Host {
         if script == facts::script() {
             return Seen::Facts;
         }
-        if script == facts::idle_script() {
+        if script == facts::idle_script(true) || script == facts::idle_script(false) {
             return Seen::Idle;
         }
         if script == commands::STEP_SCRIPT {
