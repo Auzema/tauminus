@@ -58,6 +58,10 @@ export interface SettingsMountProps {
   shortcuts?: ShortcutsSetup;
   /** The inventory client for the Terminal group. */
   preflight?: PreflightClient | undefined;
+  /** Open in Host tools in Host scope. */
+  onOpenHostTools?: ((host: string) => void) | undefined;
+  /** Shows a toast. */
+  notify?: ((text: string) => void) | undefined;
 }
 
 /** The one place the dialog is mounted. Renders nothing while Settings is closed. */
@@ -68,6 +72,8 @@ export function SettingsMount({
   onChange,
   shortcuts,
   preflight,
+  onOpenHostTools,
+  notify,
 }: SettingsMountProps) {
   const request = useSyncExternalStore(controller.subscribe, () => controller.request);
   if (!request) return null;
@@ -80,6 +86,8 @@ export function SettingsMount({
       onClose={() => controller.close()}
       shortcuts={shortcuts}
       preflight={preflight}
+      onOpenHostTools={onOpenHostTools}
+      notify={notify}
       {...(onChange ? { onChange } : {})}
     />
   );

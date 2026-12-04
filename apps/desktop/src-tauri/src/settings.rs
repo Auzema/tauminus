@@ -556,4 +556,65 @@ mod tests {
             ErrorCode::Stale
         );
     }
+
+    /// The webview's fake settings (`fake-settings.ts`) must hold the same
+    /// definition as the registry for every Terminal and Connections setting,
+    /// so a test that passes against the fake means what it says.
+    #[test]
+    fn the_fake_registry_matches_the_terminal_and_connection_definitions() {
+        use tauminus_domain::settings::{DefaultValue, Registry};
+        let fake: String = include_str!("../../src/ipc/fake-settings.ts")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let quoted = |t: &str| format!("\"{t}\"");
+        let registry = Registry::builtin();
+        let mut checked = 0;
+        for def in registry
+            .definitions()
+            .filter(|d| d.group == "terminal" || d.group == "connections")
+        {
+            let kind = match def.kind {
+                Kind::Bool => "{type:\"bool\"}".to_owned(),
+                Kind::Int { min, max } => format!("{{type:\"int\",min:{min},max:{max}}}"),
+                Kind::Choice(options) => format!(
+                    "{{type:\"choice\",options:[{}]}}",
+                    options
+                        .iter()
+                        .map(|o| quoted(o))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                Kind::Text { max, .. } => format!("{{type:\"text\",max:{max}}}"),
+            };
+            let default = match def.default {
+                DefaultValue::Bool(b) => b.to_string(),
+                DefaultValue::Int(i) => i.to_string(),
+                DefaultValue::Text(t) => quoted(t),
+            };
+            let apply = match def.apply {
+                ApplyMode::Now => "now",
+                ApplyMode::Apply => "apply",
+                ApplyMode::NewSessions => "newSessions",
+                ApplyMode::Reconnect => "reconnect",
+                ApplyMode::Restart => "restart",
+            };
+            let expected = format!(
+                "id:{id},group:{group},kind:{kind},default:{default},apply:{apply},host:{host},device:{device},",
+                id = quoted(def.id),
+                group = quoted(def.group),
+                apply = quoted(apply),
+                host = def.host,
+                device = def.device,
+            );
+            let expected: String = expected.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(
+                fake.contains(&expected),
+                "fake-settings.ts differs for {}: {expected}",
+                def.id
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 17);
+    }
 }

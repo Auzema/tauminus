@@ -723,6 +723,9 @@ export class AppShell {
   readonly #toastListeners = new Set<(message: string) => void>();
   /** Toast messages raised before a view listened. */
   readonly #toastsHeld: string[] = [];
+  readonly #toolsListeners = new Set<(host: string) => void>();
+  /** The host of an Open in Host tools no panel was listening for yet. */
+  #toolsHeld: string | undefined;
   /** The room the panes of the shown tab have, once a tab has been drawn. */
   #workArea: { width: number; height: number } | undefined;
   #stopScheme: (() => void) | undefined;
@@ -2477,6 +2480,35 @@ export class AppShell {
     });
   }
 
+  /**
+   * Open in Host tools: closes Settings, shows the tree and asks its panel
+   * for the editor of saved host `id`, where every field of the host is set
+   * (the character set among them).
+   */
+  openHostTools(id: string): void {
+    this.settings.controller.close();
+    this.showTree();
+    if (this.#toolsListeners.size === 0) {
+      // The tree is not mounted yet: its panel takes the request when it listens.
+      this.#toolsHeld = id;
+      return;
+    }
+    for (const listener of this.#toolsListeners) listener(id);
+  }
+
+  /** Calls `listener` with the host each Open in Host tools names, a held one first. */
+  onHostTools = (listener: (host: string) => void): (() => void) => {
+    this.#toolsListeners.add(listener);
+    if (this.#toolsHeld !== undefined) {
+      const held = this.#toolsHeld;
+      this.#toolsHeld = undefined;
+      listener(held);
+    }
+    return () => {
+      this.#toolsListeners.delete(listener);
+    };
+  };
+
   /** The editor that `addHost` opened closed. */
   addHostDone(): void {
     if (!this.#state.addingHost) return;
@@ -2604,6 +2636,11 @@ export class AppShell {
       return;
     }
     for (const listener of this.#toastListeners) listener(message);
+  }
+
+  /** Shows `message` in the app-wide toast, as Settings does for a choice it saved. */
+  toast(message: string): void {
+    this.#toast(message);
   }
 
   /** Calls `listener` with each workspace message for the toast, held ones first. */

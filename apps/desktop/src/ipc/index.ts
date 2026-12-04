@@ -54,6 +54,7 @@ export {
 } from "./hosts.ts";
 export { type TextClipboard, tauriClipboard } from "./clipboard.ts";
 export {
+  type HostOverrides,
   type LegacyEntryInput,
   type LegacyReportView,
   type SettingValue,

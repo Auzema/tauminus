@@ -132,7 +132,7 @@ export function SettingRow({
           {pending !== undefined ? <span className="tm-set-pending">Not applied yet</span> : null}
           {missing ? (
             <span className="tm-set-warn">
-              Not installed on this device. Showing {FONT_FALLBACK}.
+              Not installed on this device. Showing {entry.fontFallback ?? FONT_FALLBACK}.
             </span>
           ) : null}
         </p>
