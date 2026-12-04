@@ -1,0 +1,262 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The log of one install run: bounded, sanitized, and never raw.
+//!
+//! Output reaches [`LogRing`] chunk by chunk. Nothing is held beyond one pending line of
+//! [`PENDING`] bytes before it is cut into a sanitized line, and the lines kept never exceed
+//! [`LOG_CAP`] bytes in all, whatever the exit status and however much the host prints. Only
+//! sanitized text exists: escape sequences, control characters and bidirectional or
+//! zero-width marks never survive, and no line is longer than [`LINE_CAP`] characters.
+
+use std::collections::VecDeque;
+
+/// The log a run keeps, in bytes of sanitized text (ADR 0043: the last 1 MiB).
+pub const LOG_CAP: usize = 1024 * 1024;
+/// Characters of one line.
+pub const LINE_CAP: usize = 1000;
+/// Bytes of an unfinished line held while waiting for its end. A longer line is cut here.
+const PENDING: usize = 4096;
+/// What the status view carries of the log: the tail of it.
+pub const VIEW_CAP: usize = 64 * 1024;
+
+#[derive(Debug, Default)]
+pub(super) struct LogRing {
+    lines: VecDeque<String>,
+    bytes: usize,
+    pending: Vec<u8>,
+    cut: bool,
+}
+
+/// Characters that reorder or hide text: bidirectional controls and zero-width marks.
+fn hides_text(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{061c}')
+}
+
+/// One line as text a view may show. A carriage return overwrites what came before it, as in a
+/// terminal, so a progress bar leaves its last state.
+fn sanitize(raw: &[u8]) -> String {
+    let raw = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+    let text = String::from_utf8_lossy(raw);
+    let shown = text
+        .rsplit('\r')
+        .find(|part| !part.is_empty())
+        .unwrap_or("");
+    let mut out = String::new();
+    let mut count = 0;
+    let mut chars = shown.chars().peekable();
+    while let Some(c) = chars.next() {
+        let kept = match c {
+            '\u{1b}' => {
+                skip_escape(&mut chars);
+                None
+            }
+            '\t' => Some(' '),
+            c if c.is_control() || hides_text(c) => None,
+            c => Some(c),
+        };
+        if let Some(c) = kept {
+            if count == LINE_CAP {
+                out.push_str("...");
+                break;
+            }
+            out.push(c);
+            count += 1;
+        }
+    }
+    out
+}
+
+/// Drops the rest of an escape sequence: CSI up to its final byte, OSC up to BEL or ST, and
+/// any other two-character sequence.
+fn skip_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.next() {
+        Some('[') => {
+            for c in chars.by_ref() {
+                if ('\u{40}'..='\u{7e}').contains(&c) {
+                    break;
+                }
+            }
+        }
+        Some(']') => {
+            while let Some(c) = chars.next() {
+                if c == '\u{7}' {
+                    break;
+                }
+                if c == '\u{1b}' {
+                    chars.next();
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl LogRing {
+    /// Takes output as it arrives and returns the lines it completed, sanitized.
+    pub(super) fn push(&mut self, mut bytes: &[u8]) -> Vec<String> {
+        let mut done = Vec::new();
+        while !bytes.is_empty() {
+            let room = PENDING - self.pending.len();
+            let end = bytes
+                .iter()
+                .take(room)
+                .position(|b| *b == b'\n')
+                .map_or(room.min(bytes.len()), |i| i + 1);
+            let (head, rest) = bytes.split_at(end);
+            self.pending.extend_from_slice(head);
+            bytes = rest;
+            if self.pending.last() == Some(&b'\n') || self.pending.len() >= PENDING {
+                let line = sanitize(&std::mem::take(&mut self.pending));
+                self.keep(line.clone());
+                done.push(line);
+            }
+        }
+        done
+    }
+
+    /// Ends the last, unfinished line.
+    pub(super) fn finish(&mut self) -> Option<String> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let line = sanitize(&std::mem::take(&mut self.pending));
+        self.keep(line.clone());
+        Some(line)
+    }
+
+    /// A line written by the app itself (a step header), sanitized like any other.
+    pub(super) fn note(&mut self, text: &str) -> String {
+        let line = sanitize(text.as_bytes());
+        self.keep(line.clone());
+        line
+    }
+
+    fn keep(&mut self, line: String) {
+        self.bytes += line.len() + 1;
+        self.lines.push_back(line);
+        while self.bytes > LOG_CAP {
+            let Some(old) = self.lines.pop_front() else {
+                break;
+            };
+            self.bytes -= old.len() + 1;
+            self.cut = true;
+        }
+    }
+
+    /// Bytes of sanitized text held.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn len(&self) -> usize {
+        self.bytes
+    }
+
+    /// Whether the start of the log was dropped to stay in the cap.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn cut(&self) -> bool {
+        self.cut
+    }
+
+    /// The tail of the log, at most `cap` bytes, from a line start.
+    #[must_use]
+    pub(super) fn tail(&self, cap: usize) -> (String, bool) {
+        let mut taken = 0;
+        let mut first = self.lines.len();
+        for (i, line) in self.lines.iter().enumerate().rev() {
+            if taken + line.len() + 1 > cap {
+                break;
+            }
+            taken += line.len() + 1;
+            first = i;
+        }
+        let mut text = String::with_capacity(taken);
+        for line in self.lines.iter().skip(first) {
+            text.push_str(line);
+            text.push('\n');
+        }
+        (text, self.cut || first > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(ring: &LogRing) -> Vec<String> {
+        ring.tail(usize::MAX).0.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn escape_sequences_controls_and_bidi_marks_never_survive() {
+        let mut ring = LogRing::default();
+        let hostile =
+            "\u{1b}[31mred\u{1b}[0m \u{1b}]0;title\u{7}ok \u{202e}evil\u{200b}\u{7} \u{0}x\ty\n";
+        let done = ring.push(hostile.as_bytes());
+        assert_eq!(done, vec!["red ok evil x y".to_owned()]);
+        assert!(
+            lines(&ring)
+                .iter()
+                .all(|l| !l.chars().any(char::is_control))
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_keeps_the_last_state_of_a_progress_line() {
+        let mut ring = LogRing::default();
+        let done = ring.push(b"10%\r50%\r100%\r\n");
+        assert_eq!(done, vec!["100%".to_owned()]);
+        let done = ring.push(b"plain\r\n");
+        assert_eq!(done, vec!["plain".to_owned()]);
+    }
+
+    #[test]
+    fn a_ten_kilobyte_line_is_cut_before_it_exists_in_memory() {
+        let mut ring = LogRing::default();
+        let long = vec![b'a'; 10 * 1024];
+        let done = ring.push(&long);
+        // Cut into pieces of at most PENDING bytes, each shown at most LINE_CAP characters.
+        assert!(done.len() >= 2);
+        assert!(done.iter().all(|l| l.chars().count() <= LINE_CAP + 3));
+        assert!(ring.pending.len() <= PENDING);
+    }
+
+    #[test]
+    fn invalid_utf8_becomes_replacement_characters() {
+        let mut ring = LogRing::default();
+        let done = ring.push(b"ok \xff\xfe end\n");
+        assert_eq!(done, vec!["ok \u{fffd}\u{fffd} end".to_owned()]);
+    }
+
+    #[test]
+    fn the_log_keeps_the_last_mebibyte_and_marks_the_cut() {
+        let mut ring = LogRing::default();
+        let chunk = format!("{}\n", "x".repeat(99));
+        let total = 3 * LOG_CAP / chunk.len();
+        for i in 0..total {
+            ring.push(chunk.as_bytes());
+            assert!(ring.len() <= LOG_CAP, "grew past the cap at line {i}");
+        }
+        ring.push(b"the last line\n");
+        assert!(ring.cut());
+        assert!(ring.len() <= LOG_CAP);
+        assert_eq!(
+            lines(&ring).last().map(String::as_str),
+            Some("the last line")
+        );
+        let (view, cut) = ring.tail(VIEW_CAP);
+        assert!(view.len() <= VIEW_CAP && cut);
+    }
+
+    #[test]
+    fn the_tail_starts_at_a_line_and_an_unfinished_line_ends_at_finish() {
+        let mut ring = LogRing::default();
+        ring.push(b"one\ntwo\nthr");
+        assert_eq!(lines(&ring), ["one", "two"]);
+        assert_eq!(ring.finish().as_deref(), Some("thr"));
+        assert_eq!(ring.tail(5), ("thr\n".to_owned(), true));
+        assert_eq!(ring.finish(), None);
+    }
+}

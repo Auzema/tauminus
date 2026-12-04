@@ -1,0 +1,389 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The install flow against a scripted host: facts, steps and probe groups answer from tables,
+//! and every request is recorded.
+
+use super::*;
+use crate::ports::{ExecRequest, ExecSink, HostExec};
+use crate::preflight::{HostBindings, InventoryStore};
+use crate::state::StateError;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use tauminus_domain::HostId;
+use tokio::sync::Notify;
+
+mod flow;
+mod orders;
+mod runs;
+
+const FACTS_APT_USER: &str =
+    "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tyes\t\n";
+const TMUX_34: &str = "found\ttmux\t/usr/bin/tmux\ttmux 3.4\u{1f}0\u{1f}\tunknown\tno\n";
+
+/// What a scripted step does.
+#[derive(Clone)]
+enum Reply {
+    Exit(i32, &'static str),
+    /// This many bytes of output in chunks, then this exit code.
+    Big(usize, i32),
+    Lost,
+    Hang,
+    /// Waits for the gate, then exits 0.
+    Gate(Arc<Notify>),
+    SpawnFails,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seen {
+    Facts,
+    Probe(String),
+    Step(Vec<String>),
+}
+
+type StepTable = Arc<dyn Fn(&[String]) -> Reply + Send + Sync>;
+
+struct Host {
+    facts: Mutex<String>,
+    runtimes: Mutex<Result<String, ExecError>>,
+    steps: Mutex<StepTable>,
+    seen: Mutex<Vec<Seen>>,
+    requests: Mutex<Vec<ExecRequest>>,
+}
+
+impl Host {
+    fn new(facts: &str) -> Arc<Self> {
+        Arc::new(Self {
+            facts: Mutex::new(facts.to_owned()),
+            runtimes: Mutex::new(Ok(String::new())),
+            steps: Mutex::new(Arc::new(|_| Reply::Exit(0, "ok\n"))),
+            seen: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn set_facts(&self, facts: &str) {
+        *locked(&self.facts) = facts.to_owned();
+    }
+
+    fn set_runtimes(&self, reply: Result<&str, ExecError>) {
+        *locked(&self.runtimes) = reply.map(str::to_owned);
+    }
+
+    fn on_step(&self, table: impl Fn(&[String]) -> Reply + Send + Sync + 'static) {
+        *locked(&self.steps) = Arc::new(table);
+    }
+
+    fn steps_run(&self) -> Vec<Vec<String>> {
+        locked(&self.seen)
+            .iter()
+            .filter_map(|s| match s {
+                Seen::Step(words) => Some(words.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn probes_run(&self) -> usize {
+        locked(&self.seen)
+            .iter()
+            .filter(|s| matches!(s, Seen::Probe(_)))
+            .count()
+    }
+
+    fn group_output(&self, group: &str) -> Result<String, ExecError> {
+        match group {
+            "os" => Ok("found\tLinux\tx86_64\t6.12\tunknown\tno\n".to_owned()),
+            "access" => Ok("found\tdeploy\t1000\t\tunknown\tno\n".to_owned()),
+            "runtimes" => locked(&self.runtimes).clone(),
+            _ => Ok(String::new()),
+        }
+    }
+
+    fn classify(request: &ExecRequest) -> Seen {
+        let script = request.argv.get(2).map_or("", String::as_str);
+        if script == facts::script() {
+            return Seen::Facts;
+        }
+        if script == commands::STEP_SCRIPT {
+            return Seen::Step(request.argv[4..].to_vec());
+        }
+        for group in crate::preflight::probe_groups() {
+            if crate::preflight::probe_argv(OsFamily::Posix, group, None).get(2)
+                == Some(&script.to_owned())
+            {
+                return Seen::Probe(group.to_owned());
+            }
+        }
+        panic!("a request no test expects: {:?}", request.argv);
+    }
+
+    async fn answer(
+        &self,
+        request: ExecRequest,
+        sink: Option<ExecSink<'_>>,
+    ) -> Result<ExecOutput, ExecError> {
+        let seen = Self::classify(&request);
+        locked(&self.seen).push(seen.clone());
+        locked(&self.requests).push(request);
+        let done = |code: i32, text: &str| ExecOutput {
+            code: Some(code),
+            stdout: if sink.is_some() {
+                Vec::new()
+            } else {
+                text.as_bytes().to_vec()
+            },
+            truncated: false,
+        };
+        let emit = |text: &[u8]| {
+            if let Some(sink) = sink {
+                sink(text);
+            }
+        };
+        match seen {
+            Seen::Facts => Ok(done(0, &locked(&self.facts).clone())),
+            Seen::Probe(group) => self.group_output(&group).map(|text| done(0, &text)),
+            Seen::Step(words) => {
+                let table = Arc::clone(&locked(&self.steps));
+                match table(&words) {
+                    Reply::Exit(code, text) => {
+                        emit(text.as_bytes());
+                        Ok(done(code, text))
+                    }
+                    Reply::Big(total, code) => {
+                        emit(b"sudo: a password is required\n");
+                        let chunk = vec![b'z'; 8191];
+                        let mut sent = 0;
+                        while sent < total {
+                            emit(&chunk);
+                            emit(b"\n");
+                            sent += chunk.len() + 1;
+                        }
+                        Ok(done(code, ""))
+                    }
+                    Reply::Lost => Err(ExecError::Unreachable("gone".into())),
+                    Reply::Hang => std::future::pending().await,
+                    Reply::Gate(gate) => {
+                        gate.notified().await;
+                        Ok(done(0, "done\n"))
+                    }
+                    Reply::SpawnFails => Err(ExecError::Spawn("no such program".into())),
+                }
+            }
+        }
+    }
+}
+
+impl HostExec for Host {
+    fn run<'a>(
+        &'a self,
+        _: &'a HostRef,
+        request: ExecRequest,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        Box::pin(self.answer(request, None))
+    }
+
+    fn run_streaming<'a>(
+        &'a self,
+        _: &'a HostRef,
+        request: ExecRequest,
+        sink: ExecSink<'a>,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        Box::pin(self.answer(request, Some(sink)))
+    }
+}
+
+struct Leases {
+    host: Arc<Host>,
+    binding: Mutex<Binding>,
+    live: AtomicBool,
+    family: Mutex<OsFamily>,
+    taken: AtomicUsize,
+}
+
+impl InstallLeases for Leases {
+    fn lease<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<InstallLease, Refusal>> {
+        Box::pin(async {
+            self.taken.fetch_add(1, Ordering::SeqCst);
+            if !self.live.load(Ordering::SeqCst) {
+                return Err(Refusal::NoLiveLink);
+            }
+            Ok(InstallLease {
+                exec: Arc::clone(&self.host) as Arc<dyn HostExec>,
+                family: *locked(&self.family),
+                binding: locked(&self.binding).clone(),
+            })
+        })
+    }
+}
+
+struct Guard {
+    read: Mutex<Result<GuardRead, ()>>,
+    hang: AtomicBool,
+}
+
+impl InstallGuard for Guard {
+    fn read<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<GuardRead, ()>> {
+        Box::pin(async {
+            if self.hang.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            locked(&self.read).clone()
+        })
+    }
+}
+
+struct TestClock(AtomicU64);
+
+impl Clock for TestClock {
+    fn unix_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Default)]
+struct Memory(Mutex<HostInventory>);
+
+impl InventoryStore for Memory {
+    fn get<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<HostInventory, StateError>> {
+        Box::pin(async { Ok(locked(&self.0).clone()) })
+    }
+    fn put<'a>(
+        &'a self,
+        _: &'a HostRef,
+        inventory: &'a HostInventory,
+        _: i64,
+    ) -> BoxFuture<'a, Result<(), StateError>> {
+        Box::pin(async move {
+            *locked(&self.0) = inventory.clone();
+            Ok(())
+        })
+    }
+}
+
+struct Bind(Mutex<Option<String>>);
+
+impl HostBindings for Bind {
+    fn current<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async { Ok(locked(&self.0).clone()) })
+    }
+}
+
+#[derive(Default)]
+struct Recorder {
+    steps: Mutex<Vec<String>>,
+    lines: Mutex<Vec<String>>,
+}
+
+impl InstallEvents for Recorder {
+    fn step(&self, index: usize, total: usize, command: &str) {
+        locked(&self.steps).push(format!("{index}/{total} {command}"));
+    }
+    fn log(&self, line: &str) {
+        locked(&self.lines).push(line.to_owned());
+    }
+}
+
+struct Rig {
+    installs: Arc<HostInstalls>,
+    host: Arc<Host>,
+    leases: Arc<Leases>,
+    guard: Arc<Guard>,
+    clock: Arc<TestClock>,
+    preflight: Arc<Preflight>,
+    store: Arc<Memory>,
+    bind: Arc<Bind>,
+    events: Arc<Recorder>,
+    web: HostRef,
+}
+
+fn guard_off() -> GuardRead {
+    GuardRead {
+        label: "web".into(),
+        confirm_name: None,
+        revision: 1,
+    }
+}
+
+fn rig(facts: &str) -> Rig {
+    let host = Host::new(facts);
+    let leases = Arc::new(Leases {
+        host: Arc::clone(&host),
+        binding: Mutex::new(Some("b1".into())),
+        live: AtomicBool::new(true),
+        family: Mutex::new(OsFamily::Posix),
+        taken: AtomicUsize::new(0),
+    });
+    let guard = Arc::new(Guard {
+        read: Mutex::new(Ok(guard_off())),
+        hang: AtomicBool::new(false),
+    });
+    let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
+    let store = Arc::new(Memory::default());
+    let bind = Arc::new(Bind(Mutex::new(Some("b1".into()))));
+    let preflight = Arc::new(Preflight::new(
+        Arc::clone(&host) as Arc<dyn HostExec>,
+        Arc::clone(&store) as Arc<dyn InventoryStore>,
+        Arc::clone(&bind) as Arc<dyn HostBindings>,
+    ));
+    let installs = Arc::new(HostInstalls::new(
+        Arc::clone(&leases) as Arc<dyn InstallLeases>,
+        Arc::clone(&guard) as Arc<dyn InstallGuard>,
+        Arc::clone(&preflight),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    ));
+    Rig {
+        installs,
+        host,
+        leases,
+        guard,
+        clock,
+        preflight,
+        store,
+        bind,
+        events: Arc::default(),
+        web: HostRef::Saved(HostId::parse("web").unwrap()),
+    }
+}
+
+impl Rig {
+    /// The inventory a person has after Check environment, with no tmux.
+    async fn checked(self) -> Self {
+        self.rescan().await;
+        self
+    }
+
+    async fn rescan(&self) {
+        let now = i64::try_from(self.clock.unix_ms()).unwrap();
+        self.preflight
+            .run_with(
+                &self.web,
+                OsFamily::Posix,
+                now,
+                Some("b1".into()),
+                &*self.host,
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn plan(&self) -> Result<PlanView, Refused> {
+        self.installs.plan(&self.web, InstallRuntime::Tmux).await
+    }
+
+    async fn run(&self, id: &str) -> Result<StatusView, Refusal> {
+        self.installs.run(&self.web, id, None, &*self.events).await
+    }
+
+    /// Plans and runs to the end.
+    async fn install(&self) -> StatusView {
+        let plan = self.plan().await.unwrap();
+        self.run(&plan.id).await.unwrap()
+    }
+
+    fn tmux_in_inventory(&self) -> Option<String> {
+        locked(&self.store.0)
+            .probe("runtimes")
+            .and_then(|p| p.data.iter().find(|d| d.name == "tmux"))
+            .and_then(|d| d.version.clone())
+    }
+}

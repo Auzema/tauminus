@@ -1,0 +1,372 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+/// Lets spawned tasks run until they wait on something.
+async fn settle() {
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn guarded(revision: u64) -> GuardRead {
+    GuardRead {
+        label: "prod-db".into(),
+        confirm_name: Some("prod-db".into()),
+        revision,
+    }
+}
+
+fn outcome_of(status: &StatusView) -> Outcome {
+    status
+        .outcome
+        .as_ref()
+        .expect("an ended install")
+        .outcome
+        .clone()
+}
+
+impl Rig {
+    fn spawn(
+        &self,
+        id: &str,
+        typed: Option<&str>,
+    ) -> tokio::task::JoinHandle<Result<StatusView, Refusal>> {
+        let installs = Arc::clone(&self.installs);
+        let events = Arc::clone(&self.events);
+        let web = self.web.clone();
+        let id = id.to_owned();
+        let typed = typed.map(str::to_owned);
+        tokio::spawn(async move { installs.run(&web, &id, typed.as_deref(), &*events).await })
+    }
+}
+
+#[tokio::test]
+async fn a_guarded_host_runs_only_with_its_own_name_typed_and_a_wrong_name_burns_nothing() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.guard.read) = Ok(guarded(1));
+    let plan = r.plan().await.unwrap();
+    assert_eq!(plan.confirm_name.as_deref(), Some("prod-db"));
+    for typed in [
+        None,
+        Some(""),
+        Some("prod"),
+        Some("PROD-DB"),
+        Some("prod-db2"),
+    ] {
+        let refused = r
+            .installs
+            .run(&r.web, &plan.id, typed, &*r.events)
+            .await
+            .unwrap_err();
+        assert_eq!(refused, Refusal::NameMismatch, "{typed:?}");
+    }
+    assert_eq!(r.host.steps_run().len(), 0);
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Offered);
+    r.host.set_runtimes(Ok(TMUX_34));
+    let status = r
+        .installs
+        .run(&r.web, &plan.id, Some(" prod-db "), &*r.events)
+        .await
+        .unwrap();
+    assert!(status.ready);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_guard_that_fails_or_times_out_denies() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.guard.read) = Err(());
+    assert_eq!(
+        r.plan().await.unwrap_err().refusal,
+        Refusal::GuardUnavailable
+    );
+    r.guard.hang.store(true, Ordering::SeqCst);
+    assert_eq!(
+        r.plan().await.unwrap_err().refusal,
+        Refusal::GuardUnavailable
+    );
+    assert_eq!(r.host.steps_run().len(), 0);
+    assert_eq!(
+        r.host.probes_run(),
+        8,
+        "only the seeding check ran, never the facts read"
+    );
+    // The guard fails after the plan: the claim recomputes and runs nothing.
+    r.guard.hang.store(false, Ordering::SeqCst);
+    *locked(&r.guard.read) = Ok(guard_off());
+    let plan = r.plan().await.unwrap();
+    *locked(&r.guard.read) = Err(());
+    let status = r.run(&plan.id).await.unwrap();
+    assert_eq!(outcome_of(&status), Outcome::Rejected(Difference::Host));
+    assert_eq!(r.host.steps_run().len(), 0);
+}
+
+#[tokio::test]
+async fn an_approval_is_claimed_once_even_from_two_windows_at_once() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let gate = Arc::new(Notify::new());
+    let held = Arc::clone(&gate);
+    r.host.on_step(move |_| Reply::Gate(Arc::clone(&held)));
+    let plan = r.plan().await.unwrap();
+    let first = r.spawn(&plan.id, None);
+    let second = r.spawn(&plan.id, None);
+    settle().await;
+    assert_eq!(second.await.unwrap().unwrap_err(), Refusal::PlanGone);
+    for _ in 0..3 {
+        gate.notify_one();
+        settle().await;
+    }
+    r.host.set_runtimes(Ok(TMUX_34));
+    assert!(first.await.unwrap().is_ok());
+    // Every command ran once: the sudo check and two apt commands.
+    assert_eq!(r.host.steps_run().len(), 3);
+    // A claimed plan is never reopened, whatever the outcome.
+    assert_eq!(r.run(&plan.id).await.unwrap_err(), Refusal::PlanGone);
+}
+
+#[tokio::test]
+async fn one_install_runs_per_host_and_a_second_plan_is_refused() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let gate = Arc::new(Notify::new());
+    let held = Arc::clone(&gate);
+    r.host.on_step(move |_| Reply::Gate(Arc::clone(&held)));
+    let plan = r.plan().await.unwrap();
+    let run = r.spawn(&plan.id, None);
+    settle().await;
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Running);
+    assert_eq!(r.plan().await.unwrap_err().refusal, Refusal::InProgress);
+    assert_eq!(r.installs.dismiss(&r.web).unwrap_err(), Refusal::NotEnded);
+    // Another host has its own slot.
+    let other = HostRef::Saved(HostId::parse("db").unwrap());
+    assert_eq!(r.installs.status(&other).phase, PhaseName::Idle);
+    for _ in 0..3 {
+        gate.notify_one();
+        settle().await;
+    }
+    run.await.unwrap().unwrap();
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Ended);
+}
+
+#[tokio::test]
+async fn a_newer_plan_replaces_an_older_one_and_the_older_id_runs_nothing() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let old = r.plan().await.unwrap();
+    let new = r.plan().await.unwrap();
+    assert_ne!(old.id, new.id);
+    assert_eq!(r.run(&old.id).await.unwrap_err(), Refusal::PlanGone);
+    assert_eq!(r.host.steps_run().len(), 0);
+    assert!(r.run(&new.id).await.is_ok());
+    assert_eq!(r.run("not a plan").await.unwrap_err(), Refusal::PlanGone);
+}
+
+#[tokio::test]
+async fn a_plan_older_than_five_minutes_is_never_run() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let plan = r.plan().await.unwrap();
+    r.clock.0.fetch_add(PLAN_TTL_MS + 1, Ordering::SeqCst);
+    let status = r.run(&plan.id).await.unwrap();
+    assert_eq!(outcome_of(&status), Outcome::Rejected(Difference::Expired));
+    assert_eq!(r.host.steps_run().len(), 0);
+    assert!(status.outcome.unwrap().retry);
+}
+
+#[tokio::test]
+async fn whatever_the_approval_stood_on_changes_the_claim_runs_nothing() {
+    type Change = fn(&Rig);
+    const OTHER_ACCOUNT: &str =
+        "uid\t0\t\nuser\troot\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tnone\t\n";
+    const OTHER_MANAGER: &str =
+        "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tdnf\t/usr/bin/dnf\nsudo\tyes\t\n";
+    const OTHER_PATH: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/local/bin/apt-get\nsudo\tyes\t\n";
+    const NO_METHOD: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nsudo\tyes\t\n";
+    let changes: [(&str, Change, Difference); 8] = [
+        (
+            "account",
+            |r| r.host.set_facts(OTHER_ACCOUNT),
+            Difference::Account,
+        ),
+        (
+            "guard policy",
+            |r| {
+                *locked(&r.guard.read) = Ok(GuardRead {
+                    revision: 2,
+                    ..guard_off()
+                });
+            },
+            Difference::GuardPolicy,
+        ),
+        // A rescan between the plan and the claim moves the inventory revision.
+        ("inventory", |_| {}, Difference::Inventory),
+        (
+            "manager",
+            |r| r.host.set_facts(OTHER_MANAGER),
+            Difference::Manager,
+        ),
+        (
+            "program path",
+            |r| r.host.set_facts(OTHER_PATH),
+            Difference::Commands,
+        ),
+        (
+            "binding",
+            |r| *locked(&r.leases.binding) = Some("b2".into()),
+            Difference::Binding,
+        ),
+        (
+            "link",
+            |r| r.leases.live.store(false, Ordering::SeqCst),
+            Difference::Link,
+        ),
+        (
+            "host refuses",
+            |r| r.host.set_facts(NO_METHOD),
+            Difference::Host,
+        ),
+    ];
+    for (name, change, expected) in changes {
+        let r = rig(FACTS_APT_USER).checked().await;
+        let plan = r.plan().await.unwrap();
+        if name == "inventory" {
+            // A rescan between the plan and the claim.
+            r.clock.0.fetch_add(1000, Ordering::SeqCst);
+            r.rescan().await;
+        } else {
+            change(&r);
+        }
+        let status = r.run(&plan.id).await.unwrap();
+        assert_eq!(outcome_of(&status), Outcome::Rejected(expected), "{name}");
+        assert_eq!(r.host.steps_run().len(), 0, "{name}");
+        assert!(!status.ready);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_running_install_never_reads_as_success_and_its_late_result_is_ignored() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let gate = Arc::new(Notify::new());
+    let held = Arc::clone(&gate);
+    r.host.on_step(move |_| Reply::Gate(Arc::clone(&held)));
+    r.host.set_runtimes(Ok(TMUX_34));
+    let plan = r.plan().await.unwrap();
+    let run = r.spawn(&plan.id, None);
+    settle().await;
+    r.installs.cancel(&r.web).unwrap();
+    let status = run.await.unwrap().unwrap();
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Interrupted(Interruption::Cancelled)
+    );
+    assert!(!status.ready);
+    // The host's installer finishing afterwards changes nothing.
+    gate.notify_waiters();
+    settle().await;
+    assert!(!r.installs.status(&r.web).ready);
+    assert_eq!(r.tmux_in_inventory(), None);
+    assert_eq!(
+        r.installs.cancel(&r.web).unwrap_err(),
+        Refusal::NothingToCancel
+    );
+}
+
+#[tokio::test]
+async fn a_lost_link_is_interrupted_and_leaves_the_inventory_alone() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let before = locked(&r.store.0).clone();
+    r.host.on_step(|w| {
+        if w.iter().any(|x| x == "update") {
+            Reply::Lost
+        } else {
+            Reply::Exit(0, "")
+        }
+    });
+    r.host.set_runtimes(Ok(TMUX_34));
+    let probes = r.host.probes_run();
+    let status = r.install().await;
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Interrupted(Interruption::LinkLost)
+    );
+    assert_eq!(r.host.probes_run(), probes, "no check runs on a dead link");
+    assert_eq!(*locked(&r.store.0), before);
+    assert!(
+        status
+            .outcome
+            .unwrap()
+            .message
+            .contains("unknown until the next check")
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_cannot_start_fails_without_a_claim_of_success() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.on_step(|_| Reply::SpawnFails);
+    let status = r.install().await;
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Failed {
+            cause: FailCause::CommandFailed,
+            exit: None
+        }
+    );
+    assert!(!status.ready);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_whole_run_has_a_ten_minute_deadline() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.on_step(|w| {
+        if w.iter().any(|x| x == "update") {
+            Reply::Hang
+        } else {
+            Reply::Exit(0, "")
+        }
+    });
+    let started = tokio::time::Instant::now();
+    let status = r.install().await;
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Interrupted(Interruption::Deadline)
+    );
+    assert!(started.elapsed() >= RUN_DEADLINE);
+    assert!(started.elapsed() < RUN_DEADLINE + Duration::from_secs(1));
+    assert!(!status.ready);
+}
+
+#[tokio::test]
+async fn an_edit_of_the_host_during_the_install_never_applies_the_result_to_the_new_binding() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let before = locked(&r.store.0).clone();
+    let bind = Arc::clone(&r.bind);
+    // The saved host is edited while the last command runs.
+    r.host.on_step(move |w| {
+        if w.last().map(String::as_str) == Some("tmux") {
+            *locked(&bind.0) = Some("b2".into());
+        }
+        Reply::Exit(0, "")
+    });
+    r.host.set_runtimes(Ok(TMUX_34));
+    let status = r.install().await;
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Interrupted(Interruption::HostChanged)
+    );
+    assert!(!status.ready);
+    assert_eq!(
+        *locked(&r.store.0),
+        before,
+        "the check for the old binding wrote nothing"
+    );
+}
+
+#[tokio::test]
+async fn the_ids_of_plans_are_distinct_and_long() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let mut ids = std::collections::HashSet::new();
+    for _ in 0..50 {
+        let id = r.plan().await.unwrap().id;
+        assert_eq!(id.len(), 32);
+        assert!(ids.insert(id));
+    }
+}

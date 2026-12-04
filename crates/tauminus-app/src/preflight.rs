@@ -119,6 +119,11 @@ impl Preflight {
         }
     }
 
+    /// Whether the host still resolves to `binding`. An unresolvable host is not current.
+    pub async fn binding_is_current(&self, host: &HostRef, binding: Option<&str>) -> bool {
+        self.still_current(host, binding).await.is_ok()
+    }
+
     /// Caller supplies the transport's known family, never a shell name guessed from PATH.
     pub async fn preflight_run(
         &self,

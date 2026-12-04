@@ -256,6 +256,10 @@ pub enum Difference {
     Commands,
     Binding,
     Expired,
+    /// The link was gone when the claim looked.
+    Link,
+    /// The host could not be read again, or now refuses the install.
+    Host,
 }
 
 impl Difference {
@@ -269,6 +273,8 @@ impl Difference {
             Self::Commands => "The commands changed.",
             Self::Binding => "The saved host now points elsewhere.",
             Self::Expired => "The plan is older than 5 minutes.",
+            Self::Link => "The host is no longer connected.",
+            Self::Host => "The host changed since this plan was built.",
         }
     }
 }
