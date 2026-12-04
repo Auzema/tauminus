@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 mod flow;
 mod homebrew;
 mod matrix;
+mod model;
 mod orders;
 mod records;
 mod runs;
@@ -477,6 +478,8 @@ pub(super) struct Runs {
     fail_open: AtomicBool,
     /// While set, a write of a run awaiting a check waits for `release` before it lands.
     hold_awaiting: AtomicBool,
+    /// `open` answers newest first: recovery must not depend on the order of the rows.
+    reverse_open: AtomicBool,
     release: Notify,
     /// Called with each run as it is written.
     seen: Mutex<Vec<StoredRun>>,
@@ -531,11 +534,15 @@ impl InstallRuns for Runs {
             if self.fail_open.load(Ordering::SeqCst) {
                 return Err(());
             }
-            Ok(locked(&self.rows)
+            let mut open: Vec<StoredRun> = locked(&self.rows)
                 .iter()
                 .filter(|r| r.phase != RunPhase::Ended)
                 .cloned()
-                .collect())
+                .collect();
+            if self.reverse_open.load(Ordering::SeqCst) {
+                open.reverse();
+            }
+            Ok(open)
         })
     }
 }

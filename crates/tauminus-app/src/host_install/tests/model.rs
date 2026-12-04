@@ -1,0 +1,672 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Sequences of events against the slot and its rows, checked against a model that knows only
+//! what the host does, never how the slot decides.
+//!
+//! Events: a claim (plan and start a run that waits on a gate), a retry (the same after
+//! dismissing the old result), a cancel, a withdraw (a claim the host no longer allows), a finish
+//! (the installer exits and the run checks the host), the start and the completion of a check
+//! that is sampling the host, the installer confirmed gone, a tick of the watcher, a restart
+//! (a new process over the same rows) and a host that is edited to point at another endpoint.
+//!
+//! Every sequence up to length 3 runs, and thousands of seeded random ones up to length 6. After
+//! each event, with the store drained:
+//!
+//! - I1 a host whose installer may still run holds its slot, and one that does not, does not;
+//! - I2 an interruption that a qualifying check resolved never comes back, in memory or in the
+//!   rows, so a restart does not bring it back;
+//! - I3 an interruption stays, in the status and in an open row on its own binding, until a
+//!   check of that binding that began after its installer was gone resolves it;
+//! - I4 at most one row is open per binding;
+//! - I5 at the end every slot can settle: after the installers exit and the host points at the
+//!   run's endpoint, nothing stays held;
+//! - I6 the rows alone give back what memory holds: a process started over a copy of them shows
+//!   the same held slot and the same interruptions.
+
+use super::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ev {
+    Claim,
+    Retry,
+    Cancel,
+    Withdraw,
+    Finish,
+    CheckStart,
+    CheckComplete,
+    ConfirmStop,
+    WatcherTick,
+    Restart,
+    Repoint,
+    RepointChecked,
+}
+
+const EVENTS: [Ev; 12] = [
+    Ev::Claim,
+    Ev::Retry,
+    Ev::Cancel,
+    Ev::Withdraw,
+    Ev::Finish,
+    Ev::CheckStart,
+    Ev::CheckComplete,
+    Ev::ConfirmStop,
+    Ev::WatcherTick,
+    Ev::Restart,
+    Ev::Repoint,
+    Ev::RepointChecked,
+];
+
+async fn settle() {
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+}
+
+const SUDO_ASKS: &str =
+    "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tno\t\n";
+const ENDPOINTS: [&str; 2] = ["b1", "b2"];
+
+/// An interruption whose installer is gone and that no check has resolved.
+#[derive(Debug, Clone)]
+struct Open {
+    binding: &'static str,
+    /// The event number at which the installer was confirmed gone; zero for one found at start.
+    gone_at: usize,
+    /// Carried by a run found at start whose installer may still go: no check resolves it yet.
+    blocked: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Hold {
+    binding: &'static str,
+    /// A cancel was asked, or the process restarted: only a confirmation frees the slot.
+    stopped: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Check {
+    binding: &'static str,
+    started_at: usize,
+}
+
+#[derive(Debug)]
+struct Model {
+    now: &'static str,
+    /// The one inventory the store keeps for the host: its binding and whether it lists tmux.
+    inventory: Option<(&'static str, bool)>,
+    hold: Option<Hold>,
+    open: Vec<Open>,
+    check: Option<Check>,
+    /// The installer of the last claimed run is still alive on the host.
+    alive: bool,
+}
+
+struct Sim {
+    r: Rig,
+    installs: Arc<HostInstalls>,
+    leases: Arc<Leases>,
+    gate: Arc<Notify>,
+    run: Option<tokio::task::JoinHandle<()>>,
+    check: Option<(tokio::task::JoinHandle<()>, Arc<Notify>)>,
+    model: Model,
+    n: usize,
+    log: Vec<Ev>,
+}
+
+impl Sim {
+    async fn new() -> Self {
+        let r = rig(FACTS_APT_USER);
+        r.rescan().await;
+        r.host.answer_idle(&vec!["idle"; 20_000]);
+        let installs = Arc::clone(&r.installs);
+        let leases = Arc::clone(&r.leases);
+        Self {
+            installs,
+            leases,
+            gate: Arc::new(Notify::new()),
+            run: None,
+            check: None,
+            model: Model {
+                now: "b1",
+                inventory: Some(("b1", false)),
+                hold: None,
+                open: Vec::new(),
+                check: None,
+                alive: false,
+            },
+            n: 0,
+            log: Vec::new(),
+            r,
+        }
+    }
+
+    /// What the idle check of the confirmation reads from now on.
+    fn answers(&self, word: &'static str) {
+        self.r.host.answer_idle(&vec![word; 20_000]);
+    }
+
+    async fn drain(&self) {
+        // Every queued write has landed once an empty write queued behind them is acknowledged.
+        let ack = self.installs.queue(Vec::new());
+        let _ = machine::written(ack).await;
+        settle().await;
+    }
+
+    fn plannable(&self) -> bool {
+        self.model.hold.is_none() && self.model.inventory == Some((self.model.now, false))
+    }
+
+    /// The idle check of the confirmation reads this host: confirm what the model says is
+    /// confirmable.
+    fn confirm(&mut self) {
+        let Some(hold) = self.model.hold.clone() else {
+            return;
+        };
+        if hold.stopped && !self.model.alive && self.model.now == hold.binding {
+            self.model.hold = None;
+            self.model.open.retain(|o| o.binding != hold.binding);
+            self.model.open.push(Open {
+                binding: hold.binding,
+                gone_at: self.n,
+                blocked: false,
+            });
+        }
+    }
+
+    async fn tick(&mut self) {
+        tokio::time::advance(Duration::from_secs(11)).await;
+        settle().await;
+        self.confirm();
+    }
+
+    async fn step(&mut self, ev: Ev) {
+        self.n += 1;
+        self.log.push(ev);
+        match ev {
+            Ev::Claim | Ev::Retry => self.claim(ev).await,
+            Ev::Cancel => {
+                let result = self.installs.cancel(&self.r.web);
+                let running = self.model.hold.as_ref().is_some_and(|h| !h.stopped);
+                assert_eq!(result.is_ok(), running, "{:?}: {result:?}", self.log);
+                if let Some(hold) = self.model.hold.as_mut() {
+                    hold.stopped = true;
+                }
+                settle().await;
+                // The confirmation reads the host at once, before any time passes.
+                self.confirm();
+            }
+            Ev::Withdraw => {
+                if self.plannable() {
+                    let plan = self
+                        .installs
+                        .plan(&self.r.web, InstallRuntime::Tmux)
+                        .await
+                        .unwrap();
+                    self.r.host.set_facts(SUDO_ASKS);
+                    let refused = self
+                        .installs
+                        .run(&self.r.web, &plan.id, None, &*self.r.events)
+                        .await;
+                    self.r.host.set_facts(FACTS_APT_USER);
+                    assert!(refused.is_err(), "{:?}", self.log);
+                }
+            }
+            Ev::Finish => {
+                let running = self.model.hold.as_ref().is_some_and(|h| !h.stopped);
+                if running && self.model.check.is_none() {
+                    self.finish().await;
+                }
+            }
+            Ev::CheckStart => self.check_start().await,
+            Ev::CheckComplete => {
+                if let Some(check) = self.model.check.take() {
+                    self.complete_check().await;
+                    if self.model.now == check.binding {
+                        self.model.inventory = Some((check.binding, false));
+                        self.model.open.retain(|o| {
+                            !(o.binding == check.binding
+                                && !o.blocked
+                                && o.gone_at < check.started_at)
+                        });
+                    }
+                }
+            }
+            Ev::ConfirmStop => {
+                // The installer of a stopped run exits. One whose run still waits for it does not
+                // exit by itself: that is a finish.
+                if self.model.hold.as_ref().is_none_or(|h| h.stopped) {
+                    self.answers("idle");
+                    self.model.alive = false;
+                }
+                self.tick().await;
+            }
+            Ev::WatcherTick => self.tick().await,
+            Ev::Restart => self.restart().await,
+            Ev::Repoint | Ev::RepointChecked => self.repoint(ev == Ev::RepointChecked).await,
+        }
+        self.drain().await;
+    }
+
+    /// A plan and a run that waits on the gate, after dismissing the old result for a retry.
+    async fn claim(&mut self, ev: Ev) {
+        if ev == Ev::Retry {
+            let _ = self.installs.dismiss(&self.r.web);
+        }
+        // The clock moves backward from one run to the next.
+        self.r
+            .clock
+            .0
+            .store(1_000_000 - 1_000 * self.n as u64, Ordering::SeqCst);
+        let planned = self.installs.plan(&self.r.web, InstallRuntime::Tmux).await;
+        assert_eq!(
+            planned.is_ok(),
+            self.plannable(),
+            "{:?}: {planned:?}",
+            self.log
+        );
+        if let Ok(plan) = planned {
+            let gate = Arc::clone(&self.gate);
+            self.r.host.on_step(move |_| Reply::Gate(Arc::clone(&gate)));
+            self.answers("busy");
+            let installs = Arc::clone(&self.installs);
+            let events = Arc::clone(&self.r.events);
+            let web = self.r.web.clone();
+            self.run = Some(tokio::spawn(async move {
+                let _ = installs.run(&web, &plan.id, None, &*events).await;
+            }));
+            settle().await;
+            self.model.hold = Some(Hold {
+                binding: self.model.now,
+                stopped: false,
+            });
+            self.model.alive = true;
+        }
+    }
+
+    /// A check that is in the middle of sampling the host, held on its gate.
+    async fn check_start(&mut self) {
+        if self.model.check.is_none() {
+            let gate = Arc::new(Notify::new());
+            *locked(&self.r.host.probe_gate) = Some(Arc::clone(&gate));
+            let preflight = Arc::clone(&self.r.preflight);
+            let host = Arc::clone(&self.r.host);
+            let web = self.r.web.clone();
+            let binding = self.model.now;
+            let task = tokio::spawn(async move {
+                let _ = preflight
+                    .run_with(&web, OsFamily::Posix, 9, Some(binding.into()), &*host)
+                    .await;
+            });
+            // The check is in the middle of sampling the host.
+            let _ = tokio::time::timeout(Duration::from_millis(1), self.r.host.probing.notified())
+                .await;
+            self.check = Some((task, gate));
+            self.model.check = Some(Check {
+                binding,
+                started_at: self.n,
+            });
+        }
+    }
+
+    /// The saved host is edited to point at the other endpoint, and optionally checked there.
+    async fn repoint(&mut self, checked: bool) {
+        let to = if self.model.now == "b1" { "b2" } else { "b1" };
+        *locked(&self.leases.binding) = Some(to.into());
+        *locked(&self.r.bind.0) = Some(to.into());
+        self.model.now = to;
+        // The person checks the host at its new endpoint (a check in flight would hold
+        // this one on its gate, so then there is none).
+        if checked && self.model.check.is_none() {
+            self.r
+                .preflight
+                .run_with(
+                    &self.r.web,
+                    OsFamily::Posix,
+                    9,
+                    Some(to.into()),
+                    &*self.r.host,
+                )
+                .await
+                .unwrap();
+            self.model.inventory = Some((to, false));
+            let started = self.n;
+            self.model
+                .open
+                .retain(|o| !(o.binding == to && !o.blocked && o.gone_at < started));
+        }
+    }
+
+    /// The installer exits: the run checks the host and ends.
+    async fn finish(&mut self) {
+        let hold = self.model.hold.take().expect("a running hold");
+        self.r.host.set_runtimes(Ok(TMUX_34));
+        for _ in 0..6 {
+            self.gate.notify_waiters();
+            settle().await;
+            if self
+                .run
+                .as_ref()
+                .is_none_or(tokio::task::JoinHandle::is_finished)
+            {
+                break;
+            }
+        }
+        self.r.host.set_runtimes(Ok(""));
+        self.answers("idle");
+        self.model.alive = false;
+        if self.model.now == hold.binding {
+            // The run's own check read the host after the installer was gone.
+            self.model.inventory = Some((hold.binding, true));
+            self.model.open.retain(|o| o.binding != hold.binding);
+        } else {
+            // The host points elsewhere: the check cannot be stored and the run ends interrupted.
+            self.model.open.retain(|o| o.binding != hold.binding);
+            self.model.open.push(Open {
+                binding: hold.binding,
+                gone_at: self.n,
+                blocked: false,
+            });
+        }
+    }
+
+    async fn complete_check(&mut self) {
+        if let Some((task, gate)) = self.check.take() {
+            *locked(&self.r.host.probe_gate) = None;
+            gate.notify_waiters();
+            settle().await;
+            task.await.unwrap();
+        }
+    }
+
+    async fn restart(&mut self) {
+        if let Some(task) = self.run.take() {
+            task.abort();
+        }
+        if let Some((task, _)) = self.check.take() {
+            task.abort();
+            *locked(&self.r.host.probe_gate) = None;
+        }
+        self.model.check = None;
+        // The old process is gone: its watchers find no link.
+        self.leases.live.store(false, Ordering::SeqCst);
+        self.leases = Arc::new(Leases {
+            host: Arc::clone(&self.r.host),
+            binding: Mutex::new(Some(self.model.now.into())),
+            live: AtomicBool::new(true),
+            family: Mutex::new(OsFamily::Posix),
+            taken: AtomicUsize::new(0),
+        });
+        self.installs = Arc::new(HostInstalls::new(
+            Arc::clone(&self.leases) as Arc<dyn InstallLeases>,
+            Arc::clone(&self.r.guard) as Arc<dyn InstallGuard>,
+            Arc::clone(&self.r.preflight),
+            Arc::clone(&self.r.clock) as Arc<dyn Clock>,
+            Arc::clone(&self.r.runs) as Arc<dyn InstallRuns>,
+        ));
+        self.installs.observe_checks();
+        // The rows come back in either order.
+        self.r
+            .runs
+            .reverse_open
+            .store(self.n % 2 == 1, Ordering::SeqCst);
+        self.installs.recover().await;
+        for open in &mut self.model.open {
+            open.gone_at = 0;
+        }
+        if let Some(hold) = self.model.hold.as_mut() {
+            hold.stopped = true;
+            for open in &mut self.model.open {
+                open.blocked = open.binding == hold.binding;
+            }
+        }
+    }
+
+    /// The events that change something in the model now: most of a random walk is chosen from
+    /// these, so that the walks reach deep states, and the rest from every event.
+    fn enabled(&self) -> Vec<Ev> {
+        let hold = self.model.hold.as_ref();
+        let mut events = vec![Ev::Restart, Ev::Repoint, Ev::RepointChecked];
+        if self.plannable() {
+            events.extend([Ev::Claim, Ev::Retry, Ev::Withdraw]);
+        }
+        if hold.is_some_and(|h| !h.stopped) {
+            events.push(Ev::Cancel);
+            if self.model.check.is_none() {
+                events.push(Ev::Finish);
+            }
+        }
+        if hold.is_some_and(|h| h.stopped) {
+            events.extend([Ev::ConfirmStop, Ev::WatcherTick]);
+        }
+        if self.model.check.is_some() {
+            events.push(Ev::CheckComplete);
+        } else {
+            events.push(Ev::CheckStart);
+        }
+        events
+    }
+
+    /// The invariants that hold after every event.
+    async fn check_invariants(&self) {
+        let log = format!("{:?}", self.log);
+        let status = self.installs.status_now(&self.r.web).await;
+        let holds = matches!(
+            status.phase,
+            PhaseName::Running | PhaseName::Stopping | PhaseName::Held
+        );
+        // I1
+        assert_eq!(
+            holds,
+            self.model.hold.is_some(),
+            "I1 {log}: {:?}",
+            status.phase
+        );
+        let rows = self.r.runs.rows();
+        let open_rows = |binding: &str| {
+            rows.iter()
+                .filter(|row| {
+                    row.phase != RunPhase::Ended && row.record.binding.as_deref() == Some(binding)
+                })
+                .count()
+        };
+        let listed = |binding: &str| {
+            status
+                .interrupted
+                .iter()
+                .filter(|i| i.endpoint == format!("ops@{binding}.example:22"))
+                .count()
+        };
+        for binding in ENDPOINTS {
+            // I4
+            assert!(open_rows(binding) <= 1, "I4 {log}: {binding} {rows:?}");
+            let interrupted = self.model.open.iter().any(|o| o.binding == binding)
+                || self
+                    .model
+                    .hold
+                    .as_ref()
+                    .is_some_and(|h| h.binding == binding);
+            // I2 and I3
+            assert_eq!(
+                open_rows(binding) == 1,
+                interrupted,
+                "I2/I3 rows {log}: {binding} {rows:?}"
+            );
+            // A run that is merely running is not an interruption yet.
+            let shown = self.model.open.iter().any(|o| o.binding == binding)
+                || self
+                    .model
+                    .hold
+                    .as_ref()
+                    .is_some_and(|h| h.binding == binding && h.stopped);
+            assert_eq!(
+                listed(binding) >= 1,
+                shown,
+                "I2/I3 status {log}: {binding} {status:?}"
+            );
+        }
+        self.replay_matches(&log, rows).await;
+    }
+
+    /// I6: a process over a copy of the rows, with no link, shows the same thing.
+    async fn replay_matches(&self, log: &str, rows: Vec<StoredRun>) {
+        let copy = Arc::new(Runs::default());
+        *locked(&copy.rows) = rows;
+        let dead = Arc::new(Leases {
+            host: Arc::clone(&self.r.host),
+            binding: Mutex::new(Some(self.model.now.into())),
+            live: AtomicBool::new(false),
+            family: Mutex::new(OsFamily::Posix),
+            taken: AtomicUsize::new(0),
+        });
+        let replay = Arc::new(HostInstalls::new(
+            dead as Arc<dyn InstallLeases>,
+            Arc::clone(&self.r.guard) as Arc<dyn InstallGuard>,
+            Arc::clone(&self.r.preflight),
+            Arc::clone(&self.r.clock) as Arc<dyn Clock>,
+            Arc::clone(&copy) as Arc<dyn InstallRuns>,
+        ));
+        copy.reverse_open
+            .store(self.n.is_multiple_of(2), Ordering::SeqCst);
+        replay.recover().await;
+        let again = replay.status(&self.r.web);
+        let mine = self.installs.status(&self.r.web);
+        if mine.phase == PhaseName::Running {
+            // A run still going is an interrupted one once its process is gone.
+            let mut expected = mine.interrupted.clone();
+            expected.extend(
+                again
+                    .interrupted
+                    .iter()
+                    .filter(|i| !mine.interrupted.contains(i))
+                    .take(1)
+                    .cloned(),
+            );
+            expected.sort_by_key(|i| i.since_ms);
+            assert_eq!(again.interrupted, expected, "I6 running {log}");
+            assert!(
+                again.interrupted.len() > mine.interrupted.len()
+                    || mine.interrupted.iter().any(|i| i.current),
+                "I6 running {log}"
+            );
+        } else {
+            assert_eq!(again.interrupted, mine.interrupted, "I6 {log}");
+        }
+        let held = |s: &StatusView| {
+            matches!(
+                s.phase,
+                PhaseName::Running | PhaseName::Stopping | PhaseName::Held
+            )
+        };
+        assert_eq!(held(&again), held(&mine), "I6 holds {log}");
+    }
+
+    /// I5: with the installers gone and the host on the run's endpoint, nothing stays held.
+    async fn settles(&mut self) {
+        let log = format!("{:?}", self.log);
+        if let Some((task, _)) = self.check.take() {
+            *locked(&self.r.host.probe_gate) = None;
+            task.abort();
+        }
+        if let Some(hold) = self.model.hold.clone() {
+            self.answers("idle");
+            *locked(&self.leases.binding) = Some(hold.binding.into());
+            *locked(&self.r.bind.0) = Some(hold.binding.into());
+            self.model.now = hold.binding;
+            self.model.alive = false;
+            if !hold.stopped {
+                // A run still waiting for its installer: the installer exits.
+                for _ in 0..6 {
+                    self.gate.notify_waiters();
+                    settle().await;
+                }
+            }
+            for _ in 0..8 {
+                tokio::time::advance(Duration::from_secs(70)).await;
+                settle().await;
+            }
+        }
+        let status = self.installs.status(&self.r.web);
+        assert!(
+            !matches!(
+                status.phase,
+                PhaseName::Running | PhaseName::Stopping | PhaseName::Held
+            ),
+            "I5 {log}: {:?}",
+            status.phase
+        );
+    }
+}
+
+async fn sequence(events: &[Ev]) {
+    let mut sim = Sim::new().await;
+    for &ev in events {
+        sim.step(ev).await;
+        sim.check_invariants().await;
+    }
+    sim.settles().await;
+}
+
+fn run_all(sequences: Vec<Vec<Ev>>) {
+    for events in sequences {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(sequence(&events));
+    }
+}
+
+#[test]
+fn every_sequence_of_up_to_three_events_keeps_the_invariants() {
+    let mut all: Vec<Vec<Ev>> = vec![Vec::new()];
+    let mut layer: Vec<Vec<Ev>> = vec![Vec::new()];
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        for prefix in &layer {
+            for ev in EVENTS {
+                let mut extended = prefix.clone();
+                extended.push(ev);
+                next.push(extended);
+            }
+        }
+        all.extend(next.iter().cloned());
+        layer = next;
+    }
+    run_all(all);
+}
+
+#[test]
+fn seeded_random_sequences_of_up_to_six_events_keep_the_invariants() {
+    // xorshift64*: the same sequences on every run and every machine.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    };
+    for _ in 0..3000 {
+        let length = 4 + usize::try_from(next() % 3).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut sim = Sim::new().await;
+            for _ in 0..length {
+                let pool = if next() % 10 < 7 {
+                    sim.enabled()
+                } else {
+                    EVENTS.to_vec()
+                };
+                let ev = pool[usize::try_from(next()).unwrap() % pool.len()];
+                sim.step(ev).await;
+                sim.check_invariants().await;
+            }
+            sim.settles().await;
+        });
+    }
+}
