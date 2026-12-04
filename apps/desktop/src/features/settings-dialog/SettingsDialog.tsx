@@ -20,6 +20,7 @@ import {
   readAppearance,
 } from "./appearance.ts";
 import { changedCount } from "@/features/keymap/editing.ts";
+import { ConnectionActions } from "./ConnectionActions.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
 import { CATALOG, type Entry, GROUPS, type GroupId } from "./catalog.ts";
 import { readKeymap } from "./readers.ts";
@@ -56,6 +57,10 @@ export interface SettingsDialogProps {
   shortcuts?: ShortcutsSetup | undefined;
   /** Reads and changes the per-host inventory; without it the Terminal group has no shell choice. */
   preflight?: PreflightClient | undefined;
+  /** Open in Host tools, for the host in Host scope; without it the button says why it waits. */
+  onOpenHostTools?: ((host: string) => void) | undefined;
+  /** Tells the person what a saved choice did, as a toast. */
+  notify?: ((text: string) => void) | undefined;
 }
 
 interface Pend {
@@ -132,6 +137,8 @@ export function SettingsDialog({
   root,
   shortcuts,
   preflight,
+  onOpenHostTools,
+  notify,
 }: SettingsDialogProps) {
   const [group, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
   const [hostId, setHostId] = useState<string | undefined>(initialHost);
@@ -143,6 +150,8 @@ export function SettingsDialog({
   const [status, setStatus] = useState("");
   const [askingFor, setAskingFor] = useState<string>();
   const [applying, setApplying] = useState(false);
+  /** The dialog's one way out: asks about unsaved changes before it leaves for another surface. */
+  const leave = useRef<((then: () => void) => void) | null>(null);
   // The list on screen is the one read for the scope on screen; a late answer for another scope is ignored.
   const views = loaded && loaded.host === hostId ? loaded.list : undefined;
   const loadError = failed && failed.host === hostId ? failed.why : undefined;
@@ -686,6 +695,7 @@ export function SettingsDialog({
               client={preflight}
               host={hostScope ? hostScope.id : null}
               label={hostScope ? hostScope.name : "This computer"}
+              notify={notify}
             />
           )
         ) : null}
@@ -703,6 +713,28 @@ export function SettingsDialog({
         ) : (
           <div className="tm-set-rows">{listed.map(row)}</div>
         )}
+        {group === "connections" ? (
+          hostScope ? (
+            <ConnectionActions
+              host={hostScope.id}
+              label={hostScope.name}
+              preflight={preflight}
+              checkReason={
+                host?.ssh === false
+                  ? `${hostScope.name} is not an SSH host, so there is nothing to check.`
+                  : undefined
+              }
+              onOpenHostTools={
+                onOpenHostTools ? (id) => leave.current?.(() => onOpenHostTools(id)) : undefined
+              }
+            />
+          ) : (
+            <p className="tm-set-note">
+              Choose a host in Scope to override these for one host, run its preflight again or open
+              it in Host tools.
+            </p>
+          )
+        ) : null}
       </div>
     );
   };
@@ -713,6 +745,7 @@ export function SettingsDialog({
       title="Settings"
       className="tm-settings"
       dirty={dirty}
+      leaveRef={leave}
       onClose={onClose}
       footer={
         dirty || status ? (

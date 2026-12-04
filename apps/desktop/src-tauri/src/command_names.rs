@@ -170,6 +170,7 @@ const COMMANDS: &[&str] = &[
     "sync_review_accept",
     "sync_choose_folder",
     "settings_list",
+    "settings_overrides",
     "settings_set",
     "settings_set_if",
     "settings_reset",

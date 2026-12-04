@@ -53,6 +53,17 @@ export interface SettingsClient {
   settled(): Promise<SettledView>;
   /** Moves the old webview keys in; the answer says which keys to delete. */
   importLegacy(entries: LegacyEntryInput[]): Promise<LegacyReportView>;
+  /**
+   * Every host override that reads back, in one call, for the code that
+   * resolves a value per host. A host with none is absent.
+   */
+  overrides(): Promise<HostOverrides[]>;
+}
+
+/** The overrides one host holds. */
+export interface HostOverrides {
+  host: string;
+  values: { id: string; value: SettingValue }[];
 }
 
 /**
@@ -103,4 +114,9 @@ export const tauriSettings: SettingsClient = {
   resetGroup: (group, host) => unwrap(commands.settingsResetGroup(host ?? null, group)),
   settled: () => unwrap(commands.settingsSettled()),
   importLegacy: (entries) => unwrap(commands.settingsImportLegacy(entries)),
+  overrides: async () =>
+    (await unwrap(commands.settingsOverrides())).map((held) => ({
+      host: held.host,
+      values: held.values.map((v) => ({ id: v.id, value: fromSpec(v.value) })),
+    })),
 };

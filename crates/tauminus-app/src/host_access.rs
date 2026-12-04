@@ -125,6 +125,8 @@ pub struct BookLogins {
     /// The name `ssh` would log in as when a host gives none; `None` when
     /// unknown.
     pub local_user: Option<UserName>,
+    /// Asked before an identity's credentials are read.
+    pub gate: Option<Arc<dyn crate::connections::LoginGate>>,
 }
 
 impl std::fmt::Debug for BookLogins {
@@ -140,7 +142,7 @@ impl LoginSource for BookLogins {
                 .local_user
                 .as_ref()
                 .ok_or_else(|| "the local user name is unknown".to_owned())?;
-            Login::resolve(&self.book, &self.vault, host, user)
+            Login::resolve_gated(&self.book, &self.vault, host, user, self.gate.as_deref())
                 .await
                 .map_err(|e| e.to_string())
         })

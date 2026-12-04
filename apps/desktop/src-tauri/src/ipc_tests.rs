@@ -2185,6 +2185,7 @@ fn a_project_finds_a_live_connection_without_the_vault() {
                 &app,
             )),
             local_user: Some(tauminus_domain::UserName::parse("me").unwrap()),
+            gate: None,
         },
         gate: tauri::Manager::state::<crate::sync::Gate>(&app)
             .inner()
@@ -2268,6 +2269,7 @@ fn a_project_fallback_login_is_invalidated_by_a_new_sync_review() {
                 book: Arc::clone(&book),
                 vault: Arc::clone(&vault),
                 local_user: Some(tauminus_domain::UserName::parse("me").unwrap()),
+                gate: None,
             },
             gate: crate::sync::Gate::new(Ok(Arc::clone(&trust)), None, vault),
         };

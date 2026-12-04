@@ -18,7 +18,12 @@ use tokio::time::{Instant, sleep, timeout};
 use crate::connections::{BackgroundLoginError, Connections, Login, SignInSource, sign_in_guards};
 use crate::ports::{BoxFuture, Clock as _, ConnectError, Prompter, SshConnection, SystemClock};
 
+/// How long the first state of a host may take to arrive after a connect
+/// (spec 4.6-R1). Fixed: it covers the host's answer, which no setting bounds.
 const FIRST_DATA: Duration = Duration::from_secs(60);
+/// How long an automatic dial may wait for the dial gate and for its login to
+/// resolve, before any network call. Fixed: nothing here touches the host.
+const PREPARE: Duration = Duration::from_secs(60);
 const SILENCE: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(10);
 
@@ -174,6 +179,13 @@ pub trait LinkSource: Send + Sync + 'static {
     fn revisions(&self, host: &HostId) -> watch::Receiver<u64>;
 
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, LinkFailure>>;
+
+    /// Whether a link of `host` that fails is retried by itself (settings
+    /// group Connections). Read when a connect starts, so a change applies
+    /// to the next connect. Retries by default.
+    fn auto_reconnect(&self, _host: &HostId) -> bool {
+        true
+    }
 
     /// Reads fresh remote state over `connection`. An
     /// unavailable source returns its reason. This operation is read-only
@@ -340,6 +352,7 @@ impl HostLinks {
             lease: None,
             probe: Arc::new(Notify::new()),
             ladder: Ladder::default(),
+            retries: true,
             started: Instant::now(),
             random: RandomState::new(),
             last_error: None,
@@ -371,6 +384,9 @@ struct Worker {
     lease: Option<Arc<dyn SshConnection>>,
     probe: Arc<Notify>,
     ladder: Ladder,
+    /// Whether a failure of the connect now running is retried; read when
+    /// it began.
+    retries: bool,
     started: Instant,
     random: RandomState,
     last_error: Option<(u64, String)>,
@@ -514,24 +530,13 @@ impl Worker {
 
     fn begin(&mut self, prompter: Option<Arc<dyn Prompter>>) {
         self.stop(false);
+        self.retries = self.source.auto_reconnect(&self.host);
         self.status.send_replace(LinkStatus::Connecting);
         let source = Arc::clone(&self.source);
         let connections = Arc::clone(&self.connections);
         let host = self.host.clone();
-        let interactive = prompter.is_some();
         self.work = Box::pin(async move {
-            let attempt = dial(&connections, source.as_ref(), &host, prompter);
-            let result = if interactive {
-                attempt.await
-            } else {
-                timeout(FIRST_DATA, attempt).await.unwrap_or_else(|_| {
-                    Err(LinkFailure {
-                        kind: Failure::Passing,
-                        reason: "The SSH link did not answer within 60 seconds".into(),
-                    })
-                })
-            };
-            Progress::Dialed(result)
+            Progress::Dialed(dial(&connections, source.as_ref(), &host, prompter).await)
         });
     }
 
@@ -577,6 +582,16 @@ impl Worker {
         let reason = error.reason;
         let since = self.last_error.as_ref().map_or(wall, |(since, _)| *since);
         self.last_error = Some((since, reason.clone()));
+        if !self.retries {
+            // Retrying by itself is off for this host: stay down, say why,
+            // and wait for Reconnect.
+            self.work = Box::pin(pending());
+            self.status.send_replace(LinkStatus::Unreachable {
+                since_ms: since,
+                reason,
+            });
+            return;
+        }
         let (status, retry) = match self.ladder.failed(now, error.kind, jitter) {
             Retry::Reconnecting { attempt, at_ms } => (
                 LinkStatus::Reconnecting {
@@ -625,22 +640,47 @@ async fn dial(
     if !admitted.is_multiple_of(2) {
         return Err(ConnectError::HostDisabled.into());
     }
-    let _one_login = tokio::select! {
-        biased;
-        _ = mode.changed() => return Err(ConnectError::HostDisabled.into()),
-        guard = gate.dialing.lock() => guard,
+    let prepare = async {
+        let one_login = tokio::select! {
+            biased;
+            _ = mode.changed() => return Err(ConnectError::HostDisabled.into()),
+            guard = gate.dialing.lock() => guard,
+        };
+        let login = source.login(host).await?;
+        Ok::<_, LinkFailure>((one_login, login))
     };
-    let login = source.login(host).await?;
+    // A person answering is not on a clock; an automatic dial is.
+    let (_one_login, login) = if prompter.is_some() {
+        prepare.await?
+    } else {
+        timeout(PREPARE, prepare).await.map_err(|_| LinkFailure {
+            kind: Failure::Passing,
+            reason: format!(
+                "The SSH link was not ready within {} seconds",
+                PREPARE.as_secs()
+            ),
+        })??
+    };
     if let Some(lease) = connections.authorized_live(&login, admitted)? {
         return Ok(lease);
     }
-    let lease = match prompter {
-        Some(prompter) => {
-            connections
-                .connect(&login, prompter, Arc::clone(&login.credentials), admitted)
-                .await?
-        }
-        None => connections.connect_background(&login, admitted).await?,
+    let lease = if let Some(prompter) = prompter {
+        connections
+            .connect(&login, prompter, Arc::clone(&login.credentials), admitted)
+            .await?
+    } else {
+        // The saved connect timeout for this host, read with the login at
+        // this connect, for each phase of each hop, as the connector bounds them.
+        let deadline = dial_deadline(&login.target);
+        timeout(deadline, connections.connect_background(&login, admitted))
+            .await
+            .map_err(|_| LinkFailure {
+                kind: Failure::Passing,
+                reason: format!(
+                    "The SSH link did not answer within {} seconds",
+                    deadline.as_secs()
+                ),
+            })??
     };
     let checked = source.login(host).await;
     let same = checked.as_ref().is_ok_and(|rechecked| {
@@ -658,6 +698,13 @@ async fn dial(
     }
     connections.offer(&login, &lease, admitted)?;
     Ok(lease)
+}
+
+/// How long an automatic dial of `target` may take: every connect phase of
+/// every hop (resolve, each address, proxy, handshake, sign-in) may use the
+/// saved connect timeout (5 to 120 s), up to 30 minutes. O(1).
+fn dial_deadline(target: &tauminus_domain::SshTarget) -> Duration {
+    target.tuning.dial_budget(target.jumps.len() + 1)
 }
 
 async fn monitor(lease: Arc<dyn SshConnection>, probe: Arc<Notify>) {

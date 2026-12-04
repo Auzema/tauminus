@@ -118,3 +118,47 @@ test("the Terminal group checks This computer and chooses its default shell", as
   await page.getByRole("option", { name: /fish/ }).click();
   await expect(dialog.getByText("Chosen")).toBeVisible();
 });
+
+test("a font size chosen in Terminal settings resizes the open terminal and survives a reload", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(frame(page).tabs.first()).toBeVisible();
+  const rows = page.locator(".xterm-rows").first();
+  await expect(rows).toBeVisible();
+  const size = () => rows.evaluate((el) => getComputedStyle(el).fontSize);
+  expect(await size()).toBe("13px");
+  await settings(page).openWithShortcut();
+  await settings(page).group("Terminal");
+  const field = settings(page).dialog.getByRole("textbox", { name: "Font size" });
+  // A size outside 10 to 20 is refused and changes nothing.
+  await field.fill("21");
+  await expect(
+    settings(page).dialog.getByText("Enter a whole number from 10 to 20."),
+  ).toBeVisible();
+  expect(await size()).toBe("13px");
+  await field.fill("17");
+  await expect.poll(size).toBe("17px");
+  await page.reload();
+  await expect(rows).toBeVisible();
+  await expect.poll(size).toBe("17px");
+});
+
+test("the Connections group keeps a connect timeout across a reload and reads 'Applies after reconnecting'", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(frame(page).tabs.first()).toBeVisible();
+  await settings(page).openWithShortcut();
+  await settings(page).group("Connections & hosts");
+  const dialog = settings(page).dialog;
+  await expect(dialog.getByText("Applies after reconnecting").first()).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Connect timeout" }).fill("60");
+  await dialog.getByRole("button", { name: "Apply" }).click();
+  await expect(dialog.getByText("Applied 1 setting.")).toBeVisible();
+  await page.reload();
+  await expect(frame(page).tabs.first()).toBeVisible();
+  await settings(page).openWithShortcut();
+  await settings(page).group("Connections & hosts");
+  await expect(dialog.getByRole("textbox", { name: "Connect timeout" })).toHaveValue("60");
+});

@@ -23,6 +23,7 @@ pub mod host_links;
 mod hosts;
 pub mod inventory;
 pub mod layout;
+pub mod link_settings;
 mod local;
 mod mosh;
 pub mod ports;
@@ -46,7 +47,7 @@ pub mod trust;
 pub mod vault;
 pub mod workspaces;
 
-pub use connections::{Connections, DialPermit, LiveKey, Login, LoginError};
+pub use connections::{Connections, DialPermit, LiveKey, Login, LoginError, LoginGate};
 pub use files::{
     Direction, Files, FilesError, MAX_QUEUED, MAX_SESSIONS, TransferEffect, TransferState,
     TransferStatus,

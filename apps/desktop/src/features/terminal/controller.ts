@@ -31,6 +31,14 @@ import {
 
 import { ACK_THRESHOLD_BYTES, AckBatcher } from "./ack-batcher.ts";
 import {
+  type ConfigFeed,
+  type TerminalConfig,
+  fixedFeed,
+  planConfig,
+  startOptions,
+  takeConfig,
+} from "./config.ts";
+import {
   CommandGuard,
   type GuardRequest,
   type GuardSource,
@@ -104,9 +112,6 @@ import { type FiredBatch, type TriggerSource, TriggerWatcher } from "./trigger-w
 
 /** Delay before retrying an acknowledgement whose IPC call failed. */
 const ACK_RETRY_MS = 100;
-
-const FONT_FAMILY =
-  '"JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
 
 /**
  * What happened in a pane while no one looked at it, most urgent last:
@@ -255,6 +260,12 @@ export class TerminalController {
   /** Holds the textarea still during bulk output; set with the textarea. */
   #pin: TextareaPin | undefined;
   #frame = 0;
+  /** What the Terminal settings said for this pane's host when it last changed. */
+  #config: TerminalConfig;
+  readonly #feed: ConfigFeed;
+  readonly #stopConfig: () => void;
+  readonly #copy: ((text: string) => void) | undefined;
+  readonly #ring: (() => void) | undefined;
   /**
    * The grid size the session last heard. Compared with the terminal's own
    * size, not with the host's: a remount refits the terminal before any
@@ -286,6 +297,12 @@ export class TerminalController {
       tmux?: TmuxEvents;
       /** Files hosts send with `sz`, or take with `rz`. */
       zmodem?: ZmodemHub;
+      /** The Terminal settings for this pane's host; the shipped values without it. */
+      config?: ConfigFeed;
+      /** Puts text on the system clipboard, for Copy on select. */
+      copy?: (text: string) => void;
+      /** Plays the bell sound, for a host whose Bell setting is Sound. */
+      ring?: () => void;
     } = {},
   ) {
     this.#sessions = sessions;
@@ -303,13 +320,14 @@ export class TerminalController {
     this.#mac = options.mac ?? false;
     this.#webglRetired =
       chooseRenderer(options.renderer ?? "auto", globalThis.navigator?.userAgent ?? "") === "dom";
-    this.terminal = new Terminal({
-      allowProposedApi: true,
-      cursorBlink: true,
-      fontFamily: FONT_FAMILY,
-      fontSize: 13,
-      scrollback: 10_000,
-    });
+    this.#feed = options.config ?? fixedFeed();
+    this.#config = this.#feed.current();
+    // Only the DOM renderer draws ligatures.
+    if (this.#config.ligatures) this.#webglRetired = true;
+    this.#copy = options.copy;
+    this.#ring = options.ring;
+    this.terminal = new Terminal({ allowProposedApi: true, ...startOptions(this.#config) });
+    this.#stopConfig = this.#feed.subscribe(() => this.#configChanged());
     this.#output = (options.output ?? outputScheduler).lane(
       (chunk, parsed) => this.terminal.write(chunk, parsed),
       (bytes) => {
@@ -423,6 +441,8 @@ export class TerminalController {
     // Its place is a cell, which a resize moves.
     this.terminal.onResize(() => this.#closeCompletion());
     this.terminal.parser.registerOscHandler(133, (data) => {
+      // Shell integration off for this session: its marks mean nothing here.
+      if (!this.#config.shellIntegration) return false;
       this.#marks.handle(data);
       this.#recorder?.shellMark(data);
       // A new prompt waits for input; a command that ended with a
@@ -432,7 +452,17 @@ export class TerminalController {
       if (ended && Number(ended[1]) !== 0) this.#mark("error");
       return false;
     });
-    this.terminal.onBell(() => this.#mark("waiting"));
+    this.terminal.onBell(() => {
+      const { bell } = this.#config;
+      if (bell === "off") return;
+      this.#mark("waiting");
+      if (bell === "sound") this.#ring?.();
+    });
+    this.terminal.onSelectionChange(() => {
+      if (!this.#config.copyOnSelect) return;
+      const text = this.terminal.getSelection();
+      if (text !== "") this.#copy?.(text);
+    });
     this.terminal.onData((raw) => {
       if (this.#inputLocked()) return;
       // tmux answers its panes' queries itself: an answer from here would
@@ -1149,6 +1179,32 @@ export class TerminalController {
     this.#watcher?.refresh();
   }
 
+  /**
+   * The Terminal settings of this pane's host changed. Font, size, line
+   * height, cursor and colour scheme apply now; the options that change the
+   * cell size are set together and followed by one fit, so the session hears
+   * one resize. Scrollback and shell integration stay what the session
+   * started with (see `takeConfig`).
+   */
+  #configChanged(): void {
+    if (this.#disposed) return;
+    const next = takeConfig(this.#config, this.#feed.current(), this.#started);
+    const plan = planConfig(this.#config, next);
+    this.#config = next;
+    Object.assign(this.terminal.options, plan.options);
+    this.#markLigatures();
+    if (plan.domRenderer) this.#retireWebgl();
+    if (plan.refit && this.#host) {
+      this.#fit.fit();
+      this.#resizeSession();
+    }
+  }
+
+  /** Lets the stylesheet draw ligatures, or not, on this terminal. */
+  #markLigatures(): void {
+    this.terminal.element?.setAttribute("data-ligatures", this.#config.ligatures ? "on" : "off");
+  }
+
   /** Re-reads the theme tokens, after the app switches light or dark. */
   refreshTheme(): void {
     if (this.#host) {
@@ -1193,6 +1249,7 @@ export class TerminalController {
       host.append(this.terminal.element);
     } else {
       this.terminal.open(host);
+      this.#markLigatures();
       this.#watchPointer();
       const { textarea } = this.terminal;
       if (textarea) {
@@ -1242,6 +1299,7 @@ export class TerminalController {
       return;
     }
     this.#disposed = true;
+    this.#stopConfig();
     this.#stopLink?.();
     this.#marks.dispose();
     this.#stopZmodem?.();

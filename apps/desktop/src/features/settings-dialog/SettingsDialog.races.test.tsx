@@ -6,38 +6,34 @@ import { render } from "vitest-browser-react";
 
 import "@/design/tokens.css";
 import "@/design/primitives.css";
-import { BUILTIN_DEFINITIONS, type FakeDefinition, fakeSettings } from "@/ipc/fake-settings.ts";
+import { BUILTIN_DEFINITIONS, fakeSettings } from "@/ipc/fake-settings.ts";
 import { SessionCommandError, type SettingsClient, settingFromSpec } from "@/ipc/index.ts";
 
-import { CATALOG, type Entry } from "./catalog.ts";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 
 const HOSTS = [
   { id: "h1", name: "dev-box" },
   { id: "h2", name: "db-1" },
 ];
-const SCROLLBACK: FakeDefinition = {
-  id: "terminal.scrollback",
-  group: "terminal",
-  kind: { type: "int", min: 1000, max: 100000 },
-  default: 10000,
-  apply: "apply",
-  host: true,
-  device: false,
-};
-const ENTRY: Entry = {
-  id: "terminal.scrollback",
-  group: "terminal",
-  label: "Scrollback lines",
-  description: "Lines kept per pane.",
-};
-const DEFS = [...BUILTIN_DEFINITIONS, SCROLLBACK];
+const DEFS = BUILTIN_DEFINITIONS;
 const root = document.documentElement;
 
 afterEach(() => {
   root.classList.remove("light", "dark");
   for (const a of ["data-ui-size", "data-density", "data-motion"]) root.removeAttribute(a);
 });
+
+/** The button of a row, found by the row's label and the start of the button's text. */
+function rowButton(label: string, text: string): HTMLElement {
+  const row = [...document.querySelectorAll(".tm-set-row")].find(
+    (r) => r.querySelector(".tm-set-label")?.textContent === label,
+  );
+  const button = [...(row?.querySelectorAll("button") ?? [])].find((b) =>
+    b.textContent?.startsWith(text),
+  );
+  if (!button) throw new Error(`no ${text} button on ${label}`);
+  return button;
+}
 
 /** A promise settled by the test. */
 function gate<T = void>() {
@@ -67,13 +63,7 @@ describe("Apply while saving", () => {
       },
     };
     const screen = await render(
-      <SettingsDialog
-        client={client}
-        hosts={HOSTS}
-        group="terminal"
-        catalog={[...CATALOG, ENTRY]}
-        onClose={() => undefined}
-      />,
+      <SettingsDialog client={client} hosts={HOSTS} group="terminal" onClose={() => undefined} />,
     );
     const box = screen.getByRole("textbox", { name: "Scrollback lines" });
     await box.fill("20000");
@@ -228,7 +218,6 @@ describe("Try again", () => {
         hosts={HOSTS}
         group="terminal"
         host="h1"
-        catalog={[...CATALOG, ENTRY]}
         onClose={() => undefined}
       />,
     );
@@ -270,13 +259,7 @@ describe("returning to the previous value while Apply is saving", () => {
       },
     };
     const screen = await render(
-      <SettingsDialog
-        client={client}
-        hosts={HOSTS}
-        group="terminal"
-        catalog={[...CATALOG, ENTRY]}
-        onClose={() => undefined}
-      />,
+      <SettingsDialog client={client} hosts={HOSTS} group="terminal" onClose={() => undefined} />,
     );
     const box = screen.getByRole("textbox", { name: "Scrollback lines" });
     await box.fill("20000");
@@ -376,15 +359,18 @@ describe("Busy that does not commit", () => {
         hosts={HOSTS}
         group="terminal"
         host="h1"
-        catalog={[...CATALOG, ENTRY]}
         onClose={() => undefined}
       />,
     );
-    await screen.getByRole("button", { name: "Override for dev-box" }).click();
+    await vi.waitFor(() =>
+      expect(rowButton("Scrollback lines", "Override for dev-box")).toBeTruthy(),
+    );
+    rowButton("Scrollback lines", "Override for dev-box").click();
     await expect
       .element(screen.getByText("Not saved. the store was busy and did not take the change"))
       .toBeVisible();
-    await expect.element(screen.getByText("Inherited from App", { exact: false })).toBeVisible();
+    const row = rowButton("Scrollback lines", "Override for dev-box").closest(".tm-set-row");
+    expect(row?.textContent).toContain("Inherited from App");
   });
 });
 
@@ -443,13 +429,7 @@ describe("Discard", () => {
         id === "terminal.scrollback" ? Promise.reject(new Error("disk full")) : real.set(id, v),
     };
     const screen = await render(
-      <SettingsDialog
-        client={client}
-        hosts={HOSTS}
-        group="terminal"
-        catalog={[...CATALOG, ENTRY]}
-        onClose={() => undefined}
-      />,
+      <SettingsDialog client={client} hosts={HOSTS} group="terminal" onClose={() => undefined} />,
     );
     await screen.getByRole("textbox", { name: "Scrollback lines" }).fill("20000");
     await screen.getByRole("button", { name: "Apply" }).click();
