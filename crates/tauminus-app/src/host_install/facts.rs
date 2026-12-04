@@ -25,35 +25,47 @@ pub(super) fn script() -> String {
         r#"set -u
 export LC_ALL=C
 rec() {{ printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }}
-# Whether the package database owns the file AND the file is what the package shipped. The
-# database looks a path up, so it still names the package after an admin replaced the file:
-# every manager's own verification (a checksum compare) must also pass, or the copy counts as
-# manual. A manager with no verification here (MacPorts) never proves it.
-modified_in() {{ awk -v p="$1" '$NF == p {{ found = 1 }} END {{ exit !found }}'; }}
+# A copy is `owned` only on AFFIRMATIVE evidence that the file is what the package shipped: the
+# manager's own record of the file's checksum, found for this exact path, and a compare that
+# passes. Everything else is `manual`: no output, a tool that is missing or fails, a package
+# with no checksum metadata, a path the record does not mention, a file that differs. The
+# database naming the package proves where the file came from, never that it is unchanged. A
+# manager with no way to produce positive evidence here (apk, MacPorts) never proves it.
 classify() {{
   p=$1
   if command -v dpkg >/dev/null 2>&1 && dpkg -S "$p" >/dev/null 2>&1; then
+    # The path is listed in the package's md5sums and md5sum confirms the file against it.
     pkg=$(dpkg -S "$p" 2>/dev/null | head -n 1 | cut -d: -f1)
-    if [ -n "$pkg" ] && ! dpkg --verify "$pkg" 2>/dev/null | modified_in "$p"; then echo owned; else echo manual; fi
+    ms=''
+    [ -n "$pkg" ] && ms=$(dpkg-query --control-path "$pkg" md5sums 2>/dev/null | head -n 1)
+    sum=''
+    [ -n "$ms" ] && [ -r "$ms" ] && sum=$(awk -v r="${{p#/}}" '$2 == r {{ print $1; exit }}' "$ms" 2>/dev/null)
+    if [ -n "$sum" ] && printf '%s  %s\n' "$sum" "$p" | md5sum -c - >/dev/null 2>&1; then echo owned; else echo manual; fi
     return
   fi
   if command -v rpm >/dev/null 2>&1 && rpm -qf "$p" >/dev/null 2>&1; then
-    if rpm -Vf "$p" 2>/dev/null | modified_in "$p"; then echo manual; else echo owned; fi
-    return
-  fi
-  if command -v apk >/dev/null 2>&1 && apk info -W "$p" 2>/dev/null | grep -q 'is owned by'; then
-    pkg=$(apk info -W "$p" 2>/dev/null | sed -n 's/.* is owned by //p' | head -n 1 | sed 's/-[0-9][^-]*-r[0-9]*$//')
-    if [ -n "$pkg" ] && apk verify "$pkg" >/dev/null 2>&1; then echo owned; else echo manual; fi
+    # The header holds a digest for this path, and the verbose verification shows the path with
+    # every check passed (nine dots). A missing or unreadable file shows other text.
+    digest=$(rpm -qf --qf '[%{{FILENAMES}}\t%{{FILEDIGESTS}}\n]' "$p" 2>/dev/null | awk -F '\t' -v p="$p" '$1 == p && $2 != "" {{ print $2; exit }}')
+    if [ -n "$digest" ] && rpm -Vvf "$p" 2>/dev/null | awk -v p="$p" '$NF == p && substr($0, 1, 9) ~ /^[.]+$/ {{ ok = 1 }} END {{ exit !ok }}'; then echo owned; else echo manual; fi
     return
   fi
   if command -v pacman >/dev/null 2>&1 && pacman -Qo "$p" >/dev/null 2>&1; then
+    # The check ends with the package's summary line and no altered file, and nothing says
+    # the package has no mtree to compare against.
     pkg=$(pacman -Qoq "$p" 2>/dev/null | head -n 1)
-    if [ -n "$pkg" ] && pacman -Qkk "$pkg" >/dev/null 2>&1; then echo owned; else echo manual; fi
+    out=''
+    [ -n "$pkg" ] && out=$(pacman -Qkk "$pkg" 2>&1)
+    if [ -n "$out" ] && printf '%s\n' "$out" | awk -v w="$pkg: " 'index($0, w) == 1 && $0 ~ /, 0 altered files$/ {{ ok = 1 }} /mtree/ {{ bad = 1 }} END {{ exit !(ok && !bad) }}'; then echo owned; else echo manual; fi
     return
   fi
   if command -v pkg >/dev/null 2>&1 && pkg which "$p" >/dev/null 2>&1; then
+    # The database holds a sha256 for this path and the file hashes to it.
     pkg=$(pkg which -q "$p" 2>/dev/null | head -n 1)
-    if [ -n "$pkg" ] && pkg check -s "$pkg" >/dev/null 2>&1; then echo owned; else echo manual; fi
+    want=''
+    [ -n "$pkg" ] && want=$(pkg query '%Fp %Fs' "$pkg" 2>/dev/null | awk -v p="$p" '$1 == p {{ print $2; exit }}')
+    got=$(sha256 -q "$p" 2>/dev/null || sha256sum "$p" 2>/dev/null | cut -d ' ' -f1)
+    if [ -n "$want" ] && [ "$want" = "$got" ]; then echo owned; else echo manual; fi
     return
   fi
   echo manual
@@ -625,12 +637,26 @@ mod tests {
     impl Sandbox {
         fn new(name: &str) -> Self {
             use std::os::unix::fs::symlink;
-            let dir =
-                std::env::temp_dir().join(format!("tauminus-facts-{}-{name}", std::process::id()));
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let dir = std::env::temp_dir().join(format!(
+                "tauminus-facts-{}-{unique}-{name}",
+                std::process::id()
+            ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("bin")).unwrap();
             std::fs::create_dir_all(dir.join("home")).unwrap();
-            for tool in ["id", "uname", "grep", "awk", "cut", "sed", "head"] {
+            for tool in [
+                "id",
+                "uname",
+                "grep",
+                "awk",
+                "cut",
+                "sed",
+                "head",
+                "md5sum",
+                "sha256sum",
+            ] {
                 let found = ["/usr/bin", "/bin"]
                     .iter()
                     .map(|d| std::path::Path::new(d).join(tool))
@@ -673,37 +699,160 @@ mod tests {
         }
     }
 
-    /// The stub of each manager, claiming the path: `modified` makes its own verification say
-    /// the file no longer matches the package.
+    /// What a manager's records and checks say about the tmux path.
     #[cfg(unix)]
-    fn claiming_stub(manager: &str, path: &str, modified: bool) -> String {
-        let bad = if modified { "1" } else { "0" };
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Evidence {
+        /// A recorded checksum for the path, and the file matches it.
+        Positive,
+        /// A recorded checksum for the path, and the file differs: it was replaced.
+        Replaced,
+        /// The package carries no checksum record at all, though the file is its own.
+        NoRecord,
+        /// The record exists but does not mention this path.
+        PathNotListed,
+        /// The tools print nothing and fail.
+        ToolsFail,
+    }
+
+    #[cfg(unix)]
+    const EVIDENCE: [Evidence; 5] = [
+        Evidence::Positive,
+        Evidence::Replaced,
+        Evidence::NoRecord,
+        Evidence::PathNotListed,
+        Evidence::ToolsFail,
+    ];
+
+    /// The digest `tool` prints for `file`, through the sandbox's own tools.
+    #[cfg(unix)]
+    fn digest_of(box_: &Sandbox, tool: &str, file: &str) -> String {
+        box_.run(&format!("{tool} {file} | cut -d ' ' -f1"))
+            .trim()
+            .to_owned()
+    }
+
+    /// Installs the stubs of `manager` that claim `tmux`, answering as `evidence` says. A
+    /// manager the code has no positive check for (apk, port) answers as a database that names
+    /// the package and a verification that passes, which still never proves the file.
+    #[cfg(unix)]
+    #[expect(clippy::too_many_lines, reason = "one stub per manager, side by side")]
+    fn install_manager(box_: &Sandbox, manager: &str, tmux: &str, evidence: Evidence) {
+        let other = "/some/other/file";
+        let wrong = "0".repeat(32);
         match manager {
-            "dpkg" => format!(
-                "case \"$1\" in -S) echo \"tmux: $2\";; --verify) [ {bad} = 1 ] && echo \"??5?????? {path}\";; esac; exit 0"
-            ),
-            "rpm" => format!(
-                "case \"$1\" in -qf) exit 0;; -Vf) [ {bad} = 1 ] && echo \"S.5....T.    {path}\";; esac; exit 0"
-            ),
-            "apk" => format!(
-                "case \"$1\" in info) echo \"$3 is owned by tmux-3.3a-r0\";; verify) exit {bad};; esac; exit 0"
-            ),
-            "pacman" => format!(
-                "case \"$1\" in -Qo) echo \"$2 is owned by tmux 3.3\";; -Qoq) echo tmux;; -Qkk) exit {bad};; esac; exit 0"
-            ),
-            "pkg" => format!(
-                "case \"$1\" in which) if [ \"$2\" = -q ]; then echo tmux-3.3a; else echo \"$2 was installed by package tmux-3.3a\"; fi;; check) exit {bad};; esac; exit 0"
-            ),
-            "port" => "case \"$1\" in provides) echo \"$2 is provided by: tmux\";; esac; exit 0"
-                .to_owned(),
+            "dpkg" => {
+                box_.stub(
+                    "dpkg",
+                    "case \"$1\" in -S) echo \"tmux: $2\";; esac; exit 0",
+                );
+                let good = digest_of(box_, "md5sum", tmux);
+                let listed = match evidence {
+                    Evidence::Positive => format!("{good}  {}", tmux.trim_start_matches('/')),
+                    Evidence::Replaced => format!("{wrong}  {}", tmux.trim_start_matches('/')),
+                    _ => format!("{good}  {}", other.trim_start_matches('/')),
+                };
+                let file = box_.dir.join("md5sums");
+                std::fs::write(&file, format!("{listed}\n")).unwrap();
+                let control = match evidence {
+                    Evidence::NoRecord => String::new(),
+                    Evidence::ToolsFail => "exit 1".to_owned(),
+                    _ => format!("echo {}", file.display()),
+                };
+                box_.stub(
+                    "dpkg-query",
+                    &format!("case \"$1\" in --control-path) {control};; esac; exit 0"),
+                );
+            }
+            "rpm" => {
+                let (header, verify) = match evidence {
+                    Evidence::Positive => {
+                        (format!("{tmux}\\t3f2a"), format!(".........    {tmux}"))
+                    }
+                    Evidence::Replaced => {
+                        (format!("{tmux}\\t3f2a"), format!("S.5....T.    {tmux}"))
+                    }
+                    // Nothing recorded for the path, though the verification shows it clean.
+                    Evidence::NoRecord => (format!("{tmux}\\t"), format!(".........    {tmux}")),
+                    Evidence::PathNotListed => {
+                        (format!("{other}\\t3f2a"), format!(".........    {other}"))
+                    }
+                    Evidence::ToolsFail => (String::new(), String::new()),
+                };
+                let fail = if evidence == Evidence::ToolsFail {
+                    "exit 1"
+                } else {
+                    "true"
+                };
+                box_.stub(
+                    "rpm",
+                    &format!(
+                        "case \"$1\" in -qf) if [ \"$2\" = --qf ]; then {fail}; printf '{header}\\n'; fi;; -Vvf) {fail}; printf '{verify}\\n';; esac; exit 0"
+                    ),
+                );
+            }
+            "pacman" => {
+                let (out, code) = match evidence {
+                    Evidence::Positive => ("tmux: 100 total files, 0 altered files".to_owned(), 0),
+                    Evidence::Replaced => ("tmux: 100 total files, 1 altered files".to_owned(), 1),
+                    Evidence::NoRecord => (
+                        "warning: tmux: no mtree file\\ntmux: 100 total files, 0 altered files"
+                            .to_owned(),
+                        0,
+                    ),
+                    Evidence::PathNotListed => (String::new(), 0),
+                    Evidence::ToolsFail => (String::new(), 1),
+                };
+                box_.stub(
+                    "pacman",
+                    &format!(
+                        "case \"$1\" in -Qo) echo \"$2 is owned by tmux 3.3\";; -Qoq) echo tmux;; -Qkk) printf '{out}\\n'; exit {code};; esac; exit 0"
+                    ),
+                );
+            }
+            "pkg" => {
+                let good = digest_of(box_, "sha256sum", tmux);
+                let listed = match evidence {
+                    Evidence::Positive => format!("{tmux} {good}"),
+                    Evidence::Replaced => format!("{tmux} {}", "0".repeat(64)),
+                    Evidence::NoRecord => format!("{tmux} "),
+                    Evidence::PathNotListed => format!("{other} {good}"),
+                    Evidence::ToolsFail => String::new(),
+                };
+                let fail = if evidence == Evidence::ToolsFail {
+                    "exit 1"
+                } else {
+                    "true"
+                };
+                box_.stub("sha256", "sha256sum \"$2\" | cut -d ' ' -f1");
+                box_.stub(
+                    "pkg",
+                    &format!(
+                        "case \"$1\" in which) if [ \"$2\" = -q ]; then echo tmux-3.3a; else echo \"$2 was installed by package tmux-3.3a\"; fi;; query) {fail}; printf '{listed}\\n';; esac; exit 0"
+                    ),
+                );
+            }
+            "apk" => {
+                box_.stub(
+                    "apk",
+                    "case \"$1\" in info) echo \"$3 is owned by tmux-3.3a-r0\";; esac; exit 0",
+                );
+            }
+            "port" => {
+                box_.stub(
+                    "port",
+                    "case \"$1\" in provides) echo \"$2 is provided by: tmux\";; esac; exit 0",
+                );
+            }
             other => panic!("{other}"),
         }
     }
 
     #[cfg(unix)]
-    fn tmux_record(box_: &Sandbox, manager: &str, modified: bool) -> (Option<HostFacts>, String) {
+    fn tmux_record(manager: &str, evidence: Evidence) -> (Option<HostFacts>, String) {
+        let box_ = Sandbox::new(&format!("{manager}-{evidence:?}"));
         let tmux = box_.stub("tmux", "exit 0");
-        box_.stub(manager, &claiming_stub(manager, &tmux, modified));
+        install_manager(&box_, manager, &tmux, evidence);
         let output = box_.run(&script());
         let record = output
             .lines()
@@ -716,35 +865,67 @@ mod tests {
         (parse(output.as_bytes()), record)
     }
 
+    /// The managers with a positive check. The others (apk, port) have none here.
+    #[cfg(unix)]
+    const CHECKED: [&str; 4] = ["dpkg", "rpm", "pacman", "pkg"];
+
     #[cfg(unix)]
     #[test]
-    fn a_package_path_the_database_claims_is_owned_only_while_its_checksum_matches() {
-        // Every manager the code supports, with a clean file and with a replaced one.
-        for manager in ["dpkg", "rpm", "apk", "pacman", "pkg", "port"] {
-            let clean = Sandbox::new(&format!("{manager}-clean"));
-            let (_, record) = tmux_record(&clean, manager, false);
-            // MacPorts has no checksum compare here, so it never proves ownership.
-            let want = if manager == "port" { "manual" } else { "owned" };
-            assert_eq!(record, want, "{manager} clean");
-            let replaced = Sandbox::new(&format!("{manager}-replaced"));
-            let (_, record) = tmux_record(&replaced, manager, true);
-            assert_eq!(record, "manual", "{manager} replaced");
+    fn only_affirmative_checksum_evidence_for_the_path_makes_a_package_copy_owned() {
+        for manager in CHECKED {
+            for evidence in EVIDENCE {
+                let (_, record) = tmux_record(manager, evidence);
+                let want = if evidence == Evidence::Positive {
+                    "owned"
+                } else {
+                    "manual"
+                };
+                assert_eq!(record, want, "{manager} {evidence:?}");
+            }
+        }
+        // A manager with no way to produce positive evidence never owns a copy.
+        for manager in ["apk", "port"] {
+            let (_, record) = tmux_record(manager, Evidence::Positive);
+            assert_eq!(record, "manual", "{manager}");
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_manually_replaced_package_path_is_never_offered_a_repair_with_a_stale_inventory() {
-        for manager in ["dpkg", "rpm", "apk", "pacman", "pkg", "port"] {
-            let replaced = Sandbox::new(&format!("{manager}-stale"));
-            let (facts, _) = tmux_record(&replaced, manager, true);
-            let facts = facts.unwrap_or_else(|| panic!("{manager}: the read did not parse"));
-            // The inventory does not list a tmux (`known` false): this is the stale case.
-            assert_eq!(
-                decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
-                Refusal::ManagedOutside,
-                "{manager}"
-            );
+    fn a_package_path_without_affirmative_evidence_is_never_offered_a_repair() {
+        for manager in CHECKED.into_iter().chain(["apk", "port"]) {
+            for evidence in EVIDENCE {
+                let (facts, _) = tmux_record(manager, evidence);
+                let mut facts = facts
+                    .unwrap_or_else(|| panic!("{manager} {evidence:?}: the read did not parse"));
+                // The managers that are stubs by name were found by the read; the others (dpkg and
+                // rpm) need the front-end manager of their family.
+                if facts.managers.is_empty() {
+                    facts
+                        .managers
+                        .push((PackageManager::Apt, "/usr/bin/apt-get".into()));
+                }
+                facts.sudo = Sudo::Passwordless;
+                // The sandbox reports this machine's OS; `pkg` is the method of FreeBSD only.
+                if manager == "pkg" {
+                    facts.os = Os::FreeBsd;
+                }
+                // The inventory does not list a tmux (`known` false): the stale case, where a
+                // repair is offered only for a copy the manager owns and the file still matches.
+                let decided = decide(&facts, InstallRuntime::Tmux, false);
+                if evidence == Evidence::Positive && CHECKED.contains(&manager) {
+                    assert!(
+                        decided.is_ok(),
+                        "{manager}: a clean file offers the repair: {decided:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        decided.unwrap_err(),
+                        Refusal::ManagedOutside,
+                        "{manager} {evidence:?}"
+                    );
+                }
+            }
         }
     }
 
