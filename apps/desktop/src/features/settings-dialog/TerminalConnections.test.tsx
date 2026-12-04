@@ -268,6 +268,21 @@ describe("hostile values", () => {
   });
 });
 
+/** Host scope with a staged Connect timeout of 90. */
+async function staged(opened: (host: string) => void) {
+  const client = fakeSettings();
+  const screen = await open({ client, group: "connections", host: "h1", opened });
+  await vi.waitFor(() => expect(row("Connect timeout")).toBeTruthy());
+  const override = [...row("Connect timeout").querySelectorAll("button")].find((b) =>
+    b.textContent?.startsWith("Override for dev-box"),
+  );
+  override?.click();
+  await expect.poll(() => value(client, "connections.timeout", "h1")).toBe(15);
+  await screen.getByRole("textbox", { name: "Connect timeout" }).fill("90");
+  await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+  return { client, screen };
+}
+
 describe("Host scope of the Connections group", () => {
   it("offers Run preflight again and Open in Host tools for the host", async () => {
     const opened = vi.fn<(host: string) => void>();
@@ -299,6 +314,60 @@ describe("Host scope of the Connections group", () => {
     expect(reason?.textContent).toBe("Environment checks are unavailable in this window");
     const tools = screen.getByRole("button", { name: "Open in Host tools" });
     await expect.element(tools).toHaveAttribute("aria-disabled", "true");
+  });
+
+  describe("Open in Host tools with an unsaved change", () => {
+    it("asks first, and Keep editing leaves the draft and the dialog as they were", async () => {
+      const opened = vi.fn<(host: string) => void>();
+      const { screen, client } = await staged(opened);
+      await screen.getByRole("button", { name: "Open in Host tools" }).click();
+      await expect.element(screen.getByText("Discard unsaved input?")).toBeVisible();
+      expect(opened).not.toHaveBeenCalled();
+      await screen.getByRole("button", { name: "Keep editing" }).click();
+      await expect.element(screen.getByText("Discard unsaved input?")).not.toBeInTheDocument();
+      expect(opened).not.toHaveBeenCalled();
+      expect(inputValue(screen.getByRole("textbox", { name: "Connect timeout" }))).toBe("90");
+      expect(row("Connect timeout").textContent).toContain("Not applied yet");
+      expect(await value(client, "connections.timeout", "h1")).toBe(15);
+    });
+
+    it("Discard goes on to Host tools, once", async () => {
+      const opened = vi.fn<(host: string) => void>();
+      const { screen } = await staged(opened);
+      await screen.getByRole("button", { name: "Open in Host tools" }).click();
+      await screen.getByRole("button", { name: "Discard" }).click();
+      expect(opened).toHaveBeenCalledExactlyOnceWith("h1");
+    });
+
+    it("a later Close after Keep editing still closes, not hands off", async () => {
+      const opened = vi.fn<(host: string) => void>();
+      const closed = vi.fn<() => void>();
+      const screen = await render(
+        <SettingsDialog
+          client={fakeSettings()}
+          hosts={HOSTS}
+          group="connections"
+          host="h1"
+          onOpenHostTools={opened}
+          onClose={closed}
+          preflight={fakePreflight()}
+        />,
+      );
+      await vi.waitFor(() => expect(row("Connect timeout")).toBeTruthy());
+      [...row("Connect timeout").querySelectorAll("button")]
+        .find((b) => b.textContent?.startsWith("Override for dev-box"))
+        ?.click();
+      await vi.waitFor(() =>
+        expect(screen.getByRole("textbox", { name: "Connect timeout" }).element()).toBeEnabled(),
+      );
+      await screen.getByRole("textbox", { name: "Connect timeout" }).fill("90");
+      await screen.getByRole("button", { name: "Open in Host tools" }).click();
+      await screen.getByRole("button", { name: "Keep editing" }).click();
+      await screen.getByRole("button", { name: "Close" }).click();
+      await screen.getByRole("button", { name: "Discard" }).click();
+      expect(closed).toHaveBeenCalledOnce();
+      expect(opened).not.toHaveBeenCalled();
+    });
   });
 
   it("says a host that is not SSH has nothing to check, and still opens in Host tools", async () => {

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { IconButton, Button } from "./Button.tsx";
@@ -23,6 +23,14 @@ export interface DialogProps {
   label?: string;
   /** Unsaved input: Escape, the scrim and Close ask Keep editing or Discard, in place. */
   dirty?: boolean;
+  /**
+   * Filled with `leave(then)`, the one way out of a dirty dialog: it runs `then`
+   * at once when nothing is unsaved, and otherwise asks Keep editing or Discard
+   * first and runs `then` only on Discard. Escape, the scrim and Close go
+   * through it with `onClose`; an action that leaves for somewhere else (to
+   * another surface) uses it with its own `then`.
+   */
+  leaveRef?: RefObject<((then: () => void) => void) | null>;
   /** No header, for content that draws its own (the palette). */
   bare?: boolean;
   className?: string;
@@ -50,6 +58,7 @@ export function Dialog({
   children,
   label,
   dirty = false,
+  leaveRef,
   bare = false,
   destructive = false,
   className,
@@ -59,6 +68,8 @@ export function Dialog({
   const confirmRef = useRef<HTMLDivElement>(null);
   const resume = useRef<HTMLElement | null>(null);
   const [asking, setAsking] = useState(false);
+  /** What Discard does instead of closing, when the question was asked for another exit. */
+  const [after, setAfter] = useState<(() => void) | undefined>();
   const titleId = useId();
   const descId = useId();
   // A bare dialog renders no heading, so it cannot be named by one.
@@ -72,11 +83,33 @@ export function Dialog({
         : null;
     setAsking(true);
   };
-  const tryClose = () => {
-    if (dirty && !asking) ask();
-    else onClose();
+  const leave = (then: () => void) => {
+    if (dirty && !asking) {
+      setAfter(() => then);
+      ask();
+    } else {
+      then();
+    }
   };
-  const keepEditing = () => setAsking(false);
+  // The newest `leave` for whoever holds the ref; set after the render, not in it.
+  useEffect(() => {
+    if (!leaveRef) return undefined;
+    leaveRef.current = leave;
+    return () => {
+      leaveRef.current = null;
+    };
+  });
+  const tryClose = () => leave(onClose);
+  const keepEditing = () => {
+    setAfter(undefined);
+    setAsking(false);
+  };
+  const discard = () => {
+    const then = after ?? onClose;
+    setAfter(undefined);
+    if (after) setAsking(false);
+    then();
+  };
   useModalFocus(ref, {
     onEscape: () => (asking ? keepEditing() : tryClose()),
     destructive,
@@ -137,7 +170,7 @@ export function Dialog({
                 <Button data-autofocus onClick={keepEditing}>
                   Keep editing
                 </Button>
-                <Button variant="danger" onClick={onClose}>
+                <Button variant="danger" onClick={discard}>
                   Discard
                 </Button>
               </div>

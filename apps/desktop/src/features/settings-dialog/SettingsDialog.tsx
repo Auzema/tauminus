@@ -150,6 +150,8 @@ export function SettingsDialog({
   const [status, setStatus] = useState("");
   const [askingFor, setAskingFor] = useState<string>();
   const [applying, setApplying] = useState(false);
+  /** The dialog's one way out: asks about unsaved changes before it leaves for another surface. */
+  const leave = useRef<((then: () => void) => void) | null>(null);
   // The list on screen is the one read for the scope on screen; a late answer for another scope is ignored.
   const views = loaded && loaded.host === hostId ? loaded.list : undefined;
   const loadError = failed && failed.host === hostId ? failed.why : undefined;
@@ -722,7 +724,9 @@ export function SettingsDialog({
                   ? `${hostScope.name} is not an SSH host, so there is nothing to check.`
                   : undefined
               }
-              onOpenHostTools={onOpenHostTools}
+              onOpenHostTools={
+                onOpenHostTools ? (id) => leave.current?.(() => onOpenHostTools(id)) : undefined
+              }
             />
           ) : (
             <p className="tm-set-note">
@@ -741,6 +745,7 @@ export function SettingsDialog({
       title="Settings"
       className="tm-settings"
       dirty={dirty}
+      leaveRef={leave}
       onClose={onClose}
       footer={
         dirty || status ? (
