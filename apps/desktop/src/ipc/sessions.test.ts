@@ -347,6 +347,37 @@ describe("opening a saved host", () => {
     expect(tmux.attached).not.toHaveBeenCalled();
   });
 
+  it("reports a cancelled create that was sent and not answered as unconfirmed", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(26));
+    const { opened, abort } = savedOpen({
+      kind: "runtime-new",
+      hostId: "db",
+      label: "DB",
+      token: "0123456789abcdef0123456789abcdef",
+    });
+    commands.runtimeCreate.mockImplementationOnce(() => {
+      abort.abort();
+      return Promise.resolve({
+        status: "error" as const,
+        error: { code: "unconfirmed" as const, message: "not known", created: null },
+      });
+    });
+    await expect(opened).rejects.toMatchObject({ code: "unconfirmed" });
+  });
+
+  it("keeps a plain cancel a cancel", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(27));
+    const { opened, abort } = savedOpen({ kind: "runtime-new", hostId: "db", label: "DB" });
+    commands.runtimeCreate.mockImplementationOnce(() => {
+      abort.abort();
+      return Promise.resolve({
+        status: "error" as const,
+        error: { code: "cancelled" as const, message: "cancelled", created: null },
+      });
+    });
+    await expect(opened).rejects.toMatchObject({ code: "cancelled" });
+  });
+
   it("hands over the key of a created session before the first window attaches", async () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(25));
     commands.runtimeCreate.mockResolvedValueOnce({

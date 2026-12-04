@@ -1067,7 +1067,7 @@ impl Terminator for PaneTerminator {
 
 mod attach;
 
-pub use attach::{AttachRequest, Attached, AttachedHow, EndOutcome};
+pub use attach::{AttachRequest, Attached, AttachedHow, CreateProgress, EndOutcome};
 
 #[cfg(test)]
 mod key_tests;

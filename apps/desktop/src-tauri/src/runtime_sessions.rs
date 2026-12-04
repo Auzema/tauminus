@@ -463,6 +463,7 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
     let links = app.state::<Arc<crate::host_links::SavedLinks>>();
     let monitor = crate::host_links::start_after_open(&hosts, &links, &host).await;
     let created = std::sync::Mutex::new(None);
+    let progress = tauminus_app::CreateProgress::default();
     let attached = opening
         .run(
             async {
@@ -488,6 +489,7 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
                     ChannelTopology(on_topology),
                     sink,
                     &access,
+                    &progress,
                 )
                 .await
                 .map_err(|error| {
@@ -505,14 +507,43 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
     }
     match attached {
         Ok(attached) => Ok(attached_view(attached)?),
-        Err(error) => Err(RuntimeCreateError {
-            created: created
+        Err(error) => Err(create_failure(
+            error,
+            created
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take(),
-            ..error.into()
-        }),
+            &progress,
+        )),
     }
+}
+
+/// The error of a failed create. A cancellation drops the call, so what it
+/// had reached is read from `progress`: a session the host confirmed travels
+/// with the error, and a create that was sent with no answer is unconfirmed,
+/// not cancelled, since the session may exist. The tab keeps its token, so
+/// the next try finds it. O(1).
+fn create_failure(
+    error: CommandError,
+    created: Option<CreatedSessionView>,
+    progress: &tauminus_app::CreateProgress,
+) -> RuntimeCreateError {
+    let mut failure = RuntimeCreateError::from(error);
+    if failure.code != ErrorCode::Cancelled {
+        failure.created = created;
+        return failure;
+    }
+    if let Some((key, witness)) = progress.made() {
+        failure.created = Some(CreatedSessionView {
+            key: view_of(&key),
+            witness: witness_f64(witness),
+        });
+    } else if progress.unconfirmed() {
+        failure.code = ErrorCode::Unconfirmed;
+        "The request was sent and its result is not known. Try again to find the session."
+            .clone_into(&mut failure.message);
+    }
+    failure
 }
 
 fn ssh_hosts<R: tauri::Runtime>(

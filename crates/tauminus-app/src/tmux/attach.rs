@@ -52,6 +52,33 @@ pub struct Attached {
     pub how: AttachedHow,
 }
 
+/// What a create got to, which outlives the call: a cancellation drops the
+/// call, and what it knew is read from here. The caller owns it.
+#[derive(Debug, Default)]
+pub struct CreateProgress {
+    /// The request was handed to the channel: the session may exist.
+    sent: Arc<AtomicBool>,
+    /// The host confirmed the session: its identity.
+    made: StdMutex<Option<TmuxSessionIdentity>>,
+}
+
+impl CreateProgress {
+    /// The create request went out and no identity came back: whether the
+    /// session exists is not known.
+    #[must_use]
+    pub fn unconfirmed(&self) -> bool {
+        self.sent.load(Ordering::SeqCst) && lock(&self.made).is_none()
+    }
+
+    /// The key and witness of the session the host confirmed, if it did.
+    #[must_use]
+    pub fn made(&self) -> Option<(SessionKey, u64)> {
+        lock(&self.made)
+            .as_ref()
+            .map(|i| (i.key.clone(), i.created_seconds))
+    }
+}
+
 /// What an End did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndOutcome {
@@ -205,6 +232,7 @@ impl TmuxSessions {
         topology: impl TopologySink,
         sink: impl OutputSink,
         access: &SshHosts,
+        progress: &CreateProgress,
     ) -> Result<Attached, TmuxError> {
         // A request the host would refuse goes nowhere, not even to look.
         crate::host_access::check_create_request(token, folder)?;
@@ -214,10 +242,10 @@ impl TmuxSessions {
             .await?;
         // Set once the host confirmed the session exists. Every failure after
         // that point carries it, so a retry attaches and never creates again.
-        let made: StdMutex<Option<TmuxSessionIdentity>> = StdMutex::new(None);
+        let made = &progress.made;
         // Set the moment the request is handed to the channel, by the
         // operation, and read by the race below when it loses.
-        let sent = Arc::new(AtomicBool::new(false));
+        let sent = Arc::clone(&progress.sent);
         let create = async {
             // Before anything is made, look for what an earlier try with this
             // token made and lost the reply of: a session that exists is
@@ -251,7 +279,7 @@ impl TmuxSessions {
                     Err(error) => return Err(error),
                 },
             };
-            *lock(&made) = Some(identity.clone());
+            *lock(made) = Some(identity.clone());
             // The create is settled. What follows is an attach, which names
             // its own interruption and keeps the key, so a revocation from
             // here on is not "unconfirmed": the session is known.
@@ -272,7 +300,7 @@ impl TmuxSessions {
             Ok(attached)
         };
         let result = interruptible(&sent, revoked, login, create).await;
-        match (result, lock(&made).take()) {
+        match (result, lock(made).clone()) {
             (Err(cause), Some(identity)) => Err(TmuxError::Created {
                 key: identity.key,
                 witness: identity.created_seconds,

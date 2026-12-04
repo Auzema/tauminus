@@ -416,7 +416,9 @@ async function openRuntime(
   if (opened.status === "error") {
     receive = undefined;
     pending.length = 0;
-    if (signal?.aborted) throw openCancelled();
+    // A create that was sent and not answered may have made the session: that
+    // is not a cancel, and the tab keeps its token for the next try.
+    if (signal?.aborted && opened.error.code !== "unconfirmed") throw openCancelled();
     return opened;
   }
   const view: RuntimeAttachedView = opened.data;

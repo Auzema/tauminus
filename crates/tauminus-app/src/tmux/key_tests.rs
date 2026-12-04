@@ -1023,6 +1023,7 @@ impl Rig {
                 self.topology.clone(),
                 Sink::default(),
                 &self.access,
+                &CreateProgress::default(),
             )
             .await
     }
@@ -1745,6 +1746,7 @@ async fn interrupted(act: Act, cause: Revoke, after_send: bool) -> (Result<(), T
                         rig.topology.clone(),
                         Sink::default(),
                         &rig.access,
+                        &CreateProgress::default(),
                     )
                     .await
                     .map(drop),
@@ -1838,6 +1840,7 @@ async fn a_revocation_after_the_create_is_confirmed_is_an_attach_failure_with_th
                         rig.topology.clone(),
                         Sink::default(),
                         &rig.access,
+                        &CreateProgress::default(),
                     )
                     .await
                     .map(drop)
@@ -1872,6 +1875,82 @@ async fn a_revocation_after_the_create_is_confirmed_is_an_attach_failure_with_th
         assert!(named_ok, "{cause:?}: {named:?}");
         assert_eq!(made(&rig), (1, 1), "created once");
     }
+}
+
+/// Starts a create whose future is dropped once `at` holds, and returns what
+/// the caller's progress cell then says.
+async fn dropped_create(
+    setup: impl FnOnce(&Rig),
+    at: impl Fn(&Rig) -> bool,
+) -> Arc<CreateProgress> {
+    let rig = Arc::new(rig(Server::new("3.4")));
+    setup(&rig);
+    let progress = Arc::new(CreateProgress::default());
+    let call = {
+        let (rig, progress) = (Arc::clone(&rig), Arc::clone(&progress));
+        tokio::spawn(async move {
+            let dial = rig.connections.reserve_dial(&rig.login.host).await.unwrap();
+            let _ = rig
+                .tmuxes
+                .create(
+                    dial,
+                    &rig.login,
+                    &SessionName::parse("fresh").unwrap(),
+                    None,
+                    "0123456789abcdef0123456789abcdef",
+                    TerminalSize::new(100, 30).unwrap(),
+                    prompter(),
+                    rig.topology.clone(),
+                    Sink::default(),
+                    &rig.access,
+                    &progress,
+                )
+                .await;
+        })
+    };
+    for _ in 0..400 {
+        if at(&rig) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    call.abort();
+    let _ = call.await;
+    progress
+}
+
+#[tokio::test]
+async fn a_create_dropped_after_the_send_is_unconfirmed_and_after_the_reply_is_made() {
+    // Sent, the reply never comes: the session may exist.
+    let progress = dropped_create(
+        |rig| rig.host.state().hold_action_reply = true,
+        |rig| {
+            rig.host
+                .seen()
+                .iter()
+                .any(|s| s.args().first().is_some_and(|a| a == "new-session"))
+        },
+    )
+    .await;
+    assert!(progress.unconfirmed());
+    assert_eq!(progress.made(), None);
+    // Nothing sent yet: a plain cancel.
+    let progress = dropped_create(
+        |rig| rig.host.state().stall_open_session = true,
+        |rig| rig.host.state().stall_open_session,
+    )
+    .await;
+    assert!(!progress.unconfirmed());
+    assert_eq!(progress.made(), None);
+    // Confirmed, and then dropped in the attach: the key is known.
+    let progress = dropped_create(
+        |rig| rig.host.state().stall_after_create = true,
+        |rig| rig.host.state().stall_open_session,
+    )
+    .await;
+    assert!(!progress.unconfirmed());
+    assert!(progress.made().is_some());
 }
 
 #[tokio::test]
