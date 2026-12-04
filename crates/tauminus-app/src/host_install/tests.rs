@@ -481,6 +481,15 @@ pub(super) struct Runs {
     /// `open` answers newest first: recovery must not depend on the order of the rows.
     reverse_open: AtomicBool,
     release: Notify,
+    /// While set, an atomic write of several rows waits for `release_batch` before it is judged.
+    hold_batches: AtomicBool,
+    release_batch: Notify,
+    /// Writes taken so far, one per `put` or `put_all`.
+    calls: AtomicUsize,
+    /// The write (counted from 1) that fails, once.
+    fail_at: Mutex<Option<usize>>,
+    /// Each write that failed: whether it created a row that did not exist, and the ids in it.
+    failed: Mutex<Vec<(bool, Vec<String>)>>,
     /// Called with each run as it is written.
     seen: Mutex<Vec<StoredRun>>,
     /// The runs of each `put_all`, in order: one entry per atomic write.
@@ -493,28 +502,61 @@ impl Runs {
     }
 }
 
+impl Runs {
+    /// Counts one write and says whether the injected failure is this one.
+    fn fails(&self, runs: &[StoredRun]) -> bool {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let injected = {
+            let mut at = locked(&self.fail_at);
+            if *at == Some(call) {
+                *at = None;
+                true
+            } else {
+                false
+            }
+        };
+        if injected || self.fail_puts.load(Ordering::SeqCst) {
+            let stored = locked(&self.rows);
+            let creates = runs
+                .iter()
+                .any(|run| !stored.iter().any(|r| r.record.id == run.record.id));
+            locked(&self.failed)
+                .push((creates, runs.iter().map(|r| r.record.id.clone()).collect()));
+            return true;
+        }
+        false
+    }
+
+    fn keep(&self, run: StoredRun) {
+        locked(&self.seen).push(run.clone());
+        let mut rows = locked(&self.rows);
+        match rows.iter_mut().find(|r| r.record.id == run.record.id) {
+            Some(old) => *old = run,
+            None => rows.push(run),
+        }
+    }
+}
+
 impl InstallRuns for Runs {
     fn put(&self, run: StoredRun) -> BoxFuture<'_, Result<(), ()>> {
         Box::pin(async move {
-            if self.fail_puts.load(Ordering::SeqCst) {
+            if self.fails(std::slice::from_ref(&run)) {
                 return Err(());
             }
             if run.phase == RunPhase::AwaitingCheck && self.hold_awaiting.load(Ordering::SeqCst) {
                 self.release.notified().await;
             }
-            locked(&self.seen).push(run.clone());
-            let mut rows = locked(&self.rows);
-            match rows.iter_mut().find(|r| r.record.id == run.record.id) {
-                Some(old) => *old = run,
-                None => rows.push(run),
-            }
+            self.keep(run);
             Ok(())
         })
     }
 
     fn put_all(&self, runs: Vec<StoredRun>) -> BoxFuture<'_, Result<(), ()>> {
         Box::pin(async move {
-            if self.fail_puts.load(Ordering::SeqCst) {
+            if self.hold_batches.load(Ordering::SeqCst) {
+                self.release_batch.notified().await;
+            }
+            if self.fails(&runs) {
                 return Err(());
             }
             locked(&self.batches).push(
@@ -523,7 +565,7 @@ impl InstallRuns for Runs {
                     .collect(),
             );
             for run in runs {
-                self.put(run).await?;
+                self.keep(run);
             }
             Ok(())
         })

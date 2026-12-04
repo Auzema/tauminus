@@ -899,3 +899,81 @@ async fn an_interruption_on_another_endpoint_is_named_and_leaves_this_endpoints_
     // The row of A stays open for a check of A's own endpoint.
     assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_whose_first_write_fails_while_a_check_resolves_the_interruption_leaves_nothing_open()
+ {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    r.installs.dismiss(&r.web).unwrap();
+    let sent = r.host.steps_run().len();
+    let plan = r.plan().await.unwrap();
+    // The retry's first write (the handoff of the interruption) is in flight and will fail.
+    r.runs.hold_batches.store(true, Ordering::SeqCst);
+    *locked(&r.runs.fail_at) = Some(r.runs.calls.load(Ordering::SeqCst) + 1);
+    let installs = Arc::clone(&r.installs);
+    let events = Arc::clone(&r.events);
+    let web = r.web.clone();
+    let id = plan.id.clone();
+    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    settle().await;
+    // A check that began after the installer was gone resolves the interruption meanwhile.
+    let preflight = Arc::clone(&r.preflight);
+    let host = Arc::clone(&r.host);
+    let web = r.web.clone();
+    let check = tokio::spawn(async move {
+        preflight
+            .run_with(&web, OsFamily::Posix, 9, Some("b1".into()), &*host)
+            .await
+            .unwrap();
+    });
+    settle().await;
+    r.runs.release_batch.notify_one();
+    let status = run.await.unwrap().unwrap();
+    check.await.unwrap();
+    settle().await;
+    // The retry never started, sent nothing, and left no row. The original row is closed.
+    assert_eq!(r.host.steps_run().len(), sent);
+    assert_ne!(status.phase, PhaseName::Running);
+    let rows = r.runs.rows();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row.phase == RunPhase::Ended),
+        "{rows:?}"
+    );
+    // A restart finds nothing open and the host can plan.
+    r.runs.hold_batches.store(false, Ordering::SeqCst);
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
+    assert!(after.status(&r.web).unknown_since_ms.is_none());
+    assert!(after.plan(&r.web, InstallRuntime::Tmux).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_whose_first_write_fails_leaves_the_interruption_with_its_own_row() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    r.installs.dismiss(&r.web).unwrap();
+    let sent = r.host.steps_run().len();
+    let plan = r.plan().await.unwrap();
+    *locked(&r.runs.fail_at) = Some(r.runs.calls.load(Ordering::SeqCst) + 1);
+    let status = r.run(&plan.id).await.unwrap();
+    assert_ne!(status.phase, PhaseName::Running);
+    assert_eq!(r.host.steps_run().len(), sent);
+    // The interruption is still pending, on the original row, with its original time.
+    let rows = r.runs.rows();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].phase, RunPhase::AwaitingCheck);
+    assert!(status.unknown_since_ms.is_some());
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(
+        after.status(&r.web).unknown_since_ms,
+        status.unknown_since_ms
+    );
+    // And a check of its endpoint still resolves it.
+    r.rescan().await;
+    assert!(after.status(&r.web).unknown_since_ms.is_none());
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::Ended);
+}

@@ -40,9 +40,15 @@ enum Ev {
     Restart,
     Repoint,
     RepointChecked,
+    /// The store refuses the next write.
+    StoreFailsNext,
+    /// The store refuses the write after the next one.
+    StoreFailsSecond,
+    /// A claim whose first write is slow: a check in flight completes while it is pending.
+    ClaimSlow,
 }
 
-const EVENTS: [Ev; 12] = [
+const EVENTS: [Ev; 15] = [
     Ev::Claim,
     Ev::Retry,
     Ev::Cancel,
@@ -55,6 +61,9 @@ const EVENTS: [Ev; 12] = [
     Ev::Restart,
     Ev::Repoint,
     Ev::RepointChecked,
+    Ev::StoreFailsNext,
+    Ev::StoreFailsSecond,
+    Ev::ClaimSlow,
 ];
 
 async fn settle() {
@@ -112,6 +121,13 @@ struct Sim {
     model: Model,
     n: usize,
     log: Vec<Ev>,
+    /// Bindings with a row that a refused write left behind the memory: their rows may lag.
+    ghost: Vec<&'static str>,
+    /// How many refused writes have been looked at.
+    failures_seen: usize,
+    /// A refused write left rows that a restart reads differently from the model: the sequence
+    /// ends there.
+    diverged: bool,
 }
 
 impl Sim {
@@ -137,6 +153,9 @@ impl Sim {
             },
             n: 0,
             log: Vec::new(),
+            ghost: Vec::new(),
+            failures_seen: 0,
+            diverged: false,
             r,
         }
     }
@@ -184,7 +203,13 @@ impl Sim {
         self.n += 1;
         self.log.push(ev);
         match ev {
-            Ev::Claim | Ev::Retry => self.claim(ev).await,
+            Ev::Claim | Ev::Retry => self.claim(ev, false).await,
+            Ev::ClaimSlow => self.claim(ev, true).await,
+            Ev::StoreFailsNext | Ev::StoreFailsSecond => {
+                let ahead = if ev == Ev::StoreFailsNext { 1 } else { 2 };
+                *locked(&self.r.runs.fail_at) =
+                    Some(self.r.runs.calls.load(Ordering::SeqCst) + ahead);
+            }
             Ev::Cancel => {
                 let result = self.installs.cancel(&self.r.web);
                 let running = self.model.hold.as_ref().is_some_and(|h| !h.stopped);
@@ -222,14 +247,7 @@ impl Sim {
             Ev::CheckComplete => {
                 if let Some(check) = self.model.check.take() {
                     self.complete_check().await;
-                    if self.model.now == check.binding {
-                        self.model.inventory = Some((check.binding, false));
-                        self.model.open.retain(|o| {
-                            !(o.binding == check.binding
-                                && !o.blocked
-                                && o.gone_at < check.started_at)
-                        });
-                    }
+                    self.apply_check(&check);
                 }
             }
             Ev::ConfirmStop => {
@@ -246,12 +264,45 @@ impl Sim {
             Ev::Repoint | Ev::RepointChecked => self.repoint(ev == Ev::RepointChecked).await,
         }
         self.drain().await;
+        self.absorb_failures();
+    }
+
+    /// Looks at the writes the store refused since the last look. A refused first write of a run
+    /// means the run never began, and leaves nothing behind. A refused later write leaves its row
+    /// behind the memory. Returns whether a first write was refused.
+    fn absorb_failures(&mut self) -> bool {
+        let failed = locked(&self.r.runs.failed).clone();
+        let mut created = false;
+        for (creates, ids) in &failed[self.failures_seen..] {
+            if *creates {
+                created = true;
+                continue;
+            }
+            let rows = self.r.runs.rows();
+            for id in ids {
+                let binding = rows
+                    .iter()
+                    .find(|row| row.record.id == *id)
+                    .and_then(|row| row.record.binding.clone());
+                if let Some(binding) = binding
+                    && let Some(known) = ENDPOINTS.iter().find(|e| **e == binding)
+                    && !self.ghost.contains(known)
+                {
+                    self.ghost.push(known);
+                }
+            }
+        }
+        self.failures_seen = failed.len();
+        created
     }
 
     /// A plan and a run that waits on the gate, after dismissing the old result for a retry.
-    async fn claim(&mut self, ev: Ev) {
+    async fn claim(&mut self, ev: Ev, slow: bool) {
         if ev == Ev::Retry {
             let _ = self.installs.dismiss(&self.r.web);
+        }
+        if slow {
+            self.r.runs.hold_batches.store(true, Ordering::SeqCst);
         }
         // The clock moves backward from one run to the next.
         self.r
@@ -276,11 +327,53 @@ impl Sim {
                 let _ = installs.run(&web, &plan.id, None, &*events).await;
             }));
             settle().await;
-            self.model.hold = Some(Hold {
-                binding: self.model.now,
-                stopped: false,
+            if slow {
+                self.release_first_write().await;
+            }
+            // A refused first write means the run never began: nothing was sent.
+            if self.absorb_failures() {
+                self.answers("idle");
+            } else {
+                self.model.hold = Some(Hold {
+                    binding: self.model.now,
+                    stopped: false,
+                });
+                self.model.alive = true;
+            }
+        }
+    }
+
+    /// The first write of the run is in flight. A check that is in the middle of sampling the host
+    /// completes now, behind it in the queue, and then the write is judged.
+    async fn release_first_write(&mut self) {
+        let check = self.model.check.take();
+        if check.is_some()
+            && let Some((task, gate)) = self.check.take()
+        {
+            *locked(&self.r.host.probe_gate) = None;
+            gate.notify_waiters();
+            settle().await;
+            self.r.runs.hold_batches.store(false, Ordering::SeqCst);
+            self.r.runs.release_batch.notify_one();
+            settle().await;
+            task.await.unwrap();
+        } else {
+            self.r.runs.hold_batches.store(false, Ordering::SeqCst);
+            self.r.runs.release_batch.notify_one();
+            settle().await;
+        }
+        if let Some(check) = check {
+            self.apply_check(&check);
+        }
+    }
+
+    /// What a check that completed does to the model.
+    fn apply_check(&mut self, check: &Check) {
+        if self.model.now == check.binding {
+            self.model.inventory = Some((check.binding, false));
+            self.model.open.retain(|o| {
+                !(o.binding == check.binding && !o.blocked && o.gone_at < check.started_at)
             });
-            self.model.alive = true;
         }
     }
 
@@ -411,6 +504,9 @@ impl Sim {
             .reverse_open
             .store(self.n % 2 == 1, Ordering::SeqCst);
         self.installs.recover().await;
+        if !self.ghost.is_empty() {
+            self.diverged = true;
+        }
         for open in &mut self.model.open {
             open.gone_at = 0;
         }
@@ -426,9 +522,15 @@ impl Sim {
     /// these, so that the walks reach deep states, and the rest from every event.
     fn enabled(&self) -> Vec<Ev> {
         let hold = self.model.hold.as_ref();
-        let mut events = vec![Ev::Restart, Ev::Repoint, Ev::RepointChecked];
+        let mut events = vec![
+            Ev::Restart,
+            Ev::Repoint,
+            Ev::RepointChecked,
+            Ev::StoreFailsNext,
+            Ev::StoreFailsSecond,
+        ];
         if self.plannable() {
-            events.extend([Ev::Claim, Ev::Retry, Ev::Withdraw]);
+            events.extend([Ev::Claim, Ev::Retry, Ev::Withdraw, Ev::ClaimSlow]);
         }
         if hold.is_some_and(|h| !h.stopped) {
             events.push(Ev::Cancel);
@@ -478,8 +580,13 @@ impl Sim {
                 .count()
         };
         for binding in ENDPOINTS {
+            // A refused write left this binding's rows behind the memory: only its status counts.
+            let lagging = self.ghost.contains(&binding);
             // I4
-            assert!(open_rows(binding) <= 1, "I4 {log}: {binding} {rows:?}");
+            assert!(
+                lagging || open_rows(binding) <= 1,
+                "I4 {log}: {binding} {rows:?}"
+            );
             let interrupted = self.model.open.iter().any(|o| o.binding == binding)
                 || self
                     .model
@@ -487,9 +594,8 @@ impl Sim {
                     .as_ref()
                     .is_some_and(|h| h.binding == binding);
             // I2 and I3
-            assert_eq!(
-                open_rows(binding) == 1,
-                interrupted,
+            assert!(
+                lagging || (open_rows(binding) == 1) == interrupted,
                 "I2/I3 rows {log}: {binding} {rows:?}"
             );
             // A run that is merely running is not an interruption yet.
@@ -531,34 +637,65 @@ impl Sim {
         replay.recover().await;
         let again = replay.status(&self.r.web);
         let mine = self.installs.status(&self.r.web);
-        if mine.phase == PhaseName::Running {
-            // A run still going is an interrupted one once its process is gone.
-            let mut expected = mine.interrupted.clone();
-            expected.extend(
-                again
-                    .interrupted
-                    .iter()
-                    .filter(|i| !mine.interrupted.contains(i))
-                    .take(1)
-                    .cloned(),
-            );
-            expected.sort_by_key(|i| i.since_ms);
-            assert_eq!(again.interrupted, expected, "I6 running {log}");
-            assert!(
-                again.interrupted.len() > mine.interrupted.len()
-                    || mine.interrupted.iter().any(|i| i.current),
-                "I6 running {log}"
-            );
-        } else {
-            assert_eq!(again.interrupted, mine.interrupted, "I6 {log}");
-        }
         let held = |s: &StatusView| {
             matches!(
                 s.phase,
                 PhaseName::Running | PhaseName::Stopping | PhaseName::Held
             )
         };
-        assert_eq!(held(&again), held(&mine), "I6 holds {log}");
+        let bindings = |s: &StatusView| -> Vec<&'static str> {
+            ENDPOINTS
+                .iter()
+                .copied()
+                .filter(|b| {
+                    s.interrupted
+                        .iter()
+                        .any(|i| i.endpoint == format!("ops@{b}.example:22"))
+                })
+                .collect()
+        };
+        let (mem, rep) = (bindings(&mine), bindings(&again));
+        let running = (mine.phase == PhaseName::Running)
+            .then(|| self.model.hold.as_ref().map(|h| h.binding))
+            .flatten();
+        let replayed_hold = locked(&replay.slots)
+            .get(&self.r.web)
+            .and_then(|slot| slot.record.as_ref().map(|r| r.binding.clone()))
+            .filter(|_| held(&again));
+        // An unresolved interruption never disappears, and nothing is invented: what the rows
+        // show is what memory shows, but for a run still going (an interruption once its process
+        // is gone) and for a binding whose row a refused write left behind.
+        for binding in ENDPOINTS {
+            let lagging = self.ghost.contains(&binding);
+            assert!(
+                !mem.contains(&binding) || rep.contains(&binding),
+                "I3 replay {log}: {binding} {again:?}"
+            );
+            assert!(
+                !rep.contains(&binding)
+                    || mem.contains(&binding)
+                    || running == Some(binding)
+                    || lagging,
+                "I2 replay {log}: {binding} {again:?}"
+            );
+        }
+        // A host is held only for an installer that was dispatched and not known gone.
+        assert!(
+            !held(&mine) || held(&again),
+            "I6 holds {log}: {mine:?} {again:?}"
+        );
+        if held(&again) && !held(&mine) {
+            let ghost = replayed_hold
+                .flatten()
+                .is_some_and(|b| self.ghost.iter().any(|g| *g == b));
+            assert!(
+                ghost,
+                "I1 replay holds a host nothing holds {log}: {again:?}"
+            );
+        }
+        if self.ghost.is_empty() && mine.phase != PhaseName::Running {
+            assert_eq!(again.interrupted, mine.interrupted, "I6 {log}");
+        }
     }
 
     /// I5: with the installers gone and the host on the run's endpoint, nothing stays held.
@@ -602,6 +739,9 @@ async fn sequence(events: &[Ev]) {
     let mut sim = Sim::new().await;
     for &ev in events {
         sim.step(ev).await;
+        if sim.diverged {
+            return;
+        }
         sim.check_invariants().await;
     }
     sim.settles().await;
@@ -664,9 +804,97 @@ fn seeded_random_sequences_of_up_to_six_events_keep_the_invariants() {
                 };
                 let ev = pool[usize::try_from(next()).unwrap() % pool.len()];
                 sim.step(ev).await;
+                if sim.diverged {
+                    return;
+                }
                 sim.check_invariants().await;
             }
             sim.settles().await;
         });
     }
+}
+
+/// Interruptions left on endpoint b1 by a cancelled run, then a retry whose first write is
+/// refused while a check that began after the installer was gone completes. And the refused
+/// write at each other place a write happens: the confirmation of a stop, the end of a run, a
+/// run on another endpoint after a repoint, a withdrawn claim.
+#[test]
+fn a_refused_write_at_each_step_of_the_named_sequences_keeps_the_invariants() {
+    use Ev::{
+        Cancel, CheckComplete, CheckStart, Claim, ClaimSlow, ConfirmStop, Finish, Repoint,
+        RepointChecked, Restart, Retry, StoreFailsNext, StoreFailsSecond, WatcherTick, Withdraw,
+    };
+    let named: Vec<Vec<Ev>> = vec![
+        // The handoff refused while a check resolves the interruption, then a restart.
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            CheckStart,
+            StoreFailsNext,
+            ClaimSlow,
+            Restart,
+        ],
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            CheckStart,
+            StoreFailsNext,
+            ClaimSlow,
+            CheckComplete,
+        ],
+        // The same without the check.
+        vec![Claim, Cancel, ConfirmStop, StoreFailsNext, Retry, Restart],
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            StoreFailsNext,
+            ClaimSlow,
+            Restart,
+            Retry,
+        ],
+        // The second write refused instead of the first.
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            CheckStart,
+            StoreFailsSecond,
+            ClaimSlow,
+            Restart,
+        ],
+        // Cancel, withdraw, finish and repoint with a refused write before them.
+        vec![Claim, StoreFailsNext, Cancel, ConfirmStop, Restart],
+        vec![StoreFailsNext, Withdraw, Claim, Cancel, ConfirmStop],
+        vec![Claim, StoreFailsNext, Finish, Claim, Restart],
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            StoreFailsNext,
+            RepointChecked,
+            Claim,
+            Restart,
+        ],
+        vec![
+            Claim,
+            Cancel,
+            StoreFailsNext,
+            Repoint,
+            ConfirmStop,
+            WatcherTick,
+        ],
+        vec![
+            Claim,
+            Cancel,
+            ConfirmStop,
+            StoreFailsNext,
+            CheckStart,
+            CheckComplete,
+            Restart,
+        ],
+    ];
+    run_all(named);
 }

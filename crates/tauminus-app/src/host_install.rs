@@ -290,6 +290,10 @@ struct Pending {
     confirmed_at: u64,
     /// The row that carries it, as last written.
     record: RunRecord,
+    /// The retry whose first write is in flight and will take the interruption over when it is
+    /// acknowledged. Until then the interruption stays with `run`: a write that failed leaves it
+    /// where it was, and a check that resolves it meanwhile closes `run`'s row and the retry's.
+    handoff: Option<RunRecord>,
 }
 
 impl Slot {

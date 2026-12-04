@@ -52,7 +52,25 @@ impl Writer {
             let (sender, mut jobs) = mpsc::unbounded_channel::<Job>();
             let runs = Arc::clone(runs);
             tokio::spawn(async move {
-                while let Some(job) = jobs.recv().await {
+                // The runs whose first write failed: no row of theirs exists, and none may be
+                // created by a later write that was decided while the first was in flight.
+                let mut never_written = std::collections::HashSet::<String>::new();
+                while let Some(mut job) = jobs.recv().await {
+                    // A barrier: everything queued before it has been written.
+                    if job.rows.is_empty() {
+                        let _ = job.ack.send(Ok(()));
+                        continue;
+                    }
+                    let first = job
+                        .atomic
+                        .then(|| job.rows.first().map(|r| r.record.id.clone()));
+                    if !job.atomic {
+                        job.rows.retain(|r| !never_written.contains(&r.record.id));
+                        if job.rows.is_empty() {
+                            let _ = job.ack.send(Err(()));
+                            continue;
+                        }
+                    }
                     let result = if job.rows.len() == 1 && !job.atomic {
                         match job.rows.into_iter().next() {
                             Some(row) => runs.put(row).await,
@@ -61,6 +79,9 @@ impl Writer {
                     } else {
                         runs.put_all(job.rows).await
                     };
+                    if let (Err(()), Some(Some(id))) = (&result, first) {
+                        never_written.insert(id);
+                    }
                     let _ = job.ack.send(result);
                 }
             });
@@ -171,6 +192,7 @@ impl HostInstalls {
             why,
             confirmed_at: kept.unwrap_or(confirmed_at),
             record: own.clone(),
+            handoff: None,
         });
         Some(row(
             own,

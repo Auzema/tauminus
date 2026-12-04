@@ -118,58 +118,76 @@ impl HostInstalls {
         // row carries the original time and the older row is closed in the same write, so a stop
         // between the two neither loses the interruption (this run's row is open) nor revives a
         // closed one. On another binding nothing is inherited: that interruption stays pending on
-        // its own row until a check of its own endpoint ends it. The entry moves and the rows are
-        // queued in one step, so a check that resolves it later queues its close behind them.
-        let (record, taken, ack) = {
+        // its own row until a check of its own endpoint ends it.
+        //
+        // The write is a handoff, and the slot does not say the run owns the row until the store
+        // has acknowledged it: the entry stays with the older run's row and names the retry. A
+        // check that resolves it meanwhile closes the older row and updates the retry's, queued
+        // behind the handoff and dropped by the writer if the handoff failed. A refused handoff
+        // leaves everything as it was and the run does not start.
+        let (record, ack) = {
             let mut slots = locked(&self.slots);
             let Some(slot) = slots.get_mut(host) else {
                 return false;
             };
-            let taken = slot
-                .pending
-                .iter()
-                .find(|p| p.binding == plan.binding)
-                .cloned();
-            let record = RunRecord {
-                inherits_since_ms: taken.as_ref().map(|p| p.since_ms),
-                ..record
-            };
-            let mut rows = vec![machine::row(
-                record.clone(),
-                RunPhase::Running,
-                None,
-                None,
-                None,
-            )];
-            if let Some(old) = &taken {
-                rows.push(machine::ended_row(old.record.clone(), self.clock.unix_ms()));
-                // The entry moves to this run's row, with its confirmation sequence: the earlier
-                // installer is still gone.
-                if let Some(entry) = slot.pending.iter_mut().find(|p| p.run == old.run) {
-                    entry.run.clone_from(&record.id);
-                    entry.record = record.clone();
-                }
+            let taken = slot.pending.iter_mut().find(|p| p.binding == plan.binding);
+            let mut record = record;
+            let mut rows = Vec::new();
+            if let Some(entry) = taken {
+                record.inherits_since_ms = Some(entry.since_ms);
+                entry.handoff = Some(record.clone());
+                rows.push(machine::row(
+                    record.clone(),
+                    RunPhase::Running,
+                    None,
+                    None,
+                    None,
+                ));
+                rows.push(machine::ended_row(
+                    entry.record.clone(),
+                    self.clock.unix_ms(),
+                ));
+            } else {
+                rows.push(machine::row(
+                    record.clone(),
+                    RunPhase::Running,
+                    None,
+                    None,
+                    None,
+                ));
             }
-            slot.record = Some(record.clone());
-            slot.sent = false;
-            (record, taken, self.queue_atomic(rows))
+            (record, self.queue_atomic(rows))
         };
-        if machine::written(ack).await.is_ok() {
-            return true;
-        }
-        // The store refused: the run does not start and the interruption stays where it was.
-        if let Some(slot) = locked(&self.slots).get_mut(host) {
-            if slot.record.as_ref().is_some_and(|r| r.id == record.id) {
-                slot.record = None;
+        let acknowledged = machine::written(ack).await.is_ok();
+        let mut slots = locked(&self.slots);
+        let Some(slot) = slots.get_mut(host) else {
+            return false;
+        };
+        let handed = slot
+            .pending
+            .iter_mut()
+            .find(|p| p.handoff.as_ref().is_some_and(|h| h.id == record.id));
+        if !acknowledged {
+            // Nothing was written: the interruption stays with its own run and no claim is made.
+            if let Some(entry) = handed {
+                entry.handoff = None;
             }
-            if let Some(old) = taken
-                && let Some(entry) = slot.pending.iter_mut().find(|p| p.run == record.id)
-            {
-                entry.run = old.run;
-                entry.record = old.record;
-            }
+            return false;
         }
-        false
+        let mut record = record;
+        match handed {
+            Some(entry) => {
+                entry.run.clone_from(&record.id);
+                entry.record = record.clone();
+                entry.handoff = None;
+            }
+            // A check resolved the interruption while the handoff was in flight, and queued the
+            // update of this row that says so.
+            None => record.inherits_since_ms = None,
+        }
+        slot.record = Some(record);
+        slot.sent = false;
+        true
     }
 
     /// Ends every interruption that `inventory`, stored by a check that began at `started`,
@@ -214,6 +232,13 @@ impl HostInstalls {
                         ));
                     }
                 } else {
+                    // The retry's first write is in flight: its row is created carrying the
+                    // interruption, so it is updated to say that it carries none. The writer
+                    // drops that update if the first write failed.
+                    if let Some(mut retry) = entry.handoff {
+                        retry.inherits_since_ms = None;
+                        rows.push(machine::row(retry, RunPhase::Running, None, None, None));
+                    }
                     rows.push(machine::ended_row(entry.record, self.clock.unix_ms()));
                 }
             }
@@ -288,6 +313,7 @@ impl HostInstalls {
                 why: Interruption::AppClosed,
                 confirmed_at: u64::MAX,
                 record: shown,
+                handoff: None,
             });
         }
         slot.phase = Phase::Unconfirmed {
@@ -309,6 +335,7 @@ impl HostInstalls {
                 why: Interruption::AppClosed,
                 confirmed_at: u64::MAX,
                 record: record.clone(),
+                handoff: None,
             });
         }
         slot.step = None;
@@ -347,6 +374,7 @@ impl HostInstalls {
             why,
             confirmed_at: 0,
             record,
+            handoff: None,
         });
     }
 
