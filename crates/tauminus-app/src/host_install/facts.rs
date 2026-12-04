@@ -185,10 +185,13 @@ rec() {{ printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }}
 T=''
 U=0
 # Succeeds when `$1` and its directory are owned by `$U` and writable by nobody but the owner.
+# It applies to the executable itself, the file the path resolves to, and to its directory.
 trusted() {{
-  d=${{1%/*}}
+  t=$(readlink -f "$1" 2>/dev/null) || t=$1
+  [ -n "$t" ] || t=$1
+  d=${{t%/*}}
   [ -n "$d" ] || d=/
-  [ -n "$(find -L "$1" -maxdepth 0 -user "$U" ! -perm -020 ! -perm -002 2>/dev/null)" ] &&
+  [ -n "$(find -L "$t" -maxdepth 0 -user "$U" ! -perm -020 ! -perm -002 2>/dev/null)" ] &&
     [ -n "$(find -L "$d" -maxdepth 0 -user "$U" ! -perm -020 ! -perm -002 2>/dev/null)" ]
 }}
 {classify}
@@ -199,11 +202,22 @@ rec os "$(uname -s)" ''
 # account can write, early in PATH, must not supply a program that runs as root. A file there
 # counts only when root owns it and neither it nor its directory is writable by a group or by
 # anyone; else it is reported as untrusted and refused.
-for spec in apt-get:/usr/bin/apt-get dnf:/usr/bin/dnf yum:/usr/bin/yum zypper:/usr/bin/zypper \
-  apk:/sbin/apk apk:/usr/sbin/apk pacman:/usr/bin/pacman pkg:/usr/sbin/pkg port:/opt/local/bin/port; do
+#
+# A merged-/usr host (Alpine with merge-usr, Debian after usrmerge) names one executable by two of
+# these locations, /sbin/apk and /usr/sbin/apk for one. Spellings of the same file (`-ef`) are one
+# manager, named by the first found; only two different files are two candidates, which the plan
+# refuses as ambiguous.
+for spec in apt-get:/usr/bin/apt-get apt-get:/bin/apt-get dnf:/usr/bin/dnf dnf:/bin/dnf \
+  yum:/usr/bin/yum yum:/bin/yum zypper:/usr/bin/zypper zypper:/bin/zypper \
+  apk:/sbin/apk apk:/usr/sbin/apk pacman:/usr/bin/pacman pacman:/bin/pacman \
+  pkg:/usr/sbin/pkg pkg:/sbin/pkg port:/opt/local/bin/port; do
   m=${{spec%%:*}}
   p=${{spec#*:}}
   [ -f "$T$p" ] || continue
+  key=${{m%-get}}
+  eval "first=\${{first_$key:-}}"
+  if [ -n "$first" ] && [ "$T$p" -ef "$T$first" ]; then continue; fi
+  [ -n "$first" ] || eval "first_$key=\$p"
   if trusted "$T$p"; then rec manager "$m" "$p"; else rec untrusted "$m" "$p"; fi
 done
 for p in /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
@@ -258,6 +272,8 @@ pub(super) struct HostFacts {
     pub(super) homebrew: bool,
     /// Managers found at their fixed location that someone other than root can change.
     pub(super) untrusted: Vec<PackageManager>,
+    /// Managers found as two different executables.
+    pub(super) ambiguous: Vec<PackageManager>,
     /// A candidate tmux path held a control character or a space and was skipped, so a copy may
     /// be hidden: the install is refused as for a copy no manager owns.
     pub(super) bad_path: bool,
@@ -292,13 +308,13 @@ fn program_path(text: &str) -> Option<String> {
 /// Where a package manager may be: the fixed locations of its distribution, and nowhere else.
 fn fixed_location(manager: PackageManager, path: &str) -> Option<()> {
     let allowed: &[&str] = match manager {
-        PackageManager::Apt => &["/usr/bin/apt-get"],
-        PackageManager::Dnf => &["/usr/bin/dnf"],
-        PackageManager::Yum => &["/usr/bin/yum"],
-        PackageManager::Zypper => &["/usr/bin/zypper"],
+        PackageManager::Apt => &["/usr/bin/apt-get", "/bin/apt-get"],
+        PackageManager::Dnf => &["/usr/bin/dnf", "/bin/dnf"],
+        PackageManager::Yum => &["/usr/bin/yum", "/bin/yum"],
+        PackageManager::Zypper => &["/usr/bin/zypper", "/bin/zypper"],
         PackageManager::Apk => &["/sbin/apk", "/usr/sbin/apk"],
-        PackageManager::Pacman => &["/usr/bin/pacman"],
-        PackageManager::Pkg => &["/usr/sbin/pkg"],
+        PackageManager::Pacman => &["/usr/bin/pacman", "/bin/pacman"],
+        PackageManager::Pkg => &["/usr/sbin/pkg", "/sbin/pkg"],
         PackageManager::Port => &["/opt/local/bin/port"],
     };
     allowed.contains(&path).then_some(())
@@ -323,6 +339,7 @@ struct Draft {
     managers: Vec<(PackageManager, String)>,
     homebrew: bool,
     untrusted: Vec<PackageManager>,
+    ambiguous: Vec<PackageManager>,
     bad_path: bool,
     sudo: Option<Sudo>,
     tmux: Vec<TmuxCopy>,
@@ -360,10 +377,18 @@ impl Draft {
                 } else {
                     let manager = PackageManager::from_program(a)?;
                     fixed_location(manager, &path)?;
-                    if self.managers.iter().any(|(m, _)| *m == manager) {
-                        return None;
+                    match self.managers.iter().find(|(m, _)| *m == manager) {
+                        // The same record twice says nothing new.
+                        Some((_, known)) if *known == path => {}
+                        // Two different executables for one manager: which one owns the system
+                        // is not known, and the plan says so.
+                        Some(_) => {
+                            if !self.ambiguous.contains(&manager) {
+                                self.ambiguous.push(manager);
+                            }
+                        }
+                        None => self.managers.push((manager, path)),
                     }
-                    self.managers.push((manager, path));
                 }
             }
             "sudo" if self.sudo.is_none() && b.is_empty() => {
@@ -440,6 +465,7 @@ pub(super) fn parse(bytes: &[u8], token: &str) -> Option<HostFacts> {
         managers: draft.managers,
         homebrew: draft.homebrew,
         untrusted: draft.untrusted,
+        ambiguous: draft.ambiguous,
         bad_path: draft.bad_path,
         sudo: draft.sudo?,
         tmux: draft.tmux,
@@ -480,6 +506,9 @@ pub(super) fn decide(
         }
         picked => picked?,
     };
+    if facts.ambiguous.contains(&manager) {
+        return Err(Refusal::AmbiguousManager);
+    }
     let privilege = if facts.uid == 0 {
         Privilege::Root
     } else {
@@ -683,6 +712,7 @@ mod tests {
                 .collect(),
             homebrew: false,
             untrusted: Vec::new(),
+            ambiguous: Vec::new(),
             bad_path: false,
             sudo,
             tmux: Vec::new(),
@@ -942,7 +972,7 @@ mod tests {
                 std::process::id()
             ));
             let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            std::fs::create_dir_all(dir.join("path")).unwrap();
             std::fs::create_dir_all(dir.join("home")).unwrap();
             for tool in [
                 "id",
@@ -955,20 +985,21 @@ mod tests {
                 "md5sum",
                 "sha256sum",
                 "find",
+                "readlink",
             ] {
                 let found = ["/usr/bin", "/bin"]
                     .iter()
                     .map(|d| std::path::Path::new(d).join(tool))
                     .find(|p| p.exists())
                     .unwrap_or_else(|| panic!("{tool} is missing on this machine"));
-                symlink(found, dir.join("bin").join(tool)).unwrap();
+                symlink(found, dir.join("path").join(tool)).unwrap();
             }
             Self { dir }
         }
 
         fn stub(&self, name: &str, body: &str) -> String {
             use std::os::unix::fs::PermissionsExt;
-            let path = self.dir.join("bin").join(name);
+            let path = self.dir.join("path").join(name);
             std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path.to_str().unwrap().to_owned()
@@ -995,7 +1026,7 @@ mod tests {
                 .arg(script)
                 .args(args)
                 .env_clear()
-                .env("PATH", self.dir.join("bin"))
+                .env("PATH", self.dir.join("path"))
                 .env("HOME", self.dir.join("home"))
                 .output()
                 .unwrap();
@@ -1836,7 +1867,7 @@ mod tests {
             let tmux = b.stub("tmux", "exit 0");
             install_manager(&b, "dpkg", &tmux, Evidence::Positive);
             if root_only {
-                std::fs::remove_file(b.dir.join("bin/md5sum")).unwrap();
+                std::fs::remove_file(b.dir.join("path/md5sum")).unwrap();
                 b.stub(
                     "md5sum",
                     &format!("[ \"${{AS_ROOT:-}}\" = 1 ] || {{ echo denied >&2; exit 1; }}; exec {real} \"$@\""),
@@ -1872,7 +1903,7 @@ mod tests {
         // `grep` that errors (exit 2) must not read as "no manager found".
         let b = Sandbox::new("grep-fails");
         ps_stub(&b, "procps", "root 1 init\nroot 20 sh");
-        std::fs::remove_file(b.dir.join("bin").join("grep")).unwrap();
+        std::fs::remove_file(b.dir.join("path").join("grep")).unwrap();
         b.stub("grep", "exit 2");
         assert_eq!(b.idle(&idle_script(true)).trim(), "unknown");
     }
@@ -1892,7 +1923,7 @@ mod tests {
             .arg("-c")
             .arg(sandboxed(&script()))
             .env_clear()
-            .env("PATH", box_.dir.join("bin"))
+            .env("PATH", box_.dir.join("path"))
             .output()
             .unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
@@ -2133,5 +2164,142 @@ mod tests {
         // The worst facts read: every line the parser allows, each with the longest path.
         let longest = MAX_LINES * (512 + 32);
         assert!(longest + 2 * (32 + 20) + BANNER <= FACTS_CAP);
+    }
+
+    /// Makes `from` (a directory under the sandbox's root) a link to `to`, as a merged-/usr host
+    /// does for /bin and /sbin.
+    #[cfg(unix)]
+    fn merge(box_: &Sandbox, from: &str, to: &str) {
+        std::os::unix::fs::symlink(to, box_.dir.join(from)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merged_usr_layout_is_one_manager_for_every_manager_and_plans() {
+        // (manager, where the file really is, the directory link that names it a second time,
+        // the path the read names it by)
+        let layouts = [
+            (
+                PackageManager::Apt,
+                "/usr/bin/apt-get",
+                "bin",
+                "usr/bin",
+                "/usr/bin/apt-get",
+            ),
+            (
+                PackageManager::Dnf,
+                "/usr/bin/dnf",
+                "bin",
+                "usr/bin",
+                "/usr/bin/dnf",
+            ),
+            (
+                PackageManager::Yum,
+                "/usr/bin/yum",
+                "bin",
+                "usr/bin",
+                "/usr/bin/yum",
+            ),
+            (
+                PackageManager::Zypper,
+                "/usr/bin/zypper",
+                "bin",
+                "usr/bin",
+                "/usr/bin/zypper",
+            ),
+            (
+                PackageManager::Apk,
+                "/usr/sbin/apk",
+                "sbin",
+                "usr/sbin",
+                "/sbin/apk",
+            ),
+            (
+                PackageManager::Pacman,
+                "/usr/bin/pacman",
+                "bin",
+                "usr/bin",
+                "/usr/bin/pacman",
+            ),
+            (
+                PackageManager::Pkg,
+                "/usr/sbin/pkg",
+                "sbin",
+                "usr/sbin",
+                "/usr/sbin/pkg",
+            ),
+        ];
+        for (manager, real, link, target, named) in layouts {
+            let box_ = Sandbox::new("merged");
+            place(&box_, real, 0o755, 0o755);
+            merge(&box_, link, target);
+            let facts = read_of(&box_);
+            assert_eq!(
+                facts.managers,
+                vec![(manager, named.to_owned())],
+                "{manager:?}"
+            );
+            assert_eq!(facts.ambiguous, Vec::new());
+            // And it plans: the method is the manager at the path the read named.
+            let mut facts = facts;
+            facts.sudo = Sudo::Passwordless;
+            facts.os = if manager == PackageManager::Pkg {
+                Os::FreeBsd
+            } else {
+                Os::Linux
+            };
+            let chosen = decide(&facts, InstallRuntime::Tmux, false);
+            assert_eq!(
+                chosen.map(|(m, p, _)| (m, p)),
+                Ok((manager, named.to_owned()))
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_different_executables_for_one_manager_are_ambiguous() {
+        let box_ = Sandbox::new("two-apks");
+        place(&box_, "/sbin/apk", 0o755, 0o755);
+        place(&box_, "/usr/sbin/apk", 0o755, 0o755);
+        let mut facts = read_of(&box_);
+        assert_eq!(facts.ambiguous, vec![PackageManager::Apk]);
+        facts.sudo = Sudo::Passwordless;
+        assert_eq!(
+            decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
+            Refusal::AmbiguousManager
+        );
+    }
+
+    #[test]
+    fn an_identical_manager_record_twice_is_one_and_a_different_one_is_ambiguous() {
+        let head = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\n";
+        let same = format!("{head}manager\tapk\t/sbin/apk\nmanager\tapk\t/sbin/apk\nsudo\tno\t\n");
+        let facts = parse(same.as_bytes()).unwrap();
+        assert_eq!(
+            facts.managers,
+            vec![(PackageManager::Apk, "/sbin/apk".to_owned())]
+        );
+        assert_eq!(facts.ambiguous, Vec::new());
+        let other =
+            format!("{head}manager\tapk\t/sbin/apk\nmanager\tapk\t/usr/sbin/apk\nsudo\tno\t\n");
+        assert_eq!(
+            parse(other.as_bytes()).unwrap().ambiguous,
+            vec![PackageManager::Apk]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_trust_check_follows_a_link_to_the_executable_and_its_directory() {
+        // A link in a clean directory to a file in a writable one is not trusted.
+        let box_ = Sandbox::new("link-to-writable");
+        place(&box_, "/opt/tools/apk", 0o755, 0o777);
+        std::fs::create_dir_all(box_.dir.join("sbin")).unwrap();
+        std::os::unix::fs::symlink(box_.dir.join("opt/tools/apk"), box_.dir.join("sbin/apk"))
+            .unwrap();
+        let facts = read_of(&box_);
+        assert_eq!(facts.managers, Vec::new());
+        assert_eq!(facts.untrusted, vec![PackageManager::Apk]);
     }
 }
