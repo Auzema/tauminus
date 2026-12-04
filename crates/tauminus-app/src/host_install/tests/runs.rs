@@ -32,7 +32,7 @@ impl Rig {
         &self,
         id: &str,
         typed: Option<&str>,
-    ) -> tokio::task::JoinHandle<Result<StatusView, Refusal>> {
+    ) -> tokio::task::JoinHandle<Result<StatusView, Refused>> {
         let installs = Arc::clone(&self.installs);
         let events = Arc::clone(&self.events);
         let web = self.web.clone();
@@ -97,8 +97,8 @@ async fn a_guard_that_fails_or_times_out_denies() {
     *locked(&r.guard.read) = Ok(guard_off());
     let plan = r.plan().await.unwrap();
     *locked(&r.guard.read) = Err(());
-    let status = r.run(&plan.id).await.unwrap();
-    assert_eq!(outcome_of(&status), Outcome::Rejected(Difference::Host));
+    let refused = r.run(&plan.id).await.unwrap_err();
+    assert_eq!(refused, Refusal::GuardUnavailable);
     assert_eq!(r.host.steps_run().len(), 0);
 }
 
@@ -179,8 +179,7 @@ async fn whatever_the_approval_stood_on_changes_the_claim_runs_nothing() {
     const OTHER_MANAGER: &str =
         "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tdnf\t/usr/bin/dnf\nsudo\tyes\t\n";
     const OTHER_PATH: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/local/bin/apt-get\nsudo\tyes\t\n";
-    const NO_METHOD: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nsudo\tyes\t\n";
-    let changes: [(&str, Change, Difference); 8] = [
+    let changes: [(&str, Change, Difference); 7] = [
         (
             "account",
             |r| r.host.set_facts(OTHER_ACCOUNT),
@@ -217,11 +216,6 @@ async fn whatever_the_approval_stood_on_changes_the_claim_runs_nothing() {
             "link",
             |r| r.leases.live.store(false, Ordering::SeqCst),
             Difference::Link,
-        ),
-        (
-            "host refuses",
-            |r| r.host.set_facts(NO_METHOD),
-            Difference::Host,
         ),
     ];
     for (name, change, expected) in changes {
@@ -485,7 +479,7 @@ async fn held_at_the_channel(
     r: &Rig,
 ) -> (
     Arc<Notify>,
-    tokio::task::JoinHandle<Result<StatusView, Refusal>>,
+    tokio::task::JoinHandle<Result<StatusView, Refused>>,
 ) {
     let plan = r.plan().await.unwrap();
     let open = Arc::new(Notify::new());
@@ -594,4 +588,43 @@ async fn a_tmux_that_appears_during_the_index_refresh_stops_the_write_with_a_fix
         .filter(|q| q.argv.get(2).is_some_and(|s| *s == guarded))
         .collect();
     assert_eq!(writing.len(), 2, "the update and the install");
+}
+
+/// The causes the host gives for refusing the install at the claim, as they were at plan time.
+#[tokio::test]
+async fn a_host_that_refuses_the_install_at_the_claim_says_why_with_its_manual_guidance() {
+    const NO_METHOD: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nsudo\tyes\t\n";
+    // The cached authorization of `sudo -n` ran out after the plan was built.
+    const SUDO_ASKS: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tno\t\n";
+    let manual = format!("{FACTS_APT_USER}tmux\t/home/deploy/.local/bin/tmux\tmanual\n");
+    let cases: [(&str, String, Refusal); 3] = [
+        (
+            "sudo asks for a password",
+            SUDO_ASKS.to_owned(),
+            Refusal::NeedsRoot,
+        ),
+        ("a manual tmux appeared", manual, Refusal::ManagedOutside),
+        ("no method", NO_METHOD.to_owned(), Refusal::NoMethod),
+    ];
+    for (name, facts, expected) in cases {
+        let r = rig(FACTS_APT_USER).checked().await;
+        let plan = r.plan().await.unwrap();
+        r.host.set_facts(&facts);
+        let refused = r.run(&plan.id).await.unwrap_err();
+        // The cause and its manual guidance, in the shape a refused plan has.
+        assert_eq!(refused, expected, "{name}");
+        assert_eq!(refused.refusal.message(), expected.message(), "{name}");
+        assert!(refused.manual.is_some(), "{name}: manual guidance");
+        // Nothing was sent, and the slot is released with the plan withdrawn.
+        assert_eq!(r.host.steps_run().len(), 0, "{name}");
+        assert_eq!(r.installs.status(&r.web).phase, PhaseName::Idle, "{name}");
+        assert_eq!(
+            r.run(&plan.id).await.unwrap_err(),
+            Refusal::PlanGone,
+            "{name}"
+        );
+        // A new plan can be built once the host allows it again.
+        r.host.set_facts(FACTS_APT_USER);
+        assert!(r.plan().await.is_ok(), "{name}");
+    }
 }

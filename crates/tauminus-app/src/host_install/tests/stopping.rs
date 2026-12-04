@@ -13,7 +13,7 @@ async fn settle() {
 }
 
 /// A run that sits in its first command until the test cancels it.
-async fn running(r: &Rig) -> tokio::task::JoinHandle<Result<StatusView, Refusal>> {
+async fn running(r: &Rig) -> tokio::task::JoinHandle<Result<StatusView, Refused>> {
     r.host.on_step(|_| Reply::Hang);
     let plan = r.plan().await.unwrap();
     let installs = Arc::clone(&r.installs);

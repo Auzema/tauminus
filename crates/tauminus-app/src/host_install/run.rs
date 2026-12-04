@@ -150,12 +150,23 @@ impl HostInstalls {
         plan_id: &str,
         typed: Option<&str>,
         events: &dyn InstallEvents,
-    ) -> Result<StatusView, Refusal> {
+    ) -> Result<StatusView, Refused> {
         let claimed = self.claim(host, plan_id, typed)?;
         let ending = if self.clock.unix_ms() > claimed.plan.built_ms + PLAN_TTL_MS {
             Ending::Done(Outcome::Rejected(Difference::Expired))
         } else {
-            self.execute(host, &claimed, events).await
+            match self.reassess(host, &claimed).await {
+                Ok(Some(ending)) => ending,
+                Ok(None) => self.execute(host, &claimed, events).await,
+                Err(refused) => {
+                    // The host no longer allows what the plan stood on, for a cause with its own
+                    // fixed message (sudo asks for a password, a manual copy appeared, tmux is
+                    // there). Nothing was sent. The slot is released and the plan is withdrawn,
+                    // and the person gets that cause and its manual guidance, as at plan time.
+                    self.withdraw(host, &claimed);
+                    return Err(refused);
+                }
+            }
         };
         match ending {
             Ending::Done(outcome) => {
@@ -236,6 +247,37 @@ impl HostInstalls {
         decide_dispatch(plan, guard.as_ref(), binding_current, claimed)
     }
 
+    /// Ends a claimed run that sent nothing and leaves the slot as if no plan had been offered.
+    fn withdraw(&self, host: &HostRef, claimed: &Claimed) {
+        if let Some(slot) = locked(&self.slots).get_mut(host) {
+            let _ = slot.phase.apply(Event::Finish {
+                plan: claimed.plan.id.clone(),
+                binding: claimed.plan.binding.clone(),
+                outcome: Outcome::Rejected(Difference::Host),
+            });
+            let _ = slot.phase.apply(Event::Dismiss);
+            slot.plan = None;
+            slot.stop = None;
+            slot.committing = false;
+        }
+    }
+
+    /// Everything the approval stood on, read again before any command. `Ok(Some(ending))` is a
+    /// difference with its own fixed message (the link, the binding, the account, the guard, the
+    /// inventory, the manager, the commands); `Err` is the host refusing the install now, with the
+    /// cause and the manual guidance a plan would have been refused with.
+    async fn reassess(&self, host: &HostRef, claimed: &Claimed) -> Result<Option<Ending>, Refused> {
+        let plan = &claimed.plan;
+        let Ok(lease) = self.leases.lease(host).await else {
+            return Ok(Some(Ending::Done(Outcome::Rejected(Difference::Link))));
+        };
+        if lease.binding != plan.binding {
+            return Ok(Some(Ending::Done(Outcome::Rejected(Difference::Binding))));
+        }
+        let now = self.assess(host, plan.runtime, &lease).await?;
+        Ok(differs(plan, &now).map(|d| Ending::Done(Outcome::Rejected(d))))
+    }
+
     async fn execute(
         self: &Arc<Self>,
         host: &HostRef,
@@ -246,18 +288,6 @@ impl HostInstalls {
         let Ok(lease) = self.leases.lease(host).await else {
             return Ending::Done(Outcome::Rejected(Difference::Link));
         };
-        if lease.binding != plan.binding {
-            return Ending::Done(Outcome::Rejected(Difference::Binding));
-        }
-        // Everything the approval stood on, read again. Any difference stops before a command.
-        match self.assess(host, plan.runtime, &lease).await {
-            Ok(now) => {
-                if let Some(difference) = differs(plan, &now) {
-                    return Ending::Done(Outcome::Rejected(difference));
-                }
-            }
-            Err(_) => return Ending::Done(Outcome::Rejected(Difference::Host)),
-        }
         // The run is written before its first command. Without the row a restart could not know
         // that a command may be running, so a store that refuses it stops the run here.
         if !self.begin_record(host, plan).await {

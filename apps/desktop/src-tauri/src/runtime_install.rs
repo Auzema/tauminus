@@ -348,7 +348,7 @@ pub(crate) async fn runtime_install(
                 status: Box::new(status_view(status)),
             },
             Err(refusal) => RunReply::Refused {
-                refusal: refusal_view(refusal.into()),
+                refusal: refusal_view(refusal),
             },
         },
     )

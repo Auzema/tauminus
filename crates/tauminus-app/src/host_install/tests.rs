@@ -611,7 +611,7 @@ impl Rig {
         self.installs.plan(&self.web, InstallRuntime::Tmux).await
     }
 
-    async fn run(&self, id: &str) -> Result<StatusView, Refusal> {
+    async fn run(&self, id: &str) -> Result<StatusView, Refused> {
         self.installs.run(&self.web, id, None, &*self.events).await
     }
 

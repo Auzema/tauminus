@@ -233,8 +233,12 @@ async fn an_existing_manual_install_is_never_replaced() {
     let r = rig(FACTS_APT_USER).checked().await;
     let plan = r.plan().await.unwrap();
     r.host.set_facts(&manual);
-    let status = r.run(&plan.id).await.unwrap();
-    assert_eq!(ended(&status), &Outcome::Rejected(Difference::Host));
+    let refused = r.run(&plan.id).await.unwrap_err();
+    assert_eq!(refused, Refusal::ManagedOutside);
+    assert!(
+        refused.manual.is_some(),
+        "the manual guidance comes with it"
+    );
     assert_eq!(r.host.steps_run().len(), 0);
 }
 

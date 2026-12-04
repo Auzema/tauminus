@@ -29,7 +29,7 @@ fn restarted(r: &Rig) -> Arc<HostInstalls> {
 }
 
 /// Starts a run whose install command never ends, and returns once it is running.
-async fn running(r: &Rig) -> tokio::task::JoinHandle<Result<StatusView, Refusal>> {
+async fn running(r: &Rig) -> tokio::task::JoinHandle<Result<StatusView, Refused>> {
     r.host.on_step(|_| Reply::Hang);
     let plan = r.plan().await.unwrap();
     let installs = Arc::clone(&r.installs);

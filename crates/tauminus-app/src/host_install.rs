@@ -144,6 +144,13 @@ fn herdr_unsupported() -> Refused {
     }
 }
 
+/// A refusal compares with its code: the manual guidance does not decide which refusal it is.
+impl PartialEq<Refusal> for Refused {
+    fn eq(&self, other: &Refusal) -> bool {
+        self.refusal == *other
+    }
+}
+
 impl From<Refusal> for Refused {
     fn from(refusal: Refusal) -> Self {
         Self {
