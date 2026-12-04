@@ -121,25 +121,30 @@ fn item_of(l: TmuxLeftover) -> Item {
     }
 }
 
-/// The items that fit the budget, and how many more there were. A file of
-/// 10 000 hosts holding a value cannot make the write fail or pass the
-/// limit: the rest is a count. O(n).
+/// The entries the notice is about, within the budget, and how many more
+/// there were. Only an entry that carries a named session is actionable: an
+/// `off` setting or a bare tabs flag has nothing to say, so it takes no room
+/// and is not counted, however many come first. A file of 10 000 hosts
+/// holding a value cannot make the write fail or pass the limit: the rest
+/// of the actionable entries is a count. O(n).
 fn items_of(leftovers: Vec<TmuxLeftover>) -> (Vec<Item>, u32) {
     let mut kept = Vec::new();
     let mut size = 0;
-    let total = leftovers.len();
-    for leftover in leftovers {
-        let item = item_of(leftover);
+    let mut omitted = 0_u32;
+    for item in leftovers.into_iter().map(item_of) {
+        if item.session.is_none() {
+            continue;
+        }
         // One serialized item and its comma.
         let bytes = serde_json::to_string(&item).map_or(0, |t| t.len()) + 1;
-        if size + bytes > ROW_BUDGET {
-            break;
+        if omitted > 0 || size + bytes > ROW_BUDGET {
+            omitted = omitted.saturating_add(1);
+            continue;
         }
         size += bytes;
         kept.push(item);
     }
-    let more = u32::try_from(total - kept.len()).unwrap_or(u32::MAX);
-    (kept, more)
+    (kept, omitted)
 }
 
 /// The words of the notice. Names of hosts and groups come from the saved
@@ -170,10 +175,12 @@ fn text_of(items: &[Item], more: u32, inventory: &Inventory) -> Option<String> {
             listed.push(format!("{name} (session {session})"));
         }
     }
-    if listed.is_empty() {
+    if listed.is_empty() && more == 0 {
         return None;
     }
-    let rest = if more > 0 {
+    let rest = if more > 0 && listed.is_empty() {
+        format!("{more} hosts and groups")
+    } else if more > 0 {
         format!(", and {more} more")
     } else {
         String::new()

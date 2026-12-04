@@ -295,3 +295,85 @@ async fn the_report_is_let_go_only_after_a_read_whose_durability_check_passed() 
     assert!(read(&state, &inventory, &pending).await.unwrap().is_some());
     assert!(!sidecar.exists());
 }
+
+#[tokio::test]
+async fn entries_with_nothing_to_say_never_take_the_room_of_a_named_session() {
+    use tauminus_app::state::MAX_SETTING_BYTES;
+    // Groups set to off come first, thousands of them, then one host with a
+    // named session.
+    let mut reported: Vec<TmuxLeftover> = (0..tauminus_domain::MAX_GROUPS)
+        .map(|n| left(true, &format!("group-{n}-{}", "g".repeat(100)), Some("")))
+        .chain((0..9_000).map(|n| left(false, &format!("host-{n}-{}", "h".repeat(100)), None)))
+        .collect();
+    reported.push(left(false, "web", Some("ops")));
+    let store = MemoryStateStore::new();
+    let text = show(&store, &inventory(), reported)
+        .await
+        .unwrap()
+        .expect("the named session gets its notice");
+    assert!(text.contains("web 1 (session ops)"), "{text}");
+    assert!(!text.contains("more"), "{text}");
+    let row = store.setting(ROW.to_owned()).await.unwrap().unwrap();
+    assert!(row.len() <= MAX_SETTING_BYTES, "{} bytes", row.len());
+    let row: Row = serde_json::from_str(&row).unwrap();
+    assert_eq!((row.items.len(), row.more), (1, 0));
+}
+
+#[tokio::test]
+async fn omitted_named_sessions_after_the_budget_still_make_a_notice_with_a_count() {
+    let session = "s".repeat(64);
+    // Off entries first, then more named sessions than the budget holds.
+    let mut reported: Vec<TmuxLeftover> = (0..500)
+        .map(|n| left(true, &format!("off-{n}"), Some("")))
+        .collect();
+    reported.extend((0..tauminus_domain::MAX_HOSTS).map(|n| {
+        left(
+            false,
+            &format!("host-{n}-{}", "x".repeat(100)),
+            Some(&session),
+        )
+    }));
+    let store = MemoryStateStore::new();
+    let text = show(&store, &inventory(), reported)
+        .await
+        .unwrap()
+        .expect("a notice");
+    let row: Row =
+        serde_json::from_str(&store.setting(ROW.to_owned()).await.unwrap().unwrap()).unwrap();
+    // Every stored entry is a named session, and the count is of the named
+    // ones left out: the off entries are in neither.
+    assert!(row.items.iter().all(|i| i.session.is_some()));
+    assert_eq!(
+        row.items.len() + row.more as usize,
+        tauminus_domain::MAX_HOSTS
+    );
+    assert!(row.more > 0);
+    assert!(text.contains(&format!("and {} more", row.more)), "{text}");
+}
+
+#[tokio::test]
+async fn an_inventory_with_nothing_but_off_entries_needs_no_notice_and_releases_the_report() {
+    let folder = Folder::new();
+    std::fs::write(
+        folder.0.join("hosts.json"),
+        r#"{"version": 15,
+  "groups": [{"id": "g", "name": "g", "settings": {"tmux": ""}}],
+  "hosts": [{"id": "h", "label": "h", "address": "h.test", "group": "g",
+             "settings": {"tmuxTabs": true}}]}"#,
+    )
+    .unwrap();
+    let state = MemoryStateStore::new();
+    let (_, pending, inventory, _) = start(&folder).await;
+    assert_eq!(pending.peek().len(), 2);
+    assert_eq!(read(&state, &inventory, &pending).await.unwrap(), None);
+    // Released, with a row that says nothing and stays out of the way.
+    assert_eq!(pending.peek(), Vec::<TmuxLeftover>::new());
+    let row: Row =
+        serde_json::from_str(&state.setting(ROW.to_owned()).await.unwrap().unwrap()).unwrap();
+    assert_eq!((row.items.len(), row.more), (0, 0));
+    // The same old file read again at the next start: the row is there, so
+    // nothing changes, and the report is released again.
+    let (_, after, inventory, _) = start(&folder).await;
+    assert_eq!(read(&state, &inventory, &after).await.unwrap(), None);
+    assert_eq!(after.peek(), Vec::<TmuxLeftover>::new());
+}
