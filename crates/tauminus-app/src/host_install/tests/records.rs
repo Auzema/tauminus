@@ -1374,3 +1374,38 @@ async fn a_dropped_and_restored_link_and_a_rescan_send_no_command_to_a_populated
     after.recover().await;
     quiet(&r, "awaiting", 0).await;
 }
+
+/// The fake host cuts every reply at the request's limit and flags it, as the adapters do, and puts
+/// a login banner before the frame. The stop probe must fit.
+#[tokio::test(start_paused = true)]
+async fn the_stop_probe_fits_its_limit_after_a_lost_link_and_again_after_a_restart() {
+    // A link lost mid-run: the installer is confirmed gone by the probe and the slot is freed.
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.on_step(|_| Reply::Lost);
+    let status = r.install().await;
+    assert_ne!(status.phase, PhaseName::Held, "{status:?}");
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Ended);
+    // Every idle request leaves room for its frame and a banner.
+    let caps: Vec<usize> = locked(&r.host.requests)
+        .iter()
+        .filter(|req| {
+            let script = req.argv.get(2).map_or("", String::as_str);
+            script == facts::idle_script(true) || script == facts::idle_script(false)
+        })
+        .map(|req| req.max_output)
+        .collect();
+    assert_ne!(caps.len(), 0);
+    assert!(caps.iter().all(|c| *c >= facts::IDLE_REPLY_CAP), "{caps:?}");
+    // A restart finds the run held, and the same probe frees it.
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.runs.rows) = vec![stored(&r, "run-a", "b1", 5_000, RunPhase::Held)];
+    r.host.answer_idle(&["busy"; 1000]);
+    let after = restarted(&r);
+    after.recover().await;
+    settle().await;
+    assert_eq!(after.status(&r.web).phase, PhaseName::Held);
+    r.host.answer_idle(&["idle"; 1000]);
+    tokio::time::advance(Duration::from_secs(25)).await;
+    settle().await;
+    assert_eq!(after.status(&r.web).phase, PhaseName::Ended);
+}

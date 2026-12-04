@@ -480,7 +480,7 @@ impl HostInstalls {
             token.clone(),
             held.pid.map(|p| p.to_string()).unwrap_or_default(),
         ]);
-        idle.max_output = 64;
+        idle.max_output = facts::IDLE_REPLY_CAP;
         idle.timeout = IDLE_TIMEOUT;
         idle.live_only = true;
         let idle = match tokio::time::timeout(IDLE_TIMEOUT, lease.exec.run(host, idle)).await {

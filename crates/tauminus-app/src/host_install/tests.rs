@@ -91,6 +91,21 @@ struct Host {
     refused: AtomicUsize,
 }
 
+/// A reply cut at `cap` bytes and flagged truncated, as the adapters cut one. A streamed call keeps
+/// no output.
+fn cut(code: i32, text: &str, cap: usize, streamed: bool) -> ExecOutput {
+    let bytes = text.as_bytes();
+    ExecOutput {
+        code: Some(code),
+        stdout: if streamed {
+            Vec::new()
+        } else {
+            bytes[..bytes.len().min(cap)].to_vec()
+        },
+        truncated: !streamed && bytes.len() > cap,
+    }
+}
+
 impl Host {
     fn new(facts: &str) -> Arc<Self> {
         Arc::new(Self {
@@ -213,16 +228,11 @@ impl Host {
         let seen = Self::classify(&request);
         let token = request.argv.get(4).cloned().unwrap_or_default();
         locked(&self.seen).push(seen.clone());
+        let cap = request.max_output;
         locked(&self.requests).push(request);
-        let done = |code: i32, text: &str| ExecOutput {
-            code: Some(code),
-            stdout: if sink.is_some() {
-                Vec::new()
-            } else {
-                text.as_bytes().to_vec()
-            },
-            truncated: false,
-        };
+        // The limit is enforced as the adapters enforce it: what is past it is dropped and the
+        // output is flagged truncated.
+        let done = |code: i32, text: &str| cut(code, text, cap, sink.is_some());
         let emit = |text: &[u8]| {
             if let Some(sink) = sink {
                 sink(text);
@@ -253,7 +263,9 @@ impl Host {
                 let reply = locked(&self.idle).pop_front().unwrap_or("idle");
                 Ok(done(
                     0,
-                    &format!("tauminus-begin {token}\n{reply}\ntauminus-end {token}\n"),
+                    &format!(
+                        "Last login: Mon Dec  4 09:30 from 10.0.0.2\ntauminus-begin {token}\n{reply}\ntauminus-end {token}\n"
+                    ),
                 ))
             }
             Seen::Probe(group) => {

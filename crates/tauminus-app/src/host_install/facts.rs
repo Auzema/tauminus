@@ -12,6 +12,10 @@ use tauminus_domain::host_install::{InstallRuntime, MANUAL_HOMEBREW, PackageMana
 
 /// Output of the read, in bytes. A longer answer is a failed read.
 pub(super) const FACTS_CAP: usize = 64 * 1024;
+/// The most an idle check may answer: the two frame lines with a 32-character token, the answer
+/// word and a login banner. The frame alone is about a hundred bytes; the rest is the banner's
+/// allowance. A cap below the frame truncates the reply and leaves a held slot held for ever.
+pub(super) const IDLE_REPLY_CAP: usize = 4096;
 /// Records one read may hold.
 const MAX_LINES: usize = 64;
 
@@ -2112,5 +2116,22 @@ mod tests {
         assert_ne!(rc, MANAGED_OUTSIDE_EXIT, "{text:?}");
         assert!(!text.contains("tauminus-managed-outside"), "{text:?}");
         assert!(text.contains("a password is required"), "{text:?}");
+    }
+
+    /// Every framed reply fits the limit its request carries, with room for a login banner: the
+    /// facts read, the idle check, and (streamed to a sink, with no limit on stdout) the steps.
+    #[test]
+    fn every_framed_reply_fits_its_limit_with_room_for_a_banner() {
+        const BANNER: usize = 2048;
+        let token = "t".repeat(32);
+        let frame = format!("tauminus-begin {token}\nunknown\ntauminus-end {token}\n");
+        assert!(
+            frame.len() + BANNER <= IDLE_REPLY_CAP,
+            "{} bytes",
+            frame.len()
+        );
+        // The worst facts read: every line the parser allows, each with the longest path.
+        let longest = MAX_LINES * (512 + 32);
+        assert!(longest + 2 * (32 + 20) + BANNER <= FACTS_CAP);
     }
 }
