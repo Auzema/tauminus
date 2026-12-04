@@ -1881,6 +1881,25 @@ impl PrivateTmux {
         command
     }
 
+    /// A tmux client on a terminal of its own, which `script` provides, kept
+    /// open until the child is killed. `None` without `script`.
+    fn terminal_client(&self, args: &[&str]) -> Option<std::process::Child> {
+        let mut inner = format!("{} -f /dev/null -L default", self.program.display());
+        for arg in args {
+            inner.push(' ');
+            inner.push_str(arg);
+        }
+        std::process::Command::new("script")
+            .args(["-qec", &inner, "/dev/null"])
+            .env_remove("TMUX")
+            .env("TMUX_TMPDIR", &self.sockets)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+    }
+
     /// Ends this test's own server; the client may report that it exited.
     async fn kill(&self) {
         let _ = tokio::process::Command::from(self.command())
@@ -2470,7 +2489,61 @@ async fn sessions_attach_by_verified_key_over_a_real_host_with_a_real_tmux() {
     phase_restart(&rig, &key, witness).await;
     phase_create(&rig).await;
     phase_hostile_folder(&rig).await;
+    phase_attach_beside_an_existing_client(&rig).await;
     phase_active_window_close(&rig).await;
+}
+
+/// A split session that another client already shows: tmux's own client
+/// attaches beside it. The acknowledgement goes to this attempt's terminal
+/// and not to the client tmux would call current, so the attach is confirmed
+/// and registers; the other client is the one that stays untouched.
+async fn phase_attach_beside_an_existing_client(rig: &AttachRig) {
+    use tauminus_app::AttachedHow;
+    rig.isolated.kill().await;
+    rig.start("dual").await;
+    rig.isolated.run(&["split-window", "-t", "dual:"]).await;
+    let (key, witness) = rig.identity("dual").await.unwrap();
+    // The other client, on a terminal of its own: `script` gives it one.
+    let mut other = rig
+        .isolated
+        .terminal_client(&["attach-session", "-t", "dual"])
+        .expect("script is installed");
+    let mut waited = 0;
+    loop {
+        let listing = tokio::process::Command::from(rig.isolated.command())
+            .args(["list-clients", "-F", "#{client_tty}"])
+            .output()
+            .await
+            .unwrap();
+        if !String::from_utf8_lossy(&listing.stdout).trim().is_empty() {
+            break;
+        }
+        waited += 1;
+        assert!(waited < 100, "the other client never attached");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let sink = Collect::default();
+    let attached = rig
+        .attach(&key, witness, sink.clone())
+        .await
+        .expect("the attach beside an existing client is confirmed");
+    let AttachedHow::Pty(session) = attached.how else {
+        panic!("a split session uses tmux's own client: {attached:?}");
+    };
+    // The acknowledgement was taken out of what the view shows.
+    assert!(
+        !String::from_utf8_lossy(&sink.0.lock().unwrap()).contains("tauminus-ack"),
+        "the acknowledgement reached the view"
+    );
+    let clients = tokio::process::Command::from(rig.isolated.command())
+        .args(["list-clients", "-F", "#{client_tty}"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&clients.stdout).lines().count(), 2);
+    rig.sessions.close(session).unwrap();
+    let _ = other.kill();
+    let _ = other.wait();
 }
 
 /// The window on screen closes on the host while others remain: the control

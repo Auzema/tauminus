@@ -89,11 +89,6 @@ impl Drop for Claim<'_> {
     }
 }
 
-/// The first bytes of a PTY attach decide it: tmux prints `MISMATCH` and
-/// exits when the guard fails, and a client that attached starts with an
-/// escape sequence. Only this many bytes are held back to tell them apart.
-const DECIDING: &[u8] = b"MISMATCH";
-
 /// Most bytes read before the acknowledgement: a login shell's greeting is
 /// this long at most, and any more is a client that is not coming.
 const MAX_BEFORE_ACKNOWLEDGEMENT: usize = 16 * 1024;
@@ -476,7 +471,12 @@ impl TmuxSessions {
         let stream = tokio::time::timeout(ANSWER, connection.open_shell(request.size, &options))
             .await
             .map_err(|_| TmuxError::CheckFailed("The host did not answer.".into()))??;
-        let stream = confirm_client(stream, &attach_acknowledgement(&nonce)).await?;
+        let stream = confirm_client(
+            stream,
+            &attach_acknowledgement(&nonce),
+            &attach_refusal(&nonce),
+        )
+        .await?;
         let session = self.sessions.attach(
             slot,
             stream,
@@ -502,19 +502,21 @@ impl Drop for Unconfirmed {
     }
 }
 
-/// Waits for the first bytes of a tmux client on a PTY. Only an escape
-/// sequence confirms an attach; `MISMATCH` is a failed guard and any other
-/// first output is a failure. Output after the decision goes on
-/// to the view untouched, and the held bytes go first. Holds back at most
-/// `DECIDING.len()` bytes; costs O(1).
+/// Waits for this attempt's own word from the guarded command on a PTY: the
+/// acknowledgement the server's shell writes to this terminal after the
+/// attach succeeded (`acknowledgement`), or the refusal it writes when the
+/// guard failed (`refusal`). Both carry the attempt's nonce, so a greeting, an
+/// echo, an escape sequence or another client's output decides nothing.
+/// What the view shows is everything else, in order. Holds back at most
+/// [`MAX_BEFORE_ACKNOWLEDGEMENT`] bytes; costs O(n m) in them.
 ///
 /// # Errors
-/// [`Change::Mismatch`] for `MISMATCH`, [`TmuxError::AttachUnavailable`] for
-/// a stream that ends, stays silent or starts with anything but an escape
-/// sequence.
+/// [`Change::Mismatch`] for the refusal, [`TmuxError::AttachUnavailable`] for
+/// a stream that ends or says nothing of the kind before the bound.
 async fn confirm_client(
     stream: TerminalStream,
-    acknowledgement: &str,
+    acknowledgement: &[u8],
+    refusal: &[u8],
 ) -> Result<TerminalStream, TmuxError> {
     let TerminalStream {
         input,
@@ -523,7 +525,7 @@ async fn confirm_client(
     } = stream;
     let guard = Unconfirmed(Some(terminator));
     let mut held: Vec<u8> = Vec::new();
-    let marker = acknowledgement.as_bytes();
+    let marker = acknowledgement;
     let greeting_end;
     loop {
         let event = tokio::time::timeout(ANSWER, events.recv())
@@ -532,14 +534,14 @@ async fn confirm_client(
         match event {
             Some(TerminalEvent::Output(bytes)) => {
                 held.extend_from_slice(&bytes);
-                // A failed guard prints MISMATCH first and nothing before it.
-                let seen = held.len().min(DECIDING.len());
-                if held[..seen] == DECIDING[..seen] && held.len() >= DECIDING.len() {
+                // This attempt's own refusal, wherever it is: a greeting that
+                // starts with the word is nothing, the nonce is the proof.
+                if find(&held, refusal).is_some() {
                     return Err(TmuxError::Changed(Change::Mismatch));
                 }
-                // The acknowledgement of this attach, wherever the greeting
-                // of the login shell ends: only the nonce of the command
-                // this attach sent counts.
+                // This attempt's own acknowledgement, written by the server
+                // after the attach succeeded: only the nonce of the command
+                // this attach sent counts, wherever the greeting ends.
                 if let Some(at) = find(&held, marker) {
                     greeting_end = at;
                     break;
@@ -560,12 +562,8 @@ async fn confirm_client(
         }
     }
     // Decided: what came before the acknowledgement and what followed it go
-    // on to the view, the acknowledgement and its line end not.
-    let mut after = greeting_end + marker.len();
-    while matches!(held.get(after), Some(b'\r' | b'\n')) && after < greeting_end + marker.len() + 2
-    {
-        after += 1;
-    }
+    // on to the view, the acknowledgement itself not.
+    let after = greeting_end + marker.len();
     let mut shown = held[..greeting_end].to_vec();
     shown.extend_from_slice(&held[after..]);
     let mut guard = guard;

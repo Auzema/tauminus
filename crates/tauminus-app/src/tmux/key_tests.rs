@@ -269,11 +269,11 @@ impl Server {
         // tmux evaluates a guard on a session that does not exist as false:
         // the else branch prints, and the target error is not raised.
         let Some(session) = self.find(target).cloned() else {
-            assert_eq!(otherwise, "display-message -p MISMATCH");
+            assert!(otherwise.contains("MISMATCH"), "{otherwise}");
             return Outcome::Mismatch;
         };
         if !self.truth(guard, &session) {
-            assert_eq!(otherwise, "display-message -p MISMATCH");
+            assert!(otherwise.contains("MISMATCH"), "{otherwise}");
             return Outcome::Mismatch;
         }
         if then.contains("attach-session") {
@@ -378,6 +378,11 @@ struct HostState {
     pty_says: Option<Vec<Vec<u8>>>,
     /// What a login shell prints on the PTY before the guarded command runs.
     pty_greeting: Option<Vec<u8>>,
+    /// The login shell echoes the command line it was given before it runs.
+    pty_echoes_command: bool,
+    /// The guard passed and the client drew, then tmux printed this and
+    /// ended: attach-session failed after the guard.
+    pty_fails_after_guard: Option<String>,
     /// Becomes the next exec's answer once a `new-session` ran: the probe
     /// that follows a create.
     garble_after_create: Option<(Option<u32>, String)>,
@@ -408,6 +413,8 @@ impl Host {
             garble: None,
             pty_says: None,
             pty_greeting: None,
+            pty_fails_after_guard: None,
+            pty_echoes_command: false,
             garble_after_create: None,
             lose_create_reply: false,
             lose_next_reply_to_a_dropped_link: false,
@@ -490,6 +497,22 @@ fn words(command: &str) -> Vec<String> {
         out.push(word);
     }
     out
+}
+
+/// The nonce a guarded pty command carries, joined from its two parts as the
+/// server's shell joins them.
+fn nonce_of(args: &[String]) -> Option<String> {
+    args.iter().find_map(|a| {
+        let part = |name: &str| {
+            let start = a.find(&format!("{name}="))? + name.len() + 1;
+            let hex: String = a[start..]
+                .chars()
+                .take_while(char::is_ascii_hexdigit)
+                .collect();
+            (!hex.is_empty()).then_some(hex)
+        };
+        Some(format!("{}{}", part("A")?, part("B")?))
+    })
 }
 
 /// The tmux arguments in a command the app built: the words after the script.
@@ -599,7 +622,12 @@ impl SshConnection for Host {
             }
             let outcome = self.client(Seen::Pty(args.clone()), &args);
             let forced = self.state().pty_says.take();
-            let greeting = self.state().pty_greeting.take();
+            let mut greeting = self.state().pty_greeting.take();
+            if std::mem::take(&mut self.state().pty_echoes_command) {
+                greeting
+                    .get_or_insert_with(Vec::new)
+                    .extend_from_slice(args.join(" ").as_bytes());
+            }
             let (to_app, events) = mpsc::channel(8);
             if let Some(greeting) = greeting {
                 to_app.try_send(TerminalEvent::Output(greeting)).unwrap();
@@ -618,37 +646,41 @@ impl SshConnection for Host {
                     Some(())
                 }
                 Outcome::Attach(_) => {
-                    // The guard passed: the command says so with this
-                    // attach's own nonce, and then the client draws.
-                    let said = args
-                        .iter()
-                        .find_map(|a| {
-                            let start = a.find("TAUMINUS-ATTACH ")?;
-                            let rest = &a[start..];
-                            let end = "TAUMINUS-ATTACH ".len()
-                                + rest["TAUMINUS-ATTACH ".len()..]
-                                    .bytes()
-                                    .take_while(u8::is_ascii_hexdigit)
-                                    .count();
-                            Some(rest[..end].to_owned())
-                        })
-                        .expect("a pty attach carries its acknowledgement");
-                    to_app
-                        .try_send(TerminalEvent::Output(format!("{said}\r\n").into_bytes()))
-                        .unwrap();
+                    // The client draws, and only then does the queue go on to
+                    // write the acknowledgement of this attempt.
                     to_app
                         .try_send(TerminalEvent::Output(b"\x1b[?1049h\x1b[H".to_vec()))
                         .unwrap();
-                    // The client stays attached: keep the sender alive.
-                    tokio::spawn(async move {
-                        let _keep = to_app;
-                        std::future::pending::<()>().await;
-                    });
-                    None
+                    if let Some(text) = self.state().pty_fails_after_guard.take() {
+                        // tmux says why and ends: no acknowledgement follows.
+                        to_app
+                            .try_send(TerminalEvent::Output(text.into_bytes()))
+                            .unwrap();
+                        to_app
+                            .try_send(TerminalEvent::Exited { code: Some(1) })
+                            .unwrap();
+                        Some(())
+                    } else {
+                        let nonce = nonce_of(&args).expect("a pty attach carries its nonce");
+                        to_app
+                            .try_send(TerminalEvent::Output(
+                                format!("\x1b]777;tauminus-ack;{nonce}\x07").into_bytes(),
+                            ))
+                            .unwrap();
+                        // The client stays attached: keep the sender alive.
+                        tokio::spawn(async move {
+                            let _keep = to_app;
+                            std::future::pending::<()>().await;
+                        });
+                        None
+                    }
                 }
                 Outcome::Mismatch => {
+                    let nonce = nonce_of(&args).expect("a pty attach carries its nonce");
                     to_app
-                        .try_send(TerminalEvent::Output(b"MISMATCH\r\n".to_vec()))
+                        .try_send(TerminalEvent::Output(
+                            format!("MISMATCH {nonce}\r\n").into_bytes(),
+                        ))
                         .unwrap();
                     to_app
                         .try_send(TerminalEvent::Exited { code: Some(0) })
@@ -1121,12 +1153,79 @@ async fn a_real_attach_behind_a_greeting_still_attaches_and_shows_the_greeting()
 }
 
 #[tokio::test]
+async fn a_greeting_that_says_mismatch_or_echoes_the_command_changes_nothing() {
+    for greeting in [
+        &b"MISMATCH\r\n"[..],
+        b"MISMATCH 00000000000000000000000000000000\r\n",
+        b"MISMATCH is not a word of ours\r\n",
+    ] {
+        // A real attach behind it still attaches.
+        let (rig, key, witness) = pty_rig();
+        rig.host.state().pty_greeting = Some(greeting.to_vec());
+        let attached = rig.attach(&key, Some(witness)).await.unwrap();
+        assert!(!is_control(&attached), "{greeting:?}");
+        // A vanished server behind it is named for what it is.
+        let (rig, key, witness) = pty_rig();
+        rig.host.state().pty_greeting = Some(greeting.to_vec());
+        rig.host.state().before_attach = Some(Box::new(|s| s.running = false));
+        let result = rig.attach(&key, Some(witness)).await;
+        assert!(
+            matches!(result, Err(TmuxError::Changed(Change::NotRunning))),
+            "{greeting:?}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_echo_of_the_command_line_is_not_the_acknowledgement() {
+    // A shell that echoes what it was given shows the parts of the nonce, not
+    // the text a reader waits for: the command line holds no such text.
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_echoes_command = true;
+    rig.host.state().before_attach = Some(Box::new(|s| s.running = false));
+    let result = rig.attach(&key, Some(witness)).await;
+    assert!(
+        matches!(result, Err(TmuxError::Changed(Change::NotRunning))),
+        "{result:?}"
+    );
+    let command = rig
+        .host
+        .seen()
+        .iter()
+        .find_map(|s| match s {
+            Seen::Pty(args) => Some(args.join(" ")),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!command.contains("tauminus-ack;0") && !command.contains("MISMATCH 0"));
+    // And with the server there, the echo is shown and the attach registers.
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_echoes_command = true;
+    assert!(rig.attach(&key, Some(witness)).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_attach_that_fails_after_the_guard_passed_is_never_acknowledged() {
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_fails_after_guard = Some("no sessions\r\n".to_owned());
+    let result = rig.attach(&key, Some(witness)).await;
+    // The queue stopped before the acknowledgement. The host still has the
+    // session, so nothing is proved: the plain failure, Try again only.
+    assert!(
+        matches!(result, Err(TmuxError::AttachUnavailable(_))),
+        "{result:?}"
+    );
+    assert!(!rig.tmuxes.is_open(&key));
+}
+
+#[tokio::test]
 async fn only_this_attach_s_nonce_acknowledges_it() {
-    let hostile: [&[&[u8]]; 6] = [
+    let hostile: [&[&[u8]]; 7] = [
         &[b"server exited unexpectedly\r\n"],
         &[b"ATTACHED\n"],
         &[b"\x1b[?1049h\x1b[H"],
         &[b"TAUMINUS-ATTACH 00000000000000000000000000000000\r\n"],
+        &[b"\x1b]777;tauminus-ack;00000000000000000000000000000000\x07"],
         &[b"TAUMINUS-ATTACH"],
         &[b"MISM", b"ATCH"],
     ];

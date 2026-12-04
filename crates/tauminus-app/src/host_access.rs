@@ -1418,5 +1418,6 @@ mod herdr_scan;
 mod journal_scan;
 mod tmux_scan;
 pub(crate) use tmux_scan::{
-    Attach, Guarded, attach_acknowledgement, check_create_request, verified_tmux_attach,
+    Attach, Guarded, attach_acknowledgement, attach_refusal, check_create_request,
+    verified_tmux_attach,
 };

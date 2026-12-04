@@ -406,8 +406,14 @@ fn tmux_command<'a>(
     args: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, ExecError> {
     let script = match wire {
-        Wire::Listing | Wire::Client => {
+        Wire::Listing => {
             r#"uid=$(id -u) || exit 125; exec tmux -S "${TMUX_TMPDIR:-/tmp}/tmux-$uid/default" "$@" 2>&1"#
+        }
+        // The client's own terminal is read once, and written in place of
+        // @TTY@ in the arguments that name it, so what the server writes goes
+        // to this attempt and to no other client.
+        Wire::Client => {
+            r#"uid=$(id -u) || exit 125; T=$(tty) || exit 125; n=$#; while [ $n -gt 0 ]; do a=$1; shift; case $a in *@TTY@*) a=${a%%@TTY@*}$T${a#*@TTY@};; esac; set -- "$@" "$a"; n=$((n-1)); done; exec tmux -S "${TMUX_TMPDIR:-/tmp}/tmux-$uid/default" "$@" 2>&1"#
         }
         Wire::Starting => r#"exec tmux -L default "$@" 2>&1"#,
     };
@@ -474,10 +480,26 @@ pub(crate) enum Attach<'a> {
     Pty { utf8: bool, nonce: &'a str },
 }
 
-/// What the guarded command prints after the guard passed, before it
-/// attaches.
-pub(crate) fn attach_acknowledgement(nonce: &str) -> String {
-    format!("TAUMINUS-ATTACH {nonce}")
+/// The acknowledgement of this attempt: an operating system command that the
+/// guarded command's own shell writes to this attempt's terminal once the
+/// attach succeeded (`attach-session` ran, and the commands after it run only
+/// then). Private, invisible in a terminal, and made of the attempt's nonce.
+pub(crate) fn attach_acknowledgement(nonce: &str) -> Vec<u8> {
+    format!("\u{1b}]777;tauminus-ack;{nonce}\u{7}").into_bytes()
+}
+
+/// What this attempt prints when the guard failed and nothing attached.
+pub(crate) fn attach_refusal(nonce: &str) -> Vec<u8> {
+    format!("MISMATCH {nonce}").into_bytes()
+}
+
+/// A shell snippet for the server's `run-shell` that writes `text` to this
+/// attempt's own terminal, `@TTY@`, which the outer shell fills in. The nonce
+/// is built from two parts at run time, so the text a reader waits for is in
+/// no command line, echo or error message.
+fn write_to_own_tty(nonce: &str, text: &str) -> String {
+    let (first, second) = nonce.split_at(nonce.len() / 2);
+    format!("run-shell 'A={first}; B={second}; printf \"{text}\" > @TTY@'")
 }
 
 /// The command that attaches to the identified session, and only to it. The
@@ -495,32 +517,34 @@ pub(crate) fn verified_tmux_attach(
         Attach::Pty { utf8: true, .. } => (Wire::Client, &["-u"]),
         Attach::Pty { utf8: false, .. } => (Wire::Client, &[]),
     };
-    let attach = match how {
+    let (attach, otherwise) = match how {
         Attach::Pty { nonce, .. } => {
             // A nonce is hex: nothing in it needs a quote.
-            if !nonce.bytes().all(|b| b.is_ascii_hexdigit()) || nonce.len() < 16 {
+            if !nonce.bytes().all(|b| b.is_ascii_hexdigit()) || nonce.len() < 32 {
                 return None;
             }
-            // The server writes the line to the client's own terminal, once
-            // the guard passed and just before the attach. run-shell waits
-            // for it. `%` is not used: run-shell reads it as a date format.
-            format!(
-                "run-shell 'echo {} > #{{client_tty}}' ; attach-session -t '{id}'",
-                attach_acknowledgement(nonce)
+            // The acknowledgement comes after attach-session, in the same
+            // queue: a failed attach stops the queue before it, and it is
+            // written to our own terminal, whichever client tmux would call
+            // the current one. A failed guard writes its own refusal.
+            (
+                format!(
+                    "attach-session -t '{id}' ; {}",
+                    write_to_own_tty(nonce, "\\033]777;tauminus-ack;$A$B\\007")
+                ),
+                write_to_own_tty(nonce, "MISMATCH $A$B\\n"),
             )
         }
-        Attach::Control => format!("attach-session -t '{id}'"),
+        Attach::Control => (
+            format!("attach-session -t '{id}'"),
+            "display-message -p MISMATCH".to_owned(),
+        ),
     };
     let target = format!("{id}:");
-    let args = flags.iter().copied().chain([
-        "if-shell",
-        "-F",
-        "-t",
-        &target,
-        &guard,
-        &attach,
-        "display-message -p MISMATCH",
-    ]);
+    let args = flags
+        .iter()
+        .copied()
+        .chain(["if-shell", "-F", "-t", &target, &guard, &attach, &otherwise]);
     tmux_command(wire, args).ok()
 }
 
