@@ -89,9 +89,16 @@ impl Drop for Claim<'_> {
     }
 }
 
-/// Most bytes read before the acknowledgement: a login shell's greeting is
-/// this long at most, and any more is a client that is not coming.
-const MAX_BEFORE_ACKNOWLEDGEMENT: usize = 16 * 1024;
+/// Most bytes held before the acknowledgement. A full redraw of a large
+/// session is far below this; it only stops a host that floods the channel.
+const MAX_BEFORE_ACKNOWLEDGEMENT: usize = 4 * 1024 * 1024;
+
+/// How long the acknowledgement may take, from the first byte of output.
+const ACKNOWLEDGEMENT_TIME: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    Duration::from_secs(10)
+};
 
 impl TmuxSessions {
     fn is_live(&self, slot: Slot) -> bool {
@@ -535,13 +542,20 @@ impl Drop for Unconfirmed {
 /// attach succeeded (`acknowledgement`), or the refusal it writes when the
 /// guard failed (`refusal`). Both carry the attempt's nonce, so a greeting, an
 /// echo, an escape sequence or another client's output decides nothing.
-/// What the view shows is everything else, in order. Holds back at most
-/// [`MAX_BEFORE_ACKNOWLEDGEMENT`] bytes; costs O(n m) in them.
+///
+/// The acknowledgement is written by a process of its own, after tmux began
+/// to draw, so a full redraw may come first and is no sign of failure. What
+/// comes before is held, up to [`MAX_BEFORE_ACKNOWLEDGEMENT`] bytes, which
+/// exists to stop a flood and not to judge a redraw, and for at most
+/// [`ACKNOWLEDGEMENT_TIME`] from the first byte. Each chunk is searched
+/// together with the tail of the held bytes, so a marker split across chunks
+/// is found. Confirmed, everything but the marker goes on to the view in
+/// order; refused, or failed, none of it is shown.
 ///
 /// # Errors
 /// [`Change::Mismatch`] for the refusal, [`TmuxError::AttachUnavailable`] for
-/// a stream that ends or says nothing of the kind before the bound.
-async fn confirm_client(
+/// a stream that ends, stays silent, runs out of time or bytes, or floods.
+pub(super) async fn confirm_client(
     stream: TerminalStream,
     acknowledgement: &[u8],
     refusal: &[u8],
@@ -554,29 +568,38 @@ async fn confirm_client(
     let guard = Unconfirmed(Some(terminator));
     let mut held: Vec<u8> = Vec::new();
     let marker = acknowledgement;
+    let mut deadline: Option<tokio::time::Instant> = None;
     let greeting_end;
     loop {
-        let event = tokio::time::timeout(ANSWER, events.recv())
+        // Before the first byte the host has ANSWER to say anything; from it
+        // on, the acknowledgement has the budget.
+        let wait = deadline.map_or(ANSWER, |d| {
+            d.saturating_duration_since(tokio::time::Instant::now())
+        });
+        let event = tokio::time::timeout(wait, events.recv())
             .await
             .map_err(|_| TmuxError::AttachUnavailable("tmux did not answer.".into()))?;
         match event {
             Some(TerminalEvent::Output(bytes)) => {
+                deadline.get_or_insert_with(|| tokio::time::Instant::now() + ACKNOWLEDGEMENT_TIME);
+                // The last bytes of what is held may start a marker that this
+                // chunk finishes: search from there.
+                let from = held
+                    .len()
+                    .saturating_sub(marker.len().max(refusal.len()).saturating_sub(1));
                 held.extend_from_slice(&bytes);
                 // This attempt's own refusal, wherever it is: a greeting that
                 // starts with the word is nothing, the nonce is the proof.
-                if find(&held, refusal).is_some() {
+                if find(&held[from..], refusal).is_some() {
                     return Err(TmuxError::Changed(Change::Mismatch));
                 }
-                // This attempt's own acknowledgement, written by the server
-                // after the attach succeeded: only the nonce of the command
-                // this attach sent counts, wherever the greeting ends.
-                if let Some(at) = find(&held, marker) {
-                    greeting_end = at;
+                if let Some(at) = find(&held[from..], marker) {
+                    greeting_end = from + at;
                     break;
                 }
                 if held.len() > MAX_BEFORE_ACKNOWLEDGEMENT {
                     return Err(TmuxError::AttachUnavailable(
-                        "tmux did not attach the session.".into(),
+                        "tmux sent too much before it attached.".into(),
                     ));
                 }
             }

@@ -227,6 +227,10 @@ impl OutputSink for Sink {
 }
 
 impl Sink {
+    pub(super) fn bytes(&self) -> Vec<u8> {
+        lock(&self.output).clone()
+    }
+
     fn text(&self) -> String {
         String::from_utf8_lossy(&lock(&self.output)).into_owned()
     }

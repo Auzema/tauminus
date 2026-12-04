@@ -378,6 +378,10 @@ struct HostState {
     pty_says: Option<Vec<Vec<u8>>>,
     /// What a login shell prints on the PTY before the guarded command runs.
     pty_greeting: Option<Vec<u8>>,
+    /// How the attach's output reaches the reader: what a full redraw sends
+    /// before the acknowledgement, the acknowledgement cut in two, a flood
+    /// with none, or silence after one byte.
+    pty_stream: PtyStream,
     /// The login shell echoes the command line it was given before it runs.
     pty_echoes_command: bool,
     /// The guard passed and the client drew, then tmux printed this and
@@ -419,6 +423,7 @@ impl Host {
             pty_says: None,
             pty_greeting: None,
             pty_fails_after_guard: None,
+            pty_stream: PtyStream::Plain,
             pty_echoes_command: false,
             garble_after_create: None,
             lose_create_reply: false,
@@ -506,6 +511,28 @@ fn words(command: &str) -> Vec<String> {
     out
 }
 
+/// What reaches the reader of a PTY attach in the shape the test chose.
+fn send_acknowledgement(stream: PtyStream, ack: Vec<u8>, to_app: &mpsc::Sender<TerminalEvent>) {
+    match stream {
+        PtyStream::Flood(_) | PtyStream::Silent => {}
+        PtyStream::SplitAck => {
+            let (a, b) = ack.split_at(ack.len() / 2);
+            to_app.try_send(TerminalEvent::Output(a.to_vec())).unwrap();
+            to_app.try_send(TerminalEvent::Output(b.to_vec())).unwrap();
+        }
+        PtyStream::Slow(ms) => {
+            let late = to_app.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                let _ = late.send(TerminalEvent::Output(ack)).await;
+            });
+        }
+        PtyStream::Plain | PtyStream::Redraw(_) => {
+            to_app.try_send(TerminalEvent::Output(ack)).unwrap();
+        }
+    }
+}
+
 /// The nonce a guarded pty command carries, joined from its two parts as the
 /// server's shell joins them.
 fn nonce_of(args: &[String]) -> Option<String> {
@@ -520,6 +547,22 @@ fn nonce_of(args: &[String]) -> Option<String> {
         };
         Some(format!("{}{}", part("A")?, part("B")?))
     })
+}
+
+/// The shape of the bytes of a PTY attach, ahead of the acknowledgement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PtyStream {
+    Plain,
+    /// This many bytes of redraw come first, in chunks.
+    Redraw(usize),
+    /// The acknowledgement arrives in two chunks.
+    SplitAck,
+    /// This many bytes and no acknowledgement ever, the channel staying open.
+    Flood(usize),
+    /// One byte, then nothing.
+    Silent,
+    /// The acknowledgement after this long.
+    Slow(u64),
 }
 
 /// The tmux arguments in a command the app built: the words after the script.
@@ -654,7 +697,7 @@ impl SshConnection for Host {
                     .get_or_insert_with(Vec::new)
                     .extend_from_slice(args.join(" ").as_bytes());
             }
-            let (to_app, events) = mpsc::channel(8);
+            let (to_app, events) = mpsc::channel(64);
             if let Some(greeting) = greeting {
                 to_app.try_send(TerminalEvent::Output(greeting)).unwrap();
             }
@@ -677,6 +720,17 @@ impl SshConnection for Host {
                     to_app
                         .try_send(TerminalEvent::Output(b"\x1b[?1049h\x1b[H".to_vec()))
                         .unwrap();
+                    let stream = self.state().pty_stream;
+                    if let PtyStream::Redraw(total) | PtyStream::Flood(total) = stream {
+                        let mut left = total;
+                        while left > 0 {
+                            let chunk = left.min(512 * 1024);
+                            to_app
+                                .try_send(TerminalEvent::Output(vec![b'x'; chunk]))
+                                .unwrap();
+                            left -= chunk;
+                        }
+                    }
                     if let Some(text) = self.state().pty_fails_after_guard.take() {
                         // tmux says why and ends: no acknowledgement follows.
                         to_app
@@ -688,11 +742,8 @@ impl SshConnection for Host {
                         Some(())
                     } else {
                         let nonce = nonce_of(&args).expect("a pty attach carries its nonce");
-                        to_app
-                            .try_send(TerminalEvent::Output(
-                                format!("\x1b]777;tauminus-ack;{nonce}\x07").into_bytes(),
-                            ))
-                            .unwrap();
+                        let ack = format!("\x1b]777;tauminus-ack;{nonce}\x07").into_bytes();
+                        send_acknowledgement(stream, ack, &to_app);
                         // The client stays attached: keep the sender alive.
                         tokio::spawn(async move {
                             let _keep = to_app;
@@ -906,6 +957,16 @@ impl Rig {
         key: &SessionKey,
         witness: Option<u64>,
     ) -> Result<Attached, TmuxError> {
+        self.attach_into(login, key, witness, Sink::default()).await
+    }
+
+    async fn attach_into(
+        &self,
+        login: &Login,
+        key: &SessionKey,
+        witness: Option<u64>,
+        sink: Sink,
+    ) -> Result<Attached, TmuxError> {
         let dial = self.connections.reserve_dial(&login.host).await.unwrap();
         self.tmuxes
             .attach(
@@ -918,7 +979,7 @@ impl Rig {
                 },
                 prompter(),
                 self.topology.clone(),
-                Sink::default(),
+                sink,
                 &self.access,
             )
             .await
@@ -1245,6 +1306,139 @@ async fn an_attach_that_fails_after_the_guard_passed_is_never_acknowledged() {
         "{result:?}"
     );
     assert!(!rig.tmuxes.is_open(&key));
+}
+
+#[tokio::test]
+async fn a_full_redraw_before_the_acknowledgement_is_no_sign_of_failure() {
+    // A filled split session: much more than 16 KiB, and more than 1 MiB,
+    // comes before the process that writes the acknowledgement.
+    for before in [20 * 1024, 300 * 1024, 1_500_000] {
+        let (rig, key, witness) = pty_rig();
+        rig.host.state().pty_stream = PtyStream::Redraw(before);
+        let sink = Sink::default();
+        let attached = rig
+            .attach_into(&rig.login, &key, Some(witness), sink.clone())
+            .await
+            .unwrap_or_else(|e| panic!("{before} bytes first: {e:?}"));
+        assert!(!is_control(&attached));
+        // Everything that came first reaches the terminal, and the marker does not.
+        until_len(&sink, before).await;
+        let shown = sink.bytes();
+        assert!(shown.len() >= before, "{before}: {}", shown.len());
+        assert!(!String::from_utf8_lossy(&shown).contains("tauminus-ack"));
+        assert_eq!(
+            shown
+                .iter()
+                .copied()
+                .map(usize::from)
+                .filter(|b| *b == usize::from(b'x'))
+                .count(),
+            before
+        );
+    }
+}
+
+/// Waits until the sink has at least `bytes` of output.
+async fn until_len(sink: &Sink, bytes: usize) {
+    for _ in 0..400 {
+        if sink.bytes().len() >= bytes {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the view never got {bytes} bytes");
+}
+
+#[tokio::test]
+async fn an_acknowledgement_cut_across_two_chunks_is_found() {
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_stream = PtyStream::SplitAck;
+    let sink = Sink::default();
+    let attached = rig
+        .attach_into(&rig.login, &key, Some(witness), sink.clone())
+        .await
+        .unwrap();
+    assert!(!is_control(&attached));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!String::from_utf8_lossy(&sink.bytes()).contains("tauminus-ack"));
+    // Every other cut of the marker, byte by byte, is found too.
+    for cut in 1..60 {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let marker = format!("\x1b]777;tauminus-ack;{nonce}\x07").into_bytes();
+        let cut = cut.min(marker.len() - 1);
+        let (events_tx, events) = mpsc::channel(8);
+        let (input, _input_rx) = mpsc::channel(1);
+        let held = [&b"greeting\r\n"[..], &marker[..cut]].concat();
+        events_tx.send(TerminalEvent::Output(held)).await.unwrap();
+        events_tx
+            .send(TerminalEvent::Output(marker[cut..].to_vec()))
+            .await
+            .unwrap();
+        events_tx
+            .send(TerminalEvent::Output(b"drawn".to_vec()))
+            .await
+            .unwrap();
+        let stream = TerminalStream {
+            input,
+            events,
+            terminator: Box::new(Ended),
+        };
+        let mut confirmed = attach::confirm_client(stream, &marker, b"MISMATCH x")
+            .await
+            .unwrap();
+        let mut all = Vec::new();
+        while let Ok(Some(TerminalEvent::Output(bytes))) =
+            tokio::time::timeout(Duration::from_millis(50), confirmed.events.recv()).await
+        {
+            all.extend(bytes);
+        }
+        assert_eq!(all, b"greeting\r\ndrawn", "cut at {cut}");
+    }
+}
+
+#[tokio::test]
+async fn a_flood_without_the_marker_hits_the_byte_budget_and_shows_nothing() {
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_stream = PtyStream::Flood(5 * 1024 * 1024);
+    let sink = Sink::default();
+    let result = rig
+        .attach_into(&rig.login, &key, Some(witness), sink.clone())
+        .await;
+    assert!(
+        matches!(result, Err(TmuxError::AttachUnavailable(_))),
+        "{result:?}"
+    );
+    assert!(
+        sink.bytes().is_empty(),
+        "nothing is shown of a failed attach"
+    );
+    assert!(!rig.tmuxes.is_open(&key));
+}
+
+#[tokio::test]
+async fn the_acknowledgement_has_a_time_budget_from_the_first_byte() {
+    // One byte and then silence: it fails when the budget is spent.
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_stream = PtyStream::Silent;
+    let started = std::time::Instant::now();
+    let result = rig.attach(&key, Some(witness)).await;
+    assert!(
+        matches!(result, Err(TmuxError::AttachUnavailable(_))),
+        "{result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    // A slow acknowledgement inside the budget still attaches.
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_stream = PtyStream::Slow(100);
+    assert!(rig.attach(&key, Some(witness)).await.is_ok());
+    // And one after it does not.
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_stream = PtyStream::Slow(2_000);
+    assert!(rig.attach(&key, Some(witness)).await.is_err());
 }
 
 #[tokio::test]
