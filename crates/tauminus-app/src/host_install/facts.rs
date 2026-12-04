@@ -537,9 +537,10 @@ pub(super) fn idle_script(root: bool) -> String {
 me=$(id -un 2>/dev/null) || me=''
 # One listing of every process with its owner, pid and command name, read once. It is both the
 # proof that the view reaches the installer's privilege and the text the manager names are
-# matched against. A ps that lacks `-A` or the combined columns (BusyBox) is read through its
-# plain form.
-list=$(ps -A -o user=,pid=,comm= 2>/dev/null) || list=''
+# matched against. The columns are separate headerless `-o` options: a BSD ps reads the comma
+# form as one column with a custom header. A ps that lacks `-A` or the headerless form
+# (BusyBox) is read through its plain form.
+list=$(ps -A -o user= -o pid= -o comm= 2>/dev/null) || list=''
 if [ -z "$list" ]; then list=$(ps -o user,pid,comm 2>/dev/null | awk 'NR > 1') || list=''; fi
 if [ -z "$list" ]; then echo unknown; exit 0; fi
 # Every line must be an owner, a numeric pid and a name; anything else is not a listing we read.
@@ -1180,16 +1181,27 @@ mod tests {
         }
     }
 
-    /// A `ps` stub. `procps` answers the combined form (`user=,pid=,comm=`) with `listing`, one
-    /// `user pid name` row per line, and answers the older pid-only and name-only forms with a
-    /// view that still shows process 1. `busybox` refuses the combined form and answers the
-    /// plain one (a header, then `listing`). `fails` exits 1 with no output.
+    /// A `ps` stub. `procps` answers the headerless forms (separate `-o user= -o pid= -o comm=`
+    /// and the comma form) with `listing`, one `user pid name` row per line, and the older
+    /// pid-only and name-only forms with a view that still shows process 1. `freebsd` answers
+    /// the separate form the same way and reads the comma form as ONE column with a custom
+    /// header, as a BSD `ps` does. `busybox` refuses the headerless forms and answers the plain
+    /// one (a header, then `listing`). `fails` exits 1 with no output.
     #[cfg(unix)]
     fn ps_stub(box_: &Sandbox, kind: &str, listing: &str) {
         let rows = listing.replace('\n', "\\n");
+        let first_column = listing
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .collect::<Vec<_>>()
+            .join("\\n");
+        let separate = "*user=\\ -o\\ pid=\\ -o\\ comm=*";
         let body = match kind {
             "procps" => format!(
-                "case \"$*\" in *user=,pid=,comm=*) printf '{rows}\\n';; *pid=*) printf '    1\\n  500\\n';; *comm=*) printf 'sh\\nps\\n';; *) exit 1;; esac"
+                "case \"$*\" in {separate}|*user=,pid=,comm=*) printf '{rows}\\n';; *pid=*) printf '    1\\n  500\\n';; *comm=*) printf 'sh\\nps\\n';; *) exit 1;; esac"
+            ),
+            "freebsd" => format!(
+                "case \"$*\" in {separate}) printf '{rows}\\n';; *user=,pid=,comm=*) printf ',pid=,comm=\\n{first_column}\\n';; *) exit 1;; esac"
             ),
             "busybox" => format!(
                 "case \"$*\" in *user,pid,comm*) printf 'USER  PID COMMAND\\n{rows}\\n';; *) exit 1;; esac"
@@ -1209,7 +1221,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stop_check_reads_idle_or_busy_only_from_a_listing_that_reaches_the_installer() {
-        for kind in ["procps", "busybox"] {
+        for kind in ["procps", "freebsd", "busybox"] {
             // A root installer: root's processes are in view.
             let seen = "root 1 init\nroot 20 sh\nweb 500 sh";
             let busy = "root 1 init\nroot 20 /sbin/apk\nweb 500 sh";
@@ -1239,8 +1251,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_freebsd_listing_reads_idle_and_busy_for_pkg() {
+        // The BSD `ps` reads the comma form as one column, so only separate `-o` options work.
+        for (listing, want) in [
+            ("root 1 init\nroot 20 sh\nweb 500 sh", "idle"),
+            ("root 1 init\nroot 20 pkg\nweb 500 sh", "busy"),
+        ] {
+            let b = Sandbox::new(&format!("ps-freebsd-pkg-{want}"));
+            ps_stub(&b, "freebsd", listing);
+            assert_eq!(b.run(&idle_script(true)).trim(), want, "{listing}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_stop_check_that_cannot_see_the_installers_privilege_reads_unknown() {
-        for kind in ["procps", "busybox"] {
+        for kind in ["procps", "freebsd", "busybox"] {
             // The account owns process 1 (a container with a user-owned init) and hidepid hides
             // every root process: the listing shows process 1 and could not show a root apk.
             let b = Sandbox::new(&format!("ps-{kind}-userinit"));
