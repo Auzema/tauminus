@@ -199,6 +199,8 @@ export function InstallDialog({
         else {
           replaceLog(status);
           setView(shown);
+          // A dialog reopened on a result tells the panel, which may have missed the end of it.
+          if (status.phase === "ended") onEndedRef.current();
         }
       },
       () => {
@@ -268,8 +270,11 @@ export function InstallDialog({
     client.run(host, offered.id, offered.confirmName === null ? null : typed, onEvent).then(
       (reply) => {
         clearTimeout(silence.current);
-        if (!alive.current) return;
         started.current = false;
+        // The panel owns what a run changed, so it is told even when this dialog was hidden
+        // while the run went on.
+        onEndedRef.current();
+        if (!alive.current) return;
         if (reply.kind === "ended") {
           replaceLog(reply.status);
           const shown = viewOf(reply.status);
@@ -277,17 +282,16 @@ export function InstallDialog({
         } else {
           setView({ step: "refused", refusal: reply.refusal });
         }
-        onEndedRef.current();
       },
       (e: unknown) => {
         clearTimeout(silence.current);
-        if (!alive.current) return;
         started.current = false;
+        onEndedRef.current();
+        if (!alive.current) return;
         setView({
           step: "failed",
           message: `The result is unknown. Check the host again. ${message(e)}`,
         });
-        onEndedRef.current();
       },
     );
   };

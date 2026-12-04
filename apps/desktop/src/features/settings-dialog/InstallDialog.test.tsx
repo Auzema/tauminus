@@ -464,4 +464,32 @@ describe("InstallDialog", () => {
       expect(log.element().textContent).toMatch(/first\s+second\s+third/);
     });
   });
+
+  it("tells the panel a run ended although the dialog was hidden while it ran", async () => {
+    const installs = new FakeInstalls();
+    const gate = deferred();
+    installs.script = { hold: gate.promise };
+    const onEnded = vi.fn<() => void>();
+    const { view } = open(installs, "h1", onEnded);
+    await userEvent.click(page.getByRole("button", { name: "Install tmux" }));
+    await expect.element(page.getByRole("button", { name: "Cancel install" })).toBeVisible();
+    // Hide: the dialog goes, the run does not.
+    await (await view).unmount();
+    expect(onEnded).not.toHaveBeenCalled();
+    gate.release();
+    await expect.poll(() => onEnded.mock.calls.length).toBe(1);
+  });
+
+  it("tells the panel when it opens on a result", async () => {
+    const installs = new FakeInstalls();
+    const plan = await installs.plan("h1", "tmux");
+    if (plan.kind !== "offered") throw new Error("expected an offer");
+    await installs.run("h1", plan.plan.id, null, () => undefined);
+    const onEnded = vi.fn<() => void>();
+    open(installs, "h1", onEnded);
+    await expect
+      .element(page.getByRole("button", { name: "Retry" }).or(page.getByText(/installed/)))
+      .toBeVisible();
+    expect(onEnded).toHaveBeenCalled();
+  });
 });
