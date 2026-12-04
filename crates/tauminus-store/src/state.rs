@@ -900,6 +900,37 @@ fn delete_by_key(conn: &Connection, sql: &str, key: &str) -> Result<bool, StateE
     Ok(db(conn.execute(sql, [key]))? > 0)
 }
 
+fn upsert_install_run(tx: &Transaction<'_>, run: &InstallRunRecord) -> Result<(), StateError> {
+    db(tx.execute(
+        "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
+            binding, root, started_ms, ended_ms, phase, outcome, why)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT (id) DO UPDATE SET
+            host_id = excluded.host_id, runtime = excluded.runtime,
+            account = excluded.account, argv = excluded.argv,
+            argv_digest = excluded.argv_digest, binding = excluded.binding,
+            root = excluded.root, started_ms = excluded.started_ms,
+            ended_ms = excluded.ended_ms, phase = excluded.phase,
+            outcome = excluded.outcome, why = excluded.why",
+        params![
+            run.id,
+            run.host_id,
+            run.runtime,
+            run.account,
+            run.argv,
+            run.argv_digest,
+            run.binding,
+            run.root,
+            run.started_ms,
+            run.ended_ms,
+            run.phase,
+            run.outcome,
+            run.why
+        ],
+    ))?;
+    Ok(())
+}
+
 fn upsert_tab(tx: &Transaction<'_>, tab: &TabRecord) -> Result<(), StateError> {
     db(tx.execute(
         "INSERT INTO tabs (id, workspace_id, position, host_id, project_id, folder, title, session_id, kind)
@@ -1600,36 +1631,23 @@ impl StateStore for SqliteStateStore {
     }
 
     fn put_install_run(&self, run: InstallRunRecord) -> BoxFuture<'_, Result<(), StateError>> {
-        early!(run.check());
-        self.run_sized(len(&run.id) + len(&run.argv), move |conn| {
+        self.put_install_runs(vec![run])
+    }
+
+    fn put_install_runs(
+        &self,
+        runs: Vec<InstallRunRecord>,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        for run in &runs {
+            early!(run.check());
+        }
+        let size = runs.iter().map(|r| len(&r.id) + len(&r.argv)).sum();
+        self.run_sized(size, move |conn| {
+            // One transaction: every row or none.
             write(conn, |tx| {
-                db(tx.execute(
-                    "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
-                        binding, root, started_ms, ended_ms, phase, outcome, why)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                     ON CONFLICT (id) DO UPDATE SET
-                        host_id = excluded.host_id, runtime = excluded.runtime,
-                        account = excluded.account, argv = excluded.argv,
-                        argv_digest = excluded.argv_digest, binding = excluded.binding,
-                        root = excluded.root, started_ms = excluded.started_ms,
-                        ended_ms = excluded.ended_ms, phase = excluded.phase,
-                        outcome = excluded.outcome, why = excluded.why",
-                    params![
-                        run.id,
-                        run.host_id,
-                        run.runtime,
-                        run.account,
-                        run.argv,
-                        run.argv_digest,
-                        run.binding,
-                        run.root,
-                        run.started_ms,
-                        run.ended_ms,
-                        run.phase,
-                        run.outcome,
-                        run.why
-                    ],
-                ))?;
+                for run in &runs {
+                    upsert_install_run(tx, run)?;
+                }
                 // Over the cap, the oldest ended rows go first; an open row is never dropped.
                 // O(log n + rows dropped): the count reads the primary index.
                 let rows: i64 =

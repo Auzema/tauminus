@@ -57,10 +57,20 @@ pub trait HostBindings: Send + Sync + 'static {
 
 /// Told when a check of a host stored an inventory.
 pub trait CheckObserver: Send + Sync + 'static {
-    fn checked<'a>(&'a self, host: &'a HostRef, inventory: &'a HostInventory) -> BoxFuture<'a, ()>;
+    /// `started` is the sequence number the check took when it began to sample the host. A
+    /// later `Preflight::sampled` read is never smaller, so "sampled after this moment" is
+    /// `started` greater than a `sampled` read taken at that moment.
+    fn checked<'a>(
+        &'a self,
+        host: &'a HostRef,
+        inventory: &'a HostInventory,
+        started: u64,
+    ) -> BoxFuture<'a, ()>;
 }
 
 pub struct Preflight {
+    /// Counts the checks that began to sample a host, in the order they began.
+    sampling: std::sync::atomic::AtomicU64,
     observer: std::sync::Mutex<Option<std::sync::Weak<dyn CheckObserver>>>,
     exec: Arc<dyn HostExec>,
     store: Arc<dyn InventoryStore>,
@@ -76,12 +86,20 @@ impl Preflight {
         bindings: Arc<dyn HostBindings>,
     ) -> Self {
         Self {
+            sampling: std::sync::atomic::AtomicU64::new(0),
             observer: std::sync::Mutex::new(None),
             exec,
             store,
             bindings,
             writer: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// The sequence number the latest check to begin sampling took. A check that begins after
+    /// this call returns takes a larger one; a check that began before has taken a number no
+    /// larger. A monotonic order, not a clock.
+    pub fn sampled(&self) -> u64 {
+        self.sampling.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Sets the one observer of stored checks. A later call replaces it; it is held weakly.
@@ -187,6 +205,11 @@ impl Preflight {
         publish: &(dyn Fn(&HostInventory) -> bool + Sync),
     ) -> Result<(HostInventory, bool), StateError> {
         let _guard = self.writer.lock().await;
+        // The check begins to sample the host here: nothing it reads came before this number.
+        let started = self
+            .sampling
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
         // A lease taken for an endpoint that was edited since never writes.
         self.still_current(host, binding.as_deref()).await?;
         // A row that is corrupt or from a newer version counts as no previous inventory and
@@ -281,7 +304,7 @@ impl Preflight {
             .as_ref()
             .and_then(std::sync::Weak::upgrade);
         if let Some(observer) = observer {
-            observer.checked(host, &inventory).await;
+            observer.checked(host, &inventory, started).await;
         }
         Ok((inventory, true))
     }

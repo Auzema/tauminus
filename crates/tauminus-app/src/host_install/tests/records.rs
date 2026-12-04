@@ -334,3 +334,125 @@ async fn two_restarts_without_a_check_keep_the_interruption_until_a_successful_c
     after.recover().await;
     assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
 }
+
+/// A run that was cancelled, and whose installer then read gone: the host is unknown and waits for
+/// a check.
+async fn awaiting_a_check(r: &Rig) {
+    r.host.answer_idle(&["busy"; 1000]);
+    let run = running(r).await;
+    r.installs.cancel(&r.web).unwrap();
+    run.await.unwrap().unwrap();
+    r.host.answer_idle(&["idle"; 1000]);
+    tokio::time::advance(Duration::from_secs(30)).await;
+    settle().await;
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_that_began_before_the_stop_was_confirmed_cannot_end_the_unknown_state() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.answer_idle(&["busy"; 1000]);
+    let run = running(&r).await;
+    r.installs.cancel(&r.web).unwrap();
+    run.await.unwrap().unwrap();
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Held);
+    // A check begins to sample the host while the installer may still run, and stops in the
+    // middle of reading the runtimes.
+    let gate = Arc::new(Notify::new());
+    *locked(&r.host.probe_gate) = Some(Arc::clone(&gate));
+    let preflight = Arc::clone(&r.preflight);
+    let host = Arc::clone(&r.host);
+    let web = r.web.clone();
+    let check = tokio::spawn(async move {
+        preflight
+            .run_with(&web, OsFamily::Posix, 7, Some("b1".into()), &*host)
+            .await
+            .unwrap();
+    });
+    r.host.probing.notified().await;
+    // The installer is confirmed gone while that check is still sampling.
+    r.host.answer_idle(&["idle"; 1000]);
+    // The watcher looks every 10 s, inside the 15 s a probe may take.
+    tokio::time::advance(Duration::from_secs(11)).await;
+    settle().await;
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    // The check finishes and stores its inventory: it began before the confirmation, so it does
+    // not end the unknown state.
+    *locked(&r.host.probe_gate) = None;
+    gate.notify_one();
+    check.await.unwrap();
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    assert!(r.installs.status(&r.web).unknown_since_ms.is_some());
+    // A check that begins after the confirmation does.
+    r.rescan().await;
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::Ended);
+    assert!(r.installs.status(&r.web).unknown_since_ms.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_succeeds_never_brings_the_old_interruption_back_at_a_restart() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    let old = r.runs.rows()[0].record.id.clone();
+    // Retry: the result is dismissed, a new plan is built and run, and it succeeds.
+    r.installs.dismiss(&r.web).unwrap();
+    r.host.on_step(|_| Reply::Exit(0, ""));
+    r.host.set_runtimes(Ok(TMUX_34));
+    let status = r.install().await;
+    assert!(status.ready);
+    // The new run's first write closed the old row with it, in one atomic write.
+    let batches = locked(&r.runs.batches).clone();
+    // The first run was written alone; the retry's first write carried both rows.
+    let batch = batches.last().expect("a retry wrote");
+    assert_eq!(batches.len(), 2, "{batches:?}");
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[0].1, RunPhase::Running);
+    assert_eq!(batch[1], (old, RunPhase::Ended));
+    // Nothing is open, so a restart finds nothing to bring back.
+    assert!(r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended));
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
+    assert!(after.status(&r.web).unknown_since_ms.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_cannot_be_recorded_leaves_the_old_interruption_for_the_next_start() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    let started = r.runs.rows()[0].record.started_ms;
+    r.installs.dismiss(&r.web).unwrap();
+    let plan = r.plan().await.unwrap();
+    r.runs.fail_puts.store(true, Ordering::SeqCst);
+    let status = r.run(&plan.id).await.unwrap();
+    assert_eq!(
+        status.outcome.unwrap().outcome,
+        Outcome::Rejected(Difference::Record)
+    );
+    // The old run is neither closed nor lost, in this process or after a restart.
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    assert_eq!(r.installs.status(&r.web).unknown_since_ms, Some(started));
+    r.runs.fail_puts.store(false, Ordering::SeqCst);
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(after.status(&r.web).unknown_since_ms, Some(started));
+}
+
+#[tokio::test(start_paused = true)]
+async fn dismissing_the_result_never_hides_a_pending_check() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    let started = r.runs.rows()[0].record.started_ms;
+    assert_eq!(r.installs.status(&r.web).unknown_since_ms, Some(started));
+    // The result is closed, an offer is built and withdrawn: the host is still unknown.
+    r.installs.dismiss(&r.web).unwrap();
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Idle);
+    assert_eq!(r.installs.status(&r.web).unknown_since_ms, Some(started));
+    r.plan().await.unwrap();
+    assert_eq!(r.installs.status(&r.web).unknown_since_ms, Some(started));
+    r.installs.cancel(&r.web).unwrap();
+    assert_eq!(r.installs.status(&r.web).unknown_since_ms, Some(started));
+    // Only a check that read the runtimes ends it.
+    r.rescan().await;
+    assert!(r.installs.status(&r.web).unknown_since_ms.is_none());
+}

@@ -62,6 +62,7 @@ const IDLE: InstallStatusView = {
   logCut: false,
   note: null,
   sinceMs: null,
+  unknownSinceMs: null,
 };
 
 export class FakeInstalls implements InstallClient {
@@ -185,6 +186,7 @@ export class FakeInstalls implements InstallClient {
       logCut: false,
       note: null,
       sinceMs: null,
+      unknownSinceMs: null,
     };
     this.#slots.set(host, ended);
     return { kind: "ended", status: ended };

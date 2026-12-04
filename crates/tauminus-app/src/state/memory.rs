@@ -616,6 +616,36 @@ impl StateStore for MemoryStateStore {
         })
     }
 
+    fn put_install_runs(
+        &self,
+        runs: Vec<InstallRunRecord>,
+    ) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(|s| {
+            // All or none: every row is checked before the first is stored.
+            for run in &runs {
+                run.check()?;
+            }
+            for run in runs {
+                s.install_runs.insert(run.id.clone(), run);
+            }
+            while s.install_runs.len() > MAX_INSTALL_RUNS {
+                let oldest = s
+                    .install_runs
+                    .values()
+                    .filter(|r| r.phase == "ended")
+                    .min_by_key(|r| (r.started_ms, r.id.clone()))
+                    .map(|r| r.id.clone());
+                match oldest {
+                    Some(id) => {
+                        s.install_runs.remove(&id);
+                    }
+                    None => break,
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn open_install_runs(&self) -> BoxFuture<'_, Result<Vec<InstallRunRecord>, StateError>> {
         self.run(|s| {
             let mut open: Vec<_> = s

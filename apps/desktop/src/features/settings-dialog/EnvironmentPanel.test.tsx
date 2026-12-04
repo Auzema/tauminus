@@ -154,6 +154,34 @@ function withRuntimes(view: InventoryView, installs: InstallClient) {
   );
 }
 
+/** An install client whose slot is `phase` and whose pending-check state is `unknownSinceMs`. */
+async function pending(phase: string, unknownSinceMs: () => number | null): Promise<InstallClient> {
+  const installs = new FakeInstalls();
+  const base = await installs.status(null);
+  return {
+    plan: (host, runtime) => installs.plan(host, runtime),
+    run: (host, id, name, on) => installs.run(host, id, name, on),
+    status: () =>
+      Promise.resolve({
+        ...base,
+        phase,
+        outcome:
+          phase === "ended"
+            ? {
+                kind: "interrupted",
+                message: "Tauminus was closed during the install.",
+                retry: true,
+                exit: null,
+                version: null,
+              }
+            : null,
+        unknownSinceMs: unknownSinceMs(),
+      }),
+    cancel: (host) => installs.cancel(host),
+    dismiss: (host) => installs.dismiss(host),
+  };
+}
+
 describe("Terminal group install offer", () => {
   it("offers Install tmux and Install Herdr Core when the check found no runtime", async () => {
     const installs = new FakeInstalls();
@@ -262,6 +290,7 @@ describe("Terminal group install offer", () => {
           phase: "held",
           note: "Tauminus could not confirm that the installer stopped.",
           sinceMs: Date.UTC(2026, 11, 4, 9, 30),
+          unknownSinceMs: Date.UTC(2026, 11, 4, 9, 30),
         }),
       cancel: (host) => installs.cancel(host),
       dismiss: (host) => installs.dismiss(host),
@@ -277,41 +306,53 @@ describe("Terminal group install offer", () => {
       .toBeVisible();
   });
 
-  it("keeps saying an install was interrupted after its installer is gone, until a check", async () => {
-    const installs = new FakeInstalls();
-    const base = await installs.status(null);
-    const ended = (sinceMs: number | null): InstallClient => ({
-      plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
-      status: () =>
-        Promise.resolve({
-          ...base,
-          phase: "ended",
-          outcome: {
-            kind: "interrupted",
-            message: "Tauminus was closed during the install.",
-            retry: true,
-            exit: null,
-            version: null,
-          },
-          sinceMs,
-        }),
-      cancel: (host) => installs.cancel(host),
-      dismiss: (host) => installs.dismiss(host),
-    });
-    // The installer is gone but no check has read the host: the time is still reported.
-    const view = await withRuntimes(
-      runtimesView("notFound", []),
-      ended(Date.UTC(2026, 11, 4, 9, 30)),
+  it("keeps the warning while the host is unknown, whatever result is shown or dismissed", async () => {
+    const since = Date.UTC(2026, 11, 4, 9, 30);
+    // The installer is gone with no check since; the result is shown, and then dismissed (idle).
+    for (const phase of ["ended", "idle", "offered"]) {
+      const view = await withRuntimes(
+        runtimesView("notFound", []),
+        await pending(phase, () => since),
+      );
+      await expect
+        .element(page.getByText(/An install on This computer was interrupted/))
+        .toBeVisible();
+      await view.unmount();
+    }
+    // Reported as known, the panel says nothing, even for an interrupted result still shown.
+    await withRuntimes(runtimesView("notFound", []), await pending("ended", () => null));
+    await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+    expect(page.getByText(/was interrupted/).elements()).toHaveLength(0);
+  });
+
+  it("drops the warning when a check run from the open panel ends the unknown state", async () => {
+    let unknown: number | null = Date.UTC(2026, 11, 4, 9, 30);
+    const installs = await pending("ended", () => unknown);
+    const view = runtimesView("notFound", []);
+    const client: PreflightClient = {
+      get: () => Promise.resolve(view),
+      // The check stores an inventory, and the backend ends the unknown state with it.
+      run: () => {
+        unknown = null;
+        return Promise.resolve(view);
+      },
+      setDefaultShell: () => Promise.resolve(view),
+    };
+    void render(
+      <SettingsDialog
+        client={fakeSettings()}
+        hosts={HOSTS}
+        group="terminal"
+        preflight={client}
+        installs={installs}
+        onClose={() => undefined}
+      />,
     );
     await expect
       .element(page.getByText(/An install on This computer was interrupted/))
       .toBeVisible();
-    await view.unmount();
-    // After a successful check the backend reports no time, and the panel says nothing.
-    await withRuntimes(runtimesView("notFound", []), ended(null));
-    await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
-    expect(page.getByText(/was interrupted/).elements()).toHaveLength(0);
+    await page.getByRole("button", { name: "Check environment" }).click();
+    await expect.poll(() => page.getByText(/was interrupted/).elements().length).toBe(0);
   });
 
   it("says nothing of an interruption when no install is held", async () => {

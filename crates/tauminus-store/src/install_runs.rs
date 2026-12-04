@@ -133,6 +133,21 @@ impl InstallRuns for StateInstallRuns {
         })
     }
 
+    fn put_all(&self, runs: Vec<StoredRun>) -> BoxFuture<'_, Result<(), ()>> {
+        Box::pin(async move {
+            let rows = runs
+                .iter()
+                .map(|run| {
+                    let row = encode(run).ok_or(())?;
+                    (decode(&row).as_ref() == Some(run))
+                        .then_some(row)
+                        .ok_or(())
+                })
+                .collect::<Result<Vec<_>, ()>>()?;
+            self.state.put_install_runs(rows).await.map_err(|_| ())
+        })
+    }
+
     fn open(&self) -> BoxFuture<'_, Result<Vec<StoredRun>, ()>> {
         Box::pin(async move {
             let rows = self.state.open_install_runs().await.map_err(|_| ())?;
@@ -208,6 +223,31 @@ mod tests {
         open_with_outcome.outcome = Some(StoredOutcome::Failed);
         assert_eq!(runs.put(open_with_outcome).await, Err(()));
         assert_eq!(store.open_install_runs().await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn runs_written_together_are_stored_together_or_not_at_all() {
+        let (runs, store) = adapter();
+        runs.put(run("old", RunPhase::AwaitingCheck)).await.unwrap();
+        // A superseding write: the new run opens and the old one closes in one step.
+        runs.put_all(vec![
+            run("new", RunPhase::Running),
+            run("old", RunPhase::Ended),
+        ])
+        .await
+        .unwrap();
+        assert_eq!(
+            runs.open().await.unwrap(),
+            vec![run("new", RunPhase::Running)]
+        );
+        // One run that would not read back as written refuses the whole write.
+        let mut huge = run("x", RunPhase::Running);
+        huge.record.started_ms = u64::MAX;
+        assert_eq!(
+            runs.put_all(vec![run("y", RunPhase::Running), huge]).await,
+            Err(())
+        );
+        assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -104,18 +104,15 @@ export function EnvironmentPanel({
     };
   }, [client, host]);
 
+  // The warning comes from the backend's pending-check state, not from a result being shown: it
+  // stays while the host is unknown and goes when a check has read it.
   const readInterrupted = useCallback(() => {
     if (!installs) return;
     installs.status(host).then(
       (status) => {
-        const open =
-          status.phase === "held" ||
-          status.phase === "stopping" ||
-          // An interrupted run whose installer is gone stays unknown until a check: it has a time.
-          (status.phase === "ended" &&
-            status.outcome?.kind === "interrupted" &&
-            status.sinceMs !== null);
-        setInterrupted(open ? { host, since: status.sinceMs } : undefined);
+        setInterrupted(
+          status.unknownSinceMs !== null ? { host, since: status.unknownSinceMs } : undefined,
+        );
       },
       () => undefined,
     );
@@ -147,7 +144,8 @@ export function EnvironmentPanel({
 
   const check = () => {
     setChecking(true);
-    void take(client.run(host), "Check failed.").finally(() => setChecking(false));
+    // A check that stores an inventory may have ended an unknown state: ask again.
+    void take(client.run(host), "Check failed.", readInterrupted).finally(() => setChecking(false));
   };
 
   const shells = inventory?.probes.find((p) => p.group === "shells");

@@ -159,6 +159,10 @@ pub(crate) struct InstallStatusView {
     /// shown with, also after a restart. Set while the host is unknown (the run is held, or its
     /// installer is gone and no check has read the host since), and unset once a check has.
     since_ms: Option<f64>,
+    /// While what is installed on the host is unknown (a run was interrupted and no check has
+    /// read the host since): when that run started. It does not depend on the result being shown
+    /// or dismissed, so the host keeps its warning until a check ends it.
+    unknown_since_ms: Option<f64>,
 }
 
 #[derive(Serialize, Type)]
@@ -262,6 +266,7 @@ fn status_view(status: StatusView) -> InstallStatusView {
         log_cut: status.log_cut,
         note: status.note.map(str::to_owned),
         since_ms: status.since_ms.map(millis),
+        unknown_since_ms: status.unknown_since_ms.map(millis),
     }
 }
 

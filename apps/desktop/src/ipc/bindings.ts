@@ -1538,6 +1538,12 @@ export type InstallStatusView = {
 	 *  installer is gone and no check has read the host since), and unset once a check has.
 	 */
 	sinceMs: number | null,
+	/**
+	 *  While what is installed on the host is unknown (a run was interrupted and no check has
+	 *  read the host since): when that run started. It does not depend on the result being shown
+	 *  or dismissed, so the host keeps its warning until a check ends it.
+	 */
+	unknownSinceMs: number | null,
 };
 
 export type InventoryView = {

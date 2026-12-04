@@ -72,6 +72,9 @@ pub struct StoredRun {
 pub trait InstallRuns: Send + Sync + 'static {
     /// Adds or replaces a run by id.
     fn put(&self, run: StoredRun) -> BoxFuture<'_, Result<(), ()>>;
+    /// Adds or replaces several runs in one step: all of them or none. A new run's first write
+    /// and the close of the interrupted run it supersedes go through here together.
+    fn put_all(&self, runs: Vec<StoredRun>) -> BoxFuture<'_, Result<(), ()>>;
     /// Every run that is not ended, oldest first. `Err` when the store cannot say.
     fn open(&self) -> BoxFuture<'_, Result<Vec<StoredRun>, ()>>;
 }
@@ -91,9 +94,6 @@ impl HostInstalls {
     /// Writes the run before its first command. `false` when the store would not take it: the
     /// run then does not start.
     pub(super) async fn begin_record(&self, host: &HostRef, plan: &InstallPlan) -> bool {
-        // A new run replaces the one that awaited a check: that host is about to change again,
-        // so the old row is closed rather than left to be recovered as unknown.
-        self.close_awaiting(host).await;
         let record = RunRecord {
             id: plan.id.as_str().to_owned(),
             host: host.clone(),
@@ -105,18 +105,39 @@ impl HostInstalls {
             root: plan.privilege != Privilege::Owner,
             started_ms: self.clock.unix_ms(),
         };
-        let stored = StoredRun {
+        let mut rows = vec![StoredRun {
             record: record.clone(),
             phase: RunPhase::Running,
             outcome: None,
             ended_ms: None,
             why: None,
+        }];
+        // The run that awaits a check, if any, is superseded by this one: its row is closed in
+        // the same write that opens this run's, so a stop between the two cannot lose the older
+        // interruption (this run's row is open) or bring back one that was closed (the older row
+        // is closed only together with the new one). A write that fails leaves both as they were.
+        let superseded = {
+            let slots = locked(&self.slots);
+            slots
+                .get(host)
+                .and_then(|slot| slot.awaiting.and(slot.record.clone()))
         };
-        if self.runs.put(stored).await.is_err() {
+        if let Some(old) = &superseded {
+            rows.push(StoredRun {
+                record: old.clone(),
+                phase: RunPhase::Ended,
+                outcome: Some(StoredOutcome::Interrupted),
+                ended_ms: Some(self.clock.unix_ms()),
+                why: None,
+            });
+        }
+        if self.runs.put_all(rows).await.is_err() {
             return false;
         }
         if let Some(slot) = locked(&self.slots).get_mut(host) {
             slot.record = Some(record);
+            slot.awaiting = None;
+            slot.confirmed_at = 0;
         }
         true
     }
@@ -154,8 +175,12 @@ impl HostInstalls {
     /// A run whose installer is gone but whose host has not been checked: the row stays open and
     /// the slot remembers why, so the view says the host is unknown until a check.
     pub(super) async fn record_awaiting(&self, host: &HostRef, why: Interruption) {
+        // The installer is confirmed gone now: a check that began sampling before this number may
+        // have read tmux while it still ran, so only a later one ends the unknown state.
+        let confirmed_at = self.preflight.sampled();
         if let Some(slot) = locked(&self.slots).get_mut(host) {
             slot.awaiting = Some(why);
+            slot.confirmed_at = confirmed_at;
         }
         self.record(
             host,
@@ -254,9 +279,15 @@ impl HostInstalls {
 
 impl CheckObserver for HostInstalls {
     /// A check stored `inventory` for `host`. It ends the unknown state of an interrupted run
-    /// when it read the runtimes on the endpoint the run was claimed under, and the installer is
-    /// gone. A failed or partial check, another endpoint and a run still held do not.
-    fn checked<'a>(&'a self, host: &'a HostRef, inventory: &'a HostInventory) -> BoxFuture<'a, ()> {
+    /// when it read the runtimes on the endpoint the run was claimed under AND began sampling
+    /// after the installer was confirmed gone. A failed or partial check, another endpoint, a
+    /// check that began earlier and one that sampled while the installer still ran do not.
+    fn checked<'a>(
+        &'a self,
+        host: &'a HostRef,
+        inventory: &'a HostInventory,
+        started: u64,
+    ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let read = inventory
                 .probe("runtimes")
@@ -264,7 +295,8 @@ impl CheckObserver for HostInstalls {
             let due = read
                 && locked(&self.slots).get(host).is_some_and(|slot| {
                     slot.awaiting.is_some()
-                        && !slot.phase.holds_slot()
+                        // Sampled after the installer was confirmed gone, not before.
+                        && started > slot.confirmed_at
                         && slot.record.as_ref().map(|r| &r.binding) == Some(&inventory.host_binding)
                 });
             if due {

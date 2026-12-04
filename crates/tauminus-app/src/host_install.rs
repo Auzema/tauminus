@@ -189,6 +189,10 @@ pub struct StatusView {
     pub note: Option<&'static str>,
     /// When the run of this slot started (unix ms): the time an interrupted run is shown with.
     pub since_ms: Option<u64>,
+    /// While what is installed on the host is unknown, because a run was interrupted and no
+    /// check has read the host since: when that run started. It does not depend on the result
+    /// being shown, dismissed or replaced.
+    pub unknown_since_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -239,8 +243,15 @@ struct Slot {
     /// The run as written to the store before its first command, kept for the updates.
     record: Option<RunRecord>,
     /// The run was interrupted, its installer is gone and no successful check of the host has
-    /// read it since: why, until that check closes the row.
+    /// read it since: why, until that check closes the row. It outlives the result being
+    /// dismissed and a Retry, and ends by a qualifying check or by being superseded in the first
+    /// write of the next run.
     awaiting: Option<Interruption>,
+    /// The check sequence (`Preflight::sampled`) when the installer was confirmed gone. Only a
+    /// check that began sampling after it can end the unknown state: an earlier one may have
+    /// read tmux while the installer still ran. Zero for a run found at start, whose checks
+    /// all begin after that.
+    confirmed_at: u64,
 }
 
 impl Slot {
@@ -254,6 +265,7 @@ impl Slot {
             committing: false,
             record: None,
             awaiting: None,
+            confirmed_at: 0,
         }
     }
 }
@@ -613,6 +625,7 @@ impl HostInstalls {
                 log_cut: false,
                 note: None,
                 since_ms: None,
+                unknown_since_ms: None,
             };
         };
         let (log, log_cut) = locked(&slot.log).tail(VIEW_CAP);
@@ -650,6 +663,18 @@ impl HostInstalls {
                 .record
                 .as_ref()
                 .filter(|_| slot.phase.holds_slot() || slot.awaiting.is_some())
+                .map(|r| r.started_ms),
+            // Unknown while an installer may still run after a stop, or has gone with no check
+            // since. A run that is merely running is not unknown.
+            unknown_since_ms: slot
+                .record
+                .as_ref()
+                .filter(|_| {
+                    matches!(
+                        slot.phase,
+                        Phase::Stopping { .. } | Phase::Unconfirmed { .. }
+                    ) || slot.awaiting.is_some()
+                })
                 .map(|r| r.started_ms),
         }
     }
@@ -711,8 +736,8 @@ impl HostInstalls {
         slot.log = Arc::default();
         slot.step = None;
         slot.committing = false;
-        slot.record = None;
-        slot.awaiting = None;
+        // The record and the pending check of an earlier run stay until this run's first write
+        // supersedes them, so a run that never starts loses nothing.
         let (stop, watcher) = watch::channel(false);
         slot.stop = Some(stop);
         Ok(Claimed {

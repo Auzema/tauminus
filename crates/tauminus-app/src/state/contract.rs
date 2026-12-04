@@ -1193,6 +1193,33 @@ pub async fn install_runs_round_trip_and_keep_open_rows(store: Arc<dyn StateStor
         .put_install_run(install_run("w", "h2", "ended", 15))
         .await
         .unwrap();
+    // Several runs are written together or not at all.
+    let both = vec![
+        install_run("p1", "h9", "running", 40),
+        install_run("p2", "h9", "ended", 30),
+    ];
+    store.put_install_runs(both).await.unwrap();
+    assert!(
+        store
+            .open_install_runs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "p1")
+    );
+    let mut bad = install_run("p4", "h9", "running", 50);
+    bad.phase = "weird".into();
+    let refused = vec![install_run("p3", "h9", "running", 45), bad];
+    assert!(store.put_install_runs(refused).await.is_err());
+    assert!(
+        !store
+            .open_install_runs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "p3")
+    );
+    store.delete_install_runs("h9".into()).await.unwrap();
     // Deleting a host removes its rows, and only its rows.
     assert_eq!(store.delete_install_runs("h1".into()).await.unwrap(), 2);
     assert_eq!(store.open_install_runs().await.unwrap().len(), 1);

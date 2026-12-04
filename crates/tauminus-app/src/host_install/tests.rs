@@ -64,6 +64,10 @@ struct Host {
     spawn_first: AtomicBool,
     /// The fake reports a stop as confirmed, as an adapter that saw the exit does.
     confirm_stops: AtomicBool,
+    /// While set, the runtimes probe of a check waits for this gate once it has started, and
+    /// `probing` is told: a check that is in the middle of sampling the host.
+    probe_gate: Mutex<Option<Arc<Notify>>>,
+    probing: Notify,
     /// Runs while the check for a running package manager is answered.
     on_idle: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Runs while the runtimes group of a check is answered.
@@ -88,6 +92,8 @@ impl Host {
             on_facts: Mutex::new(None),
             on_runtimes: Mutex::new(None),
             on_idle: Mutex::new(None),
+            probe_gate: Mutex::new(None),
+            probing: Notify::new(),
             spawn_first: AtomicBool::new(false),
             confirm_stops: AtomicBool::new(false),
             open_gate: Mutex::new(None),
@@ -222,7 +228,16 @@ impl Host {
                 let reply = locked(&self.idle).pop_front().unwrap_or("idle");
                 Ok(done(0, &format!("{reply}\n")))
             }
-            Seen::Probe(group) => self.group_output(&group).map(|text| done(0, &text)),
+            Seen::Probe(group) => {
+                if group == "runtimes" {
+                    let gate = locked(&self.probe_gate).clone();
+                    if let Some(gate) = gate {
+                        self.probing.notify_one();
+                        gate.notified().await;
+                    }
+                }
+                self.group_output(&group).map(|text| done(0, &text))
+            }
             Seen::Step(words) => {
                 let table = Arc::clone(&locked(&self.steps));
                 match table(&words) {
@@ -447,6 +462,8 @@ pub(super) struct Runs {
     fail_open: AtomicBool,
     /// Called with each run as it is written.
     seen: Mutex<Vec<StoredRun>>,
+    /// The runs of each `put_all`, in order: one entry per atomic write.
+    batches: Mutex<Vec<Vec<(String, RunPhase)>>>,
 }
 
 impl Runs {
@@ -466,6 +483,23 @@ impl InstallRuns for Runs {
             match rows.iter_mut().find(|r| r.record.id == run.record.id) {
                 Some(old) => *old = run,
                 None => rows.push(run),
+            }
+            Ok(())
+        })
+    }
+
+    fn put_all(&self, runs: Vec<StoredRun>) -> BoxFuture<'_, Result<(), ()>> {
+        Box::pin(async move {
+            if self.fail_puts.load(Ordering::SeqCst) {
+                return Err(());
+            }
+            locked(&self.batches).push(
+                runs.iter()
+                    .map(|r| (r.record.id.clone(), r.phase))
+                    .collect(),
+            );
+            for run in runs {
+                self.put(run).await?;
             }
             Ok(())
         })

@@ -387,6 +387,13 @@ pub trait StateStore: Send + Sync + 'static {
     // Install runs. At most `MAX_INSTALL_RUNS`; see `InstallRunRecord`.
     /// Adds or replaces a run by id. A write over the cap drops the oldest ended rows.
     fn put_install_run(&self, run: InstallRunRecord) -> BoxFuture<'_, Result<(), StateError>>;
+    /// Adds or replaces several runs in one transaction: all of them or none. A new run's first
+    /// write and the close of the run it supersedes are one call, so a stop between them cannot
+    /// lose the older interruption or resurrect a closed one.
+    fn put_install_runs(
+        &self,
+        runs: Vec<InstallRunRecord>,
+    ) -> BoxFuture<'_, Result<(), StateError>>;
     /// Every run whose phase is not `ended`, oldest first. A start reads this to recover.
     fn open_install_runs(&self) -> BoxFuture<'_, Result<Vec<InstallRunRecord>, StateError>>;
     /// Removes every run of a host. Returns how many rows went.
