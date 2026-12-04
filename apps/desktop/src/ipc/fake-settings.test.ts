@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+/* oxlint-disable no-await-in-loop -- each step of these tests settles before the next */
+
 import { describe, expect, it } from "vitest";
 
-import { type FakeDefinition, fakeSettings } from "./fake-settings.ts";
+import { BUILTIN_DEFINITIONS, type FakeDefinition, fakeSettings } from "./fake-settings.ts";
 import { fromSpec } from "./settings.ts";
 
 const DEFS: FakeDefinition[] = [
@@ -118,5 +120,102 @@ describe("fake settings client", () => {
     };
     await fakeSettings(storage, DEFS).set("term.font", 18);
     expect(value(await fakeSettings(storage, DEFS).list(), "term.font")).toEqual([18, "app"]);
+  });
+});
+
+describe("fakeSettings overrides", () => {
+  it("lists the overrides that read back, one entry per host that has any", async () => {
+    const client = fakeSettings(undefined, DEFS);
+    expect(await client.overrides()).toEqual([]);
+    await client.override("a", "term.bell", true);
+    await client.override("a", "term.font", 20);
+    await client.override("b", "term.bell", true);
+    await client.clearOverride("b", "term.bell");
+    const held = await client.overrides();
+    expect(held).toEqual([
+      {
+        host: "a",
+        values: [
+          { id: "term.bell", value: true },
+          { id: "term.font", value: 20 },
+        ],
+      },
+    ]);
+  });
+
+  it("leaves out a stored override that no longer fits, as the backend does", async () => {
+    const data = new Map<string, string>([
+      [
+        "tauminus.e2e.settings",
+        JSON.stringify({
+          app: {},
+          hosts: { a: { "term.font": 999, "term.bell": true } },
+          imported: {},
+        }),
+      ],
+    ]);
+    const storage: Storage = {
+      length: 0,
+      key: () => null,
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+    };
+    const client = fakeSettings(storage, DEFS);
+    expect(await client.overrides()).toEqual([
+      { host: "a", values: [{ id: "term.bell", value: true }] },
+    ]);
+    expect(value(await client.list("a"), "term.font")).toEqual([13, "default"]);
+  });
+});
+
+const inGroup = (group: string) => BUILTIN_DEFINITIONS.filter((d) => d.group === group);
+
+describe("the fake registry for the Terminal and Connections groups", () => {
+  it("has the settings, ranges and apply modes of the backend registry", () => {
+    const table: readonly (readonly [string, string, boolean, boolean])[] = [
+      ["terminal.scrollback", "apply", true, false],
+      ["terminal.clipboard", "now", true, false],
+      ["terminal.bell", "now", true, false],
+      ["terminal.shellIntegration", "newSessions", true, false],
+      ["terminal.size", "now", false, false],
+      ["terminal.font", "now", false, true],
+      ["connections.autoReconnect", "reconnect", true, false],
+      ["connections.timeout", "reconnect", true, false],
+      ["connections.keepalive", "reconnect", true, false],
+      ["connections.jump", "reconnect", true, false],
+      ["connections.identity", "reconnect", true, false],
+    ];
+    for (const [id, apply, host, device] of table) {
+      const def = BUILTIN_DEFINITIONS.find((d) => d.id === id);
+      expect([id, def?.apply, def?.host, def?.device]).toEqual([id, apply, host, device]);
+    }
+    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([13, 5]);
+  });
+
+  it("takes each whole-number limit on both edges and refuses one past either", async () => {
+    const client = fakeSettings();
+    const limits: readonly (readonly [string, number, number])[] = [
+      ["terminal.size", 10, 20],
+      ["terminal.scrollback", 1_000, 100_000],
+      ["connections.timeout", 5, 120],
+      ["connections.keepalive", 0, 300],
+    ];
+    for (const [id, min, max] of limits) {
+      await expect(client.set(id, min)).resolves.toBeDefined();
+      await expect(client.set(id, max)).resolves.toBeDefined();
+      await expect(client.set(id, min - 1)).rejects.toThrow(/does not accept this value/u);
+      await expect(client.set(id, max + 1)).rejects.toThrow(/does not accept this value/u);
+    }
+  });
+
+  it("refuses a host override of a setting that has no host flag", async () => {
+    const client = fakeSettings();
+    await expect(client.override("a", "terminal.size", 12)).rejects.toThrow(/not overridable/u);
+    await expect(client.override("a", "terminal.font", "Consolas")).rejects.toThrow(
+      /not overridable/u,
+    );
+    await expect(client.override("a", "terminal.scrollback", 2_000)).resolves.toBeDefined();
   });
 });

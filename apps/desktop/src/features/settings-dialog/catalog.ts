@@ -34,6 +34,8 @@ export interface Entry {
   readonly unavailableOptions?: Readonly<Record<string, string>>;
   /** The control shows a font family: a missing one shows its fallback. */
   readonly font?: boolean;
+  /** The family a missing font falls back to, when it is not the interface fallback. */
+  readonly fontFallback?: string;
   readonly unit?: string;
 }
 
@@ -130,6 +132,153 @@ export const CATALOG: readonly Entry[] = [
     keywords: "window tray taskbar",
     optionLabels: { taskbar: "Taskbar", tray: "Tray" },
     unavailableOptions: { tray: TRAY_REASON },
+  },
+  {
+    id: "terminal.font",
+    group: "terminal",
+    label: "Terminal font",
+    description:
+      "Monospace font for terminals. A font missing on this device shows its fallback, and each device keeps its own.",
+    keywords: "monospace typeface",
+    font: true,
+    fontFallback: "JetBrains Mono",
+  },
+  {
+    id: "terminal.size",
+    group: "terminal",
+    label: "Font size",
+    description: "Terminal text size, from 10 to 20 px. Open terminals resize at once.",
+    keywords: "zoom text",
+    unit: "px",
+  },
+  {
+    id: "terminal.lineHeight",
+    group: "terminal",
+    label: "Line height",
+    description: "Space between terminal lines, as a multiple of the font size.",
+    keywords: "spacing",
+  },
+  {
+    id: "terminal.ligatures",
+    group: "terminal",
+    label: "Font ligatures",
+    description:
+      "Joins characters such as => and != when the font has ligatures. Off shows commands as the bytes that run. A terminal with them on uses the DOM renderer.",
+    keywords: "arrow font",
+  },
+  {
+    id: "terminal.scheme",
+    group: "terminal",
+    label: "Colour scheme",
+    description:
+      "Follow app theme uses the Light or Dark palette. High contrast raises every colour to a contrast ratio of 7.",
+    keywords: "color palette ansi contrast",
+    optionLabels: { follow: "Follow app theme", contrast: "High contrast" },
+  },
+  {
+    id: "terminal.cursor",
+    group: "terminal",
+    label: "Cursor style",
+    description: "Shape of the terminal cursor.",
+    optionLabels: { block: "Block", bar: "Bar", underline: "Underline" },
+  },
+  {
+    id: "terminal.cursorBlink",
+    group: "terminal",
+    label: "Blinking cursor",
+    description: "Off keeps the cursor steady.",
+    keywords: "blink",
+  },
+  {
+    id: "terminal.scrollback",
+    group: "terminal",
+    label: "Scrollback lines",
+    description:
+      "Lines of history kept per terminal, from 1000 to 100000. Terminals opened after Apply use it; open terminals keep theirs. A host can override it.",
+    keywords: "history buffer",
+    unit: "lines",
+  },
+  {
+    id: "terminal.copyOnSelect",
+    group: "terminal",
+    label: "Copy on select",
+    description: "Selecting text copies it to the system clipboard.",
+    keywords: "clipboard",
+  },
+  {
+    id: "terminal.paste",
+    group: "terminal",
+    label: "Multi-line paste",
+    description:
+      "Whether a paste of several lines asks first and shows the target. Production hosts always ask.",
+    keywords: "clipboard confirm",
+    optionLabels: { ask: "Ask first", always: "Paste without asking" },
+  },
+  {
+    id: "terminal.clipboard",
+    group: "terminal",
+    label: "Clipboard access (OSC 52)",
+    description:
+      "Whether a session may write to or read from the system clipboard over OSC 52. Denied by default; a host can override it.",
+    keywords: "osc 52 copy paste permission",
+    optionLabels: { deny: "Deny", write: "Allow write only", both: "Allow read and write" },
+  },
+  {
+    id: "terminal.bell",
+    group: "terminal",
+    label: "Bell",
+    description: "What a terminal bell does. A host can override it.",
+    keywords: "beep sound flash",
+    optionLabels: { visual: "Mark the tab", sound: "Sound", off: "Off" },
+  },
+  {
+    id: "terminal.shellIntegration",
+    group: "terminal",
+    label: "Shell integration",
+    description:
+      "Marks prompts and command results when the shell reports them. Terminals opened afterwards use it; open terminals keep theirs. A host can override it.",
+    keywords: "prompt osc 133 marks",
+  },
+  {
+    id: "connections.autoReconnect",
+    group: "connections",
+    label: "Auto-reconnect",
+    description:
+      "Retry with backoff after a dropped connection. Off leaves the host down until you choose Reconnect.",
+    keywords: "retry drop",
+  },
+  {
+    id: "connections.timeout",
+    group: "connections",
+    label: "Connect timeout",
+    description: "Seconds a connection attempt may take before it fails, from 5 to 120.",
+    keywords: "seconds wait",
+    unit: "s",
+  },
+  {
+    id: "connections.keepalive",
+    group: "connections",
+    label: "Keepalive interval",
+    description:
+      "Seconds between keepalive probes on a quiet link, from 0 to 300. 0 turns them off.",
+    keywords: "serveraliveinterval idle",
+    unit: "s",
+  },
+  {
+    id: "connections.jump",
+    group: "connections",
+    label: "Jump host",
+    description:
+      "Hosts to reach the server through, as ProxyJump writes them, for example ops@bastion:2222. Only a host that sets no route of its own uses it.",
+    keywords: "bastion proxyjump proxy",
+  },
+  {
+    id: "connections.identity",
+    group: "connections",
+    label: "Identity",
+    description:
+      "Vault identity id offered at login by every host that has none of its own, so choose one you would give to any of them. Empty leaves each host to its own login or the SSH agent.",
+    keywords: "key ssh vault login",
   },
   {
     id: "files.concurrent",

@@ -23,6 +23,8 @@ export interface FakeDefinition {
   readonly apply: SettingView["apply"];
   readonly host: boolean;
   readonly device: boolean;
+  /** What else a text value must satisfy; the backend's `TextCheck`. */
+  readonly check?: "proxyJump" | "identity";
 }
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
@@ -203,6 +205,170 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     host: false,
     device: true,
   },
+  {
+    id: "terminal.font",
+    group: "terminal",
+    kind: { type: "choice", options: ["JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas"] },
+    default: "JetBrains Mono",
+    apply: "now",
+    host: false,
+    device: true,
+  },
+  {
+    id: "terminal.size",
+    group: "terminal",
+    kind: { type: "int", min: 10, max: 20 },
+    default: 13,
+    apply: "now",
+    host: false,
+    device: false,
+  },
+  {
+    id: "terminal.lineHeight",
+    group: "terminal",
+    kind: { type: "choice", options: ["1.0", "1.2", "1.4", "1.6", "1.75", "2.0"] },
+    default: "1.0",
+    apply: "now",
+    host: false,
+    device: false,
+  },
+  {
+    id: "terminal.ligatures",
+    group: "terminal",
+    kind: { type: "bool" },
+    default: false,
+    apply: "now",
+    host: false,
+    device: false,
+  },
+  {
+    id: "terminal.scheme",
+    group: "terminal",
+    kind: { type: "choice", options: ["follow", "contrast"] },
+    default: "follow",
+    apply: "now",
+    host: false,
+    device: false,
+  },
+  {
+    id: "terminal.cursor",
+    group: "terminal",
+    kind: { type: "choice", options: ["block", "bar", "underline"] },
+    default: "block",
+    apply: "now",
+    host: false,
+    device: false,
+  },
+  {
+    id: "terminal.cursorBlink",
+    group: "terminal",
+    kind: { type: "bool" },
+    default: true,
+    apply: "now",
+    host: false,
+    device: false,
+  },
+  {
+    id: "terminal.scrollback",
+    group: "terminal",
+    kind: { type: "int", min: 1000, max: 100000 },
+    default: 10000,
+    apply: "apply",
+    host: true,
+    device: false,
+  },
+  {
+    id: "terminal.copyOnSelect",
+    group: "terminal",
+    kind: { type: "bool" },
+    default: false,
+    apply: "now",
+    host: false,
+    device: false,
+  },
+  {
+    id: "terminal.paste",
+    group: "terminal",
+    kind: { type: "choice", options: ["ask", "always"] },
+    default: "ask",
+    apply: "now",
+    host: false,
+    device: false,
+  },
+  {
+    id: "terminal.clipboard",
+    group: "terminal",
+    kind: { type: "choice", options: ["deny", "write", "both"] },
+    default: "deny",
+    apply: "now",
+    host: true,
+    device: false,
+  },
+  {
+    id: "terminal.bell",
+    group: "terminal",
+    kind: { type: "choice", options: ["visual", "sound", "off"] },
+    default: "visual",
+    apply: "now",
+    host: true,
+    device: false,
+  },
+  {
+    id: "terminal.shellIntegration",
+    group: "terminal",
+    kind: { type: "bool" },
+    default: true,
+    apply: "newSessions",
+    host: true,
+    device: false,
+  },
+  {
+    id: "connections.autoReconnect",
+    group: "connections",
+    kind: { type: "bool" },
+    default: true,
+    apply: "reconnect",
+    host: true,
+    device: false,
+  },
+  {
+    id: "connections.timeout",
+    group: "connections",
+    kind: { type: "int", min: 5, max: 120 },
+    default: 15,
+    apply: "reconnect",
+    host: true,
+    device: false,
+  },
+  {
+    id: "connections.keepalive",
+    group: "connections",
+    kind: { type: "int", min: 0, max: 300 },
+    default: 15,
+    apply: "reconnect",
+    host: true,
+    device: false,
+  },
+  {
+    id: "connections.jump",
+    group: "connections",
+    kind: { type: "text", max: 1024 },
+    default: "",
+    apply: "reconnect",
+    host: true,
+    device: false,
+    check: "proxyJump",
+  },
+  {
+    id: "connections.identity",
+    group: "connections",
+    kind: { type: "text", max: 128 },
+    default: "",
+    apply: "reconnect",
+    host: true,
+    device: false,
+    check: "identity",
+  },
 ];
 
 const STORAGE_KEY = "tauminus.e2e.settings";
@@ -215,7 +381,23 @@ interface State {
   imported: Record<string, string>;
 }
 
-function fits(kind: Kind, value: SettingValue): boolean {
+/** The backend's `TextCheck` for a text setting, by the name a definition gives. */
+const TEXT_CHECKS: Record<NonNullable<FakeDefinition["check"]>, (text: string) => boolean> = {
+  // At most eight hops, each `[user@]host[:port]` with no space or control character.
+  proxyJump: (text) =>
+    text === "" ||
+    (text.split(",").length <= 8 &&
+      text
+        .split(",")
+        .every((hop) =>
+          /^(?:[A-Za-z0-9._-]+@)?(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[1-9][0-9]{0,4})?$/u.test(
+            hop.trim(),
+          ),
+        )),
+  identity: (text) => text === "" || /^[A-Za-z0-9_-]{1,128}$/u.test(text),
+};
+
+function fits(kind: Kind, value: SettingValue, check?: FakeDefinition["check"]): boolean {
   if (kind.type === "bool") return typeof value === "boolean";
   if (kind.type === "int") {
     return (
@@ -224,7 +406,8 @@ function fits(kind: Kind, value: SettingValue): boolean {
   }
   if (typeof value !== "string") return false;
   if (kind.type === "choice") return kind.options.includes(value);
-  return new TextEncoder().encode(value).length <= kind.max;
+  if (new TextEncoder().encode(value).length > kind.max) return false;
+  return check === undefined || TEXT_CHECKS[check](value);
 }
 
 /** Reads a legacy key's text as the old code did; `undefined` when it does not fit. */
@@ -241,7 +424,7 @@ function parseLegacy(def: FakeDefinition, raw: string): SettingValue | undefined
     default:
       value = raw;
   }
-  return fits(def.kind, value) ? value : undefined;
+  return fits(def.kind, value, def.check) ? value : undefined;
 }
 
 function load(storage: Storage | undefined): State {
@@ -283,17 +466,21 @@ export function fakeSettings(
     return def;
   };
   const checked = (def: FakeDefinition, value: SettingValue) => {
-    if (!fits(def.kind, value)) throw new Error(`${def.id} does not accept ${String(value)}`);
+    // The refusal never repeats the value: it may hold control characters or a secret.
+    if (!fits(def.kind, value, def.check)) throw new Error(`${def.id} does not accept this value`);
   };
   /** The App value of `def` as `list` shows it: the saved value, else the default. */
   const appValue = (def: FakeDefinition): SettingValue => {
     const app = state.app[def.id];
-    return app !== undefined && fits(def.kind, app) ? app : def.default;
+    return app !== undefined && fits(def.kind, app, def.check) ? app : def.default;
   };
   const view = (host: string | undefined): SettingView[] =>
     definitions.map((def) => {
-      const own = def.host && host !== undefined ? state.hosts[host]?.[def.id] : undefined;
-      const app = state.app[def.id];
+      // A stored value that no longer fits reads as absent, as in the backend.
+      const held = (value: SettingValue | undefined) =>
+        value !== undefined && fits(def.kind, value, def.check) ? value : undefined;
+      const own = def.host && host !== undefined ? held(state.hosts[host]?.[def.id]) : undefined;
+      const app = held(state.app[def.id]);
       const [value, source] =
         own !== undefined
           ? ([own, "host"] as const)
@@ -314,6 +501,16 @@ export function fakeSettings(
     });
   return {
     list: (host) => run(() => view(host)),
+    overrides: () =>
+      run(() =>
+        Object.entries(state.hosts).flatMap(([host, record]) => {
+          const values = Object.entries(record).flatMap(([id, value]) => {
+            const def = byId.get(id);
+            return def?.host && fits(def.kind, value, def.check) ? [{ id, value }] : [];
+          });
+          return values.length > 0 ? [{ host, values }] : [];
+        }),
+      ),
     set: (id, value) =>
       run(() => {
         checked(definition(id), value);

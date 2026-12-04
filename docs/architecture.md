@@ -17,7 +17,7 @@ Cargo.toml                 virtual workspace manifest
 crates/
   tauminus-domain/         rules and types, no I/O, no runtime
   tauminus-app/            use cases and ports
-  tauminus-agents/         adapter: a screen model per agent pane (vte, no scrollback), the screen rule sets, launch plans and the capability matrix
+  tauminus-agents/         adapter: a screen model per agent pane (vte, no scrollback), the screen rule sets, launch plans, the capability matrix and the hook journal reader
   tauminus-charset/        adapter: host character sets to and from UTF-8, and other tools' file encodings
   tauminus-cli/            leaf: runs the user's own CLIs with a fixed argv, a deadline and capped output
   tauminus-cloud/          adapter: hosts from cloud accounts through the providers' CLIs
@@ -146,11 +146,11 @@ changes the ADR 0003 table and `xtask` first.
 | Crate | Role | Milestone |
 |---|---|---|
 | `tauminus-runtime` | adapter: tmux and Herdr inventory, listing parsers, attach and end commands, run through a `HostExec` port | M4 |
-| `tauminus-guard` | binary: the host helper that checks an agent's shell commands; depends on `tauminus-domain` only; static builds for Linux and macOS | M6 |
+| `tauminus-guard` | binary: the host helper that checks an agent's shell commands and writes and streams the hook journal; depends on `tauminus-domain` only; static builds for Linux and macOS | M6 |
 
 `tauminus-agents` exists with its screen model and rule sets (issue #152), and
-launch plans and the capability matrix (issue #150); hook parsers and the
-journal reader land in it with later M5 issues. The plan adds `tauminus-agents` to `tauminus-cli`
+launch plans and the capability matrix (issue #150), and the hook journal reader
+and the consent gate for user config entries (issue #151). The plan adds `tauminus-agents` to `tauminus-cli`
 and `tauminus-runtime` to `tauminus-cli` to the edge list. `tauminus-store` gains `state.rs`,
 `projects.rs` and `settings.rs`. `tauminus-app` gains the use cases `Projects`,
 `Workspaces`, `SettingsBook` and `HostLinks`, among others. The full list is in

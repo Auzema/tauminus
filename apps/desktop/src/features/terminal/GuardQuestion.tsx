@@ -15,6 +15,8 @@ interface GuardQuestionProps {
   request: GuardRequest;
   /** The folder of the pane's project, when it has one. */
   project?: string | undefined;
+  /** The tab's shown name, when known. */
+  tab?: string | undefined;
   onAnswer: (run: boolean) => void;
 }
 
@@ -24,16 +26,16 @@ interface GuardQuestionProps {
  * with Cancel focused (ADR 0006). Each question mounts anew: the
  * controller clears one before it asks the next.
  */
-export function GuardQuestion({ request, project, onAnswer }: GuardQuestionProps) {
+export function GuardQuestion({ request, project, tab, onAnswer }: GuardQuestionProps) {
   return request.typed ? (
-    <ProductionDialog request={request} project={project} onAnswer={onAnswer} />
+    <ProductionDialog request={request} project={project} tab={tab} onAnswer={onAnswer} />
   ) : (
-    <ConfirmDialog request={request} onAnswer={onAnswer} />
+    <ConfirmDialog request={request} project={project} tab={tab} onAnswer={onAnswer} />
   );
 }
 
 /** Asks before a command runs, or a paste lands, on a guarded host. Cancel has focus. */
-function ConfirmDialog({ request, onAnswer }: GuardQuestionProps) {
+function ConfirmDialog({ request, project, tab, onAnswer }: GuardQuestionProps) {
   const host = visibleText(request.host);
   const lines = request.text.split("\n").filter((line) => line.trim() !== "").length;
   const title =
@@ -56,6 +58,23 @@ function ConfirmDialog({ request, onAnswer }: GuardQuestionProps) {
       }
     >
       <div data-testid="guard-dialog">
+        {request.kind === "paste" && (
+          <p data-testid="paste-target" className="mb-2 text-xs text-muted">
+            Target: <strong className="text-foreground">{host}</strong>
+            {project ? (
+              <>
+                {" "}
+                / <span className="text-foreground">{visibleText(project)}</span>
+              </>
+            ) : null}
+            {tab ? (
+              <>
+                {" "}
+                / <span className="text-foreground">{visibleText(tab)}</span>
+              </>
+            ) : null}
+          </p>
+        )}
         <Shown request={request} />
         {request.findings.length === 0 && <p className="mt-3">Each line runs as it arrives.</p>}
       </div>
@@ -69,7 +88,7 @@ function ConfirmDialog({ request, onAnswer }: GuardQuestionProps) {
  * the run button works. Typing makes the dialog dirty, so Escape asks
  * before it throws the text away.
  */
-function ProductionDialog({ request, project, onAnswer }: GuardQuestionProps) {
+function ProductionDialog({ request, project, tab, onAnswer }: GuardQuestionProps) {
   const [typed, setTyped] = useState("");
   const fieldId = useId();
   const host = request.host;
@@ -105,10 +124,12 @@ function ProductionDialog({ request, project, onAnswer }: GuardQuestionProps) {
           <Pill tone="prod">Production</Pill>
         </p>
         <Shown request={request} />
-        <p className="mt-3">
+        <p data-testid="paste-target" className="mt-3">
           {request.kind === "paste" ? "It will be pasted into " : "It will run on "}
           <strong>{shownHost}</strong>
-          {project ? ` (${visibleText(project)})` : ""}. This can stop or remove live data.
+          {project ? ` (${visibleText(project)})` : ""}.
+          {request.kind === "paste" && tab ? ` Tab: ${visibleText(tab)}.` : ""} This can stop or
+          remove live data.
         </p>
         <div className="tm-field mt-3">
           <label htmlFor={fieldId} className="tm-field-label">

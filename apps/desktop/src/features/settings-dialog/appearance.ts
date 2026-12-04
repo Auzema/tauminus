@@ -43,7 +43,7 @@ export function readAppearance(views: readonly SettingView[]): Appearance {
 }
 
 /** Fonts the app ships or the platform always has. */
-const ALWAYS_AVAILABLE: ReadonlySet<string> = new Set(["Geist", "system-ui"]);
+const ALWAYS_AVAILABLE: ReadonlySet<string> = new Set(["Geist", "system-ui", "JetBrains Mono"]);
 
 /** What renders when the chosen interface font is missing from the device. */
 export const FONT_FALLBACK = "Geist";

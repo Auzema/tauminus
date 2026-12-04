@@ -10,6 +10,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -498,6 +499,52 @@ pub struct SessionOptions {
     pub shell: Option<(String, Vec<String>)>,
 }
 
+/// How long a connect may take and how often a quiet link is probed. A
+/// connect reads them once, when it starts (settings group Connections).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkTuning {
+    /// Limit on each TCP connect, proxy handshake and SSH handshake up to
+    /// the host key check.
+    pub connect_timeout: Duration,
+    /// Interval of SSH keepalives on a quiet link; `None` sends none.
+    pub keepalive: Option<Duration>,
+}
+
+/// Most addresses of one host name a connect tries, in the order the
+/// resolver gives them.
+pub const MAX_ADDRESSES: usize = 4;
+
+impl LinkTuning {
+    /// Phases of one hop, each of which the connector bounds by
+    /// `connect_timeout`: resolving the name, up to [`MAX_ADDRESSES`] TCP
+    /// attempts, a proxy handshake, the SSH handshake and signing in.
+    pub const PHASES_PER_HOP: u32 = 8;
+    /// No dial is waited on longer than this, whatever the hops and the timeout.
+    pub const MAX_DIAL: Duration = Duration::from_mins(30);
+
+    /// How long an automatic dial through `hops` hops may take before the
+    /// worker gives up: every phase of every hop may use its whole
+    /// `connect_timeout`, so a first address that never answers leaves the
+    /// next ones their turn. Capped at [`MAX_DIAL`](Self::MAX_DIAL). O(1).
+    #[must_use]
+    pub fn dial_budget(&self, hops: usize) -> Duration {
+        let hops = u32::try_from(hops).unwrap_or(u32::MAX);
+        self.connect_timeout
+            .saturating_mul(Self::PHASES_PER_HOP)
+            .saturating_mul(hops)
+            .min(Self::MAX_DIAL)
+    }
+}
+
+impl Default for LinkTuning {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(15),
+            keepalive: Some(Duration::from_secs(15)),
+        }
+    }
+}
+
 /// A complete connection: jump hosts in order, then the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {
@@ -507,6 +554,7 @@ pub struct SshTarget {
     pub auth: AuthOptions,
     /// Applies to the last hop only; jump hosts get neither.
     pub session: SessionOptions,
+    pub tuning: LinkTuning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -543,6 +591,7 @@ impl SshTarget {
             route,
             auth,
             session: SessionOptions::default(),
+            tuning: LinkTuning::default(),
         })
     }
 
@@ -830,5 +879,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(jumped.first_hop(), &bastion);
+    }
+
+    #[test]
+    fn the_dial_budget_is_every_phase_of_every_hop_up_to_half_an_hour() {
+        let tuning = |secs| LinkTuning {
+            connect_timeout: Duration::from_secs(secs),
+            keepalive: None,
+        };
+        let phases = u64::from(LinkTuning::PHASES_PER_HOP);
+        // The four fixed phases and one for each address tried.
+        assert_eq!(phases, MAX_ADDRESSES as u64 + 4);
+        for (secs, hops, budget) in [
+            (5_u64, 1_usize, 40_u64),
+            (15, 1, 120),
+            (15, 2, 240),
+            (120, 1, 960),
+            (120, 2, 1_800),
+            (120, 9, 1_800),
+        ] {
+            let got = tuning(secs).dial_budget(hops);
+            assert_eq!(got, Duration::from_secs(budget), "{secs} s, {hops} hops");
+        }
+        assert_eq!(tuning(120).dial_budget(usize::MAX), LinkTuning::MAX_DIAL);
     }
 }

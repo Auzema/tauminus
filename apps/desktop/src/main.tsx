@@ -31,6 +31,7 @@ import {
   snippetsClient,
   syncClient,
   triggersClient,
+  clipboardGateClient,
   textClipboard,
   updatesClient,
   vaultClient,
@@ -92,6 +93,7 @@ const shell = new AppShell({
   storage,
   root: document.documentElement,
   clipboard: await textClipboard(),
+  clipboardGate: await clipboardGateClient(),
   // End-to-end tests read the screen from the DOM renderer; a benchmark
   // build may pin one to compare them.
   renderer: import.meta.env.MODE === "e2e" ? "dom" : rendererOverride(),
@@ -109,8 +111,13 @@ void importLegacyWorkspaces(safeLocalStorage(), workspaces).then((notice) => {
   if (notice) shell.hosts.notify(notice);
 });
 await shell.restoreWorkspace(workspaces, shell.settings.launchMode === "restore");
-// The sidebar and its tree open as they were left, with the projects in.
-await Promise.all([shell.projects.load(), shell.tree.load(), shell.loadSidebar()]);
+// The sidebar, its tree and the Inspector open as they were left, with the projects in.
+await Promise.all([
+  shell.projects.load(),
+  shell.tree.load(),
+  shell.loadSidebar(),
+  shell.loadInspector(),
+]);
 void shell.snippets?.load();
 void shell.sync?.listen().catch((error: unknown) => console.warn("sync listen failed", error));
 void shell.triggers?.load();

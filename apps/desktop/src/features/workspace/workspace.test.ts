@@ -301,6 +301,42 @@ describe("Workspace panes", () => {
     expect(tab.focused).not.toBe(first);
   });
 
+  it("evens every split of every tab, keeping each tab, pane and terminal", () => {
+    const { workspace, terminals } = setup();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.split("row");
+    workspace.split("column");
+    const first = workspace.activeTab!;
+    if (first.root.kind !== "split") throw new Error("no split");
+    workspace.resize(first.id, first.root.id, [70, 30]);
+    workspace.newTab(HOME_TERMINAL);
+    workspace.split("row");
+    const second = workspace.activeTab!;
+    if (second.root.kind !== "split") throw new Error("no split");
+    workspace.resize(second.id, second.root.id, [20, 80]);
+    workspace.newTab(HOME_TERMINAL);
+    const single = workspace.activeTab!;
+    const panesBefore = workspace.getSnapshot().tabs.map((tab) => paneIds(tab.root));
+
+    workspace.balanceAll();
+
+    const { tabs } = workspace.getSnapshot();
+    expect(tabs.map((tab) => tab.id)).toEqual([first.id, second.id, single.id]);
+    expect(tabs.map((tab) => paneIds(tab.root))).toEqual(panesBefore);
+    expect(tabs[2]).toBe(single);
+    const sizes = (node: (typeof tabs)[number]["root"]): number[][] =>
+      node.kind === "pane" ? [] : [[...node.sizes], ...node.children.flatMap(sizes)];
+    expect(sizes(tabs[0]!.root)).toEqual([
+      [50, 50],
+      [50, 50],
+    ]);
+    expect(sizes(tabs[1]!.root)).toEqual([[50, 50]]);
+    for (const tab of tabs) assertValid(tab.root);
+    // Three panes, two and one: the six terminals all stay.
+    expect(terminals.size).toBe(6);
+    expect([...terminals.values()].every((t) => t.disposed === 0)).toBe(true);
+  });
+
   it("the pane cap stays 16 per tab: the 17th split is refused with a reason", () => {
     expect(MAX_PANES_PER_TAB).toBe(16);
     const { workspace } = setup();

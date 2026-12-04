@@ -144,6 +144,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         layout::layout_save_open_branches,
         layout::layout_sidebar,
         layout::layout_save_sidebar,
+        layout::layout_inspector,
+        layout::layout_save_inspector,
         recents::recent_projects,
         recents::recent_project_note,
         triggers::trigger_defaults_save,
@@ -207,6 +209,10 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         links::open_link,
         clipboard::clipboard_read_text,
         clipboard::clipboard_write_text,
+        clipboard::clipboard_osc52_write,
+        clipboard::clipboard_osc52_read,
+        clipboard::clipboard_allow_session,
+        clipboard::clipboard_allow_host,
         vault::vault_status,
         vault::vault_create,
         vault::vault_unlock,
@@ -235,6 +241,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         sync::sync_review_accept,
         sync::sync_choose_folder::<tauri::Wry>,
         settings::settings_list,
+        settings::settings_overrides,
         settings::settings_set,
         settings::settings_set_if,
         settings::settings_reset,
@@ -344,16 +351,19 @@ fn manage_settings<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::pat
     });
     app.manage(match opened {
         Ok(book) => {
-            // Overrides of hosts that no longer exist are dropped.
+            let book = Arc::new(book);
             if let hosts::Hosts::Ready(hosts) = &*app.state::<hosts::Hosts>() {
+                // Overrides of hosts that no longer exist are dropped.
                 let inventory = tauri::async_runtime::block_on(hosts.snapshot());
                 if let Err(error) = tauri::async_runtime::block_on(
                     book.retain_hosts(move |h| inventory.host(h).is_some()),
                 ) {
                     tracing::warn!(%error, "could not drop overrides of deleted hosts");
                 }
+                // The next connect of a host reads the Connections settings here.
+                hosts.set_link_settings(Arc::clone(&book) as _);
             }
-            settings::Settings::Ready(Arc::new(book))
+            settings::Settings::Ready(book)
         }
         Err(error) => {
             // Keep the file as it is; saving now could destroy it.
@@ -502,6 +512,8 @@ fn manage_projects<R: tauri::Runtime>(
             local_user: ssh::local_user()
                 .ok()
                 .and_then(|name| tauminus_domain::UserName::parse(&name).ok()),
+            // Asked before the identity's credentials are read.
+            gate: Some(Arc::new(app.state::<sync::Gate>().inner().clone())),
         },
         gate: app.state::<sync::Gate>().inner().clone(),
     });
@@ -582,6 +594,17 @@ fn manage_host_discovery<R: tauri::Runtime>(
     });
 }
 
+fn manage_clipboard_gate<R: tauri::Runtime>(app: &tauri::App<R>, sessions: Arc<SessionManager>) {
+    let settings_book = match &*app.state::<settings::Settings>() {
+        settings::Settings::Ready(book) => Some(Arc::clone(book)),
+        settings::Settings::Unavailable(_) => None,
+    };
+    app.manage(Arc::new(tauminus_app::clipboard::ClipboardGate::new(
+        sessions,
+        settings_book,
+    )));
+}
+
 /// Builds every adapter and use case and hands them to Tauri as state. The
 /// app and the IPC tests share it, so a command never asks for state the
 /// app does not manage.
@@ -636,11 +659,12 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     manage_terminals(app, connector, &sessions);
     let recording_sessions = Arc::clone(&sessions);
     let fill_sessions = Arc::clone(&sessions);
-    app.manage(sessions);
+    app.manage(Arc::clone(&sessions));
 
     manage_hosts(app, &config_dir);
     manage_libraries(app, &config_dir);
     manage_settings(app, &config_dir);
+    manage_clipboard_gate(app, Arc::clone(&sessions));
     manage_avatars(app, &cache_dir);
     if let Ok(book) = app.state::<settings::Settings>().book() {
         files::apply_settings(book, &app.state::<Arc<tauminus_app::Files>>());

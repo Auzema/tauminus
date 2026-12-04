@@ -125,22 +125,27 @@ impl SavedSource {
             kind: Failure::MissingPermission,
             reason: "The local SSH user name is unavailable".into(),
         })?;
-        let login = Login::resolve_transport(&self.hosts, &self.vault, host, user)
-            .await
-            .map_err(|error| match error {
-                LoginError::Vault(VaultError::Locked) => LinkFailure {
-                    kind: Failure::SignInRequired,
-                    reason: "Sign-in needs you".into(),
-                },
-                error => LinkFailure {
-                    kind: Failure::MissingPermission,
-                    reason: error.to_string(),
-                },
-            })?;
+        let login =
+            Login::resolve_transport_gated(&self.hosts, &self.vault, host, user, Some(&self.gate))
+                .await
+                .map_err(|error| match error {
+                    LoginError::Refused(reason) => LinkFailure {
+                        kind: Failure::MissingPermission,
+                        reason,
+                    },
+                    LoginError::Vault(VaultError::Locked) => LinkFailure {
+                        kind: Failure::SignInRequired,
+                        reason: "Sign-in needs you".into(),
+                    },
+                    error => LinkFailure {
+                        kind: Failure::MissingPermission,
+                        reason: error.to_string(),
+                    },
+                })?;
         let revisions = self.gate.sign_in_changes(host, login.identity.as_ref());
         let login = login.with_sign_in_sources(revisions);
         self.gate
-            .check(&Hosts::Ready(Arc::clone(&self.hosts)), host)
+            .check_with(&self.hosts, host, login.identity.as_ref())
             .await
             .map_err(|error| LinkFailure {
                 kind: Failure::MissingPermission,
@@ -160,6 +165,10 @@ impl LinkSource for SavedSource {
 
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, LinkFailure>> {
         Box::pin(self.checked_login(host))
+    }
+
+    fn auto_reconnect(&self, host: &HostId) -> bool {
+        self.hosts.link_settings(host).auto_reconnect
     }
 
     fn refresh<'a>(
@@ -184,7 +193,7 @@ impl LinkSource for SavedSource {
                 })
             };
             self.gate
-                .check_in(&self.hosts, host)
+                .check_with(&self.hosts, host, identity.as_ref())
                 .await
                 .map_err(|error| error.message)?;
             if !current() {
@@ -199,7 +208,7 @@ impl LinkSource for SavedSource {
             }
             let additional = access.scan_snapshot_sources(host, connection).await;
             self.gate
-                .check_in(&self.hosts, host)
+                .check_with(&self.hosts, host, identity.as_ref())
                 .await
                 .map_err(|error| error.message)?;
             if !current() {

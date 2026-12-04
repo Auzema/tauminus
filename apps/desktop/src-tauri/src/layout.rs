@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The device layout over IPC (ADR 0042): which branches of the sidebar
-//! tree are open, and the sidebar's form and width. Only the desktop class
-//! exists until a phone build ships.
+//! tree are open, the sidebar's form and width, and the Inspector's width.
+//! Only the desktop class exists until a phone build ships.
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_app::layout::{DeviceLayouts, LayoutError};
 use tauminus_app::state::DeviceClass;
+use tauminus_domain::inspector::Inspector;
 use tauminus_domain::sidebar::{Sidebar, SidebarForm};
 use tauminus_domain::tree::{OpenBranches, TreeNode};
 use tauminus_domain::{HostId, HostRef, ProjectId};
@@ -184,6 +185,48 @@ pub(crate) async fn layout_save_sidebar(
         .save_sidebar(
             DeviceClass::Desktop,
             &Sidebar::new(form, f64::from(sidebar.width)),
+        )
+        .await?;
+    Ok(())
+}
+
+/// The Inspector of this device. `width` is in whole CSS px; the backend
+/// clamps it to 200 to 460.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InspectorSpec {
+    width: u32,
+}
+
+/// The Inspector saved on this device, clamped to its bounds, or `null`
+/// when none was saved or the save cannot be read.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn layout_inspector(
+    state: State<'_, LayoutsState>,
+) -> Result<Option<InspectorSpec>, CommandError> {
+    let inspector = state
+        .layouts()?
+        .inspector(DeviceClass::Desktop)
+        .await
+        .map_err(|e| CommandError::new(ErrorCode::StoreFailed, e.to_string()))?;
+    Ok(inspector.map(|inspector| InspectorSpec {
+        width: u32::from(inspector.width()),
+    }))
+}
+
+/// Saves the Inspector of this device. A width out of range is clamped.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn layout_save_inspector(
+    state: State<'_, LayoutsState>,
+    inspector: InspectorSpec,
+) -> Result<(), CommandError> {
+    state
+        .layouts()?
+        .save_inspector(
+            DeviceClass::Desktop,
+            &Inspector::new(f64::from(inspector.width)),
         )
         .await?;
     Ok(())

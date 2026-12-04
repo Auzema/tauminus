@@ -7,7 +7,10 @@ import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeLayout } from "@/ipc/fake-layout.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import type { LayoutClient, SidebarSpec } from "@/ipc/layout.ts";
+import type { InspectorSpec, LayoutClient, SidebarSpec } from "@/ipc/layout.ts";
+import { hostKey } from "@/features/hosts/tree-state.ts";
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
+import { type LayoutNode, paneIds } from "@/features/workspace/layout.ts";
 
 import { AppShell } from "./shell.ts";
 
@@ -146,6 +149,24 @@ describe("AppShell sidebar", () => {
       .toMatch(/^The sidebar layout could not be saved: /u);
   });
 
+  it("writes the same layout again after a failed save, and only then", async () => {
+    const layout = fakeLayout();
+    const app = shell(layout);
+    layout.fail(true);
+    app.setSidebar({ form: "tree", width: 300 });
+    await expect
+      .poll(() => app.hosts.getSnapshot().notice)
+      .toMatch(/^The sidebar layout could not be saved: /u);
+    layout.fail(false);
+    app.setSidebar({ form: "tree", width: 300 });
+    await expect.poll(() => layout.saves).toBe(1);
+    expect(await layout.sidebar()).toEqual({ form: "tree", width: 300 });
+    // Saved now, so the same layout again writes nothing.
+    app.setSidebar({ form: "tree", width: 300 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(layout.saves).toBe(1);
+  });
+
   it("clamps a width it sets, and writes saves one at a time, keeping only the latest waiting one", async () => {
     const held = heldLayout();
     const app = shell(held.client);
@@ -207,5 +228,203 @@ describe("AppShell sidebar", () => {
     app.setFrameMode("narrow");
     app.addHost();
     expect(app.getState()).toMatchObject({ addingHost: true, navSheet: true });
+  });
+});
+
+/** A layout whose Inspector saves wait until the test lets them go. */
+function heldInspector() {
+  const inner = fakeLayout();
+  const waiting: (() => void)[] = [];
+  const written: InspectorSpec[] = [];
+  let reads: ((value: InspectorSpec | null) => void) | undefined;
+  const client: LayoutClient = {
+    ...inner,
+    inspector: () =>
+      new Promise((resolve) => {
+        reads = resolve;
+      }),
+    saveInspector: (spec) =>
+      new Promise((resolve) => {
+        waiting.push(() => {
+          written.push(spec);
+          resolve();
+        });
+      }),
+  };
+  return {
+    client,
+    written,
+    answer: (value: InspectorSpec | null) => reads?.(value),
+    release: async () => {
+      waiting.shift()?.();
+      await new Promise((r) => setTimeout(r, 0));
+    },
+    get pending() {
+      return waiting.length;
+    },
+  };
+}
+
+describe("AppShell Inspector width", () => {
+  it("loads this device's width from state.db, and keeps the default when none was saved", async () => {
+    const layout = fakeLayout();
+    const fresh = shell(layout);
+    await fresh.loadInspector();
+    expect(fresh.getState().inspectorWidth).toBe(320);
+    // Nothing is written for a width nobody chose.
+    expect(layout.saves).toBe(0);
+    await layout.saveInspector({ width: 400 });
+    const app = shell(layout);
+    await app.loadInspector();
+    expect(app.getState().inspectorWidth).toBe(400);
+  });
+
+  it("falls back to the default for a corrupt record, with no error shown", async () => {
+    const corrupt: LayoutClient = {
+      ...fakeLayout(),
+      // An older or edited store; the type allows no such width.
+      inspector: async () => JSON.parse('{"width":"wide"}'),
+    };
+    const app = shell(corrupt);
+    await app.loadInspector();
+    expect(app.getState().inspectorWidth).toBe(320);
+    expect(app.hosts.getSnapshot().notice).toBeUndefined();
+    const wide: LayoutClient = { ...fakeLayout(), inspector: async () => ({ width: 9000 }) };
+    const clamped = shell(wide);
+    await clamped.loadInspector();
+    expect(clamped.getState().inspectorWidth).toBe(460);
+  });
+
+  it("keeps a change made while the width loads", async () => {
+    const held = heldInspector();
+    const app = shell(held.client);
+    const loading = app.loadInspector();
+    app.setInspectorWidth(380);
+    held.answer({ width: 240 });
+    await loading;
+    expect(app.getState().inspectorWidth).toBe(380);
+  });
+
+  it("writes the same width again after a failed save, and only then", async () => {
+    const layout = fakeLayout();
+    const app = shell(layout);
+    layout.fail(true);
+    app.setInspectorWidth(400);
+    await expect
+      .poll(() => app.hosts.getSnapshot().notice)
+      .toMatch(/^The Inspector layout could not be saved: /u);
+    layout.fail(false);
+    app.setInspectorWidth(400);
+    await expect.poll(() => layout.saves).toBe(1);
+    expect(await layout.inspector()).toEqual({ width: 400 });
+    app.setInspectorWidth(400);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(layout.saves).toBe(1);
+  });
+
+  it("clamps a width it sets to 200 to 460, and writes saves one at a time, keeping only the latest waiting one", async () => {
+    const held = heldInspector();
+    const app = shell(held.client);
+    app.setInspectorWidth(9000);
+    expect(app.getState().inspectorWidth).toBe(460);
+    app.setInspectorWidth(10);
+    expect(app.getState().inspectorWidth).toBe(200);
+    app.setInspectorWidth(300);
+    expect(held.pending).toBe(1);
+    await held.release();
+    await held.release();
+    expect(held.written).toEqual([{ width: 460 }, { width: 300 }]);
+    app.setInspectorWidth(300);
+    expect(held.pending).toBe(0);
+  });
+
+  it("says why when the width cannot be read or saved, and keeps the Inspector showing", async () => {
+    const layout = fakeLayout();
+    layout.fail(true);
+    const app = shell(layout);
+    await app.loadInspector();
+    expect(app.hosts.getSnapshot().notice).toMatch(/^The Inspector layout could not be read: /u);
+    expect(app.getState().inspectorWidth).toBe(320);
+    app.setInspectorWidth(400);
+    expect(app.getState().inspectorWidth).toBe(400);
+    await expect
+      .poll(() => app.hosts.getSnapshot().notice)
+      .toMatch(/^The Inspector layout could not be saved: /u);
+  });
+});
+
+/** Every split's sizes in `node`, depth first. */
+function splitSizes(node: LayoutNode): number[][] {
+  return node.kind === "pane" ? [] : [[...node.sizes], ...node.children.flatMap(splitSizes)];
+}
+
+describe("AppShell Reset layout", () => {
+  it("puts sizes back to their defaults, says what it reset, and keeps every tab and the open branches", async () => {
+    const layout = fakeLayout();
+    const app = shell(layout);
+    const toasts: string[] = [];
+    app.onToast((message) => toasts.push(message));
+    app.setSidebar({ form: "rail", width: 400 });
+    app.setInspectorWidth(440);
+    app.workspace.newTab(HOME_TERMINAL);
+    app.commands.run("pane.splitRight");
+    const split = app.workspace.activeTab!;
+    if (split.root.kind !== "split") throw new Error("no split");
+    app.workspace.resize(split.id, split.root.id, [75, 25]);
+    app.toggleMaximize(split.id);
+    app.workspace.newTab(HOME_TERMINAL);
+    const panes = app.workspace.getSnapshot().tabs.map((tab) => paneIds(tab.root));
+    app.tree.toggle(hostKey(null));
+    const branches = app.tree.getSnapshot();
+
+    app.commands.run("layout.reset");
+
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
+    expect(app.getState().inspectorWidth).toBe(320);
+    expect(app.getState().maximized).toBeUndefined();
+    const { tabs } = app.workspace.getSnapshot();
+    expect(tabs.map((tab) => paneIds(tab.root))).toEqual(panes);
+    expect(splitSizes(tabs[0]!.root)).toEqual([[50, 50]]);
+    expect(app.tree.getSnapshot()).toBe(branches);
+    // The toast waits until both defaults are saved for this device.
+    await expect
+      .poll(() => toasts)
+      .toEqual([
+        "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open.",
+      ]);
+    expect(await layout.sidebar()).toEqual({ form: "tree", width: 256 });
+    expect(await layout.inspector()).toEqual({ width: 320 });
+  });
+
+  it("says the sizes were not saved when a write fails, and Reset again writes the defaults it shows", async () => {
+    const layout = fakeLayout();
+    await layout.saveSidebar({ form: "rail", width: 400 });
+    await layout.saveInspector({ width: 440 });
+    const app = shell(layout);
+    await Promise.all([app.loadSidebar(), app.loadInspector()]);
+    const toasts: string[] = [];
+    app.onToast((message) => toasts.push(message));
+
+    layout.fail(true);
+    await app.resetLayout();
+    // The panels show the defaults, and the toast does not claim they are saved.
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
+    expect(app.getState().inspectorWidth).toBe(320);
+    expect(toasts).toEqual([
+      "Layout reset for now, but the panel sizes could not be saved, so a restart brings the old ones back. Choose Reset layout again to retry.",
+    ]);
+    expect(app.hosts.getSnapshot().notice).toMatch(/ layout could not be saved: /u);
+
+    // The store recovers; the panels already show the defaults, and Reset
+    // writes them all the same.
+    layout.fail(false);
+    expect(await layout.sidebar()).toEqual({ form: "rail", width: 400 });
+    await app.resetLayout();
+    expect(toasts.at(-1)).toBe(
+      "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open.",
+    );
+    // A restart reads the defaults back.
+    expect(await layout.sidebar()).toEqual({ form: "tree", width: 256 });
+    expect(await layout.inspector()).toEqual({ width: 320 });
   });
 });

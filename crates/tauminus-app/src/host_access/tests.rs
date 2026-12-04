@@ -1935,6 +1935,7 @@ async fn book_rig() -> BookRig {
         book: Arc::clone(&book),
         vault: Arc::clone(&vault),
         local_user: Some(UserName::parse("me").unwrap()),
+        gate: None,
     });
     BookRig {
         book,

@@ -228,7 +228,10 @@ pub(crate) fn session_acknowledge(
 )]
 pub(crate) fn session_close(
     sessions: State<'_, Arc<SessionManager>>,
+    clipboard_gate: State<'_, Arc<tauminus_app::clipboard::ClipboardGate>>,
     id: SessionHandle,
 ) -> Result<(), CommandError> {
-    Ok(sessions.close(id.into())?)
+    let session_id = id.into();
+    clipboard_gate.forget_session(session_id);
+    Ok(sessions.close(session_id)?)
 }

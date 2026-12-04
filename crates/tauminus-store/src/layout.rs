@@ -2,20 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The device layout as one JSON object. The sidebar tree sits under
-//! `"tree"` and the sidebar's form and width under `"sidebar"`; other keys
-//! belong to other parts of the layout and a save of one part writes the
-//! others back unchanged.
+//! `"tree"`, the sidebar's form and width under `"sidebar"` and the
+//! Inspector's width under `"inspector"`; other keys belong to other parts
+//! of the layout and a save of one part writes the others back unchanged.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauminus_app::layout::LayoutCodec;
 use tauminus_app::state::MAX_LAYOUT_BYTES;
+use tauminus_domain::inspector::Inspector;
 use tauminus_domain::sidebar::{Sidebar, SidebarForm};
 use tauminus_domain::tree::{OpenBranches, TreeNode};
 use tauminus_domain::{HostId, HostRef, ProjectId};
 
 const TREE: &str = "tree";
 const SIDEBAR: &str = "sidebar";
+const INSPECTOR: &str = "inspector";
 
 /// Device layouts as JSON.
 #[derive(Debug, Default, Clone, Copy)]
@@ -35,6 +37,13 @@ struct TreeFile {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SidebarFile {
     form: FormFile,
+    width: f64,
+}
+
+/// `{"width": 320}`, read as any number and clamped like the sidebar's.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InspectorFile {
     width: f64,
 }
 
@@ -142,6 +151,29 @@ impl LayoutCodec for JsonLayouts {
             serde_json::json!({ "form": form, "width": sidebar.width() }),
         )
     }
+
+    fn inspector(&self, layout: &str) -> Result<Option<Inspector>, String> {
+        let mut object: Map<String, Value> =
+            serde_json::from_str(layout).map_err(|e| e.to_string())?;
+        let Some(inspector) = object.remove(INSPECTOR) else {
+            return Ok(None);
+        };
+        let inspector: InspectorFile =
+            serde_json::from_value(inspector).map_err(|e| e.to_string())?;
+        Ok(Some(Inspector::new(inspector.width)))
+    }
+
+    fn with_inspector(
+        &self,
+        layout: Option<&str>,
+        inspector: &Inspector,
+    ) -> Result<String, String> {
+        with_part(
+            layout,
+            INSPECTOR,
+            serde_json::json!({ "width": inspector.width() }),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -175,13 +207,12 @@ mod tests {
 
     #[test]
     fn other_keys_of_the_layout_are_kept() {
-        let before =
-            r#"{"inspector":320,"tree":{"hostsOpen":true,"projectsOpen":false,"flipped":[]}}"#;
+        let before = r#"{"other":320,"tree":{"hostsOpen":true,"projectsOpen":false,"flipped":[]}}"#;
         let text = JsonLayouts
             .with_open_branches(Some(before), &sample())
             .unwrap();
         let value: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value["inspector"], 320);
+        assert_eq!(value["other"], 320);
         assert_eq!(JsonLayouts.open_branches(&text).unwrap(), sample());
     }
 
@@ -279,5 +310,68 @@ mod tests {
                 .with_sidebar(Some(&before), &Sidebar::default())
                 .is_err()
         );
+        assert!(
+            JsonLayouts
+                .with_inspector(Some(&before), &Inspector::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_inspector_round_trips_and_keeps_the_sidebar_and_the_tree() {
+        let tree = JsonLayouts.with_open_branches(None, &sample()).unwrap();
+        let rail = Sidebar::new(SidebarForm::Rail, 300.0);
+        let both = JsonLayouts.with_sidebar(Some(&tree), &rail).unwrap();
+        let text = JsonLayouts
+            .with_inspector(Some(&both), &Inspector::new(400.0))
+            .unwrap();
+        assert_eq!(
+            text,
+            r#"{"inspector":{"width":400},"sidebar":{"form":"rail","width":300},"tree":{"flipped":[{"host":null},{"host":"web"},{"project":"api"}],"hostsOpen":false,"projectsOpen":true}}"#
+        );
+        assert_eq!(
+            JsonLayouts.inspector(&text).unwrap(),
+            Some(Inspector::new(400.0))
+        );
+        // Saves of the other parts keep the Inspector.
+        let again = JsonLayouts
+            .with_sidebar(Some(&text), &Sidebar::default())
+            .unwrap();
+        let again = JsonLayouts
+            .with_open_branches(Some(&again), &OpenBranches::default())
+            .unwrap();
+        assert_eq!(
+            JsonLayouts.inspector(&again).unwrap(),
+            Some(Inspector::new(400.0))
+        );
+    }
+
+    #[test]
+    fn a_layout_without_an_inspector_has_none() {
+        let tree = JsonLayouts.with_open_branches(None, &sample()).unwrap();
+        assert_eq!(JsonLayouts.inspector(&tree).unwrap(), None);
+    }
+
+    #[test]
+    fn a_saved_inspector_width_out_of_range_is_clamped() {
+        for (width, want) in [("1", 200), ("-40", 200), ("9000", 460), ("250.6", 251)] {
+            let text = format!(r#"{{"inspector":{{"width":{width}}}}}"#);
+            let inspector = JsonLayouts.inspector(&text).unwrap().unwrap();
+            assert_eq!(inspector.width(), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_an_inspector_is_refused() {
+        for text in [
+            "",
+            "[]",
+            r#"{"inspector":320}"#,
+            r#"{"inspector":{}}"#,
+            r#"{"inspector":{"width":"wide"}}"#,
+            r#"{"inspector":{"width":300,"extra":1}}"#,
+        ] {
+            assert!(JsonLayouts.inspector(text).is_err(), "{text}");
+        }
     }
 }

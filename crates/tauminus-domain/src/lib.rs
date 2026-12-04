@@ -7,15 +7,19 @@
 //! session. It depends on no runtime, driver, or framework, so every rule here is
 //! testable without I/O.
 
+pub mod agent_journal;
 pub mod agent_launch;
 pub mod agent_status;
+pub mod clipboard;
 mod flow;
 pub mod forge;
 mod forward;
 mod guard;
 mod history;
 mod hosts;
+pub mod inspector;
 mod keys;
+pub mod link;
 mod mosh;
 pub mod osc_status;
 mod output;
@@ -68,6 +72,7 @@ pub use hosts::{
     MAX_TAGS, Origin, PROD_TAG, Protocol, Repair, Settings, SnippetId, Tag, TriggerSetId,
 };
 pub use keys::{KeyKind, PublicKeyLine, PublicKeyLineError, install_script, names_another_machine};
+pub use link::LinkSettings;
 pub use mosh::{MOSH_SERVER_SCRIPT, MoshConnect, MoshError, MoshKey};
 pub use output::{OutputBatcher, ReadyBatches};
 pub use password_prompt::{PROMPT_TAIL, PasswordPrompt, last_line, password_prompt};
@@ -105,8 +110,8 @@ pub use snippet::{
 };
 pub use ssh::{
     AuthMethod, AuthOptions, Encoding, Endpoint, EnvError, EnvVar, HostName, IdentityAgent,
-    MAX_ENV, NameError, ProxyCommandError, Route, SessionOptions, SshTarget, TargetError, UserName,
-    env_list, expand_proxy_command,
+    LinkTuning, MAX_ADDRESSES, MAX_ENV, NameError, ProxyCommandError, Route, SessionOptions,
+    SshTarget, TargetError, UserName, env_list, expand_proxy_command,
 };
 pub use telnet::{TELNET_PORT, TelnetTarget};
 pub use terminal::{TerminalSize, TerminalSizeError};

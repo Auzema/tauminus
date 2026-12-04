@@ -579,16 +579,36 @@ impl Trust {
         prints: impl AsyncFnOnce(Vec<String>) -> Prints,
         id: &HostId,
     ) -> Result<(), TrustError> {
+        // The identity the login resolves: the same function it asks.
+        let identity = {
+            let inventory = hosts.reading().await;
+            hosts.identity_in(&inventory, id)?
+        };
+        self.check_with(hosts, snippets, prints, id, identity.as_ref())
+            .await
+    }
+
+    /// [`check`](Self::check) for the identity the caller already resolved,
+    /// which is the one it then reads credentials for. Nothing here resolves
+    /// the identity again, so a setting that changes while the check waits
+    /// cannot approve one identity and use another.
+    ///
+    /// # Errors
+    /// [`TrustError::NeedsReview`] with what the user must see.
+    pub async fn check_with(
+        &self,
+        hosts: &HostBook,
+        snippets: Option<&SnippetBook>,
+        prints: impl AsyncFnOnce(Vec<String>) -> Prints,
+        id: &HostId,
+        identity: Option<&tauminus_domain::IdentityId>,
+    ) -> Result<(), TrustError> {
         let (notes, _) = self.store.load().await?;
         if notes.is_empty() {
             return Ok(());
         }
         let host = notes.get(&Subject::Host(id.clone())).copied();
-        let identity = hosts
-            .reading()
-            .await
-            .identity(id)?
-            .map(|i| i.as_str().to_owned());
+        let identity = identity.map(|i| i.as_str().to_owned());
         let identity_note = identity
             .as_ref()
             .and_then(|i| notes.get(&Subject::Identity(i.clone())).copied());

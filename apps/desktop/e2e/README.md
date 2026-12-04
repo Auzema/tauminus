@@ -97,3 +97,32 @@ entry with a scenario to start from and an `open` function that leaves the app s
 CI builds the app and runs `! grep -rl 'command not found' dist/assets`. The fakes load through
 dynamic imports guarded by `import.meta.env.MODE === "e2e"`, so a production build drops them. Run
 the same command after `pnpm exec vite build` when a change touches `src/ipc`.
+
+## M2 exit gate (#122)
+
+`pnpm e2e e2e/demo-m2.spec.ts --workers=1` runs the whole M2 demo in one
+fresh browser context: add a local project without opening a tab, two named
+shell tabs, a 40/60 split, maximise/restore, rail flyout selection, keyboard
+project reorder, and page reload. It waits for the saved workspace before
+reload and compares stable project IDs, tab names/order/launch data, selected tab,
+tree branches and ratio. Build is selected although Review is last in order, so
+restoring the last tab unconditionally fails. UI tab IDs are runtime-local and
+are remapped during hydration; the native test checks exact stored IDs. Both
+browser stores must lack the legacy `tauminus.workspaces` key. Shell output
+survives collapsing while the session runs, but is not restored after reload.
+
+Only the e2e adapters use sessionStorage to stand in for the native files:
+complete project records keep IDs and new additions across reloads, while the
+existing fake workspace/layout stores keep device state. The spec never seeds
+or writes saved workspace topology. `folders` in a scenario declares folders
+that exist without pre-registering them as projects.
+
+`cargo test -p tauminus-store --test demo_m2_restart --locked` is the paired
+native gate. It drops the first runtime and all store handles, then reopens the
+same real `state.db` and `projects.json`. Projects/order/IDs, tab selection,
+splits and tree/sidebar layout must match, with zero folder/process port calls
+during restore. No SSH connector or terminal launcher is constructed.
+
+The sidebar/tree/split persistence used here is already on main. The broader
+#118 dependency (Inspector width and Reset layout, PR #315) remains separate;
+this test does not import or duplicate that pending implementation.

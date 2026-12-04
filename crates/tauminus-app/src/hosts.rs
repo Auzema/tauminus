@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use tauminus_domain::{
     EnvVar, ForwardError, ForwardId, ForwardRule, Group, GroupId, Hop, Host, HostId,
     HostMoveTarget, HostName, HostsError, IdentityAgent, IdentityId, Inventory, Label,
-    MAX_GROUP_DEPTH, MAX_GROUPS, MAX_HOSTS, Policy, PolicyRevision, Route, Settings, SnippetId,
-    SshTarget, TelnetTarget, TriggerSetId, UserName, env_list,
+    LinkSettings, MAX_GROUP_DEPTH, MAX_GROUPS, MAX_HOSTS, Policy, PolicyRevision, Route, Settings,
+    SnippetId, SshTarget, TelnetTarget, TriggerSetId, UserName, env_list,
 };
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
 
+use crate::link_settings::LinkSettingsSource;
 use crate::ports::{ConfigHost, HostStore, SshConfigSource, StoreError, StoreVersion};
 
 #[derive(Debug, Error)]
@@ -95,6 +96,8 @@ pub struct HostBook {
     revision: watch::Sender<u64>,
     login_revisions: StdMutex<LoginRevisions>,
     observer: OnceLock<PublicationObserver>,
+    /// Where the Connections settings are read; the defaults until set.
+    link_settings: OnceLock<Arc<dyn LinkSettingsSource>>,
 }
 
 impl std::fmt::Debug for HostBook {
@@ -113,6 +116,7 @@ impl HostBook {
             revision: watch::Sender::new(0),
             login_revisions: StdMutex::default(),
             observer: OnceLock::new(),
+            link_settings: OnceLock::new(),
         })
     }
 
@@ -443,9 +447,55 @@ impl HostBook {
             .map(|host| host.address.clone())
     }
 
-    /// The vault identity a host logs in with, if any. O(d).
+    /// The vault identity a host logs in with, if any: its own, a group's,
+    /// or the Connections default. O(d).
     pub async fn identity(&self, id: &HostId) -> Result<Option<IdentityId>, HostsError> {
-        self.inventory.lock().await.identity(id)
+        let inventory = self.inventory.lock().await;
+        self.identity_in(&inventory, id)
+    }
+
+    /// Reads the Connections settings from `source` from now on. Only the
+    /// first call counts; false when one was already set.
+    pub fn set_link_settings(&self, source: Arc<dyn LinkSettingsSource>) -> bool {
+        self.link_settings.set(source).is_ok()
+    }
+
+    /// The Connections settings for `id` as they are now: never waits, and
+    /// the defaults when no source was set.
+    #[must_use]
+    pub fn link_settings(&self, id: &HostId) -> LinkSettings {
+        self.link_settings
+            .get()
+            .map_or_else(LinkSettings::default, |source| source.link_settings(id))
+    }
+
+    /// The identity of `id` in `inventory`: its own or a group's, else the
+    /// Connections default. O(d).
+    ///
+    /// # Errors
+    /// [`HostsError::NoSuchHost`] for an unknown host.
+    pub(crate) fn identity_in(
+        &self,
+        inventory: &Inventory,
+        id: &HostId,
+    ) -> Result<Option<IdentityId>, HostsError> {
+        inventory.effective_identity(id, self.link_settings(id).identity.as_ref())
+    }
+
+    /// Lays the Connections settings over `target`, resolved from
+    /// `inventory`. O(d + h).
+    ///
+    /// # Errors
+    /// [`HostsError`] for an unknown host or an unusable default jump hop.
+    pub(crate) fn tune(
+        &self,
+        inventory: &Inventory,
+        target: &mut SshTarget,
+        id: &HostId,
+        local_user: &UserName,
+    ) -> Result<(), HostsError> {
+        let path_set = inventory.sets_path(id)?;
+        self.link_settings(id).apply(target, path_set, local_user)
     }
 
     /// The prod guard for a host, read from the list as it is now, so a

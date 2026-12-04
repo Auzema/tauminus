@@ -1008,12 +1008,26 @@ describe("New tab launcher", () => {
     expect(launcherRow("Host settings")?.textContent).toContain("web");
     await page.getByRole("menuitem", { name: "Host settings", exact: true }).click();
     expect(app.settings.controller.request).toEqual({ group: "terminal", host: api.host });
+    // The dialog itself opens on the Terminal group, in Host scope for that host.
+    await expect.element(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Terminal", exact: true }))
+      .toHaveAttribute("aria-current", "page");
+    await expect.element(page.getByRole("heading", { name: "Terminal" })).toBeVisible();
+    await expect.element(page.getByText("Host scope for web.", { exact: false })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Settings scope" }))
+      .toHaveTextContent("Host: web");
     app.settings.controller.close();
+    await expect.element(page.getByRole("dialog", { name: "Settings" })).not.toBeInTheDocument();
 
     app.selectProject(home);
     open(app, home, 1);
     await openLauncher();
     await page.getByRole("menuitem", { name: "Host settings", exact: true }).click();
     expect(app.settings.controller.request).toEqual({ group: "terminal" });
+    await expect
+      .element(page.getByRole("button", { name: "Settings scope" }))
+      .toHaveTextContent("App: this computer and synced devices");
   });
 });

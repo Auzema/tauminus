@@ -146,6 +146,22 @@ pub(crate) struct SettingView {
     pub(crate) source: SettingSourceSpec,
 }
 
+/// One override a host holds.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverrideView {
+    pub(crate) id: String,
+    pub(crate) value: SettingValueSpec,
+}
+
+/// The overrides one host holds, for the readers that resolve a value per host.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HostOverridesView {
+    pub(crate) host: String,
+    pub(crate) values: Vec<OverrideView>,
+}
+
 /// The answer to waiting for a change that was still being saved.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -233,13 +249,13 @@ fn kind(kind: &Kind) -> SettingKindSpec {
         Kind::Choice(options) => SettingKindSpec::Choice {
             options: options.iter().map(|o| (*o).to_owned()).collect(),
         },
-        Kind::Text { max } => SettingKindSpec::Text {
+        Kind::Text { max, .. } => SettingKindSpec::Text {
             max: number(i64::try_from(*max).unwrap_or(i64::MAX)),
         },
     }
 }
 
-fn view_of(entry: &SettingEntry) -> SettingView {
+pub(crate) fn view_of(entry: &SettingEntry) -> SettingView {
     let Definition {
         id,
         group,
@@ -292,6 +308,32 @@ pub(crate) async fn settings_list(
     let book = settings.book()?;
     let host = host.as_deref().map(host_id).transpose()?;
     Ok(list_for(book, host.as_ref()))
+}
+
+/// Every override that hosts hold, in one call: what a terminal needs to
+/// resolve a setting for its own host (spec 22.2-R1). A host with no override
+/// is absent, and a value that no longer fits its setting is left out.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn settings_overrides(
+    settings: State<'_, Settings>,
+) -> Result<Vec<HostOverridesView>, CommandError> {
+    Ok(settings
+        .book()?
+        .overrides()
+        .into_iter()
+        .map(|held| HostOverridesView {
+            host: held.host.as_str().to_owned(),
+            values: held
+                .values
+                .iter()
+                .map(|(id, value)| OverrideView {
+                    id: (*id).to_owned(),
+                    value: to_spec(value),
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 /// Waits up to 30 s for the change that was still being saved when its
@@ -513,5 +555,66 @@ mod tests {
             code(SettingsBookError::Changed("x".into())),
             ErrorCode::Stale
         );
+    }
+
+    /// The webview's fake settings (`fake-settings.ts`) must hold the same
+    /// definition as the registry for every Terminal and Connections setting,
+    /// so a test that passes against the fake means what it says.
+    #[test]
+    fn the_fake_registry_matches_the_terminal_and_connection_definitions() {
+        use tauminus_domain::settings::{DefaultValue, Registry};
+        let fake: String = include_str!("../../src/ipc/fake-settings.ts")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let quoted = |t: &str| format!("\"{t}\"");
+        let registry = Registry::builtin();
+        let mut checked = 0;
+        for def in registry
+            .definitions()
+            .filter(|d| d.group == "terminal" || d.group == "connections")
+        {
+            let kind = match def.kind {
+                Kind::Bool => "{type:\"bool\"}".to_owned(),
+                Kind::Int { min, max } => format!("{{type:\"int\",min:{min},max:{max}}}"),
+                Kind::Choice(options) => format!(
+                    "{{type:\"choice\",options:[{}]}}",
+                    options
+                        .iter()
+                        .map(|o| quoted(o))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                Kind::Text { max, .. } => format!("{{type:\"text\",max:{max}}}"),
+            };
+            let default = match def.default {
+                DefaultValue::Bool(b) => b.to_string(),
+                DefaultValue::Int(i) => i.to_string(),
+                DefaultValue::Text(t) => quoted(t),
+            };
+            let apply = match def.apply {
+                ApplyMode::Now => "now",
+                ApplyMode::Apply => "apply",
+                ApplyMode::NewSessions => "newSessions",
+                ApplyMode::Reconnect => "reconnect",
+                ApplyMode::Restart => "restart",
+            };
+            let expected = format!(
+                "id:{id},group:{group},kind:{kind},default:{default},apply:{apply},host:{host},device:{device},",
+                id = quoted(def.id),
+                group = quoted(def.group),
+                apply = quoted(apply),
+                host = def.host,
+                device = def.device,
+            );
+            let expected: String = expected.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(
+                fake.contains(&expected),
+                "fake-settings.ts differs for {}: {expected}",
+                def.id
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 18);
     }
 }

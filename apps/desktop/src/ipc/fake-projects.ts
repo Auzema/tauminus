@@ -66,7 +66,7 @@ export interface FakeProjectsOptions {
   home?: string;
   /** Whether This computer writes Windows paths. */
   localWindows?: boolean;
-  /** Optional storage for persisting project order across e2e reloads. */
+  /** E2E-only project records and order, standing in for projects.json across reloads. */
   storage?: Storage;
   /**
    * What the forge would send for an owner: a `data:` URL, or `null` for a
@@ -246,6 +246,55 @@ interface Stored {
   origin: ProjectView["origin"];
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function validStoredProject(row: unknown): row is Stored {
+  if (!isRecord(row)) return false;
+  const value = row;
+  const origin = value["origin"];
+  return (
+    typeof value["id"] === "string" &&
+    /^project-\d+$/u.test(value["id"]) &&
+    (value["host"] === null || typeof value["host"] === "string") &&
+    typeof value["path"] === "string" &&
+    typeof value["name"] === "string" &&
+    typeof origin === "object" &&
+    origin !== null &&
+    "kind" in origin &&
+    (origin.kind === "manual" || origin.kind === "assignSession")
+  );
+}
+
+/** Only the e2e adapter reads this record; production uses projects.json. */
+function readStoredProjects(storage?: Storage): { projects: Stored[]; next: number } | undefined {
+  try {
+    const text = storage?.getItem("tauminus.e2e.projects");
+    if (!text) return undefined;
+    const saved: unknown = JSON.parse(text);
+    if (
+      typeof saved !== "object" ||
+      saved === null ||
+      !("projects" in saved) ||
+      !("next" in saved) ||
+      typeof saved.next !== "number" ||
+      !Number.isSafeInteger(saved.next) ||
+      saved.next < 1
+    )
+      return undefined;
+    const next = saved.next;
+    const rows: unknown = saved.projects;
+    if (!Array.isArray(rows) || rows.length > MAX_PROJECTS) return undefined;
+    if (!rows.every(validStoredProject) || new Set(rows.map((row) => row.id)).size !== rows.length)
+      return undefined;
+    if (rows.some((row) => Number(row.id.slice(8)) >= next)) return undefined;
+    return { projects: rows, next };
+  } catch {
+    return undefined;
+  }
+}
+
 function duplicate(name: string): never {
   return fail("invalid_argument", `path: this folder is already the project "${name}"`);
 }
@@ -280,6 +329,7 @@ function checkName(name: string): string {
 }
 
 export interface FakeProjects extends ProjectsClient {
+  readonly restored: boolean;
   /** Commands the fake ran on a host: only `add` and `check` ask it. */
   readonly commandsRun: () => number;
   /** Avatar requests sent to the forge, by owner, as the backend caches them. */
@@ -311,8 +361,16 @@ export interface FakeProjects extends ProjectsClient {
 
 export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   const folders = [...(options.folders ?? [])];
-  let stored: Stored[] = [];
-  let next = 1;
+  const restored = readStoredProjects(options.storage);
+  let stored: Stored[] = restored?.projects ?? [];
+  let next = restored?.next ?? 1;
+  const persist = () => {
+    try {
+      options.storage?.setItem("tauminus.e2e.projects", JSON.stringify({ projects: stored, next }));
+    } catch {
+      /* The in-memory fake remains usable when browser storage is unavailable. */
+    }
+  };
   let run = 0;
   // The backend's cache: one fetch per owner, its result kept.
   const fetched = new Map<string, string | null>();
@@ -579,6 +637,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   };
 
   return {
+    restored: restored !== undefined,
     commandsRun: () => run,
     avatarRequests: () => [...requests],
     setReachable: (host, reachable) => {
@@ -664,6 +723,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
         origin: input.origin === "assignSession" ? { kind: "assignSession" } : { kind: "manual" },
       };
       stored = [...stored, project];
+      persist();
       return {
         projects: list(),
         added: list().find((p) => p.id === project.id) ?? view(project, 0),
@@ -673,6 +733,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
     rename: async (id, name) => {
       const project = find(id);
       project.name = checkName(name);
+      persist();
       return list();
     },
     setPath: async (id, path) => {
@@ -690,6 +751,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
         const problem = probe(project.host, normal);
         if (problem !== null) refuseFolder(project.host, problem);
         project.path = normal;
+        persist();
       }
       return list();
     },
@@ -697,6 +759,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       if (id === "home") fail("not_allowed", "Home holds This computer's shells");
       const project = find(id);
       stored = stored.filter((p) => p !== project);
+      persist();
       return list();
     },
     move: async (id, position) => {
@@ -711,17 +774,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       const others = same.filter((p) => p !== project);
       others.splice(position, 0, project);
       stored = [...stored.filter((p) => p.host !== project.host), ...others];
-      if (options.storage) {
-        try {
-          const saved: Record<string, string[]> = JSON.parse(
-            options.storage.getItem("tauminus.e2e.projectOrder") ?? "{}",
-          );
-          saved[project.host ?? ""] = others.map((p) => p.path);
-          options.storage.setItem("tauminus.e2e.projectOrder", JSON.stringify(saved));
-        } catch {
-          // Ignore storage errors in tests.
-        }
-      }
+      persist();
       return list();
     },
     moveRelative: async (id, target: ProjectMoveTarget) => {
@@ -751,17 +804,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       const others = same.filter((p) => p !== project);
       others.splice(to, 0, project);
       stored = [...stored.filter((p) => p.host !== project.host), ...others];
-      if (options.storage) {
-        try {
-          const saved: Record<string, string[]> = JSON.parse(
-            options.storage.getItem("tauminus.e2e.projectOrder") ?? "{}",
-          );
-          saved[project.host ?? ""] = others.map((p) => p.path);
-          options.storage.setItem("tauminus.e2e.projectOrder", JSON.stringify(saved));
-        } catch {
-          // Ignore storage errors in tests.
-        }
-      }
+      persist();
       return { moved: true, projects: list() };
     },
     check: async (id): Promise<ProjectCheck> => {

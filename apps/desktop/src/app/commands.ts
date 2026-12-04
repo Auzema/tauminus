@@ -115,7 +115,7 @@ const missing = (have: unknown, what: string) =>
 export function registerCommands(shell: AppShell): void {
   const { commands: registry, workspace: w, legacy } = shell;
   const add = (
-    id: Action | "app.startScreen" | "app.quit" | "hosts.add" | "palette.projects",
+    id: Action | "app.startScreen" | "app.quit" | "hosts.add" | "palette.projects" | "layout.reset",
     label: string,
     group: CommandGroup,
     keywords: readonly string[],
@@ -158,6 +158,13 @@ export function registerCommands(shell: AppShell): void {
     "Navigate",
     ["sidebar", "panel", "collapse", "expand", "hosts"],
     () => shell.toggleSidebar(),
+  );
+  add(
+    "layout.reset",
+    "Reset layout",
+    "Navigate",
+    ["sizes", "sidebar width", "inspector width", "splits", "default"],
+    () => shell.resetLayout(),
   );
   add(
     "app.startScreen",

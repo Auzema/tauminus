@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `tauminus-guard`: the helper that guards agent tool calls on a host
-//! (ADR 0045). One binary with three modes:
+//! (ADR 0045), and writes and streams the hook journal of agent status
+//! (ADR 0037). One binary with five modes:
 //!
 //! - `broker --socket <path>`: started by the desktop over SSH, holds the
 //!   policy snapshot and answers checks on a Unix socket.
 //! - `check --socket <path> --spool <path> [--probe]`: what a pre-tool hook
 //!   runs. Exit 0 allows and prints nothing; exit 2 denies and prints
 //!   `<code>: <sentence>` on stderr.
+//! - `status`: what the status hook runs on each agent event. It appends one
+//!   line to the journal, always exits 0 and prints nothing.
+//! - `journal [--generation <n> --offset <n>]`: started by the desktop over
+//!   SSH, streams the journal from the stored position and follows it.
 //! - `version`: prints the helper version and the protocol number.
 //!
 //! No mode prints a command, a working directory or a frame.
@@ -17,6 +22,8 @@
 mod broker;
 #[cfg(unix)]
 mod check;
+#[cfg(unix)]
+mod journal;
 #[cfg_attr(
     not(unix),
     allow(
@@ -28,7 +35,11 @@ mod reason;
 #[cfg(unix)]
 mod spool;
 #[cfg(unix)]
+mod status;
+#[cfg(unix)]
 mod sys;
+#[cfg(unix)]
+mod tail;
 #[cfg(all(test, unix))]
 mod testdir;
 #[cfg(unix)]
@@ -39,6 +50,8 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+
+use tauminus_domain::agent_journal::Position;
 
 /// Exit code of a denied check, which hooks read as "block".
 const DENY: u8 = 2;
@@ -55,6 +68,11 @@ enum Mode {
         spool: PathBuf,
         probe: bool,
     },
+    Status,
+    /// `from` is the reader's stored position, `None` to read from the start.
+    Journal {
+        from: Option<Position>,
+    },
     Version,
 }
 
@@ -66,24 +84,49 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
     let mut socket = None;
     let mut spool = None;
     let mut probe = false;
+    let mut generation = None;
+    let mut offset = None;
     while let Some(flag) = args.next() {
         match flag.to_str()? {
             "--socket" if socket.is_none() => socket = Some(PathBuf::from(args.next()?)),
             "--spool" if spool.is_none() => spool = Some(PathBuf::from(args.next()?)),
             "--probe" if !probe => probe = true,
+            "--generation" if generation.is_none() => generation = Some(number(&args.next()?)?),
+            "--offset" if offset.is_none() => offset = Some(number(&args.next()?)?),
             _ => return None,
         }
     }
+    let position = generation.is_some() || offset.is_some();
+    let guard_flags = socket.is_some() || spool.is_some() || probe;
     match mode.to_str()? {
-        "broker" if spool.is_none() && !probe => Some(Mode::Broker { socket: socket? }),
-        "check" => Some(Mode::Check {
+        "broker" if spool.is_none() && !probe && !position => {
+            Some(Mode::Broker { socket: socket? })
+        }
+        "check" if !position => Some(Mode::Check {
             socket: socket?,
             spool: spool?,
             probe,
         }),
-        "version" if socket.is_none() && spool.is_none() && !probe => Some(Mode::Version),
+        "status" if !guard_flags && !position => Some(Mode::Status),
+        "journal" if !guard_flags => Some(Mode::Journal {
+            from: match (generation, offset) {
+                (Some(generation), Some(offset)) => Some(Position { generation, offset }),
+                (None, None) => None,
+                _ => return None,
+            },
+        }),
+        "version" if !guard_flags && !position => Some(Mode::Version),
         _ => None,
     }
+}
+
+/// A decimal `u64` with no sign or space.
+fn number(text: &std::ffi::OsStr) -> Option<u64> {
+    let text = text.to_str()?;
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// Writes one line and ignores a failed write. A hook runner that closed
@@ -108,6 +151,8 @@ fn main() -> ExitCode {
             format_args!(
                 "usage: tauminus-guard broker --socket <path>\n       \
                  tauminus-guard check --socket <path> --spool <path> [--probe]\n       \
+                 tauminus-guard status\n       \
+                 tauminus-guard journal [--generation <n> --offset <n>]\n       \
                  tauminus-guard version"
             ),
         );
@@ -163,6 +208,56 @@ fn run(mode: Mode) -> ExitCode {
                 }
             }
         }
+        Mode::Status => {
+            let env = status::Env {
+                agent: std::env::var_os("TAUMINUS_AGENT").and_then(|v| v.into_string().ok()),
+                session: std::env::var_os("TAUMINUS_SESSION").and_then(|v| v.into_string().ok()),
+                home: std::env::var_os("HOME").map(PathBuf::from),
+            };
+            // The hook never blocks or decides anything: exit 0, silent.
+            let _ = status::run(&env, io::stdin().lock(), sys::euid(), journal::now_ms);
+            ExitCode::SUCCESS
+        }
+        Mode::Journal { from } => run_journal(from),
+    }
+}
+
+/// Streams the journal until the desktop closes the channel: stdin reaches
+/// its end, or stdout fails.
+#[cfg(unix)]
+fn run_journal(from: Option<Position>) -> ExitCode {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        say(
+            io::stderr(),
+            format_args!("journal-refused: HOME is not set"),
+        );
+        return ExitCode::from(1);
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        // The desktop sends nothing; the end of stdin is the channel closing.
+        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        watcher.store(true, Ordering::Relaxed);
+    });
+    let journal = journal::Journal::new(&home, sys::euid());
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    match tail::run(&journal, from, &mut out, &stop) {
+        Ok(()) | Err(tail::Ended::Closed) => ExitCode::SUCCESS,
+        Err(tail::Ended::Busy) => {
+            say(
+                io::stderr(),
+                format_args!("journal-busy: the journal lock stayed held; try again"),
+            );
+            ExitCode::from(1)
+        }
+        Err(tail::Ended::Refused(refused)) => {
+            say(io::stderr(), format_args!("journal-refused: {refused}"));
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -182,7 +277,9 @@ fn run(mode: Mode) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Mode::Broker { .. } => ExitCode::from(1),
+        Mode::Broker { .. } | Mode::Journal { .. } => ExitCode::from(1),
+        // The status hook never fails a CLI, also where it cannot write.
+        Mode::Status => ExitCode::SUCCESS,
         Mode::Check { .. } => {
             let reason = reason::Reason::CheckFailed;
             say(
@@ -219,8 +316,28 @@ mod tests {
                 probe: true
             })
         );
+        assert_eq!(args(&["status"]), Some(Mode::Status));
+        assert_eq!(args(&["journal"]), Some(Mode::Journal { from: None }));
+        assert_eq!(
+            args(&["journal", "--offset", "120", "--generation", "3"]),
+            Some(Mode::Journal {
+                from: Some(Position {
+                    generation: 3,
+                    offset: 120
+                })
+            })
+        );
         for bad in [
             &[][..],
+            &["status", "--socket", "/s"],
+            &["status", "--generation", "1", "--offset", "0"],
+            &["journal", "--generation", "1"],
+            &["journal", "--offset", "1"],
+            &["journal", "--generation", "-1", "--offset", "0"],
+            &["journal", "--generation", "+1", "--offset", "0"],
+            &["journal", "--generation", "1", "--offset", "x"],
+            &["journal", "--socket", "/s"],
+            &["check", "--socket", "/s", "--spool", "/p", "--offset", "1"],
             &["broker"],
             &["broker", "--socket"],
             &["broker", "--socket", "/s", "--socket", "/t"],

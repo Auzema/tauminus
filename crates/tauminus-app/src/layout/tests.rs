@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use tauminus_domain::inspector::Inspector;
 use tauminus_domain::sidebar::{Sidebar, SidebarForm};
 use tauminus_domain::tree::TreeNode;
 use tauminus_domain::{HostId, HostRef, ProjectId};
@@ -98,6 +99,29 @@ impl LayoutCodec for Lines {
         out.push(format!("sidebar {form} {}", sidebar.width()));
         Ok(out.join("\n"))
     }
+
+    fn inspector(&self, layout: &str) -> Result<Option<Inspector>, String> {
+        let Some(width) = layout.lines().find_map(|l| l.strip_prefix("inspector ")) else {
+            return Ok(None);
+        };
+        let width: f64 = width.parse().map_err(|_| "bad width")?;
+        Ok(Some(Inspector::new(width)))
+    }
+
+    fn with_inspector(
+        &self,
+        layout: Option<&str>,
+        inspector: &Inspector,
+    ) -> Result<String, String> {
+        let mut out: Vec<String> = layout
+            .unwrap_or("")
+            .lines()
+            .filter(|l| !l.starts_with("inspector "))
+            .map(str::to_owned)
+            .collect();
+        out.push(format!("inspector {}", inspector.width()));
+        Ok(out.join("\n"))
+    }
 }
 
 /// Refuses every write.
@@ -114,6 +138,12 @@ impl LayoutCodec for Full {
         Err("never".to_owned())
     }
     fn with_sidebar(&self, _: Option<&str>, _: &Sidebar) -> Result<String, String> {
+        Err("too large".to_owned())
+    }
+    fn inspector(&self, _: &str) -> Result<Option<Inspector>, String> {
+        Err("never".to_owned())
+    }
+    fn with_inspector(&self, _: Option<&str>, _: &Inspector) -> Result<String, String> {
         Err("too large".to_owned())
     }
 }
@@ -220,6 +250,12 @@ impl LayoutCodec for Huge {
     fn with_sidebar(&self, _: Option<&str>, _: &Sidebar) -> Result<String, String> {
         Ok("x".repeat(crate::state::MAX_LAYOUT_BYTES + 1))
     }
+    fn inspector(&self, _: &str) -> Result<Option<Inspector>, String> {
+        Ok(None)
+    }
+    fn with_inspector(&self, _: Option<&str>, _: &Inspector) -> Result<String, String> {
+        Ok("x".repeat(crate::state::MAX_LAYOUT_BYTES + 1))
+    }
 }
 
 #[tokio::test]
@@ -310,6 +346,109 @@ async fn a_sidebar_that_cannot_be_written_is_an_error_and_nothing_is_stored() {
     let (store, layouts) = layouts(Arc::new(Full));
     let err = layouts
         .save_sidebar(DeviceClass::Desktop, &rail())
+        .await
+        .unwrap_err();
+    assert_eq!(err, LayoutError::Encode("too large".to_owned()));
+    assert_eq!(store.layout(DeviceClass::Desktop).await.unwrap(), None);
+}
+
+fn wide_inspector() -> Inspector {
+    Inspector::new(400.0)
+}
+
+#[tokio::test]
+async fn a_device_without_a_layout_has_no_saved_inspector() {
+    let (_, layouts) = layouts(Arc::new(Lines));
+    assert_eq!(layouts.inspector(DeviceClass::Desktop).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_inspector_saved_under_desktop_is_not_read_under_phone() {
+    let (_, layouts) = layouts(Arc::new(Lines));
+    layouts
+        .save_inspector(DeviceClass::Desktop, &wide_inspector())
+        .await
+        .unwrap();
+    assert_eq!(
+        layouts.inspector(DeviceClass::Desktop).await.unwrap(),
+        Some(wide_inspector())
+    );
+    assert_eq!(layouts.inspector(DeviceClass::Phone).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_inspector_the_sidebar_and_the_tree_keep_each_other() {
+    let (store, layouts) = layouts(Arc::new(Lines));
+    layouts
+        .save_open_branches(DeviceClass::Desktop, &sample())
+        .await
+        .unwrap();
+    layouts
+        .save_sidebar(DeviceClass::Desktop, &rail())
+        .await
+        .unwrap();
+    layouts
+        .save_inspector(DeviceClass::Desktop, &wide_inspector())
+        .await
+        .unwrap();
+    layouts
+        .save_sidebar(DeviceClass::Desktop, &Sidebar::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        layouts.inspector(DeviceClass::Desktop).await.unwrap(),
+        Some(wide_inspector())
+    );
+    assert_eq!(
+        layouts.open_branches(DeviceClass::Desktop).await.unwrap(),
+        sample()
+    );
+    let text = store.layout(DeviceClass::Desktop).await.unwrap().unwrap();
+    assert_eq!(
+        text,
+        "tree 0 1 h: h:web p:api\ninspector 400\nsidebar tree 256"
+    );
+}
+
+#[tokio::test]
+async fn a_saved_inspector_width_out_of_range_loads_clamped() {
+    let (store, layouts) = layouts(Arc::new(Lines));
+    for (saved, width) in [("inspector 9000", 460), ("inspector 12", 200)] {
+        store
+            .put_layout(DeviceClass::Desktop, saved.to_owned())
+            .await
+            .unwrap();
+        let inspector = layouts
+            .inspector(DeviceClass::Desktop)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(inspector.width(), width, "{saved}");
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_inspector_loads_as_none_saved_and_keeps_the_rest() {
+    let (store, layouts) = layouts(Arc::new(Lines));
+    store
+        .put_layout(
+            DeviceClass::Desktop,
+            "sidebar rail 300\ninspector wide".to_owned(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(layouts.inspector(DeviceClass::Desktop).await.unwrap(), None);
+    assert_eq!(
+        layouts.sidebar(DeviceClass::Desktop).await.unwrap(),
+        Some(rail())
+    );
+}
+
+#[tokio::test]
+async fn an_inspector_that_cannot_be_written_is_an_error_and_nothing_is_stored() {
+    let (store, layouts) = layouts(Arc::new(Full));
+    let err = layouts
+        .save_inspector(DeviceClass::Desktop, &wide_inspector())
         .await
         .unwrap_err();
     assert_eq!(err, LayoutError::Encode("too large".to_owned()));

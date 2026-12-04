@@ -71,6 +71,9 @@ export const NO_OPEN_TAB = "No tab is open";
 /** What Reveal active tab says when the tab has no row. */
 export const NO_TAB_ROW = "The active tab has no row in the host tree";
 
+/** Frames a panel waits to be in the page when Open in Host tools asks it for an editor. */
+const HOST_TOOLS_FRAMES = 30;
+
 const NO_IDENTITIES: readonly IdentityView[] = [];
 const noop = () => {};
 /** For a shell with no session inventory: nothing to follow, nothing to show. */
@@ -196,6 +199,27 @@ export function HostsPanel({
     addFromRail.current = true;
     setEditing({ kind: "host", host: undefined });
   }, [addingHost]);
+  // Open in Host tools in Settings: the shown tree opens the host's editor. A
+  // sheet that has just opened is not in the page yet, so the panel looks for
+  // itself on the next frames. A host that is not saved (any more) opens nothing.
+  useEffect(() => {
+    let frame = 0;
+    const stop = shell.onHostTools((id) => {
+      const attempt = (left: number) => {
+        if (aside.current?.isConnected) {
+          const view = store.getSnapshot().view.hosts.find((h) => h.id === id);
+          if (view) setEditing({ kind: "host", host: view });
+        } else if (left > 0) {
+          frame = requestAnimationFrame(() => attempt(left - 1));
+        }
+      };
+      attempt(HOST_TOOLS_FRAMES);
+    });
+    return () => {
+      stop();
+      cancelAnimationFrame(frame);
+    };
+  }, [shell, store]);
   // The tree was asked to take the keyboard as it showed: its search does.
   const search = useRef<HTMLInputElement>(null);
   const focusSeen = useRef(treeFocus);
@@ -351,6 +375,9 @@ export function HostsPanel({
   const sidebarMenu = useMenu();
   const groups = state.view.groups.toSorted((a, b) => a.name.localeCompare(b.name));
   const sidebarEntries: MenuEntry[] = [
+    // Sizes only: tabs, sessions and the open branches stay (spec 7.5-R2).
+    { label: "Reset layout", hint: "sizes only", run: () => shell.commands.run("layout.reset") },
+    "sep",
     ...(onOpenVault ? [{ label: "Vault", run: onOpenVault }] : []),
     ...(onOpenSync ? [{ label: "Sync", run: onOpenSync }] : []),
     { label: "New group", run: () => setEditing({ kind: "group", group: undefined }) },
