@@ -342,6 +342,7 @@ fn the_refusal_messages_are_fixed_and_free_of_connectors() {
         Refusal::NoUsableHomebrew,
         Refusal::HomebrewScope,
         Refusal::HomebrewPrefix,
+        Refusal::HomebrewCache,
         Refusal::RecordUnavailable,
         Refusal::HerdrUnsupported,
         Refusal::NeedsRoot,

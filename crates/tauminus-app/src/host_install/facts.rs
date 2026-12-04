@@ -178,6 +178,26 @@ case "$b" in /*)
         [ -d "$d" ] || {{ state=missing; break; }}
       done
       [ "$state" = yes ] && {{ [ -w "$cache" ] || state=missing; }}
+      # Homebrew 7.0.19 reads its package index from the cache, and fetches and writes it when the
+      # file is not there. The file is `api/internal/packages.<tag>.jws.json`, with the tag the
+      # bottle tag of this machine (the architecture prefix and the macOS release name), and the
+      # two files Homebrew derives from it beside it. All three must already be there, or the dry
+      # run would download and write them before anyone approved anything. A release this
+      # script has no name for reads as cold: nothing is run.
+      if [ "$state" = yes ]; then
+        name=''
+        case "$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)" in
+          26) name=tahoe;; 15) name=sequoia;; 14) name=sonoma;; 13) name=ventura;; 12) name=monterey;; 11) name=big_sur;;
+        esac
+        tag=$name
+        [ "$(uname -m)" = arm64 ] && tag="arm64_$name"
+        api="$cache/api/internal/packages.$tag.jws.json"
+        if [ -z "$name" ]; then state=cold; else
+          for f in "$api" "$api.payload" "$api.payload.index"; do
+            [ -s "$f" ] && [ -r "$f" ] || state=cold
+          done
+        fi
+      fi
       rec brewprefix "$pfx" "$state"
     else rec brewprefix "$pfx" no; fi;;
   esac;;
@@ -224,6 +244,9 @@ pub(super) struct Homebrew {
     pub(super) usable: bool,
     /// Every directory Homebrew's pre-install check would create, and its cache, already exist.
     pub(super) complete: bool,
+    /// The package index Homebrew reads is in its cache, with the files it derives from it, so a
+    /// dry run has nothing to download.
+    pub(super) warm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,7 +308,7 @@ struct Draft {
     managers: Vec<(PackageManager, String)>,
     brew: Option<String>,
     /// What the read said of the Homebrew prefix: owned and writable by the account.
-    brew_prefix: Option<(bool, bool)>,
+    brew_prefix: Option<(bool, bool, bool)>,
     sudo: Option<Sudo>,
     tmux: Vec<TmuxCopy>,
 }
@@ -323,12 +346,13 @@ impl Draft {
             }
             "brewprefix" if self.brew_prefix.is_none() => {
                 program_path(a)?;
-                // (usable, complete): owned and writable; and nothing missing that a dry run
-                // would create.
+                // (usable, complete, warm): owned and writable; nothing missing that a dry run
+                // would create; and the package index already in the cache.
                 self.brew_prefix = Some(match b {
-                    "yes" => (true, true),
-                    "missing" => (true, false),
-                    "no" => (false, false),
+                    "yes" => (true, true, true),
+                    "cold" => (true, true, false),
+                    "missing" => (true, false, false),
+                    "no" => (false, false, false),
                     _ => return None,
                 });
             }
@@ -386,8 +410,9 @@ pub(super) fn parse(bytes: &[u8]) -> Option<HostFacts> {
         managers: draft.managers,
         brew: draft.brew.map(|program| Homebrew {
             program,
-            usable: draft.brew_prefix.is_some_and(|(usable, _)| usable),
-            complete: draft.brew_prefix == Some((true, true)),
+            usable: draft.brew_prefix.is_some_and(|(usable, _, _)| usable),
+            complete: draft.brew_prefix.is_some_and(|(_, complete, _)| complete),
+            warm: draft.brew_prefix == Some((true, true, true)),
         }),
         sudo: draft.sudo?,
         tmux: draft.tmux,
@@ -475,8 +500,12 @@ fn pick_manager(facts: &HostFacts) -> Result<(PackageManager, String), Refusal> 
             (Some(_), Some(_)) => Err(Refusal::AmbiguousManager),
             (Some(port), None) => Ok(port),
             // Homebrew is run by the owner of its prefix and never as root.
-            (None, Some(brew)) if brew.usable && facts.uid != 0 && brew.complete => {
+            (None, Some(brew)) if brew.usable && facts.uid != 0 && brew.complete && brew.warm => {
                 Ok((PackageManager::Brew, brew.program.clone()))
+            }
+            // The package index is not in the cache: a dry run would download and write it.
+            (None, Some(brew)) if brew.usable && facts.uid != 0 && brew.complete => {
+                Err(Refusal::HomebrewCache)
             }
             // The owner's prefix lacks what a dry run would create: no dry run is run.
             (None, Some(brew)) if brew.usable && facts.uid != 0 => Err(Refusal::HomebrewPrefix),
@@ -814,6 +843,7 @@ mod tests {
                 program: "/home/linuxbrew/.linuxbrew/bin/brew".into(),
                 usable: false,
                 complete: false,
+                warm: false,
             })
         );
         assert_eq!(parsed.sudo, Sudo::Passwordless);
@@ -947,6 +977,7 @@ mod tests {
                 program: "/opt/homebrew/bin/brew".into(),
                 usable,
                 complete: usable,
+                warm: usable,
             })
         };
         let mut host = facts(Os::Darwin, 501, Sudo::NeedsPassword, &[]);
@@ -972,10 +1003,22 @@ mod tests {
             program: "/opt/homebrew/bin/brew".into(),
             usable: true,
             complete: false,
+            warm: false,
         });
         assert_eq!(
             decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
             Refusal::HomebrewPrefix
+        );
+        // Complete, but the package index is not in the cache: a dry run would download it.
+        host.brew = Some(Homebrew {
+            program: "/opt/homebrew/bin/brew".into(),
+            usable: true,
+            complete: true,
+            warm: false,
+        });
+        assert_eq!(
+            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
+            Refusal::HomebrewCache
         );
         host.brew = brew(true);
         host.uid = 0;
@@ -997,6 +1040,13 @@ mod tests {
     #[cfg(unix)]
     fn brew_prefix(name: &str, make: &[&str], cache: bool) -> (Sandbox, std::path::PathBuf) {
         let b = Sandbox::new(name);
+        // An Apple silicon Mac on macOS 15, with the package index of Homebrew in its cache.
+        b.stub("sw_vers", "echo 15.2");
+        std::fs::remove_file(b.dir.join("bin/uname")).unwrap();
+        b.stub(
+            "uname",
+            "case \"$1\" in -m) echo arm64;; *) echo Darwin;; esac",
+        );
         let prefix = b.dir.join("prefix");
         let cache_dir = b.dir.join("cache");
         std::fs::create_dir_all(&prefix).unwrap();
@@ -1062,6 +1112,63 @@ mod tests {
             std::fs::set_permissions(&prefix, std::os::unix::fs::PermissionsExt::from_mode(0o755))
                 .unwrap();
         }
+    }
+
+    /// Puts the files of Homebrew 7.0.19's package index for `tag` in the sandbox cache.
+    #[cfg(unix)]
+    fn index_files(b: &Sandbox, tag: &str, files: &[&str]) {
+        let dir = b.dir.join("cache/api/internal");
+        std::fs::create_dir_all(&dir).unwrap();
+        for suffix in files {
+            std::fs::write(dir.join(format!("packages.{tag}.jws.json{suffix}")), "{}").unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_holding_the_package_index_for_this_machine_is_warm_and_any_gap_is_cold() {
+        // Apple silicon on macOS 15: `arm64_sequoia`, the file and the two files derived from it.
+        let (b, _) = brew_prefix("brew-warm", &BREW_DIRS, true);
+        index_files(&b, "arm64_sequoia", &["", ".payload", ".payload.index"]);
+        let brew = brew_facts(&b);
+        assert!(brew.usable && brew.complete && brew.warm);
+        // Each of the three files missing in turn: cold, so no dry run may run.
+        for gap in ["", ".payload", ".payload.index"] {
+            let (b, _) = brew_prefix(
+                &format!("brew-gap{}", gap.replace('.', "-")),
+                &BREW_DIRS,
+                true,
+            );
+            let rest: Vec<&str> = ["", ".payload", ".payload.index"]
+                .into_iter()
+                .filter(|f| *f != gap)
+                .collect();
+            index_files(&b, "arm64_sequoia", &rest);
+            let brew = brew_facts(&b);
+            assert!(brew.complete && !brew.warm, "the file {gap:?} is missing");
+        }
+        // An empty file is not an index.
+        let (b, _) = brew_prefix("brew-empty", &BREW_DIRS, true);
+        index_files(&b, "arm64_sequoia", &["", ".payload", ".payload.index"]);
+        std::fs::write(
+            b.dir
+                .join("cache/api/internal/packages.arm64_sequoia.jws.json.payload"),
+            "",
+        )
+        .unwrap();
+        assert!(!brew_facts(&b).warm);
+        // The index of another release or architecture is not the one this machine reads: it
+        // would be downloaded.
+        for other in ["arm64_sonoma", "sequoia", "arm64_tahoe"] {
+            let (b, _) = brew_prefix(&format!("brew-other-{other}"), &BREW_DIRS, true);
+            index_files(&b, other, &["", ".payload", ".payload.index"]);
+            assert!(!brew_facts(&b).warm, "{other}");
+        }
+        // A release this reader has no name for is cold, not guessed.
+        let (b, _) = brew_prefix("brew-unknown-release", &BREW_DIRS, true);
+        b.stub("sw_vers", "echo 99.0");
+        index_files(&b, "arm64_sequoia", &["", ".payload", ".payload.index"]);
+        assert!(!brew_facts(&b).warm);
     }
 
     #[cfg(unix)]

@@ -173,6 +173,9 @@ pub enum Refusal {
     /// Homebrew's prefix or cache lacks directories its own pre-install check would create, so a
     /// dry run would change the host before approval and is not run.
     HomebrewPrefix,
+    /// Homebrew's package index is not in its cache, so a dry run would download and write it
+    /// before approval and is not run.
+    HomebrewCache,
     /// Herdr Core has no package-manager source.
     HerdrUnsupported,
     /// Not root, and `sudo -n` does not run without a password.
@@ -221,6 +224,7 @@ impl Refusal {
             Self::NoUsableHomebrew => "no-usable-homebrew",
             Self::HomebrewScope => "homebrew-scope",
             Self::HomebrewPrefix => "homebrew-prefix",
+            Self::HomebrewCache => "homebrew-cache",
             Self::HerdrUnsupported => "herdr-unsupported",
             Self::NeedsRoot => "needs-root",
             Self::ManagedOutside => "managed-outside",
@@ -255,6 +259,9 @@ impl Refusal {
             Self::HomebrewScope => "Homebrew would change other packages.",
             Self::HomebrewPrefix => {
                 "Homebrew's prefix or cache is missing directories that its install check would create, so Tauminus does not run it. Run brew doctor, or install tmux with Homebrew yourself."
+            }
+            Self::HomebrewCache => {
+                "Homebrew has not downloaded its package index yet, and its install check would download and write it before you approve. Run brew update, or install tmux with Homebrew yourself."
             }
             Self::HerdrUnsupported => "Herdr Core has no package-manager source to install from.",
             Self::NeedsRoot => {
@@ -295,6 +302,7 @@ impl Refusal {
                 | Self::NoUsableHomebrew
                 | Self::HomebrewScope
                 | Self::HomebrewPrefix
+                | Self::HomebrewCache
                 | Self::HerdrUnsupported
                 | Self::NeedsRoot
                 | Self::ManagedOutside

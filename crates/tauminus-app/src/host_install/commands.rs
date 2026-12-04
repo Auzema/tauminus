@@ -62,8 +62,14 @@ pub(super) const BREW_ENV: [&str; 6] = [
     "HOMEBREW_NO_ENV_HINTS=1",
 ];
 
+/// A variable removed from the environment of every Homebrew command. With it set, Homebrew 7.0.19
+/// updates its package index even when `HOMEBREW_NO_AUTO_UPDATE` is set (`fetch_api_files!` in
+/// `api.rb`); without it, a cached index of any age is used as it is. It may be in the account's
+/// own environment, so it is removed, not just left unset here.
+pub(super) const BREW_UNSET: &str = "HOMEBREW_FORCE_API_AUTO_UPDATE";
+
 fn brew_words(program: &str, tail: &[&str]) -> Vec<String> {
-    let mut all = words(&["env"]);
+    let mut all = words(&["env", "-u", BREW_UNSET]);
     all.extend(BREW_ENV.iter().map(|w| (*w).to_owned()));
     all.push(program.to_owned());
     all.extend(tail.iter().map(|w| (*w).to_owned()));
@@ -274,14 +280,19 @@ mod tests {
         for step in &all {
             // `env`, then exactly the variables in order, then the program: the planning checks
             // and the install command see one environment.
-            assert_eq!(step.words[0], "env", "{:?}", step.words);
             assert_eq!(
-                step.words[1..=BREW_ENV.len()],
+                step.words[..3],
+                ["env", "-u", BREW_UNSET],
+                "{:?}",
+                step.words
+            );
+            assert_eq!(
+                step.words[3..3 + BREW_ENV.len()],
                 BREW_ENV[..],
                 "{:?}",
                 step.words
             );
-            assert_eq!(step.words[BREW_ENV.len() + 1], program);
+            assert_eq!(step.words[BREW_ENV.len() + 3], program);
             assert!(step.words.iter().any(|w| w == "HOMEBREW_NO_AUTO_UPDATE=1"));
             assert!(
                 !step

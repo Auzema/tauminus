@@ -78,6 +78,9 @@ async fn the_owner_of_the_prefix_installs_with_a_dry_run_scope_and_never_as_root
             argv.iter().any(|w| w == "HOMEBREW_NO_AUTO_UPDATE=1"),
             "{argv:?}"
         );
+        // And the variable that would force an update of the index anyway is removed.
+        let at = argv.iter().position(|w| w == "-u").expect("env -u");
+        assert_eq!(argv[at + 1], "HOMEBREW_FORCE_API_AUTO_UPDATE", "{argv:?}");
     }
     // The approved scope and the compile warning are in what the person confirms.
     assert!(
@@ -288,4 +291,29 @@ async fn every_homebrew_command_a_plan_runs_carries_the_no_cleanup_variable() {
             assert!(argv.iter().any(|w| w == variable), "{variable} in {argv:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_cache_without_the_package_index_runs_no_dry_run_and_a_warm_one_plans() {
+    // Cold: Homebrew would download its index and write it into the cache while the plan is
+    // built, before anyone approved. The refusal comes first and nothing is sent.
+    let cold = MAC.replace("/opt/homebrew\tyes", "/opt/homebrew\tcold");
+    let r = rig(&cold).checked().await;
+    brew(&r, DRY, "");
+    let refused = r.plan().await.unwrap_err();
+    assert_eq!(refused.refusal, Refusal::HomebrewCache);
+    assert_eq!(refused.manual.as_deref(), Some("brew install tmux"));
+    assert!(
+        refused.refusal.message().contains("download and write"),
+        "{}",
+        refused.refusal.message()
+    );
+    assert_eq!(r.host.steps_run().len(), 0, "a brew command was sent");
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Idle);
+    // Warm: the index is there, and the plan is built from the dry run.
+    let r = rig(MAC).checked().await;
+    brew(&r, DRY, "");
+    let plan = r.plan().await.unwrap();
+    assert_eq!(plan.commands.len(), 2);
+    assert!(plan.commands[0].contains("'-u' 'HOMEBREW_FORCE_API_AUTO_UPDATE'"));
 }
