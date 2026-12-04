@@ -1,6 +1,6 @@
 # ADR 0043: Installing tmux and Herdr Core on a host
 
-- Status: accepted, amended 2026-12-04 (the Homebrew path is manual only, see the last section)
+- Status: accepted, amended 2026-12-04 (the Homebrew path is manual only, accepted by the repository owner on 2026-12-04, see the last section)
 - Date: 2026-12-01
 
 ## Context
@@ -322,10 +322,10 @@ behind `HostExec`. The click and the shown argv are the same.
 
 ## Amendment: Homebrew is manual only
 
-2026-12-04, proposed in PR 316. This replaces the scoped Homebrew install of the sections
+2026-12-04, proposed in PR 316 and accepted by the repository owner on 2026-12-04. Issue 127
+records the same scope decision. This replaces the scoped Homebrew install of the sections
 "Methods per OS family" (the macOS with Homebrew row), "Homebrew scope" and the Homebrew rows
-of "Cases that are refused". It needs the repository owner's decision; it states the change and
-its reason and claims no approval.
+of "Cases that are refused".
 
 The scoped install rested on one claim: that `brew install --dry-run` changes nothing, so its
 list of formulae can be read while a plan is built and before anything is approved. Homebrew
