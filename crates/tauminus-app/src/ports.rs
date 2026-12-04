@@ -1883,3 +1883,68 @@ pub trait FileCodec: Send + Sync + 'static {
         bom: bool,
     ) -> Result<Vec<u8>, String>;
 }
+
+/// Why the hook journal of a host could not be read (ADR 0037).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum EventSourceError {
+    #[error("the host is not connected")]
+    NotConnected,
+    /// `journal.lock` stayed held on the host past its wait; a later try
+    /// can succeed.
+    #[error("the journal on the host is busy")]
+    Busy,
+    /// A journal file or folder is a link, another user's, or open to
+    /// others, or the helper is missing.
+    #[error("the journal on the host was refused: {0}")]
+    Refused(String),
+    #[error("the journal stream failed: {0}")]
+    Failed(String),
+}
+
+/// The bytes of a host's hook journal as `tauminus-guard journal` prints
+/// them: a start line, then the journal from the position asked for.
+pub trait JournalStream: Send + 'static {
+    /// The next bytes, `Ok(None)` once the stream ended (the link dropped).
+    /// The reader asks only when its channel has room, so a slow consumer
+    /// holds this stream back and never a hook on the host.
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, EventSourceError>>;
+}
+
+/// The hook journal of each host (ADR 0037, D47): one stream per host over
+/// one exec channel, from the reader's stored position.
+pub trait AgentEventSource: Send + Sync + 'static {
+    /// `from` is the stored position, `None` to read from the start.
+    fn open<'a>(
+        &'a self,
+        host: &'a HostRef,
+        from: Option<tauminus_domain::agent_journal::Position>,
+    ) -> BoxFuture<'a, Result<Box<dyn JournalStream>, EventSourceError>>;
+}
+
+/// What the journal reader passes on, in journal order, through a channel
+/// bounded at [`tauminus_domain::agent_journal::EVIDENCE_CAPACITY`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JournalItem {
+    /// A hook event of a watched agent, and the position after its line.
+    Evidence {
+        agent: tauminus_domain::agent_launch::LaunchToken,
+        evidence: Evidence,
+        position: tauminus_domain::agent_journal::Position,
+    },
+    /// Numbers were skipped before this agent's next line: evidence was
+    /// lost. The session is stale, with the gap named, until that next line
+    /// arrives as the following [`JournalItem::Evidence`].
+    Gap {
+        agent: tauminus_domain::agent_launch::LaunchToken,
+        last: u64,
+        next: u64,
+    },
+    /// The journal is read again from the start: per-agent numbers may
+    /// restart, and the host's sessions are stale until their next event.
+    Restarted,
+    /// Every line since the stored position is read, and with it each
+    /// session's last state (4.6-R11): what follows is new.
+    CaughtUp {
+        position: tauminus_domain::agent_journal::Position,
+    },
+}

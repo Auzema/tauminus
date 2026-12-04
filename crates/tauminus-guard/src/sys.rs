@@ -118,14 +118,23 @@ pub(crate) fn open_private(path: &Path, append: bool) -> io::Result<File> {
     options.open(path)
 }
 
-/// An exclusive `flock(2)`, released on drop.
+/// A `flock(2)`, released on drop.
 pub(crate) type Lock = Flock<File>;
 
 /// Takes `flock(2)` exclusive on `file`, retrying every 20 ms until
 /// `deadline`. `Err` gives the file back when the deadline passes.
-pub(crate) fn lock_until(mut file: File, deadline: Instant) -> Result<Lock, File> {
+pub(crate) fn lock_until(file: File, deadline: Instant) -> Result<Lock, File> {
+    lock_with(file, deadline, FlockArg::LockExclusiveNonblock)
+}
+
+/// Takes `flock(2)` shared on `file`, like [`lock_until`].
+pub(crate) fn lock_shared_until(file: File, deadline: Instant) -> Result<Lock, File> {
+    lock_with(file, deadline, FlockArg::LockSharedNonblock)
+}
+
+fn lock_with(mut file: File, deadline: Instant, how: FlockArg) -> Result<Lock, File> {
     loop {
-        match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+        match Flock::lock(file, how) {
             Ok(lock) => return Ok(lock),
             Err((back, _)) => file = back,
         }

@@ -1,6 +1,6 @@
 # ADR 0037: Agent status from evidence
 
-- Status: accepted, amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance), amended 2026-12-02 (spike `M5-01` results: one journal per host with generations, agent keys, Codex hook trust, OSC 7501 per agent and through tmux, Cancelling as a view state)
+- Status: accepted, amended 2026-12-04 (`M5-04`: the status hook is a mode of the guard helper, and the journal reader's stream), amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance), amended 2026-12-02 (spike `M5-01` results: one journal per host with generations, agent keys, Codex hook trust, OSC 7501 per agent and through tmux, Cancelling as a view state)
 - Date: 2026-11-30
 
 ## Context
@@ -425,3 +425,94 @@ and sign-in were not seen, so they show only when a source sends them.
   tests check it per CLI before an agent runs on a guarded host.
 - Whether Codex hooks follow the exit code and stdout rules of Claude Code
   hooks.
+
+## Amendment: the status hook and the journal stream
+
+Date: 2026-12-04. Issue #151 (`M5-04`), which the section "One journal per
+host" left to choose the hook's language.
+
+### The hook is a mode of the guard helper
+
+The status hook is `tauminus-guard status`, a mode of the helper of
+[ADR 0045](0045-guard-helper.md). The helper is already a static Rust binary
+for the Linux and macOS targets, installed only from the user's click, and it
+already takes `flock(2)` and sets modes through safe wrappers. A shell script
+has no `flock(2)`, and Python or Perl are not on every host.
+
+- A launch passes the hook as the argv `<install path> status`. A host
+  without the helper gets no hook, so its agents report through OSC 7501,
+  screen rules and the process, as the capability matrix says.
+- The hook reads `hook_event_name`, `tool_name` and `notification_type` from
+  its input and skips the rest as it streams by, also a large tool input. It
+  writes the kind `permission` for `PermissionRequest` and for a
+  `Notification` of type `permission_prompt`; no other kind was measured.
+- It writes nothing when `TAUMINUS_AGENT` or `TAUMINUS_SESSION` is unset or
+  malformed, when `HOME` is not absolute, or when a journal folder or file is
+  a link, another user's, or open to others. It checks each file after it
+  opens it, without following a link.
+- A tool name with a control character, or over 128 bytes, is left out of
+  the line.
+- The sequence lock is `agents/seq/<agent>.lock`, a file that stays in place
+  for the session, and the number is in `agents/seq/<agent>`. The hook writes
+  the next number to `agents/seq/<agent>.new`, `fsync`s it and renames it
+  over the number, so a hook stopped mid-update leaves the old number or the
+  new one, never an empty file that would restart the count. A number file
+  that is not a number refuses the write. `SessionEnd` removes all three.
+- A staging file (`events.jsonl.new`, `<agent>.new`) is checked after it is
+  opened and only then emptied, so a file that fails the check keeps its
+  content.
+
+### The reader's stream
+
+The desktop runs `tauminus-guard journal [--generation <n> --offset <n>]` on
+one exec channel per host. The helper, not a `tail` on the host, does the
+read, so the repair, the rotation and the choice of files happen under
+`journal.lock` with the files held open:
+
+1. Under `journal.lock` exclusive: repair a missing journal, open the current
+   and previous files, and pick where to start by the rules of "Reading after
+   a rotation". An offset past a file's end or inside its header restarts. A
+   journal over 8 MiB rotates here only when the stored position is in the
+   current file. When the position needs the previous file, rotating would
+   move the current file over it, so the rotation waits until the stream has
+   read the current file (step 4).
+2. Print `{"start":"continue"}` or `{"start":"restart"}`, then the bytes.
+3. Print `{"caught_up":true}` once, the first time it reaches the end of the
+   current file and its last byte ends a line. The reader passes it on: the
+   lines since the stored position are read, and with them each session's
+   last state (spec 4.6-R11).
+4. Follow the file every 100 ms. At 8 MiB it rotates, and after a rotation by
+   any device it prints the rest of the old file and then the next
+   generation from its header. If two rotations passed while it was held
+   back, the generation between is still the previous file and is printed
+   first. If that one is gone too, it prints `{"start":"restart"}` again,
+   both files from their start, and the caught-up marker once more. Between
+   two files it prints a newline if the first did not end with one.
+5. It stops when stdin reaches its end, which is the channel closing, or when
+   stdout fails.
+
+The reader in `tauminus-agents` keeps its position from the header lines and
+the line lengths; the marker lines are not journal bytes. It passes evidence,
+gaps, a restart and the caught-up marker through a channel of 256 items, and
+reads the next bytes only once the items of the last ones are sent.
+
+### Hook events as evidence
+
+| Event | Evidence |
+|---|---|
+| `SessionStart` | Idle |
+| `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | Working |
+| `PermissionRequest`, `Notification` with a kind | Needs input, with the kind |
+| `Stop` | turn ended, Completed |
+| `Interrupt` (Codex) | Cancelled |
+| `SessionEnd` | session ended |
+| any other, such as `SubagentStop` | none; the number still counts for gaps |
+
+### Entries in a CLI's user config
+
+No CLI this build supports needs an entry in its user config. The gate is in
+`tauminus-agents` for the first that does: an entry is one line of a
+line-based file, added through a fixed `sh` script with the path and the
+line as arguments, only with a recorded yes to that line, file and host. What
+was added is returned for the host's settings, which list it with Remove.
+A CLI whose config is JSON needs a merge of its own, decided when it comes.

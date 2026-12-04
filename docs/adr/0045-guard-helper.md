@@ -1,6 +1,6 @@
 # ADR 0045: The guard helper reaches the desktop through a broker per host
 
-- Status: accepted
+- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037)
 - Date: 2026-12-02
 
 ## Context
@@ -52,6 +52,13 @@ and [Codex hooks and the trust flag](0037-agent-status-from-events.md#codex-hook
 
 A third mode, `tauminus-guard version`, prints one line: the helper version and
 the wire protocol number. It reads no file and opens no socket.
+
+Amended 2026-12-04 (`M5-04`): two more modes serve the hook journal of
+[ADR 0037](0037-agent-status-from-events.md#amendment-the-status-hook-and-the-journal-stream).
+`tauminus-guard status` is the status hook: it appends one line to the
+journal, always exits 0 and prints nothing. `tauminus-guard journal` streams
+the journal to the desktop over one exec channel per host. Neither talks to
+the broker or the socket.
 
 The helper writes no command text, working directory or pattern to stderr, to
 a file or to syslog (G4). Its stderr carries only the fixed deny reasons of
