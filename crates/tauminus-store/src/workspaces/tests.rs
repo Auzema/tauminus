@@ -161,6 +161,7 @@ fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
         instance: instance.into(),
         runtime_id: id.into(),
         witness,
+        detached: false,
     })
 }
 
@@ -180,6 +181,25 @@ fn a_session_pane_round_trips_and_keeps_every_part_of_its_key() {
         assert_eq!(back, tree, "{text}");
         assert_eq!(back.check().unwrap(), tree);
     }
+}
+
+#[test]
+fn a_detached_session_pane_keeps_the_bit_and_an_older_text_reads_as_attached() {
+    let detached = PaneTree::Pane(PaneLaunch::Session {
+        host: "web".into(),
+        instance: "tmux:1:1".into(),
+        runtime_id: "$0".into(),
+        witness: 5,
+        detached: true,
+    });
+    let text = JsonPaneTrees.encode(&detached);
+    assert!(text.contains(r#""detached":true"#), "{text}");
+    assert_eq!(JsonPaneTrees.decode(&text).unwrap(), detached);
+    // Attached writes nothing extra, and a text without the field is attached.
+    let attached = session("tmux:1:1", "$0", 5);
+    assert!(!JsonPaneTrees.encode(&attached).contains("detached"));
+    let old = r#"{"version":1,"tree":{"pane":{"kind":"session","host":"web","instance":"tmux:1:1","runtimeId":"$0","witness":5}}}"#;
+    assert_eq!(JsonPaneTrees.decode(old).unwrap(), attached);
 }
 
 #[test]

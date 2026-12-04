@@ -1676,7 +1676,9 @@ export type PaneLaunchSpec = { kind: "local"; folder?: string | null } | { kind:
  *  A persistent session by its key (ADR 0044). The witness is the
  *  creation second, below 2^53.
  */
-{ kind: "session"; hostId: string; instance: string; runtimeId: string; witness: number | null } | { kind: "serial"; port: SerialSpec } | 
+{ kind: "session"; hostId: string; instance: string; runtimeId: string; witness: number | null; 
+/**  The person detached the tab: a restore shows it detached. */
+detached?: boolean } | { kind: "serial"; port: SerialSpec } | 
 /**  Shown in an error state; opens nothing. */
 { kind: "unavailable"; label: string; reason: UnavailableReasonSpec };
 

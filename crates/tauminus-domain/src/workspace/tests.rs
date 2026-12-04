@@ -270,6 +270,7 @@ fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
         instance: instance.into(),
         runtime_id: id.into(),
         witness,
+        detached: false,
     })
 }
 
@@ -312,6 +313,7 @@ fn a_session_pane_with_a_key_nothing_would_write_is_refused() {
         instance: "tmux:1:1".into(),
         runtime_id: "$0".into(),
         witness: 1,
+        detached: false,
     });
     assert!(pane.check().is_err());
 }

@@ -133,6 +133,9 @@ pub(crate) enum PaneLaunchSpec {
         instance: String,
         runtime_id: String,
         witness: f64,
+        /// The person detached the tab: a restore shows it detached.
+        #[serde(default)]
+        detached: bool,
     },
     Serial {
         port: SerialSpec,
@@ -281,11 +284,13 @@ fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
             instance,
             runtime_id,
             witness,
+            detached,
         } => PaneLaunch::Session {
             host: host_id,
             instance,
             runtime_id,
             witness: crate::runtime_sessions::witness_of(witness)?,
+            detached,
         },
         PaneLaunchSpec::Serial { port } => PaneLaunch::Serial(crate::serial::settings(&port)?),
         PaneLaunchSpec::Unavailable { label, reason } => PaneLaunch::Unavailable {
@@ -376,11 +381,13 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
             instance,
             runtime_id,
             witness,
+            detached,
         } => PaneLaunchSpec::Session {
             host_id: host,
             instance,
             runtime_id,
             witness: crate::runtime_sessions::witness_f64(witness),
+            detached,
         },
         PaneLaunch::Serial(port) => PaneLaunchSpec::Serial {
             port: SerialSpec {

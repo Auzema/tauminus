@@ -89,6 +89,9 @@ enum Launch {
         instance: String,
         runtime_id: String,
         witness: u64,
+        /// Only written when set, so a file from before reads as attached.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        detached: bool,
     },
     #[serde(rename_all = "camelCase")]
     Serial {
@@ -167,11 +170,13 @@ fn launch_of(launch: &PaneLaunch) -> Launch {
             instance,
             runtime_id,
             witness,
+            detached,
         } => Launch::Session {
             host: host.clone(),
             instance: instance.clone(),
             runtime_id: runtime_id.clone(),
             witness: *witness,
+            detached: *detached,
         },
         PaneLaunch::Serial(port) => Launch::Serial {
             path: port.path().to_owned(),
@@ -242,11 +247,13 @@ fn launch_from(launch: Launch) -> Result<PaneLaunch, String> {
             instance,
             runtime_id,
             witness,
+            detached,
         } => PaneLaunch::Session {
             host,
             instance,
             runtime_id,
             witness,
+            detached,
         },
         Launch::Serial {
             path,

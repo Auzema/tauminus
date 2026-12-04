@@ -102,6 +102,9 @@ pub enum PaneLaunch {
         runtime_id: String,
         /// The creation second kept beside the key.
         witness: u64,
+        /// The person detached the tab: a restore shows it detached and
+        /// attaches nothing until they do.
+        detached: bool,
     },
     /// A serial port and its line settings.
     Serial(SerialSettings),
@@ -239,6 +242,7 @@ impl PaneLaunch {
                 instance,
                 runtime_id,
                 witness,
+                ..
             } => {
                 id("host id", host)?;
                 let invalid = |why| WorkspaceError::Invalid {
