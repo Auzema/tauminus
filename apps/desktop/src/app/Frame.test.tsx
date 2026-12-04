@@ -40,6 +40,7 @@ function Harness(props: Partial<FrameProps>) {
   const [layout, setLayout] = useState<SidebarLayout>(
     props.sidebarLayout ?? { form: "tree", width: 256 },
   );
+  const [inspectorWidth, setInspectorWidth] = useState(props.inspectorWidth ?? INSPECTOR_WIDTH);
   return (
     <Frame
       {...frame(props)}
@@ -49,6 +50,11 @@ function Harness(props: Partial<FrameProps>) {
       onSidebarLayoutChange={(next) => {
         props.onSidebarLayoutChange?.(next);
         setLayout(next);
+      }}
+      inspectorWidth={inspectorWidth}
+      onInspectorWidthChange={(next) => {
+        props.onInspectorWidthChange?.(next);
+        setInspectorWidth(next);
       }}
     />
   );
@@ -442,5 +448,120 @@ describe("Frame Inspector sheet", () => {
     await view.rerender(box(900));
     await vi.waitFor(() => expect(currentMode()).toBe("medium"));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
+const inspectorEdge = () => document.querySelector<HTMLElement>("hr.tm-inspector-edge");
+/** The docked Inspector's width: the width of the slot that holds it. */
+const inspectorWidthNow = () =>
+  document
+    .querySelector('aside[aria-label="Inspector files"]')
+    ?.parentElement?.parentElement?.getBoundingClientRect().width;
+const files = <aside aria-label="Inspector files">files</aside>;
+
+/** Sends a pointer event to the Inspector's edge, `width` px from the body's right. */
+function inspectorPointer(type: string, width: number) {
+  const el = inspectorEdge();
+  if (!el) throw new Error("no Inspector edge");
+  const right = el.parentElement?.getBoundingClientRect().right ?? 0;
+  el.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      pointerType: "mouse",
+      button: 0,
+      buttons: type === "pointerup" ? 0 : 1,
+      clientX: right - width,
+      clientY: 100,
+    }),
+  );
+}
+
+describe("Frame Inspector edge", () => {
+  it("docks the Inspector at its saved width and resizes it by its left edge, saving once, on release", async () => {
+    const changes: number[] = [];
+    await at(1400, {
+      inspector: files,
+      inspectorWidth: 300,
+      onInspectorWidthChange: (next) => changes.push(next),
+    });
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(300));
+    expect(inspectorEdge()?.getAttribute("aria-valuenow")).toBe("300");
+    inspectorPointer("pointerdown", 300);
+    inspectorPointer("pointermove", 400);
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(400));
+    expect(changes).toEqual([]);
+    inspectorPointer("pointerup", 400);
+    expect(changes).toEqual([400]);
+    // The tree keeps its width; the work area gave the room.
+    expect(treeWidth()).toBe(256);
+  });
+
+  it("puts a drag back on Escape and saves nothing", async () => {
+    const changes: number[] = [];
+    await at(1400, { inspector: files, onInspectorWidthChange: (next) => changes.push(next) });
+    inspectorPointer("pointerdown", 320);
+    inspectorPointer("pointermove", 420);
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(420));
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(320));
+    inspectorPointer("pointerup", 420);
+    expect(changes).toEqual([]);
+  });
+
+  it("moves its edge by key, 16 px per arrow the way the arrow points, and announces the width", async () => {
+    const changes: number[] = [];
+    await at(1400, { inspector: files, onInspectorWidthChange: (next) => changes.push(next) });
+    const sep = inspectorEdge();
+    expect(sep?.getAttribute("aria-label")).toBe("Resize Inspector");
+    expect(sep?.getAttribute("aria-orientation")).toBe("vertical");
+    expect(sep?.getAttribute("aria-valuemin")).toBe("200");
+    sep?.focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await vi.waitFor(() => expect(inspectorEdge()?.getAttribute("aria-valuetext")).toBe("336 px"));
+    expect(inspectorEdge()?.getAttribute("aria-valuenow")).toBe("336");
+    await userEvent.keyboard("{ArrowRight}");
+    await userEvent.keyboard("{ArrowRight}");
+    await userEvent.keyboard("{Home}");
+    await userEvent.keyboard("{End}");
+    expect(changes).toEqual([336, 320, 304, 200, 460]);
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(460));
+    expect(inspectorEdge()?.getAttribute("aria-valuemax")).toBe("460");
+  });
+
+  it("keeps each panel's width in px when the window resizes", async () => {
+    const { view } = await at(1400, { inspector: files, inspectorWidth: 360 });
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(360));
+    for (const width of [1700, 1200]) {
+      // oxlint-disable-next-line no-await-in-loop -- one window size after the other
+      await view.rerender(
+        <div style={{ width, height: 600 }}>
+          <Harness inspector={files} inspectorWidth={360} />
+        </div>,
+      );
+      // oxlint-disable-next-line no-await-in-loop -- see above
+      await vi.waitFor(() =>
+        expect(edge()?.parentElement?.getBoundingClientRect().width).toBe(width),
+      );
+      expect(inspectorWidthNow()).toBe(360);
+      expect(treeWidth()).toBe(256);
+    }
+  });
+
+  it("clamps a saved width to 200 to 460 px, and narrows the tree before the Inspector in a tight window", async () => {
+    const wide = await at(1600, { inspector: files, inspectorWidth: 9000 });
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(460));
+    await wide.view.unmount();
+    const narrow = await at(1600, { inspector: files, inspectorWidth: 10 });
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(200));
+    await narrow.view.unmount();
+    // 1150 px, wide: the work area keeps 520, the tree goes to its narrowest
+    // 184, and the Inspector shows 446 of its 460.
+    const tight = await at(1150, { inspector: files, inspectorWidth: 460 });
+    await vi.waitFor(() => expect(tight.mode()).toBe("wide"));
+    await vi.waitFor(() => expect(inspectorWidthNow()).toBe(446));
+    expect(treeWidth()).toBe(184);
+    expect(inspectorEdge()?.getAttribute("aria-valuemax")).toBe("446");
   });
 });

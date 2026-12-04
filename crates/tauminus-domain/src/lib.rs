@@ -18,6 +18,7 @@ mod guard;
 mod history;
 pub mod host_install;
 mod hosts;
+pub mod inspector;
 mod keys;
 pub mod link;
 mod mosh;

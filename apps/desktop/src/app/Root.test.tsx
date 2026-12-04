@@ -5,7 +5,7 @@ import "@/app/styles.css";
 
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
@@ -225,6 +225,37 @@ describe("Root", () => {
     await vi.waitFor(() => expect(dock()).not.toBeNull());
     expect(rail()).toBeNull();
     expect(app.getState().navSheet).toBe(false);
+    await vi.waitFor(async () =>
+      expect(await layout.sidebar()).toEqual({ form: "tree", width: 256 }),
+    );
+  });
+
+  it("resets the layout from the sidebar's More menu, names what it reset in a toast, and keeps the tabs", async () => {
+    setTheme("light");
+    const layout = fakeLayout();
+    const app = shell(fakeSessions, fakeHosts(), layout);
+    app.workspace.newTab(HOME_TERMINAL);
+    app.workspace.newTab(HOME_TERMINAL);
+    app.setSidebar({ form: "tree", width: 380 });
+    app.setInspectorWidth(420);
+    const view = await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    await userEvent.click(view.getByRole("button", { name: "More sidebar actions" }));
+    // The menu opens over the window, outside the rendered root.
+    const reset = page.getByRole("menuitem", { name: "Reset layout" });
+    await expect.element(reset).toHaveAccessibleDescription("sizes only");
+    await userEvent.click(reset);
+    await expect
+      .element(view.getByRole("status").filter({ hasText: "Layout reset" }))
+      .toHaveTextContent(
+        "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open.",
+      );
+    expect(app.getState().sidebar).toEqual({ form: "tree", width: 256 });
+    expect(app.getState().inspectorWidth).toBe(320);
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(2);
     await vi.waitFor(async () =>
       expect(await layout.sidebar()).toEqual({ form: "tree", width: 256 }),
     );

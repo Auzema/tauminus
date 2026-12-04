@@ -150,6 +150,47 @@ fn data_survives_a_reopen() {
 }
 
 #[test]
+fn panel_sizes_survive_a_restart_under_their_own_class() {
+    use tauminus_app::layout::DeviceLayouts;
+    use tauminus_app::state::DeviceClass;
+    use tauminus_domain::inspector::Inspector;
+    use tauminus_domain::sidebar::{Sidebar, SidebarForm};
+
+    let layouts = |opened: StateOpened| {
+        DeviceLayouts::new(Arc::new(opened.store), Arc::new(crate::JsonLayouts))
+    };
+    let rail = Sidebar::new(SidebarForm::Rail, 300.0);
+    let dir = Dir::new("layout-restart");
+    let before = layouts(open(&dir));
+    futures_block(async {
+        before
+            .save_sidebar(DeviceClass::Desktop, &rail)
+            .await
+            .unwrap();
+        before
+            .save_inspector(DeviceClass::Desktop, &Inspector::new(400.0))
+            .await
+            .unwrap();
+    });
+    drop(before);
+
+    let after = layouts(open(&dir));
+    futures_block(async {
+        assert_eq!(
+            after.sidebar(DeviceClass::Desktop).await.unwrap(),
+            Some(rail)
+        );
+        assert_eq!(
+            after.inspector(DeviceClass::Desktop).await.unwrap(),
+            Some(Inspector::new(400.0))
+        );
+        // Desktop sizes never reach a phone.
+        assert_eq!(after.sidebar(DeviceClass::Phone).await.unwrap(), None);
+        assert_eq!(after.inspector(DeviceClass::Phone).await.unwrap(), None);
+    });
+}
+
+#[test]
 fn a_newer_version_is_refused_in_place_and_start_empty_quarantines_it() {
     let dir = Dir::new("newer");
     seeded(&dir);

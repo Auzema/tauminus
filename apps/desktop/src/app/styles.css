@@ -361,8 +361,9 @@
     font-size: var(--tm-fs-sm);
   }
 
-  /* The sidebar's edge: a 6 px handle over the border, by pointer or key. */
-  .tm-sidebar-edge {
+  /* The sidebar's and the Inspector's edges: a 6 px handle over the border, by pointer or key. */
+  .tm-sidebar-edge,
+  .tm-inspector-edge {
     position: relative;
     z-index: 5;
     flex: none;
@@ -374,7 +375,8 @@
     cursor: col-resize;
     touch-action: none;
   }
-  .tm-sidebar-edge::after {
+  .tm-sidebar-edge::after,
+  .tm-inspector-edge::after {
     content: "";
     position: absolute;
     inset-block: 0;
@@ -383,10 +385,13 @@
     transition: background var(--tm-dur-fast) var(--tm-ease);
   }
   .tm-sidebar-edge:hover::after,
-  .tm-sidebar-edge:focus-visible::after {
+  .tm-sidebar-edge:focus-visible::after,
+  .tm-inspector-edge:hover::after,
+  .tm-inspector-edge:focus-visible::after {
     background: var(--tm-accent);
   }
-  .tm-sidebar-edge:focus-visible {
+  .tm-sidebar-edge:focus-visible,
+  .tm-inspector-edge:focus-visible {
     outline: none;
   }
 

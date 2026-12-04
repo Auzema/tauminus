@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The device layout in `state.db` (ADR 0042). Today it holds the open
-//! branches of the sidebar tree and the sidebar's form and width; other
-//! parts of the layout (Inspector width, split ratios) live in the same
-//! text and a save of one part keeps the others as they were.
+//! The device layout in `state.db` (ADR 0042): the open branches of the
+//! sidebar tree, the sidebar's form and width, and the Inspector's width.
+//! Every part lives in the same text, and a save of one part keeps the
+//! others as they were. Split ratios are kept with each tab's pane tree.
 //!
 //! A layout that is missing or cannot be read gives the default tree: hosts
-//! open, tab lists closed, and no saved sidebar. Losing which branches were
-//! open or how wide the sidebar was closes no tab or session, so a load
-//! never fails over it.
+//! open, tab lists closed, and no saved sidebar or Inspector. Losing which
+//! branches were open or how wide a panel was closes no tab or session, so
+//! a load never fails over it.
 //!
 //! Complexity: a load or save is one keyed read and at most one keyed write,
 //! O(log n) in the layout rows, plus O(b) to encode or decode b <= 64 KiB.
@@ -19,6 +19,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use tauminus_domain::inspector::Inspector;
 use tauminus_domain::sidebar::Sidebar;
 use tauminus_domain::tree::OpenBranches;
 use tokio::sync::Mutex;
@@ -50,6 +51,17 @@ pub trait LayoutCodec: Send + Sync + 'static {
     /// # Errors
     /// The new text would not fit in a layout.
     fn with_sidebar(&self, layout: Option<&str>, sidebar: &Sidebar) -> Result<String, String>;
+    /// The saved Inspector, `None` when the layout holds none.
+    ///
+    /// # Errors
+    /// Text that does not hold a layout, or an Inspector that cannot be read.
+    fn inspector(&self, layout: &str) -> Result<Option<Inspector>, String>;
+    /// The layout with its Inspector replaced; the other parts are kept.
+    ///
+    /// # Errors
+    /// The new text would not fit in a layout.
+    fn with_inspector(&self, layout: Option<&str>, inspector: &Inspector)
+    -> Result<String, String>;
 }
 
 /// Why a layout could not be saved.
@@ -109,14 +121,10 @@ impl DeviceLayouts {
         class: DeviceClass,
         branches: &OpenBranches,
     ) -> Result<(), LayoutError> {
-        let _write = self.write.lock().await;
-        let before = self.state.layout(class).await?;
-        let text = self
-            .codec
-            .with_open_branches(before.as_deref(), branches)
-            .map_err(LayoutError::Encode)?;
-        self.state.put_layout(class, text).await?;
-        Ok(())
+        self.save(class, |before| {
+            self.codec.with_open_branches(before, branches)
+        })
+        .await
     }
 
     /// The sidebar saved for `class`, `None` when none was saved or the
@@ -143,12 +151,48 @@ impl DeviceLayouts {
         class: DeviceClass,
         sidebar: &Sidebar,
     ) -> Result<(), LayoutError> {
+        self.save(class, |before| self.codec.with_sidebar(before, sidebar))
+            .await
+    }
+
+    /// The Inspector saved for `class`, `None` when none was saved or the
+    /// saved one cannot be read.
+    ///
+    /// # Errors
+    /// `state.db` could not be read.
+    pub async fn inspector(&self, class: DeviceClass) -> Result<Option<Inspector>, StateError> {
+        let Some(text) = self.state.layout(class).await? else {
+            return Ok(None);
+        };
+        Ok(self.codec.inspector(&text).unwrap_or_else(|why| {
+            tracing::warn!(class = class.as_str(), %why, "the saved Inspector could not be read");
+            None
+        }))
+    }
+
+    /// Saves the Inspector for `class` and keeps the rest of its layout.
+    ///
+    /// # Errors
+    /// `state.db` could not be read or written, or the layout is too large.
+    pub async fn save_inspector(
+        &self,
+        class: DeviceClass,
+        inspector: &Inspector,
+    ) -> Result<(), LayoutError> {
+        self.save(class, |before| self.codec.with_inspector(before, inspector))
+            .await
+    }
+
+    /// Reads the layout of `class`, replaces one part with `encode` and
+    /// writes it back. The lock keeps two saves from losing each other's part.
+    async fn save(
+        &self,
+        class: DeviceClass,
+        encode: impl FnOnce(Option<&str>) -> Result<String, String>,
+    ) -> Result<(), LayoutError> {
         let _write = self.write.lock().await;
         let before = self.state.layout(class).await?;
-        let text = self
-            .codec
-            .with_sidebar(before.as_deref(), sidebar)
-            .map_err(LayoutError::Encode)?;
+        let text = encode(before.as_deref()).map_err(LayoutError::Encode)?;
         self.state.put_layout(class, text).await?;
         Ok(())
     }

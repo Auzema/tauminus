@@ -127,6 +127,29 @@ describe("fakeLayout", () => {
     expect(await fakeLayout({ storage }).sidebar()).toBeNull();
   });
 
+  it("has no Inspector until one is saved, clamps its width to 200 to 460, and finds it after a reload", async () => {
+    const storage = new MemoryStorage();
+    const layout = fakeLayout({ storage });
+    expect(await layout.inspector()).toBeNull();
+    const cases: [number, number][] = [
+      [0, 200],
+      [9000, 460],
+      [400, 400],
+    ];
+    for (const [width, kept] of cases) {
+      // oxlint-disable-next-line no-await-in-loop -- each save is read back before the next
+      await layout.saveInspector({ width });
+      // oxlint-disable-next-line no-await-in-loop -- see above
+      expect(await layout.inspector()).toEqual({ width: kept });
+    }
+    expect(await fakeLayout({ storage }).inspector()).toEqual({ width: 400 });
+    await expect(layout.saveInspector({ width: 250.6 })).rejects.toMatchObject({
+      code: "invalid_argument",
+    });
+    storage.setItem("tauminus.e2e.inspector", "{not json");
+    expect(await fakeLayout({ storage }).inspector()).toBeNull();
+  });
+
   it("refuses an unknown form and fails like a closed store", async () => {
     const layout = fakeLayout();
     // What an older or edited frontend could send; the type allows no such form.

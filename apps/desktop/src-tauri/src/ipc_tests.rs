@@ -2113,6 +2113,63 @@ fn the_sidebar_loads_back_from_state_db_clamped() {
 }
 
 #[test]
+fn the_inspector_loads_back_from_state_db_clamped_beside_the_sidebar() {
+    let (app, _dir) = app("inspector-layout");
+    // Nothing saved yet.
+    assert_eq!(
+        call(&app, "layout_inspector", json!({})).unwrap(),
+        Value::Null
+    );
+    call(
+        &app,
+        "layout_save_sidebar",
+        json!({"sidebar": {"form": "rail", "width": 300}}),
+    )
+    .unwrap();
+    call(
+        &app,
+        "layout_save_inspector",
+        json!({"inspector": {"width": 400}}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&app, "layout_inspector", json!({})).unwrap(),
+        json!({"width": 400})
+    );
+    // Each keeps the other.
+    assert_eq!(
+        call(&app, "layout_sidebar", json!({})).unwrap(),
+        json!({"form": "rail", "width": 300})
+    );
+    // A width out of range is clamped to 200 to 460, never refused.
+    for (width, kept) in [(5000, 460), (10, 200)] {
+        call(
+            &app,
+            "layout_save_inspector",
+            json!({"inspector": {"width": width}}),
+        )
+        .unwrap();
+        assert_eq!(
+            call(&app, "layout_inspector", json!({})).unwrap(),
+            json!({"width": kept})
+        );
+    }
+    // A width that is not a number is refused, and the saved one stays.
+    assert!(
+        call(
+            &app,
+            "layout_save_inspector",
+            json!({"inspector": {"width": "wide"}}),
+        )
+        .is_err()
+    );
+    assert_eq!(
+        call(&app, "layout_inspector", json!({})).unwrap(),
+        json!({"width": 200})
+    );
+}
+
+#[test]
 fn the_open_tree_branches_load_back_from_state_db() {
     let (app, _dir) = app("tree-layout");
     // Nothing saved: hosts open, tab lists closed.
