@@ -589,6 +589,14 @@ async function atTheLimit() {
   return { app, tabId, control, kind, bar: () => app.runtimeTabs.getBars().get(tabId) };
 }
 
+/**
+ * The rule, written again here: with four windows or fewer, and a free slot
+ * for each pane beyond the one the tab has, all of them are panes; otherwise
+ * one pane under a bar.
+ */
+const expectedPanes = (windows: number, free: number) =>
+  windows <= 4 && windows - 1 <= free ? windows : 1;
+
 describe("a session of six windows at the pane limit", () => {
   it("switches windows one for one, keeping the client", async () => {
     const { app, tabId, kind, bar } = await atTheLimit();
@@ -642,6 +650,111 @@ describe("a session of six windows at the pane limit", () => {
       ]),
     );
   });
+
+  it("puts the surviving windows back as panes when the topology shrinks into the room that is left", async () => {
+    // 63 of 64 panes: one slot is free. Six windows shrink to four, which
+    // cannot all fit, then to two, which can.
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    const tabId = app.workspace.activeTab!.id;
+    const bar = () => app.runtimeTabs.getBars().get(tabId);
+    const panes = () => paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root);
+    const control = Number(
+      fakeRuntimeControls
+        .commands()
+        .find((c) => c.startsWith("pane "))!
+        .split(" ")[1],
+    );
+    while (app.workspace.paneCount < MAX_PANES - 1) app.workspace.newTab(HOME_TERMINAL);
+    app.workspace.activateTab(tabId);
+    fakeRuntimeControls.remoteClose(control, 3);
+    fakeRuntimeControls.remoteClose(control, 4);
+    await waitFor(() => expect(bar()?.windows).toHaveLength(4));
+    await settle();
+    // Four do not fit in the one free slot: a bar and one pane.
+    expect(bar()).toBeDefined();
+    expect(panes()).toHaveLength(1);
+    // Two more hidden windows close. The workspace pane count did not move,
+    // but two windows fit now: they are panes again, and the bar is gone.
+    fakeRuntimeControls.remoteClose(control, 2);
+    fakeRuntimeControls.remoteClose(control, 5);
+    await waitFor(() => expect(panes()).toHaveLength(2));
+    expect(bar()).toBeUndefined();
+    expect(app.workspace.paneCount).toBe(MAX_PANES);
+  });
+
+  it("lays out as the rule says for every room and every shrink of the windows", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    await waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    const tabId = app.workspace.activeTab!.id;
+    const bar = () => app.runtimeTabs.getBars().get(tabId);
+    const panes = () => paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root);
+    const control = Number(
+      fakeRuntimeControls
+        .commands()
+        .find((c) => c.startsWith("pane "))!
+        .split(" ")[1],
+    );
+    const windowsOnHost = () =>
+      fakeRuntimeControls.sessions(host.id).find((s) => s.id === "$2")!.windows.length;
+    const settleTo = async (windows: number, free: number, label: string) => {
+      const want = expectedPanes(windows, free);
+      await waitFor(() => expect(panes()).toHaveLength(want));
+      expect(bar() !== undefined, `bar ${label}`).toBe(want < windows);
+      expect(app.workspace.paneCount, `count ${label}`).toBe(MAX_PANES - free - 1 + want);
+    };
+    // Every room (free slots beyond the tab's one pane) and every two-step
+    // shrink from six windows. Between scenarios the tab goes back to six
+    // windows and one pane under the bar.
+    for (const free of [0, 1, 2, 3, 5]) {
+      for (const first of [5, 4, 3, 2, 1]) {
+        for (let second = first; second >= 1; second -= 1) {
+          // Room first: other tabs, as many as leave `free` slots.
+          const wantOthers = MAX_PANES - free - 1;
+          const othersNow = () => app.workspace.paneCount - panes().length;
+          while (othersNow() > wantOthers) {
+            const other = app.workspace.getSnapshot().tabs.find((t) => t.id !== tabId)!;
+            app.workspace.closeTab(other.id);
+          }
+          while (othersNow() < wantOthers) app.workspace.newTab(HOME_TERMINAL);
+          app.workspace.activateTab(tabId);
+          // Six windows, and the tab shows the first layout again.
+          while (windowsOnHost() < 6) {
+            // oxlint-disable-next-line no-await-in-loop -- one window at a time
+            await fakeRuntimeClient.newWindow(control);
+          }
+          // oxlint-disable-next-line no-await-in-loop -- the tab settles first
+          await settle();
+          // oxlint-disable-next-line no-await-in-loop -- and holds one pane
+          await waitFor(() => expect(panes()).toHaveLength(1));
+          const label = `free ${free}, ${first} then ${second}`;
+          const shrink = async (to: number) => {
+            while (windowsOnHost() > to) {
+              const alive = fakeRuntimeControls
+                .sessions(host.id)
+                .find((s) => s.id === "$2")!
+                .windows.map((w) => w.index);
+              fakeRuntimeControls.remoteClose(control, alive.at(-1)!);
+              // oxlint-disable-next-line no-await-in-loop -- one window at a time
+              await settle();
+            }
+          };
+          // oxlint-disable-next-line no-await-in-loop -- the cases run one after another
+          await shrink(first);
+          // oxlint-disable-next-line no-await-in-loop -- and each settles to the rule
+          await settleTo(first, free, `${label} (first)`);
+          if (second < first) {
+            // oxlint-disable-next-line no-await-in-loop -- as above
+            await shrink(second);
+            // oxlint-disable-next-line no-await-in-loop -- as above
+            await settleTo(second, free, `${label} (second)`);
+          }
+        }
+      }
+    }
+  }, 280_000);
 
   it("shows another window when the displayed one closes on the host", async () => {
     const { app, tabId, control, kind, bar } = await atTheLimit();

@@ -351,10 +351,14 @@ export class RuntimeTabs {
     const { workspace } = this.#host;
     const outer = this.#reconciling;
     this.#reconciling = true;
+    // One function of the windows now and the room now: the layout is worked
+    // out afresh at every change of either, and only a window that finds no
+    // slot degrades it to one pane under a bar.
+    record.degraded = false;
     let want = shownWindows(
       record.windows.map((w) => w.window),
       record.active,
-      record.degraded === true,
+      false,
     );
     if (record.windows.length > 0 && record.active === undefined) record.active = want[0];
     const anchor =
@@ -400,7 +404,7 @@ export class RuntimeTabs {
     const unfilled = want.some(
       (w) => !record.shown.has(w) && record.windows.some((x) => x.window === w),
     );
-    if (unfilled && record.degraded !== true && windowLayout(record.windows.length) !== "bar") {
+    if (unfilled && windowLayout(record.windows.length) !== "bar") {
       record.degraded = true;
       const [shownFirst] = record.shown.keys();
       record.active = shownFirst ?? record.active;

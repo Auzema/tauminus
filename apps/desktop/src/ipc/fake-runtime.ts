@@ -254,7 +254,9 @@ function showWindow(
   const before = state.transcripts.get(slot);
   const banner =
     before === undefined ? `window ${window}: ${shown.name}\r\n` : before.replace(/\$ $/, "");
-  let text = before ?? banner;
+  // The shell prints the banner, and that print is recorded: what it shows
+  // again is what it showed, once.
+  let text = "";
   client.shown.add(window);
   const inner = newShell(banner, (printed) => {
     text += printed;
