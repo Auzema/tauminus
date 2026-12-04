@@ -118,3 +118,39 @@ async fn a_streamed_call_has_its_deadline_and_a_lost_link_is_reported() {
     let slow = lease.run_streaming(&r.web, request, &sink).await;
     assert_eq!(slow, Err(ExecError::TimedOut));
 }
+
+/// Calls `run_stoppable` on the first sample command and asks it to stop after a moment.
+async fn stopped_call(r: &Rig, reply: Reply) -> crate::ports::Run {
+    let lease = r.hosts.install_lease(&r.web).await.unwrap();
+    r.conn.reply_with("tauminus", reply);
+    let (_, mut request) = sample_requests(PackageManager::Apk, "/sbin/apk", false)
+        .into_iter()
+        .next()
+        .unwrap();
+    request.timeout = Duration::from_secs(600);
+    let (stop, signal) = watch::channel(false);
+    let sink = |_: &[u8]| {};
+    let call = lease.run_stoppable(&r.web, request, &sink, signal, false);
+    let ask = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        stop.send_replace(true);
+    };
+    let (result, ()) = tokio::join!(call, ask);
+    result.unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_on_an_ssh_channel_is_confirmed_only_by_the_exit_the_channel_reports() {
+    let r = connected().await;
+    let run = stopped_call(&r, Reply::EndsOnTerminate).await;
+    assert_eq!(run, crate::ports::Run::Stopped { confirmed: true });
+    assert_eq!(r.conn.kills.load(Ordering::SeqCst), 0, "nothing was killed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_that_reports_no_exit_leaves_the_stop_unconfirmed_and_is_killed() {
+    let r = connected().await;
+    let run = stopped_call(&r, Reply::Hang).await;
+    assert_eq!(run, crate::ports::Run::Stopped { confirmed: false });
+    assert!(r.conn.kills.load(Ordering::SeqCst) >= 1);
+}

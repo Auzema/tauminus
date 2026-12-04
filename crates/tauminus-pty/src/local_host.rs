@@ -106,11 +106,21 @@ impl LocalHost {
             return Err(ExecError::Unreachable(REMOTE.to_owned()));
         }
         let deadline = tokio::time::Instant::now() + request.timeout;
-        // Cancellation while queued never schedules a command later.
-        let slot = tokio::time::timeout_at(deadline, Arc::clone(&self.slots).acquire_owned())
-            .await
-            .map_err(|_| ExecError::TimedOut)?
-            .map_err(|e| ExecError::Spawn(e.to_string()))?;
+        // Cancellation while queued never schedules a command later, and a stop request that
+        // comes while the call waits for a permit ends it there: nothing was started.
+        let queued = tokio::time::timeout_at(deadline, Arc::clone(&self.slots).acquire_owned());
+        let slot = match stop.as_ref().map(|(signal, _)| signal.clone()) {
+            Some(mut signal) => {
+                tokio::select! {
+                    biased;
+                    () = signal_asked(&mut signal) => return Ok(Ended::Stopped(true)),
+                    got = queued => got,
+                }
+            }
+            None => queued.await,
+        }
+        .map_err(|_| ExecError::TimedOut)?
+        .map_err(|e| ExecError::Spawn(e.to_string()))?;
         let (alive, mut cancelled) = tokio::sync::oneshot::channel::<()>();
         let _alive = alive;
         tokio::spawn(async move {
@@ -229,6 +239,11 @@ async fn run_local(
     let Some((program, args)) = request.argv.split_first() else {
         return Err(ExecError::Spawn("no command".to_owned()));
     };
+    // The last look at a stop request before anything starts: a request that came while the
+    // call waited for the task, or for a permit, never spawns the program.
+    if stop.as_ref().is_some_and(|(signal, _)| *signal.borrow()) {
+        return Ok(Ended::Stopped(true));
+    }
     let mut command = Command::new(program);
     command
         .args(args)
@@ -343,6 +358,13 @@ async fn group_gone(group: Option<nix::unistd::Pid>, within: Duration) -> bool {
         }
     };
     tokio::time::timeout(within, empty).await.is_ok()
+}
+
+/// Ends when the signal turns `true`, and never when its sender is gone.
+async fn signal_asked(signal: &mut StopSignal) {
+    if signal.wait_for(|asked| *asked).await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// Ends when a stop is asked, and never for a call that cannot be stopped.
@@ -1771,6 +1793,64 @@ while kill -0 $child 2>/dev/null; do wait $child; done
         assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
         assert!(!tree.alive("wrapper"));
         tree.clean();
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_queued_for_a_permit_never_starts_the_command() {
+        let host = LocalHost::new();
+        let marker = std::env::temp_dir().join(format!("tauminus-queued-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        // Every permit is held, so the call waits in the queue.
+        let held = Arc::clone(&host.slots)
+            .acquire_many_owned(u32::try_from(CONCURRENT).unwrap())
+            .await
+            .unwrap();
+        let (stop, signal) = tokio::sync::watch::channel(false);
+        let sink = |_: &[u8]| {};
+        let script = format!("touch {}", marker.display());
+        let call = host.run_stoppable(
+            &HostRef::Local,
+            run(&["sh", "-c", &script]),
+            &sink,
+            signal,
+            false,
+        );
+        let ask = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stop.send_replace(true);
+            // A permit opens after the stop request: the queued command must not start.
+            drop(held);
+        };
+        let (result, ()) = tokio::join!(call, ask);
+        assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !marker.exists(),
+            "the queued command started after the stop"
+        );
+        assert_eq!(host.slots.available_permits(), CONCURRENT);
+    }
+
+    #[tokio::test]
+    async fn a_stop_that_came_before_the_spawn_starts_nothing() {
+        let host = LocalHost::new();
+        let marker = std::env::temp_dir().join(format!("tauminus-early-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let (_stop, signal) = tokio::sync::watch::channel(true);
+        let sink = |_: &[u8]| {};
+        let script = format!("touch {}", marker.display());
+        let result = host
+            .run_stoppable(
+                &HostRef::Local,
+                run(&["sh", "-c", &script]),
+                &sink,
+                signal,
+                false,
+            )
+            .await;
+        assert_eq!(result, Ok(Run::Stopped { confirmed: true }));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!marker.exists());
     }
 
     #[tokio::test]

@@ -194,7 +194,8 @@ impl PreflightLease {
         host: &HostRef,
         request: ExecRequest,
         sink: Option<crate::ports::ExecSink<'_>>,
-    ) -> Result<ExecOutput, ExecError> {
+        stop: Option<crate::ports::StopSignal>,
+    ) -> Result<(ExecOutput, Option<bool>), ExecError> {
         if host != &self.host {
             return Err(ExecError::Unreachable(
                 "preflight lease belongs to another host".into(),
@@ -211,7 +212,7 @@ impl PreflightLease {
         let command = remote_command(&request)?;
         tokio::time::timeout(
             request.timeout,
-            run_command_with(
+            run_command_stoppable(
                 &self.slots,
                 OpenClass::Regular,
                 &self.connection,
@@ -219,6 +220,7 @@ impl PreflightLease {
                 request.max_output,
                 request.timeout,
                 sink,
+                stop,
             ),
         )
         .await
@@ -232,7 +234,11 @@ impl HostExec for PreflightLease {
         host: &'a HostRef,
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
-        Box::pin(self.run_lease(host, request, None))
+        Box::pin(async move {
+            self.run_lease(host, request, None, None)
+                .await
+                .map(|(output, _)| output)
+        })
     }
 
     fn run_streaming<'a>(
@@ -241,7 +247,32 @@ impl HostExec for PreflightLease {
         request: ExecRequest,
         sink: crate::ports::ExecSink<'a>,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
-        Box::pin(self.run_lease(host, request, Some(sink)))
+        Box::pin(async move {
+            self.run_lease(host, request, Some(sink), None)
+                .await
+                .map(|(output, _)| output)
+        })
+    }
+
+    /// The channel is asked to end on a stop request. The stop is confirmed only when the
+    /// channel then reports the exit of the command; a channel that merely closes is not proof.
+    fn run_stoppable<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: crate::ports::ExecSink<'a>,
+        stop: crate::ports::StopSignal,
+        _escalate: bool,
+    ) -> BoxFuture<'a, Result<crate::ports::Run, ExecError>> {
+        Box::pin(async move {
+            let (output, stopped) = self
+                .run_lease(host, request, Some(sink), Some(stop))
+                .await?;
+            Ok(match stopped {
+                Some(confirmed) => crate::ports::Run::Stopped { confirmed },
+                None => crate::ports::Run::Finished(output),
+            })
+        })
     }
 }
 
@@ -1140,6 +1171,36 @@ async fn run_command_with(
     timeout: Duration,
     sink: Option<crate::ports::ExecSink<'_>>,
 ) -> Result<ExecOutput, ExecError> {
+    run_command_stoppable(slots, class, connection, command, cap, timeout, sink, None)
+        .await
+        .map(|(output, _)| output)
+}
+
+/// How long a channel that was asked to end may take to report its exit.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// What the read of a channel came to.
+enum Read {
+    Done(Result<(Option<i32>, bool), ExecError>),
+    /// A stop was asked. `true` when the channel then reported the exit of the command.
+    Stopped(bool),
+}
+
+/// As [`run_command_with`], and it ends early when `stop` turns `true`: the channel is asked to
+/// end, and the stop is confirmed only if the channel then reports the exit of the command.
+/// A channel that only closes, or says nothing within [`STOP_WAIT`], leaves it unconfirmed, and
+/// the channel is killed with the stream.
+#[expect(clippy::too_many_arguments, reason = "one call per kind of run")]
+async fn run_command_stoppable(
+    slots: &Arc<Semaphore>,
+    class: OpenClass,
+    connection: &Arc<dyn SshConnection>,
+    command: &str,
+    cap: usize,
+    timeout: Duration,
+    sink: Option<crate::ports::ExecSink<'_>>,
+    stop: Option<crate::ports::StopSignal>,
+) -> Result<(ExecOutput, Option<bool>), ExecError> {
     let conn = Arc::clone(connection);
     let command = command.to_owned();
     // Open the channel, then run the command only if the caller still
@@ -1178,50 +1239,100 @@ async fn run_command_with(
         OpenFailure::Busy => ExecError::Unreachable(e.text()),
         OpenFailure::Failed(why) => ExecError::Spawn(why),
     })?;
+    finish_read(stream, cap, timeout, sink, stop).await
+}
+
+/// Reads an open channel to its exit, to the deadline, or to a stop request.
+async fn finish_read(
+    stream: TerminalStream,
+    cap: usize,
+    timeout: Duration,
+    sink: Option<crate::ports::ExecSink<'_>>,
+    mut stop: Option<crate::ports::StopSignal>,
+) -> Result<(ExecOutput, Option<bool>), ExecError> {
     let mut stream = ExecStream {
         stream,
         complete: false,
     };
     let mut bytes = Vec::new();
-    let read = async {
-        while let Some(event) = stream.stream.events.recv().await {
-            match event {
-                TerminalEvent::Output(chunk) if sink.is_some() => {
-                    if let Some(sink) = sink {
-                        sink(&chunk);
+    let waited = {
+        let read = async {
+            while let Some(event) = stream.stream.events.recv().await {
+                match event {
+                    TerminalEvent::Output(chunk) if sink.is_some() => {
+                        if let Some(sink) = sink {
+                            sink(&chunk);
+                        }
                     }
-                }
-                TerminalEvent::Output(chunk) => {
-                    let room = cap.saturating_sub(bytes.len());
-                    if chunk.len() > room {
-                        bytes.extend_from_slice(&chunk[..room]);
-                        return Ok((None, true));
+                    TerminalEvent::Output(chunk) => {
+                        let room = cap.saturating_sub(bytes.len());
+                        if chunk.len() > room {
+                            bytes.extend_from_slice(&chunk[..room]);
+                            return Ok((None, true));
+                        }
+                        bytes.extend_from_slice(&chunk);
                     }
-                    bytes.extend_from_slice(&chunk);
-                }
-                TerminalEvent::Exited { code } => {
-                    return Ok((code.and_then(|c| i32::try_from(c).ok()), false));
-                }
-                TerminalEvent::Lost => {
-                    return Err(ExecError::Unreachable("the connection was lost".to_owned()));
+                    TerminalEvent::Exited { code } => {
+                        return Ok((code.and_then(|c| i32::try_from(c).ok()), false));
+                    }
+                    TerminalEvent::Lost => {
+                        return Err(ExecError::Unreachable("the connection was lost".to_owned()));
+                    }
                 }
             }
-        }
-        Err(ExecError::Unreachable("the channel closed".to_owned()))
+            Err(ExecError::Unreachable("the channel closed".to_owned()))
+        };
+        tokio::pin!(read);
+        tokio::time::timeout(timeout, async {
+            let Some(signal) = stop.as_mut() else {
+                return Read::Done((&mut read).await);
+            };
+            let asked = async {
+                if signal.wait_for(|asked| *asked).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                done = &mut read => Read::Done(done),
+                () = asked => {
+                    stream.stream.terminator.terminate();
+                    let exited = matches!(
+                        tokio::time::timeout(STOP_WAIT, &mut read).await,
+                        Ok(Ok((_, false)))
+                    );
+                    Read::Stopped(exited)
+                }
+            }
+        })
+        .await
     };
-    let outcome = tokio::time::timeout(timeout, read).await;
-    match outcome {
-        Ok(Ok((code, truncated))) => {
+    match waited {
+        Ok(Read::Done(Ok((code, truncated)))) => {
             stream.complete = !truncated;
-            Ok(ExecOutput {
-                code,
-                stdout: bytes,
-                truncated,
-            })
+            Ok((
+                ExecOutput {
+                    code,
+                    stdout: bytes,
+                    truncated,
+                },
+                None,
+            ))
         }
-        Ok(Err(e)) => {
+        Ok(Read::Done(Err(e))) => {
             stream.complete = true;
             Err(e)
+        }
+        Ok(Read::Stopped(confirmed)) => {
+            stream.complete = confirmed;
+            Ok((
+                ExecOutput {
+                    code: None,
+                    stdout: bytes,
+                    truncated: false,
+                },
+                Some(confirmed),
+            ))
         }
         Err(_) => Err(ExecError::TimedOut),
     }

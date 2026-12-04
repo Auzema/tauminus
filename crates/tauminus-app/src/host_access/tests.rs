@@ -190,6 +190,26 @@ enum Reply {
     Out(&'static str, u32),
     Lost,
     Hang,
+    /// Runs until the channel is asked to end, then reports an exit status.
+    EndsOnTerminate,
+}
+
+/// A terminator that makes the command exit, as a remote program that handles the request does.
+struct EndsOnTerminate {
+    events: mpsc::Sender<TerminalEvent>,
+    kills: Arc<AtomicUsize>,
+}
+
+impl Terminator for EndsOnTerminate {
+    fn terminate(&self) {
+        let _ = self
+            .events
+            .try_send(TerminalEvent::Exited { code: Some(143) });
+    }
+
+    fn kill(&self) {
+        self.kills.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// How a channel open goes.
@@ -294,6 +314,16 @@ impl ControlChannel for FakeChannel {
             Some(Reply::Hang) => {
                 // Keep the sender alive so the stream never ends.
                 std::mem::forget(events_tx);
+            }
+            Some(Reply::EndsOnTerminate) => {
+                return TerminalStream {
+                    input,
+                    events,
+                    terminator: Box::new(EndsOnTerminate {
+                        events: events_tx,
+                        kills: Arc::clone(&self.kills),
+                    }),
+                };
             }
         }
         TerminalStream {
