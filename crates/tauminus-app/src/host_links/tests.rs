@@ -1470,6 +1470,15 @@ async fn a_host_with_no_identity_still_asks_the_gate_and_resolves_when_it_allows
     assert_eq!(login.identity, None);
 }
 
+/// Advances the paused clock by `total` in steps of `step_ms`, so a deadline and the work
+/// it bounds that fall in the same jump are not both ready at once.
+async fn tick_by_millis(total: Duration, step_ms: u64) {
+    let steps = total.as_millis() / u128::from(step_ms);
+    for _ in 0..steps {
+        tick(Duration::from_millis(step_ms)).await;
+    }
+}
+
 fn tuned(connect_timeout: u64) -> LinkTuning {
     LinkTuning {
         connect_timeout: seconds(connect_timeout),
@@ -1544,7 +1553,7 @@ async fn reconnect_after(
     // The retry waits its backoff, then dials and takes `wait` to get through.
     tick(Duration::from_secs(5)).await;
     rig.wait_for_dials(2).await;
-    tick(observe).await;
+    tick_by_millis(observe, 100).await;
     rig.status.borrow().clone()
 }
 
