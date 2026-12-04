@@ -15,6 +15,7 @@ mod bridge;
 mod config;
 mod connection;
 mod forward;
+mod host_fs;
 mod host_keys;
 pub mod known_hosts;
 mod pipe;
@@ -37,7 +38,7 @@ mod windows_agent;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use russh::client::{self, Handle};
@@ -50,9 +51,11 @@ use tokio::sync::{Notify, watch};
 
 pub use auth::AgentSource;
 pub use config::OpenSshConfig;
+pub use host_fs::SshHostFs;
 pub use host_keys::HostKeyStore;
 pub use ports::OsPorts;
 pub use preview::start_local_preview;
+pub use sftp::SftpProjectFs;
 
 use crate::connection::{Alarm, Connection};
 use crate::known_hosts::KnownHosts;
@@ -165,6 +168,7 @@ impl RusshConnector {
         // The address the destination was reached at, when it was reached
         // straight over TCP.
         let mut peer = None;
+        let windows_server = Arc::new(OnceLock::new());
         for (index, hop) in hops.iter().enumerate() {
             let io = match connections.last() {
                 None => {
@@ -192,12 +196,13 @@ impl RusshConnector {
             };
             let known = self.host_keys.load().await?;
             let config = Arc::new(client_config(&known, hop));
-            let goodbye = Arc::new(std::sync::OnceLock::new());
+            let goodbye = Arc::new(OnceLock::new());
             let reached = Arc::new(Notify::new());
             let last = index + 1 == hops.len();
             let handler = Client {
                 forward: (last && forward_agent).then(|| forward::AgentForward::new(agent.clone())),
                 routes: last.then(|| Arc::clone(&routes)),
+                windows_server: last.then(|| Arc::clone(&windows_server)),
                 _alarm: Alarm(Arc::clone(&link.closed)),
                 host: hop.host.to_string(),
                 port: hop.port,
@@ -249,6 +254,7 @@ impl RusshConnector {
             forward_agent,
             pipe::Ledger::new(self.forward_budget, self.forward_stall),
             peer,
+            windows_server.get().copied().unwrap_or(false),
         ))
     }
 
@@ -521,6 +527,7 @@ pub(crate) struct Client {
     forward: Option<forward::AgentForward>,
     /// Set only on the last hop.
     routes: Option<Arc<Routes>>,
+    windows_server: Option<Arc<OnceLock<bool>>>,
     /// Marks the connection closed when russh drops this handler.
     _alarm: Alarm,
     host: String,
@@ -534,7 +541,7 @@ pub(crate) struct Client {
     alive: watch::Receiver<()>,
     /// What the server said when it closed the connection itself, as
     /// after too many failed sign-in tries; a network drop says nothing.
-    goodbye: Arc<std::sync::OnceLock<String>>,
+    goodbye: Arc<OnceLock<String>>,
 }
 
 /// Errors from inside a handshake: russh's own, or our host key decision.
@@ -609,6 +616,22 @@ impl client::Handler for Client {
             }
             client::DisconnectReason::Error(error) => Err(error),
         }
+    }
+
+    fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        _names: &russh::Names,
+        session: &mut client::Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        if let Some(windows_server) = &self.windows_server {
+            windows_server.get_or_init(|| {
+                session
+                    .remote_sshid()
+                    .starts_with(b"SSH-2.0-OpenSSH_for_Windows_")
+            });
+        }
+        std::future::ready(Ok(()))
     }
 
     async fn check_server_key(

@@ -47,7 +47,10 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use tauminus_domain::{HostId, HostPath, HostRef, OsFamily, UserName};
+use tauminus_domain::{
+    HostId, HostPath, HostRef, OsFamily, UserName, family_of_login_dir, from_sftp_path,
+    to_sftp_path,
+};
 
 use crate::connections::{Connections, LiveKey, Login};
 use crate::host_links::{HerdrScan, JournalCursor};
@@ -657,7 +660,7 @@ impl SshHosts {
         let sftp = open_sftp(&slots, OpenClass::Regular, &connection)
             .await
             .map_err(unreachable)?;
-        let remote = sftp_path(path);
+        let remote = to_sftp_path(path);
         let entry = sftp.stat(&remote).await.map_err(|e| sftp_problem(&e))?;
         if entry.kind != EntryKind::Dir {
             return Err(FolderProblem::NotADirectory);
@@ -731,7 +734,7 @@ impl SshHosts {
         let family = self.family(host).await?;
         let sftp = self.session(host).await?;
         let home = sftp.canonicalize(".").await.map_err(|e| sftp_problem(&e))?;
-        host_path(family, &home)
+        from_sftp_path(family, &home).map_err(|error| FolderProblem::Unreadable(error.to_string()))
     }
 
     async fn list_of(&self, host: &HostRef, path: &HostPath) -> Result<FolderScan, FolderProblem> {
@@ -741,7 +744,7 @@ impl SshHosts {
         let sftp = open_sftp(&slots, OpenClass::Regular, &connection)
             .await
             .map_err(unreachable)?;
-        let remote = sftp_path(path);
+        let remote = to_sftp_path(path);
         let entry = sftp.stat(&remote).await.map_err(|e| sftp_problem(&e))?;
         if entry.kind != EntryKind::Dir {
             return Err(FolderProblem::NotADirectory);
@@ -769,7 +772,7 @@ impl SshHosts {
                     .push(sub_folder(&entry, false, account.as_ref())),
                 EntryKind::Link if links.len() < MAX_LINKS => links.push(entry.name),
                 EntryKind::Link => scan.links_skipped += 1,
-                EntryKind::File | EntryKind::Other => {}
+                EntryKind::File | EntryKind::Other | EntryKind::NoAccess => {}
             }
         }
         scan.folders
@@ -836,7 +839,7 @@ fn sub_folder(entry: &RemoteEntry, link: bool, account: Option<&Account>) -> Sub
 /// what the bits do not. Only the live check (the shell marker or the SFTP
 /// open) when the folder is picked has the last word.
 fn denied_by_mode(entry: &RemoteEntry, account: &Account) -> Option<String> {
-    let (Some(mode), Some(owner), Some(group)) = (entry.mode, entry.owner, entry.group) else {
+    let (Some(mode), Some(owner), Some(group)) = (entry.mode, entry.uid, entry.gid) else {
         return None;
     };
     if account.uid == 0 {
@@ -863,37 +866,6 @@ fn parse_account(out: &str) -> Option<Account> {
         .filter_map(|g| g.parse().ok())
         .collect();
     Some(Account { uid, groups })
-}
-
-/// A path as an SFTP server writes it, read back: `/C:/Users/me` is
-/// `C:\Users\me` on a Windows host.
-fn host_path(family: OsFamily, remote: &str) -> Result<HostPath, FolderProblem> {
-    let text = match family {
-        OsFamily::Posix => remote.to_owned(),
-        OsFamily::Windows => remote
-            .strip_prefix('/')
-            .unwrap_or(remote)
-            .replace('/', "\\"),
-    };
-    HostPath::parse(family, &text).map_err(|e| FolderProblem::Unreadable(e.to_string()))
-}
-
-/// `/C:/Users/me` or `C:/Users/me` is Windows.
-fn family_of_login_dir(dir: &str) -> OsFamily {
-    let b = dir.strip_prefix('/').unwrap_or(dir).as_bytes();
-    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-        OsFamily::Windows
-    } else {
-        OsFamily::Posix
-    }
-}
-
-/// The path as an SFTP server writes it: `/C:/Work` for `C:\Work`.
-fn sftp_path(path: &HostPath) -> String {
-    match path.family() {
-        OsFamily::Posix => path.as_str().to_owned(),
-        OsFamily::Windows => format!("/{}", path.as_str().replace('\\', "/")),
-    }
 }
 
 fn sftp_problem(error: &SftpError) -> FolderProblem {

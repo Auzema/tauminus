@@ -29,6 +29,7 @@ specta.workspace = true
 specta-typescript.workspace = true
 tauminus-agents.workspace = true
 tauminus-app.workspace = true
+tauminus-charset.workspace = true
 tauminus-import.workspace = true
 tauminus-cloud.workspace = true
 tauminus-domain.workspace = true

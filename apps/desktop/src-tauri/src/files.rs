@@ -37,6 +37,7 @@ pub(crate) enum EntryKindSpec {
     Dir,
     Link,
     Other,
+    NoAccess,
 }
 
 impl From<EntryKind> for EntryKindSpec {
@@ -46,6 +47,7 @@ impl From<EntryKind> for EntryKindSpec {
             EntryKind::Dir => Self::Dir,
             EntryKind::Link => Self::Link,
             EntryKind::Other => Self::Other,
+            EntryKind::NoAccess => Self::NoAccess,
         }
     }
 }

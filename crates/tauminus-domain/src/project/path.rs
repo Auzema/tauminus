@@ -28,6 +28,38 @@ pub enum OsFamily {
     Windows,
 }
 
+/// Windows OpenSSH spells its login directory as `/C:/Users/me`.
+#[must_use]
+pub fn family_of_login_dir(dir: &str) -> OsFamily {
+    let bytes = dir.strip_prefix('/').unwrap_or(dir).as_bytes();
+    if matches!(bytes, [letter, b':', ..] if letter.is_ascii_alphabetic()) {
+        OsFamily::Windows
+    } else {
+        OsFamily::Posix
+    }
+}
+
+/// Converts a host path into the spelling accepted by its SFTP server.
+#[must_use]
+pub fn to_sftp_path(path: &HostPath) -> String {
+    match path.family() {
+        OsFamily::Posix => path.as_str().to_owned(),
+        OsFamily::Windows => format!("/{}", path.as_str().replace('\\', "/")),
+    }
+}
+
+/// Parses an absolute path returned by the host's SFTP server.
+///
+/// # Errors
+/// Returns a [`PathError`] if the path is invalid on this host.
+pub fn from_sftp_path(family: OsFamily, path: &str) -> Result<HostPath, PathError> {
+    let path = match family {
+        OsFamily::Posix => path,
+        OsFamily::Windows => path.strip_prefix('/').unwrap_or(path),
+    };
+    HostPath::parse(family, path)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PathError {
     #[error("the path is empty")]

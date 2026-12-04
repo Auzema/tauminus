@@ -178,4 +178,12 @@ const COMMANDS: &[&str] = &[
     "settings_reset_group",
     "settings_import_legacy",
     "settings_settled",
+    "fs_list",
+    "fs_stat",
+    "fs_read",
+    "fs_read_range",
+    "fs_write",
+    "fs_create",
+    "fs_rename",
+    "fs_copy",
 ];

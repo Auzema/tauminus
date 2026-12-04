@@ -20,6 +20,7 @@
 //! groups directly, so a writer stuck on a full PTY input buffer cannot delay
 //! it. See [`process`] for why those signals can never hit a reused pid.
 
+mod local_fs;
 mod local_host;
 mod process;
 mod shells;
@@ -50,6 +51,7 @@ const INPUT_QUEUE: usize = 64;
 /// still in the PTY before reporting the exit.
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 
+pub use local_fs::LocalProjectFs;
 pub use local_host::LocalHost;
 pub use shells::NativeShellFinder;
 

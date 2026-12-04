@@ -133,6 +133,11 @@ pub(crate) enum ErrorCode {
     /// The preview is off on this platform until its engine's isolation
     /// checks were run. The message says so.
     UnsupportedPlatform,
+    /// A target file or directory already exists and replace was not allowed.
+    AlreadyExists,
+    /// The transport or filesystem cannot replace the destination atomically
+    /// without removing it first or changing ownership / detaching hard links.
+    CannotReplace,
     /// The host took longer than the limit to answer. Trying again may work.
     TimedOut,
     Internal,

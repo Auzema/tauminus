@@ -505,12 +505,15 @@ it ends.
 - That session is closed after 5 minutes without a request, and when the host
   has no project view open. The lease then drops. A later request reopens it
   through `Connections`.
-- Reuse rules are the ones above: the connection is reused only while it is
-  open and the host resolves to the same target and identity, a locked vault
-  stops reuse, and two requests at once share one login. A host with a shell
-  open and no forward or transfer logs in once more for file access, which on
-  a host with one-time codes means a second prompt. The cost is the one this
-  ADR already states for SFTP and forwards.
+- A shared connection is reusable while it is open and the host resolves to
+  the same target and identity. M7 intentionally makes an exception to the
+  earlier Connections rule that a locked vault stops reuse. Project files
+  may reuse an already-open shared connection through its sync-gated live
+  key while the vault is locked, consistent with forwards and shells staying
+  open. New vault-backed logins still require an unlocked vault. Two requests
+  at once share one login. A host with a shell open and no forward or transfer
+  logs in once more for file access, which on a host with one-time codes
+  means a second prompt.
 - Project files exist for saved hosts and for This computer. An ad hoc target
   from the connect dialog is never reused (above), so it has no project and no
   file tree.

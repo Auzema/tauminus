@@ -443,7 +443,20 @@ impl Connections {
         login: &Login,
         prompter: Arc<dyn Prompter>,
     ) -> Result<Arc<dyn SshConnection>, ConnectError> {
-        self.acquire_with(login, |admitted| {
+        self.acquire_with(login, None, |admitted| {
+            self.connect(login, prompter, Arc::clone(&login.credentials), admitted)
+        })
+        .await
+    }
+
+    /// Acquires a connection only within the host epoch the caller admitted.
+    pub async fn acquire_in_epoch(
+        &self,
+        login: &Login,
+        prompter: Arc<dyn Prompter>,
+        admitted: u64,
+    ) -> Result<Arc<dyn SshConnection>, ConnectError> {
+        self.acquire_with(login, Some(admitted), |admitted| {
             self.connect(login, prompter, Arc::clone(&login.credentials), admitted)
         })
         .await
@@ -456,8 +469,10 @@ impl Connections {
         &self,
         login: &Login,
     ) -> Result<Arc<dyn SshConnection>, BackgroundLoginError> {
-        self.acquire_with(login, |admitted| self.connect_background(login, admitted))
-            .await
+        self.acquire_with(login, None, |admitted| {
+            self.connect_background(login, admitted)
+        })
+        .await
     }
 
     pub(crate) async fn connect_background(
@@ -488,6 +503,7 @@ impl Connections {
     async fn acquire_with<E, F>(
         &self,
         login: &Login,
+        expected_epoch: Option<u64>,
         connect: impl FnOnce(u64) -> F,
     ) -> Result<Arc<dyn SshConnection>, E>
     where
@@ -497,7 +513,7 @@ impl Connections {
         let gate = self.gate(&login.host);
         let mut mode = gate.mode.subscribe();
         let admitted = *mode.borrow_and_update();
-        if !admitted.is_multiple_of(2) {
+        if !admitted.is_multiple_of(2) || expected_epoch.is_some_and(|epoch| admitted != epoch) {
             return Err(ConnectError::HostDisabled.into());
         }
         let _one_login = tokio::select! {
@@ -505,6 +521,9 @@ impl Connections {
             _ = mode.changed() => return Err(ConnectError::HostDisabled.into()),
             guard = gate.dialing.lock() => guard,
         };
+        if *mode.borrow() != admitted {
+            return Err(ConnectError::HostDisabled.into());
+        }
         if let Some(connection) = self.authorized_live(login, admitted)? {
             return Ok(connection);
         }
@@ -581,8 +600,27 @@ impl Connections {
         })
     }
 
+    /// Current admission epoch for `host`, for fencing an async key lookup
+    /// against host disable or retirement.
+    pub fn host_epoch(&self, host: &HostId) -> u64 {
+        *self.gate(host).mode.borrow()
+    }
+
+    /// Revalidates a previously admitted host operation after awaiting I/O.
+    ///
+    /// # Errors
+    /// Returns an error if sign-in approval changed or the host epoch is no
+    /// longer enabled and current.
+    pub fn check_authorized(&self, key: &LiveKey, admitted: u64) -> Result<(), ConnectError> {
+        let _authorized = sign_in_guards(&key.sign_in_sources)?;
+        if *self.gate(&key.host).mode.borrow() != admitted || !admitted.is_multiple_of(2) {
+            return Err(ConnectError::HostDisabled);
+        }
+        Ok(())
+    }
+
     /// Takes a lease only from the current enabled host epoch and review.
-    pub(crate) fn authorized_live_by(
+    pub fn authorized_live_by(
         &self,
         key: &LiveKey,
         admitted: u64,
