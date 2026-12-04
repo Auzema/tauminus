@@ -322,16 +322,19 @@ fn manage_settings<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::pat
     });
     app.manage(match opened {
         Ok(book) => {
-            // Overrides of hosts that no longer exist are dropped.
+            let book = Arc::new(book);
             if let hosts::Hosts::Ready(hosts) = &*app.state::<hosts::Hosts>() {
+                // Overrides of hosts that no longer exist are dropped.
                 let inventory = tauri::async_runtime::block_on(hosts.snapshot());
                 if let Err(error) = tauri::async_runtime::block_on(
                     book.retain_hosts(move |h| inventory.host(h).is_some()),
                 ) {
                     tracing::warn!(%error, "could not drop overrides of deleted hosts");
                 }
+                // The next connect of a host reads the Connections settings here.
+                hosts.set_link_settings(Arc::clone(&book) as _);
             }
-            settings::Settings::Ready(Arc::new(book))
+            settings::Settings::Ready(book)
         }
         Err(error) => {
             // Keep the file as it is; saving now could destroy it.

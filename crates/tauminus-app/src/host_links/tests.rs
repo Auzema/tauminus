@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
 use tauminus_domain::{
-    Forward, Host, HostName, IdentityId, Label, SessionOptions, SshTarget, TerminalSize, UserName,
+    Forward, Host, HostName, IdentityId, Label, LinkTuning, SessionOptions, SshTarget,
+    TerminalSize, UserName,
 };
 use tokio::time::advance;
 
@@ -17,7 +18,10 @@ use crate::ports::{
     Answer, Credentials, ForwardHandle, Prompt, ScriptOutcome, Secret, SftpPort, SshConnector,
     SshLink, TerminalStream, TunnelError,
 };
+use crate::settings::{MemorySettingsStore, SettingsBook};
+use crate::state::MemoryStateStore;
 use crate::vault::{IdentityInput, Vault, tests::vault};
+use tauminus_domain::settings::{Registry, Scope, Value};
 
 use super::*;
 
@@ -87,6 +91,12 @@ impl LinkSource for Source {
         Box::pin(async move { Ok(login) })
     }
 
+    fn auto_reconnect(&self, host: &HostId) -> bool {
+        self.saved
+            .as_ref()
+            .is_none_or(|saved| saved.book.link_settings(host).auto_reconnect)
+    }
+
     fn refresh<'a>(
         &'a self,
         _host: &'a HostId,
@@ -138,6 +148,8 @@ struct Connector {
     reply: Mutex<DialReply>,
     release: Notify,
     targets: watch::Sender<Vec<String>>,
+    /// What each dial was told: the limit, the keepalive and the jump hosts.
+    dialed: Mutex<Vec<(LinkTuning, Vec<String>)>>,
     newest: Mutex<Weak<Transport>>,
     in_flight: AtomicUsize,
     peak_in_flight: AtomicUsize,
@@ -164,6 +176,10 @@ impl SshConnector for Connector {
             self.peak_in_flight.fetch_max(active, Ordering::Relaxed);
             let _attempt = InFlight(&self.in_flight);
             let reply = *self.reply.lock().unwrap();
+            self.dialed.lock().unwrap().push((
+                target.tuning,
+                target.jumps.iter().map(ToString::to_string).collect(),
+            ));
             self.targets.send_modify(|targets| {
                 targets.push(target.destination.host.as_str().into());
             });
@@ -324,6 +340,7 @@ impl Rig {
             reply: Mutex::new(DialReply::Up),
             release: Notify::new(),
             targets: watch::Sender::new(Vec::new()),
+            dialed: Mutex::default(),
             newest: Mutex::default(),
             in_flight: AtomicUsize::new(0),
             peak_in_flight: AtomicUsize::new(0),
@@ -1166,4 +1183,184 @@ async fn a_removed_host_is_forgotten_even_without_a_supervisor() {
     assert!(!Arc::ptr_eq(&shared, &replacement));
     assert!(shared.is_open());
     assert_eq!(rig.targets(), [ADDRESS, ADDRESS]);
+}
+
+/// The real settings book over memory stores, read by the book of saved hosts.
+async fn settings_for(saved: &SavedFixture) -> Arc<SettingsBook> {
+    let settings = Arc::new(
+        SettingsBook::open(
+            Registry::builtin(),
+            Arc::new(MemorySettingsStore::new()),
+            Arc::new(MemoryStateStore::new()),
+        )
+        .await
+        .unwrap(),
+    );
+    assert!(saved.book.set_link_settings(Arc::clone(&settings) as _));
+    settings
+}
+
+async fn put(settings: &SettingsBook, scope: Scope, id: &str, value: Value) {
+    settings.write(&scope, id, value).await.unwrap();
+}
+
+fn seconds(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_connect_reads_the_connection_settings_when_it_starts() {
+    let (mut rig, saved) = saved_rig(false).await;
+    let settings = settings_for(&saved).await;
+    let host = HostId::parse("db").unwrap();
+
+    // With nothing saved a connect has the limits it always had.
+    rig.online().await;
+    // Saved while the link is up: nothing is dialled again.
+    put(&settings, Scope::App, "connections.timeout", Value::Int(60)).await;
+    put(
+        &settings,
+        Scope::App,
+        "connections.keepalive",
+        Value::Int(120),
+    )
+    .await;
+    put(
+        &settings,
+        Scope::App,
+        "connections.jump",
+        Value::Text("ops@gate:2200".into()),
+    )
+    .await;
+    assert_eq!(rig.targets().len(), 1);
+
+    // The next connect carries the App values.
+    rig.online().await;
+    // A host override beats the App value, for that host only.
+    let scope = Scope::Host(host);
+    settings
+        .write(&scope, "connections.timeout", Value::Int(5))
+        .await
+        .unwrap();
+    settings
+        .write(&scope, "connections.keepalive", Value::Int(0))
+        .await
+        .unwrap();
+    settings
+        .write(&scope, "connections.jump", Value::Text("other".into()))
+        .await
+        .unwrap();
+    rig.online().await;
+
+    let dialed = rig.connector.dialed.lock().unwrap().clone();
+    let tuning = |t: u64, k: Option<u64>| LinkTuning {
+        connect_timeout: seconds(t),
+        keepalive: k.map(seconds),
+    };
+    assert_eq!(
+        dialed,
+        [
+            (tuning(15, Some(15)), vec![]),
+            (tuning(60, Some(120)), vec!["ops@gate:2200".to_owned()]),
+            (tuning(5, None), vec!["ops@other".to_owned()]),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_sets_its_own_path_keeps_it_over_the_default_jump_host() {
+    let (mut rig, saved) = saved_rig(false).await;
+    let settings = settings_for(&saved).await;
+    settings
+        .write(
+            &Scope::App,
+            "connections.jump",
+            Value::Text("default-gate".into()),
+        )
+        .await
+        .unwrap();
+    saved
+        .book
+        .edit(|inventory| {
+            let mut host = inventory
+                .host(&HostId::parse("db").unwrap())
+                .unwrap()
+                .clone();
+            host.settings.jumps = Some(vec![]);
+            inventory.put_host(host)
+        })
+        .await
+        .unwrap();
+    rig.online().await;
+    let dialed = rig.connector.dialed.lock().unwrap().clone();
+    assert_eq!(dialed.len(), 1);
+    assert_eq!(dialed[0].1, Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_reconnect_off_leaves_a_dropped_link_down_until_reconnect() {
+    let (mut rig, saved) = saved_rig(false).await;
+    let settings = settings_for(&saved).await;
+    let off = |scope: Scope, on: bool| {
+        let settings = Arc::clone(&settings);
+        async move {
+            settings
+                .write(&scope, "connections.autoReconnect", Value::Bool(on))
+                .await
+                .unwrap();
+        }
+    };
+    off(Scope::App, false).await;
+    // The setting is read when the connect starts: this one was dialled with it off.
+    rig.online().await.disconnect();
+    let down = rig
+        .wait_for(|status| matches!(status, LinkStatus::Unreachable { .. }))
+        .await;
+    assert!(matches!(down, LinkStatus::Unreachable { .. }), "{down:?}");
+    tick(Duration::from_secs(600)).await;
+    assert_eq!(rig.targets().len(), 1);
+    assert!(matches!(
+        *rig.status.borrow(),
+        LinkStatus::Unreachable { .. }
+    ));
+
+    // A host override turns it back on for this host; the next connect reads it.
+    off(Scope::Host(rig.host.clone()), true).await;
+    rig.online().await.disconnect();
+    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
+        .await;
+    tick(Duration::from_secs(120)).await;
+    assert!(rig.targets().len() > 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_default_identity_is_used_by_a_host_without_one_and_not_by_a_host_with_one() {
+    let (rig, saved) = saved_rig(true).await;
+    let settings = settings_for(&saved).await;
+    let host = HostId::parse("db").unwrap();
+    let own = saved.book.identity(&host).await.unwrap().unwrap();
+    settings
+        .write(
+            &Scope::App,
+            "connections.identity",
+            Value::Text("fallback".into()),
+        )
+        .await
+        .unwrap();
+    // The host's own identity wins.
+    assert_eq!(saved.book.identity(&host).await.unwrap(), Some(own));
+    saved
+        .book
+        .edit(|inventory| {
+            let mut other = inventory.host(&host).unwrap().clone();
+            other.settings.identity = None;
+            inventory.put_host(other)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.book.identity(&host).await.unwrap(),
+        Some(IdentityId::parse("fallback").unwrap())
+    );
+    drop(rig);
 }

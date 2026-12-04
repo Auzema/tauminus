@@ -158,10 +158,9 @@ impl Login {
         local_user: &UserName,
     ) -> Result<Self, LoginError> {
         Self::resolve_with(book, vault, host, |book, inventory| {
-            Ok((
-                inventory.resolve(host, local_user)?,
-                book.login_changes(host, local_user),
-            ))
+            let mut target = inventory.resolve(host, local_user)?;
+            book.tune(inventory, &mut target, host, local_user)?;
+            Ok((target, book.login_changes(host, local_user)))
         })
         .await
     }
@@ -174,10 +173,9 @@ impl Login {
         local_user: &UserName,
     ) -> Result<Self, LoginError> {
         Self::resolve_with(book, vault, host, |book, inventory| {
-            Ok((
-                inventory.resolve_route(host, local_user)?,
-                book.transport_changes(host, local_user),
-            ))
+            let mut target = inventory.resolve_route(host, local_user)?;
+            book.tune(inventory, &mut target, host, local_user)?;
+            Ok((target, book.transport_changes(host, local_user)))
         })
         .await
     }
@@ -194,7 +192,7 @@ impl Login {
         let (mut target, identity, hosts) = {
             let inventory = book.reading().await;
             let (target, changes) = resolve(book, &inventory)?;
-            (target, inventory.identity(host)?, changes)
+            (target, book.identity_in(&inventory, host)?, changes)
         };
         let vault_revision = identity.is_some().then(|| vault.sign_in_changes());
         let credentials = match &identity {
@@ -247,10 +245,12 @@ impl LiveKey {
         local_user: &UserName,
     ) -> Result<Self, HostsError> {
         let inventory = book.reading().await;
+        let mut target = inventory.resolve_route(host, local_user)?;
+        book.tune(&inventory, &mut target, host, local_user)?;
         Ok(Self {
             host: host.clone(),
-            target: inventory.resolve_route(host, local_user)?,
-            identity: inventory.identity(host)?,
+            target,
+            identity: book.identity_in(&inventory, host)?,
             sign_in_sources: vec![SignInSource {
                 changes: book.transport_changes(host, local_user),
                 stable: true,

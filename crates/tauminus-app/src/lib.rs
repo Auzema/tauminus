@@ -22,6 +22,7 @@ mod host_access;
 pub mod host_links;
 mod hosts;
 pub mod layout;
+pub mod link_settings;
 mod local;
 mod mosh;
 pub mod ports;

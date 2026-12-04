@@ -162,6 +162,10 @@ impl LinkSource for SavedSource {
         Box::pin(self.checked_login(host))
     }
 
+    fn auto_reconnect(&self, host: &HostId) -> bool {
+        self.hosts.link_settings(host).auto_reconnect
+    }
+
     fn refresh<'a>(
         &'a self,
         host: &'a HostId,

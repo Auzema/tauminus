@@ -175,6 +175,13 @@ pub trait LinkSource: Send + Sync + 'static {
 
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, LinkFailure>>;
 
+    /// Whether a link of `host` that fails is retried by itself (settings
+    /// group Connections). Read when a connect starts, so a change applies
+    /// to the next connect. Retries by default.
+    fn auto_reconnect(&self, _host: &HostId) -> bool {
+        true
+    }
+
     /// Reads fresh remote state over `connection`. An
     /// unavailable source returns its reason. This operation is read-only
     /// on the host and never replays earlier calls.
@@ -340,6 +347,7 @@ impl HostLinks {
             lease: None,
             probe: Arc::new(Notify::new()),
             ladder: Ladder::default(),
+            retries: true,
             started: Instant::now(),
             random: RandomState::new(),
             last_error: None,
@@ -371,6 +379,9 @@ struct Worker {
     lease: Option<Arc<dyn SshConnection>>,
     probe: Arc<Notify>,
     ladder: Ladder,
+    /// Whether a failure of the connect now running is retried; read when
+    /// it began.
+    retries: bool,
     started: Instant,
     random: RandomState,
     last_error: Option<(u64, String)>,
@@ -514,6 +525,7 @@ impl Worker {
 
     fn begin(&mut self, prompter: Option<Arc<dyn Prompter>>) {
         self.stop(false);
+        self.retries = self.source.auto_reconnect(&self.host);
         self.status.send_replace(LinkStatus::Connecting);
         let source = Arc::clone(&self.source);
         let connections = Arc::clone(&self.connections);
@@ -577,6 +589,16 @@ impl Worker {
         let reason = error.reason;
         let since = self.last_error.as_ref().map_or(wall, |(since, _)| *since);
         self.last_error = Some((since, reason.clone()));
+        if !self.retries {
+            // Retrying by itself is off for this host: stay down, say why,
+            // and wait for Reconnect.
+            self.work = Box::pin(pending());
+            self.status.send_replace(LinkStatus::Unreachable {
+                since_ms: since,
+                reason,
+            });
+            return;
+        }
         let (status, retry) = match self.ladder.failed(now, error.kind, jitter) {
             Retry::Reconnecting { attempt, at_ms } => (
                 LinkStatus::Reconnecting {

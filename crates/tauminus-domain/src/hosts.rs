@@ -991,6 +991,16 @@ impl Inventory {
         })
     }
 
+    /// Whether the host or a group above it says how to reach the server,
+    /// by jump hosts or a route. When none does, the Connections default
+    /// jump host applies. O(d).
+    pub fn sets_path(&self, id: &HostId) -> Result<bool, HostsError> {
+        Ok(self
+            .chain(id)?
+            .iter()
+            .any(|s| s.jumps.is_some() || s.route.is_some()))
+    }
+
     /// The vault identity a host logs in with: its own, or the nearest
     /// group's. O(d).
     pub fn identity(&self, id: &HostId) -> Result<Option<IdentityId>, HostsError> {

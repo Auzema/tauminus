@@ -16,6 +16,7 @@ mod guard;
 mod history;
 mod hosts;
 mod keys;
+pub mod link;
 mod mosh;
 pub mod osc_status;
 mod output;
@@ -66,6 +67,7 @@ pub use hosts::{
     MAX_TAGS, Origin, PROD_TAG, Protocol, Repair, Settings, SnippetId, Tag, TriggerSetId,
 };
 pub use keys::{KeyKind, PublicKeyLine, PublicKeyLineError, install_script, names_another_machine};
+pub use link::LinkSettings;
 pub use mosh::{MOSH_SERVER_SCRIPT, MoshConnect, MoshError, MoshKey};
 pub use output::{OutputBatcher, ReadyBatches};
 pub use password_prompt::{PROMPT_TAIL, PasswordPrompt, last_line, password_prompt};
