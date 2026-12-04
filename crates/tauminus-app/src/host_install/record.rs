@@ -142,20 +142,22 @@ impl HostInstalls {
         true
     }
 
-    /// Updates the run of a host to `phase`. `outcome` and `why` go with the phases that carry
-    /// them. A failed write leaves the older row, which a restart reads as an interrupted run:
-    /// the safer way to be wrong.
+    /// Updates the row of the run `run` to `phase`. `outcome` and `why` go with the phases that
+    /// carry them. A failed write leaves the older row, which a restart reads as an interrupted
+    /// run: the safer way to be wrong.
+    ///
+    /// Only the run's own row is written. The record a slot keeps may be an earlier run's, held
+    /// for a pending check while a later plan never wrote one (it expired, was rejected or was
+    /// cancelled before its first write): such a plan finishes without touching any row.
     pub(super) async fn record(
         &self,
         host: &HostRef,
+        run: &PlanId,
         phase: RunPhase,
         outcome: Option<StoredOutcome>,
         why: Option<Interruption>,
     ) {
-        let Some(record) = locked(&self.slots)
-            .get(host)
-            .and_then(|slot| slot.record.clone())
-        else {
+        let Some(record) = self.own_record(host, run) else {
             return;
         };
         let ended_ms = matches!(phase, RunPhase::Ended | RunPhase::AwaitingCheck)
@@ -172,18 +174,35 @@ impl HostInstalls {
             .await;
     }
 
-    /// A run whose installer is gone but whose host has not been checked: the row stays open and
-    /// the slot remembers why, so the view says the host is unknown until a check.
-    pub(super) async fn record_awaiting(&self, host: &HostRef, why: Interruption) {
+    /// The record the slot keeps, when it is the one of the run `run`.
+    fn own_record(&self, host: &HostRef, run: &PlanId) -> Option<RunRecord> {
+        locked(&self.slots)
+            .get(host)
+            .and_then(|slot| slot.record.clone())
+            .filter(|record| record.id == run.as_str())
+    }
+
+    /// The run `run` was interrupted and its installer is gone, but the host has not been checked:
+    /// the row stays open and the slot remembers why, so the view says the host is unknown until a
+    /// check. A run that wrote no record leaves the pending state of the run before it alone.
+    pub(super) async fn record_awaiting(&self, host: &HostRef, run: &PlanId, why: Interruption) {
         // The installer is confirmed gone now: a check that began sampling before this number may
         // have read tmux while it still ran, so only a later one ends the unknown state.
         let confirmed_at = self.preflight.sampled();
-        if let Some(slot) = locked(&self.slots).get_mut(host) {
+        {
+            let mut slots = locked(&self.slots);
+            let Some(slot) = slots.get_mut(host) else {
+                return;
+            };
+            if slot.record.as_ref().is_none_or(|r| r.id != run.as_str()) {
+                return;
+            }
             slot.awaiting = Some(why);
             slot.confirmed_at = confirmed_at;
         }
         self.record(
             host,
+            run,
             RunPhase::AwaitingCheck,
             Some(StoredOutcome::Interrupted),
             Some(why),
@@ -193,12 +212,17 @@ impl HostInstalls {
 
     /// Closes the row of a run that awaited a check, once.
     async fn close_awaiting(&self, host: &HostRef) {
-        let taken = locked(&self.slots)
-            .get_mut(host)
-            .and_then(|slot| slot.awaiting.take());
-        if taken.is_some() {
+        // The pending state and the record it belongs to are taken together: the run that awaits
+        // a check is the one whose record the slot keeps.
+        let pending = locked(&self.slots).get_mut(host).and_then(|slot| {
+            slot.awaiting
+                .take()
+                .and(slot.record.as_ref().map(|r| PlanId::new(r.id.clone())))
+        });
+        if let Some(run) = pending {
             self.record(
                 host,
+                &run,
                 RunPhase::Ended,
                 Some(StoredOutcome::Interrupted),
                 None,
@@ -262,7 +286,7 @@ impl HostInstalls {
                 slot.committing = false;
             }
             if stored.phase == RunPhase::Running {
-                self.record(&host, RunPhase::Held, None, None).await;
+                self.record(&host, &plan, RunPhase::Held, None, None).await;
             }
             let installs = Arc::clone(self);
             tokio::spawn(async move { installs.watch_held(&host, &plan, held).await });

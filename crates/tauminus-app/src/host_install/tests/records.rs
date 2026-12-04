@@ -456,3 +456,107 @@ async fn dismissing_the_result_never_hides_a_pending_check() {
     r.rescan().await;
     assert!(r.installs.status(&r.web).unknown_since_ms.is_none());
 }
+
+/// What a restart shows of the host after a retry that ended without writing a record of its own:
+/// the earlier interruption, still open, with the time it started.
+async fn still_unknown_after_a_restart(r: &Rig, started: u64, what: &str) {
+    assert_eq!(r.runs.rows().len(), 1, "{what}: no row was added");
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck, "{what}");
+    assert_eq!(
+        r.installs.status(&r.web).unknown_since_ms,
+        Some(started),
+        "{what}"
+    );
+    let after = restarted(r);
+    after.recover().await;
+    let status = after.status(&r.web);
+    assert_eq!(
+        status.unknown_since_ms,
+        Some(started),
+        "{what}: after a restart"
+    );
+    assert_eq!(
+        status.outcome.map(|o| o.outcome),
+        Some(Outcome::Interrupted(Interruption::Cancelled)),
+        "{what}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_that_ends_before_its_first_write_never_closes_the_earlier_interruption() {
+    // An expired plan and a rejected one: neither wrote a record, so neither may write the row of
+    // the run before.
+    type Retry = fn(&Rig);
+    let cases: [(&str, Retry); 2] = [
+        ("expired", |r| {
+            r.clock.0.fetch_add(PLAN_TTL_MS + 1, Ordering::SeqCst);
+        }),
+        ("rejected", |r| {
+            *locked(&r.guard.read) = Ok(GuardRead {
+                label: "web".into(),
+                confirm_name: None,
+                revision: 99,
+            });
+        }),
+    ];
+    for (what, spoil) in cases {
+        let r = rig(FACTS_APT_USER).checked().await;
+        awaiting_a_check(&r).await;
+        let started = r.runs.rows()[0].record.started_ms;
+        r.installs.dismiss(&r.web).unwrap();
+        let plan = r.plan().await.unwrap();
+        spoil(&r);
+        let status = r.run(&plan.id).await.unwrap();
+        // The retry ended, and the earlier interruption is exactly where it was.
+        assert!(status.outcome.is_some(), "{what}");
+        assert!(!status.ready, "{what}");
+        still_unknown_after_a_restart(&r, started, what).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_offer_withdrawn_before_a_claim_leaves_the_earlier_interruption_open() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    let started = r.runs.rows()[0].record.started_ms;
+    r.installs.dismiss(&r.web).unwrap();
+    r.plan().await.unwrap();
+    r.installs.cancel(&r.web).unwrap();
+    still_unknown_after_a_restart(&r, started, "withdrawn offer").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_retry_cancelled_after_its_first_write_carries_the_unknown_state_on_its_own_row() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    r.installs.dismiss(&r.web).unwrap();
+    let plan = r.plan().await.unwrap();
+    // The cancel lands while the claim reads the host: the run has written its row by then, so
+    // that row replaces the older one in the same write and is itself pending.
+    let installs = Arc::clone(&r.installs);
+    let web = r.web.clone();
+    r.host.during_facts(move || {
+        installs.cancel(&web).unwrap();
+    });
+    r.run(&plan.id).await.unwrap();
+    let rows = r.runs.rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.phase != RunPhase::Ended)
+            .count(),
+        1
+    );
+    let open = rows
+        .iter()
+        .find(|row| row.phase != RunPhase::Ended)
+        .unwrap();
+    assert_eq!(open.phase, RunPhase::AwaitingCheck);
+    assert_eq!(open.record.id, plan.id);
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(
+        after.status(&r.web).unknown_since_ms,
+        Some(open.record.started_ms)
+    );
+}

@@ -180,9 +180,13 @@ impl HostInstalls {
                 if finished == Some(Ok(())) {
                     // An interrupted run leaves the host unknown until a check: its row stays
                     // open.
+                    let id = &claimed.plan.id;
                     match interrupted {
-                        Some(why) => self.record_awaiting(host, why).await,
-                        None => self.record(host, RunPhase::Ended, Some(kind), None).await,
+                        Some(why) => self.record_awaiting(host, id, why).await,
+                        None => {
+                            self.record(host, id, RunPhase::Ended, Some(kind), None)
+                                .await;
+                        }
                     }
                 }
                 // A cancel that came in while the last check ran moved the slot to `Stopping`
@@ -474,11 +478,11 @@ impl HostInstalls {
         if gone {
             // The installer is gone, but the host has not been checked: the row stays open.
             let why = self
-                .interruption_of(host)
+                .interruption_of(host, plan)
                 .unwrap_or(Interruption::AppClosed);
-            self.record_awaiting(host, why).await;
+            self.record_awaiting(host, plan, why).await;
         } else {
-            self.record(host, RunPhase::Held, None, None).await;
+            self.record(host, plan, RunPhase::Held, None, None).await;
         }
         // A slot that is gone has nothing to watch.
         if let (false, Some(held)) = (gone, held) {
@@ -489,13 +493,13 @@ impl HostInstalls {
         }
     }
 
-    /// Why the run of a slot that has just ended was interrupted.
-    fn interruption_of(&self, host: &HostRef) -> Option<Interruption> {
+    /// Why the run `plan`, which has just ended in the slot, was interrupted.
+    fn interruption_of(&self, host: &HostRef, plan: &PlanId) -> Option<Interruption> {
         match &locked(&self.slots).get(host)?.phase {
             Phase::Ended {
+                plan: ended,
                 outcome: Outcome::Interrupted(why),
-                ..
-            } => Some(*why),
+            } if ended == plan => Some(*why),
             _ => None,
         }
     }
@@ -593,9 +597,9 @@ impl HostInstalls {
             if self.installer_gone(host, &held).await {
                 self.apply_settled(host, plan, true);
                 let why = self
-                    .interruption_of(host)
+                    .interruption_of(host, plan)
                     .unwrap_or(Interruption::AppClosed);
-                self.record_awaiting(host, why).await;
+                self.record_awaiting(host, plan, why).await;
                 return;
             }
         }
