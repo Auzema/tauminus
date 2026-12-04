@@ -19,10 +19,15 @@ export function windowLayout(windows: number): WindowLayout {
 
 /**
  * The windows a tab shows, in order: all of them for one to four windows,
- * only `active` (or the first when it is gone) under a bar. O(w).
+ * only `active` (or the first when it is gone) under a bar. `forceBar` keeps
+ * the bar for a session whose windows do not all fit as panes. O(w).
  */
-export function shownWindows(windows: readonly number[], active: number | undefined): number[] {
-  if (windowLayout(windows.length) !== "bar") return [...windows];
+export function shownWindows(
+  windows: readonly number[],
+  active: number | undefined,
+  forceBar = false,
+): number[] {
+  if (!forceBar && windowLayout(windows.length) !== "bar") return [...windows];
   const chosen = active !== undefined && windows.includes(active) ? active : windows[0];
   return chosen === undefined ? [] : [chosen];
 }

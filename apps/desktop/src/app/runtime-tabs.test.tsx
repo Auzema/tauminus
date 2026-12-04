@@ -605,6 +605,44 @@ describe("a session of six windows at the pane limit", () => {
     expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("detach"))).toEqual([]);
   });
 
+  it("keeps the bar while the surviving windows cannot all be panes, and shows them all once capacity frees", async () => {
+    const { app, tabId, control, kind, bar } = await atTheLimit();
+    const panesOfTab = () =>
+      paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root);
+    // Two hidden windows close on the host: five windows, still a bar.
+    fakeRuntimeControls.remoteClose(control, 4);
+    await waitFor(() => expect(bar()?.windows).toHaveLength(5));
+    // And one more: four windows, which fit as panes in a roomy workspace.
+    // With no slot free the bar stays, with every surviving window on it.
+    fakeRuntimeControls.remoteClose(control, 5);
+    await waitFor(() => expect(bar()?.windows).toHaveLength(4));
+    await settle();
+    expect(bar()).toBeDefined();
+    expect(panesOfTab()).toHaveLength(1);
+    await waitFor(() => expect(kind()).toBe("running"));
+    // A window of the bar can still be reached.
+    const other = bar()!.windows.find((w) => w.window !== bar()!.active)!.window;
+    app.runtimeTabs.switchWindow(tabId, other);
+    await waitFor(() => expect(bar()?.active).toBe(other));
+    await waitFor(() => expect(kind()).toBe("running"));
+
+    // Capacity frees later: the other tabs close, and all four windows
+    // become panes of the tab, with no bar.
+    for (const tab of app.workspace.getSnapshot().tabs) {
+      if (tab.id !== tabId) app.workspace.closeTab(tab.id);
+    }
+    await waitFor(() => expect(panesOfTab()).toHaveLength(4));
+    expect(bar()).toBeUndefined();
+    await waitFor(() =>
+      expect(panesOfTab().map((p) => app.workspace.terminal(p)?.getStatus().kind)).toEqual([
+        "running",
+        "running",
+        "running",
+        "running",
+      ]),
+    );
+  });
+
   it("shows another window when the displayed one closes on the host", async () => {
     const { app, tabId, control, kind, bar } = await atTheLimit();
     fakeRuntimeControls.remoteClose(control, 0);

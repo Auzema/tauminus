@@ -71,6 +71,11 @@ interface Record {
   ended: boolean;
   /** The pane that is attaching the key again after its link returned. */
   reattaching?: PaneId | undefined;
+  /**
+   * Not every window could be shown as a pane (no slot was free): the tab
+   * keeps one pane under a bar until capacity frees and all of them fit.
+   */
+  degraded?: boolean;
 }
 
 /** `host`, instance and id: the identity of a session. */
@@ -105,6 +110,9 @@ export class RuntimeTabs {
   readonly #byKey = new Map<string, Record>();
   readonly #listeners = new Set<() => void>();
   #bars: RuntimeBars = new Map();
+  #reconciling = false;
+  /** The panes of the workspace when a session was last put in order. */
+  #lastPaneCount = 0;
 
   constructor(host: RuntimeTabsHost) {
     this.#host = host;
@@ -326,9 +334,12 @@ export class RuntimeTabs {
    */
   #reconcile(record: Record, gone?: PaneId): void {
     const { workspace } = this.#host;
-    const want = shownWindows(
+    const outer = this.#reconciling;
+    this.#reconciling = true;
+    let want = shownWindows(
       record.windows.map((w) => w.window),
       record.active,
+      record.degraded === true,
     );
     if (record.windows.length > 0 && record.active === undefined) record.active = want[0];
     const anchor =
@@ -369,13 +380,35 @@ export class RuntimeTabs {
         }
       }
     }
+    // Some window has no slot to be a pane in: the tab keeps a switcher, and
+    // one pane, until capacity frees and all of them fit.
+    const unfilled = want.some(
+      (w) => !record.shown.has(w) && record.windows.some((x) => x.window === w),
+    );
+    if (unfilled && record.degraded !== true && windowLayout(record.windows.length) !== "bar") {
+      record.degraded = true;
+      const [shownFirst] = record.shown.keys();
+      record.active = shownFirst ?? record.active;
+      want = shownWindows(
+        record.windows.map((w) => w.window),
+        record.active,
+        true,
+      );
+    }
     for (const [window, pane] of record.shown) {
       if (want.includes(window)) continue;
       record.shown.delete(window);
       workspace.closePane(pane);
     }
     if (gone && !goneUsed) workspace.closePane(gone);
+    this.#reconciling = outer;
+    if (!outer) this.#lastPaneCount = workspace.paneCount;
     this.#publish();
+  }
+
+  /** Whether a session shows a window bar: too many windows, or too few slots. */
+  #bar(record: Record): boolean {
+    return record.degraded === true || windowLayout(record.windows.length) === "bar";
   }
 
   /**
@@ -427,7 +460,7 @@ export class RuntimeTabs {
     const record = [...this.#byKey.values()].find((r) =>
       [...r.shown.values()].some((pane) => inTab.has(pane)),
     );
-    if (!record || windowLayout(record.windows.length) !== "bar") return;
+    if (!record || !this.#bar(record)) return;
     const view = record.windows.find((w) => w.window === window);
     const was = record.active;
     if (!view || was === undefined || was === window) return;
@@ -509,6 +542,18 @@ export class RuntimeTabs {
         this.#host.client?.detach(control).catch(() => undefined);
       }
     }
+    // Capacity freed: a session that could not show all its windows tries again.
+    const count = workspace.paneCount;
+    if (!this.#reconciling && count < this.#lastPaneCount) {
+      this.#lastPaneCount = count;
+      for (const record of this.#byKey.values()) {
+        if (record.degraded !== true || record.ended) continue;
+        record.degraded = false;
+        this.#reconcile(record);
+      }
+    } else if (!this.#reconciling) {
+      this.#lastPaneCount = count;
+    }
     this.#publish();
   }
 
@@ -516,7 +561,7 @@ export class RuntimeTabs {
     const next = new Map<string, RuntimeBar>();
     const { workspace } = this.#host;
     for (const record of this.#byKey.values()) {
-      if (record.ended || windowLayout(record.windows.length) !== "bar") continue;
+      if (record.ended || !this.#bar(record)) continue;
       const panes = new Set(record.shown.values());
       const tab = workspace
         .getSnapshot()
