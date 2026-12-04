@@ -116,10 +116,15 @@ export function EnvironmentPanel({
 
   // The warning comes from the backend's pending-check state, not from a result being shown: it
   // stays while the host is unknown and goes when a check has read it.
+  const reads = useRef(0);
   const readInterrupted = useCallback(() => {
     if (!installs) return;
+    // Only the newest read applies, whichever host it was for and whenever it answers: a slow
+    // read of another host, or one that began before a check, must not bring a warning back.
+    const mine = ++reads.current;
     installs.status(host).then(
       (status) => {
+        if (mine !== reads.current) return;
         // An interruption on another endpoint is named with that endpoint and does not make this
         // host's own result unknown.
         const elsewhere = status.interrupted.filter((i) => !i.current);

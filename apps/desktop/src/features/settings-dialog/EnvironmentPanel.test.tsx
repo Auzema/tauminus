@@ -136,6 +136,18 @@ function runtimesView(
   };
 }
 
+/** A status that answers when the test says so. */
+function slowStatus() {
+  const slow: { promise: Promise<number | null>; answer: (v: number | null) => void } = {
+    promise: Promise.resolve(null),
+    answer: () => undefined,
+  };
+  slow.promise = new Promise<number | null>((resolve) => {
+    slow.answer = resolve;
+  });
+  return slow;
+}
+
 function withRuntimes(view: InventoryView, installs: InstallClient) {
   const client: PreflightClient = {
     get: () => Promise.resolve(view),
@@ -384,6 +396,71 @@ describe("Terminal group install offer", () => {
       .toBeVisible();
     await page.getByRole("button", { name: "Check environment" }).click();
     await expect.poll(() => page.getByText(/was interrupted/).elements().length).toBe(0);
+  });
+
+  it("does not let a slow read of the host left behind erase the warning of the new one", async () => {
+    // Host A (h1) answers late, saying nothing is pending. By then the scope is host B (h3),
+    // which said an interrupted install is waiting for a check.
+    const installs = new FakeInstalls();
+    const base = await installs.status(null);
+    const slow = slowStatus();
+    const client: InstallClient = {
+      plan: (host, runtime) => installs.plan(host, runtime),
+      run: (host, id, name, on) => installs.run(host, id, name, on),
+      cancel: (host) => installs.cancel(host),
+      dismiss: (host) => installs.dismiss(host),
+      status: (host) =>
+        host === "h1"
+          ? slow.promise.then((unknownSinceMs) => ({ ...base, unknownSinceMs }))
+          : Promise.resolve({ ...base, unknownSinceMs: Date.UTC(2026, 11, 4, 9, 30) }),
+    };
+    const preflight: PreflightClient = {
+      get: () => Promise.resolve(runtimesView("notFound", [])),
+      run: () => Promise.resolve(runtimesView("notFound", [])),
+      setDefaultShell: () => Promise.resolve(runtimesView("notFound", [])),
+    };
+    const shown = (host: string) => (
+      <SettingsDialog
+        client={fakeSettings()}
+        hosts={[...HOSTS, { id: "h3", name: "db-box", ssh: true }]}
+        group="terminal"
+        host={host}
+        preflight={preflight}
+        installs={client}
+        onClose={() => undefined}
+      />
+    );
+    const view = await render(shown("h1"));
+    await view.rerender(shown("h3"));
+    await expect.element(page.getByText(/was interrupted/)).toBeVisible();
+    slow.answer(null);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect.element(page.getByText(/was interrupted/)).toBeVisible();
+  });
+
+  it("does not bring a cleared warning back from a read that began before a check", async () => {
+    // The first read (at mount) is slow and says unknown. A check from the open panel reads
+    // again, fast, and says nothing is pending. The slow answer then arrives.
+    const installs = new FakeInstalls();
+    const base = await installs.status(null);
+    const slow = slowStatus();
+    let reads = 0;
+    const client: InstallClient = {
+      plan: (host, runtime) => installs.plan(host, runtime),
+      run: (host, id, name, on) => installs.run(host, id, name, on),
+      cancel: (host) => installs.cancel(host),
+      dismiss: (host) => installs.dismiss(host),
+      status: () =>
+        reads++ === 0
+          ? slow.promise.then((unknownSinceMs) => ({ ...base, unknownSinceMs }))
+          : Promise.resolve({ ...base, unknownSinceMs: null }),
+    };
+    await withRuntimes(runtimesView("notFound", []), client);
+    await page.getByRole("button", { name: "Check environment" }).click();
+    await expect.poll(() => reads).toBeGreaterThan(1);
+    slow.answer(Date.UTC(2026, 11, 4, 9, 30));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(page.getByText(/was interrupted/).elements()).toHaveLength(0);
   });
 
   it("says nothing of an interruption when no install is held", async () => {
