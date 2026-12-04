@@ -668,3 +668,91 @@ async fn a_retry_that_succeeds_is_ended_by_its_own_fresh_check_and_nothing_is_le
     after.recover().await;
     assert!(after.status(&r.web).unknown_since_ms.is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_check_that_resolves_the_interruption_while_the_retry_rereads_the_host_closes_it_for_good()
+ {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    r.installs.dismiss(&r.web).unwrap();
+    let plan = r.plan().await.unwrap();
+    // The retry is confirmed and is reading the host again when a check reads the runtimes.
+    let gate = Arc::new(Notify::new());
+    *locked(&r.host.facts_gate) = Some(Arc::clone(&gate));
+    let installs = Arc::clone(&r.installs);
+    let events = Arc::clone(&r.events);
+    let web = r.web.clone();
+    let id = plan.id.clone();
+    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    r.host.reading_facts.notified().await;
+    r.rescan().await;
+    // The interruption is resolved: its row is closed, and the slot no longer holds it.
+    assert!(r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended));
+    assert!(r.installs.status(&r.web).unknown_since_ms.is_none());
+    // The retry goes on and succeeds. Nothing of the closed row is written again.
+    *locked(&r.host.facts_gate) = None;
+    gate.notify_one();
+    r.host.on_step(|_| Reply::Exit(0, ""));
+    r.host.set_runtimes(Ok(TMUX_34));
+    run.await.unwrap().unwrap();
+    assert!(
+        r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended),
+        "{:?}",
+        r.runs.rows()
+    );
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
+    assert!(after.status(&r.web).unknown_since_ms.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_on_another_endpoint_does_not_inherit_and_only_a_check_of_the_first_endpoint_ends_it()
+{
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    let original = r.runs.rows()[0].record.started_ms;
+    let old_id = r.runs.rows()[0].record.id.clone();
+    // The saved host now points at another endpoint, and a check of that endpoint is made.
+    let on = |binding: &str| {
+        *locked(&r.leases.binding) = Some(binding.into());
+        *locked(&r.bind.0) = Some(binding.into());
+    };
+    on("b2");
+    r.clock.0.fetch_add(60_000, Ordering::SeqCst);
+    r.preflight
+        .run_with(&r.web, OsFamily::Posix, 9, Some("b2".into()), &*r.host)
+        .await
+        .unwrap();
+    // A check of the other endpoint does not end the interruption of the first.
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
+    r.installs.dismiss(&r.web).unwrap();
+    r.host.on_step(|_| Reply::Exit(0, ""));
+    r.host.set_runtimes(Ok(TMUX_34));
+    let status = r.install().await;
+    assert!(status.ready);
+    // The new run, on the new endpoint, did not inherit: it has its own row, closed, and the
+    // older row is untouched and still pending on its own binding.
+    let rows = r.runs.rows();
+    let old = rows.iter().find(|row| row.record.id == old_id).unwrap();
+    assert_eq!(old.phase, RunPhase::AwaitingCheck);
+    let new = rows.iter().find(|row| row.record.id != old_id).unwrap();
+    assert_eq!(new.record.inherits_since_ms, None);
+    assert_eq!(new.record.binding.as_deref(), Some("b2"));
+    assert_eq!(new.phase, RunPhase::Ended);
+    // The host stays unknown since the original time, also after the new run's own check and a
+    // restart.
+    assert_eq!(r.installs.status(&r.web).unknown_since_ms, Some(original));
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(after.status(&r.web).unknown_since_ms, Some(original));
+    // Back on the first endpoint, a check of it ends the interruption, and then it is gone.
+    on("b1");
+    r.rescan().await;
+    assert!(r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended));
+    // The restarted process is the one that observes checks now.
+    assert!(after.status(&r.web).unknown_since_ms.is_none());
+    let later = restarted(&r);
+    later.recover().await;
+    assert!(later.status(&r.web).unknown_since_ms.is_none());
+}

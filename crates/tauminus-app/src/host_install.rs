@@ -243,19 +243,34 @@ struct Slot {
     committing: bool,
     /// The run as written to the store before its first command, kept for the updates.
     record: Option<RunRecord>,
-    /// The run was interrupted, its installer is gone and no successful check of the host has
-    /// read it since: why, until that check closes the row. It outlives the result being
-    /// dismissed and a Retry, and ends by a qualifying check or by being superseded in the first
-    /// write of the next run.
-    awaiting: Option<Interruption>,
-    /// The check sequence (`Preflight::sampled`) when the installer was confirmed gone. Only a
-    /// check that began sampling after it can end the unknown state: an earlier one may have
-    /// read tmux while the installer still ran. Zero for a run found at start, whose checks
-    /// all begin after that.
-    confirmed_at: u64,
+    /// The interruptions nobody has resolved yet, each with the row that carries it. They
+    /// outlive the result being dismissed and a Retry. An entry leaves only with the closing of
+    /// its row: by a check that qualifies for its binding, or when a run on the same binding
+    /// takes it over in its first write.
+    pending: Vec<Pending>,
     /// A command of the run in the slot may have been sent: the adapter took a step. A run that
     /// ended with this false dispatched nothing, so the host is exactly as unknown as it was.
     sent: bool,
+}
+
+/// An interruption that no check has resolved: the host is unknown on `binding` since `since_ms`.
+/// It belongs to one row, `run`, and to one endpoint: a run on another binding does not inherit it
+/// and a check of another endpoint does not end it.
+#[derive(Debug, Clone)]
+struct Pending {
+    /// The run whose row carries the interruption now.
+    run: String,
+    binding: Binding,
+    /// When the interruption started: the original time, however many retries carried it.
+    since_ms: u64,
+    why: Interruption,
+    /// The check sequence (`Preflight::sampled`) when the installer was confirmed gone. Only a
+    /// check that began sampling after it can end the interruption: an earlier one may have read
+    /// tmux while the installer still ran. `u64::MAX` while the installer may still run (a run
+    /// found at start), which no check reaches. Zero for a run found already gone at start.
+    confirmed_at: u64,
+    /// The row that carries it, as last written.
+    record: RunRecord,
 }
 
 impl Slot {
@@ -268,8 +283,7 @@ impl Slot {
             stop: None,
             committing: false,
             record: None,
-            awaiting: None,
-            confirmed_at: 0,
+            pending: Vec::new(),
             sent: false,
         }
     }
@@ -605,24 +619,13 @@ impl HostInstalls {
             },
             // The time of an interrupted run, while its host is still unknown: held, or gone and
             // waiting for a check.
-            since_ms: slot
-                .record
-                .as_ref()
-                .filter(|_| slot.phase.holds_slot() || slot.awaiting.is_some())
-                .map(|r| r.started_ms),
-            // Unknown while an installer may still run after a stop, or has gone with no check
-            // since. A run that is merely running is not unknown.
-            // The original time when the run inherited an interruption.
-            unknown_since_ms: slot
-                .record
-                .as_ref()
-                .filter(|_| {
-                    matches!(
-                        slot.phase,
-                        Phase::Stopping { .. } | Phase::Unconfirmed { .. }
-                    ) || slot.awaiting.is_some()
-                })
-                .map(|r| r.inherits_since_ms.unwrap_or(r.started_ms)),
+            since_ms: unknown_since(slot).or_else(|| {
+                slot.record
+                    .as_ref()
+                    .filter(|_| slot.phase.holds_slot())
+                    .map(|r| r.started_ms)
+            }),
+            unknown_since_ms: unknown_since(slot),
         }
     }
 
@@ -683,8 +686,9 @@ impl HostInstalls {
         slot.log = Arc::default();
         slot.step = None;
         slot.committing = false;
-        // The record and the pending check of an earlier run stay until this run's first write
-        // supersedes them, so a run that never starts loses nothing.
+        // The slot's record is the run's own, written at its first write. An earlier interruption
+        // lives in `pending` with its own row, so a run that never starts touches nothing of it.
+        slot.record = None;
         let (stop, watcher) = watch::channel(false);
         slot.stop = Some(stop);
         Ok(Claimed {
@@ -738,6 +742,23 @@ fn differs(plan: &InstallPlan, now: &Assessment) -> Option<Difference> {
     } else {
         None
     }
+}
+
+/// Since when the host is unknown: the earliest of the interruptions no check has resolved, and
+/// the run whose installer a stop could not confirm gone. A run that is merely running is not
+/// unknown.
+fn unknown_since(slot: &Slot) -> Option<u64> {
+    let held = slot
+        .record
+        .as_ref()
+        .filter(|_| {
+            matches!(
+                slot.phase,
+                Phase::Stopping { .. } | Phase::Unconfirmed { .. }
+            )
+        })
+        .map(|r| r.inherits_since_ms.unwrap_or(r.started_ms));
+    slot.pending.iter().map(|p| p.since_ms).chain(held).min()
 }
 
 fn plan_view(plan: &InstallPlan) -> PlanView {

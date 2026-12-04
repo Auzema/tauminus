@@ -2657,3 +2657,38 @@ fn a_row_with_a_phase_the_table_does_not_allow_is_never_written() {
         0
     );
 }
+
+#[test]
+fn a_version_6_file_gains_inherits_since_ms_and_keeps_its_install_runs() {
+    let dir = Dir::new("v6-to-v7");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..6]).unwrap();
+        assert_eq!(schema::version(&conn).unwrap(), 6);
+        // A row as version 6 wrote it: no column for the inherited time yet.
+        conn.execute_batch(
+            "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
+                root, started_ms, ended_ms, phase, outcome, why)
+             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+                1700000000500, 'held', 'interrupted', 'cancelled');",
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let store = opened.store;
+    let rows = futures_block(store.open_install_runs()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "old");
+    assert_eq!(rows[0].why.as_deref(), Some("cancelled"));
+    // The old row reads as having inherited nothing, and a new row can carry a time.
+    assert_eq!(rows[0].inherits_since_ms, None);
+    let mut retry = run_row("retry", "running");
+    retry.inherits_since_ms = Some(1_699_999_000_000);
+    futures_block(store.put_install_run(retry.clone())).unwrap();
+    let rows = futures_block(store.open_install_runs()).unwrap();
+    assert!(rows.contains(&retry));
+    drop(store);
+    let conn = Connection::open(dir.db()).unwrap();
+    assert_eq!(schema::version(&conn).unwrap(), 7);
+}

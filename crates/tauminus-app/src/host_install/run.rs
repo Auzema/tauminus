@@ -193,7 +193,12 @@ impl HostInstalls {
                     // A run that inherited an interruption and was not ended by a check that
                     // read the runtimes keeps the host unknown: its row awaits a check, with the
                     // original time. Only a qualifying check ends it, never this run's end.
-                    let pending = locked(&self.slots).get(host).and_then(|slot| slot.awaiting);
+                    let pending = locked(&self.slots).get(host).and_then(|slot| {
+                        slot.pending
+                            .iter()
+                            .find(|p| p.run == id.as_str())
+                            .map(|p| p.why)
+                    });
                     match interrupted.or(pending) {
                         Some(why) => self.record_awaiting(host, id, why).await,
                         None => {

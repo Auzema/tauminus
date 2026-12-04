@@ -68,6 +68,10 @@ struct Host {
     /// `probing` is told: a check that is in the middle of sampling the host.
     probe_gate: Mutex<Option<Arc<Notify>>>,
     probing: Notify,
+    /// While set, the facts read waits for this gate once it has started, and `reading_facts` is
+    /// told: a confirmation in the middle of reading the host again.
+    facts_gate: Mutex<Option<Arc<Notify>>>,
+    reading_facts: Notify,
     /// Runs while the check for a running package manager is answered.
     on_idle: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Runs while the runtimes group of a check is answered.
@@ -94,6 +98,8 @@ impl Host {
             on_idle: Mutex::new(None),
             probe_gate: Mutex::new(None),
             probing: Notify::new(),
+            facts_gate: Mutex::new(None),
+            reading_facts: Notify::new(),
             spawn_first: AtomicBool::new(false),
             confirm_stops: AtomicBool::new(false),
             open_gate: Mutex::new(None),
@@ -214,6 +220,11 @@ impl Host {
         };
         match seen {
             Seen::Facts => {
+                let gate = locked(&self.facts_gate).clone();
+                if let Some(gate) = gate {
+                    self.reading_facts.notify_one();
+                    gate.notified().await;
+                }
                 let hook = locked(&self.on_facts).clone();
                 if let Some(hook) = hook {
                     hook();
