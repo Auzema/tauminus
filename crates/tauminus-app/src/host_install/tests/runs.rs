@@ -272,7 +272,7 @@ async fn cancelling_a_running_install_never_reads_as_success_and_its_late_result
 #[tokio::test]
 async fn a_lost_link_is_interrupted_and_leaves_the_inventory_alone() {
     let r = rig(FACTS_APT_USER).checked().await;
-    let before = locked(&r.store.0).clone();
+    let before = locked(&r.store.inventory).clone();
     r.host.on_step(|w| {
         if w.iter().any(|x| x == "update") {
             Reply::Lost
@@ -288,7 +288,7 @@ async fn a_lost_link_is_interrupted_and_leaves_the_inventory_alone() {
         Outcome::Interrupted(Interruption::LinkLost)
     );
     assert_eq!(r.host.probes_run(), probes, "no check runs on a dead link");
-    assert_eq!(*locked(&r.store.0), before);
+    assert_eq!(*locked(&r.store.inventory), before);
     assert!(
         status
             .outcome
@@ -337,7 +337,7 @@ async fn the_whole_run_has_a_ten_minute_deadline() {
 #[tokio::test]
 async fn an_edit_of_the_host_during_the_install_never_applies_the_result_to_the_new_binding() {
     let r = rig(FACTS_APT_USER).checked().await;
-    let before = locked(&r.store.0).clone();
+    let before = locked(&r.store.inventory).clone();
     let bind = Arc::clone(&r.bind);
     // The saved host is edited while the last command runs.
     r.host.on_step(move |w| {
@@ -354,7 +354,7 @@ async fn an_edit_of_the_host_during_the_install_never_applies_the_result_to_the_
     );
     assert!(!status.ready);
     assert_eq!(
-        *locked(&r.store.0),
+        *locked(&r.store.inventory),
         before,
         "the check for the old binding wrote nothing"
     );
@@ -369,4 +369,79 @@ async fn the_ids_of_plans_are_distinct_and_long() {
         assert_eq!(id.len(), 32);
         assert!(ids.insert(id));
     }
+}
+
+#[tokio::test]
+async fn a_host_marked_production_while_the_facts_are_read_runs_nothing_without_its_name() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let plan = r.plan().await.unwrap();
+    assert_eq!(plan.confirm_name, None);
+    // The policy is edited while the claim reads the host.
+    let guard = Arc::clone(&r.guard);
+    r.host
+        .during_facts(move || *locked(&guard.read) = Ok(guarded(2)));
+    // The unguarded confirmation: no name typed.
+    let status = r.run(&plan.id).await.unwrap();
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Rejected(Difference::GuardPolicy)
+    );
+    assert_eq!(r.host.steps_run().len(), 0);
+    // A new plan now asks for the name, and nothing runs without it.
+    let again = r.plan().await.unwrap();
+    assert_eq!(again.confirm_name.as_deref(), Some("prod-db"));
+    assert_eq!(r.run(&again.id).await.unwrap_err(), Refusal::NameMismatch);
+    assert_eq!(r.host.steps_run().len(), 0);
+}
+
+#[tokio::test]
+async fn a_policy_or_binding_edit_between_two_commands_stops_the_next_one() {
+    for name in ["guard", "binding"] {
+        let r = rig(FACTS_APT_USER).checked().await;
+        let plan = r.plan().await.unwrap();
+        // The edit lands while the first command (the sudo check) runs.
+        let guard = Arc::clone(&r.guard);
+        let bind = Arc::clone(&r.bind);
+        let applied = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&applied);
+        r.host.on_step(move |_| {
+            if !flag.swap(true, Ordering::SeqCst) {
+                if name == "guard" {
+                    *locked(&guard.read) = Ok(guarded(2));
+                } else {
+                    *locked(&bind.0) = Some("b2".into());
+                }
+            }
+            Reply::Exit(0, "")
+        });
+        let status = r.run(&plan.id).await.unwrap();
+        assert_eq!(
+            outcome_of(&status),
+            Outcome::Interrupted(Interruption::PolicyChanged),
+            "{name}"
+        );
+        assert_eq!(
+            r.host.steps_run().len(),
+            1,
+            "{name}: only the first command ran"
+        );
+        assert!(!status.ready);
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_claim_reads_the_host_runs_nothing() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let plan = r.plan().await.unwrap();
+    let installs = Arc::clone(&r.installs);
+    let web = r.web.clone();
+    r.host.during_facts(move || {
+        installs.cancel(&web).unwrap();
+    });
+    let status = r.run(&plan.id).await.unwrap();
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Interrupted(Interruption::Cancelled)
+    );
+    assert_eq!(r.host.steps_run().len(), 0);
 }

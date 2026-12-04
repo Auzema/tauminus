@@ -143,7 +143,8 @@ pub(crate) struct OutcomeView {
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InstallStatusView {
-    /// `idle`, `offered`, `running` or `ended`.
+    /// `idle`, `offered`, `running`, `stopping`, `held` or `ended`. `stopping` and `held` keep the
+    /// host locked for installs.
     phase: String,
     plan: Option<InstallPlanView>,
     step: Option<StepView>,
@@ -152,6 +153,8 @@ pub(crate) struct InstallStatusView {
     /// Sanitized and bounded: the tail of the log.
     log: String,
     log_cut: bool,
+    /// A fixed sentence while the slot is held: the installer is not yet known to be gone.
+    note: Option<String>,
 }
 
 #[derive(Serialize, Type)]
@@ -239,6 +242,8 @@ fn status_view(status: StatusView) -> InstallStatusView {
             PhaseName::Idle => "idle",
             PhaseName::Offered => "offered",
             PhaseName::Running => "running",
+            PhaseName::Stopping => "stopping",
+            PhaseName::Held => "held",
             PhaseName::Ended => "ended",
         }
         .to_owned(),
@@ -251,6 +256,7 @@ fn status_view(status: StatusView) -> InstallStatusView {
         ready: status.ready,
         log: status.log,
         log_cut: status.log_cut,
+        note: status.note.map(str::to_owned),
     }
 }
 

@@ -1,0 +1,503 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The run of an approved plan: the claim, the checks right before each command, the commands,
+//! the stop, and the one place that decides what a finished run publishes.
+//!
+//! Check then act. Each value a decision rests on is read by the function that acts on it, in the
+//! same step as the act, and handed to a pure function that decides:
+//!
+//! | Value | Read | Acted on |
+//! |---|---|---|
+//! | the claim | `claim`, under the slot lock | the lock holds it until the phase changes |
+//! | guard, binding, claim | [`HostInstalls::gate`], right before each command | [`decide_dispatch`] |
+//! | facts, inventory, plan text | `assess` at the claim | [`differs`] before the first command |
+//! | publish or not | inside the writer lock of the probe | [`publication`] |
+//!
+//! The publication rule is [`publication`]: the inventory is stored only for a run whose commands
+//! all exited 0 and whose fresh probe found a valid tmux version, and only while the run is still
+//! claimed. No other code path stores an install's inventory.
+
+use super::*;
+use crate::ports::Run;
+
+/// How long one confirmation that a stopped installer is gone may take, all attempts together.
+pub(super) const CONFIRM_BOUND: Duration = Duration::from_secs(60);
+/// The wait between two checks while confirming.
+const CONFIRM_EVERY: Duration = Duration::from_secs(2);
+/// The wait between two checks of the watcher of a held slot.
+const WATCH_EVERY: Duration = Duration::from_secs(10);
+/// One check that no package manager runs.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What a finished run publishes and shows. The one place the rule lives.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Publication {
+    pub(super) outcome: Outcome,
+    /// Whether the fresh inventory is stored: only after a verified success.
+    pub(super) publish: bool,
+}
+
+/// The publication rule. `failure` is the first command that did not exit 0 (or could not
+/// start), `None` when every command exited 0. The inventory is stored only when every command
+/// exited 0 and the fresh probe found a valid version of tmux. A failure is never published,
+/// even when the probe finds a working tmux: the probe is shown in the log for diagnosis only.
+pub(super) fn publication(
+    failure: Option<(FailCause, Option<i32>)>,
+    probe: &Verified,
+) -> Publication {
+    if let Some((cause, exit)) = failure {
+        return Publication {
+            outcome: Outcome::Failed { cause, exit },
+            publish: false,
+        };
+    }
+    match probe {
+        Verified::Current(version) => Publication {
+            outcome: Outcome::Succeeded {
+                version: version.clone(),
+            },
+            publish: true,
+        },
+        Verified::TooOld(version) => Publication {
+            outcome: Outcome::TooOld {
+                version: version.clone(),
+            },
+            publish: true,
+        },
+        Verified::Missing => Publication {
+            outcome: Outcome::Failed {
+                cause: FailCause::NotFoundAfter,
+                exit: Some(0),
+            },
+            publish: false,
+        },
+        Verified::Unknown => Publication {
+            outcome: Outcome::CheckFailed,
+            publish: false,
+        },
+    }
+}
+
+/// What the check right before a command decides.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Gate {
+    Go,
+    Rejected(Difference),
+    /// The run is no longer claimed: it was stopped.
+    Stop,
+}
+
+/// Decides whether the command may be sent, from values read just now.
+pub(super) fn decide_dispatch(
+    plan: &InstallPlan,
+    guard: Option<&GuardRead>,
+    binding_current: bool,
+    claimed: bool,
+) -> Gate {
+    if !claimed {
+        return Gate::Stop;
+    }
+    let Some(guard) = guard else {
+        return Gate::Rejected(Difference::Host);
+    };
+    if !binding_current {
+        Gate::Rejected(Difference::Binding)
+    } else if *guard != plan.guard {
+        Gate::Rejected(Difference::GuardPolicy)
+    } else {
+        Gate::Go
+    }
+}
+
+/// How a run ended, before the slot learns of it.
+pub(super) enum Ending {
+    /// No command is alive: the slot takes this outcome.
+    Done(Outcome),
+    /// A command may be alive. `why` is `None` when a cancel already moved the slot to
+    /// `Stopping`. `adapter_confirmed` is true when the adapter knows everything is gone.
+    Stopped {
+        why: Option<Interruption>,
+        adapter_confirmed: bool,
+    },
+}
+
+impl HostInstalls {
+    /// Runs an approved plan: one claim, a recompute, the commands, a fresh check. Returns the
+    /// slot as it stands afterwards. A refusal before the claim runs nothing and changes nothing.
+    pub async fn run(
+        self: &Arc<Self>,
+        host: &HostRef,
+        plan_id: &str,
+        typed: Option<&str>,
+        events: &dyn InstallEvents,
+    ) -> Result<StatusView, Refusal> {
+        let claimed = self.claim(host, plan_id, typed)?;
+        let ending = if self.clock.unix_ms() > claimed.plan.built_ms + PLAN_TTL_MS {
+            Ending::Done(Outcome::Rejected(Difference::Expired))
+        } else {
+            self.execute(host, &claimed, events).await
+        };
+        match ending {
+            Ending::Done(outcome) => {
+                let finished = {
+                    let mut slots = locked(&self.slots);
+                    slots.get_mut(host).map(|slot| {
+                        let result = slot.phase.apply(Event::Finish {
+                            plan: claimed.plan.id.clone(),
+                            binding: claimed.plan.binding.clone(),
+                            outcome,
+                        });
+                        slot.stop = None;
+                        slot.committing = false;
+                        result
+                    })
+                };
+                // A cancel that came in while the last check ran moved the slot to `Stopping`
+                // with no command alive: settle it at once.
+                if finished == Some(Err(Refusal::PlanGone))
+                    && self.is_stopping(host, &claimed.plan.id)
+                {
+                    self.settle(host, &claimed.plan.id, None, true).await;
+                }
+            }
+            Ending::Stopped {
+                why,
+                adapter_confirmed,
+            } => {
+                self.settle(host, &claimed.plan.id, why, adapter_confirmed)
+                    .await;
+            }
+        }
+        Ok(self.status(host))
+    }
+
+    fn is_stopping(&self, host: &HostRef, plan: &PlanId) -> bool {
+        locked(&self.slots)
+            .get(host)
+            .is_some_and(|slot| matches!(&slot.phase, Phase::Stopping { plan: p, .. } if p == plan))
+    }
+
+    /// Whether the run still holds its claim: the phase is `Running` for this plan.
+    fn is_claimed(&self, host: &HostRef, plan: &PlanId) -> bool {
+        locked(&self.slots)
+            .get(host)
+            .is_some_and(|slot| matches!(&slot.phase, Phase::Running { plan: p, .. } if p == plan))
+    }
+
+    /// The checks right before a command is sent, read now and decided by [`decide_dispatch`].
+    /// The claim is read last and under the slot lock; the command is sent by the caller in the
+    /// next statement, with no await between.
+    async fn gate(&self, host: &HostRef, plan: &InstallPlan) -> Gate {
+        let guard = self.read_guard(host).await.ok();
+        let binding_current = self
+            .preflight
+            .binding_is_current(host, plan.binding.as_deref())
+            .await;
+        let claimed = self.is_claimed(host, &plan.id);
+        decide_dispatch(plan, guard.as_ref(), binding_current, claimed)
+    }
+
+    async fn execute(
+        self: &Arc<Self>,
+        host: &HostRef,
+        claimed: &Claimed,
+        events: &dyn InstallEvents,
+    ) -> Ending {
+        let plan = &claimed.plan;
+        let Ok(lease) = self.leases.lease(host).await else {
+            return Ending::Done(Outcome::Rejected(Difference::Link));
+        };
+        if lease.binding != plan.binding {
+            return Ending::Done(Outcome::Rejected(Difference::Binding));
+        }
+        // Everything the approval stood on, read again. Any difference stops before a command.
+        match self.assess(host, plan.runtime, &lease).await {
+            Ok(now) => {
+                if let Some(difference) = differs(plan, &now) {
+                    return Ending::Done(Outcome::Rejected(difference));
+                }
+            }
+            Err(_) => return Ending::Done(Outcome::Rejected(Difference::Host)),
+        }
+        let deadline = tokio::time::Instant::now() + RUN_DEADLINE;
+        let total = plan.steps.len();
+        let ring = &claimed.log;
+        let sink = |bytes: &[u8]| {
+            let lines = locked(ring).push(bytes);
+            for line in lines {
+                events.log(&line);
+            }
+        };
+        // A program started through `sudo` is never killed: it is asked to end and the kill is
+        // left to nobody, because a killed `sudo` cannot pass the request on.
+        let escalate = plan.privilege == Privilege::Root;
+        let mut failure = None;
+        for (index, step) in plan.steps.iter().enumerate() {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ending::Stopped {
+                    why: Some(Interruption::Deadline),
+                    adapter_confirmed: index == 0,
+                };
+            }
+            match self.gate(host, plan).await {
+                Gate::Go => {}
+                Gate::Stop => {
+                    return Ending::Stopped {
+                        why: None,
+                        adapter_confirmed: true,
+                    };
+                }
+                Gate::Rejected(difference) => {
+                    return Ending::Done(if index == 0 {
+                        Outcome::Rejected(difference)
+                    } else {
+                        Outcome::Interrupted(Interruption::PolicyChanged)
+                    });
+                }
+            }
+            let text = display(step);
+            self.set_step(host, index + 1, total);
+            events.step(index + 1, total, &text);
+            let header = locked(ring).note(&format!("$ {text}"));
+            events.log(&header);
+            let called = tokio::time::timeout_at(
+                deadline,
+                lease.exec.run_stoppable(
+                    host,
+                    request(step, remaining),
+                    &sink,
+                    claimed.stopped.clone(),
+                    escalate,
+                ),
+            )
+            .await;
+            if let Some(line) = locked(ring).finish() {
+                events.log(&line);
+            }
+            match after_call(step, called) {
+                Step::Next => {}
+                Step::Failed(why) => {
+                    failure = Some(why);
+                    break;
+                }
+                Step::End(ending) => return ending,
+            }
+        }
+        Ending::Done(self.conclude(host, claimed, &lease, failure, events).await)
+    }
+
+    fn set_step(&self, host: &HostRef, index: usize, total: usize) {
+        if let Some(slot) = locked(&self.slots).get_mut(host) {
+            slot.step = Some((index, total));
+        }
+    }
+
+    /// The fresh probe and what the run publishes. The probe, the decision of [`publication`]
+    /// and the write are one step under the writer lock of the inventory. The decision also
+    /// takes the claim, under the slot lock, and marks the run as committing, so a cancel that
+    /// comes after it is refused and one that came before it stops the write.
+    async fn conclude(
+        &self,
+        host: &HostRef,
+        claimed: &Claimed,
+        lease: &InstallLease,
+        failure: Option<(FailCause, Option<i32>)>,
+        events: &dyn InstallEvents,
+    ) -> Outcome {
+        let plan = &claimed.plan;
+        let decide = |inventory: &HostInventory| {
+            let decided = publication(failure, &verdict(inventory));
+            if !decided.publish {
+                return false;
+            }
+            let mut slots = locked(&self.slots);
+            match slots.get_mut(host) {
+                Some(slot) if matches!(&slot.phase, Phase::Running { plan: p, .. } if *p == plan.id) =>
+                {
+                    slot.committing = true;
+                    true
+                }
+                _ => false,
+            }
+        };
+        let checked = self
+            .preflight
+            .run_gated(
+                host,
+                lease.family,
+                i64::try_from(self.clock.unix_ms()).unwrap_or(i64::MAX),
+                plan.binding.clone(),
+                &*lease.exec,
+                &decide,
+            )
+            .await;
+        let inventory = match checked {
+            Ok((inventory, _)) => inventory,
+            Err(_)
+                if !self
+                    .preflight
+                    .binding_is_current(host, plan.binding.as_deref())
+                    .await =>
+            {
+                return Outcome::Interrupted(Interruption::HostChanged);
+            }
+            Err(_) => {
+                return failure.map_or(Outcome::CheckFailed, |(cause, exit)| Outcome::Failed {
+                    cause,
+                    exit,
+                });
+            }
+        };
+        let decided = publication(failure, &verdict(&inventory));
+        if !decided.publish {
+            // Diagnosis only: what the fresh probe saw is in the log, and nothing is stored.
+            let line = locked(&claimed.log).note(diagnosis(&verdict(&inventory)));
+            events.log(&line);
+        }
+        decided.outcome
+    }
+
+    /// Ends a run whose command may still be alive: asks the slot to hold, confirms the
+    /// installer gone (the adapter's word, or a fresh check of the host), and frees the slot
+    /// only on a confirmation. Without one the slot stays held and a watcher keeps checking.
+    async fn settle(
+        self: &Arc<Self>,
+        host: &HostRef,
+        plan: &PlanId,
+        why: Option<Interruption>,
+        adapter_confirmed: bool,
+    ) {
+        if let Some(why) = why
+            && let Some(slot) = locked(&self.slots).get_mut(host)
+        {
+            let _ = slot.phase.apply(Event::Stop {
+                plan: plan.clone(),
+                why,
+            });
+        }
+        let gone = adapter_confirmed || self.confirm_gone(host).await;
+        self.apply_settled(host, plan, gone);
+        if !gone {
+            let installs = Arc::clone(self);
+            let host = host.clone();
+            let plan = plan.clone();
+            tokio::spawn(async move { installs.watch_held(&host, &plan).await });
+        }
+    }
+
+    fn apply_settled(&self, host: &HostRef, plan: &PlanId, confirmed: bool) {
+        if let Some(slot) = locked(&self.slots).get_mut(host) {
+            let _ = slot.phase.apply(Event::Settled {
+                plan: plan.clone(),
+                confirmed,
+            });
+            if !slot.phase.holds_slot() {
+                slot.stop = None;
+                slot.committing = false;
+            }
+        }
+    }
+
+    /// One check that no package manager is running on the host, through a fresh lease.
+    async fn installer_gone(&self, host: &HostRef) -> bool {
+        let Ok(lease) = self.leases.lease(host).await else {
+            return false;
+        };
+        let mut idle = crate::ports::ExecRequest::new(vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            facts::idle_script(),
+        ]);
+        idle.max_output = 64;
+        idle.timeout = IDLE_TIMEOUT;
+        idle.live_only = true;
+        match tokio::time::timeout(IDLE_TIMEOUT, lease.exec.run(host, idle)).await {
+            Ok(Ok(output)) if output.code == Some(0) && !output.truncated => {
+                facts::parse_idle(&output.stdout) == Some(true)
+            }
+            _ => false,
+        }
+    }
+
+    async fn confirm_gone(&self, host: &HostRef) -> bool {
+        let until = tokio::time::Instant::now() + CONFIRM_BOUND;
+        loop {
+            if self.installer_gone(host).await {
+                return true;
+            }
+            if tokio::time::Instant::now() + CONFIRM_EVERY > until {
+                return false;
+            }
+            tokio::time::sleep(CONFIRM_EVERY).await;
+        }
+    }
+
+    /// Keeps checking a held slot until the installer is gone. It ends with the app: a restart
+    /// starts with no held slot, which is the other way out.
+    async fn watch_held(&self, host: &HostRef, plan: &PlanId) {
+        loop {
+            tokio::time::sleep(WATCH_EVERY).await;
+            let held = locked(&self.slots).get(host).is_some_and(
+                |slot| matches!(&slot.phase, Phase::Unconfirmed { plan: p, .. } if p == plan),
+            );
+            if !held {
+                return;
+            }
+            if self.installer_gone(host).await {
+                self.apply_settled(host, plan, true);
+                return;
+            }
+        }
+    }
+}
+
+/// What one command's result means for the run.
+enum Step {
+    Next,
+    Failed((FailCause, Option<i32>)),
+    End(Ending),
+}
+
+fn stopped(why: Option<Interruption>, adapter_confirmed: bool) -> Step {
+    Step::End(Ending::Stopped {
+        why,
+        adapter_confirmed,
+    })
+}
+
+/// Reads the result of a command: a clean exit goes on, another exit or a program that could
+/// not start fails the run, and anything that may have left the command alive ends it as
+/// stopped, to be confirmed.
+fn after_call(
+    step: &commands::Step,
+    called: Result<Result<Run, ExecError>, tokio::time::error::Elapsed>,
+) -> Step {
+    match called {
+        Err(_) | Ok(Err(ExecError::TimedOut)) => stopped(Some(Interruption::Deadline), false),
+        Ok(Err(ExecError::Unreachable(_))) => stopped(Some(Interruption::LinkLost), false),
+        Ok(Ok(Run::Stopped { confirmed })) => stopped(None, confirmed),
+        Ok(Err(ExecError::Spawn(_))) => Step::Failed((FailCause::CommandFailed, None)),
+        Ok(Ok(Run::Finished(output))) if output.code == Some(0) => Step::Next,
+        Ok(Ok(Run::Finished(output))) => {
+            let cause = if step.role == StepRole::SudoCheck {
+                FailCause::NeedsRoot
+            } else {
+                FailCause::CommandFailed
+            };
+            Step::Failed((cause, output.code))
+        }
+    }
+}
+
+/// The fixed line the log gets for what the probe saw after a run that was not published.
+fn diagnosis(probe: &Verified) -> &'static str {
+    match probe {
+        Verified::Current(_) | Verified::TooOld(_) => {
+            "The check after this run found a usable tmux. The result was not saved because the install did not finish cleanly."
+        }
+        Verified::Missing => "The check after this run found no tmux.",
+        Verified::Unknown => "The check after this run could not read the host.",
+    }
+}

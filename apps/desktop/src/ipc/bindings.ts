@@ -1374,7 +1374,10 @@ export type InstallPlanView = {
 };
 
 export type InstallStatusView = {
-	/**  `idle`, `offered`, `running` or `ended`. */
+	/**
+	 *  `idle`, `offered`, `running`, `stopping`, `held` or `ended`. `stopping` and `held` keep the
+	 *  host locked for installs.
+	 */
 	phase: string,
 	plan: InstallPlanView | null,
 	step: StepView | null,
@@ -1383,6 +1386,8 @@ export type InstallStatusView = {
 	/**  Sanitized and bounded: the tail of the log. */
 	log: string,
 	logCut: boolean,
+	/**  A fixed sentence while the slot is held: the installer is not yet known to be gone. */
+	note: string | null,
 };
 
 export type InventoryView = {

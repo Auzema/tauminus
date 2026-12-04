@@ -18,8 +18,11 @@
 //!    run that was cancelled) leaves the phase as it is.
 //! 4. Success is reachable only through `Finish` with [`Outcome::Succeeded`] from `Running`.
 //!    A cancel, a refusal, a rejection or a stale event never produces it.
-//! 5. `Cancel` of a running install ends it as interrupted. It never reads as success and
-//!    never as a failure of the package manager.
+//! 5. `Cancel` of a running install, a deadline and a lost link move it to `Stopping`. The slot
+//!    stays held there: no offer, no claim, no second install on the host. `Settled` with
+//!    `confirmed` (the installer is gone) ends it as interrupted. Without confirmation it
+//!    becomes `Unconfirmed`, which holds the slot as well, until a later `Settled` confirms or
+//!    the app restarts. Nothing reads as success or frees the slot while a child may be alive.
 //! 6. A phase other than `Ended` with `Succeeded` is never ready: [`Phase::is_ready`].
 
 use std::fmt;
@@ -172,6 +175,10 @@ pub enum Refusal {
     NameMismatch,
     /// Nothing to cancel.
     NothingToCancel,
+    /// The install is stopping or its stop is unconfirmed: the slot is held.
+    Stopping,
+    /// The install is writing its result and can no longer be cancelled.
+    Finishing,
     /// The result is not ready to dismiss.
     NotEnded,
 }
@@ -197,6 +204,8 @@ impl Refusal {
             Self::GuardUnavailable => "guard-unavailable",
             Self::NameMismatch => "name-mismatch",
             Self::NothingToCancel => "nothing-to-cancel",
+            Self::Stopping => "stopping",
+            Self::Finishing => "finishing",
             Self::NotEnded => "not-ended",
         }
     }
@@ -227,6 +236,10 @@ impl Refusal {
             Self::GuardUnavailable => "The guard of this host could not be read, so nothing runs.",
             Self::NameMismatch => "The typed name does not match the host.",
             Self::NothingToCancel => "No install is running on this host.",
+            Self::Stopping => {
+                "The install is stopping. This host stays locked for installs until the installer is confirmed gone."
+            }
+            Self::Finishing => "The install is finishing and can no longer be cancelled.",
             Self::NotEnded => "The install has not ended.",
         }
     }
@@ -308,6 +321,8 @@ pub enum Interruption {
     Deadline,
     Cancelled,
     HostChanged,
+    /// The guard of the host or its binding changed between two commands of the plan.
+    PolicyChanged,
 }
 
 impl Interruption {
@@ -318,6 +333,9 @@ impl Interruption {
             Self::Deadline => "The install did not finish in 10 minutes.",
             Self::Cancelled => "The install was cancelled.",
             Self::HostChanged => "The saved host changed during the install.",
+            Self::PolicyChanged => {
+                "The guard of the host changed during the install. The commands after that point did not run."
+            }
         }
     }
 }
@@ -386,9 +404,31 @@ pub type Binding = Option<String>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     Idle,
-    Offered { plan: PlanId, binding: Binding },
-    Running { plan: PlanId, binding: Binding },
-    Ended { plan: PlanId, outcome: Outcome },
+    Offered {
+        plan: PlanId,
+        binding: Binding,
+    },
+    Running {
+        plan: PlanId,
+        binding: Binding,
+    },
+    /// A stop was asked and the installer is not yet known to be gone. The slot is held.
+    Stopping {
+        plan: PlanId,
+        binding: Binding,
+        why: Interruption,
+    },
+    /// The stop was not confirmed within its bound. The slot stays held until a later
+    /// confirmation or an app restart.
+    Unconfirmed {
+        plan: PlanId,
+        binding: Binding,
+        why: Interruption,
+    },
+    Ended {
+        plan: PlanId,
+        outcome: Outcome,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,6 +446,16 @@ pub enum Event {
         binding: Binding,
         outcome: Outcome,
     },
+    /// The run must end without a result: its deadline passed or its link was lost.
+    Stop {
+        plan: PlanId,
+        why: Interruption,
+    },
+    /// The stop was checked. `confirmed` is true when the installer is known to be gone.
+    Settled {
+        plan: PlanId,
+        confirmed: bool,
+    },
     Cancel,
     Dismiss,
 }
@@ -415,7 +465,7 @@ impl Phase {
     /// a changed binding ends the offered plan as rejected: a claimed plan is never reopened.
     pub fn apply(&mut self, event: Event) -> Result<(), Refusal> {
         match (&*self, event) {
-            (Self::Running { .. }, Event::Offer { .. }) => Err(Refusal::InProgress),
+            (phase, Event::Offer { .. }) if phase.holds_slot() => Err(Refusal::InProgress),
             (_, Event::Offer { plan, binding }) => {
                 *self = Self::Offered { plan, binding };
                 Ok(())
@@ -438,8 +488,8 @@ impl Phase {
                     Err(Refusal::HostChanged)
                 }
             }
-            (Self::Running { plan: running, .. }, Event::Claim { plan, .. })
-                if *running != plan =>
+            (phase, Event::Claim { plan, .. })
+                if phase.holds_slot() && phase.plan() != Some(&plan) =>
             {
                 Err(Refusal::InProgress)
             }
@@ -457,14 +507,55 @@ impl Phase {
                 *self = Self::Ended { plan, outcome };
                 Ok(())
             }
-            (_, Event::Claim { .. } | Event::Finish { .. }) => Err(Refusal::PlanGone),
-            (Self::Running { plan, .. }, Event::Cancel) => {
-                *self = Self::Ended {
-                    plan: plan.clone(),
-                    outcome: Outcome::Interrupted(Interruption::Cancelled),
+            (Self::Running { plan, binding }, Event::Stop { plan: stopped, why })
+                if *plan == stopped =>
+            {
+                *self = Self::Stopping {
+                    plan: stopped,
+                    binding: binding.clone(),
+                    why,
                 };
                 Ok(())
             }
+            (Self::Running { plan, binding }, Event::Cancel) => {
+                *self = Self::Stopping {
+                    plan: plan.clone(),
+                    binding: binding.clone(),
+                    why: Interruption::Cancelled,
+                };
+                Ok(())
+            }
+            (
+                Self::Stopping { plan, why, binding } | Self::Unconfirmed { plan, why, binding },
+                Event::Settled {
+                    plan: settled,
+                    confirmed,
+                },
+            ) if *plan == settled => {
+                *self = if confirmed {
+                    Self::Ended {
+                        plan: settled,
+                        outcome: Outcome::Interrupted(*why),
+                    }
+                } else {
+                    Self::Unconfirmed {
+                        plan: settled,
+                        binding: binding.clone(),
+                        why: *why,
+                    }
+                };
+                Ok(())
+            }
+            (Self::Stopping { .. } | Self::Unconfirmed { .. }, Event::Cancel) => {
+                Err(Refusal::Stopping)
+            }
+            (
+                _,
+                Event::Claim { .. }
+                | Event::Finish { .. }
+                | Event::Stop { .. }
+                | Event::Settled { .. },
+            ) => Err(Refusal::PlanGone),
             (Self::Offered { .. }, Event::Cancel) | (Self::Ended { .. }, Event::Dismiss) => {
                 *self = Self::Idle;
                 Ok(())
@@ -489,6 +580,24 @@ impl Phase {
     #[must_use]
     pub const fn is_running(&self) -> bool {
         matches!(self, Self::Running { .. })
+    }
+
+    /// Whether a command of this plan may still be alive on the host: the slot is held.
+    #[must_use]
+    pub const fn holds_slot(&self) -> bool {
+        matches!(
+            self,
+            Self::Running { .. } | Self::Stopping { .. } | Self::Unconfirmed { .. }
+        )
+    }
+
+    fn plan(&self) -> Option<&PlanId> {
+        match self {
+            Self::Running { plan, .. }
+            | Self::Stopping { plan, .. }
+            | Self::Unconfirmed { plan, .. } => Some(plan),
+            _ => None,
+        }
     }
 }
 

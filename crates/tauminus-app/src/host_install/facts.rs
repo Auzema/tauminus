@@ -234,9 +234,14 @@ pub(super) enum Privilege {
 /// The method for `runtime` on a host with `facts`, or why there is none. Pure. The order is
 /// the order of the refusal table of ADR 0043: nothing is offered next to a tmux that is
 /// already there, and no second manager is guessed.
+///
+/// A packaged tmux on the host that the inventory does not list (`known` false) does not refuse
+/// the plan: it may be a half-installed package that an earlier run left, and the same install
+/// command completes it. A tmux the inventory lists, or any copy no manager owns, refuses it.
 pub(super) fn decide(
     facts: &HostFacts,
     runtime: InstallRuntime,
+    known: bool,
 ) -> Result<(PackageManager, String, Privilege), Refusal> {
     if runtime == InstallRuntime::HerdrCore {
         return Err(Refusal::HerdrUnsupported);
@@ -244,7 +249,7 @@ pub(super) fn decide(
     if facts.tmux.iter().any(|t| !t.owned) {
         return Err(Refusal::ManagedOutside);
     }
-    if !facts.tmux.is_empty() {
+    if !facts.tmux.is_empty() && known {
         return Err(Refusal::AlreadyInstalled);
     }
     let (manager, path) = pick_manager(facts)?;
@@ -309,6 +314,30 @@ pub(super) fn manual_for(facts: &HostFacts) -> Option<&'static str> {
         .map(|(manager, _)| manager.manual())
 }
 
+/// The read-only check that no package manager is running, used to confirm that a stopped
+/// install is gone. Process names are matched whole, by name only, and nothing is signalled.
+pub(super) fn idle_script() -> String {
+    let mut names: Vec<&str> = PackageManager::ALL.iter().map(|m| m.program()).collect();
+    names.extend(["apt", "dpkg", "rpm"]);
+    format!(
+        r"export LC_ALL=C
+if ! ps -A -o comm= >/dev/null 2>&1; then echo unknown; exit 0; fi
+if ps -A -o comm= 2>/dev/null | awk -F/ '{{print $NF}}' | grep -q -x -E '{}'; then echo busy; else echo idle; fi
+",
+        names.join("|")
+    )
+}
+
+/// `Some(true)` when no package manager runs, `Some(false)` when one does, `None` when the
+/// answer is not one of the three words.
+pub(super) fn parse_idle(bytes: &[u8]) -> Option<bool> {
+    match std::str::from_utf8(bytes).ok()?.trim() {
+        "idle" => Some(true),
+        "busy" => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +357,18 @@ mod tests {
             homebrew: false,
             sudo,
             tmux: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_idle_check_names_only_managers_and_signals_nothing() {
+        let text = idle_script();
+        assert!(!text.contains("kill") && !text.contains("sudo"));
+        assert!(text.contains("apt-get|dnf|yum"));
+        assert_eq!(parse_idle(b"idle\n"), Some(true));
+        assert_eq!(parse_idle(b"busy\n"), Some(false));
+        for odd in ["unknown\n", "", "idle busy", "\u{1b}idle"] {
+            assert_eq!(parse_idle(odd.as_bytes()), None, "{odd:?}");
         }
     }
 
@@ -475,7 +516,7 @@ mod tests {
             ),
         ];
         for (host, expected) in table {
-            let got = decide(&host, InstallRuntime::Tmux).map(|(m, _, p)| (m, p));
+            let got = decide(&host, InstallRuntime::Tmux, false).map(|(m, _, p)| (m, p));
             assert_eq!(got, expected, "{host:?}");
         }
     }
@@ -485,13 +526,13 @@ mod tests {
         let mut host = facts(Os::Darwin, 501, Sudo::NeedsPassword, &[]);
         host.homebrew = true;
         assert_eq!(
-            decide(&host, InstallRuntime::Tmux).unwrap_err(),
+            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
             Refusal::HomebrewNotOffered
         );
         host.managers
             .push((PackageManager::Port, "/opt/local/bin/port".into()));
         assert_eq!(
-            decide(&host, InstallRuntime::Tmux).unwrap_err(),
+            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
             Refusal::AmbiguousManager
         );
     }
@@ -509,21 +550,23 @@ mod tests {
             owned: false,
         });
         assert_eq!(
-            decide(&host, InstallRuntime::Tmux).unwrap_err(),
+            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
             Refusal::ManagedOutside
         );
         host.tmux[0].owned = true;
         assert_eq!(
-            decide(&host, InstallRuntime::Tmux).unwrap_err(),
+            decide(&host, InstallRuntime::Tmux, true).unwrap_err(),
             Refusal::AlreadyInstalled
         );
+        // A packaged tmux the inventory does not list is a half-installed package to complete.
+        assert!(decide(&host, InstallRuntime::Tmux, false).is_ok());
         // One manual copy among packaged ones still counts as manual.
         host.tmux.push(TmuxCopy {
             path: "/usr/local/bin/tmux".into(),
             owned: false,
         });
         assert_eq!(
-            decide(&host, InstallRuntime::Tmux).unwrap_err(),
+            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
             Refusal::ManagedOutside
         );
     }
@@ -537,7 +580,7 @@ mod tests {
             &[(PackageManager::Apt, "/usr/bin/apt-get")],
         );
         assert_eq!(
-            decide(&host, InstallRuntime::HerdrCore).unwrap_err(),
+            decide(&host, InstallRuntime::HerdrCore, false).unwrap_err(),
             Refusal::HerdrUnsupported
         );
     }

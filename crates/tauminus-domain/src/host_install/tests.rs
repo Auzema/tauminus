@@ -55,6 +55,20 @@ fn alphabet() -> Vec<Event> {
     });
     events.push(Event::Cancel);
     events.push(Event::Dismiss);
+    for confirmed in [true, false] {
+        events.push(Event::Settled {
+            plan: plan(1),
+            confirmed,
+        });
+    }
+    events.push(Event::Settled {
+        plan: plan(2),
+        confirmed: true,
+    });
+    events.push(Event::Stop {
+        plan: plan(1),
+        why: Interruption::LinkLost,
+    });
     events
 }
 
@@ -128,15 +142,52 @@ fn check_step(before: &Phase, event: &Event, result: Result<(), Refusal>, after:
             assert_eq!(before, after, "{event:?} failed but changed the phase");
         }
     }
-    // Invariant 5: cancelling a running install ends it interrupted.
+    // Invariant 5: cancelling a running install holds the slot until it is settled.
     if before.is_running() && matches!(event, Event::Cancel) {
         assert!(matches!(
             after,
-            Phase::Ended {
-                outcome: Outcome::Interrupted(Interruption::Cancelled),
+            Phase::Stopping {
+                why: Interruption::Cancelled,
                 ..
             }
         ));
+    }
+    check_holds(before, event, after);
+}
+
+/// What may free a held slot, and what never does.
+fn check_holds(before: &Phase, event: &Event, after: &Phase) {
+    // A held slot is freed only by the verified end of its own run or by a confirmed stop.
+    if before.holds_slot() && !after.holds_slot() {
+        let freed_by = match (before, event) {
+            (
+                Phase::Running { plan, binding },
+                Event::Finish {
+                    plan: p,
+                    binding: b,
+                    ..
+                },
+            ) => plan == p && binding == b,
+            (
+                Phase::Stopping { plan, .. } | Phase::Unconfirmed { plan, .. },
+                Event::Settled {
+                    plan: p,
+                    confirmed: true,
+                },
+            ) => plan == p,
+            _ => false,
+        };
+        assert!(freed_by, "{before:?} freed by {event:?}");
+    }
+    // A stop that is not confirmed never frees the slot, and a held slot refuses retry.
+    if let Event::Settled {
+        confirmed: false, ..
+    } = event
+    {
+        assert!(!before.holds_slot() || after.holds_slot());
+    }
+    if before.holds_slot() && matches!(event, Event::Dismiss) {
+        assert_eq!(before, after);
     }
 }
 
@@ -303,6 +354,8 @@ fn the_refusal_messages_are_fixed_and_free_of_connectors() {
         Refusal::GuardUnavailable,
         Refusal::NameMismatch,
         Refusal::NothingToCancel,
+        Refusal::Stopping,
+        Refusal::Finishing,
         Refusal::NotEnded,
     ];
     let mut ids: Vec<_> = all.iter().map(|r| r.id()).collect();
@@ -316,4 +369,54 @@ fn the_refusal_messages_are_fixed_and_free_of_connectors() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_stop_holds_the_slot_until_the_installer_is_confirmed_gone() {
+    let mut phase = Phase::Idle;
+    for event in [
+        Event::Offer {
+            plan: plan(1),
+            binding: bind(1),
+        },
+        Event::Claim {
+            plan: plan(1),
+            binding: bind(1),
+        },
+        Event::Cancel,
+    ] {
+        phase.apply(event).unwrap();
+    }
+    let offer = Event::Offer {
+        plan: plan(2),
+        binding: bind(1),
+    };
+    assert_eq!(phase.apply(offer.clone()), Err(Refusal::InProgress));
+    assert_eq!(phase.apply(Event::Cancel), Err(Refusal::Stopping));
+    assert_eq!(phase.apply(Event::Dismiss), Err(Refusal::NotEnded));
+    // The stop could not be confirmed: still held, now unconfirmed.
+    phase
+        .apply(Event::Settled {
+            plan: plan(1),
+            confirmed: false,
+        })
+        .unwrap();
+    assert!(matches!(phase, Phase::Unconfirmed { .. }));
+    assert_eq!(phase.apply(offer.clone()), Err(Refusal::InProgress));
+    assert!(!phase.is_ready());
+    // The watcher later sees the installer gone.
+    phase
+        .apply(Event::Settled {
+            plan: plan(1),
+            confirmed: true,
+        })
+        .unwrap();
+    assert_eq!(
+        phase,
+        Phase::Ended {
+            plan: plan(1),
+            outcome: Outcome::Interrupted(Interruption::Cancelled)
+        }
+    );
+    assert_eq!(phase.apply(offer), Ok(()));
 }

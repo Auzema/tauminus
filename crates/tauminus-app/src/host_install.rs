@@ -27,6 +27,7 @@
 mod commands;
 mod facts;
 mod log;
+mod run;
 #[cfg(test)]
 mod tests;
 
@@ -55,6 +56,10 @@ pub const RUN_DEADLINE: Duration = Duration::from_secs(600);
 pub const PLAN_TTL_MS: u64 = 5 * 60 * 1000;
 /// The read of the host's guard.
 pub const GUARD_TIMEOUT: Duration = Duration::from_secs(5);
+/// What the view says while a stop could not be confirmed.
+pub const UNCONFIRMED_NOTE: &str = "Tauminus could not confirm that the installer stopped. This host stays locked for installs until it is confirmed gone or Tauminus restarts.";
+/// Added to what the dialog says changes when a packaged tmux is already on the host.
+const REPAIR_NOTE: &str = "A packaged tmux is already on this host and this app has not checked it. The same command completes a package that an earlier install left half done.";
 /// The read-only probe of the host.
 const FACTS_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -140,6 +145,10 @@ pub enum PhaseName {
     Idle,
     Offered,
     Running,
+    /// A stop was asked and the installer is not yet known to be gone. The slot is held.
+    Stopping,
+    /// The stop could not be confirmed. The slot stays held until it is, or Tauminus restarts.
+    Held,
     Ended,
 }
 
@@ -163,11 +172,14 @@ pub struct StatusView {
     pub ready: bool,
     pub log: String,
     pub log_cut: bool,
+    /// A fixed sentence for a held slot.
+    pub note: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
 struct InstallPlan {
     id: PlanId,
+    repair: bool,
     label: String,
     runtime: InstallRuntime,
     manager: PackageManager,
@@ -184,6 +196,8 @@ struct InstallPlan {
 
 /// What a read of the host and its settings gives, before an id and a time are added.
 struct Assessment {
+    /// A packaged tmux is on the host that the inventory does not list.
+    repair: bool,
     manager: PackageManager,
     user: String,
     uid: u32,
@@ -199,7 +213,11 @@ struct Slot {
     plan: Option<Arc<InstallPlan>>,
     log: Arc<Mutex<log::LogRing>>,
     step: Option<(usize, usize)>,
-    cancel: Option<watch::Sender<bool>>,
+    /// Asks the running commands to stop.
+    stop: Option<watch::Sender<bool>>,
+    /// The result is being written: from here a cancel is refused, so a cancelled run never
+    /// has its inventory stored and a stored one is never reported as cancelled.
+    committing: bool,
 }
 
 impl Slot {
@@ -209,7 +227,8 @@ impl Slot {
             plan: None,
             log: Arc::default(),
             step: None,
-            cancel: None,
+            stop: None,
+            committing: false,
         }
     }
 }
@@ -369,11 +388,6 @@ impl HostInstalls {
                 manual: Some(MANUAL_GENERIC.to_owned()),
             });
         }
-        // A guard that fails or does not answer in time denies.
-        let guard = tokio::time::timeout(GUARD_TIMEOUT, self.guard.read(host))
-            .await
-            .map_err(|_| Refusal::GuardUnavailable)?
-            .map_err(|()| Refusal::GuardUnavailable)?;
         let inventory = self
             .preflight
             .inventory_get(host)
@@ -383,18 +397,25 @@ impl HostInstalls {
             return Err(Refusal::NeedsCheck.into());
         }
         let facts = self.read_facts(host, lease).await?;
-        let (manager, program, privilege) = decide(&facts, runtime).map_err(|refusal| Refused {
-            refusal,
-            manual: refusal.shows_manual().then(|| {
-                facts::manual_for(&facts).map_or_else(|| MANUAL_GENERIC.to_owned(), str::to_owned)
-            }),
-        })?;
+        let (manager, program, privilege) =
+            decide(&facts, runtime, has_tmux(&inventory)).map_err(|refusal| Refused {
+                refusal,
+                manual: refusal.shows_manual().then(|| {
+                    facts::manual_for(&facts)
+                        .map_or_else(|| MANUAL_GENERIC.to_owned(), str::to_owned)
+                }),
+            })?;
         // The inventory lists a tmux the live read no longer finds: the check is out of date.
         if has_tmux(&inventory) {
             return Err(Refusal::NeedsCheck.into());
         }
         let steps = tmux_steps(manager, &program, privilege == Privilege::Sudo);
+        // The guard is read last, after every await of this read, so the plan and the claim
+        // hold the policy of the latest moment this function knows. It is read again just
+        // before each command is sent (`run::gate`).
+        let guard = self.read_guard(host).await?;
         Ok(Assessment {
+            repair: !facts.tmux.is_empty(),
             manager,
             user: facts.user,
             uid: facts.uid,
@@ -404,6 +425,14 @@ impl HostInstalls {
             guard,
             inventory_rev: inventory_revision(&inventory),
         })
+    }
+
+    /// The guard as it is now. A guard that fails or does not answer in time denies.
+    async fn read_guard(&self, host: &HostRef) -> Result<GuardRead, Refusal> {
+        tokio::time::timeout(GUARD_TIMEOUT, self.guard.read(host))
+            .await
+            .map_err(|_| Refusal::GuardUnavailable)?
+            .map_err(|()| Refusal::GuardUnavailable)
     }
 
     async fn read_facts(&self, host: &HostRef, lease: &InstallLease) -> Result<HostFacts, Refusal> {
@@ -434,7 +463,7 @@ impl HostInstalls {
         }
         if locked(&self.slots)
             .get(host)
-            .is_some_and(|slot| slot.phase.is_running())
+            .is_some_and(|slot| slot.phase.holds_slot())
         {
             return Err(Refusal::InProgress.into());
         }
@@ -442,6 +471,7 @@ impl HostInstalls {
         let assessed = self.assess(host, runtime, &lease).await?;
         let plan = InstallPlan {
             id: self.new_id(),
+            repair: assessed.repair,
             label: assessed.guard.label.clone(),
             runtime,
             manager: assessed.manager,
@@ -467,7 +497,8 @@ impl HostInstalls {
         slot.plan = Some(Arc::new(plan));
         slot.log = Arc::default();
         slot.step = None;
-        slot.cancel = None;
+        slot.stop = None;
+        slot.committing = false;
         Ok(view)
     }
 
@@ -484,6 +515,7 @@ impl HostInstalls {
                 ready: false,
                 log: String::new(),
                 log_cut: false,
+                note: None,
             };
         };
         let (log, log_cut) = locked(&slot.log).tail(VIEW_CAP);
@@ -491,6 +523,8 @@ impl HostInstalls {
             Phase::Idle => (PhaseName::Idle, None),
             Phase::Offered { .. } => (PhaseName::Offered, None),
             Phase::Running { .. } => (PhaseName::Running, None),
+            Phase::Stopping { .. } => (PhaseName::Stopping, None),
+            Phase::Unconfirmed { .. } => (PhaseName::Held, None),
             Phase::Ended { outcome, .. } => (
                 PhaseName::Ended,
                 Some(OutcomeView {
@@ -508,6 +542,11 @@ impl HostInstalls {
             ready: slot.phase.is_ready(),
             log,
             log_cut,
+            note: match slot.phase {
+                Phase::Stopping { .. } => Some(Refusal::Stopping.message()),
+                Phase::Unconfirmed { .. } => Some(UNCONFIRMED_NOTE),
+                _ => None,
+            },
         }
     }
 
@@ -520,16 +559,20 @@ impl HostInstalls {
         Ok(())
     }
 
-    /// Withdraws an offer, or stops a running install. A running install ends interrupted: the
-    /// package manager may have changed the host, so it is never reported as undone.
+    /// Withdraws an offer, or asks a running install to stop. A stopping install holds the slot
+    /// until the installer is confirmed gone, and ends interrupted: the package manager may have
+    /// changed the host, so it is never reported as undone.
     pub fn cancel(&self, host: &HostRef) -> Result<(), Refusal> {
         let mut slots = locked(&self.slots);
         let slot = slots.get_mut(host).ok_or(Refusal::NothingToCancel)?;
+        if slot.committing && slot.phase.is_running() {
+            return Err(Refusal::Finishing);
+        }
         let was_running = slot.phase.is_running();
         slot.phase.apply(Event::Cancel)?;
         if was_running {
-            if let Some(cancel) = slot.cancel.take() {
-                cancel.send_replace(true);
+            if let Some(stop) = &slot.stop {
+                stop.send_replace(true);
             }
         } else {
             // A withdrawn offer leaves nothing to claim.
@@ -563,181 +606,14 @@ impl HostInstalls {
         })?;
         slot.log = Arc::default();
         slot.step = None;
-        let (cancel, watcher) = watch::channel(false);
-        slot.cancel = Some(cancel);
+        slot.committing = false;
+        let (stop, watcher) = watch::channel(false);
+        slot.stop = Some(stop);
         Ok(Claimed {
             plan,
-            cancelled: watcher,
+            stopped: watcher,
             log: Arc::clone(&slot.log),
         })
-    }
-
-    /// Runs an approved plan: one claim, a recompute, the commands, a fresh check. Returns the
-    /// slot as it stands afterwards. A refusal before the claim runs nothing and changes nothing.
-    pub async fn run(
-        &self,
-        host: &HostRef,
-        plan_id: &str,
-        typed: Option<&str>,
-        events: &dyn InstallEvents,
-    ) -> Result<StatusView, Refusal> {
-        let claimed = self.claim(host, plan_id, typed)?;
-        let outcome = if self.clock.unix_ms() > claimed.plan.built_ms + PLAN_TTL_MS {
-            Outcome::Rejected(Difference::Expired)
-        } else {
-            let mut cancelled = claimed.cancelled.clone();
-            tokio::select! {
-                biased;
-                _ = cancelled.wait_for(|stop| *stop) => Outcome::Interrupted(Interruption::Cancelled),
-                outcome = self.execute(host, &claimed.plan, &claimed.log, events) => outcome,
-            }
-        };
-        // A result for a run that was cancelled in the meantime finds the slot ended and is ignored.
-        let mut slots = locked(&self.slots);
-        if let Some(slot) = slots.get_mut(host) {
-            let _ = slot.phase.apply(Event::Finish {
-                plan: claimed.plan.id.clone(),
-                binding: claimed.plan.binding.clone(),
-                outcome,
-            });
-            slot.cancel = None;
-        }
-        drop(slots);
-        Ok(self.status(host))
-    }
-
-    async fn execute(
-        &self,
-        host: &HostRef,
-        plan: &Arc<InstallPlan>,
-        ring: &Arc<Mutex<log::LogRing>>,
-        events: &dyn InstallEvents,
-    ) -> Outcome {
-        let Ok(lease) = self.leases.lease(host).await else {
-            return Outcome::Rejected(Difference::Link);
-        };
-        if lease.binding != plan.binding {
-            return Outcome::Rejected(Difference::Binding);
-        }
-        // Everything the approval stood on, read again. Any difference stops before a command.
-        match self.assess(host, plan.runtime, &lease).await {
-            Ok(now) => {
-                if let Some(difference) = differs(plan, &now) {
-                    return Outcome::Rejected(difference);
-                }
-            }
-            Err(_) => return Outcome::Rejected(Difference::Host),
-        }
-        let deadline = tokio::time::Instant::now() + RUN_DEADLINE;
-        let total = plan.steps.len();
-        let sink = |bytes: &[u8]| {
-            let lines = locked(ring).push(bytes);
-            for line in lines {
-                events.log(&line);
-            }
-        };
-        let mut failure = None;
-        for (index, step) in plan.steps.iter().enumerate() {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Outcome::Interrupted(Interruption::Deadline);
-            }
-            let text = display(step);
-            self.set_step(host, index + 1, total);
-            events.step(index + 1, total, &text);
-            let header = locked(ring).note(&format!("$ {text}"));
-            events.log(&header);
-            let called = tokio::time::timeout_at(
-                deadline,
-                lease
-                    .exec
-                    .run_streaming(host, request(step, remaining), &sink),
-            )
-            .await;
-            if let Some(line) = locked(ring).finish() {
-                events.log(&line);
-            }
-            match called {
-                Err(_) | Ok(Err(ExecError::TimedOut)) => {
-                    return Outcome::Interrupted(Interruption::Deadline);
-                }
-                Ok(Err(ExecError::Unreachable(_))) => {
-                    return Outcome::Interrupted(Interruption::LinkLost);
-                }
-                Ok(Err(ExecError::Spawn(_))) => {
-                    failure = Some((FailCause::CommandFailed, None));
-                    break;
-                }
-                Ok(Ok(output)) if output.code == Some(0) => {}
-                Ok(Ok(output)) => {
-                    let cause = if step.role == StepRole::SudoCheck {
-                        FailCause::NeedsRoot
-                    } else {
-                        FailCause::CommandFailed
-                    };
-                    failure = Some((cause, output.code));
-                    break;
-                }
-            }
-        }
-        self.conclude(host, plan, &lease, failure).await
-    }
-
-    fn set_step(&self, host: &HostRef, index: usize, total: usize) {
-        if let Some(slot) = locked(&self.slots).get_mut(host) {
-            slot.step = Some((index, total));
-        }
-    }
-
-    /// The fresh check, and the outcome it decides. The check writes the inventory through
-    /// the same path as a preflight; a failure of the install is still checked, so the
-    /// inventory shows what the host has.
-    async fn conclude(
-        &self,
-        host: &HostRef,
-        plan: &InstallPlan,
-        lease: &InstallLease,
-        failure: Option<(FailCause, Option<i32>)>,
-    ) -> Outcome {
-        let checked = self
-            .preflight
-            .run_with(
-                host,
-                lease.family,
-                i64::try_from(self.clock.unix_ms()).unwrap_or(i64::MAX),
-                plan.binding.clone(),
-                &*lease.exec,
-            )
-            .await;
-        let inventory = match checked {
-            Ok(inventory) => inventory,
-            Err(_)
-                if !self
-                    .preflight
-                    .binding_is_current(host, plan.binding.as_deref())
-                    .await =>
-            {
-                return Outcome::Interrupted(Interruption::HostChanged);
-            }
-            Err(_) => {
-                return failure.map_or(Outcome::CheckFailed, |(cause, exit)| Outcome::Failed {
-                    cause,
-                    exit,
-                });
-            }
-        };
-        if let Some((cause, exit)) = failure {
-            return Outcome::Failed { cause, exit };
-        }
-        match verdict(&inventory) {
-            Verified::Current(version) => Outcome::Succeeded { version },
-            Verified::TooOld(version) => Outcome::TooOld { version },
-            Verified::Missing => Outcome::Failed {
-                cause: FailCause::NotFoundAfter,
-                exit: Some(0),
-            },
-            Verified::Unknown => Outcome::CheckFailed,
-        }
     }
 }
 
@@ -763,7 +639,7 @@ pub(crate) fn facts_request() -> crate::ports::ExecRequest {
 
 struct Claimed {
     plan: Arc<InstallPlan>,
-    cancelled: watch::Receiver<bool>,
+    stopped: watch::Receiver<bool>,
     log: Arc<Mutex<log::LogRing>>,
 }
 
@@ -779,6 +655,8 @@ fn differs(plan: &InstallPlan, now: &Assessment) -> Option<Difference> {
         Some(Difference::Manager)
     } else if plan.digest != now.digest || plan.steps != now.steps {
         Some(Difference::Commands)
+    } else if plan.repair != now.repair {
+        Some(Difference::Host)
     } else {
         None
     }
@@ -801,7 +679,11 @@ fn plan_view(plan: &InstallPlan) -> PlanView {
         runtime: plan.runtime,
         account,
         permission,
-        changes: plan.manager.changes().to_owned(),
+        changes: if plan.repair {
+            format!("{} {REPAIR_NOTE}", plan.manager.changes())
+        } else {
+            plan.manager.changes().to_owned()
+        },
         commands: plan.steps.iter().map(display).collect(),
         confirm_name: plan.guard.confirm_name.clone(),
         expires_ms: plan.built_ms + PLAN_TTL_MS,

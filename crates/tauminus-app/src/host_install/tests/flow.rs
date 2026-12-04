@@ -186,35 +186,44 @@ async fn a_failed_install_ends_with_exit_code_and_log_and_offers_retry() {
 }
 
 #[tokio::test]
-async fn a_failed_install_still_checks_the_host_and_keeps_the_last_inventory() {
+async fn a_failed_install_checks_the_host_but_stores_nothing() {
     let r = rig(FACTS_APT_USER).checked().await;
-    let before = locked(&r.store.0).clone();
+    let before = locked(&r.store.inventory).clone();
     r.host.on_step(|_| Reply::Exit(100, "boom\n"));
     // The check after the failure cannot answer for the runtimes group.
     r.host.set_runtimes(Err(ExecError::TimedOut));
     let status = r.install().await;
     assert!(matches!(ended(&status), Outcome::Failed { .. }));
-    let after = locked(&r.store.0).clone();
-    let os_before = before.probe("os").unwrap();
-    let os_after = after.probe("os").unwrap();
-    assert_eq!(os_before.data[0].name, os_after.data[0].name);
-    assert_eq!(after.probe("runtimes").unwrap().status, CheckStatus::Failed);
-    assert_eq!(r.tmux_in_inventory(), None);
+    assert_eq!(*locked(&r.store.inventory), before);
+    assert!(status.log.contains("could not read the host"));
 }
 
 #[tokio::test]
 async fn an_existing_manual_install_is_never_replaced() {
     let manual = format!("{FACTS_APT_USER}tmux\t/home/deploy/.local/bin/tmux\tmanual\n");
     let owned = format!("{FACTS_APT_USER}tmux\t/usr/bin/tmux\towned\n");
-    for (facts, refusal) in [
-        (manual.as_str(), Refusal::ManagedOutside),
-        (owned.as_str(), Refusal::AlreadyInstalled),
-    ] {
-        let r = rig(facts).checked().await;
-        let refused = r.plan().await.unwrap_err();
-        assert_eq!(refused.refusal, refusal);
-        assert_eq!(r.host.steps_run().len(), 0);
-    }
+    let r = rig(&manual).checked().await;
+    let refused = r.plan().await.unwrap_err();
+    assert_eq!(refused.refusal, Refusal::ManagedOutside);
+    assert_eq!(r.host.steps_run().len(), 0);
+    // A packaged tmux the inventory lists is already installed.
+    let r = rig(&owned).checked().await;
+    r.host.set_runtimes(Ok(TMUX_34));
+    r.rescan().await;
+    assert_eq!(
+        r.plan().await.unwrap_err().refusal,
+        Refusal::AlreadyInstalled
+    );
+    assert_eq!(r.host.steps_run().len(), 0);
+    // A packaged tmux the inventory does not list may be a half-installed package: the plan
+    // is offered, says so, and runs the same command that completes it.
+    let r = rig(&owned).checked().await;
+    let plan = r.plan().await.unwrap();
+    assert!(
+        plan.changes
+            .contains("completes a package that an earlier install left half done")
+    );
+    assert_eq!(r.host.steps_run().len(), 0);
     // A manual tmux the inventory knows and the live read no longer finds: check first.
     let r = rig(FACTS_APT_USER).checked().await;
     r.host.set_runtimes(Ok(TMUX_34));

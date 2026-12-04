@@ -8,13 +8,16 @@ use super::*;
 use crate::ports::{ExecRequest, ExecSink, HostExec};
 use crate::preflight::{HostBindings, InventoryStore};
 use crate::state::StateError;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tauminus_domain::HostId;
 use tokio::sync::Notify;
 
 mod flow;
+mod matrix;
 mod orders;
 mod runs;
+mod stopping;
 
 const FACTS_APT_USER: &str =
     "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tyes\t\n";
@@ -36,6 +39,7 @@ enum Reply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Seen {
     Facts,
+    Idle,
     Probe(String),
     Step(Vec<String>),
 }
@@ -48,6 +52,12 @@ struct Host {
     steps: Mutex<StepTable>,
     seen: Mutex<Vec<Seen>>,
     requests: Mutex<Vec<ExecRequest>>,
+    /// What the check for a running package manager answers, in order; `idle` when empty.
+    idle: Mutex<VecDeque<&'static str>>,
+    /// Runs while the facts probe is answered, as an edit that lands during the read.
+    on_facts: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Runs while the runtimes group of a check is answered.
+    on_runtimes: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Host {
@@ -58,6 +68,9 @@ impl Host {
             steps: Mutex::new(Arc::new(|_| Reply::Exit(0, "ok\n"))),
             seen: Mutex::new(Vec::new()),
             requests: Mutex::new(Vec::new()),
+            idle: Mutex::default(),
+            on_facts: Mutex::new(None),
+            on_runtimes: Mutex::new(None),
         })
     }
 
@@ -67,6 +80,18 @@ impl Host {
 
     fn set_runtimes(&self, reply: Result<&str, ExecError>) {
         *locked(&self.runtimes) = reply.map(str::to_owned);
+    }
+
+    fn during_facts(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *locked(&self.on_facts) = Some(Arc::new(hook));
+    }
+
+    fn during_runtimes(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *locked(&self.on_runtimes) = Some(Arc::new(hook));
+    }
+
+    fn answer_idle(&self, replies: &[&'static str]) {
+        *locked(&self.idle) = replies.iter().copied().collect();
     }
 
     fn on_step(&self, table: impl Fn(&[String]) -> Reply + Send + Sync + 'static) {
@@ -83,6 +108,13 @@ impl Host {
             .collect()
     }
 
+    fn idle_checks(&self) -> usize {
+        locked(&self.seen)
+            .iter()
+            .filter(|s| matches!(s, Seen::Idle))
+            .count()
+    }
+
     fn probes_run(&self) -> usize {
         locked(&self.seen)
             .iter()
@@ -94,7 +126,13 @@ impl Host {
         match group {
             "os" => Ok("found\tLinux\tx86_64\t6.12\tunknown\tno\n".to_owned()),
             "access" => Ok("found\tdeploy\t1000\t\tunknown\tno\n".to_owned()),
-            "runtimes" => locked(&self.runtimes).clone(),
+            "runtimes" => {
+                let hook = locked(&self.on_runtimes).clone();
+                if let Some(hook) = hook {
+                    hook();
+                }
+                locked(&self.runtimes).clone()
+            }
             _ => Ok(String::new()),
         }
     }
@@ -103,6 +141,9 @@ impl Host {
         let script = request.argv.get(2).map_or("", String::as_str);
         if script == facts::script() {
             return Seen::Facts;
+        }
+        if script == facts::idle_script() {
+            return Seen::Idle;
         }
         if script == commands::STEP_SCRIPT {
             return Seen::Step(request.argv[4..].to_vec());
@@ -140,7 +181,17 @@ impl Host {
             }
         };
         match seen {
-            Seen::Facts => Ok(done(0, &locked(&self.facts).clone())),
+            Seen::Facts => {
+                let hook = locked(&self.on_facts).clone();
+                if let Some(hook) = hook {
+                    hook();
+                }
+                Ok(done(0, &locked(&self.facts).clone()))
+            }
+            Seen::Idle => {
+                let reply = locked(&self.idle).pop_front().unwrap_or("idle");
+                Ok(done(0, &format!("{reply}\n")))
+            }
             Seen::Probe(group) => self.group_output(&group).map(|text| done(0, &text)),
             Seen::Step(words) => {
                 let table = Arc::clone(&locked(&self.steps));
@@ -241,11 +292,20 @@ impl Clock for TestClock {
 }
 
 #[derive(Default)]
-struct Memory(Mutex<HostInventory>);
+struct Memory {
+    inventory: Mutex<HostInventory>,
+    on_put: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Memory {
+    fn during_put(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *locked(&self.on_put) = Some(Arc::new(hook));
+    }
+}
 
 impl InventoryStore for Memory {
     fn get<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<HostInventory, StateError>> {
-        Box::pin(async { Ok(locked(&self.0).clone()) })
+        Box::pin(async { Ok(locked(&self.inventory).clone()) })
     }
     fn put<'a>(
         &'a self,
@@ -254,7 +314,11 @@ impl InventoryStore for Memory {
         _: i64,
     ) -> BoxFuture<'a, Result<(), StateError>> {
         Box::pin(async move {
-            *locked(&self.0) = inventory.clone();
+            let hook = locked(&self.on_put).clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+            *locked(&self.inventory) = inventory.clone();
             Ok(())
         })
     }
@@ -381,7 +445,7 @@ impl Rig {
     }
 
     fn tmux_in_inventory(&self) -> Option<String> {
-        locked(&self.store.0)
+        locked(&self.store.inventory)
             .probe("runtimes")
             .and_then(|p| p.data.iter().find(|d| d.name == "tmux"))
             .and_then(|d| d.version.clone())
