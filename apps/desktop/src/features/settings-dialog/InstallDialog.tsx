@@ -122,6 +122,9 @@ export function InstallDialog({
   const [tail] = useState(() => new LogTail());
   const [, rerender] = useState(0);
   const [logOpen, setLogOpen] = useState(false);
+  // Where the log shown came from: this dialog's own stream (the last 1 MiB) or the backend's
+  // tail of it (the last 64 KiB), which a reopened dialog has only.
+  const [logFrom, setLogFrom] = useState<"live" | "status">("live");
   const touch = useCallback(() => rerender((n) => n + 1), []);
   const frame = useRef<number | undefined>(undefined);
   const scheduleTouch = useCallback(() => {
@@ -133,6 +136,7 @@ export function InstallDialog({
   }, [touch]);
   const replaceLog = useCallback(
     (status: InstallStatusView) => {
+      setLogFrom("status");
       tail.clear();
       for (const line of status.log.split("\n")) if (line) tail.push(line);
       if (status.logCut) tail.markCut();
@@ -257,6 +261,7 @@ export function InstallDialog({
 
   const run = (offered: InstallPlanView) => {
     started.current = true;
+    setLogFrom("live");
     tail.clear();
     touch();
     setView({
@@ -276,7 +281,9 @@ export function InstallDialog({
         onEndedRef.current();
         if (!alive.current) return;
         if (reply.kind === "ended") {
-          replaceLog(reply.status);
+          // What this dialog heard is the whole log, up to 1 MiB. The backend's tail of it is
+          // shorter, so it only stands in when nothing was heard (a result read back).
+          if (tail.size === 0) replaceLog(reply.status);
           const shown = viewOf(reply.status);
           setView(shown.step === "loading" ? { step: "ended", status: reply.status } : shown);
         } else {
@@ -353,7 +360,8 @@ export function InstallDialog({
             <summary>Log</summary>
             {tail.cut ? (
               <output className="block">
-                Earlier output was cut. This shows the last 1 MiB of the log.
+                Earlier output was cut. This shows the last{" "}
+                {logFrom === "live" ? "1 MiB" : "64 KiB"} of the log.
               </output>
             ) : null}
             {logOpen ? (

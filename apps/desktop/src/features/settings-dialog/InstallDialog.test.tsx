@@ -492,4 +492,66 @@ describe("InstallDialog", () => {
       .toBeVisible();
     expect(onEnded).toHaveBeenCalled();
   });
+
+  it("says the last 64 KiB for a log read back and keeps the heard log after a run", async () => {
+    const installs = new FakeInstalls();
+    const base = await installs.status("h1");
+    const endedStatus: InstallStatusView = {
+      ...base,
+      phase: "ended",
+      outcome: {
+        kind: "failed",
+        message: "The install failed.",
+        retry: true,
+        exit: 1,
+        version: null,
+      },
+      log: "backend tail line",
+      logCut: true,
+    };
+    // A dialog opened on a result has only the backend's tail of the log.
+    const readBack: InstallClient = {
+      plan: (host, runtime) => installs.plan(host, runtime),
+      run: (host, id, name, on) => installs.run(host, id, name, on),
+      cancel: (host) => installs.cancel(host),
+      dismiss: (host) => installs.dismiss(host),
+      status: () => Promise.resolve(endedStatus),
+    };
+    const first = render(
+      <InstallDialog
+        client={readBack}
+        host="h1"
+        label="dev-box"
+        runtime="tmux"
+        onClose={() => undefined}
+        onEnded={() => undefined}
+      />,
+    );
+    await expect.poll(() => page.getByText(/This shows the last 64 KiB/).elements().length).toBe(1);
+    await (await first).unmount();
+    // A run this dialog heard keeps its own log, and the reply's shorter tail does not replace it.
+    const heard: InstallClient = {
+      ...readBack,
+      status: () => Promise.resolve(base),
+      run: async (_host, _id, _name, on) => {
+        on({ kind: "log", line: "heard line" });
+        return { kind: "ended", status: endedStatus };
+      },
+    };
+    void render(
+      <InstallDialog
+        client={heard}
+        host="h1"
+        label="dev-box"
+        runtime="tmux"
+        onClose={() => undefined}
+        onEnded={() => undefined}
+      />,
+    );
+    await userEvent.click(page.getByRole("button", { name: "Install tmux" }));
+    await userEvent.click(page.getByText("Log", { exact: true }));
+    const log = page.getByLabelText("Install log");
+    await expect.poll(() => log.element().textContent).toContain("heard line");
+    expect(log.element().textContent).not.toContain("backend tail line");
+  });
 });
