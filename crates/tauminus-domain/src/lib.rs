@@ -39,6 +39,7 @@ mod ssh;
 mod telnet;
 mod terminal;
 mod tmux_control;
+mod tmux_session;
 mod transfer;
 pub mod tree;
 mod trigger;
@@ -109,6 +110,11 @@ pub use ssh::{
 };
 pub use telnet::{TELNET_PORT, TelnetTarget};
 pub use terminal::{TerminalSize, TerminalSizeError};
+pub use tmux_session::{
+    Acted, AttachPath, CreateError, MAX_PROBE_WINDOWS, MAX_SESSION_NAME, Probe, ProbeError,
+    SessionName, SessionNameError, SessionVerdict, WindowLayout, choose_path, judge, read_action,
+    read_created, read_probe, tmux_session_id, window_layout,
+};
 pub use tmux_control::{
     Command as TmuxCommand, ControlError, ControlEvent, ControlParser, MAX_CONTROL_LINE,
     MAX_REPLY_LINES, PaneCursor, PaneId, TmuxVersion, WindowId, WindowInfo, layout_panes,
