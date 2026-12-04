@@ -151,7 +151,10 @@ async fn a_sudo_failure_ends_with_the_cause_and_the_log_and_is_never_ready() {
             .contains("sudo needs a password")
     );
     // Only the sudo check ran: no package command followed it.
-    assert_eq!(r.host.steps_run(), [words(&["sudo", "-n", "true"])]);
+    assert_eq!(
+        r.host.steps_run(),
+        [words(&["/usr/bin/sudo", "-n", "true"])]
+    );
     assert_eq!(r.tmux_in_inventory(), None);
 }
 
@@ -336,7 +339,7 @@ async fn no_input_ever_reaches_the_host_and_no_secret_path_exists() {
         }
     }
     let steps = r.host.steps_run();
-    for step in steps.iter().filter(|s| s[0] == "sudo") {
+    for step in steps.iter().filter(|s| s[0] == "/usr/bin/sudo") {
         assert_eq!(step[1], "-n");
     }
 }

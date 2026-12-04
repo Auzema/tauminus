@@ -39,6 +39,23 @@ pub(super) fn step_script(role: StepRole) -> String {
     }
 }
 
+/// `env` and `sudo` are named by absolute path: a bare word would be looked up through PATH, which
+/// a user who can write an early directory controls.
+const ENV: &str = "/usr/bin/env";
+/// `needrestart` on Debian and Ubuntu restarts services after an install; these two make it list
+/// what it would restart and take no action, so the run changes tmux and its dependencies only.
+const NEEDRESTART_LIST: &str = "NEEDRESTART_MODE=l";
+const NEEDRESTART_SUSPEND: &str = "NEEDRESTART_SUSPEND=1";
+
+/// Where sudo is, which is the same place the facts read checked.
+fn sudo_program(manager: PackageManager) -> &'static str {
+    if manager == PackageManager::Pkg {
+        "/usr/local/bin/sudo"
+    } else {
+        "/usr/bin/sudo"
+    }
+}
+
 fn words(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
@@ -49,10 +66,19 @@ fn words(parts: &[&str]) -> Vec<String> {
 pub(super) fn tmux_steps(manager: PackageManager, program: &str, sudo: bool) -> Vec<Step> {
     let commands: Vec<Vec<String>> = match manager {
         PackageManager::Apt => vec![
-            words(&["env", "DEBIAN_FRONTEND=noninteractive", program, "update"]),
             words(&[
-                "env",
+                ENV,
                 "DEBIAN_FRONTEND=noninteractive",
+                NEEDRESTART_LIST,
+                NEEDRESTART_SUSPEND,
+                program,
+                "update",
+            ]),
+            words(&[
+                ENV,
+                "DEBIAN_FRONTEND=noninteractive",
+                NEEDRESTART_LIST,
+                NEEDRESTART_SUSPEND,
                 program,
                 "install",
                 "-y",
@@ -75,13 +101,13 @@ pub(super) fn tmux_steps(manager: PackageManager, program: &str, sudo: bool) -> 
     let mut steps = Vec::new();
     if sudo {
         steps.push(Step {
-            words: words(&["sudo", "-n", "true"]),
+            words: words(&[sudo_program(manager), "-n", "true"]),
             role: StepRole::SudoCheck,
         });
     }
     for mut command in commands {
         if sudo {
-            let mut prefixed = words(&["sudo", "-n"]);
+            let mut prefixed = words(&[sudo_program(manager), "-n"]);
             prefixed.append(&mut command);
             command = prefixed;
         }
@@ -181,7 +207,7 @@ mod tests {
                         );
                     }
                     assert_eq!(
-                        step.words.first().map(String::as_str) == Some("sudo"),
+                        step.words.first().is_some_and(|w| w.ends_with("/bin/sudo")),
                         sudo,
                         "{:?}",
                         step.words
@@ -209,9 +235,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "'sudo' '-n' 'true'",
-                "'sudo' '-n' 'env' 'DEBIAN_FRONTEND=noninteractive' '/usr/bin/apt-get' 'update'",
-                "'sudo' '-n' 'env' 'DEBIAN_FRONTEND=noninteractive' '/usr/bin/apt-get' 'install' '-y' 'tmux'",
+                "'/usr/bin/sudo' '-n' 'true'",
+                "'/usr/bin/sudo' '-n' '/usr/bin/env' 'DEBIAN_FRONTEND=noninteractive' 'NEEDRESTART_MODE=l' 'NEEDRESTART_SUSPEND=1' '/usr/bin/apt-get' 'update'",
+                "'/usr/bin/sudo' '-n' '/usr/bin/env' 'DEBIAN_FRONTEND=noninteractive' 'NEEDRESTART_MODE=l' 'NEEDRESTART_SUSPEND=1' '/usr/bin/apt-get' 'install' '-y' 'tmux'",
             ]
         );
     }
@@ -229,7 +255,7 @@ mod tests {
         // The sudo check carries no guard: it writes nothing.
         let check = super::request(
             &Step {
-                words: vec!["sudo".into(), "-n".into(), "true".into()],
+                words: vec!["/usr/bin/sudo".into(), "-n".into(), "true".into()],
                 role: StepRole::SudoCheck,
             },
             Duration::from_secs(1),

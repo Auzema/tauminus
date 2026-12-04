@@ -178,8 +178,7 @@ async fn whatever_the_approval_stood_on_changes_the_claim_runs_nothing() {
         "uid\t0\t\nuser\troot\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tnone\t\n";
     const OTHER_MANAGER: &str =
         "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tdnf\t/usr/bin/dnf\nsudo\tyes\t\n";
-    const OTHER_PATH: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/local/bin/apt-get\nsudo\tyes\t\n";
-    let changes: [(&str, Change, Difference); 7] = [
+    let changes: [(&str, Change, Difference); 6] = [
         (
             "account",
             |r| r.host.set_facts(OTHER_ACCOUNT),
@@ -201,11 +200,6 @@ async fn whatever_the_approval_stood_on_changes_the_claim_runs_nothing() {
             "manager",
             |r| r.host.set_facts(OTHER_MANAGER),
             Difference::Manager,
-        ),
-        (
-            "program path",
-            |r| r.host.set_facts(OTHER_PATH),
-            Difference::Commands,
         ),
         (
             "binding",
@@ -712,4 +706,19 @@ async fn a_cancel_between_the_decision_to_withdraw_and_the_withdrawal_settles_th
     );
     r.host.set_facts(FACTS_APT_USER);
     assert!(r.plan().await.is_ok(), "the host is locked");
+}
+
+/// A manager that the read reports anywhere but its fixed location is not a read to trust: the
+/// path would run as root.
+#[tokio::test]
+async fn a_program_outside_the_fixed_locations_is_never_planned() {
+    for facts in [
+        "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/local/bin/apt-get\nsudo\tyes\t\n",
+        "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/home/deploy/bin/apt-get\nsudo\tyes\t\n",
+    ] {
+        let r = rig(facts).checked().await;
+        let refused = r.plan().await.unwrap_err();
+        assert_eq!(refused.refusal, Refusal::ProbeFailed, "{facts}");
+        assert_eq!(r.host.steps_run().len(), 0);
+    }
 }

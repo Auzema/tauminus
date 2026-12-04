@@ -171,6 +171,9 @@ pub enum Refusal {
     NeedsRoot,
     /// A tmux that no package manager owns is on the host.
     ManagedOutside,
+    /// The package manager or sudo is at its fixed location but that file or its directory can be
+    /// changed by someone other than root, so it must not run as root.
+    UntrustedProgram,
     /// A packaged tmux is already on the host.
     AlreadyInstalled,
     /// The inventory has no check of the runtimes yet, or shows a tmux the host no longer has.
@@ -214,6 +217,7 @@ impl Refusal {
             Self::HerdrUnsupported => "herdr-unsupported",
             Self::NeedsRoot => "needs-root",
             Self::ManagedOutside => "managed-outside",
+            Self::UntrustedProgram => "untrusted-program",
             Self::AlreadyInstalled => "already-installed",
             Self::NeedsCheck => "needs-check",
             Self::HostChanged => "host-changed",
@@ -249,6 +253,9 @@ impl Refusal {
             Self::ManagedOutside => {
                 "tmux is installed outside a package manager. Tauminus does not add a second copy."
             }
+            Self::UntrustedProgram => {
+                "The package manager on this host can be changed by someone other than root, so Tauminus does not run it as root. Install tmux yourself in a terminal tab."
+            }
             Self::AlreadyInstalled => "tmux is already installed on this host.",
             Self::NeedsCheck => "Check the environment of this host first.",
             Self::HostChanged => "The host or the approval changed since this plan was built.",
@@ -282,6 +289,7 @@ impl Refusal {
                 | Self::HerdrUnsupported
                 | Self::NeedsRoot
                 | Self::ManagedOutside
+                | Self::UntrustedProgram
         )
     }
 }

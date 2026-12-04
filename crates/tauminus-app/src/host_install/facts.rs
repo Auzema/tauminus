@@ -166,17 +166,40 @@ pub(super) fn script() -> String {
         r#"set -u
 export LC_ALL=C
 rec() {{ printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }}
+# `T` is a root prefix and `U` the owner a file must have. They are fixed here and replaced only by
+# a test that runs the script in a sandbox.
+T=''
+U=0
+# Succeeds when `$1` and its directory are owned by `$U` and writable by nobody but the owner.
+trusted() {{
+  d=${{1%/*}}
+  [ -n "$d" ] || d=/
+  [ -n "$(find -L "$1" -maxdepth 0 -user "$U" ! -perm -020 ! -perm -002 2>/dev/null)" ] &&
+    [ -n "$(find -L "$d" -maxdepth 0 -user "$U" ! -perm -020 ! -perm -002 2>/dev/null)" ]
+}}
 {classify}
 rec uid "$(id -u)" ''
 rec user "$(id -un)" ''
 rec os "$(uname -s)" ''
-for m in apt-get dnf yum zypper apk pacman pkg port brew; do
-  p=$(command -v "$m" 2>/dev/null) || continue
-  case "$p" in /*) rec manager "$m" "$p";; esac
+# The package manager and sudo come from fixed locations only, never from PATH: a directory the
+# account can write, early in PATH, must not supply a program that runs as root. A file there
+# counts only when root owns it and neither it nor its directory is writable by a group or by
+# anyone; else it is reported as untrusted and refused.
+for spec in apt-get:/usr/bin/apt-get dnf:/usr/bin/dnf yum:/usr/bin/yum zypper:/usr/bin/zypper \
+  apk:/sbin/apk apk:/usr/sbin/apk pacman:/usr/bin/pacman pkg:/usr/sbin/pkg port:/opt/local/bin/port; do
+  m=${{spec%%:*}}
+  p=${{spec#*:}}
+  [ -f "$T$p" ] || continue
+  if trusted "$T$p"; then rec manager "$m" "$p"; else rec untrusted "$m" "$p"; fi
 done
+for p in /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
+  [ -f "$T$p" ] && rec manager brew "$p"
+done
+S=/usr/bin/sudo
+[ "$(uname -s)" = FreeBSD ] && S=/usr/local/bin/sudo
 if [ "$(id -u)" = 0 ]; then rec sudo none ''
-elif command -v sudo >/dev/null 2>&1; then
-  if sudo -n true >/dev/null 2>&1; then rec sudo yes ''; else rec sudo no ''; fi
+elif [ -f "$T$S" ] && trusted "$T$S"; then
+  if "$T$S" -n true >/dev/null 2>&1; then rec sudo yes ''; else rec sudo no ''; fi
 else rec sudo none ''; fi
 {tmux_loop}"#,
         classify = CLASSIFY_SH,
@@ -218,6 +241,8 @@ pub(super) struct HostFacts {
     /// `brew` was found. Tauminus does not install through it: a Mac with Homebrew and no tmux
     /// gets the manual way (ADR 0043, amended).
     pub(super) homebrew: bool,
+    /// Managers found at their fixed location that someone other than root can change.
+    pub(super) untrusted: Vec<PackageManager>,
     pub(super) sudo: Sudo,
     pub(super) tmux: Vec<TmuxCopy>,
 }
@@ -249,6 +274,21 @@ fn program_path(text: &str) -> Option<String> {
     ok.then(|| text.to_owned())
 }
 
+/// Where a package manager may be: the fixed locations of its distribution, and nowhere else.
+fn fixed_location(manager: PackageManager, path: &str) -> Option<()> {
+    let allowed: &[&str] = match manager {
+        PackageManager::Apt => &["/usr/bin/apt-get"],
+        PackageManager::Dnf => &["/usr/bin/dnf"],
+        PackageManager::Yum => &["/usr/bin/yum"],
+        PackageManager::Zypper => &["/usr/bin/zypper"],
+        PackageManager::Apk => &["/sbin/apk", "/usr/sbin/apk"],
+        PackageManager::Pacman => &["/usr/bin/pacman"],
+        PackageManager::Pkg => &["/usr/sbin/pkg"],
+        PackageManager::Port => &["/opt/local/bin/port"],
+    };
+    allowed.contains(&path).then_some(())
+}
+
 /// The path of a tmux found on the host. It is never run or shown as a command: no control,
 /// bidirectional or zero-width character, no space, 512 characters at most.
 fn found_path(text: &str) -> Option<String> {
@@ -267,6 +307,7 @@ struct Draft {
     os: Option<Os>,
     managers: Vec<(PackageManager, String)>,
     homebrew: bool,
+    untrusted: Vec<PackageManager>,
     sudo: Option<Sudo>,
     tmux: Vec<TmuxCopy>,
 }
@@ -287,6 +328,11 @@ impl Draft {
                     }
                 });
             }
+            "untrusted" => {
+                let manager = PackageManager::from_program(a)?;
+                fixed_location(manager, b)?;
+                self.untrusted.push(manager);
+            }
             "manager" => {
                 let path = program_path(b)?;
                 if a == "brew" {
@@ -296,6 +342,7 @@ impl Draft {
                     self.homebrew = true;
                 } else {
                     let manager = PackageManager::from_program(a)?;
+                    fixed_location(manager, &path)?;
                     if self.managers.iter().any(|(m, _)| *m == manager) {
                         return None;
                     }
@@ -355,6 +402,7 @@ pub(super) fn parse(bytes: &[u8]) -> Option<HostFacts> {
         os: draft.os?,
         managers: draft.managers,
         homebrew: draft.homebrew,
+        untrusted: draft.untrusted,
         sudo: draft.sudo?,
         tmux: draft.tmux,
     })
@@ -388,7 +436,12 @@ pub(super) fn decide(
     if !facts.tmux.is_empty() && known {
         return Err(Refusal::AlreadyInstalled);
     }
-    let (manager, path) = pick_manager(facts)?;
+    let (manager, path) = match pick_manager(facts) {
+        Err(Refusal::NoMethod) if !facts.untrusted.is_empty() => {
+            return Err(Refusal::UntrustedProgram);
+        }
+        picked => picked?,
+    };
     let privilege = if facts.uid == 0 {
         Privilege::Root
     } else {
@@ -533,6 +586,7 @@ mod tests {
                 .map(|(m, p)| (*m, (*p).to_owned()))
                 .collect(),
             homebrew: false,
+            untrusted: Vec::new(),
             sudo,
             tmux: Vec::new(),
         }
@@ -554,13 +608,13 @@ mod tests {
     fn the_script_holds_no_host_text_and_changes_nothing() {
         let text = script();
         for banned in [
-            "install", "update", "upgrade", " add ", "rm ", "> /", ">>", "tee",
+            "install", "update", "upgrade", " add ", " rm ", "> /", ">>", "tee",
         ] {
             assert!(!text.contains(banned), "{banned}");
         }
         // The one command that asks the host to act is `sudo -n true`, which runs nothing.
-        assert_eq!(text.matches("sudo -n").count(), 1);
-        assert!(text.contains("sudo -n true"));
+        assert_eq!(text.matches("-n true").count(), 1);
+        assert!(text.contains("\"$T$S\" -n true"));
     }
 
     #[test]
@@ -803,6 +857,7 @@ mod tests {
                 "head",
                 "md5sum",
                 "sha256sum",
+                "find",
             ] {
                 let found = ["/usr/bin", "/bin"]
                     .iter()
@@ -827,6 +882,13 @@ mod tests {
             reason = "a test runs a fixed script once, with no async runtime to block"
         )]
         fn run(&self, script: &str) -> String {
+            use std::os::unix::fs::MetadataExt;
+            // The read looks for the manager and sudo under a root prefix, and trusts files owned
+            // by the account that made them: the sandbox is not root's.
+            let owner = std::fs::metadata(&self.dir).unwrap().uid();
+            let script = script
+                .replacen("T=''", &format!("T='{}'", self.dir.display()), 1)
+                .replacen("U=0", &format!("U={owner}"), 1);
             let out = std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(script)
@@ -1056,6 +1118,7 @@ mod tests {
                 // The sandbox reports this machine's OS; `pkg` is the method of FreeBSD only.
                 if manager == "pkg" {
                     facts.os = Os::FreeBsd;
+                    facts.managers = vec![(PackageManager::Pkg, "/usr/sbin/pkg".into())];
                 }
                 // The inventory does not list a tmux (`known` false): the stale case, where a
                 // repair is offered only for a copy the manager owns and the file still matches.
@@ -1688,5 +1751,82 @@ mod tests {
         let facts = parse(text.as_bytes()).unwrap_or_else(|| panic!("unreadable: {text:?}"));
         // The loop over the tmux places ran to its end: the stub on PATH was found.
         assert_eq!(facts.tmux.len(), 1, "{text:?}");
+    }
+
+    /// Puts an executable at `path` under the sandbox's root, in a directory of mode `dir_mode`.
+    #[cfg(unix)]
+    fn place(box_: &Sandbox, path: &str, mode: u32, dir_mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = box_.dir.join(path.trim_start_matches('/'));
+        let dir = file.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(&file, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(dir_mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn read_of(box_: &Sandbox) -> HostFacts {
+        let output = box_.run(&sandboxed(&script()));
+        parse(output.as_bytes()).unwrap_or_else(|| panic!("unreadable: {output:?}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_manager_is_found_at_its_fixed_location_and_nowhere_else() {
+        let fixed = [
+            (PackageManager::Apt, "/usr/bin/apt-get"),
+            (PackageManager::Dnf, "/usr/bin/dnf"),
+            (PackageManager::Yum, "/usr/bin/yum"),
+            (PackageManager::Zypper, "/usr/bin/zypper"),
+            (PackageManager::Apk, "/sbin/apk"),
+            (PackageManager::Apk, "/usr/sbin/apk"),
+            (PackageManager::Pacman, "/usr/bin/pacman"),
+            (PackageManager::Pkg, "/usr/sbin/pkg"),
+            (PackageManager::Port, "/opt/local/bin/port"),
+        ];
+        for (manager, path) in fixed {
+            let box_ = Sandbox::new("fixed-manager");
+            place(&box_, path, 0o755, 0o755);
+            assert_eq!(read_of(&box_).managers, vec![(manager, path.to_owned())]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manager_planted_early_on_path_is_ignored() {
+        // The account can write /usr/local/bin and a directory early in PATH: a program named
+        // apt-get there is not a package manager the host has, and is never run as root.
+        let box_ = Sandbox::new("planted");
+        box_.stub("apt-get", "exit 0");
+        place(&box_, "/usr/local/bin/apt-get", 0o755, 0o775);
+        let facts = read_of(&box_);
+        assert_eq!(facts.managers, Vec::new());
+        assert_eq!(facts.untrusted, Vec::new());
+        // With nothing else to use, the host has no method, and the manual way is shown.
+        let chosen = decide(&facts, InstallRuntime::Tmux, false);
+        assert_eq!(chosen.unwrap_err(), Refusal::NoMethod);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manager_that_someone_but_root_can_change_is_refused() {
+        // A group-writable file, a world-writable file and a file in a writable directory.
+        for (mode, dir_mode) in [
+            (0o775, 0o755),
+            (0o757, 0o755),
+            (0o755, 0o775),
+            (0o755, 0o757),
+        ] {
+            let box_ = Sandbox::new("writable");
+            place(&box_, "/usr/bin/apt-get", mode, dir_mode);
+            let facts = read_of(&box_);
+            assert_eq!(facts.managers, Vec::new(), "{mode:o} {dir_mode:o}");
+            assert_eq!(facts.untrusted, vec![PackageManager::Apt]);
+            assert_eq!(
+                decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
+                Refusal::UntrustedProgram
+            );
+        }
     }
 }
