@@ -52,7 +52,10 @@ async fn the_command_the_channel_gets_ends_with_the_text_the_dialog_showed() {
                 if sent.contains("tauminus-managed-outside") {
                     assert!(sent.contains(r#"exec "$@""#), "{sent}");
                 } else {
-                    assert!(sent.contains(r#"exec 2>&1; exec "$@""#), "{sent}");
+                    assert!(
+                        sent.contains(r#"exec 2>&1; echo "tauminus-pid $$"; exec "$@""#),
+                        "{sent}"
+                    );
                 }
                 assert!(sent.starts_with("sh -c 'exec \"$@\" 2>/dev/null' sh 'env' 'sh' '-c' "));
             }
