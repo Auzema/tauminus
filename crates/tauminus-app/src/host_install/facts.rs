@@ -357,14 +357,20 @@ pub(super) fn idle_script() -> String {
     let mut names: Vec<&str> = PackageManager::ALL.iter().map(|m| m.program()).collect();
     names.extend(["apt", "dpkg", "rpm"]);
     format!(
-        r"export LC_ALL=C
-if ! ps -A -o pid= >/dev/null 2>&1; then echo unknown; exit 0; fi
-# A listing that cannot see other users' processes (hidepid, a restricted view) proves nothing
-# about a root-owned package manager. Process 1 belongs to root: when it is not listed, the
-# answer is unknown.
-if ! ps -A -o pid= 2>/dev/null | grep -q -x -E ' *1'; then echo unknown; exit 0; fi
-if ps -A -o comm= 2>/dev/null | awk -F/ '{{print $NF}}' | grep -q -x -E '{}'; then echo busy; else echo idle; fi
-",
+        r#"export LC_ALL=C
+# One listing of every process with its pid and command name, read once. It is both the proof
+# that the view is complete and the text the manager names are matched against, so a view that
+# shows process 1 in one listing and hides root-owned commands in another can never pass. A ps
+# that lacks `-A` or the combined columns (BusyBox) is read through its plain form.
+list=$(ps -A -o pid=,comm= 2>/dev/null) || list=''
+if [ -z "$list" ]; then list=$(ps -o pid,comm 2>/dev/null | awk 'NR > 1') || list=''; fi
+if [ -z "$list" ]; then echo unknown; exit 0; fi
+# Process 1 belongs to root. A listing that cannot show it, or shows it with no command name
+# (hidepid hides the command of other users' processes), says nothing about a root-owned
+# package manager: the answer is unknown.
+if ! printf '%s\n' "$list" | awk '$1 == 1 && NF >= 2 {{ ok = 1 }} END {{ exit !ok }}'; then echo unknown; exit 0; fi
+if printf '%s\n' "$list" | awk '{{ sub(/^ *[0-9]+ +/, ""); n = split($0, a, "/"); print a[n] }}' | grep -q -x -E '{}'; then echo busy; else echo idle; fi
+"#,
         names.join("|")
     )
 }
@@ -929,30 +935,65 @@ mod tests {
         }
     }
 
+    /// A `ps` stub: `procps` answers the combined form with `listing`; `busybox` refuses it and
+    /// answers the plain form (a header, then `listing`); `fails` exits 1 with no output.
+    #[cfg(unix)]
+    fn ps_stub(box_: &Sandbox, kind: &str, listing: &str) {
+        let rows = listing.replace('\n', "\\n");
+        let body = match kind {
+            // The pid-only form still shows process 1 and the name-only form hides what root
+            // runs: a check that used them would call the host idle.
+            "procps" => format!(
+                "case \"$*\" in *pid=,comm=*) printf '{rows}\\n';; *pid=*) printf '    1\\n  500\\n';; *comm=*) printf 'sh\\nps\\n';; *) exit 1;; esac"
+            ),
+            "busybox" => {
+                format!(
+                    "case \"$*\" in *pid,comm*) printf 'PID   COMMAND\\n{rows}\\n';; *) exit 1;; esac"
+                )
+            }
+            "fails" => "exit 1".to_owned(),
+            other => panic!("{other}"),
+        };
+        box_.stub("ps", &body);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_check_reads_idle_or_busy_only_from_a_listing_that_shows_process_1() {
+        let seen = "    1 init\n  500 sh\n  501 ps";
+        let busy = "    1 init\n  500 /sbin/apk\n  501 sh";
+        for kind in ["procps", "busybox"] {
+            for (listing, want) in [(seen, "idle"), (busy, "busy")] {
+                let b = Sandbox::new(&format!("ps-{kind}-{want}"));
+                ps_stub(&b, kind, listing);
+                assert_eq!(b.run(&idle_script()).trim(), want, "{kind} {want}");
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_stop_check_without_sight_of_the_privileged_process_reads_unknown() {
-        // A listing as under hidepid=2: the caller's own processes only, no process 1.
-        let hidden = Sandbox::new("ps-hidden");
-        hidden.stub(
-            "ps",
-            "case \"$*\" in *pid=*) printf '  500\\n  501\\n';; *comm=*) printf 'bash\\nps\\n';; esac",
-        );
-        let answer = hidden.run(&idle_script());
-        assert_eq!(parse_idle(answer.as_bytes()), None, "{answer:?}");
-        assert_eq!(answer.trim(), "unknown");
-        // A listing that shows process 1 and a running manager reads busy; without one, idle.
-        for (listing, want) in [("apt-get", "busy"), ("bash", "idle")] {
-            let seen = Sandbox::new(&format!("ps-{want}"));
-            seen.stub(
-                "ps",
-                &format!(
-                    "case \"$*\" in *pid=*) printf '    1\\n  500\\n';; *comm=*) printf 'init\\n{listing}\\n';; esac"
-                ),
-            );
-            assert_eq!(seen.run(&idle_script()).trim(), want);
+        // The listing as under hidepid: the caller's own processes only. A separate pid-only
+        // listing would still show process 1, and an `apk` of root may be running unseen.
+        let restricted = "  500 sh\n  501 ps";
+        // Process 1 listed with no command name, as a view that hides other users' commands.
+        let nameless = "    1\n  500 sh";
+        for kind in ["procps", "busybox"] {
+            for (name, listing) in [("own", restricted), ("nameless", nameless), ("empty", "")] {
+                let b = Sandbox::new(&format!("ps-{kind}-{name}"));
+                ps_stub(&b, kind, listing);
+                // A second, pid-only listing sees process 1: it must play no part.
+                b.stub("ps-pids", "printf '    1\\n  500\\n'");
+                let answer = b.run(&idle_script());
+                assert_eq!(answer.trim(), "unknown", "{kind} {name}: {answer:?}");
+                assert_eq!(parse_idle(answer.as_bytes()), None);
+            }
         }
-        // No `ps` at all is unknown too.
+        // A ps that errors, and no ps at all.
+        let fails = Sandbox::new("ps-fails");
+        ps_stub(&fails, "fails", "");
+        assert_eq!(fails.run(&idle_script()).trim(), "unknown");
         let none = Sandbox::new("ps-none");
         assert_eq!(none.run(&idle_script()).trim(), "unknown");
     }
