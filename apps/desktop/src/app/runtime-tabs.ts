@@ -131,10 +131,10 @@ export class RuntimeTabs {
   openTab(hostId: string, key: SessionKeyView): Tab | undefined {
     const record = this.#byKey.get(keyText(hostId, key));
     if (!record || record.ended || !this.#holdsClient(record)) return undefined;
-    const panes = [record.primary, ...record.shown.values()];
+    const panes = new Set([record.primary, ...record.shown.values()]);
     return this.#host.workspace
       .getSnapshot()
-      .tabs.find((tab) => paneIds(tab.root).some((pane) => panes.includes(pane)));
+      .tabs.find((tab) => paneIds(tab.root).some((pane) => panes.has(pane)));
   }
 
   /** The control client of the focused pane, or `pty` when tmux draws it. O(1). */

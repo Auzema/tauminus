@@ -308,7 +308,7 @@ function links() {
   return {
     client,
     publish: (link: LinkView) => {
-      for (const listener of [...listeners]) listener(link);
+      for (const listener of listeners) listener(link);
     },
   };
 }
@@ -510,33 +510,34 @@ describe("a new terminal", () => {
   });
 });
 
+function noticeShell() {
+  const app = new AppShell({
+    sessions: fakeSessions,
+    hosts: fakeHosts(),
+    vault: fakeVault(),
+    migrationNotice: fakeMigrationNotice,
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  shells.push(app);
+  return app;
+}
+
 describe("the notice for dropped settings", () => {
   const TEXT =
     "Tauminus no longer joins a tmux session when it connects. Open one with the command palette: Attach tmux session.";
-  function shell() {
-    const app = new AppShell({
-      sessions: fakeSessions,
-      hosts: fakeHosts(),
-      vault: fakeVault(),
-      migrationNotice: fakeMigrationNotice,
-      userAgent: "test",
-      storage: localStorage,
-      root: document.documentElement,
-      clipboard: undefined,
-    });
-    shells.push(app);
-    return app;
-  }
 
   it("stays until it is dismissed, through a close and a reopen", async () => {
     fakeMigrationNoticeControls.set(TEXT);
-    const first = shell();
+    const first = noticeShell();
     await vi.waitFor(() => expect(first.migration?.getSnapshot()).toBe(TEXT));
     // Shown, and not acknowledged: nothing told the backend.
     expect(fakeMigrationNoticeControls.calls).toEqual(["get"]);
     // The window closes with the sidebar hidden. The next start shows it.
     first.dispose();
-    const second = shell();
+    const second = noticeShell();
     await vi.waitFor(() => expect(second.migration?.getSnapshot()).toBe(TEXT));
     expect(fakeMigrationNoticeControls.calls).toEqual(["get", "get"]);
     // The words point to the palette, and no other notice replaces them.
@@ -547,12 +548,12 @@ describe("the notice for dropped settings", () => {
 
   it("is gone after the dismissal, which tells the backend once", async () => {
     fakeMigrationNoticeControls.set(TEXT);
-    const app = shell();
+    const app = noticeShell();
     await vi.waitFor(() => expect(app.migration?.getSnapshot()).toBe(TEXT));
     await Promise.all([app.migration?.dismiss(), app.migration?.dismiss()]);
     expect(app.migration?.getSnapshot()).toBeUndefined();
     expect(fakeMigrationNoticeControls.calls).toEqual(["get", "dismiss"]);
-    const again = shell();
+    const again = noticeShell();
     await settle();
     expect(again.migration?.getSnapshot()).toBeUndefined();
   });
