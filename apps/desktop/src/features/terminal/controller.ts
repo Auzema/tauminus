@@ -202,7 +202,11 @@ export class TerminalController {
   /** Settles once this terminal's session is closed; at once when it had none. */
   closed: Promise<void> = Promise.resolve();
   #openGate: Promise<unknown> | undefined;
-  /** Whether the link was seen down since this pane was cached, or the user asked. */
+  /**
+   * The link was seen down since this pane attached, or the user asked for
+   * a reconnect. Kept whatever the order of the link and the loss, and
+   * spent by the one reattach it allows.
+   */
   #linkWasDown = false;
   #stopLink: (() => void) | undefined;
   #link: LinkView | undefined;
@@ -608,6 +612,7 @@ export class TerminalController {
       (link) => {
         this.#link = link;
         this.#linkError = undefined;
+        if (!linkIsUp(link)) this.#linkWasDown = true;
         this.#refreshCached();
         this.#linkChanged(link);
       },
@@ -626,10 +631,7 @@ export class TerminalController {
   #linkChanged(link: LinkView): void {
     const spec = this.#spec;
     if (this.#disposed || this.#status.kind !== "cached" || spec.kind !== "runtime") return;
-    if (!linkIsUp(link)) {
-      this.#linkWasDown = true;
-      return;
-    }
+    if (!linkIsUp(link)) return;
     if (!this.#linkWasDown) return;
     this.#linkWasDown = false;
     if (spec.control !== undefined) {
@@ -1750,6 +1752,8 @@ export class TerminalController {
         }
         this.#session = opened;
         this.#settleOpened?.(opened);
+        // A new client: the link counts as down only from here on.
+        this.#linkWasDown = false;
         this.#watchLink();
         if (this.#afterLoss) {
           this.terminal.write("\u001b[2m[connected again]\u001b[0m\r\n");
@@ -1797,8 +1801,10 @@ export class TerminalController {
     const now = Date.now();
     if (this.#savedLinkHost) {
       this.#watchLink();
-      this.#linkWasDown = !linkIsUp(this.#link);
+      if (!linkIsUp(this.#link)) this.#linkWasDown = true;
       this.#setStatus({ kind: "cached", since: now, link: this.#link, error: this.#linkError });
+      // The link may have gone down and come back before this loss arrived.
+      if (this.#link) this.#linkChanged(this.#link);
       return;
     }
     this.#afterLoss = true;

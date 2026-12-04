@@ -313,6 +313,20 @@ function links() {
   };
 }
 
+async function attached() {
+  const link = links();
+  const { app, host } = await setup({ hostLinks: link.client });
+  app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+  await vi.waitFor(() =>
+    expect(
+      paneIds(app.workspace.activeTab!.root).map(
+        (pane) => app.workspace.terminal(pane)?.getStatus().kind,
+      ),
+    ).toEqual(["running", "running"]),
+  );
+  return { app, host, link, tabId: app.workspace.activeTab!.id };
+}
+
 describe("a session whose SSH link was lost", () => {
   const down: LinkView = { kind: "reconnecting", attempt: 1, retryAtMs: Date.now() + 1000 };
   const up: LinkView = { kind: "connected" };
@@ -423,6 +437,98 @@ describe("a session whose SSH link was lost", () => {
     await vi.waitFor(() => expect(bar()?.windows).toHaveLength(6));
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
   });
+
+  // The link channel and the terminal loss are two streams: either may speak
+  // first, and each may repeat.
+  const orderings: [string, (link: ReturnType<typeof links>, lose: () => void) => void][] = [
+    [
+      "the loss first, then the link down and up",
+      (l, lose) => {
+        lose();
+        l.publish(down);
+        l.publish(up);
+      },
+    ],
+    [
+      "the link down and up first, then the loss",
+      (l, lose) => {
+        l.publish(down);
+        l.publish(up);
+        lose();
+      },
+    ],
+    [
+      "the link up while output is paused, then the loss",
+      (l, lose) => {
+        l.publish(down);
+        l.publish({ kind: "stateUnavailable", reason: "state is not read yet" });
+        lose();
+      },
+    ],
+    [
+      "duplicate events before and after the loss",
+      (l, lose) => {
+        l.publish(down);
+        l.publish(down);
+        l.publish(up);
+        l.publish(up);
+        lose();
+        l.publish(up);
+        l.publish(up);
+      },
+    ],
+    [
+      "the link down, the loss, then the link up",
+      (l, lose) => {
+        l.publish(down);
+        lose();
+        l.publish(up);
+      },
+    ],
+  ];
+
+  it.each(orderings)(
+    "reattaches the same server once, whatever the order: %s",
+    async (_name, play) => {
+      const { app, host, link, tabId } = await attached();
+      const before = attaches().length;
+      play(link, () => fakeRuntimeControls.loseLink(host.id));
+      await vi.waitFor(() => expect(attaches()).toHaveLength(before + 1));
+      await vi.waitFor(() => {
+        const panes = paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root);
+        expect(panes.map((p) => app.workspace.terminal(p)?.getStatus().kind)).toEqual([
+          "running",
+          "running",
+        ]);
+      });
+      // One reattach only: nothing more follows, and nothing was created.
+      await settle();
+      expect(attaches()).toHaveLength(before + 1);
+      expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+    },
+  );
+
+  it.each(orderings)(
+    "shows the changed instance with New session once, whatever the order: %s",
+    async (_name, play) => {
+      const { app, host, link, tabId } = await attached();
+      const before = attaches().length;
+      // The server restarts while the link is away, before anything is heard.
+      fakeRuntimeControls.restart(host.id);
+      play(link, () => fakeRuntimeControls.loseLink(host.id));
+      const first = () =>
+        app.workspace.terminal(
+          paneIds(app.workspace.getSnapshot().tabs.find((t) => t.id === tabId)!.root)[0]!,
+        )!;
+      await vi.waitFor(() =>
+        expect(first().getStatus()).toMatchObject({ kind: "failed", code: "session_changed" }),
+      );
+      expect(first().newSession).toBeDefined();
+      await settle();
+      expect(attaches()).toHaveLength(before + 1);
+      expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+    },
+  );
 
   it("reattaches a pty session by its key when the link returns", async () => {
     const link = links();
