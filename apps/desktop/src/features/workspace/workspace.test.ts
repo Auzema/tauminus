@@ -37,6 +37,13 @@ class FakeTerminal implements PaneTerminal {
     this.disposed += 1;
   }
 
+  closed: Promise<void> = Promise.resolve();
+  heldUntil: Promise<unknown> | undefined;
+
+  holdOpenUntil(until: Promise<unknown>) {
+    this.heldUntil = until;
+  }
+
   exit(code: number | null) {
     this.status = { kind: "exited", code };
     for (const listener of this.#listeners) listener();
@@ -361,6 +368,29 @@ describe("Workspace panes", () => {
     expect(workspace.newTab(HOME_TERMINAL)).toEqual(refused);
     expect(workspace.split("row")).toEqual(refused);
     expect(terminals.size).toBe(64);
+  });
+
+  it("replaces a pane one for one at the limit, the new one opening after the old one closed", () => {
+    const { workspace, terminals } = setup();
+    for (let i = 0; i < MAX_PANES; i += 1) workspace.newTab(HOME_TERMINAL);
+    const [first] = paneIds(workspace.getSnapshot().tabs[0]!.root);
+    const old = terminals.get(first!)!;
+    const closing = Promise.resolve();
+    old.closed = closing;
+    const fresh = workspace.replacePane(first!, undefined);
+    expect(fresh).toBeDefined();
+    expect(workspace.paneCount).toBe(MAX_PANES);
+    expect(old.disposed).toBe(1);
+    expect(terminals.get(fresh!)!.heldUntil).toBe(closing);
+    if (fresh === undefined) throw new Error("no pane");
+    // Below the limit the old pane stays until the new one is up.
+    workspace.closePane(fresh);
+    const next = workspace.replacePane(
+      paneIds(workspace.getSnapshot().tabs[1]!.root)[0]!,
+      undefined,
+    );
+    expect(next).toBeDefined();
+    expect(terminals.get(next!)!.heldUntil).toBeUndefined();
   });
 
   it("closing the last pane closes its tab", () => {

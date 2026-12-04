@@ -7,7 +7,7 @@ import { render } from "vitest-browser-react";
 import { Root } from "@/app/Root.tsx";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
-import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
+import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import {
@@ -456,6 +456,56 @@ describe("a session whose SSH link was lost", () => {
       ),
     );
     expect(fakeRuntimeControls.commands().some((c) => c.startsWith("create"))).toBe(false);
+  });
+});
+
+async function atTheLimit() {
+  const { app, host } = await setup();
+  app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+  await vi.waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+  const tabId = app.workspace.activeTab!.id;
+  const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
+  await vi.waitFor(() => expect(kind()).toBe("running"));
+  const control = Number(
+    fakeRuntimeControls
+      .commands()
+      .find((c) => c.startsWith("pane "))!
+      .split(" ")[1],
+  );
+  // Fill the workspace with local tabs, then come back to the session.
+  while (app.workspace.paneCount < MAX_PANES) app.workspace.newTab(HOME_TERMINAL);
+  expect(app.workspace.paneCount).toBe(MAX_PANES);
+  app.workspace.activateTab(tabId);
+  return { app, tabId, control, kind, bar: () => app.runtimeTabs.getBars().get(tabId) };
+}
+
+describe("a session of six windows at the pane limit", () => {
+  it("switches windows one for one, keeping the client", async () => {
+    const { app, tabId, kind, bar } = await atTheLimit();
+    app.runtimeTabs.switchWindow(tabId, 3);
+    await vi.waitFor(() => expect(bar()?.active).toBe(3));
+    await vi.waitFor(() => expect(kind()).toBe("running"));
+    expect(app.workspace.paneCount).toBe(MAX_PANES);
+    const focused = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    await vi.waitFor(() => expect(screen(focused)).toContain("window 3: build"));
+    app.runtimeTabs.switchWindow(tabId, 0);
+    await vi.waitFor(() => expect(bar()?.active).toBe(0));
+    await vi.waitFor(() => expect(kind()).toBe("running"));
+    expect(app.workspace.paneCount).toBe(MAX_PANES);
+    expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("detach"))).toEqual([]);
+  });
+
+  it("shows another window when the displayed one closes on the host", async () => {
+    const { app, tabId, control, kind, bar } = await atTheLimit();
+    fakeRuntimeControls.remoteClose(control, 0);
+    await vi.waitFor(() => expect(bar()?.windows.some((w) => w.window === 0)).toBe(false));
+    // The tab stays, with the next window shown on the same client.
+    await vi.waitFor(() => expect(kind()).toBe("running"));
+    expect(app.workspace.getSnapshot().tabs.some((t) => t.id === tabId)).toBe(true);
+    expect(bar()?.windows).toHaveLength(5);
+    expect(bar()?.windows.map((w) => w.window)).toContain(bar()?.active);
+    expect(app.workspace.paneCount).toBe(MAX_PANES);
+    expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("detach"))).toEqual([]);
   });
 });
 

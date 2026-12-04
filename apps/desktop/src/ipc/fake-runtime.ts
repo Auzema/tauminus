@@ -243,8 +243,9 @@ function showWindow(
     if (hidden) return;
     hidden = true;
     client.shown.delete(window);
-    // As the backend does: with no pane shown the client detaches.
-    if (client.alive && client.shown.size === 0) {
+    // As the backend does: with no pane shown the client stays while windows
+    // remain, for a tab that shows another, and detaches when none is left.
+    if (client.alive && client.shown.size === 0 && session.windows.length === 0) {
       log.push(`detach ${clientId} (no pane shown)`);
       release(client, keyOf(hostId, state.instance, session.id));
     }

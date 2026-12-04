@@ -337,6 +337,10 @@ export class RuntimeTabs {
     const tab = anchor
       ? workspace.getSnapshot().tabs.find((t) => paneIds(t.root).includes(anchor))
       : undefined;
+    // The pane of a window that closed is handed to its replacement when no
+    // slot is free to split into: one for one, so a pane limit never closes
+    // the tab that has windows left to show.
+    let goneUsed = false;
     if (tab && anchor) {
       let last = anchor;
       let flip = 0;
@@ -354,6 +358,14 @@ export class RuntimeTabs {
           record.shown.set(window, opened.pane);
           last = opened.pane;
           flip += 1;
+        } else if (gone !== undefined && !goneUsed && workspace.terminal(gone)) {
+          const fresh = workspace.replacePane(gone, this.#specFor(record, view));
+          if (fresh !== undefined) {
+            goneUsed = true;
+            record.shown.set(window, fresh);
+            if (record.primary === gone) record.primary = fresh;
+            last = fresh;
+          }
         }
       }
     }
@@ -362,7 +374,7 @@ export class RuntimeTabs {
       record.shown.delete(window);
       workspace.closePane(pane);
     }
-    if (gone) workspace.closePane(gone);
+    if (gone && !goneUsed) workspace.closePane(gone);
     this.#publish();
   }
 

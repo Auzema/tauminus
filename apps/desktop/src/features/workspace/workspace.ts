@@ -28,6 +28,10 @@ export interface PaneTerminal {
   subscribe(listener: () => void): () => void;
   focus(): void;
   dispose(): void;
+  /** Settles once the terminal's session is closed, after `dispose`. */
+  readonly closed?: Promise<void>;
+  /** Holds the first open until the other pane's session is closed. */
+  holdOpenUntil?(until: Promise<unknown>): void;
 }
 
 /** What a tab shows. */
@@ -287,6 +291,9 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     for (const paneId of paneIds(tab.root)) {
       this.#disposePane(paneId);
     }
+    // The layout changed before its terminals went: whoever keeps state for
+    // them reads it again now that they are gone.
+    for (const listener of this.#listeners) listener();
   }
 
   /** Shows no tab, as when a project with no tab of its own is picked. */
@@ -400,16 +407,25 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
    * Shows `spec` where `paneId` is, with the same place and size. The old
    * terminal is disposed once `ready` says the new one is up (or failed), so
    * a session client that serves both never sees a moment with no pane
-   * shown. Without `ready` it is disposed at once. Returns the new pane.
+   * shown. Without `ready`, or at the pane limit, it is disposed at once and
+   * the new one opens after its session closed. Returns the new pane.
    */
   replacePane(paneId: PaneId, spec: S, ready?: (fresh: T) => Promise<unknown>): PaneId | undefined {
     const tab = this.#tabOf(paneId);
-    if (!tab || this.#disposed || this.#terminals.size >= MAX_PANES) return undefined;
+    if (!tab || this.#disposed) return undefined;
+    // At the pane limit a second terminal cannot exist beside the old one,
+    // and the backend holds at most as many sessions as there are panes: the
+    // old pane goes first, and the new one opens once its session is closed.
+    const handoff = this.#terminals.size >= MAX_PANES;
+    const old = this.#terminals.get(paneId)?.terminal;
     const fresh = this.#newPane(spec);
     const root = renamePane(tab.root, paneId, fresh);
     this.#replaceTab({ ...tab, root, focused: tab.focused === paneId ? fresh : tab.focused });
     const terminal = this.#terminals.get(fresh)?.terminal;
-    if (ready && terminal) {
+    if (handoff) {
+      this.#disposePane(paneId);
+      if (terminal && old?.closed) terminal.holdOpenUntil?.(old.closed);
+    } else if (ready && terminal) {
       void ready(terminal)
         .catch(() => undefined)
         .finally(() => this.#disposePane(paneId));

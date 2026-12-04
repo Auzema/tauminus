@@ -199,6 +199,9 @@ export class TerminalController {
   /** Starts a new session after the key this pane held stopped answering. */
   readonly newSession: (() => void) | undefined;
   readonly #reattach: (() => void) | undefined;
+  /** Settles once this terminal's session is closed; at once when it had none. */
+  closed: Promise<void> = Promise.resolve();
+  #openGate: Promise<unknown> | undefined;
   /** Whether the link was seen down since this pane was cached, or the user asked. */
   #linkWasDown = false;
   #stopLink: (() => void) | undefined;
@@ -700,6 +703,15 @@ export class TerminalController {
       witness: info.witness,
       ...(spec.project === undefined ? {} : { project: spec.project }),
     };
+  }
+
+  /**
+   * Holds the first open of this terminal until `until` settles. Called
+   * right after it was made, by the pane that takes the place of one whose
+   * session must close first.
+   */
+  holdOpenUntil(until: Promise<unknown>): void {
+    this.#openGate = until.catch(() => undefined);
   }
 
   /** Cancels the supervised host's current reconnect. */
@@ -1648,7 +1660,8 @@ export class TerminalController {
     this.#output.close();
     for (const pending of this.#prompts.splice(0)) pending.resolve(CANCEL);
     if (this.#session) this.#zmodem?.dismiss(this.#session.id);
-    this.#session?.close().catch(ignoreEndedSession);
+    const closing = this.#session?.close().catch(ignoreEndedSession);
+    this.closed = closing ? closing.then(() => undefined) : Promise.resolve();
     this.#session = undefined;
     this.#settleOpened?.(undefined);
     this.terminal.dispose();
@@ -1685,7 +1698,14 @@ export class TerminalController {
     // The backend counts output per session, from its first byte, which
     // may be parsed before `open` returns.
     this.#parsedBytes = 0;
-    this.#sessions
+    // A pane that took the place of another waits for that one's session to
+    // close first, so the two never hold the session limit at once.
+    const gate = this.#openGate;
+    this.#openGate = undefined;
+    const sessions: Pick<SessionClient, "open"> = gate
+      ? { open: (...args) => gate.then(() => this.#sessions.open(...args)) }
+      : this.#sessions;
+    sessions
       .open(this.spec, this.#sentSize, {
         runtime: {
           attached: (info) => this.#attached(info),
