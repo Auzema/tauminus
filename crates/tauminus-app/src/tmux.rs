@@ -237,6 +237,9 @@ struct Control {
     started: AtomicBool,
     /// A detach is waiting out its grace.
     grace: AtomicBool,
+    /// The person detached it. The client ends when tmux says so, a round
+    /// trip later, and until then its key is free for the next attach.
+    closing: AtomicBool,
 }
 
 struct StartingControl<'a>(Option<&'a dyn Terminator>);
@@ -319,6 +322,7 @@ impl TmuxSessions {
             shown: AtomicBool::new(false),
             started: AtomicBool::new(false),
             grace: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
         });
         let mut cancellation = StartingControl(Some(control.terminator.as_ref()));
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -524,6 +528,7 @@ impl TmuxSessions {
     /// Leaves the session running and stops showing it.
     pub fn detach(&self, id: ControlId) -> Result<(), TmuxError> {
         let control = self.control(id)?;
+        control.closing.store(true, Ordering::SeqCst);
         if control
             .outgoing
             .try_send(Outgoing::Command(TmuxCommand::Detach, None))

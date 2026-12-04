@@ -402,6 +402,9 @@ struct HostState {
     stall_open_session: bool,
     /// The lost reply of that create also takes the link down.
     drop_link_with_reply: bool,
+    /// The create answers, and every exec channel opened after it stalls: the
+    /// probe or the attach that follows is what a revocation interrupts.
+    stall_after_create: bool,
     /// Every exec fails as a dropped link does, until cleared.
     fail_execs: bool,
     /// Every client open fails as a dropped link does.
@@ -431,6 +434,7 @@ impl Host {
             stall_open_session: false,
             lose_next_reply_to_a_dropped_link: false,
             drop_link_with_reply: false,
+            stall_after_create: false,
             fail_execs: false,
             drop_clients: false,
             garble_next_probe_after_client: false,
@@ -527,6 +531,7 @@ fn send_acknowledgement(stream: PtyStream, ack: Vec<u8>, to_app: &mpsc::Sender<T
                 let _ = late.send(TerminalEvent::Output(ack)).await;
             });
         }
+        PtyStream::Lost => to_app.try_send(TerminalEvent::Lost).unwrap(),
         PtyStream::Plain | PtyStream::Redraw(_) => {
             to_app.try_send(TerminalEvent::Output(ack)).unwrap();
         }
@@ -563,6 +568,8 @@ enum PtyStream {
     Silent,
     /// The acknowledgement after this long.
     Slow(u64),
+    /// The link drops before the acknowledgement.
+    Lost,
 }
 
 /// The tmux arguments in a command the app built: the words after the script.
@@ -599,6 +606,9 @@ impl ControlChannel for ExecChannel {
                 };
                 if args.first().is_some_and(|a| a == "new-session") {
                     state.garble = state.garble_after_create.take();
+                    if std::mem::take(&mut state.stall_after_create) {
+                        state.stall_open_session = true;
+                    }
                 }
                 if args.first().is_some_and(|a| a == "new-session")
                     && std::mem::take(&mut state.lose_create_reply)
@@ -1416,6 +1426,18 @@ async fn a_flood_without_the_marker_hits_the_byte_budget_and_shows_nothing() {
 }
 
 #[tokio::test]
+async fn a_link_lost_before_the_acknowledgement_is_a_lost_link_not_a_cancel() {
+    let (rig, key, witness) = pty_rig();
+    rig.host.state().pty_stream = PtyStream::Lost;
+    let result = rig.attach(&key, Some(witness)).await;
+    let Err(TmuxError::CheckFailed(text)) = &result else {
+        panic!("{result:?}");
+    };
+    assert!(text.contains("connection to the host was lost"), "{text}");
+    assert!(!rig.tmuxes.is_open(&key));
+}
+
+#[tokio::test]
 async fn the_acknowledgement_has_a_time_budget_from_the_first_byte() {
     // One byte and then silence: it fails when the budget is spent.
     let (rig, key, witness) = pty_rig();
@@ -1793,6 +1815,66 @@ async fn a_revocation_after_the_send_is_unconfirmed_and_before_it_says_what_it_i
 }
 
 #[tokio::test]
+async fn a_revocation_after_the_create_is_confirmed_is_an_attach_failure_with_the_key() {
+    for cause in [Revoke::HostDisabled, Revoke::LoginChanged] {
+        let rig = Arc::new(rig(Server::new("3.4")));
+        let (changes, source) = tokio::sync::watch::channel(0_u64);
+        let login = rig.login.clone().with_sign_in_sources([source]);
+        rig.host.state().stall_after_create = true;
+        let call = {
+            let rig = Arc::clone(&rig);
+            let login = login.clone();
+            tokio::spawn(async move {
+                let dial = rig.connections.reserve_dial(&login.host).await.unwrap();
+                rig.tmuxes
+                    .create(
+                        dial,
+                        &login,
+                        &SessionName::parse("fresh").unwrap(),
+                        None,
+                        "0123456789abcdef0123456789abcdef",
+                        TerminalSize::new(100, 30).unwrap(),
+                        prompter(),
+                        rig.topology.clone(),
+                        Sink::default(),
+                        &rig.access,
+                    )
+                    .await
+                    .map(drop)
+            })
+        };
+        for _ in 0..400 {
+            if rig.host.state().stall_open_session {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        match cause {
+            Revoke::HostDisabled => rig.connections.set_disabled(&login.host, true),
+            Revoke::LoginChanged => changes.send(1).unwrap(),
+        }
+        let result = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("the call ends on the revocation")
+            .unwrap();
+        let Err(TmuxError::Created { cause: named, .. }) = result else {
+            panic!("{cause:?}: the session exists, so the error carries it: {result:?}");
+        };
+        let named_ok = match cause {
+            Revoke::HostDisabled => {
+                matches!(*named, TmuxError::Connect(ConnectError::HostDisabled))
+            }
+            Revoke::LoginChanged => {
+                matches!(*named, TmuxError::Connect(ConnectError::LoginChanged))
+            }
+        };
+        assert!(named_ok, "{cause:?}: {named:?}");
+        assert_eq!(made(&rig), (1, 1), "created once");
+    }
+}
+
+#[tokio::test]
 async fn only_a_failure_before_the_send_is_a_failed_check() {
     let mut server = Server::new("3.4");
     let session = server.add("work", &[1]);
@@ -2066,6 +2148,24 @@ async fn a_failed_attach_frees_the_key_for_the_next_one() {
     assert!(rig.attach(&key, Some(witness)).await.is_err());
     assert!(!rig.tmuxes.is_open(&key));
     assert!(rig.attach(&key, Some(witness)).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_detach_frees_the_key_before_the_client_ends() {
+    let mut server = Server::new("3.4");
+    let session = server.add("work", &[1]);
+    let (key, witness) = server.key(&session);
+    let rig = rig(server);
+    let first = rig.attach(&key, Some(witness)).await.unwrap();
+    let AttachedHow::Control(opened) = first.how else {
+        panic!("a plain session attaches in control mode");
+    };
+    assert!(rig.tmuxes.is_open(&key));
+    rig.tmuxes.detach(opened.control).unwrap();
+    // No round trip has happened: the key is free at once.
+    assert!(!rig.tmuxes.is_open(&key));
+    let again = rig.attach(&key, Some(witness)).await;
+    assert!(again.is_ok(), "{again:?}");
 }
 
 #[tokio::test]

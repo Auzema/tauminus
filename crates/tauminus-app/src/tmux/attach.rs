@@ -106,7 +106,7 @@ impl TmuxSessions {
             Slot::Opening(_) => true,
             Slot::Control(id) => lock(&self.controls)
                 .get(&id)
-                .is_some_and(|c| !c.outgoing.is_closed()),
+                .is_some_and(|c| !c.outgoing.is_closed() && !c.closing.load(Ordering::SeqCst)),
             Slot::Pty(id) => self.sessions.meta(id).is_ok(),
         }
     }
@@ -252,6 +252,10 @@ impl TmuxSessions {
                 },
             };
             *lock(&made) = Some(identity.clone());
+            // The create is settled. What follows is an attach, which names
+            // its own interruption and keeps the key, so a revocation from
+            // here on is not "unconfirmed": the session is known.
+            sent.store(false, Ordering::SeqCst);
             let claim = self.claim(&identity.key)?;
             let request = AttachRequest {
                 key: identity.key,
@@ -607,7 +611,12 @@ pub(super) async fn confirm_client(
                     ));
                 }
             }
-            Some(TerminalEvent::Lost) => return Err(TmuxError::Connect(ConnectError::Cancelled)),
+            // The link dropped, which is not the person cancelling.
+            Some(TerminalEvent::Lost) => {
+                return Err(TmuxError::CheckFailed(
+                    "The connection to the host was lost before tmux attached.".into(),
+                ));
+            }
             // Ended before it said so: a diagnostic is not an attach.
             Some(TerminalEvent::Exited { .. }) | None => {
                 return Err(TmuxError::AttachUnavailable(
