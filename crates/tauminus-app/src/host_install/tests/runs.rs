@@ -633,16 +633,16 @@ async fn a_host_that_refuses_the_install_at_the_claim_says_why_with_its_manual_g
 /// settles the slot: nothing was dispatched, the host can plan again, and it is not held.
 #[tokio::test(start_paused = true)]
 async fn a_cancel_during_the_reread_settles_the_slot_whatever_the_read_says() {
+    // A difference with its own message (the account is another one now) takes the other early
+    // exit of the reread.
+    const OTHER_ACCOUNT: &str =
+        "uid\t0\t\nuser\troot\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tnone\t\n";
     const GARBAGE: &str = "not records";
     const SUDO_ASKS: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tno\t\n";
     const NO_METHOD: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nsudo\tyes\t\n";
     const MAC: &str =
         "uid\t501\t\nuser\tme\t\nos\tDarwin\t\nmanager\tbrew\t/opt/homebrew/bin/brew\nsudo\tno\t\n";
     let manual = format!("{FACTS_APT_USER}tmux\t/home/deploy/.local/bin/tmux\tmanual\n");
-    // A difference with its own message (the account is another one now) takes the other early
-    // exit of the reread.
-    const OTHER_ACCOUNT: &str =
-        "uid\t0\t\nuser\troot\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tnone\t\n";
     let cases: [(&str, String); 7] = [
         ("the account changed", OTHER_ACCOUNT.to_owned()),
         ("the read fails", GARBAGE.to_owned()),
