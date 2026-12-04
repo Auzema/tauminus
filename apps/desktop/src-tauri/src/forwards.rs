@@ -407,7 +407,8 @@ async fn run(
     let ticket = forwards.ticket(&host_id, &rule_id);
     let login = crate::ssh::login(hosts, vault, gate, host).await?;
     let rule = rule(hosts, &login.host, &rule_id).await?;
-    gate.check(hosts, &login.host).await?;
+    gate.check_with(hosts.book()?, &login.host, login.identity.as_ref())
+        .await?;
     let prompter = crate::ssh::prompter(broker, on_prompt);
     Ok(match mode {
         Mode::Start => forwards.start(&login, &rule, ticket, prompter).await?,

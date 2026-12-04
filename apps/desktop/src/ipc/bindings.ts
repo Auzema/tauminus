@@ -603,6 +603,12 @@ export const commands = {
 	 *  names (its override, else the App value, else the default).
 	 */
 	settingsList: (host: string | null) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_list", { host })),
+	/**
+	 *  Every override that hosts hold, in one call: what a terminal needs to
+	 *  resolve a setting for its own host (spec 22.2-R1). A host with no override
+	 *  is absent, and a value that no longer fits its setting is left out.
+	 */
+	settingsOverrides: () => typedError<HostOverridesView[], CommandError>(__TAURI_INVOKE("settings_overrides")),
 	/**  Sets a value in the App scope. A device setting is kept on this device. */
 	settingsSet: (id: string, value: SettingValueSpec) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_set", { id, value })),
 	/**
@@ -640,6 +646,32 @@ export const commands = {
 	 *  settings now. The view asks again while `pending` is true.
 	 */
 	settingsSettled: () => typedError<SettledView, CommandError>(__TAURI_INVOKE("settings_settled")),
+	/**  Lists one directory inside a project root, sorted folders-first. */
+	fsList: (projectId: string, path: string) => typedError<FsListingView, CommandError>(__TAURI_INVOKE("fs_list", { projectId, path })),
+	/**  Stats one path inside a project root. */
+	fsStat: (projectId: string, path: string) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_stat", { projectId, path })),
+	/**
+	 *  Reads a file inside a project root. Editable text bytes stream over
+	 *  `on_data` as raw `ArrayBuffer` chunks, never as JSON.
+	 */
+	fsRead: (projectId: string, path: string, encoding: string | null, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("fs_read", { projectId, path, encoding, onData })),
+	/**
+	 *  Reads a bounded byte range of a read-only file up to 100 MiB and streams
+	 *  the raw bytes over `on_data` (`ArrayBuffer`).
+	 */
+	fsReadRange: (projectId: string, path: string, offset: number | null, length: number | null, onData: Channel<ArrayBuffer>) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("fs_read_range", { projectId, path, offset, length, onData })),
+	/**
+	 *  Writes UTF-8 LF text bytes received as a raw binary IPC request body
+	 *  (`ArrayBuffer` / `Uint8Array`, metadata in `x-tauminus-fs-write` header)
+	 *  via staged atomic replace.
+	 */
+	fsWrite: (request: TAURI_REQUEST) => typedError<FsWriteView, CommandError>(__TAURI_INVOKE("fs_write", { request })),
+	/**  Creates a new empty file or directory inside a project root. */
+	fsCreate: (projectId: string, path: string, kind: CreateKindSpec) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_create", { projectId, path, kind })),
+	/**  Renames or moves an entry inside a project root. */
+	fsRename: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_rename", { projectId, from, to, replace })),
+	/**  Copies a regular file inside a project root via staged atomic rename. */
+	fsCopy: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_copy", { projectId, from, to, replace })),
 };
 
 /* Types */
@@ -832,6 +864,8 @@ export type CommandError = {
 	message: string,
 };
 
+export type CreateKindSpec = "file" | "dir";
+
 /**  One step of the path above an opened folder. */
 export type CrumbView = {
 	/**  The folder's own name; the whole root for a root. */
@@ -878,7 +912,7 @@ export type EndpointSpec = {
 	port: number,
 };
 
-export type EntryKindSpec = "file" | "dir" | "link" | "other";
+export type EntryKindSpec = "file" | "dir" | "link" | "other" | "noAccess";
 
 /**  One entry of a folder, here or on the server. */
 export type EntryView = {
@@ -961,6 +995,13 @@ export type ErrorCode = "invalid_argument" | "not_found" | "limit_reached" | "la
  *  checks were run. The message says so.
  */
 "unsupported_platform" | 
+/**  A target file or directory already exists and replace was not allowed. */
+"already_exists" | 
+/**
+ *  The transport or filesystem cannot replace the destination atomically
+ *  without removing it first or changing ownership / detaching hard links.
+ */
+"cannot_replace" | 
 /**  The host took longer than the limit to answer. Trying again may work. */
 "timed_out" | "internal";
 
@@ -1123,6 +1164,55 @@ export type ForwardState = {
 	applying: boolean,
 };
 
+export type FsEntryView = {
+	/**  Host component name; never join onto a local path without `local_name`. */
+	rawName: string,
+	/**  Sanitized name safe for display (control & bidi characters removed). */
+	name: string,
+	kind: EntryKindSpec,
+	/**  Bytes; exact in JS up to 8 PiB. */
+	size: number | null,
+	/**  Seconds since the epoch. */
+	modified: number | null,
+	mode: number | null,
+	uid: number | null,
+	gid: number | null,
+	owner: string | null,
+	group: string | null,
+	sizeClass: SizeClassSpec | null,
+};
+
+export type FsListingView = {
+	path: string,
+	entries: FsEntryView[],
+};
+
+export type FsRangeView = {
+	entry: FsEntryView,
+	offset: number | null,
+	length: number | null,
+	eof: boolean,
+};
+
+export type FsReadView = 
+/**  Editable text streamed over the raw `Channel<OutputChunk>` as UTF-8 LF bytes. */
+{ kind: "text"; entry: FsEntryView; encoding: string; bom: boolean; lineEnding: LineEndingSpec; mixedLineEndings: boolean; sha256: string; 
+/**
+ *  Exact byte length streamed over the `on_data` channel so the
+ *  frontend can wait for all chunks without truncation.
+ */
+byteLength: number | null } | 
+/**  Over 10 MiB and up to 100 MiB: fetch ranges via `fs_read_range`. */
+{ kind: "readOnlyRange"; entry: FsEntryView; rangeSize: number | null } | 
+/**  Over 100 MiB, binary, private key, or non-regular file: metadata only. */
+{ kind: "metadataOnly"; entry: FsEntryView; reason: MetadataReasonSpec };
+
+export type FsWriteView = {
+	entry: FsEntryView,
+	sha256: string,
+	bytesWritten: number | null,
+};
+
 export type GitView = {
 	root: string,
 	/**  `null` on a detached HEAD or a branch name over 256 characters. */
@@ -1271,6 +1361,12 @@ export type HostMoveResult = {
 export type HostMoveTarget = { kind: "afterLocal" } | { kind: "before"; id: string } | { kind: "after"; id: string } | { kind: "stepUp" } | { kind: "stepDown" };
 
 export type HostOpenKind = "shell" | "tmux";
+
+/**  The overrides one host holds, for the readers that resolve a value per host. */
+export type HostOverridesView = {
+	host: string,
+	values: OverrideView[],
+};
 
 export type HostView = {
 	id: string,
@@ -1460,6 +1556,8 @@ export type LegacySkipView = {
 	why: string,
 };
 
+export type LineEndingSpec = "lf" | "crlf" | "cr";
+
 export type LinkView = { kind: "idle" } | { kind: "connecting" } | { kind: "syncing" } | { kind: "connected" } | { kind: "stateUnavailable"; reason: string } | { kind: "reconnecting"; attempt: number; retryAtMs: number | null } | { kind: "needsAttention"; reason: string; retryAtMs: number | null } | { kind: "unreachable"; sinceMs: number | null; reason: string } | { kind: "disabled" } | { kind: "removed" };
 
 /**  A folder's entries and where it is, so the view can go up. */
@@ -1497,6 +1595,8 @@ export type LocalShellView = {
 	default: boolean,
 };
 
+export type MetadataReasonSpec = "tooLarge" | "binary" | "privateKey" | "notRegularFile";
+
 /**
  *  Which branches are open: hosts follow `hostsOpen` and tab lists follow
  *  `projectsOpen`, except the nodes in `flipped`, which take the opposite.
@@ -1514,6 +1614,12 @@ export type OutcomeView = {
 	retry: boolean,
 	exit: number | null,
 	version: string | null,
+};
+
+/**  One override a host holds. */
+export type OverrideView = {
+	id: string,
+	value: SettingValueSpec,
 };
 
 /**
@@ -2051,6 +2157,8 @@ export type SidebarSpec = {
 	width: number,
 };
 
+export type SizeClassSpec = "editable" | "readOnlyRange" | "metadataOnly";
+
 export type SkippedHost = {
 	alias: string,
 	reason: string,
@@ -2138,6 +2246,8 @@ export type SyncStatusView = {
 	running: boolean,
 	last: ReportView | null,
 };
+
+export type TAURI_REQUEST = null;
 
 /**  What a tab shows. */
 export type TabKindSpec = "terminal" | "agent" | "preview" | "diff";

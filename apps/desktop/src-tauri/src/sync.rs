@@ -254,6 +254,26 @@ impl Gate {
             .await?)
     }
 
+    /// [`check_in`](Self::check_in) for the identity the caller resolved and
+    /// reads credentials for: it is not resolved again here.
+    pub(crate) async fn check_with(
+        &self,
+        book: &HostBook,
+        id: &HostId,
+        identity: Option<&tauminus_domain::IdentityId>,
+    ) -> Result<(), CommandError> {
+        Ok(self
+            .trust()?
+            .check_with(
+                book,
+                self.snippets.as_deref(),
+                async |ids| self.prints(Some(ids)).await,
+                id,
+                identity,
+            )
+            .await?)
+    }
+
     /// Whether identity `id` may be used as saved now, as to install its
     /// key. Call it after reading the identity.
     pub(crate) async fn check_identity(&self, id: &str) -> Result<(), CommandError> {
@@ -261,6 +281,21 @@ impl Gate {
             .trust()?
             .check_identity(async |ids| self.prints(Some(ids)).await, id)
             .await?)
+    }
+}
+
+impl tauminus_app::LoginGate for Gate {
+    fn allow<'a>(
+        &'a self,
+        book: &'a HostBook,
+        host: &'a HostId,
+        identity: Option<&'a tauminus_domain::IdentityId>,
+    ) -> tauminus_app::ports::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.check_with(book, host, identity)
+                .await
+                .map_err(|error| error.message)
+        })
     }
 }
 

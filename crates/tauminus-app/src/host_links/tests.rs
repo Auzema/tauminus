@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
 use tauminus_domain::{
-    Forward, Host, HostName, IdentityId, Label, SessionOptions, SshTarget, TerminalSize, UserName,
+    Forward, Host, HostName, IdentityId, Label, LinkTuning, SessionOptions, SshTarget,
+    TerminalSize, UserName,
 };
 use tokio::time::advance;
 
@@ -17,7 +18,10 @@ use crate::ports::{
     Answer, Credentials, ForwardHandle, Prompt, ScriptOutcome, Secret, SftpPort, SshConnector,
     SshLink, TerminalStream, TunnelError,
 };
+use crate::settings::{MemorySettingsStore, SettingsBook};
+use crate::state::MemoryStateStore;
 use crate::vault::{IdentityInput, Vault, tests::vault};
+use tauminus_domain::settings::{Registry, Scope, Value};
 
 use super::*;
 
@@ -47,6 +51,10 @@ struct Source {
     revision: watch::Sender<u64>,
     authorization: watch::Sender<u64>,
     logins: AtomicUsize,
+    /// The connect limit the next login carries, as the settings would give it.
+    tuning: Mutex<LinkTuning>,
+    /// How many jump hosts the next login has.
+    jumps: Mutex<usize>,
     rotate_after_read: AtomicUsize,
     snapshot: watch::Sender<Snapshot>,
 }
@@ -72,6 +80,14 @@ impl LinkSource for Source {
         }
         let mut login = login(host.as_str(), *self.address.lock().unwrap())
             .with_sign_in_sources([self.authorization.subscribe()]);
+        login.target.tuning = *self.tuning.lock().unwrap();
+        login.target.jumps = (0..*self.jumps.lock().unwrap())
+            .map(|n| {
+                let user = UserName::parse("me").unwrap();
+                let host = HostName::parse(&format!("hop{n}.example")).unwrap();
+                tauminus_domain::Endpoint::new(user, host, 22).unwrap()
+            })
+            .collect();
         if let Some(password) = *self.password.lock().unwrap() {
             login.identity = Some(IdentityId::parse("ops").unwrap());
             login.credentials = Arc::new(Credentials {
@@ -85,6 +101,12 @@ impl LinkSource for Source {
             *self.password.lock().unwrap() = Some("fixture-new");
         }
         Box::pin(async move { Ok(login) })
+    }
+
+    fn auto_reconnect(&self, host: &HostId) -> bool {
+        self.saved
+            .as_ref()
+            .is_none_or(|saved| saved.book.link_settings(host).auto_reconnect)
     }
 
     fn refresh<'a>(
@@ -132,12 +154,16 @@ enum DialReply {
     Stall,
     Wait,
     Password,
+    /// The first address never answers: the dial takes this long, then connects.
+    Delay(Duration),
 }
 
 struct Connector {
     reply: Mutex<DialReply>,
     release: Notify,
     targets: watch::Sender<Vec<String>>,
+    /// What each dial was told: the limit, the keepalive and the jump hosts.
+    dialed: Mutex<Vec<(LinkTuning, Vec<String>)>>,
     newest: Mutex<Weak<Transport>>,
     in_flight: AtomicUsize,
     peak_in_flight: AtomicUsize,
@@ -164,6 +190,10 @@ impl SshConnector for Connector {
             self.peak_in_flight.fetch_max(active, Ordering::Relaxed);
             let _attempt = InFlight(&self.in_flight);
             let reply = *self.reply.lock().unwrap();
+            self.dialed.lock().unwrap().push((
+                target.tuning,
+                target.jumps.iter().map(ToString::to_string).collect(),
+            ));
             self.targets.send_modify(|targets| {
                 targets.push(target.destination.host.as_str().into());
             });
@@ -171,6 +201,7 @@ impl SshConnector for Connector {
                 DialReply::Up => {}
                 DialReply::Stall => pending::<()>().await,
                 DialReply::Wait => self.release.notified().await,
+                DialReply::Delay(wait) => sleep(wait).await,
                 DialReply::Password => {
                     let answer = prompter
                         .ask(Prompt::Password {
@@ -324,6 +355,7 @@ impl Rig {
             reply: Mutex::new(DialReply::Up),
             release: Notify::new(),
             targets: watch::Sender::new(Vec::new()),
+            dialed: Mutex::default(),
             newest: Mutex::default(),
             in_flight: AtomicUsize::new(0),
             peak_in_flight: AtomicUsize::new(0),
@@ -335,6 +367,8 @@ impl Rig {
             revision: watch::Sender::new(0),
             authorization: watch::Sender::new(0),
             logins: AtomicUsize::new(0),
+            tuning: Mutex::new(LinkTuning::default()),
+            jumps: Mutex::new(0),
             rotate_after_read: AtomicUsize::new(0),
             snapshot: watch::Sender::new(snapshot),
         });
@@ -1166,4 +1200,460 @@ async fn a_removed_host_is_forgotten_even_without_a_supervisor() {
     assert!(!Arc::ptr_eq(&shared, &replacement));
     assert!(shared.is_open());
     assert_eq!(rig.targets(), [ADDRESS, ADDRESS]);
+}
+
+/// The real settings book over memory stores, read by the book of saved hosts.
+async fn settings_for(saved: &SavedFixture) -> Arc<SettingsBook> {
+    let settings = Arc::new(
+        SettingsBook::open(
+            Registry::builtin(),
+            Arc::new(MemorySettingsStore::new()),
+            Arc::new(MemoryStateStore::new()),
+        )
+        .await
+        .unwrap(),
+    );
+    assert!(saved.book.set_link_settings(Arc::clone(&settings) as _));
+    settings
+}
+
+async fn put(settings: &SettingsBook, scope: Scope, id: &str, value: Value) {
+    settings.write(&scope, id, value).await.unwrap();
+}
+
+fn seconds(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_connect_reads_the_connection_settings_when_it_starts() {
+    let (mut rig, saved) = saved_rig(false).await;
+    let settings = settings_for(&saved).await;
+    let host = HostId::parse("db").unwrap();
+
+    // With nothing saved a connect has the limits it always had.
+    rig.online().await;
+    // Saved while the link is up: nothing is dialled again.
+    put(&settings, Scope::App, "connections.timeout", Value::Int(60)).await;
+    put(
+        &settings,
+        Scope::App,
+        "connections.keepalive",
+        Value::Int(120),
+    )
+    .await;
+    put(
+        &settings,
+        Scope::App,
+        "connections.jump",
+        Value::Text("ops@gate:2200".into()),
+    )
+    .await;
+    assert_eq!(rig.targets().len(), 1);
+
+    // The next connect carries the App values.
+    rig.online().await;
+    // A host override beats the App value, for that host only.
+    let scope = Scope::Host(host);
+    settings
+        .write(&scope, "connections.timeout", Value::Int(5))
+        .await
+        .unwrap();
+    settings
+        .write(&scope, "connections.keepalive", Value::Int(0))
+        .await
+        .unwrap();
+    settings
+        .write(&scope, "connections.jump", Value::Text("other".into()))
+        .await
+        .unwrap();
+    rig.online().await;
+
+    let dialed = rig.connector.dialed.lock().unwrap().clone();
+    let tuning = |t: u64, k: Option<u64>| LinkTuning {
+        connect_timeout: seconds(t),
+        keepalive: k.map(seconds),
+    };
+    assert_eq!(
+        dialed,
+        [
+            (tuning(15, Some(15)), vec![]),
+            (tuning(60, Some(120)), vec!["ops@gate:2200".to_owned()]),
+            (tuning(5, None), vec!["ops@other".to_owned()]),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_that_sets_its_own_path_keeps_it_over_the_default_jump_host() {
+    let (mut rig, saved) = saved_rig(false).await;
+    let settings = settings_for(&saved).await;
+    settings
+        .write(
+            &Scope::App,
+            "connections.jump",
+            Value::Text("default-gate".into()),
+        )
+        .await
+        .unwrap();
+    saved
+        .book
+        .edit(|inventory| {
+            let mut host = inventory
+                .host(&HostId::parse("db").unwrap())
+                .unwrap()
+                .clone();
+            host.settings.jumps = Some(vec![]);
+            inventory.put_host(host)
+        })
+        .await
+        .unwrap();
+    rig.online().await;
+    let dialed = rig.connector.dialed.lock().unwrap().clone();
+    assert_eq!(dialed.len(), 1);
+    assert_eq!(dialed[0].1, Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_reconnect_off_leaves_a_dropped_link_down_until_reconnect() {
+    let (mut rig, saved) = saved_rig(false).await;
+    let settings = settings_for(&saved).await;
+    let off = |scope: Scope, on: bool| {
+        let settings = Arc::clone(&settings);
+        async move {
+            settings
+                .write(&scope, "connections.autoReconnect", Value::Bool(on))
+                .await
+                .unwrap();
+        }
+    };
+    off(Scope::App, false).await;
+    // The setting is read when the connect starts: this one was dialled with it off.
+    rig.online().await.disconnect();
+    let down = rig
+        .wait_for(|status| matches!(status, LinkStatus::Unreachable { .. }))
+        .await;
+    assert!(matches!(down, LinkStatus::Unreachable { .. }), "{down:?}");
+    tick(Duration::from_secs(600)).await;
+    assert_eq!(rig.targets().len(), 1);
+    assert!(matches!(
+        *rig.status.borrow(),
+        LinkStatus::Unreachable { .. }
+    ));
+
+    // A host override turns it back on for this host; the next connect reads it.
+    off(Scope::Host(rig.host.clone()), true).await;
+    rig.online().await.disconnect();
+    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
+        .await;
+    tick(Duration::from_secs(120)).await;
+    assert!(rig.targets().len() > 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_default_identity_is_used_by_a_host_without_one_and_not_by_a_host_with_one() {
+    let (rig, saved) = saved_rig(true).await;
+    let settings = settings_for(&saved).await;
+    let host = HostId::parse("db").unwrap();
+    let own = saved.book.identity(&host).await.unwrap().unwrap();
+    settings
+        .write(
+            &Scope::App,
+            "connections.identity",
+            Value::Text("fallback".into()),
+        )
+        .await
+        .unwrap();
+    // The host's own identity wins.
+    assert_eq!(saved.book.identity(&host).await.unwrap(), Some(own));
+    saved
+        .book
+        .edit(|inventory| {
+            let mut other = inventory.host(&host).unwrap().clone();
+            other.settings.identity = None;
+            inventory.put_host(other)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.book.identity(&host).await.unwrap(),
+        Some(IdentityId::parse("fallback").unwrap())
+    );
+    drop(rig);
+}
+
+/// Answers the login gate with a fixed decision and counts the questions.
+struct FixedGate {
+    refuse: bool,
+    asked: AtomicUsize,
+    /// The identity each question carried.
+    seen: Mutex<Vec<Option<IdentityId>>>,
+    /// Runs while the question is pending, as a change elsewhere would.
+    during: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+impl FixedGate {
+    fn new(refuse: bool) -> Self {
+        Self {
+            refuse,
+            asked: AtomicUsize::new(0),
+            seen: Mutex::default(),
+            during: None,
+        }
+    }
+}
+
+impl crate::LoginGate for FixedGate {
+    fn allow<'a>(
+        &'a self,
+        _book: &'a HostBook,
+        _host: &'a HostId,
+        identity: Option<&'a IdentityId>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.seen.lock().unwrap().push(identity.cloned());
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        if let Some(during) = &self.during {
+            during();
+        }
+        let refuse = self.refuse;
+        Box::pin(async move {
+            if refuse {
+                Err("waits for review".to_owned())
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_login_asks_the_gate_before_it_reads_the_identity() {
+    let (_rig, saved) = saved_rig(true).await;
+    // Locked, reading the identity fails with Locked. So the answer a refused login gets
+    // shows which came first: the gate's refusal means no credential was asked for.
+    saved.vault.lock().await;
+    let host = HostId::parse("db").unwrap();
+    for (refuse, resolve_transport) in [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let gate = FixedGate::new(refuse);
+        let got = if resolve_transport {
+            Login::resolve_transport_gated(
+                &saved.book,
+                &saved.vault,
+                &host,
+                &saved.user,
+                Some(&gate),
+            )
+            .await
+        } else {
+            Login::resolve_gated(&saved.book, &saved.vault, &host, &saved.user, Some(&gate)).await
+        };
+        assert_eq!(gate.asked.load(Ordering::Relaxed), 1);
+        match (refuse, got) {
+            (true, Err(crate::LoginError::Refused(why))) => assert_eq!(why, "waits for review"),
+            (false, Err(crate::LoginError::Vault(crate::vault::VaultError::Locked))) => {}
+            (refuse, other) => panic!("refuse {refuse}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_host_with_no_identity_still_asks_the_gate_and_resolves_when_it_allows() {
+    let (_rig, saved) = saved_rig(false).await;
+    let host = HostId::parse("db").unwrap();
+    let gate = FixedGate::new(false);
+    let login =
+        Login::resolve_transport_gated(&saved.book, &saved.vault, &host, &saved.user, Some(&gate))
+            .await
+            .unwrap();
+    assert_eq!(gate.asked.load(Ordering::Relaxed), 1);
+    assert_eq!(login.identity, None);
+}
+
+/// Advances the paused clock by `total` in steps of `step_ms`, so a deadline and the work
+/// it bounds that fall in the same jump are not both ready at once.
+async fn tick_by_millis(total: Duration, step_ms: u64) {
+    let steps = total.as_millis() / u128::from(step_ms);
+    for _ in 0..steps {
+        tick(Duration::from_millis(step_ms)).await;
+    }
+}
+
+fn tuned(connect_timeout: u64) -> LinkTuning {
+    LinkTuning {
+        connect_timeout: seconds(connect_timeout),
+        keepalive: None,
+    }
+}
+
+/// Drops a connected link and lets its automatic retry dial against a host that never
+/// answers. Returns the rig with that dial pending.
+async fn stalled_automatic_dial(connect_timeout: u64) -> Rig {
+    let mut rig = Rig::new(Snapshot::Fresh);
+    *rig.source.tuning.lock().unwrap() = tuned(connect_timeout);
+    rig.online().await.disconnect();
+    *rig.connector.reply.lock().unwrap() = DialReply::Stall;
+    // The first retry waits its backoff; then it dials, and stalls.
+    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { attempt: 1, .. }))
+        .await;
+    tick(Duration::from_secs(5)).await;
+    rig.wait_for_dials(2).await;
+    rig
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_automatic_dial_ends_at_the_budget_the_saved_timeout_gives_not_at_sixty_seconds() {
+    // (saved timeout, a moment the dial is still pending, the moment it has ended):
+    // the budget is eight phases of the timeout, so 960, 40 and 240 seconds.
+    for (saved, pending, ended) in [(120_u64, 959_u64, 961_u64), (5, 39, 41), (30, 239, 241)] {
+        let mut rig = stalled_automatic_dial(saved).await;
+        assert_eq!(*rig.status.borrow(), LinkStatus::Connecting);
+        tick(seconds(pending)).await;
+        assert_eq!(
+            *rig.status.borrow(),
+            LinkStatus::Connecting,
+            "saved {saved}"
+        );
+        assert_eq!(
+            rig.connector.in_flight.load(Ordering::Relaxed),
+            1,
+            "saved {saved}"
+        );
+        tick(seconds(ended - pending)).await;
+        let status = rig
+            .wait_for(|status| matches!(status, LinkStatus::Reconnecting { attempt: 2, .. }))
+            .await;
+        assert!(
+            matches!(status, LinkStatus::Reconnecting { .. }),
+            "saved {saved}"
+        );
+        assert_eq!(
+            rig.connector.in_flight.load(Ordering::Relaxed),
+            0,
+            "saved {saved}"
+        );
+    }
+}
+
+/// An automatic reconnect whose first address never answers: the dial takes `wait`
+/// before the next address connects. Returns the status `observe` after the dial began.
+async fn reconnect_after(
+    connect_timeout: u64,
+    jumps: usize,
+    wait: Duration,
+    observe: Duration,
+) -> LinkStatus {
+    let mut rig = Rig::new(Snapshot::Fresh);
+    *rig.source.tuning.lock().unwrap() = tuned(connect_timeout);
+    *rig.source.jumps.lock().unwrap() = jumps;
+    rig.online().await.disconnect();
+    *rig.connector.reply.lock().unwrap() = DialReply::Delay(wait);
+    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { attempt: 1, .. }))
+        .await;
+    // The retry waits its backoff, then dials and takes `wait` to get through.
+    tick(Duration::from_secs(5)).await;
+    rig.wait_for_dials(2).await;
+    tick_by_millis(observe, 100).await;
+    rig.status.borrow().clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_automatic_reconnect_still_reaches_the_second_address() {
+    // Default 15 s: the first address burns a whole timeout (and a second more
+    // for the lookup), then the second answers. One timeout for the whole dial
+    // would cancel it; the budget leaves each address its turn.
+    let status = reconnect_after(15, 0, seconds(16), seconds(17)).await;
+    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+    // Four addresses that all time out and then one that answers.
+    let status = reconnect_after(15, 0, seconds(15 * 4 + 1), seconds(62)).await;
+    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_hop_of_a_jump_chain_gets_its_own_phases() {
+    // Two jump hosts and the host: three hops of eight phases of 10 s, 240 s.
+    // A dial that spends 100 s on slow first addresses along the way, more than
+    // one hop's budget of 80 s, still connects.
+    let status = reconnect_after(10, 2, seconds(100), seconds(101)).await;
+    assert!(matches!(status, LinkStatus::Connected(_)), "{status:?}");
+    // The same delay with no jump hosts is past its single hop's budget.
+    let status = reconnect_after(10, 0, seconds(100), Duration::from_millis(80_100)).await;
+    assert!(
+        matches!(status, LinkStatus::Reconnecting { .. }),
+        "{status:?}"
+    );
+}
+
+#[test]
+fn the_dial_budget_counts_every_phase_of_every_hop_and_is_bounded() {
+    let hop = |host: &str| {
+        let user = UserName::parse("me").unwrap();
+        tauminus_domain::Endpoint::new(user, HostName::parse(host).unwrap(), 22).unwrap()
+    };
+    let mut target = login("db", ADDRESS).target;
+    // (saved timeout, jump hosts, budget in seconds): 8 phases per hop, 30 minutes at most.
+    let table = [
+        (5_u64, 0_usize, 40_u64),
+        (15, 0, 120),
+        (15, 1, 240),
+        (120, 0, 960),
+        (120, 1, 1_800),
+        (120, 8, 1_800),
+    ];
+    for (saved, jumps, budget) in table {
+        target.tuning = tuned(saved);
+        target.jumps = (0..jumps)
+            .map(|n| hop(&format!("hop{n}.example")))
+            .collect();
+        assert_eq!(
+            dial_deadline(&target),
+            seconds(budget),
+            "{saved} s, {jumps} jumps"
+        );
+    }
+}
+
+/// The Connections default identity, switchable while a login waits.
+struct SwitchableDefault(Mutex<Option<IdentityId>>);
+
+impl crate::link_settings::LinkSettingsSource for SwitchableDefault {
+    fn link_settings(&self, _host: &HostId) -> tauminus_domain::LinkSettings {
+        tauminus_domain::LinkSettings {
+            identity: self.0.lock().unwrap().clone(),
+            ..tauminus_domain::LinkSettings::default()
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_login_reads_the_identity_it_asked_the_gate_about_when_the_default_changes_meanwhile() {
+    let (_rig, saved) = saved_rig(true).await;
+    let host = HostId::parse("db").unwrap();
+    let first = saved.book.identity(&host).await.unwrap().unwrap();
+    // The host inherits the default, which is `first` now.
+    saved
+        .book
+        .edit(|inventory| {
+            let mut db = inventory.host(&host).unwrap().clone();
+            db.settings.identity = None;
+            inventory.put_host(db)
+        })
+        .await
+        .unwrap();
+    let source = Arc::new(SwitchableDefault(Mutex::new(Some(first.clone()))));
+    assert!(saved.book.set_link_settings(Arc::clone(&source) as _));
+    // While the gate decides, the default moves to an identity no vault holds.
+    let elsewhere = IdentityId::parse("elsewhere").unwrap();
+    let mut gate = FixedGate::new(false);
+    gate.during = Some(Box::new({
+        let source = Arc::clone(&source);
+        move || *source.0.lock().unwrap() = Some(elsewhere.clone())
+    }));
+    let login =
+        Login::resolve_transport_gated(&saved.book, &saved.vault, &host, &saved.user, Some(&gate))
+            .await
+            .unwrap();
+    // The gate was asked about the identity the credentials were read for, and no other.
+    assert_eq!(*gate.seen.lock().unwrap(), [Some(first.clone())]);
+    assert_eq!(login.identity, Some(first));
 }

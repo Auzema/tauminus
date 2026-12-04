@@ -36,6 +36,14 @@ const SIGNED_IN: Record<string, string> = {
 const offersInstall = (probe: InventoryView["probes"][number]): boolean =>
   (probe.status === "notFound" || probe.status === "found") &&
   !probe.data.some((d) => d.name === "tmux");
+/**
+ * The shell's name for a toast. A host reports it, so only a plain name is
+ * shown: anything else (control characters, bidi marks, a long string) reads
+ * as "the chosen shell".
+ */
+export function shellName(name: string | undefined): string {
+  return name !== undefined && /^[A-Za-z0-9._+-]{1,32}$/u.test(name) ? name : "the chosen shell";
+}
 
 const message = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -50,6 +58,7 @@ export function EnvironmentPanel({
   installs,
   host,
   label,
+  notify,
 }: {
   client: PreflightClient;
   /** Installs a runtime on the host, on the user's click. Absent, no install is offered. */
@@ -57,6 +66,8 @@ export function EnvironmentPanel({
   /** A saved host id, or `null` for This computer. */
   host: string | null;
   label: string;
+  /** Tells the person what a saved choice did, as a toast. */
+  notify?: ((text: string) => void) | undefined;
 }) {
   // The answer for the host on screen; one for another host is ignored.
   const [loaded, setLoaded] = useState<{
@@ -88,10 +99,12 @@ export function EnvironmentPanel({
     };
   }, [client, host]);
 
-  const take = (job: Promise<InventoryView>, failure: string) => {
+  const take = (job: Promise<InventoryView>, failure: string, saved?: () => void) => {
     const mine = newest.current;
     return job.then(
       (view) => {
+        // The choice is saved whichever host is on screen now, so it is told either way.
+        saved?.();
         if (newest.current === mine) setLoaded({ host, inventory: view });
       },
       (e: unknown) => {
@@ -142,7 +155,12 @@ export function EnvironmentPanel({
                 value: s.path,
                 label: `${s.name}${s.version ? ` ${s.version.replace(new RegExp(`^${s.name}\\s*`), "")}` : ""} (${s.path})`,
               }))}
-              onChange={(path) => void take(client.setDefaultShell(host, path), "Not saved.")}
+              onChange={(path) => {
+                const chosen = shellName(choices.find((s) => s.path === path)?.name);
+                void take(client.setDefaultShell(host, path), "Not saved.", () =>
+                  notify?.(`New terminals on ${label} use ${chosen}. Existing tabs are unchanged.`),
+                );
+              }}
             />
           ) : (
             <span className="tm-set-desc">

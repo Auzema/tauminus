@@ -16,7 +16,7 @@ use russh::keys::decode_secret_key;
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Response, Session};
 use russh::{Channel, ChannelId, MethodKind, MethodSet};
 use support::{Scratch, ScriptedPrompter, keygen};
-use tauminus_app::ports::{Answer, ConnectError, Prompt, Prompter, SshConnector};
+use tauminus_app::ports::{Answer, ConnectError, FsError, Prompt, Prompter, SshConnector};
 use tauminus_domain::{
     AuthMethod, AuthOptions, Endpoint, HostName, Route, SshTarget, TerminalSize, UserName,
 };
@@ -53,6 +53,7 @@ struct Server {
     /// Keyboard-interactive in two rounds, as a PAM stack asks: the
     /// password, then a code.
     two_step: bool,
+    windows_banner: bool,
 }
 
 impl Server {
@@ -64,6 +65,7 @@ impl Server {
             cut: None,
             max_tries: 10,
             two_step: false,
+            windows_banner: false,
         }
     }
 }
@@ -171,11 +173,28 @@ impl server::Handler for Server {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         reply.accept().await;
+        if self.windows_banner {
+            tokio::spawn(russh_sftp::server::run(channel.into_stream(), ChrootSftp));
+        }
+        Ok(())
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.windows_banner && name == "sftp" {
+            session.channel_success(channel)?;
+        } else {
+            session.channel_failure(channel)?;
+        }
         Ok(())
     }
 
@@ -190,6 +209,40 @@ impl server::Handler for Server {
         session.eof(channel)?;
         session.close(channel)?;
         Ok(())
+    }
+}
+
+struct ChrootSftp;
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the SFTP response is immediate"
+)]
+impl russh_sftp::server::Handler for ChrootSftp {
+    type Error = russh_sftp::server::StatusReply;
+
+    fn unimplemented(&self) -> Self::Error {
+        russh_sftp::protocol::StatusCode::OpUnsupported.into()
+    }
+
+    async fn init(
+        &mut self,
+        _: u32,
+        _: std::collections::HashMap<String, String>,
+    ) -> Result<russh_sftp::protocol::Version, Self::Error> {
+        Ok(russh_sftp::protocol::Version::new())
+    }
+
+    async fn realpath(
+        &mut self,
+        id: u32,
+        _: String,
+    ) -> Result<russh_sftp::protocol::Name, Self::Error> {
+        use russh_sftp::protocol::{File, Name};
+        Ok(Name {
+            id,
+            files: vec![File::dummy("/")],
+        })
     }
 }
 
@@ -214,7 +267,7 @@ async fn start_with(scratch: &Scratch, server: Server) -> u16 {
         None,
     )
     .unwrap();
-    let config = Arc::new(server::Config {
+    let mut config = server::Config {
         // Keys are offered and all refused, by russh's default handler.
         methods: MethodSet::from(
             &[
@@ -228,7 +281,11 @@ async fn start_with(scratch: &Scratch, server: Server) -> u16 {
         keys: vec![host_key],
         max_auth_attempts: server.max_tries,
         ..server::Config::default()
-    });
+    };
+    if server.windows_banner {
+        config.server_id = russh::SshId::Standard(Cow::Borrowed("SSH-2.0-OpenSSH_for_Windows_9.5"));
+    }
+    let config = Arc::new(config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -289,6 +346,32 @@ fn size() -> TerminalSize {
 
 fn dyn_prompter(p: &Arc<ScriptedPrompter>) -> Arc<dyn Prompter> {
     Arc::clone(p) as Arc<dyn Prompter>
+}
+
+#[tokio::test]
+async fn windows_ssh_identification_disables_chrooted_sftp_project_files() {
+    let scratch = Scratch::new("windows-sftp-banner");
+    let mut server = Server::new();
+    server.windows_banner = true;
+    let port = start_with(&scratch, server).await;
+    let prompter = ScriptedPrompter::new(vec![
+        Answer::TrustHostKey { remember: false },
+        Answer::Secret(secret(PASSWORD)),
+    ]);
+    let connection = connector(&scratch)
+        .connection(
+            &target(port, vec![AuthMethod::Password]),
+            dyn_prompter(&prompter),
+            Arc::default(),
+            false,
+        )
+        .await
+        .unwrap();
+    let fs = connection.open_project_fs().await.unwrap();
+    assert!(matches!(
+        fs.bind_root("/").await,
+        Err(FsError::Unsupported(_))
+    ));
 }
 
 #[tokio::test]

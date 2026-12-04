@@ -3,6 +3,7 @@
 
 use russh::keys::EcdsaCurve;
 use russh::keys::HashAlg;
+use tauminus_domain::{HostName, UserName};
 
 use super::*;
 
@@ -49,6 +50,29 @@ fn certificate_algorithms_only_when_an_authority_exists() {
         preferred(&[], true).host_key_certificates,
         preferred(&[], true).key
     );
+}
+
+#[test]
+fn the_keepalive_interval_is_the_one_the_target_carries() {
+    let known = KnownHosts::default();
+    let hop = Endpoint::new(
+        UserName::parse("me").unwrap(),
+        HostName::parse("host.example").unwrap(),
+        22,
+    )
+    .unwrap();
+    let table = [
+        (None, None),
+        (Some(Duration::from_secs(1)), Some(Duration::from_secs(1))),
+        (Some(Duration::from_secs(15)), Some(Duration::from_secs(15))),
+        (
+            Some(Duration::from_secs(300)),
+            Some(Duration::from_secs(300)),
+        ),
+    ];
+    for (asked, set) in table {
+        assert_eq!(client_config(&known, &hop, asked).keepalive_interval, set);
+    }
 }
 
 /// Base64 both ways, for patching a key's bytes in a test.

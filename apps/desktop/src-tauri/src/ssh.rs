@@ -675,17 +675,25 @@ pub(crate) async fn login(
         |e: &dyn std::fmt::Display| CommandError::new(ErrorCode::InvalidArgument, e.to_string());
     let id = HostId::parse(id).map_err(|e| invalid(&e))?;
     let me = UserName::parse(&local_user()?).map_err(|e| invalid(&e))?;
-    let login = Login::resolve(hosts.book()?, vault, &id, &me)
-        .await
-        .map_err(|error| match error {
-            LoginError::Vault(error) => error.into(),
-            LoginError::Hosts(error) => invalid(&error),
-            LoginError::Name(error) => invalid(&error),
-        })?;
+    let resolved = Login::resolve_gated(hosts.book()?, vault, &id, &me, Some(gate)).await;
+    let login = match resolved {
+        Ok(login) => login,
+        // The gate refused before a credential was read. Asking it again gives
+        // the review the view shows, with its code.
+        Err(LoginError::Refused(reason)) => {
+            gate.check(hosts, &id).await?;
+            return Err(invalid(&reason));
+        }
+        Err(LoginError::Vault(error)) => return Err(error.into()),
+        Err(LoginError::Hosts(error)) => return Err(invalid(&error)),
+        Err(LoginError::Name(error)) => return Err(invalid(&error)),
+    };
     // After the read: a sync that saved what was read noted it first.
     let revisions = gate.sign_in_changes(&id, login.identity.as_ref());
     let login = login.with_sign_in_sources(revisions);
-    gate.check(hosts, &id).await?;
+    // For the identity the credentials were read for, not one resolved again.
+    gate.check_with(hosts.book()?, &id, login.identity.as_ref())
+        .await?;
     Ok(login)
 }
 

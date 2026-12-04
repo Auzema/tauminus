@@ -748,11 +748,16 @@
 
 /*
  * Commands show exactly as typed: no ligature turns -> into an arrow or != into
- * a symbol. The WebGL renderer never draws them, so the DOM renderer matches it.
+ * a symbol, until Settings turns Font ligatures on. Only the DOM renderer draws
+ * them, so a terminal with them on leaves WebGL.
  */
 .xterm {
   font-feature-settings: normal;
   font-variant-ligatures: none;
+}
+
+.xterm[data-ligatures="on"] {
+  font-variant-ligatures: normal;
 }
 
 /*

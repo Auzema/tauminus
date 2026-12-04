@@ -15,10 +15,11 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use support::*;
 use tauminus_app::ports::{
-    Download, EntryKind, SftpError, SftpPort, SshConnection, SshConnector, TransferJob,
+    Download, EntryKind, FsError, SftpError, SftpPort, SshConnection, SshConnector, TransferJob,
     TransferProgress, Upload,
 };
-use tauminus_domain::Route;
+use tauminus_app::project_files::contract::run_project_fs_contract;
+use tauminus_domain::{HostPath, Route};
 use tauminus_ssh::{AgentSource, HostKeyStore, RusshConnector};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -30,7 +31,7 @@ struct Setup {
     scratch: Scratch,
     connector: RusshConnector,
     target: tauminus_domain::SshTarget,
-    _connection: Arc<dyn SshConnection>,
+    connection: Arc<dyn SshConnection>,
     sftp: Arc<dyn SftpPort>,
 }
 
@@ -64,6 +65,10 @@ async fn setup() -> Option<Setup> {
 }
 
 async fn setup_with(subsystem: &str) -> Option<Setup> {
+    setup_with_config(vec![format!("Subsystem sftp {subsystem}")]).await
+}
+
+async fn setup_with_config(extra: Vec<String>) -> Option<Setup> {
     let binary = sshd_binary()?;
     let scratch = Scratch::new("sftp");
     keygen(&scratch.0, &["-q", "-t", "ed25519", "-N", "", "-f", "id"]);
@@ -72,7 +77,7 @@ async fn setup_with(subsystem: &str) -> Option<Setup> {
         &[&scratch.path("id.pub")],
         None,
         SshdOptions {
-            extra: vec![format!("Subsystem sftp {subsystem}")],
+            extra,
             ..SshdOptions::default()
         },
     );
@@ -107,9 +112,362 @@ async fn setup_with(subsystem: &str) -> Option<Setup> {
         scratch,
         connector,
         target,
-        _connection: connection,
+        connection,
         sftp,
     })
+}
+
+#[tokio::test]
+async fn project_fs_contract_against_openssh() {
+    let Some(setup) = setup().await else { return };
+    let fs = setup.connection.open_project_fs().await.unwrap();
+    let root = setup.scratch.path("project");
+    let outside = setup.scratch.path("outside");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(&outside, b"outside the project").unwrap();
+    std::os::unix::fs::symlink(outside, root.join("outside-link")).unwrap();
+    let root = HostPath::parse(fs.family(), root.to_str().unwrap()).unwrap();
+    run_project_fs_contract(fs, root, Some("outside-link")).await;
+}
+
+#[tokio::test]
+async fn project_reads_work_with_forced_sftp_but_staging_is_refused() {
+    let Some(setup) = setup_with_config(vec![
+        "Subsystem sftp internal-sftp".into(),
+        "ForceCommand internal-sftp".into(),
+    ])
+    .await
+    else {
+        return;
+    };
+    std::fs::write(setup.scratch.path("original"), b"original").unwrap();
+    let fs = setup.connection.open_project_fs().await.unwrap();
+    let original = setup.remote("original");
+    let stage = setup.remote(".tauminus-save-guard");
+    assert!(
+        fs.list(&setup.remote(""))
+            .await
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == "original")
+    );
+    assert_eq!(fs.stat(&original).await.unwrap().known_size, Some(8));
+    let reader = fs.open_read(&original).await.unwrap();
+    assert_eq!(reader.read_at(0, 8).await.unwrap(), b"original");
+    reader.close().await.unwrap();
+    assert!(matches!(
+        fs.write_staged(&stage, b"new data", None).await,
+        Err(FsError::CannotReplace { .. })
+    ));
+    assert!(matches!(
+        fs.copy_to_staged(&original, &stage, None).await,
+        Err(FsError::CannotReplace { .. })
+    ));
+    assert!(!Path::new(&stage).exists());
+    assert_eq!(std::fs::read(original).unwrap(), b"original");
+    std::fs::create_dir(setup.scratch.path("dir")).unwrap();
+    fs.rename_no_replace(&setup.remote("dir"), &setup.remote("renamed"))
+        .await
+        .unwrap();
+    assert!(setup.scratch.path("renamed").is_dir());
+}
+
+#[tokio::test]
+async fn project_sftp_rename_moves_files_links_and_directories_without_replacing_an_existing_name()
+{
+    let Some(setup) = setup().await else { return };
+    let fs = setup.connection.open_project_fs().await.unwrap();
+    std::fs::write(setup.scratch.path("file"), b"file").unwrap();
+    std::os::unix::fs::symlink("renamed-file", setup.scratch.path("link")).unwrap();
+    std::fs::create_dir(setup.scratch.path("dir")).unwrap();
+    std::fs::write(setup.scratch.path("occupied"), b"original").unwrap();
+
+    for name in ["file", "link", "dir"] {
+        assert!(matches!(
+            fs.rename_no_replace(&setup.remote(name), &setup.remote("occupied"))
+                .await,
+            Err(FsError::AlreadyExists(_))
+        ));
+        assert_eq!(
+            std::fs::read(setup.scratch.path("occupied")).unwrap(),
+            b"original"
+        );
+        let new = format!("renamed-{name}");
+        fs.rename_no_replace(&setup.remote(name), &setup.remote(&new))
+            .await
+            .unwrap();
+        assert!(matches!(
+            fs.lstat(&setup.remote(name)).await,
+            Err(FsError::NotFound(_))
+        ));
+    }
+    assert_eq!(
+        std::fs::read(setup.scratch.path("renamed-file")).unwrap(),
+        b"file"
+    );
+    assert_eq!(
+        std::fs::read_link(setup.scratch.path("renamed-link")).unwrap(),
+        Path::new("renamed-file")
+    );
+    assert!(setup.scratch.path("renamed-dir").is_dir());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn openssh_default_acl_refuses_group_or_other_access_and_keeps_private_save_available() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use tauminus_app::project_files::contract::project_files_for_test;
+    use tauminus_app::project_files::{ProjectFilesError, ProjectScope, WriteOptions};
+    use tauminus_domain::HostRef;
+
+    let Some(setup) = setup().await else { return };
+    let root = setup.scratch.path("project");
+    std::fs::create_dir(&root).unwrap();
+    let target = root.join("target");
+    let other = root.join("other");
+    let private = root.join("private");
+    for (path, bytes, mode) in [
+        (&target, b"group".as_slice(), 0o640),
+        (&other, b"other".as_slice(), 0o604),
+        (&private, b"private".as_slice(), 0o600),
+    ] {
+        std::fs::write(path, bytes).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    symlink("private", root.join("link")).unwrap();
+    if !set_linux_default_acl(&root).await {
+        return;
+    }
+
+    let fs = setup.connection.open_project_fs().await.unwrap();
+    let scope = ProjectScope {
+        host: HostRef::Local,
+        root: HostPath::parse(fs.family(), root.to_str().unwrap()).unwrap(),
+    };
+    let files = project_files_for_test(fs.clone());
+    assert!(
+        fs.list(root.to_str().unwrap())
+            .await
+            .unwrap()
+            .iter()
+            .any(|entry| entry.name == "target")
+    );
+    assert_eq!(
+        fs.stat(target.to_str().unwrap()).await.unwrap().known_size,
+        Some(5)
+    );
+    let reader = fs.open_read(target.to_str().unwrap()).await.unwrap();
+    assert_eq!(reader.read_at(0, 5).await.unwrap(), b"group");
+    reader.close().await.unwrap();
+
+    for (name, bytes, mode) in [("target", b"group", 0o640), ("other", b"other", 0o604)] {
+        let save = files
+            .write(&scope, name, "new", WriteOptions::default())
+            .await;
+        assert!(
+            matches!(
+                save,
+                Err(ProjectFilesError::Fs(FsError::CannotReplace { .. }))
+            ),
+            "{save:?}"
+        );
+        let copy = files.copy(&scope, "private", name, true).await;
+        assert!(
+            matches!(
+                copy,
+                Err(ProjectFilesError::Fs(FsError::CannotReplace { .. }))
+            ),
+            "{copy:?}"
+        );
+        let path = root.join(name);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
+    files
+        .write(&scope, "private", "private new", WriteOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&private).unwrap(), b"private new");
+    assert_eq!(
+        std::fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(std::fs::read_dir(root).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".tauminus-save-")
+    }));
+}
+
+#[cfg(target_os = "linux")]
+async fn set_linux_default_acl(root: &Path) -> bool {
+    let result = tokio::process::Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import errno, os, struct, sys
+acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in
+    [(1, 7, 0xffffffff), (2, 4, 65534), (4, 0, 0xffffffff),
+     (16, 4, 0xffffffff), (32, 0, 0xffffffff)])
+try:
+    os.setxattr(sys.argv[1], "system.posix_acl_default", acl)
+except OSError as e:
+    if e.errno in (errno.EOPNOTSUPP, errno.ENOSYS):
+        sys.exit(77)
+    raise
+"#,
+        ])
+        .arg(root)
+        .output()
+        .await
+        .unwrap();
+    if result.status.code() == Some(77) {
+        return false;
+    }
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    true
+}
+
+#[cfg(target_os = "macos")]
+mod macos_project_acl {
+    use super::*;
+    use tauminus_app::project_files::contract::project_files_for_test;
+    use tauminus_app::project_files::{ProjectFilesError, ProjectScope, ReadOutcome, WriteOptions};
+    use tauminus_domain::HostRef;
+
+    #[tokio::test]
+    async fn inheritable_read_acl_refuses_project_save_and_copy_but_allows_reads() {
+        exercise_acl("everyone allow read,file_inherit,directory_inherit", true).await;
+    }
+
+    #[tokio::test]
+    async fn non_inheritable_acl_allows_project_save_and_copy() {
+        exercise_acl("everyone deny delete", false).await;
+    }
+
+    async fn exercise_acl(acl: &str, inherits: bool) {
+        let Some(setup) = setup().await else { return };
+        let root = setup.scratch.path("project");
+        std::fs::create_dir(&root).unwrap();
+        let target = root.join("original");
+        std::fs::write(&target, b"original").unwrap();
+        std::fs::write(root.join("source"), b"copied").unwrap();
+        set_acl(&root, &["+a", acl]).await;
+
+        let fs = setup.connection.open_project_fs().await.unwrap();
+        let scope = ProjectScope {
+            host: HostRef::Local,
+            root: HostPath::parse(fs.family(), root.to_str().unwrap()).unwrap(),
+        };
+        let files = project_files_for_test(fs);
+        let read = files.read(&scope, "original", None).await.unwrap();
+        let save = files
+            .write(&scope, "original", "saved", WriteOptions::default())
+            .await;
+        let after_save = std::fs::read(&target).unwrap();
+        let copy = files.copy(&scope, "source", "original", true).await;
+        let after_copy = std::fs::read(&target).unwrap();
+        set_acl(&root, &["-N"]).await;
+
+        assert!(matches!(read, ReadOutcome::Text { bytes, .. } if bytes == b"original"));
+        if inherits {
+            assert_parent_acl_refusal(&save);
+            assert_parent_acl_refusal(&copy);
+            assert_eq!(after_save, b"original");
+            assert_eq!(after_copy, b"original");
+        } else {
+            save.unwrap();
+            copy.unwrap();
+            assert_eq!(after_save, b"saved");
+            assert_eq!(after_copy, b"copied");
+        }
+        assert!(std::fs::read_dir(root).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".tauminus-save-")
+        }));
+    }
+
+    async fn set_acl(path: &Path, args: &[&str]) {
+        let output = tokio::process::Command::new("/bin/chmod")
+            .args(args)
+            .arg(path)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn assert_parent_acl_refusal<T: std::fmt::Debug>(result: &Result<T, ProjectFilesError>) {
+        assert!(
+            matches!(
+                result,
+                Err(ProjectFilesError::Fs(FsError::CannotReplace { reason, .. }))
+                    if reason.contains("has an inheritable access control list")
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn project_listing_preserves_the_valid_replacement_character_filename() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use tauminus_app::WriteOptions;
+    use tauminus_app::project_files::contract::project_files_for_test;
+
+    let Some(setup) = setup().await else { return };
+    let fs = setup.connection.open_project_fs().await.unwrap();
+    let root = setup.scratch.path("project");
+    std::fs::create_dir(&root).unwrap();
+    let invalid = root.join(OsStr::from_bytes(b"note-\xff.txt"));
+    let valid = root.join("note-\u{FFFD}.txt");
+    std::fs::write(&invalid, b"invalid-utf8").unwrap();
+    std::fs::write(&valid, b"valid-replacement").unwrap();
+    let root = HostPath::parse(fs.family(), root.to_str().unwrap()).unwrap();
+    let files = project_files_for_test(Arc::clone(&fs));
+    let scope = tauminus_app::ProjectScope {
+        host: tauminus_domain::HostRef::Local,
+        root,
+    };
+    let listing = files.list(&scope, "").await.unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    let name = &listing.entries[0].raw_name;
+    assert_eq!(name, "note-\u{FFFD}.txt");
+    files
+        .write(&scope, name, "updated", WriteOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(valid).unwrap(), b"updated");
+    assert_eq!(std::fs::read(&invalid).unwrap(), b"invalid-utf8");
+
+    let link = setup.scratch.path("project/invalid-link");
+    std::os::unix::fs::symlink(invalid, &link).unwrap();
+    let link = link.to_str().unwrap();
+    assert!(matches!(
+        fs.canonicalize(link).await,
+        Err(FsError::Io(message)) if message == "remote path is not valid UTF-8"
+    ));
+    assert!(matches!(
+        setup.sftp.canonicalize(link).await,
+        Err(SftpError::Server(message)) if message == "remote path is not valid UTF-8"
+    ));
 }
 
 /// Writes `size` bytes no two MiB of which are alike, so a block copied to

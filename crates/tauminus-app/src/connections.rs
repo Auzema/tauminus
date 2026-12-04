@@ -137,8 +137,24 @@ impl Login {
     }
 }
 
+/// Asked before a login reads the credentials of a saved host, with the
+/// identity the login resolved and will read: the answer is `Err(why)` when
+/// the host or that identity waits for a review (ADR 0030). The gate never
+/// resolves the identity again. A refusal reads no credential.
+pub trait LoginGate: Send + Sync {
+    fn allow<'a>(
+        &'a self,
+        book: &'a HostBook,
+        host: &'a HostId,
+        identity: Option<&'a IdentityId>,
+    ) -> BoxFuture<'a, Result<(), String>>;
+}
+
 #[derive(Debug, Error)]
 pub enum LoginError {
+    /// The gate refused: nothing of the identity was read.
+    #[error("{0}")]
+    Refused(String),
     #[error(transparent)]
     Hosts(#[from] HostsError),
     #[error(transparent)]
@@ -157,11 +173,22 @@ impl Login {
         host: &HostId,
         local_user: &UserName,
     ) -> Result<Self, LoginError> {
-        Self::resolve_with(book, vault, host, |book, inventory| {
-            Ok((
-                inventory.resolve(host, local_user)?,
-                book.login_changes(host, local_user),
-            ))
+        Self::resolve_gated(book, vault, host, local_user, None).await
+    }
+
+    /// [`resolve`](Self::resolve) with `gate` asked before the identity's
+    /// credentials are read.
+    pub async fn resolve_gated(
+        book: &HostBook,
+        vault: &Vault,
+        host: &HostId,
+        local_user: &UserName,
+        gate: Option<&dyn LoginGate>,
+    ) -> Result<Self, LoginError> {
+        Self::resolve_with(book, vault, host, gate, |book, inventory| {
+            let mut target = inventory.resolve(host, local_user)?;
+            book.tune(inventory, &mut target, host, local_user)?;
+            Ok((target, book.login_changes(host, local_user)))
         })
         .await
     }
@@ -173,11 +200,22 @@ impl Login {
         host: &HostId,
         local_user: &UserName,
     ) -> Result<Self, LoginError> {
-        Self::resolve_with(book, vault, host, |book, inventory| {
-            Ok((
-                inventory.resolve_route(host, local_user)?,
-                book.transport_changes(host, local_user),
-            ))
+        Self::resolve_transport_gated(book, vault, host, local_user, None).await
+    }
+
+    /// [`resolve_transport`](Self::resolve_transport) with `gate` asked
+    /// before the identity's credentials are read.
+    pub async fn resolve_transport_gated(
+        book: &HostBook,
+        vault: &Vault,
+        host: &HostId,
+        local_user: &UserName,
+        gate: Option<&dyn LoginGate>,
+    ) -> Result<Self, LoginError> {
+        Self::resolve_with(book, vault, host, gate, |book, inventory| {
+            let mut target = inventory.resolve_route(host, local_user)?;
+            book.tune(inventory, &mut target, host, local_user)?;
+            Ok((target, book.transport_changes(host, local_user)))
         })
         .await
     }
@@ -186,6 +224,7 @@ impl Login {
         book: &HostBook,
         vault: &Vault,
         host: &HostId,
+        gate: Option<&dyn LoginGate>,
         resolve: impl FnOnce(
             &HostBook,
             &Inventory,
@@ -194,8 +233,15 @@ impl Login {
         let (mut target, identity, hosts) = {
             let inventory = book.reading().await;
             let (target, changes) = resolve(book, &inventory)?;
-            (target, inventory.identity(host)?, changes)
+            (target, book.identity_in(&inventory, host)?, changes)
         };
+        // Before the credentials are read, never after: a host that waits for
+        // a review, or an identity that does, reads nothing of the vault.
+        if let Some(gate) = gate {
+            gate.allow(book, host, identity.as_ref())
+                .await
+                .map_err(LoginError::Refused)?;
+        }
         let vault_revision = identity.is_some().then(|| vault.sign_in_changes());
         let credentials = match &identity {
             Some(identity) => vault.credentials(identity.as_str()).await?,
@@ -247,10 +293,12 @@ impl LiveKey {
         local_user: &UserName,
     ) -> Result<Self, HostsError> {
         let inventory = book.reading().await;
+        let mut target = inventory.resolve_route(host, local_user)?;
+        book.tune(&inventory, &mut target, host, local_user)?;
         Ok(Self {
             host: host.clone(),
-            target: inventory.resolve_route(host, local_user)?,
-            identity: inventory.identity(host)?,
+            target,
+            identity: book.identity_in(&inventory, host)?,
             sign_in_sources: vec![SignInSource {
                 changes: book.transport_changes(host, local_user),
                 stable: true,
@@ -443,7 +491,20 @@ impl Connections {
         login: &Login,
         prompter: Arc<dyn Prompter>,
     ) -> Result<Arc<dyn SshConnection>, ConnectError> {
-        self.acquire_with(login, |admitted| {
+        self.acquire_with(login, None, |admitted| {
+            self.connect(login, prompter, Arc::clone(&login.credentials), admitted)
+        })
+        .await
+    }
+
+    /// Acquires a connection only within the host epoch the caller admitted.
+    pub async fn acquire_in_epoch(
+        &self,
+        login: &Login,
+        prompter: Arc<dyn Prompter>,
+        admitted: u64,
+    ) -> Result<Arc<dyn SshConnection>, ConnectError> {
+        self.acquire_with(login, Some(admitted), |admitted| {
             self.connect(login, prompter, Arc::clone(&login.credentials), admitted)
         })
         .await
@@ -456,8 +517,10 @@ impl Connections {
         &self,
         login: &Login,
     ) -> Result<Arc<dyn SshConnection>, BackgroundLoginError> {
-        self.acquire_with(login, |admitted| self.connect_background(login, admitted))
-            .await
+        self.acquire_with(login, None, |admitted| {
+            self.connect_background(login, admitted)
+        })
+        .await
     }
 
     pub(crate) async fn connect_background(
@@ -488,6 +551,7 @@ impl Connections {
     async fn acquire_with<E, F>(
         &self,
         login: &Login,
+        expected_epoch: Option<u64>,
         connect: impl FnOnce(u64) -> F,
     ) -> Result<Arc<dyn SshConnection>, E>
     where
@@ -497,7 +561,7 @@ impl Connections {
         let gate = self.gate(&login.host);
         let mut mode = gate.mode.subscribe();
         let admitted = *mode.borrow_and_update();
-        if !admitted.is_multiple_of(2) {
+        if !admitted.is_multiple_of(2) || expected_epoch.is_some_and(|epoch| admitted != epoch) {
             return Err(ConnectError::HostDisabled.into());
         }
         let _one_login = tokio::select! {
@@ -505,6 +569,9 @@ impl Connections {
             _ = mode.changed() => return Err(ConnectError::HostDisabled.into()),
             guard = gate.dialing.lock() => guard,
         };
+        if *mode.borrow() != admitted {
+            return Err(ConnectError::HostDisabled.into());
+        }
         if let Some(connection) = self.authorized_live(login, admitted)? {
             return Ok(connection);
         }
@@ -581,8 +648,27 @@ impl Connections {
         })
     }
 
+    /// Current admission epoch for `host`, for fencing an async key lookup
+    /// against host disable or retirement.
+    pub fn host_epoch(&self, host: &HostId) -> u64 {
+        *self.gate(host).mode.borrow()
+    }
+
+    /// Revalidates a previously admitted host operation after awaiting I/O.
+    ///
+    /// # Errors
+    /// Returns an error if sign-in approval changed or the host epoch is no
+    /// longer enabled and current.
+    pub fn check_authorized(&self, key: &LiveKey, admitted: u64) -> Result<(), ConnectError> {
+        let _authorized = sign_in_guards(&key.sign_in_sources)?;
+        if *self.gate(&key.host).mode.borrow() != admitted || !admitted.is_multiple_of(2) {
+            return Err(ConnectError::HostDisabled);
+        }
+        Ok(())
+    }
+
     /// Takes a lease only from the current enabled host epoch and review.
-    pub(crate) fn authorized_live_by(
+    pub fn authorized_live_by(
         &self,
         key: &LiveKey,
         admitted: u64,

@@ -8,11 +8,10 @@ import { render } from "vitest-browser-react";
 import "@/design/tokens.css";
 import "@/design/primitives.css";
 import { settingFromSpec } from "@/ipc/index.ts";
-import { BUILTIN_DEFINITIONS, type FakeDefinition, fakeSettings } from "@/ipc/fake-settings.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 
 import { SettingsController, SettingsMount } from "./controller.tsx";
 import { SettingsDialog } from "./SettingsDialog.tsx";
-import { CATALOG, type Entry } from "./catalog.ts";
 
 const HOSTS = [
   { id: "h1", name: "dev-box" },
@@ -27,44 +26,29 @@ afterEach(() => {
   root.style.removeProperty("--font-sans");
 });
 
-/** A host-scopable setting, so Host scope has something to list. */
-const SCROLLBACK: FakeDefinition = {
-  id: "terminal.scrollback",
-  group: "terminal",
-  kind: { type: "int", min: 1000, max: 100000 },
-  default: 10000,
-  apply: "apply",
-  host: true,
-  device: false,
-};
-const SCROLLBACK_ENTRY: Entry = {
-  id: "terminal.scrollback",
-  group: "terminal",
-  label: "Scrollback lines",
-  description: "Lines kept per pane.",
-  keywords: "history buffer",
-};
-const WITH_HOST = [...BUILTIN_DEFINITIONS, SCROLLBACK];
-const CATALOG_WITH_HOST = [...CATALOG, SCROLLBACK_ENTRY];
-
 function openApp() {
   return render(<SettingsDialog client={fakeSettings()} hosts={HOSTS} onClose={() => undefined} />);
 }
 
-function openHostable(client = fakeSettings(undefined, WITH_HOST)) {
-  return render(
-    <SettingsDialog
-      client={client}
-      hosts={HOSTS}
-      catalog={CATALOG_WITH_HOST}
-      onClose={() => undefined}
-    />,
-  );
+function openHostable(client = fakeSettings()) {
+  return render(<SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />);
 }
 
 async function value(client: ReturnType<typeof fakeSettings>, id: string, host?: string) {
   const view = (await client.list(host)).find((v) => v.id === id);
   return view ? settingFromSpec(view.value) : undefined;
+}
+
+/** The button of a row, found by the row's label and the start of the button's text. */
+function rowButton(label: string, text: string): HTMLElement {
+  const row = [...document.querySelectorAll(".tm-set-row")].find(
+    (r) => r.querySelector(".tm-set-label")?.textContent === label,
+  );
+  const button = [...(row?.querySelectorAll("button") ?? [])].find((b) =>
+    b.textContent?.startsWith(text),
+  );
+  if (!button) throw new Error(`no ${text} button on ${label}`);
+  return button;
 }
 
 function dialogs(): number {
@@ -96,10 +80,12 @@ describe("SettingsDialog structure", () => {
     await expect
       .element(screen.getByRole("button", { name: "Appearance" }))
       .toHaveAttribute("aria-current", "page");
-    await screen.getByRole("button", { name: "Terminal" }).click();
+    await screen.getByRole("button", { name: "Notifications" }).click();
     await expect
       .element(
-        screen.getByText("Terminal settings arrive with milestone M3 Hosts and connections."),
+        screen.getByText(
+          "Notifications settings arrive with milestone M5 Agents and the Agents list.",
+        ),
       )
       .toBeVisible();
     await expect.element(screen.getByText("Language")).not.toBeInTheDocument();
@@ -123,11 +109,10 @@ describe("SettingsDialog structure", () => {
   it("opens on the group and host it was asked for", async () => {
     const screen = await render(
       <SettingsDialog
-        client={fakeSettings(undefined, WITH_HOST)}
+        client={fakeSettings()}
         hosts={HOSTS}
         group="terminal"
         host="h1"
-        catalog={CATALOG_WITH_HOST}
         onClose={() => undefined}
       />,
     );
@@ -339,15 +324,15 @@ describe("scope", () => {
   });
 
   it("overrides for a host without touching the App value, and Use app value brings it back", async () => {
-    const client = fakeSettings(undefined, WITH_HOST);
+    const client = fakeSettings();
     const screen = await openHostable(client);
     await client.set("terminal.scrollback", 20000);
     await screen.getByRole("button", { name: "Settings scope" }).click();
     await screen.getByRole("option", { name: "Host: dev-box" }).click();
     await screen.getByRole("button", { name: "Terminal" }).click();
     const row = () => screen.getByText("Scrollback lines").element().closest(".tm-set-row");
-    await expect.element(screen.getByText("Inherited from App")).toBeVisible();
-    await screen.getByRole("button", { name: "Override for dev-box" }).click();
+    expect(row()?.textContent).toContain("Inherited from App");
+    rowButton("Scrollback lines", "Override for dev-box").click();
     await expect.element(screen.getByText("Overridden for dev-box")).toBeVisible();
     expect(await value(client, "terminal.scrollback", "h1")).toBe(20000);
     const input = row()?.querySelector("input");
@@ -357,9 +342,9 @@ describe("scope", () => {
     await screen.getByRole("button", { name: "Apply" }).click();
     await expect.poll(() => value(client, "terminal.scrollback", "h1")).toBe(30000);
     expect(await value(client, "terminal.scrollback")).toBe(20000);
-    await screen.getByRole("button", { name: "Use app value" }).click();
+    rowButton("Scrollback lines", "Use app value").click();
     await expect.poll(() => value(client, "terminal.scrollback", "h1")).toBe(20000);
-    await expect.element(screen.getByText("Inherited from App")).toBeVisible();
+    await expect.poll(() => row()?.textContent).toContain("Inherited from App");
   });
 
   it("disables an inherited control with its reason, and checks a number's range", async () => {
@@ -368,7 +353,7 @@ describe("scope", () => {
     await screen.getByRole("option", { name: "Host: dev-box" }).click();
     await screen.getByRole("button", { name: "Terminal" }).click();
     await expect.element(screen.getByRole("textbox", { name: "Scrollback lines" })).toBeDisabled();
-    await screen.getByRole("button", { name: "Override for dev-box" }).click();
+    rowButton("Scrollback lines", "Override for dev-box").click();
     await screen.getByRole("textbox", { name: "Scrollback lines" }).fill("5");
     await expect
       .element(screen.getByText("Enter a whole number from 1000 to 100000."))
@@ -382,7 +367,7 @@ describe("scope", () => {
     await screen.getByRole("option", { name: "Host: dev-box" }).click();
     await screen.getByRole("searchbox", { name: "Search all settings" }).fill("font");
     await expect
-      .element(screen.getByText("2 matches are app-wide and hidden in Host scope."))
+      .element(screen.getByText("6 matches are app-wide and hidden in Host scope."))
       .toBeVisible();
   });
 });

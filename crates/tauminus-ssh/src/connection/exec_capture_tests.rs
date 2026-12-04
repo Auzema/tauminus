@@ -1,0 +1,384 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::future::{pending, ready};
+use std::sync::Arc;
+
+use russh::keys::{Algorithm, PrivateKey, PublicKeyOrCertificate};
+use russh::{ChannelId, Sig, client, server};
+use tauminus_app::ports::{Answer, Prompt, Prompter};
+use tauminus_domain::{AuthOptions, Endpoint, HostName, Route, SshTarget, UserName};
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::time::{sleep, timeout};
+
+use super::*;
+use crate::{AgentSource, HostKeyStore, RusshConnector};
+
+struct TestClient;
+
+impl client::Handler for TestClient {
+    type Error = russh::Error;
+
+    fn check_server_key(
+        &mut self,
+        _: &PublicKeyOrCertificate,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+        ready(Ok(true))
+    }
+}
+
+struct Fixture {
+    opening: Notify,
+    allow_open: Notify,
+    started: Notify,
+    closed: Notify,
+    connection_open: watch::Sender<bool>,
+    hold_open: bool,
+    never_reply: bool,
+    open_delay: Duration,
+}
+
+impl Default for Fixture {
+    fn default() -> Self {
+        Self {
+            opening: Notify::new(),
+            allow_open: Notify::new(),
+            started: Notify::new(),
+            closed: Notify::new(),
+            connection_open: watch::channel(false).0,
+            hold_open: false,
+            never_reply: false,
+            open_delay: Duration::ZERO,
+        }
+    }
+}
+
+struct TestServer(Arc<Fixture>);
+
+impl server::Handler for TestServer {
+    type Error = russh::Error;
+
+    fn auth_none(
+        &mut self,
+        _: &str,
+    ) -> impl Future<Output = Result<server::Auth, Self::Error>> + Send {
+        ready(Ok(server::Auth::Accept))
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.0.opening.notify_one();
+        if self.0.hold_open {
+            self.0.allow_open.notified().await;
+        } else if self.0.never_reply {
+            pending::<()>().await;
+        } else if !self.0.open_delay.is_zero() {
+            sleep(self.0.open_delay).await;
+        }
+        reply.accept().await;
+        Ok(())
+    }
+
+    fn channel_close(
+        &mut self,
+        _: ChannelId,
+        _: &mut server::Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        self.0.closed.notify_one();
+        ready(Ok(()))
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        command: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        self.0.started.notify_one();
+        if command == b"wait" {
+            return Ok(());
+        }
+        if command == b"slow" {
+            sleep(Duration::from_millis(600)).await;
+        }
+        session.data(channel, b"abc".as_slice())?;
+        session.extended_data(
+            channel,
+            1,
+            b"stderr should not count toward stdout".as_slice(),
+        )?;
+        match command {
+            b"missing" => session.close(channel)?,
+            b"signal" => {
+                session.eof(channel)?;
+                session.exit_signal_request(channel, Sig::TERM, false, "", "")?;
+            }
+            b"status-first" => {
+                session.exit_status_request(channel, 0)?;
+                session.eof(channel)?;
+            }
+            _ => {
+                session.eof(channel)?;
+                session.exit_status_request(channel, 0)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn server_config() -> Arc<server::Config> {
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    Arc::new(server::Config {
+        keys: vec![key],
+        ..server::Config::default()
+    })
+}
+
+async fn client(fixture: Arc<Fixture>) -> Arc<Handle<TestClient>> {
+    let (left, right) = tokio::io::duplex(64 * 1024);
+    let config = server_config();
+    tokio::spawn(async move {
+        let server = server::run_stream(config, right, TestServer(fixture))
+            .await
+            .unwrap();
+        let _ = server.await;
+    });
+    let mut client = client::connect_stream(Arc::new(client::Config::default()), left, TestClient)
+        .await
+        .unwrap();
+    assert!(client.authenticate_none("test").await.unwrap().success());
+    Arc::new(client)
+}
+
+async fn capture(
+    client: Arc<Handle<TestClient>>,
+    closed: watch::Receiver<bool>,
+    command: &str,
+    deadline: Duration,
+    limit: usize,
+) -> Result<ExecCapture, String> {
+    let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+    capture_exec(
+        &tokio::runtime::Handle::current(),
+        Instant::now() + deadline,
+        permit,
+        closed,
+        limit,
+        command,
+        async move { client.channel_open_session().await },
+    )
+    .await
+}
+
+struct TrustTestHost;
+
+impl Prompter for TrustTestHost {
+    fn ask(&self, prompt: Prompt) -> BoxFuture<'_, Answer> {
+        assert!(matches!(prompt, Prompt::UnknownHostKey { .. }));
+        Box::pin(ready(Answer::TrustHostKey { remember: false }))
+    }
+}
+
+#[tokio::test]
+async fn permanently_stalled_opens_are_bounded_and_release_connection_leases() {
+    let fixture = Arc::new(Fixture {
+        never_reply: true,
+        ..Fixture::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = server_config();
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let session = server::run_stream(config, socket, TestServer(fixture))
+            .await
+            .unwrap();
+        let _ = session.await;
+    });
+    let target = SshTarget::new(
+        Endpoint::new(
+            UserName::parse("test").unwrap(),
+            HostName::parse("127.0.0.1").unwrap(),
+            port,
+        )
+        .unwrap(),
+        vec![],
+        Route::Direct,
+        AuthOptions::default(),
+    )
+    .unwrap();
+    let keys = HostKeyStore::new(
+        vec![],
+        std::env::temp_dir().join(format!(
+            "tauminus-no-host-key-{}-{port}",
+            std::process::id()
+        )),
+    );
+    let connector = RusshConnector::new(keys, None, AgentSource::None);
+    let connection = connector
+        .connect(&target, Arc::new(TrustTestHost), Arc::default(), false)
+        .await
+        .unwrap();
+
+    tokio::time::pause();
+    let limit = Duration::from_secs(1);
+    for _ in 0..2 {
+        let start = Instant::now();
+        let mut jobs = tokio::task::JoinSet::new();
+        for _ in 0..2 * MAX_EXEC_OPENS {
+            let connection = Arc::clone(&connection);
+            jobs.spawn(async move { connection.exec_capture("wait", limit, 3).await });
+        }
+        while let Some(result) = jobs.join_next().await {
+            assert_eq!(result.unwrap().unwrap_err(), EXEC_TIMEOUT);
+        }
+        assert!(
+            start.elapsed() >= limit && start.elapsed() < limit + Duration::from_millis(50),
+            "elapsed: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(connection.exec_opens.available_permits(), 0);
+        assert_eq!(Arc::strong_count(&connection), MAX_EXEC_OPENS + 1);
+    }
+    let weak = Arc::downgrade(&connection);
+    drop(connection);
+    tokio::time::advance(LATE_CLOSE_GRACE).await;
+    timeout(Duration::from_millis(100), async {
+        while weak.upgrade().is_some() {
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_channel_open_is_bounded_and_late_channel_is_closed() {
+    let fixture = Arc::new(Fixture {
+        hold_open: true,
+        ..Fixture::default()
+    });
+    let client = client(fixture.clone()).await;
+    let limit = Duration::from_secs(1);
+    let start = Instant::now();
+    assert!(
+        capture(
+            client.clone(),
+            fixture.connection_open.subscribe(),
+            "wait",
+            limit,
+            3,
+        )
+        .await
+        .unwrap_err()
+        .contains("timed out")
+    );
+    assert_eq!(start.elapsed(), limit);
+    fixture.allow_open.notify_one();
+    timeout(limit, fixture.closed.notified()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_and_running_share_one_deadline() {
+    let fixture = Arc::new(Fixture {
+        open_delay: Duration::from_millis(600),
+        ..Fixture::default()
+    });
+    let client = client(fixture.clone()).await;
+    let limit = Duration::from_secs(1);
+    let start = Instant::now();
+    assert!(
+        capture(
+            client.clone(),
+            fixture.connection_open.subscribe(),
+            "slow",
+            limit,
+            3,
+        )
+        .await
+        .unwrap_err()
+        .contains("timed out")
+    );
+    assert_eq!(start.elapsed(), limit);
+    timeout(limit, fixture.closed.notified()).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_open_or_execution_still_closes_the_channel() {
+    for hold_open in [true, false] {
+        let fixture = Arc::new(Fixture {
+            hold_open,
+            ..Fixture::default()
+        });
+        let client = client(fixture.clone()).await;
+        let task = tokio::spawn(capture(
+            client.clone(),
+            fixture.connection_open.subscribe(),
+            "wait",
+            Duration::from_secs(60),
+            3,
+        ));
+        let ready = if hold_open {
+            &fixture.opening
+        } else {
+            &fixture.started
+        };
+        timeout(Duration::from_secs(1), ready.notified())
+            .await
+            .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        fixture.allow_open.notify_one();
+        timeout(Duration::from_secs(1), fixture.closed.notified())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn captures_both_eof_orders_missing_status_signals_and_only_stdout() {
+    let fixture = Arc::new(Fixture::default());
+    let client = client(fixture.clone()).await;
+    let limit = Duration::from_secs(2);
+    for (command, exit_status, signaled) in [
+        ("eof-first", Some(0), false),
+        ("status-first", Some(0), false),
+        ("missing", None, false),
+        ("signal", None, true),
+    ] {
+        assert_eq!(
+            capture(
+                client.clone(),
+                fixture.connection_open.subscribe(),
+                command,
+                limit,
+                3,
+            )
+            .await
+            .unwrap(),
+            ExecCapture {
+                stdout: b"abc".to_vec(),
+                exit_status,
+                signaled
+            }
+        );
+    }
+    assert_eq!(
+        capture(
+            client,
+            fixture.connection_open.subscribe(),
+            "eof-first",
+            limit,
+            2,
+        )
+        .await
+        .unwrap_err(),
+        "remote command output exceeded limit"
+    );
+}

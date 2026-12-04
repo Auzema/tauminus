@@ -5603,6 +5603,7 @@ dependencies = [
  "specta-typescript",
  "tauminus-agents",
  "tauminus-app",
+ "tauminus-charset",
  "tauminus-cli",
  "tauminus-cloud",
  "tauminus-domain",
@@ -5727,6 +5728,7 @@ dependencies = [
  "tauminus-domain",
  "tokio",
  "tracing",
+ "xattr",
 ]
 
 [[package]]

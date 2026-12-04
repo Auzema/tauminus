@@ -173,6 +173,7 @@
     "allow-sync-review-accept",
     "allow-sync-choose-folder",
     "allow-settings-list",
+    "allow-settings-overrides",
     "allow-settings-set",
     "allow-settings-set-if",
     "allow-settings-reset",
@@ -180,6 +181,14 @@
     "allow-settings-clear-override",
     "allow-settings-reset-group",
     "allow-settings-import-legacy",
-    "allow-settings-settled"
+    "allow-settings-settled",
+    "allow-fs-list",
+    "allow-fs-stat",
+    "allow-fs-read",
+    "allow-fs-read-range",
+    "allow-fs-write",
+    "allow-fs-create",
+    "allow-fs-rename",
+    "allow-fs-copy"
   ]
 }

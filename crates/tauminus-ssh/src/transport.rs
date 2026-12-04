@@ -15,7 +15,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use tauminus_app::ports::ConnectError;
-use tauminus_domain::{Endpoint, HostName, Route, expand_proxy_command};
+use tauminus_domain::{Endpoint, HostName, MAX_ADDRESSES, Route, expand_proxy_command};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -83,7 +83,9 @@ async fn within<T>(
         })?
 }
 
-/// Resolves `host` and tries each address in order until one connects.
+/// Resolves `host` and tries each of the first [`MAX_ADDRESSES`] addresses in
+/// order until one connects. Each attempt has the whole `timeout`, so the
+/// automatic dial's budget (`LinkTuning::dial_budget`) counts them.
 async fn tcp(host: &HostName, port: u16, timeout: Duration) -> Result<TcpStream, ConnectError> {
     let addresses: Vec<_> = within(timeout, host, port, async {
         tokio::net::lookup_host((host.as_str(), port))
@@ -100,7 +102,7 @@ async fn tcp(host: &HostName, port: u16, timeout: Duration) -> Result<TcpStream,
         });
     }
     let mut last = None;
-    for address in addresses {
+    for address in addresses.into_iter().take(MAX_ADDRESSES) {
         match tokio::time::timeout(timeout, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => {
                 // Keystrokes are tiny packets; Nagle would delay each one.

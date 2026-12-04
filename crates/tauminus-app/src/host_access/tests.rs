@@ -47,8 +47,8 @@ impl FakeSftp {
     fn with_perms(&self, path: &str, mut entry: RemoteEntry) -> RemoteEntry {
         if let Some((mode, owner, group)) = self.perms.lock().unwrap().get(path).copied() {
             entry.mode = Some(mode);
-            entry.owner = Some(owner);
-            entry.group = Some(group);
+            entry.uid = Some(owner);
+            entry.gid = Some(group);
         }
         entry
     }
@@ -61,6 +61,8 @@ fn entry(kind: EntryKind) -> RemoteEntry {
         size: 0,
         modified: None,
         mode: None,
+        uid: None,
+        gid: None,
         owner: None,
         group: None,
     }
@@ -1963,6 +1965,7 @@ async fn book_rig() -> BookRig {
         book: Arc::clone(&book),
         vault: Arc::clone(&vault),
         local_user: Some(UserName::parse("me").unwrap()),
+        gate: None,
     });
     BookRig {
         book,
@@ -2656,8 +2659,8 @@ fn mode_bits_decide_for_owner_group_and_others_and_root_sees_all() {
     };
     let at = |mode, owner, group| RemoteEntry {
         mode: Some(mode),
-        owner: Some(owner),
-        group: Some(group),
+        uid: Some(owner),
+        gid: Some(group),
         ..entry(EntryKind::Dir)
     };
     assert_eq!(denied_by_mode(&at(0o700, 1000, 0), &account), None);

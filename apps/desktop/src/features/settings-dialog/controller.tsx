@@ -60,6 +60,10 @@ export interface SettingsMountProps {
   preflight?: PreflightClient | undefined;
   /** Installs a runtime on a host, from the Terminal group. */
   installs?: InstallClient | undefined;
+  /** Open in Host tools in Host scope. */
+  onOpenHostTools?: ((host: string) => void) | undefined;
+  /** Shows a toast. */
+  notify?: ((text: string) => void) | undefined;
 }
 
 /** The one place the dialog is mounted. Renders nothing while Settings is closed. */
@@ -71,6 +75,8 @@ export function SettingsMount({
   shortcuts,
   preflight,
   installs,
+  onOpenHostTools,
+  notify,
 }: SettingsMountProps) {
   const request = useSyncExternalStore(controller.subscribe, () => controller.request);
   if (!request) return null;
@@ -84,6 +90,8 @@ export function SettingsMount({
       shortcuts={shortcuts}
       preflight={preflight}
       installs={installs}
+      onOpenHostTools={onOpenHostTools}
+      notify={notify}
       {...(onChange ? { onChange } : {})}
     />
   );

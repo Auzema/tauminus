@@ -17,6 +17,7 @@ mod history;
 pub mod host_install;
 mod hosts;
 mod keys;
+pub mod link;
 mod mosh;
 pub mod osc_status;
 mod output;
@@ -25,6 +26,7 @@ mod placement;
 pub mod preflight;
 mod preview;
 mod project;
+pub mod project_files;
 pub mod reconnect;
 mod recording;
 mod runtime;
@@ -67,6 +69,7 @@ pub use hosts::{
     MAX_TAGS, Origin, PROD_TAG, Protocol, Repair, Settings, SnippetId, Tag, TriggerSetId,
 };
 pub use keys::{KeyKind, PublicKeyLine, PublicKeyLineError, install_script, names_another_machine};
+pub use link::LinkSettings;
 pub use mosh::{MOSH_SERVER_SCRIPT, MoshConnect, MoshError, MoshKey};
 pub use output::{OutputBatcher, ReadyBatches};
 pub use password_prompt::{PROMPT_TAIL, PasswordPrompt, last_line, password_prompt};
@@ -80,6 +83,7 @@ pub use preview::{
 pub use project::{
     HOME_ID, HostPath, HostRef, MAX_PATH, MAX_PROJECTS, MAX_PROJECTS_PER_HOST, OsFamily, PathError,
     Project, ProjectError, ProjectId, ProjectList, ProjectMoveTarget, ProjectOrigin, default_name,
+    family_of_login_dir, from_sftp_path, to_sftp_path,
 };
 pub use recording::{
     Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_output,
@@ -103,8 +107,8 @@ pub use snippet::{
 };
 pub use ssh::{
     AuthMethod, AuthOptions, Encoding, Endpoint, EnvError, EnvVar, HostName, IdentityAgent,
-    MAX_ENV, NameError, ProxyCommandError, Route, SessionOptions, SshTarget, TargetError, Tmux,
-    TmuxSession, UserName, env_list, expand_proxy_command,
+    LinkTuning, MAX_ADDRESSES, MAX_ENV, NameError, ProxyCommandError, Route, SessionOptions,
+    SshTarget, TargetError, Tmux, TmuxSession, UserName, env_list, expand_proxy_command,
 };
 pub use telnet::{TELNET_PORT, TelnetTarget};
 pub use terminal::{TerminalSize, TerminalSizeError};

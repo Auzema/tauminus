@@ -37,9 +37,11 @@ impl LoginSource for GatedLogins {
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
         Box::pin(async move {
             let login = self.logins.login(host).await?;
+            let revisions = self.gate.sign_in_changes(host, login.identity.as_ref());
+            let login = login.with_sign_in_sources(revisions);
             // After the read: a sync that saved what was read noted it first.
             self.gate
-                .check_in(&self.logins.book, host)
+                .check_with(&self.logins.book, host, login.identity.as_ref())
                 .await
                 .map_err(|error| error.message)?;
             Ok(login)
@@ -54,7 +56,7 @@ impl LoginSource for GatedLogins {
             let revisions = self.gate.sign_in_changes(host, key.identity.as_ref());
             let key = key.with_sign_in_sources(revisions);
             self.gate
-                .check_in(&self.logins.book, host)
+                .check_with(&self.logins.book, host, key.identity.as_ref())
                 .await
                 .map_err(|error| error.message)?;
             Ok(key)

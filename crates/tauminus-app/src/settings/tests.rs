@@ -1301,3 +1301,175 @@ async fn a_conditional_write_checks_the_new_value_before_any_io() {
     );
     assert!(r.file.contents().app.is_empty());
 }
+
+/// The built-in registry over memory stores: the settings M3-11 adds.
+async fn builtin_rig() -> Rig {
+    rig_with(Registry::builtin()).await
+}
+
+#[tokio::test]
+async fn a_hostile_jump_or_identity_is_refused_and_leaves_the_stored_value_alone() {
+    let r = builtin_rig().await;
+    let good = Value::Text("ops@gate:2200".into());
+    r.book
+        .write(&Scope::App, "connections.jump", good.clone())
+        .await
+        .unwrap();
+    let before = r.file.contents();
+    let hostile = [
+        "gate\u{0}",
+        "\u{1b}[31mgate",
+        "ga\u{202e}te",
+        "user:hunter2@gate",
+        "gate; rm -rf /",
+        &"g".repeat(5000),
+    ];
+    for text in hostile {
+        for scope in [Scope::App, host_scope("a")] {
+            let err = r
+                .book
+                .write(&scope, "connections.jump", Value::Text(text.into()))
+                .await
+                .unwrap_err();
+            let shown = err.to_string();
+            assert!(shown.starts_with("connections.jump "), "{shown}");
+            assert!(
+                !shown.contains("hunter2") && !shown.contains('\u{1b}'),
+                "{shown:?}"
+            );
+            assert!(shown.len() < 120, "{shown:?}");
+        }
+        let err = r
+            .book
+            .write(
+                &Scope::App,
+                "connections.identity",
+                Value::Text(text.into()),
+            )
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("hunter2"), "{err}");
+    }
+    // Nothing was written, in memory or in the file.
+    assert_eq!(r.file.contents(), before);
+    assert_eq!(value(&r, "connections.jump", None).0, good);
+}
+
+#[tokio::test]
+async fn a_stored_value_that_no_longer_fits_reads_as_the_default_and_keeps_its_place() {
+    let file = Arc::new(MemorySettingsStore::new());
+    let mut doc = SettingsDoc::default();
+    doc.app.insert("terminal.size".into(), Value::Int(99));
+    doc.app
+        .insert("connections.jump".into(), Value::Text("not a host".into()));
+    doc.app
+        .insert("terminal.bell".into(), Value::Text("loud".into()));
+    doc.app.insert("terminal.scrollback".into(), Value::Int(5));
+    file.change_elsewhere(doc.clone());
+    let state = Arc::new(MemoryStateStore::new());
+    let book = SettingsBook::open(Registry::builtin(), file.clone(), state)
+        .await
+        .unwrap();
+    for (id, default) in [
+        ("terminal.size", Value::Int(13)),
+        ("connections.jump", Value::Text(String::new())),
+        ("terminal.bell", Value::Text("visual".into())),
+        ("terminal.scrollback", Value::Int(10_000)),
+    ] {
+        assert_eq!(
+            book.get(id, None).unwrap(),
+            (default, ValueSource::Default),
+            "{id}"
+        );
+    }
+    // A later write of another setting keeps the unreadable values as they were.
+    book.write(&Scope::App, "terminal.cursor", Value::Text("bar".into()))
+        .await
+        .unwrap();
+    let kept = file.contents();
+    for id in [
+        "terminal.size",
+        "connections.jump",
+        "terminal.bell",
+        "terminal.scrollback",
+    ] {
+        assert_eq!(kept.app.get(id), doc.app.get(id), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn only_the_host_flagged_settings_take_an_override() {
+    let r = builtin_rig().await;
+    let overridable = [
+        ("terminal.scrollback", Value::Int(2000)),
+        ("terminal.bell", Value::Text("off".into())),
+        ("terminal.shellIntegration", Value::Bool(false)),
+        ("connections.autoReconnect", Value::Bool(false)),
+        ("connections.timeout", Value::Int(30)),
+        ("connections.keepalive", Value::Int(0)),
+        ("connections.jump", Value::Text("gate".into())),
+        ("connections.identity", Value::Text("work".into())),
+    ];
+    for (id, v) in &overridable {
+        r.book.write(&host_scope("a"), id, v.clone()).await.unwrap();
+        assert_eq!(
+            value(&r, id, Some("a")),
+            (v.clone(), ValueSource::Host),
+            "{id}"
+        );
+        // Another host and the App scope still see the default.
+        assert_eq!(value(&r, id, Some("b")).1, ValueSource::Default, "{id}");
+        assert_eq!(value(&r, id, None).1, ValueSource::Default, "{id}");
+    }
+    let device_or_app_wide = [
+        ("terminal.size", Value::Int(12)),
+        ("terminal.font", Value::Text("Consolas".into())),
+        ("terminal.ligatures", Value::Bool(true)),
+        ("terminal.cursor", Value::Text("bar".into())),
+        ("terminal.copyOnSelect", Value::Bool(true)),
+    ];
+    for (id, v) in device_or_app_wide {
+        let err = r.book.write(&host_scope("a"), id, v).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SettingsBookError::Settings(SettingsError::NotPerHost(_))
+            ),
+            "{id}: {err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn overrides_lists_each_host_override_that_reads_back_and_nothing_else() {
+    let file = Arc::new(MemorySettingsStore::new());
+    let mut doc = SettingsDoc::default();
+    let mut a = BTreeMap::new();
+    a.insert("terminal.bell".to_owned(), Value::Text("off".into()));
+    a.insert("terminal.scrollback".to_owned(), Value::Int(2_000));
+    // Too small, and a setting that takes no override: both stay in the
+    // file but never show as an override.
+    a.insert("connections.timeout".to_owned(), Value::Int(1));
+    a.insert("terminal.size".to_owned(), Value::Int(12));
+    a.insert("future.setting".to_owned(), Value::Bool(true));
+    doc.hosts.insert(host("a"), a);
+    doc.hosts.insert(
+        host("empty"),
+        std::iter::once(("terminal.size".to_owned(), Value::Int(12))).collect(),
+    );
+    file.change_elsewhere(doc);
+    let state = Arc::new(MemoryStateStore::new());
+    let book = SettingsBook::open(Registry::builtin(), file, state)
+        .await
+        .unwrap();
+    let held = book.overrides();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].host, host("a"));
+    assert_eq!(
+        held[0].values,
+        [
+            ("terminal.bell", Value::Text("off".into())),
+            ("terminal.scrollback", Value::Int(2_000)),
+        ]
+    );
+}

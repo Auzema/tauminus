@@ -65,6 +65,7 @@ testing = []
 [dev-dependencies]
 # The integration tests use the `testing` seams.
 tauminus-ssh = { path = ".", features = ["testing"] }
+tauminus-app = { workspace = true, features = ["testing"] }
 # Stand-in security keys: they sign as a FIDO2 key would.
 ed25519-dalek = "3"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "pkcs8"] }
@@ -72,7 +73,7 @@ signature = "3"
 # The Mosh test bootstraps over a real sshd, which lives in these tests.
 tauminus-mosh.workspace = true
 tauminus-pty.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [lints]
 workspace = true

@@ -856,3 +856,243 @@ async fn a_sign_in_subscribing_during_its_identity_edit_sees_the_edit_in_progres
     drop(pending);
     assert_eq!(*revisions[1].borrow(), 2);
 }
+
+/// A Connections default identity, as the settings book would give it. The
+/// answer can change while a check waits.
+struct DefaultIdentity(std::sync::Mutex<Option<&'static str>>);
+
+impl crate::link_settings::LinkSettingsSource for DefaultIdentity {
+    fn link_settings(&self, _host: &HostId) -> tauminus_domain::LinkSettings {
+        tauminus_domain::LinkSettings {
+            identity: (*self.0.lock().unwrap())
+                .map(|id| tauminus_domain::IdentityId::parse(id).unwrap()),
+            ..tauminus_domain::LinkSettings::default()
+        }
+    }
+}
+
+/// How the identity a host logs in with came to it.
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Explicit,
+    Group,
+    Default,
+    /// Its own identity `A`, and the default `B` is another one.
+    ExplicitOverDefault,
+    NoIdentity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    /// Never noted.
+    None,
+    /// A sync changed it and nobody accepted it.
+    Pending,
+    /// Changed, then accepted as shown.
+    Reviewed,
+}
+
+/// The decision of the gate for a host whose identity `k1` has `review`
+/// (and, for `ExplicitOverDefault`, whose unused default `k2` has `other`),
+/// and the host's own `host_pending`.
+async fn gate(
+    source: Source,
+    review: Decision,
+    other: Decision,
+    host_pending: bool,
+) -> Result<(), TrustError> {
+    let f = fixture().await;
+    let id = |text: &str| tauminus_domain::IdentityId::parse(text).unwrap();
+    let default = match source {
+        Source::Default => Some("k1"),
+        Source::ExplicitOverDefault => Some("k2"),
+        _ => None,
+    };
+    assert!(
+        f.hosts
+            .set_link_settings(Arc::new(DefaultIdentity(std::sync::Mutex::new(default))))
+    );
+    f.hosts
+        .edit(|inventory| {
+            let group = GroupId::parse("team").unwrap();
+            let mut team = Group {
+                id: group.clone(),
+                name: Label::parse("team").unwrap(),
+                parent: None,
+                settings: Settings::default(),
+            };
+            let mut mine = host("mine");
+            match source {
+                Source::Explicit | Source::ExplicitOverDefault => {
+                    mine.settings.identity = Some(id("k1"));
+                }
+                Source::Group => {
+                    team.settings.identity = Some(id("k1"));
+                    mine.group = Some(group);
+                }
+                Source::Default | Source::NoIdentity => {}
+            }
+            if matches!(source, Source::Group) {
+                inventory.put_group(team)?;
+            }
+            inventory.put_host(mine)
+        })
+        .await
+        .unwrap();
+    // Each identity changes elsewhere, then the user decides as the case says.
+    let data = f.data().await;
+    let was = Prints::from([
+        ("k1".to_owned(), print_of(1)),
+        ("k2".to_owned(), print_of(1)),
+    ]);
+    // An identity that was never noted did not change.
+    let digest = |state: Decision| if state == Decision::None { 1 } else { 2 };
+    let now = Prints::from([
+        ("k1".to_owned(), print_of(digest(review))),
+        ("k2".to_owned(), print_of(digest(other))),
+    ]);
+    f.trust.note((&data, &was), (&data, &now)).await.unwrap();
+    let mut accept = Vec::new();
+    for (name, state) in [("k1", review), ("k2", other)] {
+        if state == Decision::Reviewed {
+            accept.push((Subject::Identity(name.into()), Fingerprint([2; 32])));
+        }
+    }
+    // The host that uses a changed identity is noted too; the user accepts it, so
+    // that the identity alone decides.
+    if f.notes.saved().contains_key(&sid("mine")) {
+        let inventory = f.hosts.snapshot().await;
+        let library = f.snippets.snapshot().await;
+        let print = fingerprint(&inventory, &library, &now, &hid("mine")).unwrap();
+        accept.push((sid("mine"), print));
+    }
+    f.trust
+        .accept(&f.hosts, Some(&f.snippets), &now, &accept)
+        .await
+        .unwrap();
+    if host_pending {
+        let mut after = f.data().await;
+        after.hosts.put_host(host("theirs")).unwrap();
+        f.sync(after).await;
+    }
+    let target = if host_pending { "theirs" } else { "mine" };
+    f.trust
+        .check(
+            &f.hosts,
+            Some(&f.snippets),
+            async |_| now.clone(),
+            &hid(target),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn the_gate_asks_the_identity_the_login_resolves_for_every_source_and_review() {
+    use Decision::{None as Unseen, Pending, Reviewed};
+    use Source::{Default, Explicit, ExplicitOverDefault, Group, NoIdentity};
+    // (source, review of the identity in play, review of the unused default, host waits, refused)
+    let table: &[(Source, Decision, Decision, bool, bool)] = &[
+        (Explicit, Pending, Unseen, false, true),
+        (Explicit, Reviewed, Unseen, false, false),
+        (Explicit, Unseen, Unseen, false, false),
+        (Group, Pending, Unseen, false, true),
+        (Group, Reviewed, Unseen, false, false),
+        (Group, Unseen, Unseen, false, false),
+        // The default is the identity in play only when nothing nearer is set.
+        (Default, Pending, Unseen, false, true),
+        (Default, Reviewed, Unseen, false, false),
+        (Default, Unseen, Unseen, false, false),
+        (ExplicitOverDefault, Reviewed, Pending, false, false),
+        (ExplicitOverDefault, Pending, Reviewed, false, true),
+        (NoIdentity, Pending, Pending, false, false),
+        // A host that waits for its own review is refused whatever its identity.
+        (Explicit, Reviewed, Unseen, true, true),
+        (Default, Reviewed, Unseen, true, true),
+        (NoIdentity, Unseen, Unseen, true, true),
+    ];
+    for (source, review, other, host_pending, refused) in table {
+        let got = gate(*source, *review, *other, *host_pending).await;
+        assert_eq!(
+            got.is_err(),
+            *refused,
+            "{source:?} identity {review:?} default {other:?} host waits {host_pending}: {got:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_inherits_a_pending_identity_is_refused_by_name() {
+    let got = gate(Source::Default, Decision::Pending, Decision::None, false).await;
+    match got {
+        Err(TrustError::NeedsReview(review)) => {
+            assert_eq!(review.subject, Subject::Identity("k1".into()));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_check_for_a_captured_identity_never_approves_through_another_one() {
+    let f = fixture().await;
+    let source = Arc::new(DefaultIdentity(std::sync::Mutex::new(Some("k1"))));
+    assert!(f.hosts.set_link_settings(Arc::clone(&source) as _));
+    f.hosts.edit(|i| i.put_host(host("mine"))).await.unwrap();
+    let data = f.data().await;
+    // k1 changed elsewhere and waits; k2 changed and was accepted.
+    let was = Prints::from([
+        ("k1".to_owned(), print_of(1)),
+        ("k2".to_owned(), print_of(1)),
+    ]);
+    let now = Prints::from([
+        ("k1".to_owned(), print_of(2)),
+        ("k2".to_owned(), print_of(2)),
+    ]);
+    f.trust.note((&data, &was), (&data, &now)).await.unwrap();
+    f.trust
+        .accept(
+            &f.hosts,
+            Some(&f.snippets),
+            &now,
+            &[(Subject::Identity("k2".into()), Fingerprint([2; 32]))],
+        )
+        .await
+        .unwrap();
+    // The login resolved k1 and will read k1; then the default moves to k2.
+    let captured = {
+        let inventory = f.hosts.reading().await;
+        f.hosts.identity_in(&inventory, &hid("mine")).unwrap()
+    };
+    assert_eq!(
+        captured.as_ref().map(tauminus_domain::IdentityId::as_str),
+        Some("k1")
+    );
+    *source.0.lock().unwrap() = Some("k2");
+    let check = async |identity: Option<&tauminus_domain::IdentityId>| {
+        f.trust
+            .check_with(
+                &f.hosts,
+                Some(&f.snippets),
+                async |_| now.clone(),
+                &hid("mine"),
+                identity,
+            )
+            .await
+    };
+    // Checked for the identity that is read: refused, by name.
+    match check(captured.as_ref()).await {
+        Err(TrustError::NeedsReview(review)) => {
+            assert_eq!(review.subject, Subject::Identity("k1".into()));
+        }
+        other => panic!("{other:?}"),
+    }
+    // Resolving again would have approved k2 and let k1 be read.
+    f.trust
+        .check(
+            &f.hosts,
+            Some(&f.snippets),
+            async |_| now.clone(),
+            &hid("mine"),
+        )
+        .await
+        .unwrap();
+}

@@ -24,11 +24,13 @@ pub mod host_links;
 mod hosts;
 pub mod inventory;
 pub mod layout;
+pub mod link_settings;
 mod local;
 mod mosh;
 pub mod ports;
 pub mod preflight;
 mod preview;
+pub mod project_files;
 mod projects;
 pub mod recents;
 pub mod recording;
@@ -46,7 +48,7 @@ pub mod trust;
 pub mod vault;
 pub mod workspaces;
 
-pub use connections::{Connections, DialPermit, LiveKey, Login, LoginError};
+pub use connections::{Connections, DialPermit, LiveKey, Login, LoginError, LoginGate};
 pub use files::{
     Direction, Files, FilesError, MAX_QUEUED, MAX_SESSIONS, TransferEffect, TransferState,
     TransferStatus,
@@ -64,6 +66,10 @@ pub use preview::{
     Bounds, MAX_PREVIEWS, OpenPreview, PreviewError, PreviewEvent, PreviewEvents, PreviewHost,
     PreviewHostError, PreviewId, PreviewListener, PreviewOpened, PreviewStarter, PreviewStatus,
     Previews,
+};
+pub use project_files::{
+    CreateKind, FsEntry, MetadataReason, ProjectFiles, ProjectFilesError, ProjectListing,
+    ProjectScope, RangeOutcome, ReadOutcome, WriteOptions, WriteOutcome,
 };
 pub use projects::{
     AddedProject, BROWSE_LIMIT, Browse, BrowsedFolder, ForgeLookup, GitInfo, PathRefusal,
