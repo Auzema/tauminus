@@ -396,6 +396,43 @@ describe("AppShell Reset layout", () => {
     expect(await layout.inspector()).toEqual({ width: 320 });
   });
 
+  it("says nothing about the reset when a resize made before its save ends wins", async () => {
+    const held = heldInspector();
+    const app = shell(held.client);
+    const toasts: string[] = [];
+    app.onToast((message) => toasts.push(message));
+    app.setInspectorWidth(400);
+    // Reset's default waits behind the running save, and a resize replaces it.
+    const resetting = app.resetLayout();
+    app.setInspectorWidth(380);
+    await held.release();
+    await held.release();
+    await resetting;
+    expect(held.written).toEqual([{ width: 400 }, { width: 380 }]);
+    expect(app.getState().inspectorWidth).toBe(380);
+    // The Inspector is not at its default, so no toast says it is.
+    expect(toasts).toEqual([]);
+    expect(app.hosts.getSnapshot().notice).toBeUndefined();
+  });
+
+  it("says nothing about the reset when the sidebar changes before its save ends", async () => {
+    const held = heldLayout();
+    const app = shell(held.client);
+    const toasts: string[] = [];
+    app.onToast((message) => toasts.push(message));
+    app.setSidebar({ form: "tree", width: 300 });
+    const resetting = app.resetLayout();
+    app.setSidebarForm("rail");
+    await held.release();
+    await held.release();
+    await resetting;
+    expect(held.written).toEqual([
+      { form: "tree", width: 300 },
+      { form: "rail", width: 256 },
+    ]);
+    expect(toasts).toEqual([]);
+  });
+
   it("says the sizes were not saved when a write fails, and Reset again writes the defaults it shows", async () => {
     const layout = fakeLayout();
     await layout.saveSidebar({ form: "rail", width: 400 });
