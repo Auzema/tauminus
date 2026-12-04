@@ -221,7 +221,7 @@ impl TmuxSessions {
             // attached, and only one verified absent is created. A host that
             // cannot be asked gives an error and no create.
             let found = access
-                .find_created_tmux_session(&login.host, &connection, name, token)
+                .find_created_tmux_session(&login.host, &connection, token)
                 .await?;
             let identity = match found {
                 Some(identity) => identity,
@@ -234,7 +234,7 @@ impl TmuxSessions {
                     // exist. Ask again; what cannot be settled stays the error.
                     Err(error @ (TmuxError::CheckFailed(_) | TmuxError::Refused(_))) => {
                         match access
-                            .find_created_tmux_session(&login.host, &connection, name, token)
+                            .find_created_tmux_session(&login.host, &connection, token)
                             .await
                         {
                             Ok(Some(identity)) => identity,

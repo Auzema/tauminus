@@ -184,7 +184,6 @@ impl Server {
             ["display-message", ..] => self.probe(&args),
             ["new-session", ..] => self.new_session(&args),
             ["list-sessions", "-F", _] => self.list(),
-            ["show-environment", "-t", target, "TAUMINUS_SESSION"] => self.environment(target),
             ["if-shell", "-F", "-t", target, guard, then, otherwise] => {
                 self.guarded(target, guard, then, otherwise)
             }
@@ -226,21 +225,15 @@ impl Server {
             writeln!(
                 out,
                 "S {} {} ${} {} {}",
-                self.pid, self.start, s.id, s.created, s.name
+                self.pid,
+                self.start,
+                s.id,
+                s.created,
+                s.token.as_deref().unwrap_or("")
             )
             .unwrap();
         }
         Outcome::exit(0, out)
-    }
-
-    fn environment(&self, target: &str) -> Outcome {
-        match self.find(target) {
-            None => Outcome::exit(1, format!("no such session: {target}\n")),
-            Some(Sess { token: Some(t), .. }) => {
-                Outcome::exit(0, format!("TAUMINUS_SESSION={t}\n"))
-            }
-            Some(_) => Outcome::exit(1, "unknown variable: TAUMINUS_SESSION\n".to_owned()),
-        }
     }
 
     fn new_session(&mut self, args: &[&str]) -> Outcome {
@@ -1185,6 +1178,52 @@ async fn a_lost_reply_with_the_link_down_retries_by_finding_the_session_not_by_c
 }
 
 #[tokio::test]
+async fn a_create_is_found_by_its_token_after_the_session_was_renamed() {
+    let rig = rig(Server::new("3.4"));
+    rig.host.state().lose_create_reply = true;
+    rig.host.state().drop_link_with_reply = true;
+    let first = rig.create("work", None).await;
+    assert!(matches!(first, Err(TmuxError::Refused(_))), "{first:?}");
+    assert_eq!(made(&rig), (1, 1));
+    let original = {
+        let state = rig.host.state();
+        state.server.key(&state.server.sessions[0])
+    };
+    // Someone renames the live session before the retry.
+    rig.host.state().server.sessions[0].name = "renamed".to_owned();
+    rig.host.state().fail_execs = false;
+    // The retry finds it by the token, not by the name it no longer has, and
+    // returns the key the session always had.
+    let attached = rig.create("work", None).await.unwrap();
+    assert_eq!((attached.key.clone(), attached.witness), original);
+    assert_eq!(made(&rig), (1, 1), "one session in all");
+    assert_eq!(rig.host.state().server.sessions[0].name, "renamed");
+}
+
+#[tokio::test]
+async fn a_session_of_the_same_name_under_another_token_is_never_adopted() {
+    let mut server = Server::new("3.4");
+    server.add("work", &[1]);
+    server.sessions[0].token = Some("fedcba9876543210fedcba9876543210".to_owned());
+    let rig = rig(server);
+    let refused = rig.create("work", None).await;
+    assert!(
+        matches!(refused, Err(TmuxError::NameTaken(_))),
+        "{refused:?}"
+    );
+    assert_eq!(made(&rig).0, 1);
+    // And a session with no token at all is not ours either.
+    let mut server = Server::new("3.4");
+    server.add("work", &[1]);
+    let rig2 = self::rig(server);
+    let refused = rig2.create("work", None).await;
+    assert!(
+        matches!(refused, Err(TmuxError::NameTaken(_))),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_create_goes_ahead_only_once_the_session_is_verified_absent() {
     // A host that cannot be asked gets no create at all.
     let rig = rig(Server::new("3.4"));
@@ -1808,9 +1847,11 @@ impl Walk {
     async fn create_or_hand(&mut self, context: &str, step: usize) {
         let truth = self.rig.server();
         if self.dice.next(2) == 0 && truth.running && truth.version == "3.4" {
+            // Each explicit create is its own: a token of its own.
+            let token = format!("{step:032x}");
             let attached = self
                 .rig
-                .create(&format!("made{step}"), None)
+                .create_with(&format!("made{step}"), None, &token)
                 .await
                 .unwrap_or_else(|e| panic!("{context}: {e:?}"));
             self.explicit_creates += 1;

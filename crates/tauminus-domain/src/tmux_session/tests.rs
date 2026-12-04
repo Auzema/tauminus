@@ -403,51 +403,46 @@ fn a_tmux_session_id_is_a_dollar_and_a_canonical_decimal() {
     }
 }
 
-fn name(text: &str) -> SessionName {
-    SessionName::parse(text).unwrap()
-}
-
 const NO_SERVER: &str = "no server running on /tmp/tmux-1000/default\n";
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 #[test]
-fn a_named_session_is_found_only_in_a_reply_every_line_of_which_reads() {
-    let listing = "S 4242 1700000000 $0 1700000001 other\nS 4242 1700000000 $3 1700000005 work\n";
+fn a_session_is_found_by_its_token_whatever_its_name_and_only_in_a_reply_that_reads() {
+    let listing = format!(
+        "S 4242 1700000000 $0 1700000001 \nS 4242 1700000000 $3 1700000005 {TOKEN}\nS 4242 1700000000 $4 1700000006 other\n"
+    );
     assert_eq!(
-        read_named(&name("work"), Some(0), listing).unwrap(),
+        read_by_token(TOKEN, Some(0), &listing).unwrap(),
         Some((
             RuntimeInstance::tmux(4242, 1_700_000_000),
             id("$3"),
             1_700_000_005
         ))
     );
-    // Absent: a server that answers without it, and no server at all.
-    assert_eq!(read_named(&name("mine"), Some(0), listing).unwrap(), None);
-    assert_eq!(read_named(&name("mine"), Some(1), NO_SERVER).unwrap(), None);
+    // Absent: a server that answers without the token, and no server at all.
     assert_eq!(
-        read_named(
-            &name("a"),
-            Some(1),
-            "error connecting to /tmp/tmux-1/default (No such file or directory)\n"
-        )
-        .unwrap(),
+        read_by_token("f".repeat(32).as_str(), Some(0), &listing).unwrap(),
         None
     );
-    // A name with spaces on another session does not confuse the reader.
-    let spaced = "S 1 2 $0 3 my work\nS 1 2 $1 3 work\n";
+    assert_eq!(read_by_token(TOKEN, Some(1), NO_SERVER).unwrap(), None);
+    // A value with spaces on another session cannot pose as the token or move a field.
+    let spaced = format!("S 1 2 $0 3 {TOKEN} extra\nS 1 2 $1 3 {TOKEN}\n");
     assert_eq!(
-        read_named(&name("work"), Some(0), spaced)
-            .unwrap()
-            .unwrap()
-            .1,
+        read_by_token(TOKEN, Some(0), &spaced).unwrap().unwrap().1,
         id("$1")
     );
-    // Anything else is never "absent": a line that does not read, a cut
-    // reply, a diagnostic, another status.
+    // Two sessions with the token are not told apart.
+    let twice = format!("S 1 2 $0 3 {TOKEN}\nS 1 2 $1 3 {TOKEN}\n");
+    assert_eq!(
+        read_by_token(TOKEN, Some(0), &twice),
+        Err(ProbeError::Unreadable)
+    );
+    // Anything else is never "absent".
     for (code, text) in [
         (Some(0), "S 4242 1700000000 $0 1700000001 a\nsurprise\n"),
-        (Some(0), "S 4242 1700000000 $0 1700000001 work"),
-        (Some(0), "S 4242 1700000000 0 1700000001 work\n"),
-        (Some(0), "S 04242 1700000000 $0 1700000001 work\n"),
+        (Some(0), "S 4242 1700000000 $0 1700000001 "),
+        (Some(0), "S 4242 1700000000 0 1700000001 x\n"),
+        (Some(0), "S 04242 1700000000 $0 1700000001 x\n"),
         (Some(0), "S 4242 1700000000 $0\n"),
         (Some(0), ""),
         (Some(1), "server exited unexpectedly\n"),
@@ -457,49 +452,13 @@ fn a_named_session_is_found_only_in_a_reply_every_line_of_which_reads() {
         (None, NO_SERVER),
     ] {
         assert_eq!(
-            read_named(&name("work"), code, text),
+            read_by_token(TOKEN, code, text),
             Err(ProbeError::Unreadable),
             "{code:?} {text:?}"
         );
     }
     assert_eq!(
-        read_named(&name("work"), Some(127), "sh: tmux: not found\n"),
+        read_by_token(TOKEN, Some(127), "sh: tmux: not found\n"),
         Err(ProbeError::NotInstalled)
     );
-}
-
-#[test]
-fn a_creation_token_is_ours_only_when_the_environment_says_exactly_that() {
-    let token = "0123456789abcdef0123456789abcdef";
-    assert_eq!(
-        read_token(token, Some(0), &format!("TAUMINUS_SESSION={token}\n")),
-        TokenVerdict::Ours
-    );
-    for (code, text) in [
-        (
-            Some(0),
-            "TAUMINUS_SESSION=ffffffffffffffffffffffffffffffff\n",
-        ),
-        (Some(1), "unknown variable: TAUMINUS_SESSION\n"),
-    ] {
-        assert_eq!(
-            read_token(token, code, text),
-            TokenVerdict::Other,
-            "{text:?}"
-        );
-    }
-    for (code, text) in [
-        (Some(0), &format!("TAUMINUS_SESSION={token}")[..]),
-        (Some(0), "TAUMINUS_SESSION=a\nTAUMINUS_SESSION=b\n"),
-        (Some(0), "OTHER=1\n"),
-        (Some(1), "no such session: $9\n"),
-        (Some(2), "unknown variable: TAUMINUS_SESSION\n"),
-        (None, ""),
-    ] {
-        assert_eq!(
-            read_token(token, code, text),
-            TokenVerdict::Unreadable,
-            "{code:?} {text:?}"
-        );
-    }
 }

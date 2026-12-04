@@ -2183,8 +2183,14 @@ impl AttachRig {
         name: &str,
         folder: &str,
     ) -> Result<tauminus_app::Attached, tauminus_app::TmuxError> {
-        self.create_with(name, folder, "0123456789abcdef0123456789abcdef")
-            .await
+        // One token per create: the same name is the same create.
+        let token = format!(
+            "{:032x}",
+            name.bytes()
+                .fold(0xcbf2_9ce4_8422_2325_u128, |h, b| (h ^ u128::from(b))
+                    .wrapping_mul(0x0100_0000_01b3))
+        );
+        self.create_with(name, folder, &token).await
     }
 
     async fn create_with(
@@ -2370,6 +2376,32 @@ async fn phase_create(rig: &AttachRig) {
     assert_eq!(attached.key, created.key);
     assert_eq!(rig.names().await, "made", "no second session was made");
     if let AttachedHow::Control(opened) = &attached.how {
+        rig.tmux.detach(opened.control).unwrap();
+    }
+    // The live session is renamed before the next try: the token finds it
+    // across all sessions, not the name it had, and the original key comes
+    // back with still one session.
+    rig.isolated
+        .run(&["rename-session", "-t", "made", "renamed"])
+        .await;
+    let mut renamed = None;
+    for _ in 0..50 {
+        match rig.create("made", "/tmp").await {
+            Ok(found) => {
+                renamed = Some(found);
+                break;
+            }
+            Err(TmuxError::Created { cause, .. }) if matches!(*cause, TmuxError::AlreadyOpen) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    let renamed = renamed.expect("the retry finds the renamed session");
+    assert_eq!(renamed.key, created.key);
+    assert_eq!(renamed.witness, created.witness);
+    assert_eq!(rig.names().await, "renamed");
+    if let AttachedHow::Control(opened) = &renamed.how {
         rig.tmux.detach(opened.control).unwrap();
     }
 }

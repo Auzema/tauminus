@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use tauminus_domain::{
     Acted, CreateError, HostRef, Probe, ProbeError, RuntimeId, RuntimeInstance, SessionKey,
-    SessionName, SessionVerdict, TmuxVersion, TokenVerdict, judge, read_action, read_created,
-    read_named, read_probe, read_token,
+    SessionName, SessionVerdict, TmuxVersion, judge, read_action, read_by_token, read_created,
+    read_probe,
 };
 
 use crate::host_links::{TmuxSessionIdentity, TmuxSessionScan};
@@ -29,7 +29,7 @@ const FORMAT_PROBE_VERSION: &str = "V #{version}";
 const FORMAT_PROBE_WINDOWS: &str = "W #{window_id} #{window_panes}";
 const FORMAT_CREATED: &str = "P #{pid} #{start_time} #{session_id} #{session_created}";
 const FORMAT_LISTED: &str =
-    "S #{pid} #{start_time} #{session_id} #{session_created} #{session_name}";
+    "S #{pid} #{start_time} #{session_id} #{session_created} #{TAUMINUS_SESSION}";
 
 /// Whether `token` is the 128-bit `TAUMINUS_SESSION` value: 32 lowercase hex
 /// digits.
@@ -232,18 +232,18 @@ impl SshHosts {
         }
     }
 
-    /// Looks for the session a create with `token` made, by its name and by
-    /// the `TAUMINUS_SESSION` it carries. `Some` is a session of ours,
-    /// `None` is a server that answered and holds none, or none runs: the
-    /// only verdict that lets a create go ahead. Anything the host says that
-    /// does not read, or a host that cannot be asked, is an error and never
-    /// "absent". Two invocations of tmux, nothing changed. O(n) in the
-    /// sessions.
+    /// Looks for the session a create with `token` made, by the
+    /// `TAUMINUS_SESSION` it carries and not by its name, which anyone may
+    /// have changed since: one read of every session of the server with its
+    /// token. `Some` is a session of ours, `None` is a server that answered
+    /// and none carries the token, or none runs: the only verdict that lets a
+    /// create go ahead. Anything the host says that does not read, or a host
+    /// that cannot be asked, is an error and never "absent". Nothing is
+    /// changed. O(n) in the sessions.
     pub(crate) async fn find_created_tmux_session(
         &self,
         host: &HostId,
         connection: &Arc<dyn SshConnection>,
-        name: &SessionName,
         token: &str,
     ) -> Result<Option<TmuxSessionIdentity>, TmuxError> {
         if !token_ok(token) {
@@ -258,29 +258,14 @@ impl SshHosts {
         if output.truncated {
             return Err(unreadable());
         }
-        let listed = match read_named(name, output.code, text) {
-            Ok(listed) => listed,
-            Err(ProbeError::NotInstalled) => return Err(TmuxError::NotInstalled),
-            Err(_) => return Err(unreadable()),
-        };
-        let Some((instance, id, created_seconds)) = listed else {
-            return Ok(None);
-        };
-        let command =
-            default_tmux_command(["show-environment", "-t", id.as_str(), "TAUMINUS_SESSION"])
-                .map_err(|e| exec_failure(&e))?;
-        let output = self.exec_tmux(host, connection, &command).await?;
-        let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
-        if output.truncated {
-            return Err(unreadable());
-        }
-        match read_token(token, output.code, text) {
-            TokenVerdict::Ours => Ok(Some(TmuxSessionIdentity {
+        match read_by_token(token, output.code, text) {
+            Ok(Some((instance, id, created_seconds))) => Ok(Some(TmuxSessionIdentity {
                 key: SessionKey::new(HostRef::Saved(host.clone()), instance, id),
                 created_seconds,
             })),
-            TokenVerdict::Other => Ok(None),
-            TokenVerdict::Unreadable => Err(unreadable()),
+            Ok(None) => Ok(None),
+            Err(ProbeError::NotInstalled) => Err(TmuxError::NotInstalled),
+            Err(_) => Err(unreadable()),
         }
     }
 
