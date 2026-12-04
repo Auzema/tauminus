@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use tauminus_domain::{
     Acted, CreateError, HostRef, Probe, ProbeError, RuntimeId, RuntimeInstance, SessionKey,
-    SessionName, SessionVerdict, TmuxVersion, judge, read_action, read_created, read_probe,
+    SessionName, SessionVerdict, TmuxVersion, TokenVerdict, judge, read_action, read_created,
+    read_named, read_probe, read_token,
 };
 
 use crate::host_links::{TmuxSessionIdentity, TmuxSessionScan};
@@ -27,6 +28,39 @@ const FORMAT_PROBE_SERVER: &str = "P #{pid} #{start_time} #{session_id} #{sessio
 const FORMAT_PROBE_VERSION: &str = "V #{version}";
 const FORMAT_PROBE_WINDOWS: &str = "W #{window_id} #{window_panes}";
 const FORMAT_CREATED: &str = "P #{pid} #{start_time} #{session_id} #{session_created}";
+const FORMAT_LISTED: &str =
+    "S #{pid} #{start_time} #{session_id} #{session_created} #{session_name}";
+
+/// Whether `token` is the 128-bit `TAUMINUS_SESSION` value: 32 lowercase hex
+/// digits.
+fn token_ok(token: &str) -> bool {
+    token.len() == 32
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What a create must hold before anything is sent: a 128-bit token and a
+/// folder tmux reads as plain text. The folder goes to `-c`, which tmux
+/// expands as a format: `#(...)` in a directory name would run a command as
+/// this user, so `#` is doubled when it is sent, which tmux reads as a plain
+/// `#`. A `;` ends a tmux command when it closes an argument, so a folder
+/// with one is refused.
+pub(crate) fn check_create_request(token: &str, folder: Option<&str>) -> Result<(), TmuxError> {
+    if !token_ok(token) {
+        return Err(TmuxError::Refused(
+            "the session token is not 128 bits".into(),
+        ));
+    }
+    if folder
+        .is_some_and(|f| !f.starts_with('/') || f.contains(';') || f.chars().any(char::is_control))
+    {
+        return Err(TmuxError::Refused(
+            "the folder is not an absolute path without ';' or control characters".into(),
+        ));
+    }
+    Ok(())
+}
 
 impl SshHosts {
     /// Reads identities from the default tmux server on the authorized lease.
@@ -143,26 +177,7 @@ impl SshHosts {
         folder: Option<&str>,
         token: &str,
     ) -> Result<TmuxSessionIdentity, TmuxError> {
-        let token_ok = token.len() == 32
-            && token
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if !token_ok {
-            return Err(TmuxError::Refused(
-                "the session token is not 128 bits".into(),
-            ));
-        }
-        // The folder goes to `-c`, which tmux expands as a format: `#(...)` in
-        // a directory name would run a command as this user, so `#` is
-        // doubled, which tmux reads as a plain `#`. A `;` ends a tmux command
-        // when it closes an argument, so a folder with one is refused.
-        if folder.is_some_and(|f| {
-            !f.starts_with('/') || f.contains(';') || f.chars().any(char::is_control)
-        }) {
-            return Err(TmuxError::Refused(
-                "the folder is not an absolute path without ';' or control characters".into(),
-            ));
-        }
+        check_create_request(token, folder)?;
         let folder = folder.map(|f| f.replace('#', "##"));
         let version = self
             .exec_tmux(
@@ -214,6 +229,58 @@ impl SshHosts {
             Err(CreateError::Refused) => {
                 Err(TmuxError::Refused("tmux did not create the session".into()))
             }
+        }
+    }
+
+    /// Looks for the session a create with `token` made, by its name and by
+    /// the `TAUMINUS_SESSION` it carries. `Some` is a session of ours,
+    /// `None` is a server that answered and holds none, or none runs: the
+    /// only verdict that lets a create go ahead. Anything the host says that
+    /// does not read, or a host that cannot be asked, is an error and never
+    /// "absent". Two invocations of tmux, nothing changed. O(n) in the
+    /// sessions.
+    pub(crate) async fn find_created_tmux_session(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        name: &SessionName,
+        token: &str,
+    ) -> Result<Option<TmuxSessionIdentity>, TmuxError> {
+        if !token_ok(token) {
+            return Err(TmuxError::Refused(
+                "the session token is not 128 bits".into(),
+            ));
+        }
+        let command = default_tmux_command(["list-sessions", "-F", FORMAT_LISTED])
+            .map_err(|e| exec_failure(&e))?;
+        let output = self.exec_tmux(host, connection, &command).await?;
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
+        if output.truncated {
+            return Err(unreadable());
+        }
+        let listed = match read_named(name, output.code, text) {
+            Ok(listed) => listed,
+            Err(ProbeError::NotInstalled) => return Err(TmuxError::NotInstalled),
+            Err(_) => return Err(unreadable()),
+        };
+        let Some((instance, id, created_seconds)) = listed else {
+            return Ok(None);
+        };
+        let command =
+            default_tmux_command(["show-environment", "-t", id.as_str(), "TAUMINUS_SESSION"])
+                .map_err(|e| exec_failure(&e))?;
+        let output = self.exec_tmux(host, connection, &command).await?;
+        let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
+        if output.truncated {
+            return Err(unreadable());
+        }
+        match read_token(token, output.code, text) {
+            TokenVerdict::Ours => Ok(Some(TmuxSessionIdentity {
+                key: SessionKey::new(HostRef::Saved(host.clone()), instance, id),
+                created_seconds,
+            })),
+            TokenVerdict::Other => Ok(None),
+            TokenVerdict::Unreadable => Err(unreadable()),
         }
     }
 

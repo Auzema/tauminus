@@ -172,6 +172,12 @@ export interface ClipboardBlocked {
 
 type Listener = () => void;
 
+/** 32 lowercase hex digits from the browser's random source. */
+function creationToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /** A link on which a session can attach: SSH is up, with or without the host state. */
 function linkIsUp(link: LinkView | undefined): boolean {
   return link?.kind === "connected" || link?.kind === "stateUnavailable";
@@ -1683,6 +1689,10 @@ export class TerminalController {
   }
 
   #open(): void {
+    // A create keeps one token for all its tries.
+    if (this.#spec.kind === "runtime-new" && this.#spec.token === undefined) {
+      this.#spec = { ...this.#spec, token: creationToken() };
+    }
     const abort = new AbortController();
     this.#openingAbort = abort;
     const release = () => {

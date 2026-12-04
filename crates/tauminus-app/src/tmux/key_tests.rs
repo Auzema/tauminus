@@ -38,6 +38,8 @@ struct Sess {
     name: String,
     /// Panes of each window.
     windows: Vec<u32>,
+    /// The `TAUMINUS_SESSION` the session was made with.
+    token: Option<String>,
 }
 
 /// The host's tmux server, as far as the app can see it.
@@ -81,6 +83,7 @@ impl Server {
             created: self.now,
             name: name.to_owned(),
             windows: windows.to_vec(),
+            token: None,
         };
         self.next_id += 1;
         self.sessions.push(session.clone());
@@ -180,6 +183,8 @@ impl Server {
             ["-V"] => Outcome::exit(0, format!("tmux {}\n", self.version)),
             ["display-message", ..] => self.probe(&args),
             ["new-session", ..] => self.new_session(&args),
+            ["list-sessions", "-F", _] => self.list(),
+            ["show-environment", "-t", target, "TAUMINUS_SESSION"] => self.environment(target),
             ["if-shell", "-F", "-t", target, guard, then, otherwise] => {
                 self.guarded(target, guard, then, otherwise)
             }
@@ -211,6 +216,33 @@ impl Server {
         }
     }
 
+    fn list(&self) -> Outcome {
+        // A server with no session exits, so none answers.
+        if !self.running || self.sessions.is_empty() {
+            return Outcome::exit(1, NO_SERVER.to_owned());
+        }
+        let mut out = String::new();
+        for s in &self.sessions {
+            writeln!(
+                out,
+                "S {} {} ${} {} {}",
+                self.pid, self.start, s.id, s.created, s.name
+            )
+            .unwrap();
+        }
+        Outcome::exit(0, out)
+    }
+
+    fn environment(&self, target: &str) -> Outcome {
+        match self.find(target) {
+            None => Outcome::exit(1, format!("no such session: {target}\n")),
+            Some(Sess { token: Some(t), .. }) => {
+                Outcome::exit(0, format!("TAUMINUS_SESSION={t}\n"))
+            }
+            Some(_) => Outcome::exit(1, "unknown variable: TAUMINUS_SESSION\n".to_owned()),
+        }
+    }
+
     fn new_session(&mut self, args: &[&str]) -> Outcome {
         let arg = |flag: &str| {
             args.iter()
@@ -226,7 +258,14 @@ impl Server {
         if self.sessions.iter().any(|s| s.name == name) {
             return Outcome::exit(1, format!("duplicate session: {name}\n"));
         }
-        let session = self.add(name, &[1]);
+        let mut session = self.add(name, &[1]);
+        let token = arg("-e")
+            .and_then(|e| e.strip_prefix("TAUMINUS_SESSION="))
+            .map(str::to_owned);
+        if let Some(made) = self.sessions.iter_mut().find(|s| s.id == session.id) {
+            made.token.clone_from(&token);
+        }
+        session.token = token;
         Outcome::exit(0, format!("{}\n", self.expand(format, Some(&session))))
     }
 
@@ -329,6 +368,10 @@ impl Seen {
 
 type Hook = Box<dyn FnOnce(&mut Server) + Send>;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent fault of the fake host"
+)]
 struct HostState {
     server: Server,
     seen: Vec<Seen>,
@@ -343,6 +386,12 @@ struct HostState {
     /// Becomes the next exec's answer once a `new-session` ran: the probe
     /// that follows a create.
     garble_after_create: Option<(Option<u32>, String)>,
+    /// The next `new-session` runs and its reply is lost.
+    lose_create_reply: bool,
+    /// The lost reply of that create also takes the link down.
+    drop_link_with_reply: bool,
+    /// Every exec fails as a dropped link does, until cleared.
+    fail_execs: bool,
     /// Every client open fails as a dropped link does.
     drop_clients: bool,
     /// The exec after the first client opened answers nonsense.
@@ -361,6 +410,9 @@ impl Host {
             garble: None,
             pty_says: None,
             garble_after_create: None,
+            lose_create_reply: false,
+            drop_link_with_reply: false,
+            fail_execs: false,
             drop_clients: false,
             garble_next_probe_after_client: false,
         })))
@@ -475,7 +527,16 @@ impl ControlChannel for ExecChannel {
                 if args.first().is_some_and(|a| a == "new-session") {
                     state.garble = state.garble_after_create.take();
                 }
-                answer
+                if args.first().is_some_and(|a| a == "new-session")
+                    && std::mem::take(&mut state.lose_create_reply)
+                {
+                    if std::mem::take(&mut state.drop_link_with_reply) {
+                        state.fail_execs = true;
+                    }
+                    (Some(255), String::new())
+                } else {
+                    answer
+                }
             }
         };
         let (to_app, events) = mpsc::channel(8);
@@ -616,6 +677,9 @@ impl SshConnection for Host {
     fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {
         let host = self.clone();
         Box::pin(async move {
+            if host.state().fail_execs {
+                return Err(ConnectError::Cancelled);
+            }
             Ok(Box::new(ExecChannel(host, StdMutex::new(None))) as Box<dyn ControlChannel>)
         })
     }
@@ -764,6 +828,16 @@ impl Rig {
     }
 
     async fn create(&self, name: &str, folder: Option<&str>) -> Result<Attached, TmuxError> {
+        self.create_with(name, folder, "0123456789abcdef0123456789abcdef")
+            .await
+    }
+
+    async fn create_with(
+        &self,
+        name: &str,
+        folder: Option<&str>,
+        token: &str,
+    ) -> Result<Attached, TmuxError> {
         let dial = self
             .connections
             .reserve_dial(&self.login.host)
@@ -775,7 +849,7 @@ impl Rig {
                 &self.login,
                 &SessionName::parse(name).unwrap(),
                 folder,
-                "0123456789abcdef0123456789abcdef",
+                token,
                 TerminalSize::new(100, 30).unwrap(),
                 prompter(),
                 self.topology.clone(),
@@ -1073,11 +1147,77 @@ async fn a_failure_after_the_create_carries_the_identity_and_a_retry_only_attach
 }
 
 #[tokio::test]
+async fn a_create_whose_reply_was_lost_is_reconciled_and_never_made_twice() {
+    // The reply is lost but the link lives: the second look finds the session
+    // the first command made, and the create goes on to attach it.
+    let rig = rig(Server::new("3.4"));
+    rig.host.state().lose_create_reply = true;
+    let attached = rig.create("work", None).await.unwrap();
+    assert_eq!(made(&rig), (1, 1));
+    assert!(rig.tmuxes.is_open(&attached.key));
+}
+
+#[tokio::test]
+async fn a_lost_reply_with_the_link_down_retries_by_finding_the_session_not_by_creating() {
+    let rig = rig(Server::new("3.4"));
+    {
+        let mut state = rig.host.state();
+        state.lose_create_reply = true;
+        state.drop_link_with_reply = true;
+    }
+    // The session was made, the reply is gone, and nothing can be asked.
+    let first = rig.create("work", None).await;
+    assert!(matches!(first, Err(TmuxError::Refused(_))), "{first:?}");
+    assert_eq!(made(&rig), (1, 1));
+    // The link is still down: the retry cannot establish that the session
+    // is absent, so it creates nothing.
+    let second = rig.create("work", None).await;
+    assert!(
+        matches!(second, Err(TmuxError::CheckFailed(_))),
+        "{second:?}"
+    );
+    assert_eq!(made(&rig), (1, 1));
+    // The link returns: the same token finds the session and attaches it.
+    rig.host.state().fail_execs = false;
+    let attached = rig.create("work", None).await.unwrap();
+    assert_eq!(made(&rig), (1, 1), "the retry never sent a second create");
+    assert!(rig.tmuxes.is_open(&attached.key));
+}
+
+#[tokio::test]
+async fn a_create_goes_ahead_only_once_the_session_is_verified_absent() {
+    // A host that cannot be asked gets no create at all.
+    let rig = rig(Server::new("3.4"));
+    rig.host.state().fail_execs = true;
+    let blocked = rig.create("work", None).await;
+    assert!(
+        matches!(blocked, Err(TmuxError::CheckFailed(_))),
+        "{blocked:?}"
+    );
+    assert_eq!(made(&rig), (0, 0));
+    // A server that answers with no such session: created, once.
+    rig.host.state().fail_execs = false;
+    rig.create("work", None).await.unwrap();
+    assert_eq!(made(&rig), (1, 1));
+    // The same name under another token is someone else's session: refused,
+    // and the host still holds one session.
+    let other = rig
+        .create_with("work", None, "fedcba9876543210fedcba9876543210")
+        .await;
+    assert!(matches!(other, Err(TmuxError::NameTaken(_))), "{other:?}");
+    // The server refused the duplicate: it still holds the one session.
+    assert_eq!(made(&rig).0, 1);
+}
+
+#[tokio::test]
 async fn a_failed_create_before_the_session_exists_carries_no_identity() {
     let rig = rig(Server::new("3.4"));
     rig.create("work", None).await.unwrap();
-    // The name is taken: nothing was made, and the error is the plain one.
-    let again = rig.create("work", None).await;
+    // The name is taken by a session that is not this create's: nothing was
+    // made, and the error is the plain one.
+    let again = rig
+        .create_with("work", None, "fedcba9876543210fedcba9876543210")
+        .await;
     assert!(matches!(again, Err(TmuxError::NameTaken(_))), "{again:?}");
 }
 
@@ -1161,6 +1301,7 @@ async fn a_stale_key_attaches_nothing_and_says_why() {
                     created: old.created + 5,
                     name: "other".into(),
                     windows: vec![1],
+                    token: None,
                 });
             },
             Change::WitnessChanged,

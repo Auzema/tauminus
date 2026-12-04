@@ -101,6 +101,32 @@ impl From<CommandError> for RuntimeCreateError {
     }
 }
 
+/// What a create asks for. The `token` is the tab's own, the same for every
+/// try of one create.
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeCreateRequest {
+    pub(crate) name: Option<String>,
+    pub(crate) folder: Option<String>,
+    pub(crate) token: Option<String>,
+}
+
+/// A creation token from the view: 32 lowercase hex digits.
+fn creation_token(token: &str) -> Result<String, CommandError> {
+    let valid = token.len() == 32
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if valid {
+        Ok(token.to_owned())
+    } else {
+        Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "the creation token is not 32 hex digits",
+        ))
+    }
+}
+
 /// The identity a failed create carries, when the host made the session.
 fn created_of(error: &TmuxError) -> Option<CreatedSessionView> {
     match error {
@@ -394,8 +420,7 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     id: String,
     attempt: u32,
-    name: Option<String>,
-    folder: Option<String>,
+    request: RuntimeCreateRequest,
     size: GridSize,
     on_topology: Channel<TopologyView>,
     on_output: Channel<OutputChunk>,
@@ -403,13 +428,23 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
     on_prompt: Channel<PromptRequest>,
 ) -> Result<RuntimeAttachedView, RuntimeCreateError> {
     use tauri::Manager as _;
+    let RuntimeCreateRequest {
+        name,
+        folder,
+        token,
+    } = request;
     let host = parse_host(&id)?;
     let hosts = app.state::<crate::hosts::Hosts>();
-    let token = hosts
-        .book()?
-        .new_host_id()
-        .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?
-        .to_string();
+    // The tab keeps one token for all its tries, so a try whose reply was
+    // lost finds the session it made instead of making another.
+    let token = match token {
+        Some(token) => creation_token(&token)?,
+        None => hosts
+            .book()?
+            .new_host_id()
+            .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?
+            .to_string(),
+    };
     let name = match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         Some(name) => SessionName::parse(name)
             .map_err(|e| CommandError::new(ErrorCode::InvalidArgument, e.to_string()))?,

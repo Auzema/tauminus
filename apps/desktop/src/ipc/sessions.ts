@@ -97,6 +97,12 @@ export type SessionSpec =
       label: string;
       name?: string;
       folder?: string;
+      /**
+       * 32 lowercase hex digits naming this create. The pane makes one on its
+       * first try and keeps it, so a try whose reply was lost finds the
+       * session it made instead of making another.
+       */
+      token?: string;
       project?: string;
     }
   /**
@@ -389,8 +395,7 @@ async function openRuntime(
           .runtimeCreate(
             spec.hostId,
             attempt,
-            spec.name ?? null,
-            spec.folder ?? null,
+            { name: spec.name ?? null, folder: spec.folder ?? null, token: spec.token ?? null },
             size,
             topology,
             output,
@@ -422,6 +427,12 @@ async function openRuntime(
     return { status: "ok", data: view.session };
   }
   const { control, windows } = view;
+  // The session exists from here on. Its key goes to the pane before the
+  // first window attaches, so a link that drops in between leaves a retry
+  // that attaches this session and never creates another.
+  if (spec.kind === "runtime-new" && view.witness !== null) {
+    runtime?.created({ key: view.key, witness: view.witness });
+  }
   let detaching: Promise<unknown> | undefined;
   const detach = () => (detaching ??= commands.runtimeDetach(control).catch(openCleanupFailed));
   const abort = () => void detach();

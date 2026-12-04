@@ -666,6 +666,67 @@ describe("a new terminal", () => {
   });
 });
 
+const creates = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("create"));
+
+async function creating() {
+  const { app, host } = await setup({ defaultRuntime: () => "tmux" });
+  app.connectHost(host);
+  const controller = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
+  return { app, host, controller };
+}
+
+describe("a create that fails after the host made the session", () => {
+  it("keeps the key when the link drops before the first window attaches, and a retry attaches", async () => {
+    fakeRuntimeControls.failNextFirstPaneAttach();
+    const { host, controller } = await creating();
+    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
+    // The reply came: the pane holds the session it made, as an attach.
+    expect(controller().spec).toMatchObject({ kind: "runtime", hostId: host.id });
+    expect(creates()).toHaveLength(1);
+    controller().retry();
+    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("running"));
+    // Retry never created a second session.
+    expect(creates()).toHaveLength(1);
+    expect(
+      fakeRuntimeControls.sessions(host.id).filter((s) => s.name.startsWith("tauminus-")),
+    ).toHaveLength(1);
+    expect(attaches()).toHaveLength(1);
+  });
+
+  it("finds the session a lost reply made, and never creates a second one", async () => {
+    fakeRuntimeControls.loseNextCreateReply();
+    const { host, controller } = await creating();
+    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
+    // The session exists on the host, and the pane has no key for it.
+    expect(controller().spec.kind).toBe("runtime-new");
+    expect(creates()).toHaveLength(1);
+    const made = () =>
+      fakeRuntimeControls.sessions(host.id).filter((s) => s.name.startsWith("tauminus-"));
+    expect(made()).toHaveLength(1);
+    controller().retry();
+    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("running"));
+    // The same token found it: one create in all, one session on the host.
+    expect(creates()).toHaveLength(1);
+    expect(made()).toHaveLength(1);
+    expect(fakeRuntimeControls.commands().some((c) => c.startsWith("find "))).toBe(true);
+  });
+
+  it("makes nothing while it cannot tell whether an earlier try made the session", async () => {
+    fakeRuntimeControls.failNextCheck("The host could not be reached.");
+    const { host, controller } = await creating();
+    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("failed"));
+    expect(creates()).toHaveLength(0);
+    const made = () =>
+      fakeRuntimeControls.sessions(host.id).filter((s) => s.name.startsWith("tauminus-"));
+    expect(made()).toHaveLength(0);
+    // The host answers again: verified absent, so one create.
+    controller().retry();
+    await vi.waitFor(() => expect(controller().getStatus().kind).toBe("running"));
+    expect(creates()).toHaveLength(1);
+    expect(made()).toHaveLength(1);
+  });
+});
+
 function noticeShell() {
   const app = new AppShell({
     sessions: fakeSessions,

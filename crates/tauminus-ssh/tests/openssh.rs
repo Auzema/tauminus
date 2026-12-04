@@ -2183,13 +2183,23 @@ impl AttachRig {
         name: &str,
         folder: &str,
     ) -> Result<tauminus_app::Attached, tauminus_app::TmuxError> {
+        self.create_with(name, folder, "0123456789abcdef0123456789abcdef")
+            .await
+    }
+
+    async fn create_with(
+        &self,
+        name: &str,
+        folder: &str,
+        token: &str,
+    ) -> Result<tauminus_app::Attached, tauminus_app::TmuxError> {
         self.tmux
             .create(
                 self.connections.reserve_dial(&self.host).await.unwrap(),
                 &self.login,
                 &tauminus_domain::SessionName::parse(name).unwrap(),
                 Some(folder),
-                "0123456789abcdef0123456789abcdef",
+                token,
                 SIZE(),
                 prompter(&ScriptedPrompter::trust()),
                 NoTopology,
@@ -2324,9 +2334,44 @@ async fn phase_create(rig: &AttachRig) {
         "{created:?}"
     );
     assert_eq!(rig.names().await, "made");
-    let twice = rig.create("made", "/tmp").await;
-    assert!(matches!(twice, Err(TmuxError::NameTaken(_))), "{twice:?}");
+    // Another create under the same name is refused: the session is not its own.
+    let other = rig
+        .create_with("made", "/tmp", "fedcba9876543210fedcba9876543210")
+        .await;
+    assert!(matches!(other, Err(TmuxError::NameTaken(_))), "{other:?}");
     assert_eq!(rig.names().await, "made");
+    // The same create tried again, as after a lost reply, finds the session by
+    // its token and attaches it: no second session is made. The first client
+    // still holds the key, so that attach is the only thing refused.
+    let again = rig.create("made", "/tmp").await;
+    assert!(
+        matches!(&again, Err(TmuxError::Created { cause, .. }) if matches!(**cause, TmuxError::AlreadyOpen)),
+        "{again:?}"
+    );
+    assert_eq!(rig.names().await, "made");
+    // Once that client ends, the retry attaches the session it made.
+    if let AttachedHow::Control(opened) = &created.how {
+        rig.tmux.detach(opened.control).unwrap();
+    }
+    let mut attached = None;
+    for _ in 0..50 {
+        match rig.create("made", "/tmp").await {
+            Ok(found) => {
+                attached = Some(found);
+                break;
+            }
+            Err(TmuxError::Created { cause, .. }) if matches!(*cause, TmuxError::AlreadyOpen) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    let attached = attached.expect("the retry attaches the session");
+    assert_eq!(attached.key, created.key);
+    assert_eq!(rig.names().await, "made", "no second session was made");
+    if let AttachedHow::Control(opened) = &attached.how {
+        rig.tmux.detach(opened.control).unwrap();
+    }
 }
 
 /// A directory named like a tmux format that runs a command: the session

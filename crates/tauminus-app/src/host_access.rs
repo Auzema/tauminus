@@ -1387,4 +1387,4 @@ mod tests;
 mod herdr_scan;
 mod journal_scan;
 mod tmux_scan;
-pub(crate) use tmux_scan::{Attach, Guarded, verified_tmux_attach};
+pub(crate) use tmux_scan::{Attach, Guarded, check_create_request, verified_tmux_attach};

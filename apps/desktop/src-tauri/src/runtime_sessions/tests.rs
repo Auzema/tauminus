@@ -189,3 +189,12 @@ fn what_the_host_proved_after_a_failed_attach_picks_the_code_and_so_the_action()
         );
     }
 }
+
+#[test]
+fn a_creation_token_is_32_lowercase_hex_digits() {
+    let good = "0123456789abcdef0123456789abcdef";
+    assert_eq!(creation_token(good).unwrap(), good);
+    for bad in ["", "abc", &good.to_uppercase(), &format!("{good}0"), "g123456789abcdef0123456789abcdef", "é123456789abcdef0123456789abcde"] {
+        assert_eq!(creation_token(bad).unwrap_err().code, ErrorCode::InvalidArgument, "{bad:?}");
+    }
+}

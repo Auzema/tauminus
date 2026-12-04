@@ -318,11 +318,10 @@ describe("opening a saved host", () => {
     });
     await expect(opened).resolves.toMatchObject({ id: 63 });
     expect(commands.runtimeAttach).not.toHaveBeenCalled();
-    expect(commands.runtimeCreate.mock.calls[0]?.slice(0, 5)).toEqual([
+    expect(commands.runtimeCreate.mock.calls[0]?.slice(0, 4)).toEqual([
       "db",
       22,
-      "work",
-      "/srv/app",
+      { name: "work", folder: "/srv/app", token: null },
       SIZE,
     ]);
   });
@@ -346,6 +345,40 @@ describe("opening a saved host", () => {
     await expect(opened).rejects.toMatchObject({ code: "connect_failed" });
     expect(tmux.created).toHaveBeenCalledWith({ key: KEY, witness: 1700000007 });
     expect(tmux.attached).not.toHaveBeenCalled();
+  });
+
+  it("hands over the key of a created session before the first window attaches", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(25));
+    commands.runtimeCreate.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        path: "control",
+        key: KEY,
+        witness: 1700000008,
+        control: 7,
+        windows: [{ window: 0, pane: 1, name: "shell" }],
+      },
+    });
+    const order: string[] = [];
+    // The link drops before the first window attaches.
+    commands.runtimePaneAttach.mockImplementationOnce(async () => {
+      order.push("pane");
+      return { status: "error", error: { code: "connect_failed", message: "link dropped" } };
+    });
+    const { opened, tmux } = savedOpen({
+      kind: "runtime-new",
+      hostId: "db",
+      label: "DB",
+      token: "0123456789abcdef0123456789abcdef",
+    });
+    tmux.created.mockImplementation(() => order.push("created"));
+    await expect(opened).rejects.toMatchObject({ code: "connect_failed" });
+    // The pane had the identity first, and the token went with the create.
+    expect(order).toEqual(["created", "pane"]);
+    expect(tmux.created).toHaveBeenCalledWith({ key: KEY, witness: 1700000008 });
+    expect(commands.runtimeCreate.mock.calls[0]?.[2]).toMatchObject({
+      token: "0123456789abcdef0123456789abcdef",
+    });
   });
 
   it("hands nothing over when a create failed before it made the session", async () => {

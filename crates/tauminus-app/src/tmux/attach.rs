@@ -206,6 +206,8 @@ impl TmuxSessions {
         sink: impl OutputSink,
         access: &SshHosts,
     ) -> Result<Attached, TmuxError> {
+        // A request the host would refuse goes nowhere, not even to look.
+        crate::host_access::check_create_request(token, folder)?;
         let revoked = dial.revoked();
         let connection = dial
             .connect(login, prompter, Arc::clone(&login.credentials), false)
@@ -214,9 +216,34 @@ impl TmuxSessions {
         // that point carries it, so a retry attaches and never creates again.
         let made: StdMutex<Option<TmuxSessionIdentity>> = StdMutex::new(None);
         let create = async {
-            let identity = access
-                .create_tmux_session(&login.host, &connection, name, folder, token)
+            // Before anything is made, look for what an earlier try with this
+            // token made and lost the reply of: a session that exists is
+            // attached, and only one verified absent is created. A host that
+            // cannot be asked gives an error and no create.
+            let found = access
+                .find_created_tmux_session(&login.host, &connection, name, token)
                 .await?;
+            let identity = match found {
+                Some(identity) => identity,
+                None => match access
+                    .create_tmux_session(&login.host, &connection, name, folder, token)
+                    .await
+                {
+                    Ok(identity) => identity,
+                    // The reply was lost or cannot be read: the session may
+                    // exist. Ask again; what cannot be settled stays the error.
+                    Err(error @ (TmuxError::CheckFailed(_) | TmuxError::Refused(_))) => {
+                        match access
+                            .find_created_tmux_session(&login.host, &connection, name, token)
+                            .await
+                        {
+                            Ok(Some(identity)) => identity,
+                            _ => return Err(error),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                },
+            };
             *lock(&made) = Some(identity.clone());
             let claim = self.claim(&identity.key)?;
             let request = AttachRequest {

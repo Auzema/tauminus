@@ -69,7 +69,7 @@ export const commands = {
 	 *  session is named after its token. A name that exists is refused
 	 *  (`already_exists`), never joined.
 	 */
-	runtimeCreate: (id: string, attempt: number, name: string | null, folder: string | null, size: GridSize, onTopology: Channel<TopologyView>, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<RuntimeAttachedView, RuntimeCreateError>(__TAURI_INVOKE("runtime_create", { id, attempt, name, folder, size, onTopology, onOutput, onExit, onPrompt })),
+	runtimeCreate: (id: string, attempt: number, request: RuntimeCreateRequest, size: GridSize, onTopology: Channel<TopologyView>, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<RuntimeAttachedView, RuntimeCreateError>(__TAURI_INVOKE("runtime_create", { id, attempt, request, size, onTopology, onOutput, onExit, onPrompt })),
 	/**  Shows `pane` of control client `control` in a session of its own. */
 	runtimePaneAttach: (control: number, pane: number, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("runtime_pane_attach", { control, pane, size, onOutput, onExit })),
 	/**  A new window in the attached session; it comes back as a topology event. */
@@ -1971,6 +1971,16 @@ export type RuntimeCreateError = {
 	code: ErrorCode,
 	message: string,
 	created: CreatedSessionView | null,
+};
+
+/**
+ *  What a create asks for. The `token` is the tab's own, the same for every
+ *  try of one create.
+ */
+export type RuntimeCreateRequest = {
+	name: string | null,
+	folder: string | null,
+	token: string | null,
 };
 
 export type RuntimeView = {

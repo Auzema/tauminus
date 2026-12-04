@@ -44,6 +44,8 @@ interface HostState {
   sessions: FakeSession[];
   /** What each window drew, by session id and window index. */
   transcripts: Map<string, string>;
+  /** The session each creation token made. */
+  tokens: Map<string, string>;
 }
 
 interface Client {
@@ -80,6 +82,10 @@ let nextControl = 1;
 /** One entry per command the app sent, in order: `attach $0`, `create work`, and so on. */
 const log: string[] = [];
 let checkFailure: string | null = null;
+/** The next create makes its session, and its reply is lost. */
+let loseCreateReply = false;
+/** The next create's first pane fails to attach, after its reply came. */
+let failFirstPaneAttach = false;
 
 function fail(code: CommandError["code"], message: string): SessionCommandError {
   return new SessionCommandError({ code, message });
@@ -104,6 +110,7 @@ function host(id: string): HostState {
       clock: 1_700_000_200,
       sessions: seeded(),
       transcripts: new Map(),
+      tokens: new Map(),
     };
     hosts.set(id, state);
   }
@@ -128,6 +135,8 @@ export const fakeRuntimeControls = {
     controls.clear();
     log.length = 0;
     checkFailure = null;
+    loseCreateReply = false;
+    failFirstPaneAttach = false;
     nextControl = 1;
   },
   /** The server restarts: another instance, no sessions, ids from `$0` again. */
@@ -190,6 +199,14 @@ export const fakeRuntimeControls = {
     const session = host(client.host).sessions.find((s) => s.id === client.session);
     if (session) session.windows = session.windows.filter((w) => w.index !== window);
     client.topology?.({ kind: "closed", window });
+  },
+  /** The next create makes its session on the host, and its reply never arrives. */
+  loseNextCreateReply() {
+    loseCreateReply = true;
+  },
+  /** The link drops after the next create answered, before its first pane attaches. */
+  failNextFirstPaneAttach() {
+    failFirstPaneAttach = true;
   },
   /** The next check cannot run: it fails with `message`, once. */
   failNextCheck(message: string | null) {
@@ -289,25 +306,46 @@ export const fakeRuntime = {
     let session: FakeSession;
     let instance = state.instance;
     if (spec.kind === "runtime-new") {
-      log.push(`create ${spec.name ?? "(unnamed)"}`);
-      if (!state.running) {
-        state.running = true;
-        state.instance = fakeRuntimeControls.instance(spec.hostId);
+      // Before a create, the host is asked whether an earlier try with this
+      // token made the session. A check that cannot run makes nothing.
+      if (checkFailure !== null) {
+        const message = checkFailure;
+        checkFailure = null;
+        throw fail("check_failed", message);
       }
-      state.clock += 1;
-      const name = spec.name ?? `tauminus-${state.nextId}`;
-      if (state.sessions.some((s) => s.name === name)) {
-        throw fail("already_exists", `a tmux session named ${name} exists`);
+      const madeBefore = spec.token === undefined ? undefined : state.tokens.get(spec.token);
+      const existing =
+        madeBefore === undefined ? undefined : state.sessions.find((s) => s.id === madeBefore);
+      if (existing) {
+        log.push(`find ${spec.token}`);
+        session = existing;
+        instance = state.instance;
+      } else {
+        log.push(`create ${spec.name ?? "(unnamed)"}`);
+        if (!state.running) {
+          state.running = true;
+          state.instance = fakeRuntimeControls.instance(spec.hostId);
+        }
+        state.clock += 1;
+        const name = spec.name ?? `tauminus-${state.nextId}`;
+        if (state.sessions.some((s) => s.name === name)) {
+          throw fail("already_exists", `a tmux session named ${name} exists`);
+        }
+        session = {
+          id: `$${state.nextId}`,
+          name,
+          witness: state.clock,
+          windows: [{ index: 0, name: "shell", panes: 1 }],
+        };
+        state.nextId += 1;
+        state.sessions.push(session);
+        instance = state.instance;
+        if (spec.token !== undefined) state.tokens.set(spec.token, session.id);
+        if (loseCreateReply) {
+          loseCreateReply = false;
+          throw fail("check_failed", "The host did not answer.");
+        }
       }
-      session = {
-        id: `$${state.nextId}`,
-        name,
-        witness: state.clock,
-        windows: [{ index: 0, name: "shell", panes: 1 }],
-      };
-      state.nextId += 1;
-      state.sessions.push(session);
-      instance = state.instance;
     } else {
       log.push(`attach ${spec.key.runtimeId}`);
       if (checkFailure !== null) {
@@ -343,6 +381,14 @@ export const fakeRuntime = {
       key: { instance, runtimeId: session.id },
       witness: session.witness,
     };
+    if (spec.kind === "runtime-new") {
+      // The reply is here: the pane keeps the key before anything attaches.
+      events.runtime?.created({ key: info.key, witness: info.witness });
+      if (failFirstPaneAttach) {
+        failFirstPaneAttach = false;
+        throw fail("connect_failed", "The link dropped before the window attached.");
+      }
+    }
     const split = session.windows.some((w) => w.panes > 1);
     if (split) {
       // tmux's own client draws its layout in one terminal.

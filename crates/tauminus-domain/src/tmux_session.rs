@@ -291,6 +291,79 @@ pub fn read_created(
     }
 }
 
+/// The most sessions a reconcile reads. A reply with more is hostile or
+/// broken.
+pub const MAX_LISTED_SESSIONS: usize = 20_000;
+
+/// Reads the reply of `list-sessions -F 'S #{pid} #{start_time}
+/// #{session_id} #{session_created} #{session_name}'` for the session named
+/// `wanted`: its identity, or `None` when the server answered and none has
+/// that name, or none runs. Every line must read: a reply with one line that
+/// does not is never taken as "absent". O(n) in the text.
+///
+/// # Errors
+/// [`ProbeError::NotInstalled`] for status 127, [`ProbeError::Unreadable`]
+/// for any other shape.
+pub fn read_named(
+    wanted: &SessionName,
+    code: Option<i32>,
+    text: &str,
+) -> Result<Option<(RuntimeInstance, RuntimeId, u64)>, ProbeError> {
+    let body = text.strip_suffix('\n').ok_or(ProbeError::Unreadable)?;
+    match code {
+        Some(0) => {}
+        Some(1) if !body.contains('\n') && no_server(body) => return Ok(None),
+        Some(127) => return Err(ProbeError::NotInstalled),
+        _ => return Err(ProbeError::Unreadable),
+    }
+    let mut found = None;
+    for (n, line) in body.split('\n').enumerate() {
+        if n >= MAX_LISTED_SESSIONS {
+            return Err(ProbeError::Unreadable);
+        }
+        let rest = line.strip_prefix("S ").ok_or(ProbeError::Unreadable)?;
+        let mut fields = rest.splitn(5, ' ');
+        let pid: u32 =
+            number(fields.next().ok_or(ProbeError::Unreadable)?).ok_or(ProbeError::Unreadable)?;
+        let start: u64 =
+            number(fields.next().ok_or(ProbeError::Unreadable)?).ok_or(ProbeError::Unreadable)?;
+        let id = tmux_session_id(fields.next().ok_or(ProbeError::Unreadable)?)
+            .ok_or(ProbeError::Unreadable)?;
+        let created: u64 =
+            number(fields.next().ok_or(ProbeError::Unreadable)?).ok_or(ProbeError::Unreadable)?;
+        let name = fields.next().ok_or(ProbeError::Unreadable)?;
+        if name == wanted.as_str() {
+            found = Some((RuntimeInstance::tmux(pid, start), id, created));
+        }
+    }
+    Ok(found)
+}
+
+/// Whose session carries the creation token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenVerdict {
+    /// The session's `TAUMINUS_SESSION` is this token: a create of ours made it.
+    Ours,
+    /// Another value, or none: someone else's session of that name.
+    Other,
+    /// Any other reply.
+    Unreadable,
+}
+
+/// Reads the reply of `show-environment -t <id> TAUMINUS_SESSION`. O(n).
+#[must_use]
+pub fn read_token(token: &str, code: Option<i32>, text: &str) -> TokenVerdict {
+    match (code, text.strip_suffix('\n')) {
+        (Some(0), Some(line)) => match line.strip_prefix("TAUMINUS_SESSION=") {
+            Some(found) if found == token => TokenVerdict::Ours,
+            Some(found) if !found.contains('\n') => TokenVerdict::Other,
+            _ => TokenVerdict::Unreadable,
+        },
+        (Some(1), Some("unknown variable: TAUMINUS_SESSION")) => TokenVerdict::Other,
+        _ => TokenVerdict::Unreadable,
+    }
+}
+
 /// What the probe says about a stored key and witness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionVerdict {

@@ -402,3 +402,104 @@ fn a_tmux_session_id_is_a_dollar_and_a_canonical_decimal() {
         assert!(tmux_session_id(bad).is_none(), "{bad:?}");
     }
 }
+
+fn name(text: &str) -> SessionName {
+    SessionName::parse(text).unwrap()
+}
+
+const NO_SERVER: &str = "no server running on /tmp/tmux-1000/default\n";
+
+#[test]
+fn a_named_session_is_found_only_in_a_reply_every_line_of_which_reads() {
+    let listing = "S 4242 1700000000 $0 1700000001 other\nS 4242 1700000000 $3 1700000005 work\n";
+    assert_eq!(
+        read_named(&name("work"), Some(0), listing).unwrap(),
+        Some((
+            RuntimeInstance::tmux(4242, 1_700_000_000),
+            id("$3"),
+            1_700_000_005
+        ))
+    );
+    // Absent: a server that answers without it, and no server at all.
+    assert_eq!(read_named(&name("mine"), Some(0), listing).unwrap(), None);
+    assert_eq!(read_named(&name("mine"), Some(1), NO_SERVER).unwrap(), None);
+    assert_eq!(
+        read_named(
+            &name("a"),
+            Some(1),
+            "error connecting to /tmp/tmux-1/default (No such file or directory)\n"
+        )
+        .unwrap(),
+        None
+    );
+    // A name with spaces on another session does not confuse the reader.
+    let spaced = "S 1 2 $0 3 my work\nS 1 2 $1 3 work\n";
+    assert_eq!(
+        read_named(&name("work"), Some(0), spaced)
+            .unwrap()
+            .unwrap()
+            .1,
+        id("$1")
+    );
+    // Anything else is never "absent": a line that does not read, a cut
+    // reply, a diagnostic, another status.
+    for (code, text) in [
+        (Some(0), "S 4242 1700000000 $0 1700000001 a\nsurprise\n"),
+        (Some(0), "S 4242 1700000000 $0 1700000001 work"),
+        (Some(0), "S 4242 1700000000 0 1700000001 work\n"),
+        (Some(0), "S 04242 1700000000 $0 1700000001 work\n"),
+        (Some(0), "S 4242 1700000000 $0\n"),
+        (Some(0), ""),
+        (Some(1), "server exited unexpectedly\n"),
+        (Some(1), "no server running on /tmp/x\n"),
+        (Some(1), "no server running on /tmp/tmux-1/default\nextra\n"),
+        (Some(2), NO_SERVER),
+        (None, NO_SERVER),
+    ] {
+        assert_eq!(
+            read_named(&name("work"), code, text),
+            Err(ProbeError::Unreadable),
+            "{code:?} {text:?}"
+        );
+    }
+    assert_eq!(
+        read_named(&name("work"), Some(127), "sh: tmux: not found\n"),
+        Err(ProbeError::NotInstalled)
+    );
+}
+
+#[test]
+fn a_creation_token_is_ours_only_when_the_environment_says_exactly_that() {
+    let token = "0123456789abcdef0123456789abcdef";
+    assert_eq!(
+        read_token(token, Some(0), &format!("TAUMINUS_SESSION={token}\n")),
+        TokenVerdict::Ours
+    );
+    for (code, text) in [
+        (
+            Some(0),
+            "TAUMINUS_SESSION=ffffffffffffffffffffffffffffffff\n",
+        ),
+        (Some(1), "unknown variable: TAUMINUS_SESSION\n"),
+    ] {
+        assert_eq!(
+            read_token(token, code, text),
+            TokenVerdict::Other,
+            "{text:?}"
+        );
+    }
+    for (code, text) in [
+        (Some(0), &format!("TAUMINUS_SESSION={token}")[..]),
+        (Some(0), "TAUMINUS_SESSION=a\nTAUMINUS_SESSION=b\n"),
+        (Some(0), "OTHER=1\n"),
+        (Some(1), "no such session: $9\n"),
+        (Some(2), "unknown variable: TAUMINUS_SESSION\n"),
+        (None, ""),
+    ] {
+        assert_eq!(
+            read_token(token, code, text),
+            TokenVerdict::Unreadable,
+            "{code:?} {text:?}"
+        );
+    }
+}
