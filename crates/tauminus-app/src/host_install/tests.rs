@@ -62,6 +62,12 @@ struct Host {
     confirm_stops: AtomicBool,
     /// Runs while the runtimes group of a check is answered.
     on_runtimes: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// While set, a stoppable call waits for this gate before its dispatch check, as an SSH
+    /// adapter waits for a channel to open. `opening` is told when a call starts to wait.
+    open_gate: Mutex<Option<Arc<Notify>>>,
+    opening: Notify,
+    /// Stoppable calls that the dispatch check refused: the channel was closed, nothing sent.
+    refused: AtomicUsize,
 }
 
 impl Host {
@@ -77,6 +83,9 @@ impl Host {
             on_runtimes: Mutex::new(None),
             spawn_first: AtomicBool::new(false),
             confirm_stops: AtomicBool::new(false),
+            open_gate: Mutex::new(None),
+            opening: Notify::new(),
+            refused: AtomicUsize::new(0),
         })
     }
 
@@ -255,8 +264,19 @@ impl HostExec for Host {
         sink: ExecSink<'a>,
         stop: crate::ports::StopSignal,
         _escalate: bool,
+        dispatch: crate::ports::Dispatch,
     ) -> BoxFuture<'a, Result<crate::ports::Run, ExecError>> {
         Box::pin(async move {
+            let gate = locked(&self.open_gate).clone();
+            if let Some(gate) = gate {
+                self.opening.notify_one();
+                gate.notified().await;
+            }
+            // The dispatch check right before the send, as every adapter makes it.
+            if !dispatch().await {
+                self.refused.fetch_add(1, Ordering::SeqCst);
+                return Ok(crate::ports::Run::NotSent);
+            }
             if self.spawn_first.load(Ordering::SeqCst) {
                 // The command starts before the stop request is looked at.
                 return self

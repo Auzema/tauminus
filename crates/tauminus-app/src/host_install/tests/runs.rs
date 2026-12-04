@@ -478,3 +478,80 @@ async fn a_policy_only_edit_while_the_binding_check_is_pending_stops_the_next_co
         "the second command was not sent"
     );
 }
+
+/// Starts a run whose first command waits at the adapter for its channel, and returns once the
+/// adapter is waiting. Everything the first gate read is already behind it.
+async fn held_at_the_channel(
+    r: &Rig,
+) -> (
+    Arc<Notify>,
+    tokio::task::JoinHandle<Result<StatusView, Refusal>>,
+) {
+    let plan = r.plan().await.unwrap();
+    let open = Arc::new(Notify::new());
+    *locked(&r.host.open_gate) = Some(Arc::clone(&open));
+    let installs = Arc::clone(&r.installs);
+    let events = Arc::clone(&r.events);
+    let web = r.web.clone();
+    let run = tokio::spawn(async move { installs.run(&web, &plan.id, None, &*events).await });
+    r.host.opening.notified().await;
+    (open, run)
+}
+
+/// Lets the waiting call through, and every later call as well.
+fn release(r: &Rig, open: &Notify) {
+    *locked(&r.host.open_gate) = None;
+    open.notify_one();
+}
+
+#[tokio::test]
+async fn a_cancel_accepted_while_the_channel_opens_sends_no_command() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let (open, run) = held_at_the_channel(&r).await;
+    r.installs.cancel(&r.web).unwrap();
+    release(&r, &open);
+    let status = run.await.unwrap().unwrap();
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Interrupted(Interruption::Cancelled)
+    );
+    assert_eq!(r.host.steps_run().len(), 0, "the command was sent");
+    assert_eq!(r.host.refused.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_host_marked_production_while_the_channel_opens_sends_no_command() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let (open, run) = held_at_the_channel(&r).await;
+    // Only the policy changes: the binding and the claim stay as they were.
+    *locked(&r.guard.read) = Ok(guarded(2));
+    release(&r, &open);
+    let status = run.await.unwrap().unwrap();
+    assert_eq!(
+        outcome_of(&status),
+        Outcome::Rejected(Difference::GuardPolicy)
+    );
+    assert_eq!(r.host.steps_run().len(), 0, "the command was sent");
+    assert_eq!(r.host.refused.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_binding_edit_while_the_channel_opens_sends_no_command() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let (open, run) = held_at_the_channel(&r).await;
+    *locked(&r.bind.0) = Some("b2".into());
+    release(&r, &open);
+    let status = run.await.unwrap().unwrap();
+    assert_eq!(outcome_of(&status), Outcome::Rejected(Difference::Binding));
+    assert_eq!(r.host.steps_run().len(), 0, "the command was sent");
+}
+
+#[tokio::test]
+async fn nothing_changed_while_the_channel_opens_sends_the_command() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    let (open, run) = held_at_the_channel(&r).await;
+    release(&r, &open);
+    run.await.unwrap().unwrap();
+    assert_ne!(r.host.steps_run().len(), 0);
+    assert_eq!(r.host.refused.load(Ordering::SeqCst), 0);
+}

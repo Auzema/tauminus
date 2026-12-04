@@ -200,7 +200,8 @@ impl PreflightLease {
         request: ExecRequest,
         sink: Option<crate::ports::ExecSink<'_>>,
         stop: Option<crate::ports::StopSignal>,
-    ) -> Result<(ExecOutput, Option<bool>), ExecError> {
+        dispatch: Option<crate::ports::Dispatch>,
+    ) -> Result<Sent, ExecError> {
         if host != &self.host {
             return Err(ExecError::Unreachable(
                 "preflight lease belongs to another host".into(),
@@ -226,6 +227,7 @@ impl PreflightLease {
                 request.timeout,
                 sink,
                 stop,
+                dispatch,
             ),
         )
         .await
@@ -240,9 +242,9 @@ impl HostExec for PreflightLease {
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
-            self.run_lease(host, request, None, None)
+            self.run_lease(host, request, None, None, None)
                 .await
-                .map(|(output, _)| output)
+                .and_then(Sent::finished)
         })
     }
 
@@ -253,9 +255,9 @@ impl HostExec for PreflightLease {
         sink: crate::ports::ExecSink<'a>,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
-            self.run_lease(host, request, Some(sink), None)
+            self.run_lease(host, request, Some(sink), None, None)
                 .await
-                .map(|(output, _)| output)
+                .and_then(Sent::finished)
         })
     }
 
@@ -268,14 +270,16 @@ impl HostExec for PreflightLease {
         sink: crate::ports::ExecSink<'a>,
         stop: crate::ports::StopSignal,
         _escalate: bool,
+        dispatch: crate::ports::Dispatch,
     ) -> BoxFuture<'a, Result<crate::ports::Run, ExecError>> {
         Box::pin(async move {
-            let (output, stopped) = self
-                .run_lease(host, request, Some(sink), Some(stop))
+            let sent = self
+                .run_lease(host, request, Some(sink), Some(stop), Some(dispatch))
                 .await?;
-            Ok(match stopped {
-                Some(confirmed) => crate::ports::Run::Stopped { confirmed },
-                None => crate::ports::Run::Finished(output),
+            Ok(match sent {
+                Sent::Ran(_, Some(confirmed)) => crate::ports::Run::Stopped { confirmed },
+                Sent::Ran(output, None) => crate::ports::Run::Finished(output),
+                Sent::Declined => crate::ports::Run::NotSent,
             })
         })
     }
@@ -1145,9 +1149,29 @@ async fn run_command_with(
     timeout: Duration,
     sink: Option<crate::ports::ExecSink<'_>>,
 ) -> Result<ExecOutput, ExecError> {
-    run_command_stoppable(slots, class, connection, command, cap, timeout, sink, None)
-        .await
-        .map(|(output, _)| output)
+    run_command_stoppable(
+        slots, class, connection, command, cap, timeout, sink, None, None,
+    )
+    .await
+    .and_then(Sent::finished)
+}
+
+/// What a channel call came to.
+enum Sent {
+    /// The command ran. `Some` when a stop ended it, `true` if the channel reported its exit.
+    Ran(ExecOutput, Option<bool>),
+    /// The dispatch check said no with the channel open: nothing was sent and it was closed.
+    Declined,
+}
+
+impl Sent {
+    /// The output of a call that had no dispatch check to decline it.
+    fn finished(self) -> Result<ExecOutput, ExecError> {
+        match self {
+            Self::Ran(output, _) => Ok(output),
+            Self::Declined => Err(ExecError::Spawn("the command was not sent".to_owned())),
+        }
+    }
 }
 
 /// How long a channel that was asked to end may take to report its exit.
@@ -1174,9 +1198,13 @@ async fn run_command_stoppable(
     timeout: Duration,
     sink: Option<crate::ports::ExecSink<'_>>,
     stop: Option<crate::ports::StopSignal>,
-) -> Result<(ExecOutput, Option<bool>), ExecError> {
+    dispatch: Option<crate::ports::Dispatch>,
+) -> Result<Sent, ExecError> {
     let conn = Arc::clone(connection);
     let command = command.to_owned();
+    let declined = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let declined_in = Arc::clone(&declined);
+    let stop_in = stop.clone();
     // Open the channel, then run the command only if the caller still
     // waits; a channel that arrives late is closed with nothing sent.
     let stream = open_owned(
@@ -1185,6 +1213,24 @@ async fn run_command_stoppable(
         async move { conn.open_session().await },
         move |channel: Box<dyn ControlChannel>, cancelled| {
             Box::pin(async move {
+                let mut cancelled = cancelled;
+                // The last look before the command is sent. The channel was pending until now,
+                // so a stop or a policy change may have come: the caller's check reads them
+                // again, and the stop request is read as it is. Nothing is awaited between the
+                // answer and `exec` below.
+                if let Some(dispatch) = dispatch {
+                    let go = tokio::select! {
+                        biased;
+                        () = &mut cancelled => false,
+                        go = dispatch() => go,
+                    };
+                    let stopped = stop_in.as_ref().is_some_and(|signal| *signal.borrow());
+                    if !go || stopped {
+                        declined_in.store(true, std::sync::atomic::Ordering::SeqCst);
+                        channel.close().await;
+                        return Err(ConnectError::Cancelled);
+                    }
+                }
                 // Queueing the command can wait (a full send queue); the
                 // caller leaving during that wait stops it, and the channel
                 // is closed with the command not sent.
@@ -1212,8 +1258,17 @@ async fn run_command_stoppable(
     .map_err(|e| match e {
         OpenFailure::Busy => ExecError::Unreachable(e.text()),
         OpenFailure::Failed(why) => ExecError::Spawn(why),
-    })?;
-    finish_read(stream, cap, timeout, sink, stop).await
+    });
+    let stream = match stream {
+        Ok(stream) => stream,
+        Err(_) if declined.load(std::sync::atomic::Ordering::SeqCst) => {
+            return Ok(Sent::Declined);
+        }
+        Err(e) => return Err(e),
+    };
+    finish_read(stream, cap, timeout, sink, stop)
+        .await
+        .map(|(output, stopped)| Sent::Ran(output, stopped))
 }
 
 /// Reads an open channel to its exit, to the deadline, or to a stop request.
@@ -1522,14 +1577,15 @@ impl<L: HostExec, S: HostExec> HostExec for Routed<L, S> {
         sink: crate::ports::ExecSink<'a>,
         stop: crate::ports::StopSignal,
         escalate: bool,
+        dispatch: crate::ports::Dispatch,
     ) -> BoxFuture<'a, Result<crate::ports::Run, ExecError>> {
         match host {
             HostRef::Local => self
                 .local
-                .run_stoppable(host, request, sink, stop, escalate),
+                .run_stoppable(host, request, sink, stop, escalate, dispatch),
             HostRef::Saved(_) => self
                 .saved
-                .run_stoppable(host, request, sink, stop, escalate),
+                .run_stoppable(host, request, sink, stop, escalate, dispatch),
         }
     }
 }

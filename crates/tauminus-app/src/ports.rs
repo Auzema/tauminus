@@ -1548,10 +1548,26 @@ pub type ExecSink<'a> = &'a (dyn Fn(&[u8]) + Send + Sync);
 /// Asks a running call to stop: the value turns `true` once. A dropped sender never stops it.
 pub type StopSignal = watch::Receiver<bool>;
 
+/// The caller's last word before a command is sent. The adapter awaits it once the program can
+/// start (an SSH channel is open, a local permit is held) and sends the command in the very next
+/// statement, with nothing awaited in between. `false` means send nothing and release the
+/// channel or permit: the call ends as [`Run::NotSent`]. Whatever the caller decided on is read
+/// inside this future, so a stop or a policy change that came while the adapter waited for a
+/// channel or a permit is seen here.
+pub type Dispatch = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// A [`Dispatch`] that always allows the send, for a caller that has nothing to re-check.
+#[must_use]
+pub fn dispatch_always() -> Dispatch {
+    Arc::new(|| Box::pin(async { true }))
+}
+
 /// How a stoppable call ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Run {
     Finished(ExecOutput),
+    /// The [`Dispatch`] check said no at the last moment. Nothing was sent or started.
+    NotSent,
     /// The call was stopped on request. `confirmed` is true only when the adapter knows the
     /// program and everything it started are gone. A caller that needs certainty checks again.
     Stopped {
@@ -1570,7 +1586,8 @@ pub trait HostExec: Send + Sync + 'static {
     /// then asks the program to end gracefully (the signal a terminal sends, so a `sudo` in front
     /// forwards it), waits a bound for it, and escalates to a kill only when `escalate` is set,
     /// which a caller never sets for a program started through `sudo`. An adapter that cannot
-    /// do that drops the call and reports the stop unconfirmed.
+    /// do that drops the call and reports the stop unconfirmed. `dispatch` is awaited at the
+    /// last moment before the command is sent (see [`Dispatch`]).
     fn run_stoppable<'a>(
         &'a self,
         host: &'a HostRef,
@@ -1578,9 +1595,14 @@ pub trait HostExec: Send + Sync + 'static {
         sink: ExecSink<'a>,
         stop: StopSignal,
         escalate: bool,
+        dispatch: Dispatch,
     ) -> BoxFuture<'a, Result<Run, ExecError>> {
         let _ = escalate;
         Box::pin(async move {
+            // This default cannot split the open from the send, so it checks once before the call.
+            if !dispatch().await {
+                return Ok(Run::NotSent);
+            }
             let mut stop = stop;
             let stopped = async {
                 if stop.wait_for(|asked| *asked).await.is_err() {

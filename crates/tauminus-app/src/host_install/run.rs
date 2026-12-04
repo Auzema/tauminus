@@ -110,6 +110,23 @@ pub(super) fn decide_dispatch(
     }
 }
 
+/// What a refused gate ends the run as, `None` when the command may go. A refusal before the first
+/// command is a rejection; after one, the run is interrupted by the policy.
+pub(super) fn declined(index: usize, gate: &Gate) -> Option<Ending> {
+    match gate {
+        Gate::Go => None,
+        Gate::Stop => Some(Ending::Stopped {
+            why: None,
+            adapter_confirmed: true,
+        }),
+        Gate::Rejected(difference) => Some(Ending::Done(if index == 0 {
+            Outcome::Rejected(*difference)
+        } else {
+            Outcome::Interrupted(Interruption::PolicyChanged)
+        })),
+    }
+}
+
 /// How a run ended, before the slot learns of it.
 pub(super) enum Ending {
     /// No command is alive: the slot takes this outcome.
@@ -243,27 +260,20 @@ impl HostInstalls {
                     adapter_confirmed: index == 0,
                 };
             }
-            match self.gate(host, plan).await {
-                Gate::Go => {}
-                Gate::Stop => {
-                    return Ending::Stopped {
-                        why: None,
-                        adapter_confirmed: true,
-                    };
-                }
-                Gate::Rejected(difference) => {
-                    return Ending::Done(if index == 0 {
-                        Outcome::Rejected(difference)
-                    } else {
-                        Outcome::Interrupted(Interruption::PolicyChanged)
-                    });
-                }
+            let gate = self.gate(host, plan).await;
+            if let Some(ending) = declined(index, &gate) {
+                return ending;
             }
             let text = display(step);
             self.set_step(host, index + 1, total);
             events.step(index + 1, total, &text);
             let header = locked(ring).note(&format!("$ {text}"));
             events.log(&header);
+            // The adapter may wait for a channel or a permit after the gate above. It awaits this
+            // once the program can start and sends in the next statement: the same checks, read
+            // again, decide that last moment.
+            let decided = Arc::new(Mutex::new(None));
+            let dispatch = self.dispatch(host, claimed, &decided);
             let called = tokio::time::timeout_at(
                 deadline,
                 lease.exec.run_stoppable(
@@ -272,11 +282,20 @@ impl HostInstalls {
                     &sink,
                     claimed.stopped.clone(),
                     escalate,
+                    dispatch,
                 ),
             )
             .await;
             if let Some(line) = locked(ring).finish() {
                 events.log(&line);
+            }
+            if matches!(called, Ok(Ok(Run::NotSent))) {
+                // Nothing was sent. A refusal the check left unrecorded denies.
+                let gate = locked(&decided)
+                    .take()
+                    .unwrap_or(Gate::Rejected(Difference::Host));
+                return declined(index, &gate)
+                    .unwrap_or(Ending::Done(Outcome::Rejected(Difference::Host)));
             }
             match after_call(step, called) {
                 Step::Next => {}
@@ -288,6 +307,35 @@ impl HostInstalls {
             }
         }
         Ending::Done(self.conclude(host, claimed, &lease, failure, events).await)
+    }
+
+    /// The check the adapter awaits right before it sends a command. It reads what [`gate`]
+    /// reads, in the same order (binding, guard, then the claim last and synchronously), keeps the
+    /// decision for the caller and answers whether to send.
+    ///
+    /// [`gate`]: HostInstalls::gate
+    fn dispatch(
+        self: &Arc<Self>,
+        host: &HostRef,
+        claimed: &Claimed,
+        decided: &Arc<Mutex<Option<Gate>>>,
+    ) -> crate::ports::Dispatch {
+        let this = Arc::clone(self);
+        let host = host.clone();
+        let plan = Arc::clone(&claimed.plan);
+        let decided = Arc::clone(decided);
+        Arc::new(move || {
+            let this = Arc::clone(&this);
+            let host = host.clone();
+            let plan = Arc::clone(&plan);
+            let decided = Arc::clone(&decided);
+            Box::pin(async move {
+                let gate = this.gate(&host, &plan).await;
+                let go = gate == Gate::Go;
+                *locked(&decided) = Some(gate);
+                go
+            })
+        })
     }
 
     fn set_step(&self, host: &HostRef, index: usize, total: usize) {
@@ -480,7 +528,10 @@ fn after_call(
         Err(_) | Ok(Err(ExecError::TimedOut)) => stopped(Some(Interruption::Deadline), false),
         Ok(Err(ExecError::Unreachable(_))) => stopped(Some(Interruption::LinkLost), false),
         Ok(Ok(Run::Stopped { confirmed })) => stopped(None, confirmed),
-        Ok(Err(ExecError::Spawn(_))) => Step::Failed((FailCause::CommandFailed, None)),
+        // `execute` ends the run on `NotSent` before it gets here; nothing was sent, so it fails.
+        Ok(Err(ExecError::Spawn(_)) | Ok(Run::NotSent)) => {
+            Step::Failed((FailCause::CommandFailed, None))
+        }
         Ok(Ok(Run::Finished(output))) if output.code == Some(0) => Step::Next,
         Ok(Ok(Run::Finished(output))) => {
             let cause = if step.role == StepRole::SudoCheck {

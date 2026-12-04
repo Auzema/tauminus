@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tauminus_app::ports::{
-    BoxFuture, ExecError, ExecOutput, ExecRequest, FolderProblem, FolderScan, HostExec,
+    BoxFuture, Dispatch, ExecError, ExecOutput, ExecRequest, FolderProblem, FolderScan, HostExec,
     HostFolders, MAX_SCAN, Run, StopSignal, SubFolder,
 };
 use tauminus_domain::{HostPath, HostRef, OsFamily};
@@ -65,6 +65,8 @@ const KILL_NOW: Ending = Ending {
 enum Ended {
     Done(ExecOutput),
     Stopped(bool),
+    /// The caller's last check said no: nothing was started.
+    NotSent,
 }
 
 impl Default for LocalHost {
@@ -101,6 +103,7 @@ impl LocalHost {
         request: ExecRequest,
         stream: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
         stop: Option<(StopSignal, Ending)>,
+        dispatch: Option<Dispatch>,
     ) -> Result<Ended, ExecError> {
         if *host != HostRef::Local {
             return Err(ExecError::Unreachable(REMOTE.to_owned()));
@@ -133,7 +136,7 @@ impl LocalHost {
             }
             // Once started, the task owns the process-group cleanup deadline
             // even when the caller's 15-second guard drops its await.
-            run_local(request, deadline, stream, stop).await
+            run_local(request, deadline, stream, stop, dispatch).await
         })
         .await
         .map_err(|e| ExecError::Spawn(e.to_string()))?
@@ -147,9 +150,9 @@ impl HostExec for LocalHost {
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
-            match self.run_with(host, request, None, None).await? {
+            match self.run_with(host, request, None, None, None).await? {
                 Ended::Done(output) => Ok(output),
-                Ended::Stopped(_) => Err(ExecError::Spawn("stopped".to_owned())),
+                Ended::Stopped(_) | Ended::NotSent => Err(ExecError::Spawn("stopped".to_owned())),
             }
         })
     }
@@ -161,6 +164,7 @@ impl HostExec for LocalHost {
         sink: tauminus_app::ports::ExecSink<'a>,
         stop: StopSignal,
         escalate: bool,
+        dispatch: Dispatch,
     ) -> BoxFuture<'a, Result<Run, ExecError>> {
         let ending = Ending {
             grace: self.stop_grace,
@@ -168,7 +172,13 @@ impl HostExec for LocalHost {
         };
         Box::pin(async move {
             let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_CHUNKS);
-            let mut call = Box::pin(self.run_with(host, request, Some(tx), Some((stop, ending))));
+            let mut call = Box::pin(self.run_with(
+                host,
+                request,
+                Some(tx),
+                Some((stop, ending)),
+                Some(dispatch),
+            ));
             let ended = loop {
                 tokio::select! {
                     chunk = rx.recv() => {
@@ -185,6 +195,7 @@ impl HostExec for LocalHost {
             Ok(match ended? {
                 Ended::Done(output) => Run::Finished(output),
                 Ended::Stopped(confirmed) => Run::Stopped { confirmed },
+                Ended::NotSent => Run::NotSent,
             })
         })
     }
@@ -197,7 +208,7 @@ impl HostExec for LocalHost {
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
             let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_CHUNKS);
-            let mut call = Box::pin(self.run_with(host, request, Some(tx), None));
+            let mut call = Box::pin(self.run_with(host, request, Some(tx), None, None));
             let result = loop {
                 tokio::select! {
                     chunk = rx.recv() => {
@@ -210,7 +221,7 @@ impl HostExec for LocalHost {
             };
             let result = result.and_then(|ended| match ended {
                 Ended::Done(output) => Ok(output),
-                Ended::Stopped(_) => Err(ExecError::Spawn("stopped".to_owned())),
+                Ended::Stopped(_) | Ended::NotSent => Err(ExecError::Spawn("stopped".to_owned())),
             });
             // The call ended after queueing every chunk it read.
             while let Ok(chunk) = rx.try_recv() {
@@ -234,13 +245,21 @@ async fn run_local(
     deadline: tokio::time::Instant,
     stream: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
     stop: Option<(StopSignal, Ending)>,
+    dispatch: Option<Dispatch>,
 ) -> Result<Ended, ExecError> {
     let ending = stop.as_ref().map_or(KILL_NOW, |(_, ending)| *ending);
     let Some((program, args)) = request.argv.split_first() else {
         return Err(ExecError::Spawn("no command".to_owned()));
     };
-    // The last look at a stop request before anything starts: a request that came while the
-    // call waited for the task, or for a permit, never spawns the program.
+    // The caller's last check, then the last look at a stop request, then the spawn: a request
+    // or a policy change that came while the call waited for the task or for a permit never
+    // spawns the program. Nothing is awaited after the check; the command is built and
+    // spawned with no await in between.
+    if let Some(dispatch) = &dispatch
+        && !dispatch().await
+    {
+        return Ok(Ended::NotSent);
+    }
     if stop.as_ref().is_some_and(|(signal, _)| *signal.borrow()) {
         return Ok(Ended::Stopped(true));
     }
@@ -1740,7 +1759,14 @@ while kill -0 $child 2>/dev/null; do wait $child; done
     ) -> (Result<Run, ExecError>, Duration) {
         let (stop, signal) = tokio::sync::watch::channel(false);
         let sink = |_: &[u8]| {};
-        let call = host.run_stoppable(&HostRef::Local, tree.request(), &sink, signal, escalate);
+        let call = host.run_stoppable(
+            &HostRef::Local,
+            tree.request(),
+            &sink,
+            signal,
+            escalate,
+            tauminus_app::ports::dispatch_always(),
+        );
         let asker = async {
             tokio::time::timeout(Duration::from_secs(5), async {
                 while !tree.alive("grandchild") {
@@ -1815,6 +1841,7 @@ while kill -0 $child 2>/dev/null; do wait $child; done
             &sink,
             signal,
             false,
+            tauminus_app::ports::dispatch_always(),
         );
         let ask = async {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1833,6 +1860,41 @@ while kill -0 $child 2>/dev/null; do wait $child; done
     }
 
     #[tokio::test]
+    async fn a_dispatch_check_that_refuses_while_queued_for_a_permit_starts_nothing() {
+        let host = LocalHost::new();
+        let held = Arc::clone(&host.slots)
+            .acquire_many_owned(u32::try_from(CONCURRENT).unwrap())
+            .await
+            .unwrap();
+        let (_stop, signal) = tokio::sync::watch::channel(false);
+        let sink = |_: &[u8]| {};
+        // Allowed until the permit arrives, refused at the last moment. A program that does not
+        // exist turns any attempt to start it into an error, whatever the timing.
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = Arc::clone(&allowed);
+        let dispatch: Dispatch = Arc::new(move || {
+            let go = flag.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { go })
+        });
+        let call = host.run_stoppable(
+            &HostRef::Local,
+            run(&["/nonexistent/tauminus-dispatch"]),
+            &sink,
+            signal,
+            false,
+            dispatch,
+        );
+        let change = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+            drop(held);
+        };
+        let (result, ()) = tokio::join!(call, change);
+        assert_eq!(result, Ok(Run::NotSent));
+        assert_eq!(host.slots.available_permits(), CONCURRENT);
+    }
+
+    #[tokio::test]
     async fn a_stop_that_came_before_the_spawn_starts_nothing() {
         let host = LocalHost::new();
         let marker = std::env::temp_dir().join(format!("tauminus-early-{}", std::process::id()));
@@ -1846,6 +1908,7 @@ while kill -0 $child 2>/dev/null; do wait $child; done
                 &sink,
                 signal,
                 false,
+                tauminus_app::ports::dispatch_always(),
             )
             .await;
         assert_eq!(result, Ok(Run::Stopped { confirmed: true }));

@@ -130,7 +130,14 @@ async fn stopped_call(r: &Rig, reply: Reply) -> crate::ports::Run {
     request.timeout = Duration::from_secs(600);
     let (stop, signal) = watch::channel(false);
     let sink = |_: &[u8]| {};
-    let call = lease.run_stoppable(&r.web, request, &sink, signal, false);
+    let call = lease.run_stoppable(
+        &r.web,
+        request,
+        &sink,
+        signal,
+        false,
+        crate::ports::dispatch_always(),
+    );
     let ask = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
         stop.send_replace(true);
@@ -153,4 +160,82 @@ async fn a_channel_that_reports_no_exit_leaves_the_stop_unconfirmed_and_is_kille
     let run = stopped_call(&r, Reply::Hang).await;
     assert_eq!(run, crate::ports::Run::Stopped { confirmed: false });
     assert!(r.conn.kills.load(Ordering::SeqCst) >= 1);
+}
+
+/// A stoppable call on the first sample command whose channel opens after `OPEN_AFTER`, with the
+/// given dispatch check and stop signal. Returns the call's result and what the fake saw.
+const OPEN_AFTER: Duration = Duration::from_secs(1);
+
+async fn call_held_at_the_open(
+    r: &Rig,
+    dispatch: crate::ports::Dispatch,
+    signal: watch::Receiver<bool>,
+) -> crate::ports::Run {
+    let lease = r.hosts.install_lease(&r.web).await.unwrap();
+    r.conn.set_mode(OpenMode::Late(OPEN_AFTER));
+    r.conn.reply_with("tauminus", Reply::Out("done\n", 0));
+    let (_, mut request) = sample_requests(PackageManager::Apk, "/sbin/apk", false)
+        .into_iter()
+        .next()
+        .unwrap();
+    request.timeout = Duration::from_secs(600);
+    let sink = |_: &[u8]| {};
+    lease
+        .run_stoppable(&r.web, request, &sink, signal, false, dispatch)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dispatch_check_that_refuses_after_the_channel_opened_sends_nothing_and_closes_it() {
+    let r = connected().await;
+    let (_keep, signal) = watch::channel(false);
+    // Allowed while the channel is pending, refused once it is open: only a check made at the
+    // dispatch boundary sees the change.
+    let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&denied);
+    let dispatch: crate::ports::Dispatch = Arc::new(move || {
+        let refuse = flag.load(Ordering::SeqCst);
+        Box::pin(async move { !refuse })
+    });
+    let change = async {
+        tokio::time::sleep(OPEN_AFTER / 2).await;
+        denied.store(true, Ordering::SeqCst);
+    };
+    let (run, ()) = tokio::join!(call_held_at_the_open(&r, dispatch, signal), change);
+    assert_eq!(run, crate::ports::Run::NotSent);
+    assert!(
+        r.conn.commands.lock().unwrap().is_empty(),
+        "a command was sent"
+    );
+    assert_eq!(r.conn.closed_channels.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_came_while_the_channel_opened_sends_nothing_and_closes_it() {
+    let r = connected().await;
+    let (stop, signal) = watch::channel(false);
+    let change = async {
+        tokio::time::sleep(OPEN_AFTER / 2).await;
+        stop.send_replace(true);
+    };
+    let (run, ()) = tokio::join!(
+        call_held_at_the_open(&r, crate::ports::dispatch_always(), signal),
+        change
+    );
+    assert_eq!(run, crate::ports::Run::NotSent);
+    assert!(
+        r.conn.commands.lock().unwrap().is_empty(),
+        "a command was sent"
+    );
+    assert_eq!(r.conn.closed_channels.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_allowed_dispatch_check_sends_the_command_once_the_channel_is_open() {
+    let r = connected().await;
+    let (_keep, signal) = watch::channel(false);
+    let run = call_held_at_the_open(&r, crate::ports::dispatch_always(), signal).await;
+    assert!(matches!(run, crate::ports::Run::Finished(_)));
+    assert_eq!(r.conn.commands.lock().unwrap().len(), 1);
 }
