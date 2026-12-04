@@ -37,6 +37,10 @@ const ROW: &str = "_migration.tmux-join";
 pub(crate) struct Pending {
     report: Mutex<Option<TmuxReport>>,
     store: Option<Arc<JsonHostStore>>,
+    /// The generation of the row whose words were last handed to a window. A
+    /// dismissal is for that notice only: a newer report that replaced the
+    /// row since was never seen.
+    shown: Mutex<Option<u64>>,
 }
 
 impl Pending {
@@ -44,6 +48,7 @@ impl Pending {
         Self {
             report: Mutex::default(),
             store: Some(store),
+            shown: Mutex::default(),
         }
     }
 
@@ -54,11 +59,41 @@ impl Pending {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = report;
     }
 
+    /// The report to show. A reload of `hosts.json` after the start leaves
+    /// its report in the store: it is taken here, and kept if it is newer.
     fn peek(&self) -> Option<TmuxReport> {
-        self.report
+        let mut held = self
+            .report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(fresh) = self.store.as_ref().and_then(|s| s.take_tmux_report())
+            && held
+                .as_ref()
+                .is_none_or(|mine| fresh.generation > mine.generation)
+        {
+            *held = Some(fresh);
+        }
+        held.clone()
+    }
+
+    /// The row of this generation was read, and its words went to a window.
+    fn note_row(&self, generation: u64, shown: bool) {
+        if let Some(store) = &self.store {
+            store.observe_tmux_generation(generation);
+        }
+        if shown {
+            *self
+                .shown
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(generation);
+        }
+    }
+
+    fn shown(&self) -> Option<u64> {
+        *self
+            .shown
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
     }
 
     /// A row of this generation or newer holds what was reported, durably:
@@ -240,6 +275,8 @@ fn group_hosts(inventory: &Inventory, id: &str) -> usize {
 struct Shown {
     text: Option<String>,
     stored: Option<u64>,
+    /// The generation of the row that was read.
+    row: Option<u64>,
 }
 
 async fn show_report(
@@ -260,6 +297,7 @@ async fn show_report(
             return Ok(Shown {
                 text: None,
                 stored: None,
+                row: None,
             });
         }
         None => match reported {
@@ -267,6 +305,7 @@ async fn show_report(
                 return Ok(Shown {
                     text: None,
                     stored: None,
+                    row: None,
                 });
             }
             Some(report) => write_row(store, report).await?,
@@ -284,11 +323,16 @@ async fn show_report(
     store.make_durable().await.map_err(failed)?;
     let stored = reported.map(|_| row.generation);
     if row.state != RowState::Pending || row.v != 1 {
-        return Ok(Shown { text: None, stored });
+        return Ok(Shown {
+            text: None,
+            stored,
+            row: Some(row.generation),
+        });
     }
     Ok(Shown {
         text: text_of(&row.items, row.more, inventory),
         stored,
+        row: Some(row.generation),
     })
 }
 
@@ -309,8 +353,10 @@ async fn write_row(store: &dyn StateStore, report: &TmuxReport) -> Result<Row, C
     Ok(row)
 }
 
-/// Keeps the row but marks it dismissed, so the notice never shows again.
-async fn dismiss(store: &dyn StateStore) -> Result<(), CommandError> {
+/// Marks the row dismissed, durably, if it is still the one `shown` names: a
+/// newer report may have replaced it since the window read it, and that one
+/// was never seen. With nothing shown, nothing is dismissed. O(1).
+async fn dismiss(store: &dyn StateStore, shown: Option<u64>) -> Result<(), CommandError> {
     let failed = |e: tauminus_app::state::StateError| {
         CommandError::new(ErrorCode::StoreFailed, e.to_string())
     };
@@ -318,11 +364,15 @@ async fn dismiss(store: &dyn StateStore) -> Result<(), CommandError> {
     let Some(Ok(mut row)) = existing.as_deref().map(serde_json::from_str::<Row>) else {
         return Ok(());
     };
+    if shown != Some(row.generation) {
+        return Ok(());
+    }
     row.state = RowState::Dismissed;
     store
         .put_setting(ROW.to_owned(), encode(&row))
         .await
-        .map_err(failed)
+        .map_err(failed)?;
+    store.make_durable().await.map_err(failed)
 }
 
 /// The notice for the first window that asks after a load that dropped tmux
@@ -352,6 +402,9 @@ async fn read(
     if let Some(generation) = shown.stored {
         pending.stored(generation);
     }
+    if let Some(row) = shown.row {
+        pending.note_row(row, shown.text.is_some());
+    }
     Ok(shown.text)
 }
 
@@ -360,8 +413,9 @@ async fn read(
 #[specta::specta]
 pub(crate) async fn migration_notice_dismiss(
     state: State<'_, StateDb>,
+    pending: State<'_, Pending>,
 ) -> Result<(), CommandError> {
-    dismiss(store_of(&state)?).await
+    dismiss(store_of(&state)?, pending.shown()).await
 }
 
 fn store_of(state: &StateDb) -> Result<&dyn StateStore, CommandError> {

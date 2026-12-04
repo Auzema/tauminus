@@ -299,12 +299,25 @@ struct TmuxNotice {
     /// replaces the only copy of what an older file held. It is let go by
     /// generation, once a row of at least that generation is durable.
     unstored: Option<TmuxReport>,
+    /// The highest generation seen in this process, the sidecar or a row. A
+    /// new report is numbered above it, so a clock set back never makes a
+    /// later reading look older than one already stored.
+    highest: u64,
 }
 
 impl TmuxNotice {
+    /// The generation of a reading taken at `clock`: the clock, and above
+    /// every generation seen. O(1).
+    fn next_generation(&mut self, clock: u64) -> u64 {
+        let next = clock.max(self.highest.saturating_add(1));
+        self.highest = next;
+        next
+    }
+
     /// Takes `report` as the newest this process knows, if it is newer than
     /// the one it holds. O(n).
     fn adopt_if_newer(&mut self, report: &TmuxReport) {
+        self.highest = self.highest.max(report.generation);
         if self
             .unstored
             .as_ref()
@@ -349,6 +362,13 @@ impl JsonHostStore {
     #[doc(hidden)]
     pub fn fail_host_write_after_sidecar(&self, fail: bool) {
         self.fail_host_write.store(fail, Ordering::SeqCst);
+    }
+
+    /// A row holds this generation: later reports are numbered above it.
+    /// O(1).
+    pub fn observe_tmux_generation(&self, generation: u64) {
+        let mut notice = self.notice.lock().unwrap_or_else(PoisonError::into_inner);
+        notice.highest = notice.highest.max(generation);
     }
 
     /// The notice built from the report of this `generation` is stored for
@@ -445,8 +465,11 @@ impl HostStore for JsonHostStore {
                 }
             } else if notice.reported != Some(seen) {
                 notice.reported = Some(seen);
+                if let Some(kept) = &kept {
+                    notice.highest = notice.highest.max(kept.generation);
+                }
                 let read = TmuxReport {
-                    generation: clock(),
+                    generation: notice.next_generation(clock()),
                     items: dropped,
                 };
                 // A report beside the file that is newer than this reading

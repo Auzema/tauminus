@@ -25,6 +25,10 @@ impl Dir {
     fn store(&self) -> Window {
         Window::new(JsonHostStore::new(self.0.join("hosts.json")))
     }
+
+    fn store_with_clock(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Window {
+        Window::new(JsonHostStore::new(self.0.join("hosts.json")).with_clock(clock))
+    }
 }
 
 /// The host store as a window uses it: each save is checked against the
@@ -419,6 +423,38 @@ async fn a_hostile_sidecar_is_cleaned_or_ignored() {
     assert_eq!(report.items[0].session.as_deref(), Some("invalid"));
     assert_eq!(report.items[1].id.chars().count(), 128);
     assert_eq!(report.items[1].session.as_deref(), Some("invalid"));
+}
+
+#[tokio::test]
+async fn a_new_report_is_numbered_above_every_generation_seen_whatever_the_clock_says() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    // A clock that stands still, and then a row that holds a later one.
+    let store = Window::new(JsonHostStore::new(path.clone()).with_clock(|| 1_000));
+    std::fs::write(&path, old_file(15, r#"{"tmux": "a"}"#, "{}")).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_report().unwrap().generation, 1_000);
+    std::fs::write(&path, old_file(15, r#"{"tmux": "b"}"#, "{}")).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_report().unwrap().generation, 1_001);
+    store.store.observe_tmux_generation(5_000);
+    std::fs::write(&path, old_file(15, r#"{"tmux": "c"}"#, "{}")).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_report().unwrap().generation, 5_001);
+    // A report beside the file from a later clock, read by a process whose
+    // clock was set back.
+    let behind = dir.store_with_clock(|| 10);
+    std::fs::write(
+        sidecar_path(&dir),
+        serde_json::json!({"generation": 700, "items": [
+            {"group": false, "id": "h", "session": "w", "tabs": null}]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&path, old_file(15, r#"{"tmux": "d"}"#, "{}")).unwrap();
+    behind.load().await.unwrap();
+    assert!(behind.store.take_tmux_report().unwrap().generation > 700);
 }
 
 #[tokio::test]

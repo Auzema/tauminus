@@ -111,7 +111,7 @@ async fn a_dismissed_notice_stays_dismissed_when_the_same_old_file_reports_again
         .await
         .unwrap()
         .unwrap();
-    dismiss(&store).await.unwrap();
+    dismiss(&store, Some(1)).await.unwrap();
     assert_eq!(show(&store, &inventory(), vec![]).await.unwrap(), None);
     assert_eq!(
         show(
@@ -125,6 +125,79 @@ async fn a_dismissed_notice_stays_dismissed_when_the_same_old_file_reports_again
     );
     // The row is kept, so the answer survives a restart.
     assert!(store.setting(ROW.to_owned()).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_dismissal_is_for_the_report_that_was_shown_and_is_durable() {
+    let store = MemoryStateStore::new();
+    let first = TmuxReport {
+        generation: 1,
+        items: vec![left(false, "web", Some("work"))],
+    };
+    show_report(&store, &inventory(), Some(&first))
+        .await
+        .unwrap();
+    // A newer report replaces the row before the person dismisses what they saw.
+    let second = TmuxReport {
+        generation: 2,
+        items: vec![left(false, "web", Some("later"))],
+    };
+    let text = show_report(&store, &inventory(), Some(&second))
+        .await
+        .unwrap()
+        .text
+        .expect("the newer notice");
+    assert!(text.contains("later"), "{text}");
+    dismiss(&store, Some(1)).await.unwrap();
+    let still = show_report(&store, &inventory(), None).await.unwrap().text;
+    assert_eq!(
+        still.as_deref(),
+        Some(text.as_str()),
+        "the unseen one stays"
+    );
+    // Nothing shown, nothing dismissed.
+    dismiss(&store, None).await.unwrap();
+    assert!(
+        show_report(&store, &inventory(), None)
+            .await
+            .unwrap()
+            .text
+            .is_some()
+    );
+    // The row it names is dismissed, and only once that is durable.
+    store.fail_make_durable(true);
+    assert!(dismiss(&store, Some(2)).await.is_err());
+    store.fail_make_durable(false);
+    dismiss(&store, Some(2)).await.unwrap();
+    assert_eq!(
+        show_report(&store, &inventory(), None).await.unwrap().text,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_report_from_a_later_reload_of_the_hosts_file_is_surfaced() {
+    use tauminus_app::ports::HostStore as _;
+    let folder = Folder::new();
+    std::fs::write(folder.0.join("hosts.json"), OLD_HOSTS).unwrap();
+    let (store, pending, _, _) = start(&folder).await;
+    let first = pending.peek().expect("the start's report");
+    // Another process writes an older file again, with other values; this one
+    // reloads it.
+    std::fs::write(
+        folder.0.join("hosts.json"),
+        OLD_HOSTS.replace("\"ops\"", "\"later\""),
+    )
+    .unwrap();
+    store.load().await.unwrap();
+    let again = pending.peek().expect("the later report");
+    assert!(again.generation > first.generation);
+    assert!(
+        again
+            .items
+            .iter()
+            .any(|i| i.session.as_deref() == Some("later"))
+    );
 }
 
 #[tokio::test]
@@ -144,7 +217,7 @@ async fn a_row_this_build_cannot_read_is_left_as_it_is() {
         .unwrap();
     let reported = vec![left(false, "web", Some("work"))];
     assert_eq!(show(&store, &inventory(), reported).await.unwrap(), None);
-    dismiss(&store).await.unwrap();
+    dismiss(&store, Some(1)).await.unwrap();
     assert_eq!(
         store.setting(ROW.to_owned()).await.unwrap().as_deref(),
         Some(r#"{"v":2,"surprise":1}"#)

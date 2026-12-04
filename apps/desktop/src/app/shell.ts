@@ -438,6 +438,8 @@ export class AppShell {
       if (view === hostsSeen) return;
       hostsSeen = view;
       this.#refreshHighlights();
+      // A reload of the host file may have found settings this build drops.
+      void this.migration?.load();
     });
     this.updates = options.updates ? new UpdatesStore(options.updates, options.storage) : undefined;
     this.serial = options.serial;
