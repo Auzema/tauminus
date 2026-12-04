@@ -681,3 +681,35 @@ async fn a_cancel_during_the_reread_settles_the_slot_whatever_the_read_says() {
         assert!(r.plan().await.is_ok(), "{name}: the host is locked");
     }
 }
+
+/// The caller has decided to withdraw a claimed run (the host no longer allows the install) and a
+/// cancel lands before the transition. The decision is made by the transition from the slot it
+/// finds, so the slot ends settled and the host can plan again, in every case.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_between_the_decision_to_withdraw_and_the_withdrawal_settles_the_slot() {
+    const SUDO_ASKS: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\nsudo\tno\t\n";
+    let r = rig(FACTS_APT_USER).checked().await;
+    let plan = r.plan().await.unwrap();
+    r.host.set_facts(SUDO_ASKS);
+    let installs = Arc::clone(&r.installs);
+    let web = r.web.clone();
+    machine::BEFORE_WITHDRAW.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            installs.cancel(&web).unwrap();
+        }));
+    });
+    let refused = r.run(&plan.id).await;
+    machine::BEFORE_WITHDRAW.with(|hook| *hook.borrow_mut() = None);
+    assert!(refused.is_err());
+    assert_eq!(r.host.steps_run().len(), 0);
+    let phase = r.installs.status(&r.web).phase;
+    assert!(
+        !matches!(
+            phase,
+            PhaseName::Running | PhaseName::Stopping | PhaseName::Held
+        ),
+        "{phase:?}"
+    );
+    r.host.set_facts(FACTS_APT_USER);
+    assert!(r.plan().await.is_ok(), "the host is locked");
+}

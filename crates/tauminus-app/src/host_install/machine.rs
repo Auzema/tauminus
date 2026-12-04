@@ -76,6 +76,14 @@ pub(super) async fn written(ack: Ack) -> Result<(), ()> {
     ack.await.unwrap_or(Err(()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Called where a caller has decided to withdraw and has not yet entered the transition: the
+    /// place a cancel from another thread can land.
+    pub(super) static BEFORE_WITHDRAW: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        std::cell::RefCell::new(None);
+}
+
 /// A row for `record` in `phase`.
 pub(super) fn row(
     record: RunRecord,
@@ -320,6 +328,12 @@ impl HostInstalls {
     /// stop is settled as confirmed and the slot ends cancelled. A slot still running is
     /// finished as rejected and its result dismissed.
     pub(super) async fn withdraw(&self, host: &HostRef, claimed: &Claimed) {
+        #[cfg(test)]
+        BEFORE_WITHDRAW.with(|hook| {
+            if let Some(hook) = &*hook.borrow() {
+                hook();
+            }
+        });
         let plan = &claimed.plan;
         let ack = {
             let mut slots = locked(&self.slots);
