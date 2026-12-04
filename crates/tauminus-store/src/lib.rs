@@ -322,11 +322,19 @@ impl HostStore for JsonHostStore {
             let seen = fingerprint(bytes);
             if dropped.is_empty() {
                 notice.reported = None;
-                // A report a save kept beside the file, not yet stored.
-                if notice.unstored.is_empty()
-                    && let Some(kept) = read_notice_sidecar(&sidecar)
+                // A report a save kept beside the file, not yet stored. One that
+                // belongs to this very file wins over what this process holds:
+                // another process saved it with the file, and this one only
+                // reloaded. One for another file fills in only when this
+                // process holds nothing.
+                if let Some((owner, kept)) = read_notice_sidecar(&sidecar)
+                    && (notice.unstored.is_empty() || owner == Some(seen))
                 {
-                    notice.pending.clone_from(&kept);
+                    // Only a process that held nothing shows it: one that
+                    // took its own report already carries the newer one on.
+                    if notice.unstored.is_empty() {
+                        notice.pending.clone_from(&kept);
+                    }
                     notice.unstored = kept;
                 }
             } else if notice.reported != Some(seen) {
@@ -352,14 +360,32 @@ impl HostStore for JsonHostStore {
             .unstored
             .clone();
         let sidecar = self.sidecar.clone();
+        let notice = Arc::clone(&self.notice);
+        let written = bytes.as_ref().ok().map(|b| fingerprint(b));
         Box::pin(async move {
             // The file is about to lose the settings an older version held:
             // what the notice still needs goes beside it first, under the
             // same lock and after the version check, so a writer whose file
-            // changed under it never replaces a newer report.
-            let before: Option<Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>> = (!keep
-                .is_empty())
-            .then(|| Arc::new(move || write_notice_sidecar(&sidecar, &keep)) as Arc<_>);
+            // changed under it never replaces a newer report. The report is
+            // bound to the file it was saved with: a report beside the very
+            // file being replaced was written with it, by a process this one
+            // reloaded after, and it is the one carried forward.
+            let before: Option<Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>> =
+                (!keep.is_empty()).then(|| {
+                    Arc::new(move || {
+                        let mut items = keep.clone();
+                        if let Some((owner, existing)) = read_notice_sidecar(&sidecar)
+                            && owner.is_some()
+                            && owner == read.0
+                        {
+                            items.clone_from(&existing);
+                            let mut notice = notice.lock().unwrap_or_else(PoisonError::into_inner);
+                            notice.pending.clone_from(&existing);
+                            notice.unstored = existing;
+                        }
+                        write_notice_sidecar(&sidecar, written, &items)
+                    }) as Arc<_>
+                });
             self.file.save_at(bytes, read, before).await
         })
     }
@@ -790,18 +816,34 @@ struct KeptLeftover {
     tabs: Option<bool>,
 }
 
+/// What the sidecar holds: the report, and the version of the host file it
+/// was saved with.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptReport {
+    file: Option<u64>,
+    items: Vec<KeptLeftover>,
+}
+
 /// Writes the dropped settings next to `hosts.json` by replacing a temporary
-/// file, so a crash leaves the old copy or the new one. O(n).
-fn write_notice_sidecar(path: &Path, items: &[TmuxLeftover]) -> std::io::Result<()> {
-    let kept: Vec<KeptLeftover> = items
-        .iter()
-        .map(|l| KeptLeftover {
-            group: l.owner == LeftoverOwner::Group,
-            id: l.id.clone(),
-            session: l.session.clone(),
-            tabs: l.tabs,
-        })
-        .collect();
+/// file, so a crash leaves the old copy or the new one. `file` is the version
+/// of the host file the save writes. O(n).
+fn write_notice_sidecar(
+    path: &Path,
+    file: Option<u64>,
+    items: &[TmuxLeftover],
+) -> std::io::Result<()> {
+    let kept = KeptReport {
+        file,
+        items: items
+            .iter()
+            .map(|l| KeptLeftover {
+                group: l.owner == LeftoverOwner::Group,
+                id: l.id.clone(),
+                session: l.session.clone(),
+                tabs: l.tabs,
+            })
+            .collect(),
+    };
     let bytes = serde_json::to_vec(&kept).map_err(std::io::Error::other)?;
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
@@ -814,17 +856,19 @@ fn write_notice_sidecar(path: &Path, items: &[TmuxLeftover]) -> std::io::Result<
     std::fs::rename(&temp, path)
 }
 
-/// The dropped settings a save kept beside the file, if it is there and
-/// reads. A file that does not read is ignored. O(n).
-fn read_notice_sidecar(path: &Path) -> Option<Vec<TmuxLeftover>> {
+/// The dropped settings a save kept beside the file and the version of the
+/// host file they were saved with, if it is there and reads. A file that does
+/// not read is ignored. O(n).
+fn read_notice_sidecar(path: &Path) -> Option<(Option<u64>, Vec<TmuxLeftover>)> {
     let mut text = Vec::new();
     std::fs::File::open(path)
         .ok()?
         .take(MAX_FILE)
         .read_to_end(&mut text)
         .ok()?;
-    let kept: Vec<KeptLeftover> = serde_json::from_slice(&text).ok()?;
+    let kept: KeptReport = serde_json::from_slice(&text).ok()?;
     let items: Vec<TmuxLeftover> = kept
+        .items
         .into_iter()
         .map(|k| TmuxLeftover {
             owner: if k.group {
@@ -837,5 +881,5 @@ fn read_notice_sidecar(path: &Path) -> Option<Vec<TmuxLeftover>> {
             tabs: k.tabs,
         })
         .collect();
-    (!items.is_empty()).then_some(items)
+    (!items.is_empty()).then_some((kept.file, items))
 }

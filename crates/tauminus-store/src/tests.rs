@@ -439,6 +439,43 @@ async fn a_stale_writer_never_replaces_the_newer_report_beside_the_file() {
 }
 
 #[tokio::test]
+async fn a_stale_process_that_reloads_carries_the_newer_report_forward_not_its_own() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    std::fs::write(&path, old_file(15, "{}", r#"{"tmux": "older"}"#)).unwrap();
+    let stale = dir.store();
+    let stale_inventory = stale.load().await.unwrap();
+    std::fs::write(&path, old_file(16, "{}", r#"{"tmux": "newer"}"#)).unwrap();
+    let newer = dir.store();
+    let newer_inventory = newer.load().await.unwrap();
+    assert_eq!(newer.store.take_tmux_notice().len(), 1);
+    newer.save(&newer_inventory).await.unwrap();
+    // The stale save loses on the version check, as before.
+    assert!(matches!(
+        stale.save(&stale_inventory).await,
+        Err(StoreError::Conflict)
+    ));
+    // Conflict recovery: the stale process reloads the file the newer one
+    // saved and adopts the report that belongs to it. Its next edit passes
+    // the version check and must carry that report, not the older one.
+    let reloaded = stale.load().await.unwrap();
+    stale.save(&reloaded).await.unwrap();
+    let newer_report = vec![leftover(LeftoverOwner::Host, "h", Some("newer"), None)];
+    // A third process starting with nothing else to ask finds the newer values.
+    let third = dir.store();
+    third.load().await.unwrap();
+    assert_eq!(third.store.take_tmux_notice(), newer_report);
+    // And a longer chain keeps it: the newer process edits again, then the
+    // stale one, each after reloading.
+    let again = newer.load().await.unwrap();
+    newer.save(&again).await.unwrap();
+    let last = dir.store();
+    last.load().await.unwrap();
+    assert_eq!(last.store.take_tmux_notice(), newer_report);
+}
+
+#[tokio::test]
 async fn a_changed_old_file_reports_again_and_a_clean_file_reports_nothing() {
     let dir = Dir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
