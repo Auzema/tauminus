@@ -433,6 +433,9 @@ async fn a_policy_or_binding_edit_between_two_commands_stops_the_next_one() {
 async fn a_cancel_while_the_claim_reads_the_host_runs_nothing() {
     let r = rig(FACTS_APT_USER).checked().await;
     let plan = r.plan().await.unwrap();
+    // An adapter that starts the command before it looks at the stop request: only the check
+    // right before the send keeps the command from starting.
+    r.host.spawn_first.store(true, Ordering::SeqCst);
     let installs = Arc::clone(&r.installs);
     let web = r.web.clone();
     r.host.during_facts(move || {

@@ -56,6 +56,8 @@ struct Host {
     idle: Mutex<VecDeque<&'static str>>,
     /// Runs while the facts probe is answered, as an edit that lands during the read.
     on_facts: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The fake spawns the command before it looks at a stop request, as the local adapter does.
+    spawn_first: AtomicBool,
     /// Runs while the runtimes group of a check is answered.
     on_runtimes: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -71,6 +73,7 @@ impl Host {
             idle: Mutex::default(),
             on_facts: Mutex::new(None),
             on_runtimes: Mutex::new(None),
+            spawn_first: AtomicBool::new(false),
         })
     }
 
@@ -240,6 +243,36 @@ impl HostExec for Host {
         sink: ExecSink<'a>,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         Box::pin(self.answer(request, Some(sink)))
+    }
+
+    fn run_stoppable<'a>(
+        &'a self,
+        _: &'a HostRef,
+        request: ExecRequest,
+        sink: ExecSink<'a>,
+        stop: crate::ports::StopSignal,
+        _escalate: bool,
+    ) -> BoxFuture<'a, Result<crate::ports::Run, ExecError>> {
+        Box::pin(async move {
+            if self.spawn_first.load(Ordering::SeqCst) {
+                // The command starts before the stop request is looked at.
+                return self
+                    .answer(request, Some(sink))
+                    .await
+                    .map(crate::ports::Run::Finished);
+            }
+            let mut stop = stop;
+            let stopped = async {
+                if stop.wait_for(|asked| *asked).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = stopped => Ok(crate::ports::Run::Stopped { confirmed: false }),
+                done = self.answer(request, Some(sink)) => done.map(crate::ports::Run::Finished),
+            }
+        })
     }
 }
 
