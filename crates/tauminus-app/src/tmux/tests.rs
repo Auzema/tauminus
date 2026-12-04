@@ -4,6 +4,7 @@
 //! Against a fake tmux that answers control mode commands as tmux does.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
@@ -420,6 +421,86 @@ async fn a_shown_pane_draws_its_screen_then_streams_and_takes_keys() {
     // The meta is the saved host's, so the guard applies as on SSH.
     assert_eq!(world.sessions.meta(id).unwrap().kind, SessionKind::Ssh);
     assert!(world.sessions.meta(id).unwrap().host.is_some());
+}
+
+#[tokio::test]
+async fn names_and_reasons_the_host_wrote_are_cleaned_and_capped() {
+    let long = "n".repeat(5000);
+    let hostile = "@1 %1 1 evil\u{202e}name\u{7}".to_owned();
+    let world = world("3.4", &[&hostile, &format!("@2 %2 1 {long}")]);
+    let opened = world.open().await.unwrap();
+    assert_eq!(opened.windows[0].name, "evilname");
+    assert_eq!(opened.windows[1].name.chars().count(), MAX_NAME_CHARS);
+    world
+        .tmux
+        .emit("%window-renamed @1 re\u{202e}named\u{1b}[2J\n".as_bytes())
+        .await;
+    until("the rename", || {
+        world
+            .topology
+            .events()
+            .iter()
+            .any(|e| matches!(e, TopologyEvent::Renamed { name, .. } if name == "renamed[2J"))
+    })
+    .await;
+    let reason = format!("%exit \u{202e}{}\n", "r".repeat(5000));
+    world.tmux.emit(reason.as_bytes()).await;
+    until("the end", || {
+        world.topology.events().iter().any(|e| {
+            matches!(e, TopologyEvent::Ended { reason: Some(r), .. }
+                if r.chars().count() == MAX_NAME_CHARS && !r.contains('\u{202e}'))
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_flood_of_windows_is_counted_not_stored_and_costs_few_listings() {
+    let many: Vec<String> = (1..=1000).map(|n| format!("@{n} %{n} 1 w{n}")).collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    let world = world("3.4", &refs);
+    let opened = world.open().await.unwrap();
+    assert_eq!(opened.windows.len(), MAX_WINDOWS);
+    assert_eq!(
+        world.tmuxes.omitted_windows(opened.control).unwrap(),
+        1000 - MAX_WINDOWS
+    );
+    // 100 000 announcements in one read.
+    let mut flood = String::new();
+    for n in 2000..102_000 {
+        let _ = writeln!(flood, "%window-add @{n}");
+    }
+    world.tmux.emit(flood.as_bytes()).await;
+    // The client answers and is still there.
+    world.tmuxes.new_window(opened.control).unwrap();
+    until("a listing after the flood", || {
+        world
+            .tmux
+            .commands()
+            .iter()
+            .filter(|c| c.starts_with("list-windows"))
+            .count()
+            >= 3
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let listings = world
+        .tmux
+        .commands()
+        .iter()
+        .filter(|c| c.starts_with("list-windows"))
+        .count();
+    assert!(listings <= 6, "{listings} listings for one flood");
+    assert!(world.tmuxes.omitted_windows(opened.control).is_ok());
+    let tracked = lock(&lock(&world.tmuxes.controls)[&opened.control].windows).len();
+    assert!(tracked <= MAX_WINDOWS, "{tracked}");
+    assert!(
+        !world
+            .topology
+            .events()
+            .iter()
+            .any(|e| matches!(e, TopologyEvent::Ended { .. }))
+    );
 }
 
 #[tokio::test]

@@ -117,7 +117,8 @@ pub use telnet::{TELNET_PORT, TelnetTarget};
 pub use terminal::{TerminalSize, TerminalSizeError};
 pub use tmux_control::{
     Command as TmuxCommand, ControlError, ControlEvent, ControlParser, MAX_CONTROL_LINE,
-    MAX_REPLY_LINES, PaneCursor, PaneId, TmuxVersion, WindowId, WindowInfo, layout_panes,
+    MAX_NAME_CHARS, MAX_REPLY_LINES, MAX_WINDOWS, PaneCursor, PaneId, TmuxVersion, WindowId,
+    WindowInfo, layout_panes, shown_text,
 };
 pub use tmux_session::{
     Acted, AttachPath, CreateError, MAX_LISTED_SESSIONS, MAX_PROBE_WINDOWS, MAX_SESSION_NAME,

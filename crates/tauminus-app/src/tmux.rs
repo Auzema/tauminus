@@ -28,14 +28,15 @@
 //! tmux reading the pane, is never sent: it crashed tmux 3.4 under a flood.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::Duration;
 
 use tauminus_domain::{
-    Acted, AttachPath, ControlEvent, ControlParser, Encoding, HostRef, PaneCursor, PaneId,
-    SavedHost, SessionId, SessionKey, SessionKind, SessionMeta, SessionName, TerminalSize,
-    TmuxCommand, TmuxVersion, WindowId, WindowInfo, choose_path, layout_panes,
+    Acted, AttachPath, ControlEvent, ControlParser, Encoding, HostRef, MAX_NAME_CHARS, MAX_WINDOWS,
+    PaneCursor, PaneId, SavedHost, SessionId, SessionKey, SessionKind, SessionMeta, SessionName,
+    TerminalSize, TmuxCommand, TmuxVersion, WindowId, WindowInfo, choose_path, layout_panes,
+    shown_text,
 };
 use thiserror::Error;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -240,6 +241,8 @@ struct Control {
     /// The person detached it. The client ends when tmux says so, a round
     /// trip later, and until then its key is free for the next attach.
     closing: AtomicBool,
+    /// Windows beyond [`MAX_WINDOWS`]: counted, not kept.
+    omitted: AtomicUsize,
 }
 
 struct StartingControl<'a>(Option<&'a dyn Terminator>);
@@ -323,6 +326,7 @@ impl TmuxSessions {
             started: AtomicBool::new(false),
             grace: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            omitted: AtomicUsize::new(0),
         });
         let mut cancellation = StartingControl(Some(control.terminator.as_ref()));
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -352,6 +356,8 @@ impl TmuxSessions {
                 fifo,
                 control: Arc::downgrade(&control),
                 topology: Box::new(topology),
+                list_in_flight: false,
+                list_again: false,
             }
             .run(stream.events, requests),
         );
@@ -399,7 +405,7 @@ impl TmuxSessions {
         let text = version.first().cloned().unwrap_or_default();
         match TmuxVersion::parse(&text) {
             Some(found) if found >= TmuxVersion::MIN => {}
-            _ => return Err(TmuxError::Version(text)),
+            _ => return Err(TmuxError::Version(shown_text(&text, 64))),
         }
         let listed: Vec<WindowInfo> = control
             .ask(TmuxCommand::ListWindows)
@@ -414,8 +420,12 @@ impl TmuxSessions {
             cols: size.cols(),
             rows: size.rows(),
         });
+        control
+            .omitted
+            .store(listed.len().saturating_sub(MAX_WINDOWS), Ordering::Relaxed);
         let windows: Vec<TabWindow> = listed
             .into_iter()
+            .take(MAX_WINDOWS)
             .map(|w| TabWindow {
                 window: w.window,
                 pane: w.pane,
@@ -511,6 +521,15 @@ impl TmuxSessions {
         Ok(())
     }
 
+    /// How many windows of this client are not tracked, the client holding
+    /// [`MAX_WINDOWS`] already.
+    ///
+    /// # Errors
+    /// [`TmuxError::Ended`] when the client is gone.
+    pub fn omitted_windows(&self, id: ControlId) -> Result<usize, TmuxError> {
+        Ok(self.control(id)?.omitted.load(Ordering::Relaxed))
+    }
+
     /// Closes a local control connection whose result never reached its view.
     pub fn retire(&self, id: ControlId) {
         if let Some(control) = lock(&self.controls).remove(&id) {
@@ -555,7 +574,10 @@ impl Control {
         if reply.ok {
             Ok(reply.lines)
         } else {
-            Err(TmuxError::Refused(reply.lines.join(" ")))
+            Err(TmuxError::Refused(shown_text(
+                &reply.lines.join(" "),
+                MAX_NAME_CHARS,
+            )))
         }
     }
 
@@ -624,6 +646,12 @@ struct Reader {
     fifo: VecDeque<Pending>,
     control: Weak<Control>,
     topology: Box<dyn TopologySink>,
+    /// A listing asked for by a new window is on its way. A host that adds
+    /// windows in a flood costs one listing at a time and one more after it,
+    /// not one each: the queue of replies awaited stays short.
+    list_in_flight: bool,
+    /// A window came while that listing was in flight.
+    list_again: bool,
 }
 
 impl Reader {
@@ -715,39 +743,50 @@ impl Reader {
     fn handle(&mut self, event: ControlEvent) -> Option<(Option<String>, bool)> {
         let control = self.control.upgrade()?;
         match event {
-            ControlEvent::Reply { ok, lines, .. } => match self.fifo.pop_front() {
-                Some(Pending::Reply(tx)) => {
-                    let _ = tx.send(Reply { ok, lines });
+            ControlEvent::Reply { ok, lines, .. } => {
+                let popped = self.fifo.pop_front();
+                let relist = matches!(popped, Some(Pending::Windows { replace: None }))
+                    && std::mem::take(&mut self.list_again);
+                if matches!(popped, Some(Pending::Windows { replace: None })) {
+                    self.list_in_flight = false;
                 }
-                // Before start's own listing, a window tmux announced is in it.
-                Some(Pending::Windows { replace })
-                    if ok && control.started.load(Ordering::Relaxed) =>
-                {
-                    self.windows(&control, &lines, replace);
-                }
-                Some(Pending::Cursor(pane)) => {
-                    if let Some(shared) = lock(&control.panes).get(&pane) {
-                        lock(&shared.state).cursor =
-                            lines.first().and_then(|l| PaneCursor::parse(l));
+                match popped {
+                    Some(Pending::Reply(tx)) => {
+                        let _ = tx.send(Reply { ok, lines });
                     }
-                }
-                Some(Pending::Screen(pane)) => {
-                    if let Some(shared) = lock(&control.panes).get(&pane).cloned() {
-                        let mut state = lock(&shared.state);
-                        let cursor = state.cursor.take();
-                        // A failed read (the pane gone) is no screen.
-                        if state.phase == Phase::Capturing && ok {
-                            // Not counted against the pane: a screen with
-                            // much history is no sign of a flood.
-                            state.queue.push_back(redraw(&lines, cursor));
-                            state.phase = Phase::Live;
+                    // Before start's own listing, a window tmux announced is in it.
+                    Some(Pending::Windows { replace })
+                        if ok && control.started.load(Ordering::Relaxed) =>
+                    {
+                        self.windows(&control, &lines, replace);
+                    }
+                    Some(Pending::Cursor(pane)) => {
+                        if let Some(shared) = lock(&control.panes).get(&pane) {
+                            lock(&shared.state).cursor =
+                                lines.first().and_then(|l| PaneCursor::parse(l));
                         }
-                        drop(state);
-                        shared.ready.notify_one();
                     }
+                    Some(Pending::Screen(pane)) => {
+                        if let Some(shared) = lock(&control.panes).get(&pane).cloned() {
+                            let mut state = lock(&shared.state);
+                            let cursor = state.cursor.take();
+                            // A failed read (the pane gone) is no screen.
+                            if state.phase == Phase::Capturing && ok {
+                                // Not counted against the pane: a screen with
+                                // much history is no sign of a flood.
+                                state.queue.push_back(redraw(&lines, cursor));
+                                state.phase = Phase::Live;
+                            }
+                            drop(state);
+                            shared.ready.notify_one();
+                        }
+                    }
+                    Some(Pending::Ignore | Pending::Windows { .. }) | None => {}
                 }
-                Some(Pending::Ignore | Pending::Windows { .. }) | None => {}
-            },
+                if relist {
+                    self.list_windows(None);
+                }
+            }
             ControlEvent::Output { pane, data } => {
                 if let Some(shared) = lock(&control.panes).get(&pane).cloned() {
                     let mut state = lock(&shared.state);
@@ -769,7 +808,13 @@ impl Reader {
                     }
                 }
             }
-            ControlEvent::WindowAdd { .. } => self.list_windows(None),
+            ControlEvent::WindowAdd { .. } => {
+                if self.list_in_flight {
+                    self.list_again = true;
+                } else {
+                    self.list_windows(None);
+                }
+            }
             ControlEvent::LayoutChange { window, layout } => {
                 let shown = lock(&control.windows).get(&window).copied();
                 if shown.is_some_and(|pane| !layout_panes(&layout).contains(&pane)) {
@@ -813,6 +858,9 @@ impl Reader {
     }
 
     fn list_windows(&mut self, replace: Option<WindowId>) {
+        if replace.is_none() {
+            self.list_in_flight = true;
+        }
         for line in TmuxCommand::ListWindows.encode() {
             self.line(line, Pending::Windows { replace });
         }
@@ -831,6 +879,10 @@ impl Reader {
                     }
                 }
                 Some(_) => continue,
+            }
+            if known.is_none() && lock(&control.windows).len() >= MAX_WINDOWS {
+                control.omitted.fetch_add(1, Ordering::Relaxed);
+                continue;
             }
             let window = TabWindow {
                 window: info.window,

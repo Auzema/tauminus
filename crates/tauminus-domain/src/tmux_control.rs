@@ -24,6 +24,21 @@ pub(crate) const MAX_REPLY_BYTES: usize = 8 << 20;
 /// on longer ones.
 const MAX_COMMAND_LINE: usize = 1000;
 
+/// Most characters of a window name or a reason the host gives that are kept.
+pub const MAX_NAME_CHARS: usize = 256;
+/// Most windows one control client tracks; more are counted, not kept.
+pub const MAX_WINDOWS: usize = 256;
+
+/// Text the host wrote, as it may be shown: control characters and those that
+/// reorder or hide the text around them out, at most `max` characters. O(n).
+#[must_use]
+pub fn shown_text(text: &str, max: usize) -> String {
+    text.chars()
+        .filter(|&c| !c.is_control() && !crate::history::invisible(c))
+        .take(max)
+        .collect()
+}
+
 /// A tmux pane, `%N`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PaneId(pub u32);
@@ -228,7 +243,7 @@ impl ControlParser {
                 let (window, name) = args.split_once(' ').unwrap_or((args, ""));
                 Some(ControlEvent::WindowRenamed {
                     window: window_id(window)?,
-                    name: name.to_owned(),
+                    name: shown_text(name, MAX_NAME_CHARS),
                 })
             }
             "%layout-change" => {
@@ -242,11 +257,11 @@ impl ControlParser {
             "%session-changed" => {
                 let (_, name) = args.split_once(' ')?;
                 Some(ControlEvent::SessionChanged {
-                    name: name.to_owned(),
+                    name: shown_text(name, MAX_NAME_CHARS),
                 })
             }
             "%exit" => Some(ControlEvent::Exit {
-                reason: (!args.is_empty()).then(|| args.to_owned()),
+                reason: (!args.is_empty()).then(|| shown_text(args, MAX_NAME_CHARS)),
             }),
             // The rest (%sessions-changed, %pane-mode-changed, ...) and any
             // line outside a reply that is not a notification.
@@ -372,7 +387,7 @@ impl WindowInfo {
             window,
             pane,
             panes,
-            name: parts.next().unwrap_or("").to_owned(),
+            name: shown_text(parts.next().unwrap_or(""), MAX_NAME_CHARS),
         })
     }
 }
