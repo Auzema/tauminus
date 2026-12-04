@@ -54,6 +54,8 @@ interface Client {
   topology: ((event: TopologyView) => void) | undefined;
   /** Panes shown now. */
   shown: Set<number>;
+  /** Attaches of a pane another session still shows, waiting for it to go. */
+  waiting: Map<number, Set<() => void>>;
   alive: boolean;
 }
 
@@ -67,6 +69,10 @@ const hosts = new Map<string, HostState>();
 const held = new Map<string, () => void>();
 /** The backend's grace with no pane shown while windows remain. */
 const UNSEEN_GRACE_MS = 10_000;
+/** How long the backend waits for the session showing a pane to close. */
+const PANE_RELEASE_WAIT_MS = 5_000;
+/** The round trip between a detach and tmux's `%exit` that ends the client. */
+const EXIT_DELAY_MS = 15;
 const graceTimers = new Set<ReturnType<typeof setTimeout>>();
 /** What ends each live pane of a host when its link is lost, by host. */
 const losers = new Map<string, Set<() => void>>();
@@ -240,18 +246,49 @@ function release(client: Client, key: string) {
   held.delete(key);
 }
 
+/**
+ * The client's end reaches the view after a round trip, as tmux's `%exit`
+ * does: its key is free at once, and the end is announced later.
+ */
+function announceEnd(client: Client, event: TopologyView) {
+  setTimeout(() => client.topology?.(event), EXIT_DELAY_MS);
+}
+
+/**
+ * As the backend's attach of a pane: a pane another session still shows
+ * is waited for until that session closes, then refused.
+ */
+async function paneFree(client: Client, window: number): Promise<void> {
+  if (!client.shown.has(window)) return;
+  await new Promise<void>((resolve, reject) => {
+    const waiters = client.waiting.get(window) ?? new Set();
+    client.waiting.set(window, waiters);
+    const free = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      waiters.delete(free);
+      reject(fail("not_found", "no such tmux pane"));
+    }, PANE_RELEASE_WAIT_MS);
+    waiters.add(free);
+  });
+}
+
 /** A shell the fake draws a window in, by the fake shell factory of `fake.ts`. */
 export type NewShell = (banner: string, record: (text: string) => void) => TerminalSession;
 
-function showWindow(
+async function showWindow(
   hostId: string,
   clientId: number,
   window: number,
   newShell: NewShell,
   events: SessionEvents,
-): TerminalSession {
+): Promise<TerminalSession> {
   const client = controls.get(clientId);
   if (!client || !client.alive) throw fail("not_found", "the tmux session ended");
+  await paneFree(client, window);
+  if (!client.alive) throw fail("not_found", "the tmux session ended");
   const state = host(hostId);
   const session = state.sessions.find((s) => s.id === client.session);
   const shown = session?.windows.find((w) => w.index === window);
@@ -274,6 +311,8 @@ function showWindow(
     if (hidden) return;
     hidden = true;
     client.shown.delete(window);
+    for (const free of client.waiting.get(window) ?? []) free();
+    client.waiting.delete(window);
     // As the backend does: with no pane shown the client stays while windows
     // remain, for a tab that shows another, and detaches when none is left.
     if (client.alive && client.shown.size === 0 && session.windows.length === 0) {
@@ -287,7 +326,7 @@ function showWindow(
         if (!client.alive || client.shown.size > 0) return;
         log.push(`detach ${clientId} (grace)`);
         release(client, keyOf(hostId, state.instance, session.id));
-        client.topology?.({ kind: "ended", reason: "detached", lost: false });
+        announceEnd(client, { kind: "ended", reason: "detached", lost: false });
       }, UNSEEN_GRACE_MS);
       graceTimers.add(timer);
     }
@@ -300,6 +339,8 @@ function showWindow(
   const forget = onLoss(hostId, () => {
     hidden = true;
     client.shown.delete(window);
+    for (const free of client.waiting.get(window) ?? []) free();
+    client.waiting.delete(window);
     if (client.alive) {
       release(client, keyOf(hostId, state.instance, session.id));
       client.topology?.({ kind: "ended", reason: null, lost: true });
@@ -324,7 +365,7 @@ export const fakeRuntime = {
     void size;
     const state = host(spec.hostId);
     if (spec.kind === "runtime" && spec.control !== undefined && spec.window !== undefined) {
-      return showWindow(spec.hostId, spec.control, spec.window, newShell, events);
+      return await showWindow(spec.hostId, spec.control, spec.window, newShell, events);
     }
     // The backend answers after a round trip.
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -447,6 +488,7 @@ export const fakeRuntime = {
       session: session.id,
       topology: events.runtime ? (event) => events.runtime?.topology(event) : undefined,
       shown: new Set(),
+      waiting: new Map(),
       alive: true,
     };
     controls.set(control, client);
@@ -454,7 +496,7 @@ export const fakeRuntime = {
     const windows = windowViews(session);
     const [first] = session.windows;
     if (!first) throw fail("not_found", "the tmux session has no window");
-    const shell = showWindow(spec.hostId, control, first.index, newShell, events);
+    const shell = await showWindow(spec.hostId, control, first.index, newShell, events);
     events.runtime?.attached({
       path: "control",
       ...info,
@@ -486,8 +528,10 @@ export const fakeRuntimeClient: RuntimeClient = {
     }
     if (!client?.alive) throw fail("not_found", "the tmux session ended");
     const state = host(client.host);
+    // The key is free at once, as the backend marks the client closing; its
+    // end comes with tmux's `%exit`, a round trip later.
     release(client, keyOf(client.host, state.instance, client.session));
-    client.topology?.({ kind: "ended", reason: "detached", lost: false });
+    announceEnd(client, { kind: "ended", reason: "detached", lost: false });
   },
 };
 
