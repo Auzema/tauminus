@@ -14,6 +14,7 @@ use tauminus_domain::HostId;
 use tokio::sync::Notify;
 
 mod flow;
+mod homebrew;
 mod matrix;
 mod orders;
 mod runs;

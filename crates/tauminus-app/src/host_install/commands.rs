@@ -16,6 +16,8 @@ use tauminus_domain::host_install::PackageManager;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StepRole {
     SudoCheck,
+    /// Homebrew's dry run: it lists what an install would change and changes nothing.
+    Scope,
     Install,
 }
 
@@ -34,7 +36,7 @@ pub(super) const STEP_SCRIPT: &str = r#"exec 2>&1; exec "$@""#;
 /// same remote action ([`super::facts::guarded_step_script`]).
 pub(super) fn step_script(role: StepRole) -> String {
     match role {
-        StepRole::SudoCheck => STEP_SCRIPT.to_owned(),
+        StepRole::SudoCheck | StepRole::Scope => STEP_SCRIPT.to_owned(),
         StepRole::Install => super::facts::guarded_step_script(),
     }
 }
@@ -43,10 +45,52 @@ fn words(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
+/// The two variables that stop Homebrew from upgrading an installed formula, and from upgrading
+/// or reinstalling dependents, as ADR 0043 requires of both Homebrew commands.
+const BREW_ENV: [&str; 2] = [
+    "HOMEBREW_NO_INSTALL_UPGRADE=1",
+    "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1",
+];
+
+fn brew_words(program: &str, tail: &[&str]) -> Vec<String> {
+    let mut all = words(&["env"]);
+    all.extend(BREW_ENV.iter().map(|w| (*w).to_owned()));
+    all.push(program.to_owned());
+    all.extend(tail.iter().map(|w| (*w).to_owned()));
+    all
+}
+
+/// `brew install --dry-run --force-bottle tmux`: its list of formulae is the approved scope.
+pub(super) fn brew_dry_run(program: &str) -> Step {
+    Step {
+        words: brew_words(program, &["install", "--dry-run", "--force-bottle", "tmux"]),
+        role: StepRole::Scope,
+    }
+}
+
+/// `brew install --force-bottle tmux`, as the owner of the prefix, never through `sudo`.
+pub(super) fn brew_install(program: &str) -> Step {
+    Step {
+        words: brew_words(program, &["install", "--force-bottle", "tmux"]),
+        role: StepRole::Install,
+    }
+}
+
+/// The formulae Homebrew has installed, one per line. Read while a plan is built.
+pub(super) fn brew_installed(program: &str) -> Step {
+    Step {
+        words: brew_words(program, &["list", "--formula"]),
+        role: StepRole::Scope,
+    }
+}
+
 /// The steps for installing tmux with `manager` found at `program`. With `sudo`, a visible
 /// `sudo -n true` comes first and every command is prefixed `sudo -n`, so the missing
 /// permission is its own step and never a guess from the manager's text.
 pub(super) fn tmux_steps(manager: PackageManager, program: &str, sudo: bool) -> Vec<Step> {
+    if manager == PackageManager::Brew {
+        return vec![brew_dry_run(program), brew_install(program)];
+    }
     let commands: Vec<Vec<String>> = match manager {
         PackageManager::Apt => vec![
             words(&["env", "DEBIAN_FRONTEND=noninteractive", program, "update"]),
@@ -71,6 +115,8 @@ pub(super) fn tmux_steps(manager: PackageManager, program: &str, sudo: bool) -> 
         }
         PackageManager::Pkg => vec![words(&[program, "install", "-y", "tmux"])],
         PackageManager::Port => vec![words(&[program, "install", "tmux"])],
+        // Homebrew has its own steps, returned above.
+        PackageManager::Brew => Vec::new(),
     };
     let mut steps = Vec::new();
     if sudo {
@@ -144,7 +190,11 @@ mod tests {
 
     #[test]
     fn every_manager_runs_a_non_interactive_command_with_its_own_path() {
-        for manager in PackageManager::ALL {
+        // Homebrew has its own shape (a dry run first, no sudo): see the Homebrew tests.
+        for manager in PackageManager::ALL
+            .into_iter()
+            .filter(|m| *m != PackageManager::Brew)
+        {
             for sudo in [false, true] {
                 let steps = tmux_steps(manager, "/x/pm", sudo);
                 let installs: Vec<_> = steps

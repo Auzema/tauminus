@@ -112,6 +112,15 @@ for m in apt-get dnf yum zypper apk pacman pkg port brew; do
   p=$(command -v "$m" 2>/dev/null) || continue
   case "$p" in /*) rec manager "$m" "$p";; esac
 done
+# Homebrew is run by the owner of its prefix: say whether this account is that owner and can
+# write there. `brew --prefix` only reads.
+b=$(command -v brew 2>/dev/null) || b=''
+case "$b" in /*)
+  pfx=$("$b" --prefix 2>/dev/null) || pfx=''
+  case "$pfx" in /*)
+    if [ -d "$pfx" ] && [ -O "$pfx" ] && [ -w "$pfx" ]; then rec brewprefix "$pfx" yes; else rec brewprefix "$pfx" no; fi;;
+  esac;;
+esac
 if [ "$(id -u)" = 0 ]; then rec sudo none ''
 elif command -v sudo >/dev/null 2>&1; then
   if sudo -n true >/dev/null 2>&1; then rec sudo yes ''; else rec sudo no ''; fi
@@ -146,6 +155,14 @@ pub(super) struct TmuxCopy {
     pub(super) owned: bool,
 }
 
+/// A Homebrew on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Homebrew {
+    pub(super) program: String,
+    /// The prefix exists, belongs to the account and is writable by it.
+    pub(super) usable: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HostFacts {
     pub(super) uid: u32,
@@ -153,7 +170,8 @@ pub(super) struct HostFacts {
     pub(super) os: Os,
     /// Each manager found, with its absolute path.
     pub(super) managers: Vec<(PackageManager, String)>,
-    pub(super) homebrew: bool,
+    /// Homebrew, when `brew` was found.
+    pub(super) brew: Option<Homebrew>,
     pub(super) sudo: Sudo,
     pub(super) tmux: Vec<TmuxCopy>,
 }
@@ -202,7 +220,9 @@ struct Draft {
     user: Option<String>,
     os: Option<Os>,
     managers: Vec<(PackageManager, String)>,
-    homebrew: bool,
+    brew: Option<String>,
+    /// What the read said of the Homebrew prefix: owned and writable by the account.
+    brew_prefix: Option<bool>,
     sudo: Option<Sudo>,
     tmux: Vec<TmuxCopy>,
 }
@@ -226,7 +246,10 @@ impl Draft {
             "manager" => {
                 let path = program_path(b)?;
                 if a == "brew" {
-                    self.homebrew = true;
+                    if self.brew.is_some() {
+                        return None;
+                    }
+                    self.brew = Some(path);
                 } else {
                     let manager = PackageManager::from_program(a)?;
                     if self.managers.iter().any(|(m, _)| *m == manager) {
@@ -234,6 +257,14 @@ impl Draft {
                     }
                     self.managers.push((manager, path));
                 }
+            }
+            "brewprefix" if self.brew_prefix.is_none() => {
+                program_path(a)?;
+                self.brew_prefix = Some(match b {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return None,
+                });
             }
             "sudo" if self.sudo.is_none() && b.is_empty() => {
                 self.sudo = Some(match a {
@@ -284,7 +315,10 @@ pub(super) fn parse(bytes: &[u8]) -> Option<HostFacts> {
         user: draft.user?,
         os: draft.os?,
         managers: draft.managers,
-        homebrew: draft.homebrew,
+        brew: draft.brew.map(|program| Homebrew {
+            program,
+            usable: draft.brew_prefix == Some(true),
+        }),
         sudo: draft.sudo?,
         tmux: draft.tmux,
     })
@@ -321,7 +355,9 @@ pub(super) fn decide(
         return Err(Refusal::AlreadyInstalled);
     }
     let (manager, path) = pick_manager(facts)?;
-    let privilege = if facts.uid == 0 {
+    let privilege = if manager == PackageManager::Brew {
+        Privilege::Owner
+    } else if facts.uid == 0 {
         Privilege::Root
     } else {
         match facts.sudo {
@@ -365,11 +401,15 @@ fn pick_manager(facts: &HostFacts) -> Result<(PackageManager, String), Refusal> 
             }
         }
         Os::FreeBsd => find(PackageManager::Pkg).ok_or(Refusal::NoMethod),
-        Os::Darwin => match (find(PackageManager::Port), facts.homebrew) {
-            (Some(_), true) => Err(Refusal::AmbiguousManager),
-            (Some(port), false) => Ok(port),
-            (None, true) => Err(Refusal::HomebrewNotOffered),
-            (None, false) => Err(Refusal::NoMethod),
+        Os::Darwin => match (find(PackageManager::Port), &facts.brew) {
+            (Some(_), Some(_)) => Err(Refusal::AmbiguousManager),
+            (Some(port), None) => Ok(port),
+            // Homebrew is run by the owner of its prefix and never as root.
+            (None, Some(brew)) if brew.usable && facts.uid != 0 => {
+                Ok((PackageManager::Brew, brew.program.clone()))
+            }
+            (None, Some(_)) => Err(Refusal::NoUsableHomebrew),
+            (None, None) => Err(Refusal::NoMethod),
         },
         Os::Other => Err(Refusal::NoMethod),
     }
@@ -380,6 +420,98 @@ pub(super) fn manual_for(facts: &HostFacts) -> Option<&'static str> {
     pick_manager(facts)
         .ok()
         .map(|(manager, _)| manager.manual())
+}
+
+/// What Homebrew's dry run said it would do.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DryRun {
+    /// The formulae it would install, sorted.
+    Install(Vec<String>),
+    /// It would also upgrade, reinstall or otherwise touch something.
+    Other,
+    /// Not output this reader knows: no list, a name that is not a formula, a count that does
+    /// not match.
+    Unreadable,
+}
+
+fn formula_name(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= 128
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'+' | b'-'))
+}
+
+/// Reads `brew install --dry-run`: one header, `==> Would install N formulae:`, then the names.
+/// Any other `==> Would` header means the install would change more than it installs.
+pub(super) fn parse_dry_run(bytes: &[u8]) -> DryRun {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return DryRun::Unreadable;
+    };
+    let mut names: Option<Vec<String>> = None;
+    let mut declared = 0usize;
+    let mut reading = false;
+    for line in text.lines().map(str::trim_end) {
+        if let Some(rest) = line.strip_prefix("==> Would ") {
+            let Some(count) = rest
+                .strip_prefix("install ")
+                .and_then(|r| r.split_once(' '))
+                .filter(|(_, tail)| tail.starts_with("formula") && tail.ends_with(':'))
+                .and_then(|(n, _)| n.parse::<usize>().ok())
+            else {
+                return DryRun::Other;
+            };
+            if names.is_some() {
+                return DryRun::Other;
+            }
+            names = Some(Vec::new());
+            declared = count;
+            reading = true;
+        } else if line.starts_with("==>") || line.starts_with("Warning") {
+            reading = false;
+        } else if reading && !line.is_empty() {
+            let Some(list) = names.as_mut() else {
+                return DryRun::Unreadable;
+            };
+            for word in line.split_whitespace() {
+                if !formula_name(word) {
+                    return DryRun::Unreadable;
+                }
+                list.push(word.to_owned());
+            }
+        }
+    }
+    match names {
+        Some(mut list) if list.len() == declared && !list.is_empty() => {
+            list.sort();
+            list.dedup();
+            DryRun::Install(list)
+        }
+        _ => DryRun::Unreadable,
+    }
+}
+
+/// The names `brew list --formula` printed, or `None` when a line is not a name.
+pub(super) fn parse_installed(bytes: &[u8]) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut names = Vec::new();
+    for word in text.split_whitespace() {
+        if !formula_name(word) {
+            return None;
+        }
+        names.push(word.to_owned());
+    }
+    Some(names)
+}
+
+/// Whether the dry run's list is a scope ADR 0043 allows: tmux, and only formulae that are not
+/// installed yet. An installed formula in the list is an installed dependency or a dependent
+/// that Homebrew would change.
+pub(super) fn scope_allowed(list: &[String], installed: &[String]) -> bool {
+    list.iter().any(|f| f == "tmux")
+        && list
+            .iter()
+            .all(|f| f == "tmux" || !installed.iter().any(|i| i == f))
 }
 
 /// The read-only check that no package manager is running, used to confirm that a stopped
@@ -452,7 +584,7 @@ mod tests {
                 .iter()
                 .map(|(m, p)| (*m, (*p).to_owned()))
                 .collect(),
-            homebrew: false,
+            brew: None,
             sudo,
             tmux: Vec::new(),
         }
@@ -494,7 +626,13 @@ mod tests {
             parsed.managers,
             [(PackageManager::Apt, "/usr/bin/apt-get".to_owned())]
         );
-        assert!(parsed.homebrew);
+        assert_eq!(
+            parsed.brew,
+            Some(Homebrew {
+                program: "/home/linuxbrew/.linuxbrew/bin/brew".into(),
+                usable: false
+            })
+        );
         assert_eq!(parsed.sudo, Sudo::Passwordless);
         assert_eq!(
             parsed.tmux,
@@ -620,19 +758,75 @@ mod tests {
     }
 
     #[test]
-    fn homebrew_is_refused_and_never_chosen_next_to_macports() {
+    fn homebrew_is_chosen_as_the_prefix_owner_and_never_next_to_macports_or_as_root() {
+        let brew = |usable| {
+            Some(Homebrew {
+                program: "/opt/homebrew/bin/brew".into(),
+                usable,
+            })
+        };
         let mut host = facts(Os::Darwin, 501, Sudo::NeedsPassword, &[]);
-        host.homebrew = true;
+        host.brew = brew(true);
+        // The owner of the prefix, no root, no sudo: the install of the ADR.
+        assert_eq!(
+            decide(&host, InstallRuntime::Tmux, false).unwrap(),
+            (
+                PackageManager::Brew,
+                "/opt/homebrew/bin/brew".to_owned(),
+                Privilege::Owner
+            )
+        );
+        // A prefix the account does not own or cannot write, and root: no usable Homebrew.
+        host.brew = brew(false);
         assert_eq!(
             decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
-            Refusal::HomebrewNotOffered
+            Refusal::NoUsableHomebrew
         );
+        host.brew = brew(true);
+        host.uid = 0;
+        assert_eq!(
+            decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
+            Refusal::NoUsableHomebrew
+        );
+        host.uid = 501;
         host.managers
             .push((PackageManager::Port, "/opt/local/bin/port".into()));
         assert_eq!(
             decide(&host, InstallRuntime::Tmux, false).unwrap_err(),
             Refusal::AmbiguousManager
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_read_says_whether_the_account_owns_and_can_write_the_homebrew_prefix() {
+        for (owned, want) in [(true, true), (false, false)] {
+            let b = Sandbox::new(&format!("brew-{owned}"));
+            let prefix = b.dir.join("prefix");
+            std::fs::create_dir_all(&prefix).unwrap();
+            if !owned {
+                // Not writable: the account cannot install there.
+                std::fs::set_permissions(
+                    &prefix,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o555),
+                )
+                .unwrap();
+            }
+            b.stub(
+                "brew",
+                &format!("case \"$1\" in --prefix) echo {};; esac", prefix.display()),
+            );
+            let output = b.run(&script());
+            let facts = parse(output.as_bytes()).unwrap_or_else(|| panic!("{output:?}"));
+            let brew = facts.brew.expect("brew was found");
+            assert!(brew.program.ends_with("/bin/brew"));
+            // A directory made read-only is still writable to root, so the check follows `-w`.
+            let root = b.run("id -u").trim() == "0";
+            assert_eq!(brew.usable, want || (root && owned != want), "{owned}");
+            // Restore for cleanup.
+            std::fs::set_permissions(&prefix, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        }
     }
 
     #[test]
@@ -1025,7 +1219,12 @@ mod tests {
                 assert_eq!(b.run(&idle_script(true)).trim(), want, "{kind} root {want}");
             }
             // An installer that ran as the account: the account's own processes are in view.
-            for (name, want) in [("sh", "idle"), ("brew", "idle"), ("apk", "busy")] {
+            for (name, want) in [
+                ("sh", "idle"),
+                ("make", "idle"),
+                ("brew", "busy"),
+                ("apk", "busy"),
+            ] {
                 let b = Sandbox::new(&format!("ps-{kind}-own-{name}"));
                 let me = account(&b);
                 ps_stub(

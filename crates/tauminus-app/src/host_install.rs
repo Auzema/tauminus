@@ -60,6 +60,9 @@ pub const GUARD_TIMEOUT: Duration = Duration::from_secs(5);
 pub const UNCONFIRMED_NOTE: &str = "Tauminus could not confirm that the installer stopped. This host stays locked for installs until it is confirmed gone or Tauminus restarts.";
 /// Added to what the dialog says changes when a packaged tmux is already on the host.
 const REPAIR_NOTE: &str = "A packaged tmux is already on this host and this app has not checked it. The same command completes a package that an earlier install left half done.";
+/// What the dialog says of a Homebrew install besides the list: ADR 0043 asks that the person
+/// confirms this scope, and that the possible compile is stated.
+const BREW_NOTE: &str = "Homebrew may compile a formula from source when no bottle exists for this macOS. A compile runs the formula's build steps and can pass the 10 minute deadline. Confirming approves this list.";
 /// The read-only probe of the host.
 const FACTS_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -198,6 +201,8 @@ struct InstallPlan {
     digest: String,
     guard: GuardRead,
     inventory_rev: String,
+    /// Homebrew's approved scope: the formulae its dry run lists, sorted. Empty for the others.
+    scope: Vec<String>,
     binding: Binding,
     built_ms: u64,
 }
@@ -214,6 +219,7 @@ struct Assessment {
     digest: String,
     guard: GuardRead,
     inventory_rev: String,
+    scope: Vec<String>,
 }
 
 struct Slot {
@@ -418,6 +424,11 @@ impl HostInstalls {
             return Err(Refusal::NeedsCheck.into());
         }
         let steps = tmux_steps(manager, &program, privilege == Privilege::Sudo);
+        let scope = if manager == PackageManager::Brew {
+            self.read_scope(host, lease, &program).await?
+        } else {
+            Vec::new()
+        };
         // The guard is read last, after every await of this read, so the plan and the claim
         // hold the policy of the latest moment this function knows. It is read again just
         // before each command is sent (`run::gate`).
@@ -432,7 +443,60 @@ impl HostInstalls {
             steps,
             guard,
             inventory_rev: inventory_revision(&inventory),
+            scope,
         })
+    }
+
+    /// Runs one read-only step for the plan and returns its whole output.
+    async fn read_step(
+        &self,
+        host: &HostRef,
+        lease: &InstallLease,
+        step: &Step,
+    ) -> Result<Vec<u8>, Refusal> {
+        let call = request(step, FACTS_TIMEOUT);
+        let output = match tokio::time::timeout(FACTS_TIMEOUT, lease.exec.run(host, call)).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(ExecError::Unreachable(_))) | Err(_) => return Err(Refusal::NoLiveLink),
+            Ok(Err(_)) => return Err(Refusal::ProbeFailed),
+        };
+        if output.truncated || output.code != Some(0) {
+            return Err(Refusal::ProbeFailed);
+        }
+        Ok(output.stdout)
+    }
+
+    /// Homebrew's scope (ADR 0043): its dry run, read while the plan is built. Only tmux and the
+    /// formulae it still misses are allowed. A list with an installed formula, or a dry run that
+    /// would upgrade or reinstall anything, refuses the plan.
+    async fn read_scope(
+        &self,
+        host: &HostRef,
+        lease: &InstallLease,
+        program: &str,
+    ) -> Result<Vec<String>, Refused> {
+        let dry = self
+            .read_step(host, lease, &commands::brew_dry_run(program))
+            .await?;
+        let installed = self
+            .read_step(host, lease, &commands::brew_installed(program))
+            .await?;
+        let too_wide = || Refused {
+            refusal: Refusal::HomebrewScope,
+            manual: Some(PackageManager::Brew.manual().to_owned()),
+        };
+        match facts::parse_dry_run(&dry) {
+            facts::DryRun::Other => Err(too_wide()),
+            facts::DryRun::Unreadable => Err(Refusal::ProbeFailed.into()),
+            facts::DryRun::Install(list) => {
+                let installed = facts::parse_installed(&installed).ok_or(Refusal::ProbeFailed)?;
+                if facts::scope_allowed(&list, &installed) {
+                    Ok(list)
+                } else {
+                    Err(too_wide())
+                }
+            }
+        }
     }
 
     /// The guard as it is now. A guard that fails or does not answer in time denies.
@@ -490,6 +554,7 @@ impl HostInstalls {
             digest: assessed.digest,
             guard: assessed.guard,
             inventory_rev: assessed.inventory_rev,
+            scope: assessed.scope,
             binding: lease.binding.clone(),
             built_ms: self.clock.unix_ms(),
         };
@@ -661,6 +726,8 @@ fn differs(plan: &InstallPlan, now: &Assessment) -> Option<Difference> {
         Some(Difference::Inventory)
     } else if plan.manager != now.manager {
         Some(Difference::Manager)
+    } else if plan.scope != now.scope {
+        Some(Difference::Scope)
     } else if plan.digest != now.digest || plan.steps != now.steps {
         Some(Difference::Commands)
     } else if plan.repair != now.repair {
@@ -691,10 +758,19 @@ fn plan_view(plan: &InstallPlan) -> PlanView {
         runtime: plan.runtime,
         account,
         permission,
-        changes: if plan.repair {
-            format!("{} {REPAIR_NOTE}", plan.manager.changes())
-        } else {
-            plan.manager.changes().to_owned()
+        changes: {
+            let mut changes = plan.manager.changes().to_owned();
+            if plan.manager == PackageManager::Brew {
+                let _ = write!(
+                    changes,
+                    " Homebrew would install: {}. {BREW_NOTE}",
+                    plan.scope.join(", ")
+                );
+            }
+            if plan.repair {
+                let _ = write!(changes, " {REPAIR_NOTE}");
+            }
+            changes
         },
         commands: plan.steps.iter().map(display).collect(),
         confirm_name: plan.guard.confirm_name.clone(),

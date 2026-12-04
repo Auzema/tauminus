@@ -63,11 +63,13 @@ pub enum PackageManager {
     Pacman,
     Pkg,
     Port,
+    /// Homebrew: run by the owner of its prefix, never as root.
+    Brew,
 }
 
 impl PackageManager {
     /// Every manager, in the order the probe looks for them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Apt,
         Self::Dnf,
         Self::Yum,
@@ -76,6 +78,7 @@ impl PackageManager {
         Self::Pacman,
         Self::Pkg,
         Self::Port,
+        Self::Brew,
     ];
 
     /// The program name looked up on the host.
@@ -90,6 +93,7 @@ impl PackageManager {
             Self::Pacman => "pacman",
             Self::Pkg => "pkg",
             Self::Port => "port",
+            Self::Brew => "brew",
         }
     }
 
@@ -114,6 +118,9 @@ impl PackageManager {
             | Self::Port => {
                 "Installs tmux and the dependencies the package manager resolves for it."
             }
+            Self::Brew => {
+                "Installs tmux and the formulae it needs that are not installed yet, as the owner of the Homebrew prefix."
+            }
         }
     }
 
@@ -130,6 +137,7 @@ impl PackageManager {
             Self::Pacman => "sudo pacman -S tmux",
             Self::Pkg => "sudo pkg install tmux",
             Self::Port => "sudo port install tmux",
+            Self::Brew => "brew install tmux",
         }
     }
 }
@@ -158,8 +166,10 @@ pub enum Refusal {
     NoMethod,
     /// More than one Linux package manager is present: which one owns the system is unknown.
     AmbiguousManager,
-    /// Homebrew is the only manager on this macOS host. Its scope check is not built yet.
-    HomebrewNotOffered,
+    /// Homebrew is absent, its prefix is not writable by the account, or the account is root.
+    NoUsableHomebrew,
+    /// The dry run of Homebrew lists a formula other than tmux and the ones it still misses.
+    HomebrewScope,
     /// Herdr Core has no package-manager source.
     HerdrUnsupported,
     /// Not root, and `sudo -n` does not run without a password.
@@ -202,7 +212,8 @@ impl Refusal {
         match self {
             Self::NoMethod => "no-method",
             Self::AmbiguousManager => "ambiguous-manager",
-            Self::HomebrewNotOffered => "homebrew-not-offered",
+            Self::NoUsableHomebrew => "no-usable-homebrew",
+            Self::HomebrewScope => "homebrew-scope",
             Self::HerdrUnsupported => "herdr-unsupported",
             Self::NeedsRoot => "needs-root",
             Self::ManagedOutside => "managed-outside",
@@ -230,7 +241,10 @@ impl Refusal {
             Self::AmbiguousManager => {
                 "More than one package manager is present, so Tauminus cannot tell which one owns this system."
             }
-            Self::HomebrewNotOffered => "Installs through Homebrew are not offered yet.",
+            Self::NoUsableHomebrew => {
+                "Homebrew is not usable here: it is missing, its prefix is not writable by this account, or the account is root."
+            }
+            Self::HomebrewScope => "Homebrew would change other packages.",
             Self::HerdrUnsupported => "Herdr Core has no package-manager source to install from.",
             Self::NeedsRoot => {
                 "Installing needs root, and sudo asks for a password. Run the command in a terminal tab."
@@ -264,7 +278,8 @@ impl Refusal {
             self,
             Self::NoMethod
                 | Self::AmbiguousManager
-                | Self::HomebrewNotOffered
+                | Self::NoUsableHomebrew
+                | Self::HomebrewScope
                 | Self::HerdrUnsupported
                 | Self::NeedsRoot
                 | Self::ManagedOutside
@@ -281,6 +296,8 @@ pub enum Difference {
     Manager,
     Commands,
     Binding,
+    /// The formulae Homebrew would install are not the ones the plan was approved for.
+    Scope,
     Expired,
     /// The link was gone when the claim looked.
     Link,
@@ -298,6 +315,7 @@ impl Difference {
             Self::Manager => "The package manager changed.",
             Self::Commands => "The commands changed.",
             Self::Binding => "The saved host now points elsewhere.",
+            Self::Scope => "The formulae Homebrew would install changed since this plan was built.",
             Self::Expired => "The plan is older than 5 minutes.",
             Self::Link => "The host is no longer connected.",
             Self::Host => "The host changed since this plan was built.",
