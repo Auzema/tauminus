@@ -259,3 +259,39 @@ async fn a_legacy_inventory_with_the_most_affected_hosts_fits_the_setting_limit(
         Some(text.as_str())
     );
 }
+
+#[tokio::test]
+async fn the_report_is_let_go_only_after_a_read_whose_durability_check_passed() {
+    use tauminus_app::ports::HostStore as _;
+    let folder = Folder::new();
+    std::fs::write(folder.0.join("hosts.json"), OLD_HOSTS).unwrap();
+    let sidecar = folder.0.join("hosts.json.tmux-notice.json");
+    let state = MemoryStateStore::new();
+    let (store, pending, inventory, version) = start(&folder).await;
+    let held = pending.peek();
+    // A host edit saves the current format: the sidecar now holds the report.
+    store.save(&inventory, version).await.unwrap();
+    assert!(sidecar.is_file());
+
+    // The row is written but the disk cannot make it durable. The first read
+    // fails; so does every later one, now that the row exists.
+    state.fail_make_durable(true);
+    for read_number in 1..=3 {
+        assert!(
+            read(&state, &inventory, &pending).await.is_err(),
+            "read {read_number}"
+        );
+        assert_eq!(pending.peek(), held, "read {read_number}");
+        assert!(sidecar.is_file(), "read {read_number}");
+    }
+    // The disk works: the next read passes the check and releases the report
+    // once, with the sidecar.
+    state.fail_make_durable(false);
+    let text = read(&state, &inventory, &pending).await.unwrap();
+    assert!(text.is_some_and(|t| t.contains("(session ops)")));
+    assert_eq!(pending.peek(), Vec::<TmuxLeftover>::new());
+    assert!(!sidecar.exists());
+    // Reading again changes nothing.
+    assert!(read(&state, &inventory, &pending).await.unwrap().is_some());
+    assert!(!sidecar.exists());
+}

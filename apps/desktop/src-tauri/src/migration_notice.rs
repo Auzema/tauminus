@@ -228,7 +228,10 @@ async fn show(
     let row = match existing.as_deref().map(serde_json::from_str::<Row>) {
         Some(Ok(row)) => row,
         // A row this build cannot read is left as it is.
-        Some(Err(_)) => return Ok(None),
+        Some(Err(_)) => {
+            store.make_durable().await.map_err(failed)?;
+            return Ok(None);
+        }
         None if reported.is_empty() => return Ok(None),
         None => {
             let (items, more) = items_of(reported);
@@ -242,11 +245,13 @@ async fn show(
                 .put_setting(ROW.to_owned(), encode(&row))
                 .await
                 .map_err(failed)?;
-            // The only other copy of what an old file held goes after this.
-            store.make_durable().await.map_err(failed)?;
             row
         }
     };
+    // The only other copy of what an old file held goes after this, so the
+    // check runs on every read until it passes, not only on the read that
+    // wrote the row: a write that was not made durable leaves the row behind.
+    store.make_durable().await.map_err(failed)?;
     if row.state != RowState::Pending || row.v != 1 {
         return Ok(None);
     }
@@ -280,8 +285,17 @@ pub(crate) async fn migration_notice_get(
 ) -> Result<Option<String>, CommandError> {
     let store = store_of(&state)?;
     let inventory = hosts.book()?.snapshot().await;
-    let text = show(store, &inventory, pending.peek()).await?;
-    // The row holds the report durably: only now is it let go.
+    read(store, &inventory, &pending).await
+}
+
+/// One read: the notice, and the report let go once the row holds it
+/// durably, which `show` has checked when it returns. O(items).
+async fn read(
+    store: &dyn StateStore,
+    inventory: &Inventory,
+    pending: &Pending,
+) -> Result<Option<String>, CommandError> {
+    let text = show(store, inventory, pending.peek()).await?;
     pending.stored();
     Ok(text)
 }
