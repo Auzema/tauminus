@@ -208,6 +208,7 @@ impl HostInstalls {
             record: own.clone(),
             handoff: None,
             closing: false,
+            acked: None,
         });
         Some(row(
             own,

@@ -196,6 +196,7 @@ impl HostInstalls {
             // with its own row, whose close is queued, and this run carries nothing.
             Some(entry) if entry.closing => {
                 entry.handoff = None;
+                entry.acked = Some(record.clone());
                 record.inherits_since_ms = None;
             }
             Some(entry) => {
@@ -212,6 +213,22 @@ impl HostInstalls {
         true
     }
 
+    /// Where an interruption's entry lives, as a function of its two in-flight writes:
+    ///
+    /// | handoff (retry's first write) | close (a check resolved it) | entry |
+    /// |---|---|---|
+    /// | none | acknowledged | gone |
+    /// | none | refused | the original row |
+    /// | in flight | acknowledged | gone, and the retry's row says it carries nothing |
+    /// | in flight | refused | the original row (the retry's write is dropped if it failed) |
+    /// | acknowledged before the close began | acknowledged | gone |
+    /// | acknowledged before the close began | refused | the retry's row |
+    /// | acknowledged while the close is in flight | acknowledged | gone |
+    /// | acknowledged while the close is in flight | refused | the retry's row |
+    /// | refused | either | the original row |
+    ///
+    /// An entry is never left under a row that is already ended.
+    ///
     /// Ends every interruption that `inventory`, stored by a check that began at `started`,
     /// resolves: on the binding it was read on, after the installer was confirmed gone. Each entry
     /// leaves the slot in the same step that queues the write of its row, so a write decided
@@ -304,7 +321,17 @@ impl HostInstalls {
                 }
             } else {
                 slot.pending[at].closing = false;
-                if let Some(record) = slot.record.as_mut().filter(|r| r.id == run) {
+                // The close failed. The entry goes under the row that carries the interruption
+                // now: the retry's when its handoff was acknowledged (the older row is already
+                // ended), else the entry's own.
+                let carrier = slot.pending[at].acked.take();
+                if let Some(retry) = carrier {
+                    slot.pending[at].run.clone_from(&retry.id);
+                    slot.pending[at].record = retry.clone();
+                    if let Some(record) = slot.record.as_mut().filter(|r| r.id == retry.id) {
+                        record.inherits_since_ms = Some(since_ms);
+                    }
+                } else if let Some(record) = slot.record.as_mut().filter(|r| r.id == run) {
                     record.inherits_since_ms = Some(since_ms);
                 }
             }
@@ -394,6 +421,7 @@ impl HostInstalls {
                 record: shown,
                 handoff: None,
                 closing: false,
+                acked: None,
             });
         }
         slot.phase = Phase::Unconfirmed {
@@ -418,6 +446,7 @@ impl HostInstalls {
                 record: record.clone(),
                 handoff: None,
                 closing: false,
+                acked: None,
             });
         }
         slot.step = None;
@@ -463,6 +492,7 @@ impl HostInstalls {
             record,
             handoff: None,
             closing: false,
+            acked: None,
         });
     }
 

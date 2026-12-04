@@ -1198,3 +1198,61 @@ fn a_refused_close_is_retried_by_the_next_qualifying_check_in_every_named_order(
     ];
     run_all(named);
 }
+
+/// An interruption is waiting for a check and a check is sampling. The retry's first write (the
+/// handoff), the close the check makes, the end of the retry and a restart, with a refusal at
+/// each place the store can refuse, in every order up to four events: an unresolved interruption
+/// is never lost through the restart, and a resolved one never returns.
+#[test]
+fn every_order_of_handoff_close_and_end_with_refusals_keeps_the_invariants() {
+    use Ev::{
+        CheckComplete, CheckStart, ClaimSlow, CloseFailsOnce, CloseFailsTwice, FailedFinish,
+        Finish, Restart, StoreFailsNext, StoreFailsSecond,
+    };
+    let pool = [
+        ClaimSlow,
+        CheckComplete,
+        FailedFinish,
+        Finish,
+        Restart,
+        StoreFailsNext,
+        StoreFailsSecond,
+        CloseFailsOnce,
+        CloseFailsTwice,
+    ];
+    let prefix = [Ev::Claim, Ev::Cancel, Ev::ConfirmStop, CheckStart];
+    let mut all: Vec<Vec<Ev>> = Vec::new();
+    let mut layer: Vec<Vec<Ev>> = vec![prefix.to_vec()];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for base in &layer {
+            for ev in pool {
+                let mut extended = base.clone();
+                extended.push(ev);
+                next.push(extended);
+            }
+        }
+        all.extend(next.iter().cloned());
+        layer = next;
+    }
+    run_all(all);
+}
+
+/// The handoff commits, the close the check makes is refused, and the retry then fails: the row
+/// that carries the interruption is the retry's, and it must stay open through a restart.
+#[test]
+fn a_refused_close_after_the_handoff_keeps_the_interruption_on_the_retry_row() {
+    use Ev::{
+        Cancel, CheckStart, Claim, ClaimSlow, CloseFailsOnce, ConfirmStop, FailedFinish, Restart,
+    };
+    run_all(vec![vec![
+        Claim,
+        Cancel,
+        ConfirmStop,
+        CheckStart,
+        CloseFailsOnce,
+        ClaimSlow,
+        FailedFinish,
+        Restart,
+    ]]);
+}

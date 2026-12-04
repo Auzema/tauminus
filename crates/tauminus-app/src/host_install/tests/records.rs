@@ -1409,3 +1409,51 @@ async fn the_stop_probe_fits_its_limit_after_a_lost_link_and_again_after_a_resta
     settle().await;
     assert_eq!(after.status(&r.web).phase, PhaseName::Ended);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_close_after_the_handoff_keeps_the_warning_on_the_retry_row_through_a_restart() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    awaiting_a_check(&r).await;
+    r.installs.dismiss(&r.web).unwrap();
+    let plan = r.plan().await.unwrap();
+    // The retry's first write is in flight, and a check that began after the installer was gone
+    // closes the interruption meanwhile. The handoff commits and the close is refused.
+    r.runs.hold_batches.store(true, Ordering::SeqCst);
+    r.runs.fail_closes.store(1, Ordering::SeqCst);
+    r.host.on_step(|_| Reply::Exit(1, "boom\n"));
+    let installs = Arc::clone(&r.installs);
+    let events = Arc::clone(&r.events);
+    let web = r.web.clone();
+    let id = plan.id.clone();
+    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    settle().await;
+    let preflight = Arc::clone(&r.preflight);
+    let host = Arc::clone(&r.host);
+    let web = r.web.clone();
+    let check = tokio::spawn(async move {
+        preflight
+            .run_with(&web, OsFamily::Posix, 9, Some("b1".into()), &*host)
+            .await
+            .unwrap();
+    });
+    settle().await;
+    r.runs.hold_batches.store(false, Ordering::SeqCst);
+    r.runs.release_batch.notify_one();
+    // The retry then fails: its own end must not end the only row that carries the warning.
+    run.await.unwrap().unwrap();
+    check.await.unwrap();
+    settle().await;
+    let status = r.installs.status_now(&r.web).await;
+    assert!(status.unknown_since_ms.is_some(), "{status:?}");
+    // The durable record agrees: a restart still shows the interruption.
+    let after = restarted(&r);
+    after.recover().await;
+    assert!(after.status(&r.web).unknown_since_ms.is_some());
+    let open: Vec<_> = r
+        .runs
+        .rows()
+        .into_iter()
+        .filter(|row| row.phase != RunPhase::Ended)
+        .collect();
+    assert_eq!(open.len(), 1, "{open:?}");
+}

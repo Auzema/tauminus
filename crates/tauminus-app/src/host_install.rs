@@ -306,6 +306,10 @@ struct Pending {
     /// host stays unknown, until the store acknowledges the close: a refused close puts it back
     /// to waiting, and the next qualifying check closes it again.
     closing: bool,
+    /// The retry whose handoff the store acknowledged while this entry was being closed. The
+    /// interruption is then carried by that retry's row, since the older row is already ended: a
+    /// refused close puts the entry under it.
+    acked: Option<RunRecord>,
 }
 
 impl Slot {
