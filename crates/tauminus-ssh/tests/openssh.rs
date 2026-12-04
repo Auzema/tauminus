@@ -2230,6 +2230,7 @@ impl AttachRig {
                 NoTopology,
                 Collect::default(),
                 &self.access,
+                &tauminus_app::CreateProgress::default(),
             )
             .await
     }
