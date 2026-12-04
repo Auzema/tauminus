@@ -657,6 +657,7 @@ export const commands = {
 	settingsSettled: () => typedError<SettledView, CommandError>(__TAURI_INVOKE("settings_settled")),
 	/**  Resolves only effective connection metadata; never reads credentials or opens a link. */
 	inspectorContext: (projectId: string) => typedError<string, CommandError>(__TAURI_INVOKE("inspector_context", { projectId })),
+	inspectorMutate: (projectId: string, scope: InspectorReadScope, action: InspectorAction) => typedError<number, CommandError>(__TAURI_INVOKE("inspector_mutate", { projectId, scope, action })),
 	inspectorRead: (projectId: string, scope: InspectorReadScope, path: string, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("inspector_read", { projectId, scope, path, onData })),
 	inspectorReadRange: (projectId: string, scope: InspectorReadScope, path: string, range: InspectorRange, onData: Channel<ArrayBuffer>) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("inspector_read_range", { projectId, scope, path, range, onData })),
 	inspectorGitStatus: (projectId: string) => typedError<InspectorGitView, CommandError>(__TAURI_INVOKE("inspector_git_status", { projectId })),
@@ -1502,6 +1503,8 @@ export type ImportResult = {
 	skipped: SkippedHost[],
 	view: HostsView,
 };
+
+export type InspectorAction = { kind: "create"; path: string; entry: CreateKindSpec } | { kind: "rename"; from: string; to: string; replace: boolean } | { kind: "copy"; from: string; to: string; replace: boolean };
 
 export type InspectorGitView = {
 	skipped: number,

@@ -1791,3 +1791,50 @@ async fn publication_refuses_destination_changes_during_staging() {
         );
     }
 }
+
+#[tokio::test]
+async fn copy_tree_preserves_structure_and_counts_files() {
+    let (fs, state) = FakeFs::new();
+    state
+        .lock()
+        .unwrap()
+        .entries
+        .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+    let pf = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let scope = scope();
+    for path in ["src", "src/child", "src/empty"] {
+        pf.create(&scope, path, CreateKind::Dir).await.unwrap();
+    }
+    for path in ["src/a", "src/child/b"] {
+        pf.create(&scope, path, CreateKind::File).await.unwrap();
+    }
+    assert!(
+        pf.copy_tree(&scope, "src", "src/child/mirror", false)
+            .await
+            .is_err()
+    );
+    assert_eq!(pf.copy_tree(&scope, "src", "dst", false).await.unwrap(), 2);
+    assert_eq!(
+        pf.stat(&scope, "dst/empty").await.unwrap().kind,
+        EntryKind::Dir
+    );
+    assert_eq!(
+        pf.stat(&scope, "dst/child/b").await.unwrap().kind,
+        EntryKind::File
+    );
+    state.lock().unwrap().entries.insert(
+        "/srv/project/src/zz-special".into(),
+        (EntryKind::Other, Vec::new(), None),
+    );
+    let failure = pf
+        .copy_tree(&scope, "src", "partial", false)
+        .await
+        .unwrap_err();
+    assert!(failure.to_string().contains("copied 1 files to partial"));
+    assert!(failure.to_string().contains("src/zz-special"));
+    assert!(pf.stat(&scope, "partial/a").await.is_ok());
+    assert!(matches!(
+        pf.copy_tree(&scope, "src", "dst", true).await,
+        Err(ProjectFilesError::IsADirectory)
+    ));
+}

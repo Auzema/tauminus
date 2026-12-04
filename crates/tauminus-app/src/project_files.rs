@@ -740,6 +740,81 @@ impl ProjectFiles {
         Ok(FsEntry::from_remote(entry))
     }
 
+    /// Copies a file or a directory without merging existing directories. The
+    /// count includes only regular files successfully published. Refuse links
+    /// during traversal so directory links cannot introduce cycles.
+    pub async fn copy_tree(
+        &self,
+        scope: &ProjectScope,
+        from: &str,
+        to: &str,
+        replace: bool,
+    ) -> Result<u32, ProjectFilesError> {
+        let fs = self.open_root(scope).await?;
+        let source = confine_target(fs.as_ref(), &scope.root, from).await?;
+        let target = confine_target(fs.as_ref(), &scope.root, to).await?;
+        let source_path = parse_host_path(fs.family(), &source.full_path)?;
+        let target_path = parse_host_path(fs.family(), &target.full_path)?;
+        if target_path.within(&source_path) {
+            return Err(FsError::Unsupported("cannot copy into the source".into()).into());
+        }
+        let kind = fs.lstat(&source.full_path).await?.entry.kind;
+        if kind == EntryKind::File {
+            self.copy(scope, from, to, replace).await?;
+            return Ok(1);
+        }
+        if kind != EntryKind::Dir {
+            return Err(
+                FsError::Unsupported(format!("cannot copy link or special entry: {from}")).into(),
+            );
+        }
+        if replace && fs.lstat(&target.full_path).await.is_ok() {
+            return Err(ProjectFilesError::IsADirectory);
+        }
+        self.create(scope, to, CreateKind::Dir).await?;
+        let mut pending = vec![(from.to_owned(), to.to_owned())];
+        let mut copied = 0_u32;
+        // Once the destination exists, report partial progress. In particular a
+        // collision inside it must not be interpreted as a top-level conflict.
+        let walk: Result<(), ProjectFilesError> = async {
+            while let Some((src, dst)) = pending.pop() {
+                for child in self.list(scope, &src).await?.entries {
+                    validate_entry_name(&child.raw_name)?;
+                    let child_src = format!("{src}/{}", child.raw_name);
+                    let child_dst = format!("{dst}/{}", child.raw_name);
+                    let leaf = confine_target(fs.as_ref(), &scope.root, &child_src).await?;
+                    match fs.lstat(&leaf.full_path).await?.entry.kind {
+                        EntryKind::Dir => {
+                            self.create(scope, &child_dst, CreateKind::Dir).await?;
+                            pending.push((child_src, child_dst));
+                        }
+                        EntryKind::File => {
+                            self.copy(scope, &child_src, &child_dst, false).await?;
+                            copied = copied
+                                .checked_add(1)
+                                .ok_or_else(|| FsError::Io("file count overflow".into()))?;
+                        }
+                        _ => {
+                            return Err(FsError::Unsupported(format!(
+                                "cannot copy link or special entry: {child_src}"
+                            ))
+                            .into());
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = walk {
+            return Err(FsError::Io(format!(
+                "copied {copied} files to {to} before stopping: {error}"
+            ))
+            .into());
+        }
+        Ok(copied)
+    }
+
     /// Copies a regular file inside the project root by staging a 256 KiB
     /// chunked copy beside the destination and renaming into place (ADR 0041).
     pub async fn copy(

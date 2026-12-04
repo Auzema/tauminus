@@ -72,6 +72,7 @@ pub(crate) struct Sftp {
     closed_rx: watch::Receiver<bool>,
     posix_rename: bool,
     fsync: bool,
+    copy_data: bool,
     /// The read and write sizes the server allows, at most [`MAX_CHUNK`].
     read_len: u32,
     write_len: u32,
@@ -480,6 +481,7 @@ impl Sftp {
             closed_tx,
             closed_rx,
             posix_rename: has(POSIX_RENAME, "1"),
+            copy_data: has("copy-data", "1"),
             fsync: has(russh_sftp::extensions::FSYNC, "1"),
             read_len: read_len.max(MIN_CHUNK),
             write_len: write_len.max(MIN_CHUNK),

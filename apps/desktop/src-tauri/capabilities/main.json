@@ -186,6 +186,7 @@
     "allow-settings-import-legacy",
     "allow-settings-settled",
     "allow-inspector-context",
+    "allow-inspector-mutate",
     "allow-inspector-read",
     "allow-inspector-read-range",
     "allow-inspector-git-status",

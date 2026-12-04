@@ -134,6 +134,7 @@ fn saved_preview_commands_share_files_single_subsystem() {
         context: context.as_str().unwrap().into(),
     };
     tauri::async_runtime::block_on(async {
+        reject_stale_mutations(app.handle(), &scope).await;
         let (channel, bytes) = preview_bytes();
         let read = inspector_read(
             "work".into(),
@@ -176,4 +177,37 @@ fn saved_preview_commands_share_files_single_subsystem() {
     });
     assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
     assert_eq!(connector.logins.load(Ordering::SeqCst), 1);
+}
+
+async fn reject_stale_mutations<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    scope: &InspectorReadScope,
+) {
+    for stale in [
+        InspectorReadScope {
+            root: "/changed".into(),
+            ..scope.clone()
+        },
+        InspectorReadScope {
+            host: None,
+            ..scope.clone()
+        },
+        InspectorReadScope {
+            context: "obsolete".into(),
+            ..scope.clone()
+        },
+    ] {
+        let error = inspector_mutate(
+            "work".into(),
+            stale,
+            InspectorAction::Create {
+                path: "unintended".into(),
+                entry: fs::CreateKindSpec::File,
+            },
+            app.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("scope changed"));
+    }
 }

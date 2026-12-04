@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { commands, type BranchSnapshot, type InspectorReadScope } from "./bindings.ts";
+import {
+  commands,
+  type BranchSnapshot,
+  type InspectorAction,
+  type InspectorReadScope,
+} from "./bindings.ts";
 export type { BranchSnapshot, InspectorReadScope } from "./bindings.ts";
 import {
   createByteCollector,
@@ -16,6 +21,12 @@ export interface Change {
   readonly status: string;
 }
 export interface InspectorClient {
+  mutate(
+    this: void,
+    project: string,
+    scope: InspectorReadScope,
+    action: InspectorAction,
+  ): Promise<number>;
   context(this: void, project: string): Promise<string>;
   list(this: void, project: string, path: string): Promise<FsListingView>;
   read(this: void, project: string, path: string, scope: InspectorReadScope): Promise<FsReadResult>;
@@ -64,6 +75,7 @@ async function unwrap<T>(
 }
 
 export const tauriInspector: InspectorClient = {
+  mutate: (project, scope, action) => unwrap(commands.inspectorMutate(project, scope, action)),
   context: (project) => unwrap(commands.inspectorContext(project)),
   list: (project, path) => unwrap(commands.fsList(project, path, true)),
   read: async (project, path, scope) => {

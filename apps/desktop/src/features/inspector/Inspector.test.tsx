@@ -50,6 +50,7 @@ async function fixture() {
     context: async () => "test",
     list: vi.fn<InspectorClient["list"]>((p, path) => files.list(p, path)),
     read: vi.fn<InspectorClient["read"]>((p, path) => files.read(p, path)),
+    mutate: (p, scope, action) => files.mutate(p, scope, action),
     readRange: (p, path, offset, length) => files.readRange(p, path, offset, length),
     status: vi.fn<InspectorClient["status"]>(async () => ({
       branch: "main",
@@ -1439,3 +1440,228 @@ it.each(["denied", "offline"])(
     await view.unmount();
   },
 );
+
+it("renames with F2 and validates names next to the inline input", async () => {
+  const f = await fixture();
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await vi.waitFor(() => expect(row("README")).not.toBeNull());
+  row("README").focus();
+  await userEvent.keyboard("{ContextMenu}");
+  await expect.element(view.getByRole("menu", { name: "Actions for README" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+
+  await userEvent.keyboard("{F2}");
+  const input = view.getByRole("textbox", { name: "Rename" });
+  const invalid = async (value: string, reason: string) => {
+    await input.fill(value);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(view.getByRole("alert")).toHaveTextContent(reason);
+  };
+  await invalid("", "A name is required.");
+  await invalid("one/two", "The name contains forbidden characters.");
+  await invalid("src", "That name already exists.");
+  await input.fill("renamed.txt");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(row("renamed.txt")).not.toBeNull());
+  expect(row("README")).toBeNull();
+  row("renamed.txt").focus();
+  await userEvent.keyboard("{F2}{Escape}");
+  await expect.element(input).not.toBeInTheDocument();
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await view.getByRole("menuitem", { name: "New file", exact: true }).click();
+  await view.getByRole("textbox", { name: "Filter listed files" }).click();
+  await expect.element(view.getByRole("textbox", { name: "New file" })).not.toBeInTheDocument();
+});
+
+it.each([
+  ["Copy", "README", "README (2)", "README (3)"],
+  ["Move", "report.tar.gz", "report.tar (2).gz", "report.tar (3).gz"],
+  ["Copy", ".env", ".env (2)", ".env (3)"],
+] as const)(
+  "confirms the displayed %s destination for %s after every collision",
+  async (operation, raw, first, second) => {
+    const f = await fixture();
+    if (raw !== "README") await f.files.create("p", raw, "file");
+    await f.files.create("p", "src/" + raw, "file");
+    await f.files.create("p", "src/" + first.replace("(2)", "(1)"), "file");
+    const mutate = vi.spyOn(f.client, "mutate");
+    const view = await render(<Inspector {...f} project={project} visible />);
+    await vi.waitFor(() => expect(row("src")).not.toBeNull());
+    await userEvent.click(row("src"));
+    await view.getByRole("button", { name: "Show hidden" }).click();
+    await vi.waitFor(() => expect(row("src/" + raw)).not.toBeNull());
+    await userEvent.click(row(raw).querySelector("button")!);
+    await view.getByRole("menuitem", { name: operation, exact: true }).click();
+    const paste = async () => {
+      await view.getByRole("button", { name: "Actions for src", exact: true }).click();
+      await view
+        .getByRole("menuitem", { name: operation === "Move" ? "Move here" : "Paste", exact: true })
+        .click();
+      await view.getByRole("button", { name: "Keep both" }).click();
+    };
+    await paste();
+    await expect.element(view.getByText("To /work/src/" + first, { exact: true })).toBeVisible();
+    await view.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(mutate).not.toHaveBeenCalled();
+    await paste();
+    await f.files.create("p", "src/" + first, "file");
+    const displayed = () =>
+      view
+        .getByRole("region", { name: "Confirm file transfer" })
+        .element()
+        .querySelectorAll("p")[1]!
+        .textContent.replace("To /work/", "");
+    const tried = displayed();
+    await view.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect.element(view.getByText("To /work/src/" + second, { exact: true })).toBeVisible();
+    const kind = operation === "Move" ? "rename" : "copy";
+    expect(mutate.mock.calls.map((call) => call[2])).toEqual([
+      { kind, from: raw, to: tried, replace: false },
+    ]);
+    const confirmed = displayed();
+    await view.getByRole("button", { name: "Confirm", exact: true }).click();
+    await vi.waitFor(() => expect(row("src/" + second)).not.toBeNull());
+    expect(mutate.mock.calls[1]?.[2]).toEqual({ kind, from: raw, to: confirmed, replace: false });
+  },
+);
+
+it("reconciles folders after a host failure and displays its reason", async () => {
+  const f = await fixture();
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await vi.waitFor(() => expect(row("README")).not.toBeNull());
+  vi.spyOn(f.client, "mutate").mockImplementationOnce(async () => {
+    await f.files.create("p", "external", "file");
+    throw new SessionCommandError({ code: "not_allowed", message: "Host denied permission." });
+  });
+  row("README").focus();
+  await userEvent.keyboard("{F2}");
+  await view.getByRole("textbox", { name: "Rename" }).fill("renamed");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(view.getByRole("alert")).toHaveTextContent("Host denied permission.");
+  await vi.waitFor(() => expect(row("external")).not.toBeNull());
+  expect(row("README")).not.toBeNull();
+  expect(row("renamed")).toBeNull();
+});
+
+it("rejects external or cross-tree drag tokens before opening a confirmation", async () => {
+  const f = await fixture();
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await vi.waitFor(() => expect(row("README")).not.toBeNull());
+  const transfer = new DataTransfer();
+  transfer.setData("application/x-tauminus-inspector", "foreign");
+  row("src").dispatchEvent(
+    new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }),
+  );
+  expect(view.getByRole("region", { name: "Confirm file transfer" }).query()).toBeNull();
+  const local = new DataTransfer();
+  row("README").dispatchEvent(
+    new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: local }),
+  );
+  local.items.add(new File(["outside"], "other.txt"));
+  row("src").dispatchEvent(
+    new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: local }),
+  );
+  expect(view.getByRole("region", { name: "Confirm file transfer" }).query()).toBeNull();
+});
+
+const entry = (tree: string, path: string) =>
+  document.querySelector<HTMLElement>(`#${tree}-tree [data-file-path="${path}"]`)!;
+
+it("accepts a real drag in its source tree and refuses it on another host", async () => {
+  const a = await fixture();
+  const b = await fixture();
+  const mutateA = vi.spyOn(a.client, "mutate");
+  const mutateB = vi.spyOn(b.client, "mutate");
+  const view = await render(
+    <>
+      <div id="source-tree">
+        <Inspector {...a} project={project} visible />
+      </div>
+      <div id="other-tree">
+        <Inspector {...b} project={{ ...project, host: "another-host" }} visible />
+      </div>
+    </>,
+  );
+  await vi.waitFor(() => expect(entry("other", "src")).not.toBeNull());
+  const transfer = new DataTransfer();
+  const send = (target: HTMLElement, type: string) =>
+    target.dispatchEvent(
+      new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }),
+    );
+  send(entry("source", "README"), "dragstart");
+  expect(transfer.types).toContain("application/x-tauminus-inspector");
+  send(entry("other", "src"), "drop");
+  expect(view.getByRole("region", { name: "Confirm file transfer" }).query()).toBeNull();
+  send(entry("source", "src"), "drop");
+  await expect.element(view.getByRole("region", { name: "Confirm file transfer" })).toBeVisible();
+  expect(mutateA).not.toHaveBeenCalled();
+  expect(mutateB).not.toHaveBeenCalled();
+});
+
+it.each(["copy", "rename"] as const)(
+  "keeps delayed %s errors with the operation after filtering",
+  async (kind) => {
+    const f = await fixture();
+    const view = await render(<Inspector {...f} project={project} visible />);
+    await vi.waitFor(() => expect(row("README")).not.toBeNull());
+    let reject!: (error: Error) => void;
+    const mutate = vi.spyOn(f.client, "mutate").mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    );
+    if (kind === "copy") {
+      await view.getByRole("button", { name: "Actions for README" }).click();
+      await view.getByRole("menuitem", { name: "Copy", exact: true }).click();
+      await view.getByRole("button", { name: "Actions for src" }).click();
+      await view.getByRole("menuitem", { name: "Paste", exact: true }).click();
+      await view.getByRole("button", { name: "Confirm", exact: true }).click();
+    } else {
+      row("README").focus();
+      await userEvent.keyboard("{F2}");
+      await view.getByRole("textbox", { name: "Rename" }).fill("target");
+      await userEvent.keyboard("{Enter}");
+    }
+    await vi.waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+    await view.getByRole("button", { name: "Project folder actions" }).click();
+    await expect
+      .element(view.getByRole("menuitem", { name: /New folder/ }))
+      .toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    await view.getByRole("textbox", { name: "Filter listed files" }).fill("only-unrelated-paths");
+    reject(new Error("Host refused operation."));
+    await expect.element(view.getByRole("alert")).toHaveTextContent("Host refused operation.");
+    expect(document.querySelector('[aria-label="New folder"]')).toBeNull();
+    const owner = view
+      .getByRole("alert")
+      .element()
+      .closest('form, section[aria-label="Confirm file transfer"]');
+    expect(owner?.textContent).toContain("/work/README");
+    await view.rerender(<Inspector {...f} project={{ ...project, id: "other" }} visible />);
+    await expect.element(view.getByRole("alert")).not.toBeInTheDocument();
+  },
+);
+
+it("drops a numbered destination when the project host changes before confirmation", async () => {
+  const f = await fixture();
+  await f.files.create("p", "src/README", "file");
+  const mutate = vi.spyOn(f.client, "mutate");
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await vi.waitFor(() => expect(row("src")).not.toBeNull());
+  await userEvent.click(row("src"));
+  await vi.waitFor(() => expect(row("src/README")).not.toBeNull());
+  await userEvent.click(row("README").querySelector("button")!);
+  await view.getByRole("menuitem", { name: "Copy", exact: true }).click();
+  await view.getByRole("button", { name: "Actions for src", exact: true }).click();
+  await view.getByRole("menuitem", { name: "Paste", exact: true }).click();
+  await view.getByRole("button", { name: "Keep both" }).click();
+  await expect.element(view.getByText("To /work/src/README (1)", { exact: true })).toBeVisible();
+  await view.rerender(
+    <Inspector {...f} project={{ ...project, host: "different-host" }} visible />,
+  );
+  await expect
+    .element(view.getByRole("button", { name: "Confirm", exact: true }))
+    .not.toBeInTheDocument();
+  expect(mutate).not.toHaveBeenCalled();
+});

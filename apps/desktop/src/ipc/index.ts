@@ -564,6 +564,7 @@ export async function inspectorClient(): Promise<InspectorClient> {
   const branches = new Map<string, readonly string[]>();
   return {
     context: async (project) => project,
+    mutate: (p, scope, action) => files.mutate(p, scope, action),
     list: (project, path) => files.list(project, path),
     read: (project, path) => files.read(project, path),
     readRange: (project, path, offset, length) => files.readRange(project, path, offset, length),

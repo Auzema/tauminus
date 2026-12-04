@@ -68,6 +68,7 @@ export function fixture() {
       entry: entry("README"),
       reason: "binary" as const,
     })),
+    mutate: async () => 0,
     readRange: async () => ({
       entry: entry("large"),
       offset: 0,

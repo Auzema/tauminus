@@ -28,6 +28,7 @@ import {
   traversable,
   type Row,
 } from "./tree.ts";
+import { useFileActions } from "./file-actions.tsx";
 import "./inspector.css";
 
 export function Inspector({
@@ -141,7 +142,7 @@ function TreePane({
   const [selected, setSelected] = useState("");
   const [scroll, setScroll] = useState(0);
   const [menu, setMenu] = useState<
-    { row: Row; x: number; y: number; opener: HTMLElement } | undefined
+    { row?: Row; x: number; y: number; opener: HTMLElement } | undefined
   >();
   const [preview, setPreview] = useState<{ path: string; diff: boolean } | undefined>();
   const [path, setPath] = useState("");
@@ -194,6 +195,8 @@ function TreePane({
   useEffect(() => {
     if (visible && tab === "ports") void shell.forwards?.refresh();
   }, [visible, tab, shell]);
+  const fileActions = useFileActions(tree, host, (text) => shell.toast(text));
+  const metadata = rows.find((row) => row.path === selected)?.entry;
   // Filtering/collapse may remove the focused row. Keep roving focus on a visible ancestor.
   const focusPath = rows.some((r) => r.path === selected)
     ? selected
@@ -260,7 +263,10 @@ function TreePane({
     if (!row) return;
     const keys = ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End", "Enter"];
     if (keys.includes(event.key)) event.preventDefault();
-    if (event.key === "ArrowDown") focus(index + 1);
+    if (event.key === "F2") {
+      event.preventDefault();
+      fileActions.name("Rename", parentOf(row.path), row);
+    } else if (event.key === "ArrowDown") focus(index + 1);
     else if (event.key === "ArrowUp") focus(index - 1);
     else if (event.key === "Home") focus(0);
     else if (event.key === "End") focus(rows.length - 1);
@@ -361,6 +367,8 @@ function TreePane({
         ? { run: () => setPreview({ path: row.path, diff: true }) }
         : { reason: state.git === "ready" ? "No tracked change for this file." : state.gitReason }),
     },
+    "sep",
+    ...fileActions.actions(row.entry.kind === "dir" ? row.path : parentOf(row.path), row),
     "sep",
     { label: "Copy relative path", run: () => shell.copyText(row.path) },
     {
@@ -493,7 +501,21 @@ function TreePane({
           </div>
         ) : (
           <>
-            <div className="inspector-tools">
+            <div
+              className="inspector-tools"
+              onDragOver={fileActions.dragOver}
+              onDrop={(e) => fileActions.drop(e, "")}
+            >
+              <Button
+                size="sm"
+                aria-label="Project folder actions"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setMenu({ x: rect.left, y: rect.bottom, opener: e.currentTarget });
+                }}
+              >
+                Folder actions
+              </Button>
               <Button size="sm" onClick={() => void tree.refresh()}>
                 Refresh
               </Button>
@@ -541,6 +563,10 @@ function TreePane({
                 Open
               </Button>
             </form>
+            {fileActions.editAnchor &&
+              !rows.slice(start, end).some((row) => row.path === fileActions.editAnchor) &&
+              fileActions.editor}
+            {fileActions.confirmation}
             {errors.length > 0 && (
               <section className="inspector-errors" aria-label="Folder errors">
                 {errors.map(([failedPath, folder]) => (
@@ -576,6 +602,7 @@ function TreePane({
               aria-label={`Files in ${tree.project.name}`}
               onScroll={(e) => setScroll(e.currentTarget.scrollTop)}
             >
+              {fileActions.editAnchor === "" && fileActions.editor}
               {!rows.length && root?.state === "ready" && (
                 <p className="inspector-note">
                   {query ? "No listed file matches." : "Empty folder."}
@@ -598,6 +625,13 @@ function TreePane({
                         ? { position: "absolute", top: (start + offset) * 28, width: "100%" }
                         : {}),
                     }}
+                    draggable={fileActions.editAnchor !== row.path}
+                    onDragStart={(e) => fileActions.dragStart(e, row)}
+                    onDragEnd={fileActions.dragEnd}
+                    onDragOver={row.entry.kind === "dir" ? fileActions.dragOver : undefined}
+                    onDrop={
+                      row.entry.kind === "dir" ? (e) => fileActions.drop(e, row.path) : undefined
+                    }
                     onClick={() => open(row)}
                     onFocus={() => setSelected(row.path)}
                     onKeyDown={(e) => key(e, start + offset)}
@@ -630,10 +664,14 @@ function TreePane({
                     ) : (
                       <File />
                     )}
-                    <span className="inspector-name" title={row.entry.name}>
-                      {row.entry.name}
-                      {row.entry.kind === "link" ? " ↗" : ""}
-                    </span>
+                    {fileActions.editAnchor === row.path ? (
+                      fileActions.editor
+                    ) : (
+                      <span className="inspector-name" title={row.entry.name}>
+                        {row.entry.name}
+                        {row.entry.kind === "link" ? " ↗" : ""}
+                      </span>
+                    )}
                     {row.emptyLabel && <span>{row.emptyLabel}</span>}
                     {state.folders.get(parentOf(row.path))?.offline && (
                       <span aria-label="Cached offline listing">Cached</span>
@@ -663,6 +701,33 @@ function TreePane({
                 ))}
               </div>
             </div>
+            <div className="inspector-metadata" aria-label="Selected file information">
+              {metadata && (
+                <>
+                  <span>
+                    Size{" "}
+                    {metadata.kind !== "file"
+                      ? "unavailable"
+                      : tree.project.host && metadata.size === 0
+                        ? "0 B or unavailable"
+                        : metadata.size + " B"}
+                  </span>
+                  <span>
+                    Modified{" "}
+                    {metadata.modified === null
+                      ? "unavailable"
+                      : new Date(metadata.modified * 1000).toLocaleString()}
+                  </span>
+                  <span>
+                    Permissions{" "}
+                    {metadata.mode === null
+                      ? "unavailable"
+                      : (metadata.mode & 0o7777).toString(8).padStart(3, "0")}
+                  </span>
+                  <span>Owner {metadata.owner ?? metadata.uid ?? "unavailable"}</span>
+                </>
+              )}
+            </div>
             {[...state.folders].some(([, f]) => (f.more ?? 0) > 0) && (
               <p className="inspector-note">
                 Only the first 5,000 entries per folder are listed. Filter searches listed files.
@@ -673,10 +738,10 @@ function TreePane({
       </div>
       {menu && (
         <Menu
-          label={`Actions for ${menu.row.entry.name}`}
+          label={menu.row ? `Actions for ${menu.row.entry.name}` : "Project folder actions"}
           x={menu.x}
           y={menu.y}
-          items={actions(menu.row)}
+          items={menu.row ? actions(menu.row) : fileActions.actions("")}
           opener={menu.opener}
           onClose={(refocus) => {
             if (refocus) menu.opener.focus();

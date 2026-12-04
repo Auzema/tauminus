@@ -188,6 +188,7 @@ const COMMANDS: &[&str] = &[
     "settings_import_legacy",
     "settings_settled",
     "inspector_context",
+    "inspector_mutate",
     "inspector_read",
     "inspector_read_range",
     "inspector_git_status",

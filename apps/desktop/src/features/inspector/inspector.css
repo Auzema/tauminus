@@ -205,3 +205,46 @@ output.inspector-note {
 .inspector-errors + .inspector-tree {
   min-height: 56px;
 }
+
+.inspector-name-edit,
+.inspector-metadata {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.inspector-name-edit label,
+.inspector-metadata {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.inspector-name-edit input {
+  min-width: 0;
+  flex: 1;
+  padding: 2px 4px;
+  color: inherit;
+  border: 1px solid var(--color-line);
+}
+.inspector-name-edit [role="alert"] {
+  display: block;
+}
+
+.inspector-metadata {
+  flex: 0 0 26px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.inspector-row .inspector-name-edit {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+}
+.inspector-row .inspector-name-edit [role="alert"] {
+  position: absolute;
+  z-index: 1;
+  top: 100%;
+  background: var(--color-panel);
+  padding: 2px 6px;
+}
