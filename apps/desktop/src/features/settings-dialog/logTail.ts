@@ -36,12 +36,15 @@ export function tailBytes(text: string, limit: number): string {
  *
  * Complexity: `push` is O(length of the line) for its own byte count, plus O(1) amortised for
  * dropping, because every line enters once and leaves once and the head index moves instead of
- * shifting the array (it is compacted when more than half of it is dead). Memory is at most the
- * bound plus one line, in bytes of text, plus the array of line references.
+ * shifting the array. An evicted line is released at once (its slot becomes `undefined`) and the
+ * array is compacted when more than half of it is dead, so the text held is at most the bound plus
+ * one line whatever has streamed through, and only the array of references waits for compaction.
  */
 export class LogTail {
   readonly #limit: number;
-  #lines: string[] = [];
+  /** A dropped line leaves `undefined` here at once, so its text can be collected while the array
+   *  waits for its next compaction. */
+  #lines: (string | undefined)[] = [];
   #sizes: number[] = [];
   #head = 0;
   #bytes = 0;
@@ -62,6 +65,16 @@ export class LogTail {
 
   get size(): number {
     return this.#lines.length - this.#head;
+  }
+
+  /**
+   * UTF-8 bytes of the line text the object still references, counting the backing array and not
+   * only the kept lines: what is held in memory. O(retained lines); for tests and diagnostics.
+   */
+  retainedBytes(): number {
+    let bytes = 0;
+    for (const line of this.#lines) if (line !== undefined) bytes += utf8Bytes(line);
+    return bytes;
   }
 
   /** Marks the log as cut by something upstream (the backend's own tail). */
@@ -91,6 +104,8 @@ export class LogTail {
     this.#bytes += size + (this.size > 1 ? 1 : 0);
     while (this.#bytes > this.#limit && this.size > 1) {
       const dropped = this.#sizes[this.#head] ?? 0;
+      // Release the text now: a slot before the head is never read again.
+      this.#lines[this.#head] = undefined;
       this.#head += 1;
       this.#bytes -= dropped + 1;
       this.#cut = true;

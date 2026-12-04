@@ -65,6 +65,31 @@ describe("LogTail", () => {
     expect(tail.size).toBeLessThanOrEqual(10);
   });
 
+  it("releases evicted lines at once: the retained text stays within the bound, not the total", () => {
+    const tail = new LogTail();
+    // 400 distinct lines of 1000 four-byte characters are about 1.6 MB.
+    for (let i = 0; i < 400; i++) {
+      tail.push(String.fromCodePoint(0x1f600 + (i % 50)).repeat(1000) + String(i));
+    }
+    const oneLine = 4000 + 3;
+    expect(tail.bytes).toBeLessThanOrEqual(LOG_BYTES);
+    // What the object still references, evicted slots included, is the kept text and nothing more.
+    expect(tail.retainedBytes()).toBeLessThanOrEqual(LOG_BYTES + oneLine);
+    expect(tail.retainedBytes()).toBeLessThanOrEqual(tail.bytes + oneLine);
+    expect(tail.cut).toBe(true);
+    // The rendered tail is unchanged by the release.
+    const shown = tail.text().split("\n");
+    expect(shown.at(-1)).toBe(String.fromCodePoint(0x1f600 + (399 % 50)).repeat(1000) + "399");
+  });
+
+  it("keeps the retained text bounded while lines stream, between compactions too", () => {
+    const tail = new LogTail(1000);
+    for (let i = 0; i < 5000; i++) {
+      tail.push(String(i).padStart(99, "x"));
+      expect(tail.retainedBytes()).toBeLessThanOrEqual(1000 + 100);
+    }
+  });
+
   it("clears to an empty, unmarked log", () => {
     const tail = new LogTail(10);
     tail.push("0123456789abc");
