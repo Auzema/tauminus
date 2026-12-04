@@ -5612,6 +5612,7 @@ dependencies = [
  "tauminus-mosh",
  "tauminus-presence",
  "tauminus-pty",
+ "tauminus-runtime",
  "tauminus-secrets",
  "tauminus-serial",
  "tauminus-ssh",
