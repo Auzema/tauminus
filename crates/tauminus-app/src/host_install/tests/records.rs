@@ -190,7 +190,7 @@ async fn a_recovered_run_is_judged_by_the_privilege_it_ran_with() {
     owner.host.answer_idle(&["busy"; 1000]);
     owner.host.on_step(|words| {
         if words.iter().any(|w| w == "--dry-run") {
-            Reply::Exit(0, "==> Would install 1 formula:\ntmux\n")
+            Reply::Exit(0, "==> Would install 1 formula:\ntmux 3.5a\n")
         } else if words.iter().any(|w| w == "list") {
             Reply::Exit(0, "")
         } else {

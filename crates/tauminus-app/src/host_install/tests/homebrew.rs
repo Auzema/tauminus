@@ -7,7 +7,8 @@
 use super::*;
 
 const MAC: &str = "uid\t501\t\nuser\tme\t\nos\tDarwin\t\nmanager\tbrew\t/opt/homebrew/bin/brew\nbrewprefix\t/opt/homebrew\tyes\nsudo\tno\t\n";
-const DRY: &str = "==> Would install 3 formulae:\nlibevent tmux utf8proc\n";
+/// Homebrew 7's own dry run: the requested formula, then the dependencies it still misses.
+const DRY: &str = "==> Would install 1 formula:\ntmux 3.5a (500B)\n==> Would install 2 dependencies for tmux:\nlibevent  2.1.12\nutf8proc  2.9.0\n";
 
 fn outcome_of(status: &StatusView) -> Outcome {
     status
@@ -88,11 +89,15 @@ async fn a_scope_with_another_formula_or_a_wider_dry_run_is_refused_with_the_man
         // The dry run would also upgrade something.
         (
             "upgrade",
-            "==> Would install 1 formula:\ntmux\n==> Would upgrade 1 outdated package:\nopenssl 1.0 -> 1.1\n",
+            "==> Would install 1 formula:\ntmux 3.5a\n==> Would upgrade 1 formula:\nopenssl 1.0 -> 1.1\n",
             "",
         ),
         // tmux is not in the list at all.
-        ("no tmux", "==> Would install 1 formula:\nlibevent\n", ""),
+        (
+            "no tmux",
+            "==> Would install 1 formula:\nlibevent 2.1.12\n",
+            "",
+        ),
     ];
     for (name, dry, installed) in cases {
         let r = rig(MAC).checked().await;
@@ -146,7 +151,10 @@ async fn a_scope_that_changes_after_the_approval_runs_no_install() {
             if is_dry_run(words) {
                 let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
                 if n == change_at {
-                    Reply::Exit(0, "==> Would install 2 formulae:\nlibevent tmux\n")
+                    Reply::Exit(
+                        0,
+                        "==> Would install 1 formula:\ntmux 3.5a\n==> Would install 1 dependency for tmux:\nlibevent  2.1.12\n",
+                    )
                 } else {
                     Reply::Exit(0, DRY)
                 }

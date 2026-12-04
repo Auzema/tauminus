@@ -442,53 +442,157 @@ fn formula_name(word: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b'+' | b'-'))
 }
 
-/// Reads `brew install --dry-run`: one header, `==> Would install N formulae:`, then the names.
-/// Any other `==> Would` header means the install would change more than it installs.
+/// What a section of the dry run lists.
+enum Section {
+    /// `==> Would install N formula(e):` rows of `name version [(size)]`.
+    Formulae,
+    /// `==> Would install N dependency|dependencies for tmux:` rows of `name version`.
+    Dependencies,
+    /// `==> N <tap> formula(e) that would build from source` rows of names already listed.
+    Source,
+}
+
+fn version_word(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= 64
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'~' | b'-'))
+}
+
+fn size_word(word: &str) -> bool {
+    word.strip_prefix('(')
+        .and_then(|w| w.strip_suffix(')'))
+        .is_some_and(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.'))
+}
+
+/// `N noun` where `noun` is `singular` or `plural` and `N` is a number.
+fn counted(text: &str, singular: &str, plural: &str) -> Option<usize> {
+    let (n, noun) = text.split_once(' ')?;
+    (noun == singular || noun == plural)
+        .then(|| n.parse().ok())
+        .flatten()
+}
+
+/// A `==> ` header of the dry run: its section, with its index for the once-only check, and the
+/// number of rows it declares. `Err` is what the whole output then reads as.
+fn header(rest: &str) -> Result<((Section, usize), usize), DryRun> {
+    if let Some(would) = rest.strip_prefix("Would install ") {
+        let head = would.strip_suffix(':');
+        if let Some(n) = head.and_then(|h| counted(h, "formula", "formulae")) {
+            return Ok(((Section::Formulae, 0), n));
+        }
+        let deps = head
+            .and_then(|h| h.strip_suffix(" for tmux"))
+            .and_then(|h| counted(h, "dependency", "dependencies"));
+        return deps
+            .map(|n| ((Section::Dependencies, 1), n))
+            .ok_or(DryRun::Unreadable);
+    }
+    if rest.starts_with("Would ") {
+        // Would upgrade, would reinstall, or anything else it would do.
+        return Err(DryRun::Other);
+    }
+    let from_source = rest
+        .strip_suffix(" that would build from source")
+        .and_then(|r| r.split_once(' '))
+        .and_then(|(n, tail)| {
+            let (tap, noun) = tail.split_once(' ')?;
+            let tap_ok = !tap.is_empty()
+                && tap
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+            (tap_ok && matches!(noun, "formula" | "formulae"))
+                .then(|| n.parse::<usize>().ok())
+                .flatten()
+        });
+    from_source
+        .map(|n| ((Section::Source, 2), n))
+        .ok_or(DryRun::Unreadable)
+}
+
+/// Reads `brew install --dry-run` as Homebrew 7 prints it (the fixtures of its `install_spec`):
+/// the requested formulae under `==> Would install N formula(e):` and the ones it still misses
+/// under `==> Would install N dependency|dependencies for tmux:`, each row a name and a version
+/// (the first row also a size in parentheses), and an optional
+/// `==> N <tap> formula(e) that would build from source` section of names already listed.
+///
+/// Fails closed: any other `==> Would` header (upgrade, reinstall) is [`DryRun::Other`]; any
+/// other header, a row of the wrong shape, a count that does not match its rows, a repeated
+/// section or text outside a section is [`DryRun::Unreadable`].
 pub(super) fn parse_dry_run(bytes: &[u8]) -> DryRun {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return DryRun::Unreadable;
     };
-    let mut names: Option<Vec<String>> = None;
+    let mut names: Vec<String> = Vec::new();
+    let mut source: Vec<String> = Vec::new();
+    let mut seen = [false; 3];
     let mut declared = 0usize;
-    let mut reading = false;
+    let mut rows = 0usize;
+    let mut section: Option<Section> = None;
+    let close = |section: &Option<Section>, declared: usize, rows: usize| {
+        section.is_none() || declared == rows
+    };
     for line in text.lines().map(str::trim_end) {
-        if let Some(rest) = line.strip_prefix("==> Would ") {
-            let Some(count) = rest
-                .strip_prefix("install ")
-                .and_then(|r| r.split_once(' '))
-                .filter(|(_, tail)| tail.starts_with("formula") && tail.ends_with(':'))
-                .and_then(|(n, _)| n.parse::<usize>().ok())
-            else {
-                return DryRun::Other;
-            };
-            if names.is_some() {
-                return DryRun::Other;
+        if let Some(rest) = line.strip_prefix("==> ") {
+            if !close(&section, declared, rows) {
+                return DryRun::Unreadable;
             }
-            names = Some(Vec::new());
-            declared = count;
-            reading = true;
-        } else if line.starts_with("==>") || line.starts_with("Warning") {
-            reading = false;
-        } else if reading && !line.is_empty() {
-            let Some(list) = names.as_mut() else {
+            rows = 0;
+            let kind = match header(rest) {
+                Ok((kind, n)) => {
+                    declared = n;
+                    kind
+                }
+                Err(found) => return found,
+            };
+            if std::mem::replace(&mut seen[kind.1], true) {
+                return DryRun::Unreadable;
+            }
+            section = Some(kind.0);
+        } else if line.is_empty() || (line.starts_with("Warning:") && section.is_none()) {
+            // A blank line, or a warning before the plan: not part of it.
+        } else {
+            let Some(current) = &section else {
                 return DryRun::Unreadable;
             };
-            for word in line.split_whitespace() {
-                if !formula_name(word) {
-                    return DryRun::Unreadable;
-                }
-                list.push(word.to_owned());
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let Some(name) = words.first().copied().filter(|w| formula_name(w)) else {
+                return DryRun::Unreadable;
+            };
+            let shaped = match current {
+                Section::Formulae => match words[1..] {
+                    [version] => version_word(version),
+                    [version, size] => version_word(version) && size_word(size),
+                    _ => false,
+                },
+                Section::Dependencies => matches!(words[1..], [version] if version_word(version)),
+                Section::Source => words.len() == 1,
+            };
+            if !shaped {
+                return DryRun::Unreadable;
+            }
+            rows += 1;
+            match current {
+                Section::Source => source.push(name.to_owned()),
+                _ => names.push(name.to_owned()),
             }
         }
     }
-    match names {
-        Some(mut list) if list.len() == declared && !list.is_empty() => {
-            list.sort();
-            list.dedup();
-            DryRun::Install(list)
-        }
-        _ => DryRun::Unreadable,
+    if !close(&section, declared, rows) || !seen[0] || names.is_empty() {
+        return DryRun::Unreadable;
     }
+    // A name built from source was listed to be installed.
+    if source.iter().any(|n| !names.contains(n)) {
+        return DryRun::Unreadable;
+    }
+    let total = names.len();
+    names.sort();
+    names.dedup();
+    if names.len() != total {
+        return DryRun::Unreadable;
+    }
+    DryRun::Install(names)
 }
 
 /// The names `brew list --formula` printed, or `None` when a line is not a name.
@@ -1246,6 +1350,128 @@ mod tests {
                 );
                 assert_eq!(b.run(&idle_script(false)).trim(), want, "{kind} own {name}");
             }
+        }
+    }
+
+    fn names(list: &[&str]) -> DryRun {
+        DryRun::Install(list.iter().map(|n| (*n).to_owned()).collect())
+    }
+
+    /// Output of `brew install --dry-run` as the released `install_spec` of Homebrew 7.0.19 has it.
+    #[test]
+    fn the_dry_run_of_homebrew_7_is_read_with_versioned_rows_and_a_dependency_header() {
+        // "lists bottle sizes and source builds in the dry-run plan", with tmux as the requested.
+        let plan = "==> Would install 1 formula:\ntmux 3.5a (500B)\n\
+            ==> Would install 2 dependencies for tmux:\nlibevent    2.1.12\nutf8proc  2.9.0\n\
+            ==> 1 homebrew/core formula that would build from source\nutf8proc\n";
+        assert_eq!(
+            parse_dry_run(plan.as_bytes()),
+            names(&["libevent", "tmux", "utf8proc"])
+        );
+        // The requested formula alone, with and without a size.
+        for text in [
+            "==> Would install 1 formula:\ntmux 3.5a\n",
+            "==> Would install 1 formula:\ntmux 3.5a (500B)\n",
+            "==> Would install 1 formula:\ntmux 3.5a\n==> 1 homebrew/core formula that would build from source\ntmux\n",
+        ] {
+            assert_eq!(parse_dry_run(text.as_bytes()), names(&["tmux"]), "{text}");
+        }
+        // "only lists dependencies with no version installed", for the dependency header alone
+        // beside the requested formula; one dependency uses the singular.
+        let one = "==> Would install 1 formula:\ntmux 3.5a\n==> Would install 1 dependency for tmux:\nlibevent 2.1.12\n";
+        assert_eq!(parse_dry_run(one.as_bytes()), names(&["libevent", "tmux"]));
+        // A warning before the plan is not part of it.
+        let warned = "Warning: something\n==> Would install 1 formula:\ntmux 3.5a\n";
+        assert_eq!(parse_dry_run(warned.as_bytes()), names(&["tmux"]));
+    }
+
+    #[test]
+    fn a_dry_run_that_upgrades_or_reinstalls_is_never_a_scope() {
+        // The released fixtures for an upgrade and a reinstall, and the same after an install.
+        for text in [
+            "==> Would upgrade 1 formula:\nkeg-only 1.0 -> 2.0\n==> 1 homebrew/core formula that would build from source\nkeg-only\n",
+            "==> Would reinstall 1 formula:\ninstalled 2.0\n",
+            "==> Would install 1 formula:\ntmux 3.5a\n==> Would upgrade 1 formula:\nopenssl 3.0 -> 3.1\n",
+            "==> Would install 1 formula:\ntmux 3.5a\n==> Would reinstall 1 formula:\nopenssl 3.1\n",
+        ] {
+            assert_eq!(parse_dry_run(text.as_bytes()), DryRun::Other, "{text}");
+        }
+    }
+
+    #[test]
+    fn hostile_truncated_or_unknown_dry_run_output_reads_as_unreadable() {
+        let cases = [
+            ("empty", ""),
+            (
+                "only a warning",
+                "Warning: tmux 3.4 is already installed and up-to-date.\n",
+            ),
+            (
+                "count too high",
+                "==> Would install 2 formulae:\ntmux 3.5a\n",
+            ),
+            (
+                "count too low",
+                "==> Would install 1 formula:\ntmux 3.5a\nlibevent 2.1\n",
+            ),
+            ("truncated header", "==> Would install 1 formu"),
+            ("a bare name", "==> Would install 1 formula:\ntmux\n"),
+            (
+                "a shell word",
+                "==> Would install 1 formula:\ntmux;rm 3.5a\n",
+            ),
+            (
+                "a hostile version",
+                "==> Would install 1 formula:\ntmux 3.5a$(x)\n",
+            ),
+            (
+                "three columns",
+                "==> Would install 1 formula:\ntmux 3.5a (1B) extra\n",
+            ),
+            (
+                "deps for another formula",
+                "==> Would install 1 formula:\ntmux 3.5a\n==> Would install 1 dependency for evil:\nlibevent 2.1\n",
+            ),
+            (
+                "unknown header",
+                "==> Would install 1 formula:\ntmux 3.5a\n==> Pouring things\nx\n",
+            ),
+            (
+                "auto update",
+                "==> Auto-updating Homebrew...\n==> Would install 1 formula:\ntmux 3.5a\n",
+            ),
+            (
+                "a section twice",
+                "==> Would install 1 formula:\ntmux 3.5a\n==> Would install 1 formula:\nlibevent 2.1\n",
+            ),
+            (
+                "text outside",
+                "==> Would install 1 formula:\ntmux 3.5a\nsurprise\n\n==> 1 homebrew/core formula that would build from source\nnope\n",
+            ),
+            (
+                "source not listed",
+                "==> Would install 1 formula:\ntmux 3.5a\n==> 1 homebrew/core formula that would build from source\nother\n",
+            ),
+            (
+                "no requested formula",
+                "==> Would install 1 dependency for tmux:\nlibevent 2.1\n",
+            ),
+            (
+                "duplicate",
+                "==> Would install 2 formulae:\ntmux 3.5a\ntmux 3.5a\n",
+            ),
+            (
+                "not utf-8",
+                "==> Would install 1 formula:\ntmux 3.5a\n\u{fffd}",
+            ),
+        ];
+        for (name, text) in cases {
+            let bytes: Vec<u8> = if name == "not utf-8" {
+                b"==> Would install 1 formula:\ntmux 3.5a\n\xff".to_vec()
+            } else {
+                text.as_bytes().to_vec()
+            };
+            assert_eq!(parse_dry_run(&bytes), DryRun::Unreadable, "{name}");
         }
     }
 
