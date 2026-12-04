@@ -671,6 +671,95 @@ async fn a_window_announced_before_the_start_lists_them_opens_once() {
 }
 
 #[tokio::test]
+async fn a_pane_still_shown_is_attached_once_its_session_closes() {
+    // A tab that switches from window A to B and back swaps panes one at a
+    // time: the old A closes once B is up, and A's new attach is already here.
+    let world = Arc::new(world("3.4", &["@1 %1 1 a", "@2 %2 1 b"]));
+    let opened = world.open().await.unwrap();
+    let first = world
+        .tmuxes
+        .attach_pane(
+            opened.control,
+            PaneId(1),
+            TerminalSize::default(),
+            Sink::default(),
+        )
+        .await
+        .unwrap();
+    let again = {
+        let world = Arc::clone(&world);
+        tokio::spawn(async move {
+            world
+                .tmuxes
+                .attach_pane(
+                    opened.control,
+                    PaneId(1),
+                    TerminalSize::default(),
+                    Sink::default(),
+                )
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!again.is_finished(), "it waits for the old session");
+    world.sessions.close(first).unwrap();
+    let second = again.await.unwrap();
+    assert!(second.is_ok(), "{second:?}");
+    // A pane that is never released is refused when the wait ends, holding
+    // no session slot meanwhile.
+    let held = world
+        .tmuxes
+        .attach_pane(
+            opened.control,
+            PaneId(1),
+            TerminalSize::default(),
+            Sink::default(),
+        )
+        .await;
+    assert!(matches!(held, Err(TmuxError::NoSuchPane)), "{held:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pane_shown_again_right_after_it_closed_gets_its_redraw() {
+    let world = world("3.4", &["@1 %1 1 a"]);
+    world
+        .tmux
+        .state()
+        .screens
+        .insert(1, vec!["the screen".to_owned()]);
+    let opened = world.open().await.unwrap();
+    let mut session = world
+        .tmuxes
+        .attach_pane(
+            opened.control,
+            PaneId(1),
+            TerminalSize::default(),
+            Sink::default(),
+        )
+        .await
+        .unwrap();
+    for round in 0..300 {
+        world.sessions.close(session).unwrap();
+        // At once: the old forwarding task may not have looked yet.
+        let sink = Sink::default();
+        session = world
+            .tmuxes
+            .attach_pane(
+                opened.control,
+                PaneId(1),
+                TerminalSize::default(),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        until(&format!("the redraw of round {round}"), || {
+            sink.text().contains("the screen")
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn closing_one_of_two_tabs_pauses_its_pane_and_keeps_the_client() {
     let world = world("3.4", &["@1 %1 1 a", "@2 %2 1 b"]);
     let opened = world.open().await.unwrap();

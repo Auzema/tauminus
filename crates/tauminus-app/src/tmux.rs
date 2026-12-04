@@ -69,6 +69,16 @@ const UNSEEN_GRACE: Duration = if cfg!(test) {
     Duration::from_secs(10)
 };
 
+/// How long an attach of a pane waits for the session that still shows it to
+/// close. A tab that switches window away and back swaps its panes one at a
+/// time, the old one closing once the new one is up, so the pane is free a
+/// moment after.
+const PANE_RELEASE_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(600)
+} else {
+    Duration::from_secs(5)
+};
+
 /// History lines drawn into a pane when it is first shown.
 const HISTORY: u32 = 2000;
 
@@ -259,6 +269,8 @@ impl Drop for StartingControl<'_> {
 struct Pane {
     state: StdMutex<PaneState>,
     ready: Notify,
+    /// A session stopped showing the pane.
+    released: Notify,
 }
 
 #[derive(Default)]
@@ -273,6 +285,10 @@ struct PaneState {
     ended: Option<TerminalEvent>,
     /// Its cursor, read just before its screen.
     cursor: Option<PaneCursor>,
+    /// Which showing this is: it changes each time a session starts or stops
+    /// showing the pane, and a task that forwards for one showing ends when
+    /// it no longer holds.
+    epoch: u64,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -461,16 +477,39 @@ impl TmuxSessions {
             .get(&pane)
             .cloned()
             .ok_or(TmuxError::NoSuchPane)?;
+        // A pane another session still shows is free once that closes, a
+        // moment after: wait for it, before taking a slot, so the wait holds
+        // none.
+        let deadline = tokio::time::Instant::now() + PANE_RELEASE_WAIT;
+        loop {
+            let released = shared.released.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            {
+                let state = lock(&shared.state);
+                if state.ended.is_some() {
+                    return Err(TmuxError::NoSuchPane);
+                }
+                if state.phase == Phase::Hidden {
+                    break;
+                }
+            }
+            if tokio::time::timeout_at(deadline, released).await.is_err() {
+                return Err(TmuxError::NoSuchPane);
+            }
+        }
         // A slot first: a full table leaves the pane as it was.
         let slot = self.sessions.reserve()?;
-        {
+        let epoch = {
             let mut state = lock(&shared.state);
             if state.phase != Phase::Hidden || state.ended.is_some() {
                 return Err(TmuxError::NoSuchPane);
             }
             state.phase = Phase::Capturing;
             state.behind = false;
-        }
+            state.epoch += 1;
+            state.epoch
+        };
         control.shown.store(true, Ordering::Relaxed);
         let (events_tx, events) = mpsc::channel(64);
         let (input, inputs) = mpsc::channel(64);
@@ -479,6 +518,7 @@ impl TmuxSessions {
             events_tx,
             Arc::downgrade(&control),
             pane,
+            epoch,
         ));
         tokio::spawn(keys(inputs, Arc::downgrade(&control), pane));
         let session = self.sessions.attach(
@@ -959,12 +999,18 @@ async fn forward(
     events: mpsc::Sender<TerminalEvent>,
     control: Weak<Control>,
     id: PaneId,
+    epoch: u64,
 ) {
     loop {
         let (chunk, resume, ended) = {
             let mut state = lock(&pane.state);
-            // Its session closed: the stream ends with it.
-            if state.phase == Phase::Hidden {
+            // Its session closed: the stream ends with it. A later session
+            // may show the pane already, and the queue is that one's: this
+            // task must take nothing from it, and passes on the wake-up it
+            // may have taken.
+            if state.phase == Phase::Hidden || state.epoch != epoch {
+                drop(state);
+                pane.ready.notify_one();
                 return;
             }
             let chunk = state.queue.pop_front();
@@ -1052,8 +1098,10 @@ impl Terminator for PaneTerminator {
             state.queue.clear();
             state.bytes = 0;
             state.behind = false;
+            state.epoch += 1;
         }
         self.pane.ready.notify_one();
+        self.pane.released.notify_waiters();
         if let Some(control) = self.control.upgrade() {
             if control.shows_any() {
                 control.send(TmuxCommand::Pause { pane: self.id });
