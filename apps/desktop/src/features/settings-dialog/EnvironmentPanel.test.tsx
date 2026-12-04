@@ -229,6 +229,26 @@ describe("Terminal group install offer", () => {
     },
   );
 
+  it("asks for Herdr Core's manual way after a tmux install was hidden on the same host", async () => {
+    const installs = new FakeInstalls();
+    installs.script = { hold: new Promise<void>(() => undefined) };
+    await withRuntimes(runtimesView("notFound", []), installs);
+    await page.getByRole("button", { name: "Install tmux" }).click();
+    await page.getByRole("button", { name: "Install tmux", exact: true }).last().click();
+    await expect.element(page.getByText(/Step 2 of 2/)).toBeVisible();
+    await page.getByRole("button", { name: "Hide" }).click();
+    await page.getByRole("button", { name: "Install Herdr Core" }).click();
+    await expect.element(page.getByText("Install Herdr Core on This computer")).toBeVisible();
+    await expect.element(page.getByText(/no package-manager source/)).toBeVisible();
+    await expect.element(page.getByText(/releases\.herdr\.dev\/core\/install\.sh/)).toBeVisible();
+    // The tmux run is not shown under the Herdr title.
+    expect(page.getByText(/Step 2 of 2/).elements()).toHaveLength(0);
+    expect(installs.calls.filter((c) => c.startsWith("plan"))).toEqual([
+      "plan local tmux",
+      "plan local herdr-core",
+    ]);
+  });
+
   it("returns focus to the button that opened the dialog", async () => {
     await withRuntimes(runtimesView("notFound", []), new FakeInstalls());
     const opener = page.getByRole("button", { name: "Install tmux" });

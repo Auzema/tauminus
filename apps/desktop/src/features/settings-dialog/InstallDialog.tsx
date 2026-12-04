@@ -94,9 +94,8 @@ export function InstallDialog({
     onEndedRef.current = onEnded;
   }, [onEnded]);
 
-  const plan = useCallback(() => {
-    setView({ step: "loading" });
-    setTyped("");
+  /** Asks the backend for a plan, with the view as it is. */
+  const ask = useCallback(() => {
     client.plan(host, runtime).then(
       (reply) => {
         if (!alive.current) return;
@@ -112,8 +111,23 @@ export function InstallDialog({
     );
   }, [client, host, runtime]);
 
+  const plan = useCallback(() => {
+    setView({ step: "loading" });
+    setTyped("");
+    ask();
+  }, [ask]);
+
   useEffect(() => {
     alive.current = true;
+    // Herdr Core has no install, so its dialog is its own question about the host: the manual
+    // way. The host's slot belongs to a tmux install and is never shown under this title.
+    if (runtime === "herdr-core") {
+      ask();
+      return () => {
+        alive.current = false;
+        clearTimeout(silence.current);
+      };
+    }
     // A slot that already holds an offer, a run or a result opens as it is: the first run's dialog.
     client.status(host).then(
       (status) => {
@@ -133,7 +147,7 @@ export function InstallDialog({
       alive.current = false;
       clearTimeout(silence.current);
     };
-  }, [client, host, plan]);
+  }, [client, host, runtime, plan, ask]);
 
   // A dialog reopened on a run it did not start has no event stream: it asks for the state.
   const running = view.step === "running" || view.step === "holding";
