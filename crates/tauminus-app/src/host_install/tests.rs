@@ -471,6 +471,9 @@ pub(super) struct Runs {
     rows: Mutex<Vec<StoredRun>>,
     fail_puts: AtomicBool,
     fail_open: AtomicBool,
+    /// While set, a write of a run awaiting a check waits for `release` before it lands.
+    hold_awaiting: AtomicBool,
+    release: Notify,
     /// Called with each run as it is written.
     seen: Mutex<Vec<StoredRun>>,
     /// The runs of each `put_all`, in order: one entry per atomic write.
@@ -488,6 +491,9 @@ impl InstallRuns for Runs {
         Box::pin(async move {
             if self.fail_puts.load(Ordering::SeqCst) {
                 return Err(());
+            }
+            if run.phase == RunPhase::AwaitingCheck && self.hold_awaiting.load(Ordering::SeqCst) {
+                self.release.notified().await;
             }
             locked(&self.seen).push(run.clone());
             let mut rows = locked(&self.rows);

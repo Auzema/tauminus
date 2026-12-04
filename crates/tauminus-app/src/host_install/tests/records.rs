@@ -826,3 +826,44 @@ async fn a_recovered_interruption_never_replaces_a_run_on_another_endpoint_whate
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_check_that_resolves_the_interruption_before_its_row_lands_is_not_undone_by_that_row() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    r.host.answer_idle(&["busy"; 1000]);
+    let run = running(&r).await;
+    r.installs.cancel(&r.web).unwrap();
+    run.await.unwrap().unwrap();
+    // The installer is confirmed gone: the slot publishes the interruption as pending and queues
+    // its row, which the store is slow to take.
+    r.runs.hold_awaiting.store(true, Ordering::SeqCst);
+    r.host.answer_idle(&["idle"; 1000]);
+    tokio::time::advance(Duration::from_secs(30)).await;
+    settle().await;
+    assert!(r.installs.status(&r.web).unknown_since_ms.is_some());
+    // A check that began after the confirmation resolves it while that row is still on its way.
+    let preflight = Arc::clone(&r.preflight);
+    let host = Arc::clone(&r.host);
+    let web = r.web.clone();
+    let check = tokio::spawn(async move {
+        preflight
+            .run_with(&web, OsFamily::Posix, 9, Some("b1".into()), &*host)
+            .await
+            .unwrap();
+    });
+    settle().await;
+    assert!(r.installs.status(&r.web).unknown_since_ms.is_none());
+    // The slow row lands now. The close was queued behind it, so it is the last word.
+    r.runs.release.notify_one();
+    check.await.unwrap();
+    settle().await;
+    assert!(
+        r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended),
+        "{:?}",
+        r.runs.rows()
+    );
+    let after = restarted(&r);
+    after.recover().await;
+    assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
+    assert!(after.status(&r.web).unknown_since_ms.is_none());
+}
