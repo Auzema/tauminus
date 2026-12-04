@@ -15,8 +15,10 @@ pub(super) const FACTS_CAP: usize = 64 * 1024;
 /// Records one read may hold.
 const MAX_LINES: usize = 64;
 
-/// Places a tmux the login shell may find that `PATH` of an exec channel does not list.
-const TMUX_PLACES: &str = r#"/usr/local/bin/tmux /opt/homebrew/bin/tmux /home/linuxbrew/.linuxbrew/bin/tmux /snap/bin/tmux /opt/local/bin/tmux /nix/var/nix/profiles/default/bin/tmux "$HOME/.local/bin/tmux" "$HOME/bin/tmux" "$HOME/.nix-profile/bin/tmux" "$HOME/.asdf/shims/tmux" "$HOME/miniconda3/bin/tmux" "$HOME/anaconda3/bin/tmux""#;
+/// Places a tmux may be: where packages put it, and where the login shell may find one that
+/// `PATH` of an exec channel does not list. A file there counts whether or not this account can
+/// run or read it.
+const TMUX_PLACES: &str = r#"/usr/bin/tmux /bin/tmux /usr/local/bin/tmux /opt/homebrew/bin/tmux /home/linuxbrew/.linuxbrew/bin/tmux /snap/bin/tmux /opt/local/bin/tmux /nix/var/nix/profiles/default/bin/tmux "$HOME/.local/bin/tmux" "$HOME/bin/tmux" "$HOME/.nix-profile/bin/tmux" "$HOME/.asdf/shims/tmux" "$HOME/miniconda3/bin/tmux" "$HOME/anaconda3/bin/tmux""#;
 
 /// The shell function `classify PATH`: `owned` only on affirmative evidence that the file is
 /// what a package shipped, else `manual`. Shared by the facts read and the guard of a writing
@@ -27,6 +29,10 @@ const CLASSIFY_SH: &str = r#"# A copy is `owned` only on AFFIRMATIVE evidence th
 # with no checksum metadata, a path the record does not mention, a file that differs. The
 # database naming the package proves where the file came from, never that it is unchanged. A
 # manager with no way to produce positive evidence here (apk, MacPorts) never proves it.
+#
+# `$R` runs the commands that read the file: empty for the facts read, set in the guard of a
+# privileged step (sudo with no prompt), so the evidence is gathered with the privilege that will write the package
+# and a file this account cannot read is not mistaken for a copy nobody owns.
 classify() {
   p=$1
   if command -v dpkg >/dev/null 2>&1 && dpkg -S "$p" >/dev/null 2>&1; then
@@ -36,14 +42,14 @@ classify() {
     [ -n "$pkg" ] && ms=$(dpkg-query --control-path "$pkg" md5sums 2>/dev/null | head -n 1)
     sum=''
     [ -n "$ms" ] && [ -r "$ms" ] && sum=$(awk -v r="${p#/}" '$2 == r { print $1; exit }' "$ms" 2>/dev/null)
-    if [ -n "$sum" ] && printf '%s  %s\n' "$sum" "$p" | md5sum -c - >/dev/null 2>&1; then echo owned; else echo manual; fi
+    if [ -n "$sum" ] && printf '%s  %s\n' "$sum" "$p" | $R md5sum -c - >/dev/null 2>&1; then echo owned; else echo manual; fi
     return
   fi
   if command -v rpm >/dev/null 2>&1 && rpm -qf "$p" >/dev/null 2>&1; then
     # The header holds a digest for this path, and the verbose verification shows the path with
     # every check passed (nine dots). A missing or unreadable file shows other text.
     digest=$(rpm -qf --qf '[%{FILENAMES}\t%{FILEDIGESTS}\n]' "$p" 2>/dev/null | awk -F '\t' -v p="$p" '$1 == p && $2 != "" { print $2; exit }')
-    if [ -n "$digest" ] && rpm -Vvf "$p" 2>/dev/null | awk -v p="$p" '$NF == p && substr($0, 1, 9) ~ /^[.]+$/ { ok = 1 } END { exit !ok }'; then echo owned; else echo manual; fi
+    if [ -n "$digest" ] && $R rpm -Vvf "$p" 2>/dev/null | awk -v p="$p" '$NF == p && substr($0, 1, 9) ~ /^[.]+$/ { ok = 1 } END { exit !ok }'; then echo owned; else echo manual; fi
     return
   fi
   if command -v pacman >/dev/null 2>&1 && pacman -Qo "$p" >/dev/null 2>&1; then
@@ -51,7 +57,7 @@ classify() {
     # the package has no mtree to compare against.
     pkg=$(pacman -Qoq "$p" 2>/dev/null | head -n 1)
     out=''
-    [ -n "$pkg" ] && out=$(pacman -Qkk "$pkg" 2>&1)
+    [ -n "$pkg" ] && out=$($R pacman -Qkk "$pkg" 2>&1)
     if [ -n "$out" ] && printf '%s\n' "$out" | awk -v w="$pkg: " 'index($0, w) == 1 && $0 ~ /, 0 altered files$/ { ok = 1 } /mtree/ { bad = 1 } END { exit !(ok && !bad) }'; then echo owned; else echo manual; fi
     return
   fi
@@ -60,7 +66,7 @@ classify() {
     pkg=$(pkg which -q "$p" 2>/dev/null | head -n 1)
     want=''
     [ -n "$pkg" ] && want=$(pkg query '%Fp %Fs' "$pkg" 2>/dev/null | awk -v p="$p" '$1 == p { print $2; exit }')
-    got=$(sha256 -q "$p" 2>/dev/null || sha256sum "$p" 2>/dev/null | cut -d ' ' -f1)
+    got=$($R sha256 -q "$p" 2>/dev/null || $R sha256sum "$p" 2>/dev/null | cut -d ' ' -f1)
     if [ -n "$want" ] && [ "$want" = "$got" ]; then echo owned; else echo manual; fi
     return
   fi
@@ -74,7 +80,10 @@ fn tmux_loop(each: &str) -> String {
         r#"seen=' '
 for p in "$(command -v tmux 2>/dev/null)" {TMUX_PLACES}; do
   case "$p" in /*) ;; *) continue;; esac
-  [ -f "$p" ] && [ -x "$p" ] || continue
+  # Whether the path exists needs no permission on the file: a copy this account cannot run or
+  # read (mode 0700 owned by root) is still a copy that a package step would overwrite.
+  [ -e "$p" ] || [ -L "$p" ] || continue
+  [ -d "$p" ] && continue
   case "$seen" in *" $p "*) continue;; esac
   seen="$seen$p "
   {each}
@@ -94,7 +103,10 @@ pub(super) fn guarded_step_script() -> String {
     let each = format!(
         r#"[ "$(classify "$p")" = owned ] || {{ echo tauminus-managed-outside; exit {MANAGED_OUTSIDE_EXIT}; }}"#
     );
-    format!("exec 2>&1\n{CLASSIFY_SH}\n{}exec \"$@\"", tmux_loop(&each))
+    format!(
+        "exec 2>&1\nR=''\nif [ \"${{1:-}}\" = sudo ] && [ \"${{2:-}}\" = -n ]; then R='sudo -n'; fi\n{CLASSIFY_SH}\n{}exec \"$@\"",
+        tmux_loop(&each)
+    )
 }
 
 /// The read-only script. The only variable text is the shell's own: `$HOME`, `$1`, the
@@ -104,6 +116,7 @@ pub(super) fn script() -> String {
         r#"set -u
 export LC_ALL=C
 rec() {{ printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }}
+R=''
 {classify}
 rec uid "$(id -u)" ''
 rec user "$(id -un)" ''
@@ -921,7 +934,7 @@ mod tests {
                 "brew",
                 &format!("case \"$1\" in --prefix) echo {};; esac", prefix.display()),
             );
-            let output = b.run(&script());
+            let output = b.run(&sandboxed(&script()));
             let facts = parse(output.as_bytes()).unwrap_or_else(|| panic!("{output:?}"));
             let brew = facts.brew.expect("brew was found");
             assert!(brew.program.ends_with("/bin/brew"));
@@ -1209,7 +1222,7 @@ mod tests {
         let box_ = Sandbox::new(&format!("{manager}-{evidence:?}"));
         let tmux = box_.stub("tmux", "exit 0");
         install_manager(&box_, manager, &tmux, evidence);
-        let output = box_.run(&script());
+        let output = box_.run(&sandboxed(&script()));
         let record = output
             .lines()
             .find(|l| l.starts_with("tmux\t") && l.contains(&tmux))
@@ -1532,11 +1545,20 @@ mod tests {
         assert_eq!(none.run(&idle_script(true)).trim(), "unknown");
     }
 
+    /// The script without the two absolute places packages put tmux in (`/usr/bin`, `/bin`): a
+    /// sandbox test must not see the tmux of the machine it runs on. The place list is checked
+    /// on its own, so the production text still names them.
+    #[cfg(unix)]
+    fn sandboxed(script: &str) -> String {
+        assert!(script.contains("/usr/bin/tmux /bin/tmux "));
+        script.replacen("/usr/bin/tmux /bin/tmux ", "", 1)
+    }
+
     /// Runs the guarded step script with `words` as the step, in a subshell, and answers what it
     /// printed and its exit status.
     #[cfg(unix)]
     fn guarded_run(box_: &Sandbox, words: &str) -> (String, i32) {
-        let script = guarded_step_script();
+        let script = sandboxed(&guarded_step_script());
         let out = box_.run(&format!("( set -- {words}; {script} ); echo rc=$?"));
         let (text, rc) = out.rsplit_once("rc=").unwrap();
         (text.to_owned(), rc.trim().parse().unwrap())
@@ -1591,6 +1613,96 @@ mod tests {
         let (text, rc) = guarded_run(&manual, "ran");
         assert_eq!(rc, MANAGED_OUTSIDE_EXIT);
         assert!(!text.contains("ran\n"));
+    }
+
+    /// A file at `$HOME/.local/bin/tmux` with `mode`, which this account may or may not be able to
+    /// run or read.
+    #[cfg(unix)]
+    fn tmux_with_mode(box_: &Sandbox, mode: u32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = box_.dir.join("home/.local/bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tmux");
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tmux_this_account_cannot_run_or_read_still_stops_a_writing_step() {
+        // Root-only files (0700, 0600, 0000) that a login account cannot execute: they exist, so
+        // the step does not run and nothing is overwritten.
+        for mode in [0o700, 0o600, 0o000] {
+            let b = Sandbox::new(&format!("guard-mode-{mode:o}"));
+            b.stub("ran", "echo ran");
+            let path = tmux_with_mode(&b, mode);
+            let (text, rc) = guarded_run(&b, "ran");
+            assert_eq!(rc, MANAGED_OUTSIDE_EXIT, "mode {mode:o}: {text:?}");
+            assert!(!text.contains("ran\n"), "mode {mode:o}");
+            // A symlink that points nowhere is a path a package would replace as well.
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(b.dir.join("missing"), &path).unwrap();
+            assert_eq!(
+                guarded_run(&b, "ran").1,
+                MANAGED_OUTSIDE_EXIT,
+                "dangling link"
+            );
+        }
+        // The facts read lists it as a manual copy too, so no plan is offered.
+        let b = Sandbox::new("facts-mode-0700");
+        tmux_with_mode(&b, 0o700);
+        let output = b.run(&sandboxed(&script()));
+        let facts = parse(output.as_bytes()).unwrap_or_else(|| panic!("{output:?}"));
+        assert_eq!(facts.tmux.len(), 1);
+        assert!(!facts.tmux[0].owned);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_privileged_step_gathers_its_evidence_with_the_privilege_that_writes() {
+        // `md5sum` stands for a file only root can read: it refuses unless `sudo` ran it.
+        let real = ["/usr/bin/md5sum", "/bin/md5sum"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+            .unwrap();
+        let build = |name: &str| {
+            let b = Sandbox::new(name);
+            b.stub("ran", "echo ran");
+            let tmux = b.stub("tmux", "exit 0");
+            install_manager(&b, "dpkg", &tmux, Evidence::Positive);
+            std::fs::remove_file(b.dir.join("bin/md5sum")).unwrap();
+            b.stub(
+                "md5sum",
+                &format!("[ \"${{AS_ROOT:-}}\" = 1 ] || {{ echo denied >&2; exit 1; }}; exec {real} \"$@\""),
+            );
+            let log = b.dir.join("sudo.log");
+            b.stub(
+                "sudo",
+                &format!(
+                    "echo \"$*\" >> {}; shift; AS_ROOT=1 exec \"$@\"",
+                    log.display()
+                ),
+            );
+            (b, log)
+        };
+        // The step is `sudo -n ran`: the evidence runs through `sudo -n` too, so it can read the
+        // file, finds it owned and unchanged, and the step runs.
+        let (b, log) = build("guard-privileged");
+        let (text, rc) = guarded_run(&b, "sudo -n ran");
+        assert_eq!((text.as_str(), rc), ("ran\n", 0), "privileged");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("-n md5sum -c -"), "{calls}");
+        // The same file with an unprivileged step cannot be read: ownership is not established,
+        // so the step is refused rather than guessed at.
+        let (b, log) = build("guard-unprivileged");
+        let (text, rc) = guarded_run(&b, "ran");
+        assert_eq!(rc, MANAGED_OUTSIDE_EXIT, "{text:?}");
+        assert!(
+            !std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("md5sum")
+        );
     }
 
     #[cfg(unix)]
