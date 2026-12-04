@@ -209,6 +209,10 @@ export class TerminalController {
   /** Settles once this terminal's session is closed; at once when it had none. */
   closed: Promise<void> = Promise.resolve();
   #openGate: Promise<unknown> | undefined;
+  /** The close this terminal waited for before it opened, whether it has opened or not. */
+  #heldUntil: Promise<unknown> | undefined;
+  /** The open in flight, settled once it ended and, if it was stale, was closed. */
+  #inflight: Promise<unknown> | undefined;
   /**
    * The link was seen down since this pane attached, or the user asked for
    * a reconnect. Kept whatever the order of the link and the loss, and
@@ -728,6 +732,7 @@ export class TerminalController {
    */
   holdOpenUntil(until: Promise<unknown>): void {
     this.#openGate = until.catch(() => undefined);
+    this.#heldUntil = this.#openGate;
   }
 
   /** Cancels the supervised host's current reconnect. */
@@ -1681,7 +1686,11 @@ export class TerminalController {
     for (const pending of this.#prompts.splice(0)) pending.resolve(CANCEL);
     if (this.#session) this.#zmodem?.dismiss(this.#session.id);
     const closing = this.#session?.close().catch(ignoreEndedSession);
-    this.closed = closing ? closing.then(() => undefined) : Promise.resolve();
+    // Everything this terminal still owes the session limit: the close it
+    // waited for before it opened, an open in flight that will be closed, and
+    // its own session's close. A replacement waits for all of them, so a
+    // chain of switches never reserves before the oldest permit is back.
+    this.closed = Promise.all([this.#heldUntil, this.#inflight, closing]).then(() => undefined);
     this.#session = undefined;
     this.#settleOpened?.(undefined);
     this.terminal.dispose();
@@ -1727,9 +1736,17 @@ export class TerminalController {
     const gate = this.#openGate;
     this.#openGate = undefined;
     const sessions: Pick<SessionClient, "open"> = gate
-      ? { open: (...args) => gate.then(() => this.#sessions.open(...args)) }
+      ? {
+          open: async (...args) => {
+            await gate;
+            // Gone while it waited: nothing is opened, so nothing is left
+            // to close for the pane that took this one's place.
+            if (this.#disposed) throw new Error("the pane was replaced before it opened");
+            return this.#sessions.open(...args);
+          },
+        }
       : this.#sessions;
-    sessions
+    this.#inflight = sessions
       .open(this.spec, this.#sentSize, {
         runtime: {
           attached: (info) => this.#attached(info),
@@ -1763,14 +1780,14 @@ export class TerminalController {
         release();
         if (!current()) {
           // Stopped or gone while connecting.
-          opened.close().catch(ignoreEndedSession);
-          return;
+          // The pane that took this one's place waits for this close too.
+          return opened.close().catch(ignoreEndedSession);
         }
         this.#opening = false;
         if (ended) {
           // The exit callback already handled this session.
           this.#settleOpened?.(undefined);
-          return;
+          return undefined;
         }
         this.#session = opened;
         this.#settleOpened?.(opened);
@@ -1785,10 +1802,11 @@ export class TerminalController {
         this.#flushAcknowledgements();
         // The grid may have changed while the session was opening.
         this.#resizeSession();
+        return undefined;
       })
       .catch((error: unknown) => {
         release();
-        if (!current()) return;
+        if (!current()) return undefined;
         this.#opening = false;
         this.#settleOpened?.(undefined);
         // Questions the connect left unanswered no longer matter.
@@ -1801,6 +1819,7 @@ export class TerminalController {
           code,
           ...(this.#afterLoss ? { afterLoss: true } : {}),
         });
+        return undefined;
       });
   }
 

@@ -163,6 +163,53 @@ describe("TerminalController with TerminalView", () => {
     expect(sessions.opened).toHaveLength(opens);
   });
 
+  it.each([
+    ["a switch chain A to B to C", 2],
+    ["a switch chain A to B to C to D", 3],
+    ["a switch chain of eight", 7],
+  ])("keeps the oldest outstanding close in a replacement chain: %s", async (_name, switches) => {
+    // A backend with room for exactly one session whose close takes a moment:
+    // an open that comes before the oldest permit is back is refused.
+    let live = 0;
+    const refused: string[] = [];
+    const backend: SessionClient = {
+      async open(spec) {
+        if (live >= 1) {
+          refused.push(spec.kind);
+          throw new SessionCommandError({ code: "limit_reached", message: "full" });
+        }
+        live += 1;
+        return {
+          ...new FakeSessions().session,
+          async close() {
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            live -= 1;
+          },
+        };
+      },
+    };
+    const make = () => {
+      const controller = new TerminalController(backend, { spec: sshTo("a") });
+      controllers.push(controller);
+      return controller;
+    };
+    let current = make();
+    await mount(current);
+    await vi.waitFor(() => expect(current.status.kind).toBe("running"));
+    // Each switch replaces the pane before the previous one has opened.
+    for (let n = 0; n < switches; n += 1) {
+      const old = current;
+      old.dispose();
+      current = make();
+      current.holdOpenUntil(old.closed);
+      // oxlint-disable-next-line no-await-in-loop -- one pane at a time, as a person clicks
+      await mount(current);
+    }
+    await vi.waitFor(() => expect(current.status.kind).toBe("running"), { timeout: 5000 });
+    expect(refused).toEqual([]);
+    expect(live).toBe(1);
+  });
+
   it("opens one session sized to the terminal grid on first attach", async () => {
     const { sessions, controller } = setup();
     expect(sessions.opened).toHaveLength(0);
