@@ -27,6 +27,7 @@ mod preview;
 mod projects;
 mod recents;
 mod recordings;
+mod runtime_install;
 mod secrets;
 mod serial;
 mod settings;
@@ -69,6 +70,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         preflight::preflight_run,
         preflight::inventory_get,
         preflight::host_default_shell_set,
+        runtime_install::runtime_install_plan,
+        runtime_install::runtime_install,
+        runtime_install::runtime_install_status,
+        runtime_install::runtime_install_cancel,
+        runtime_install::runtime_install_dismiss,
         commands::session_write,
         fill::session_fill_offer,
         fill::session_fill_password,
@@ -425,6 +431,7 @@ fn manage_projects<R: tauri::Runtime>(
         hosts::Hosts::Unavailable(reason) => {
             app.manage(projects::ProjectLogins(None));
             app.manage(preflight::PreflightState(None, None));
+            app.manage(runtime_install::InstallState(None));
             app.manage(projects::ProjectsState::Unavailable(format!(
                 "the saved hosts could not be read: {reason}"
             )));
@@ -477,6 +484,21 @@ fn manage_projects<R: tauri::Runtime>(
                 Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostFolders>,
             )
         });
+    // The install use case shares the inventory and reaches a host only through a live link.
+    let installs = preflight.as_ref().map(|(preflight, _)| {
+        Arc::new(tauminus_app::host_install::HostInstalls::new(
+            Arc::new(runtime_install::Leases {
+                saved: Arc::clone(&saved),
+                local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
+            }),
+            Arc::new(runtime_install::Guard {
+                book: Arc::clone(&hosts),
+            }),
+            Arc::clone(preflight),
+            Arc::new(tauminus_app::ports::SystemClock),
+        ))
+    });
+    app.manage(runtime_install::InstallState(installs));
     app.manage(preflight::PreflightState(
         preflight,
         Some(Arc::clone(&saved)),

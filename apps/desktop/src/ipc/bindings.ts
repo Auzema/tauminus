@@ -28,6 +28,22 @@ export const commands = {
 	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
 	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
 	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
+	/**  Reads the host and offers one plan. Nothing on the host changes. */
+	runtimeInstallPlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_install_plan", { hostId, runtime })),
+	/**
+	 *  Runs the plan the user confirmed. `typed_name` is what the person typed on a guarded host;
+	 *  the backend compares it with the host's own name. The log streams on `on_event`.
+	 */
+	runtimeInstall: (hostId: string | null, planId: string, typedName: string | null, onEvent: Channel<InstallEvent>) => typedError<RunReply, CommandError>(__TAURI_INVOKE("runtime_install", { hostId, planId, typedName, onEvent })),
+	/**  The slot of a host: what is on offer, what runs, how the last install ended. */
+	runtimeInstallStatus: (hostId: string | null) => typedError<InstallStatusView, CommandError>(__TAURI_INVOKE("runtime_install_status", { hostId })),
+	/**
+	 *  Withdraws an offer or stops a running install. A stopped install is never reported as
+	 *  installed or as undone.
+	 */
+	runtimeInstallCancel: (hostId: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("runtime_install_cancel", { hostId })),
+	/**  Closes the result of an ended install. */
+	runtimeInstallDismiss: (hostId: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("runtime_install_dismiss", { hostId })),
 	/**  Sends text input: keystrokes, paste, or terminal replies. */
 	sessionWrite: (id: SessionHandle, data: string) => typedError<null, CommandError>(__TAURI_INVOKE("session_write", { id, data })),
 	/**
@@ -1343,6 +1359,32 @@ export type ImportResult = {
 	view: HostsView,
 };
 
+export type InstallEvent = { kind: "step"; index: number; total: number; command: string } | { kind: "log"; line: string };
+
+export type InstallPlanView = {
+	id: string,
+	hostLabel: string,
+	runtime: string,
+	account: string,
+	permission: string,
+	changes: string,
+	commands: string[],
+	confirmName: string | null,
+	expiresMs: number | null,
+};
+
+export type InstallStatusView = {
+	/**  `idle`, `offered`, `running` or `ended`. */
+	phase: string,
+	plan: InstallPlanView | null,
+	step: StepView | null,
+	outcome: OutcomeView | null,
+	ready: boolean,
+	/**  Sanitized and bounded: the tail of the log. */
+	log: string,
+	logCut: boolean,
+};
+
 export type InventoryView = {
 	probes: ProbeView[],
 	defaultShell: string | null,
@@ -1452,6 +1494,15 @@ export type OpenBranchesSpec = {
 	flipped: TreeNodeSpec[],
 };
 
+export type OutcomeView = {
+	/**  A fixed code: `succeeded`, `tooOld`, `checkFailed`, `failed`, `interrupted`, `rejected`. */
+	kind: string,
+	message: string,
+	retry: boolean,
+	exit: number | null,
+	version: string | null,
+};
+
 /**
  *  What a pane opens when the workspace is restored. Never a command line,
  *  an endpoint, a jump host, or a proxy command.
@@ -1483,6 +1534,8 @@ export type PathCheckView =
 { kind: "problem"; problem: ProblemView };
 
 export type PathReason = "empty" | "notAbsolute" | "other";
+
+export type PlanReply = { kind: "offered"; plan: InstallPlanView } | { kind: "refused"; refusal: RefusalView };
 
 export type PreparedView = {
 	handle: number,
@@ -1684,6 +1737,12 @@ export type RecordingView = {
 	complete: boolean,
 };
 
+export type RefusalView = {
+	id: string,
+	message: string,
+	manual: string | null,
+};
+
 export type ReportView = {
 	/**  Milliseconds since the Unix epoch. */
 	at: number | null,
@@ -1728,6 +1787,8 @@ export type RuleSpec = {
 	enabled: boolean,
 	action: ActionSpec,
 };
+
+export type RunReply = { kind: "ended"; status: InstallStatusView } | { kind: "refused"; refusal: RefusalView };
 
 /**
  *  A bucket as the user typed it. The secret is wiped when this goes,
@@ -2000,6 +2061,11 @@ export type StartupView = {
  *  status stays Unknown.
  */
 export type StatusSourceView = "hook" | "osc7501" | "screen" | "process";
+
+export type StepView = {
+	index: number,
+	total: number,
+};
 
 /**
  *  How a rule colours. Colours are `"0"` to `"15"` for the theme's
