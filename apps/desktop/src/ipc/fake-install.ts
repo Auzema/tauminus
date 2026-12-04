@@ -16,6 +16,18 @@ import type {
   RunReply,
 } from "./runtime-install.ts";
 
+/** What the backend shows for Herdr Core: the project's installer, as text, and its trust note. */
+const HERDR_MANUAL = [
+  "macOS and Linux, installs into ~/.local/bin:",
+  "curl -fsSL https://releases.herdr.dev/core/install.sh | sh",
+  "",
+  "Windows: run the PowerShell installer that https://herdr.dev/core/ links.",
+  "",
+  'The installer checks the archive\'s SHA-256 against a manifest on the same host, and "a checksum is not an independently signed release manifest." Read the script before you run it.',
+  "",
+  "Already installed: hc update",
+].join("\n");
+
 /** What a scripted run does after its steps. */
 export type FakeEnd =
   | { kind: "succeeded"; version: string }
@@ -74,8 +86,7 @@ export class FakeInstalls implements InstallClient {
         ? {
             id: "herdr-unsupported",
             message: "Herdr Core has no package-manager source to install from.",
-            manual:
-              "Install tmux with the package manager of this system, or from its source release.",
+            manual: HERDR_MANUAL,
           }
         : undefined);
     if (refusal) return Promise.resolve({ kind: "refused", refusal });

@@ -41,8 +41,8 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tauminus_domain::host_install::{
-    Binding, Difference, Event, FailCause, InstallRuntime, Interruption, MANUAL_GENERIC, Outcome,
-    PackageManager, Phase, PlanId, Refusal,
+    Binding, Difference, Event, FailCause, InstallRuntime, Interruption, MANUAL_GENERIC,
+    MANUAL_HERDR, Outcome, PackageManager, Phase, PlanId, Refusal,
 };
 use tauminus_domain::preflight::{CheckStatus, HostInventory};
 use tauminus_domain::{HostRef, OsFamily, TmuxVersion};
@@ -129,6 +129,14 @@ pub struct PlanView {
 pub struct Refused {
     pub refusal: Refusal,
     pub manual: Option<String>,
+}
+
+/// The refusal for Herdr Core, with the manual way. It holds whatever the host has installed.
+fn herdr_unsupported() -> Refused {
+    Refused {
+        refusal: Refusal::HerdrUnsupported,
+        manual: Some(MANUAL_HERDR.to_owned()),
+    }
 }
 
 impl From<Refusal> for Refused {
@@ -380,7 +388,7 @@ impl HostInstalls {
         lease: &InstallLease,
     ) -> Result<Assessment, Refused> {
         if runtime == InstallRuntime::HerdrCore {
-            return Err(Refusal::HerdrUnsupported.into());
+            return Err(herdr_unsupported());
         }
         if lease.family == OsFamily::Windows {
             return Err(Refused {
@@ -459,7 +467,7 @@ impl HostInstalls {
     /// changes the host.
     pub async fn plan(&self, host: &HostRef, runtime: InstallRuntime) -> Result<PlanView, Refused> {
         if runtime == InstallRuntime::HerdrCore {
-            return Err(Refusal::HerdrUnsupported.into());
+            return Err(herdr_unsupported());
         }
         if locked(&self.slots)
             .get(host)

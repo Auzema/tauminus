@@ -138,6 +138,19 @@ impl PackageManager {
 pub const MANUAL_GENERIC: &str =
     "Install tmux with the package manager of this system, or from its source release.";
 
+/// Instructions for Herdr Core, which has no package-manager source (ADR 0043, ADR 0044). The
+/// project's own installer is printed for the person to read and run in a terminal tab. Nothing
+/// here is run by Tauminus.
+pub const MANUAL_HERDR: &str = "\
+macOS and Linux, installs into ~/.local/bin:
+curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+
+Windows: run the PowerShell installer that https://herdr.dev/core/ links.
+
+The installer checks the archive's SHA-256 against a manifest on the same host, and \"a checksum is not an independently signed release manifest.\" Read the script before you run it.
+
+Already installed: hc update";
+
 /// Why nothing ran. A refusal runs no command on the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {

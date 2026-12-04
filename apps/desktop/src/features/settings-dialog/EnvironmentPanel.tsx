@@ -32,10 +32,13 @@ const SIGNED_IN: Record<string, string> = {
   unknown: "Sign-in unknown",
 };
 
-/** An install is offered when a check found no tmux. A failed check says nothing either way. */
-const offersInstall = (probe: InventoryView["probes"][number]): boolean =>
-  (probe.status === "notFound" || probe.status === "found") &&
-  !probe.data.some((d) => d.name === "tmux");
+/** A check that read the runtimes. A failed check says nothing either way. */
+const read = (probe: InventoryView["probes"][number]): boolean =>
+  probe.status === "notFound" || probe.status === "found";
+
+/** tmux is offered when a check found none. */
+const offersTmux = (probe: InventoryView["probes"][number]): boolean =>
+  read(probe) && !probe.data.some((d) => d.name === "tmux");
 /**
  * The shell's name for a toast. A host reports it, so only a plain name is
  * shown: anything else (control characters, bidi marks, a long string) reads
@@ -194,11 +197,15 @@ export function EnvironmentPanel({
                   Last seen {new Date(p.observedMs).toLocaleString()}
                 </span>
               ) : null}
-              {installs && p.group === "runtimes" && offersInstall(p) ? (
+              {installs && p.group === "runtimes" && read(p) ? (
                 <span className="tm-set-actions">
-                  <Button size="sm" onClick={() => setInstalling("tmux")}>
-                    Install tmux
-                  </Button>
+                  {offersTmux(p) ? (
+                    <Button size="sm" onClick={() => setInstalling("tmux")}>
+                      Install tmux
+                    </Button>
+                  ) : null}
+                  {/* Herdr Core has no source to install from. Its entry stays, with the manual
+                      way, whatever else the host has. */}
                   <Button size="sm" onClick={() => setInstalling("herdr-core")}>
                     Install Herdr Core
                   </Button>

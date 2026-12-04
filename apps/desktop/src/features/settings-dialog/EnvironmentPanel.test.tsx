@@ -163,7 +163,7 @@ describe("Terminal group install offer", () => {
     expect(installs.calls).toHaveLength(0);
   });
 
-  it("offers nothing when tmux is there, or when the check failed", async () => {
+  it("offers no tmux when tmux is there, and nothing when the check failed", async () => {
     const tmux = {
       name: "tmux",
       path: "/usr/bin/tmux",
@@ -176,10 +176,13 @@ describe("Terminal group install offer", () => {
     const found = await withRuntimes(runtimesView("found", [tmux]), new FakeInstalls());
     await expect.element(page.getByText("tmux and Herdr")).toBeVisible();
     expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
+    // Herdr Core keeps its entry, with the manual way, whatever tmux is.
+    await expect.element(page.getByRole("button", { name: "Install Herdr Core" })).toBeVisible();
     await found.unmount();
     await withRuntimes(runtimesView("failed", []), new FakeInstalls());
     await expect.element(page.getByText("tmux and Herdr")).toBeVisible();
     expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: "Install Herdr Core" }).elements()).toHaveLength(0);
   });
 
   it("reads a click as the only start: the dialog plans, and nothing runs before Install", async () => {
@@ -192,11 +195,39 @@ describe("Terminal group install offer", () => {
     expect(installs.calls[0]).toBe("plan h1 tmux".replace("h1", "local"));
   });
 
-  it("explains Herdr Core is not installable and shows the manual way", async () => {
-    await withRuntimes(runtimesView("notFound", []), new FakeInstalls());
-    await page.getByRole("button", { name: "Install Herdr Core" }).click();
-    await expect.element(page.getByText(/no package-manager source/)).toBeVisible();
-  });
+  it.each([
+    ["neither runtime", "notFound", false],
+    ["tmux installed", "found", true],
+  ])(
+    "explains Herdr Core is not installable and shows the manual way with %s",
+    async (_, status, hasTmux) => {
+      const tmux = {
+        name: "tmux",
+        path: "/usr/bin/tmux",
+        version: "3.4",
+        signedIn: "unknown",
+        login: false,
+        args: [],
+        observedMs: 1,
+      };
+      const installs = new FakeInstalls();
+      await withRuntimes(runtimesView(status, hasTmux ? [tmux] : []), installs);
+      await page.getByRole("button", { name: "Install Herdr Core" }).click();
+      await expect.element(page.getByText(/no package-manager source/)).toBeVisible();
+      await expect
+        .element(
+          page.getByText(/curl -fsSL https:\/\/releases\.herdr\.dev\/core\/install\.sh \| sh/),
+        )
+        .toBeVisible();
+      await expect
+        .element(page.getByText(/not an independently signed release manifest/))
+        .toBeVisible();
+      await expect.element(page.getByText(/hc update/)).toBeVisible();
+      await expect.element(page.getByText(/PowerShell/)).toBeVisible();
+      // Nothing was planned or run beyond the refused plan.
+      expect(installs.calls).toEqual(["plan local herdr-core"]);
+    },
+  );
 
   it("returns focus to the button that opened the dialog", async () => {
     await withRuntimes(runtimesView("notFound", []), new FakeInstalls());

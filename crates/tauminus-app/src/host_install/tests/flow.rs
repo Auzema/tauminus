@@ -357,3 +357,34 @@ async fn the_request_the_host_gets_carries_the_words_the_dialog_showed() {
         assert_eq!(&executed, shown);
     }
 }
+
+#[tokio::test]
+async fn herdr_core_shows_its_manual_way_whatever_runtime_the_host_has() {
+    // A host with neither runtime, and a host with tmux installed and listed.
+    let neither = rig(FACTS_APT_USER).checked().await;
+    let with_tmux = rig(FACTS_APT_USER);
+    with_tmux.host.set_runtimes(Ok(TMUX_34));
+    let with_tmux = with_tmux.checked().await;
+    assert!(with_tmux.tmux_in_inventory().is_some());
+    assert_eq!(neither.tmux_in_inventory(), None);
+    for (name, r) in [("neither", neither), ("tmux", with_tmux)] {
+        let refused = r
+            .installs
+            .plan(&r.web, InstallRuntime::HerdrCore)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.refusal, Refusal::HerdrUnsupported, "{name}");
+        let manual = refused
+            .manual
+            .unwrap_or_else(|| panic!("{name}: no manual"));
+        for part in [
+            "curl -fsSL https://releases.herdr.dev/core/install.sh | sh",
+            "PowerShell",
+            "a checksum is not an independently signed release manifest",
+            "hc update",
+        ] {
+            assert!(manual.contains(part), "{name}: {part}");
+        }
+        assert_eq!(r.host.steps_run().len(), 0, "{name}");
+    }
+}
