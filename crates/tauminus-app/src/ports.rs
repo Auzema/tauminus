@@ -55,11 +55,16 @@ impl fmt::Debug for TerminalInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
     Output(Vec<u8>),
-    /// The remote side ended. `code` is `None` when the platform reports no
-    /// exit status, for example after a signal.
+    /// The remote side reported that the program ended. `code` is `None` when the platform
+    /// reports no exit status, for example after a signal. A stream that carries a remote
+    /// exit report (an SSH channel) sends this only for a report the server made.
     Exited {
         code: Option<u32>,
     },
+    /// The stream ended with no exit report from the remote side: this side closed the
+    /// channel, or the server closed it without an exit status or signal. The program may
+    /// still be running there, so this never confirms that anything stopped.
+    Closed,
     /// The connection was lost before the remote side ended: the shell
     /// may still be running there, and a new connection can reach it.
     Lost,

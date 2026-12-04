@@ -155,6 +155,41 @@ async fn a_stop_on_an_ssh_channel_is_confirmed_only_by_the_exit_the_channel_repo
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_channel_closed_locally_with_no_remote_exit_leaves_the_stop_unconfirmed() {
+    let r = connected().await;
+    let run = stopped_call(&r, Reply::ClosesOnTerminate).await;
+    assert_eq!(run, crate::ports::Run::Stopped { confirmed: false });
+    assert!(
+        r.conn.kills.load(Ordering::SeqCst) >= 1,
+        "the channel was ended by force"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_that_closes_with_no_exit_report_is_never_a_finished_command() {
+    let r = connected().await;
+    let lease = r.hosts.install_lease(&r.web).await.unwrap();
+    r.conn.reply_with("tauminus", Reply::ClosesAtOnce);
+    let (_, request) = sample_requests(PackageManager::Apk, "/sbin/apk", false)
+        .into_iter()
+        .next()
+        .unwrap();
+    let (_keep, signal) = watch::channel(false);
+    let sink = |_: &[u8]| {};
+    let run = lease
+        .run_stoppable(
+            &r.web,
+            request,
+            &sink,
+            signal,
+            false,
+            crate::ports::dispatch_always(),
+        )
+        .await;
+    assert!(matches!(run, Err(ExecError::Unreachable(_))), "{run:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_channel_that_reports_no_exit_leaves_the_stop_unconfirmed_and_is_killed() {
     let r = connected().await;
     let run = stopped_call(&r, Reply::Hang).await;
@@ -237,5 +272,92 @@ async fn an_allowed_dispatch_check_sends_the_command_once_the_channel_is_open() 
     let (_keep, signal) = watch::channel(false);
     let run = call_held_at_the_open(&r, crate::ports::dispatch_always(), signal).await;
     assert!(matches!(run, crate::ports::Run::Finished(_)));
+    assert_eq!(r.conn.commands.lock().unwrap().len(), 1);
+}
+
+/// A stoppable call whose send queue has no room until the test opens the gate. `during` runs
+/// while the send waits; the gate opens after it.
+async fn call_with_a_full_send_queue(
+    r: &Rig,
+    dispatch: crate::ports::Dispatch,
+    signal: watch::Receiver<bool>,
+    during: impl Future<Output = ()>,
+) -> crate::ports::Run {
+    let lease = r.hosts.install_lease(&r.web).await.unwrap();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *r.conn.send_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    r.conn.reply_with("tauminus", Reply::Out("done\n", 0));
+    let (_, mut request) = sample_requests(PackageManager::Apk, "/sbin/apk", false)
+        .into_iter()
+        .next()
+        .unwrap();
+    request.timeout = Duration::from_secs(600);
+    let sink = |_: &[u8]| {};
+    let call = lease.run_stoppable(&r.web, request, &sink, signal, false, dispatch);
+    let change = async {
+        during.await;
+        // Room comes after the change.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.notify_one();
+    };
+    let (run, ()) = tokio::join!(call, change);
+    run.unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_policy_edit_while_the_send_waits_for_queue_room_sends_nothing() {
+    let r = connected().await;
+    let (_keep, signal) = watch::channel(false);
+    // Allowed when the send starts to wait, refused when room comes. Nothing wakes the call at
+    // the edit, so only a check made as the queue accepts the command sees it.
+    let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&denied);
+    let dispatch: crate::ports::Dispatch = Arc::new(move || {
+        let refuse = flag.load(Ordering::SeqCst);
+        Box::pin(async move { !refuse })
+    });
+    let edit = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        denied.store(true, Ordering::SeqCst);
+    };
+    let run = call_with_a_full_send_queue(&r, dispatch, signal, edit).await;
+    assert_eq!(run, crate::ports::Run::NotSent);
+    assert!(
+        r.conn.commands.lock().unwrap().is_empty(),
+        "a command was written"
+    );
+    assert_eq!(r.conn.closed_channels.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_while_the_send_waits_for_queue_room_sends_nothing() {
+    let r = connected().await;
+    let (stop, signal) = watch::channel(false);
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stop.send_replace(true);
+    };
+    let run =
+        call_with_a_full_send_queue(&r, crate::ports::dispatch_always(), signal, cancel).await;
+    assert_eq!(run, crate::ports::Run::NotSent);
+    assert!(
+        r.conn.commands.lock().unwrap().is_empty(),
+        "a command was written"
+    );
+    assert_eq!(r.conn.closed_channels.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_that_waits_for_queue_room_with_nothing_changed_is_written() {
+    let r = connected().await;
+    let (_keep, signal) = watch::channel(false);
+    let run = call_with_a_full_send_queue(
+        &r,
+        crate::ports::dispatch_always(),
+        signal,
+        std::future::ready(()),
+    )
+    .await;
+    assert!(matches!(run, crate::ports::Run::Finished(_)), "{run:?}");
     assert_eq!(r.conn.commands.lock().unwrap().len(), 1);
 }

@@ -30,6 +30,8 @@ enum Reply {
     /// This many bytes of output in chunks, then this exit code.
     Big(usize, i32),
     Lost,
+    /// The channel closed with no exit report from the server: what the adapter returns for it.
+    ClosedWithoutExit,
     Hang,
     /// Waits for the gate, then exits 0.
     Gate(Arc<Notify>),
@@ -227,6 +229,9 @@ impl Host {
                         Ok(done(code, ""))
                     }
                     Reply::Lost => Err(ExecError::Unreachable("gone".into())),
+                    Reply::ClosedWithoutExit => Err(ExecError::Unreachable(
+                        "the channel closed without an exit report".into(),
+                    )),
                     Reply::Hang => std::future::pending().await,
                     Reply::Gate(gate) => {
                         gate.notified().await;

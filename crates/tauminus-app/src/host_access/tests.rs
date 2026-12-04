@@ -194,19 +194,23 @@ enum Reply {
     Hang,
     /// Runs until the channel is asked to end, then reports an exit status.
     EndsOnTerminate,
+    /// Runs until the channel is asked to end, then the channel closes with no exit report.
+    ClosesOnTerminate,
+    /// The channel closes at once with no exit report from the server.
+    ClosesAtOnce,
 }
 
 /// A terminator that makes the command exit, as a remote program that handles the request does.
 struct EndsOnTerminate {
     events: mpsc::Sender<TerminalEvent>,
+    /// What the channel reports when asked to end.
+    event: TerminalEvent,
     kills: Arc<AtomicUsize>,
 }
 
 impl Terminator for EndsOnTerminate {
     fn terminate(&self) {
-        let _ = self
-            .events
-            .try_send(TerminalEvent::Exited { code: Some(143) });
+        let _ = self.events.try_send(self.event.clone());
     }
 
     fn kill(&self) {
@@ -248,6 +252,9 @@ struct FakeConn {
     mode: StdMutex<Option<OpenMode>>,
     /// Queueing a command on a new channel never finishes.
     dispatch_pending: std::sync::atomic::AtomicBool,
+    /// While set, queueing a command waits for this gate, as a full send queue waits for room.
+    /// The command is recorded when the room comes, not before.
+    send_gate: StdMutex<Option<Arc<tokio::sync::Notify>>>,
     /// False once the connection has ended: the pool logs in again.
     ended: std::sync::atomic::AtomicBool,
     /// What a Unix socket opened on the server answers, request by request.
@@ -274,6 +281,7 @@ struct FakeChannel {
     closed_channels: Arc<AtomicUsize>,
     /// Queueing the command never finishes, as a full send queue would.
     dispatch_pending: bool,
+    send_gate: Option<Arc<tokio::sync::Notify>>,
     sent: StdMutex<Option<String>>,
 }
 
@@ -282,6 +290,9 @@ impl ControlChannel for FakeChannel {
         Box::pin(async move {
             if self.dispatch_pending {
                 std::future::pending::<()>().await;
+            }
+            if let Some(gate) = &self.send_gate {
+                gate.notified().await;
             }
             // Recorded when the queueing completes, not when it starts.
             self.commands.lock().unwrap().push(command.clone());
@@ -317,11 +328,20 @@ impl ControlChannel for FakeChannel {
                 // Keep the sender alive so the stream never ends.
                 std::mem::forget(events_tx);
             }
-            Some(Reply::EndsOnTerminate) => {
+            Some(Reply::ClosesAtOnce) => {
+                events_tx.try_send(TerminalEvent::Closed).unwrap();
+            }
+            Some(reply @ (Reply::EndsOnTerminate | Reply::ClosesOnTerminate)) => {
+                let event = if matches!(reply, Reply::EndsOnTerminate) {
+                    TerminalEvent::Exited { code: Some(143) }
+                } else {
+                    TerminalEvent::Closed
+                };
                 return TerminalStream {
                     input,
                     events,
                     terminator: Box::new(EndsOnTerminate {
+                        event,
                         events: events_tx,
                         kills: Arc::clone(&self.kills),
                     }),
@@ -379,6 +399,7 @@ impl SshConnection for FakeConn {
             kills: Arc::clone(&self.kills),
             closed_channels: Arc::clone(&self.closed_channels),
             dispatch_pending: self.dispatch_pending.load(Ordering::SeqCst),
+            send_gate: self.send_gate.lock().unwrap().clone(),
             sent: StdMutex::new(None),
         };
         Box::pin(async move {

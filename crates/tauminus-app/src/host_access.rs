@@ -1213,39 +1213,29 @@ async fn run_command_stoppable(
         async move { conn.open_session().await },
         move |channel: Box<dyn ControlChannel>, cancelled| {
             Box::pin(async move {
-                let mut cancelled = cancelled;
-                // The last look before the command is sent. The channel was pending until now,
-                // so a stop or a policy change may have come: the caller's check reads them
-                // again, and the stop request is read as it is. Nothing is awaited between the
-                // answer and `exec` below.
-                if let Some(dispatch) = dispatch {
-                    let go = tokio::select! {
-                        biased;
-                        () = &mut cancelled => false,
-                        go = dispatch() => go,
-                    };
-                    let stopped = stop_in.as_ref().is_some_and(|signal| *signal.borrow());
-                    if !go || stopped {
-                        declined_in.store(true, std::sync::atomic::Ordering::SeqCst);
-                        channel.close().await;
-                        return Err(ConnectError::Cancelled);
-                    }
-                }
-                // Queueing the command can wait (a full send queue); the
-                // caller leaving during that wait stops it, and the channel
-                // is closed with the command not sent.
-                let sent = tokio::select! {
-                    biased;
-                    () = cancelled => None,
-                    sent = channel.exec(command) => Some(sent),
-                };
+                // The command is written by `send_checked`: a stop or a policy change that
+                // comes while the send queue has no room is seen at the moment the queue
+                // accepts it. A caller that left, a refusal or a failed send closes the channel
+                // with the command not sent.
+                let sent = send_checked(
+                    channel.exec(command),
+                    dispatch.as_ref(),
+                    stop_in.as_ref(),
+                    cancelled,
+                )
+                .await;
                 match sent {
-                    Some(Ok(())) => Ok(channel.stream()),
-                    Some(Err(e)) => {
+                    Sending::Sent => Ok(channel.stream()),
+                    Sending::Failed(e) => {
                         channel.close().await;
                         Err(e)
                     }
-                    None => {
+                    Sending::Declined => {
+                        declined_in.store(true, std::sync::atomic::Ordering::SeqCst);
+                        channel.close().await;
+                        Err(ConnectError::Cancelled)
+                    }
+                    Sending::Left => {
                         channel.close().await;
                         Err(ConnectError::Cancelled)
                     }
@@ -1269,6 +1259,69 @@ async fn run_command_stoppable(
     finish_read(stream, cap, timeout, sink, stop)
         .await
         .map(|(output, stopped)| Sent::Ran(output, stopped))
+}
+
+/// How the write of a command came out.
+enum Sending {
+    Sent,
+    Failed(ConnectError),
+    /// The dispatch check or the stop request refused it. Nothing was written.
+    Declined,
+    /// The caller stopped waiting. Nothing was written.
+    Left,
+}
+
+/// Writes `command` to the channel, deciding at the moment the connection's send queue accepts it.
+///
+/// `exec` waits when the queue is full, and a check made before that wait is stale when room
+/// comes. The send future is kept and polled only right after the check answered `go` in the
+/// same poll: each wake runs the check again (the dispatch future, then the stop request) and
+/// polls the send future only if it still says go. The poll that finds room writes the command
+/// inside that poll, so nothing is awaited between the last check and the write, and a refusal
+/// drops the send future without it ever having been given room. The send future keeps its place
+/// in the queue meanwhile, so waiting costs no turn.
+async fn send_checked(
+    mut exec: BoxFuture<'_, Result<(), ConnectError>>,
+    dispatch: Option<&crate::ports::Dispatch>,
+    stop: Option<&crate::ports::StopSignal>,
+    mut cancelled: Cancelled,
+) -> Sending {
+    use std::task::Poll;
+    let mut check: Option<BoxFuture<'static, bool>> = None;
+    let mut asked = stop.cloned().map(|mut signal| -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if signal.wait_for(|asked| *asked).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
+    });
+    std::future::poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Sending::Left);
+        }
+        if let Some(asked) = asked.as_mut()
+            && asked.as_mut().poll(cx).is_ready()
+        {
+            return Poll::Ready(Sending::Declined);
+        }
+        if let Some(dispatch) = dispatch {
+            let go = match check.get_or_insert_with(|| dispatch()).as_mut().poll(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(go) => go,
+            };
+            // The answer is used by this poll alone; the next wake asks again.
+            check = None;
+            if !go || stop.is_some_and(|signal| *signal.borrow()) {
+                return Poll::Ready(Sending::Declined);
+            }
+        }
+        match exec.as_mut().poll(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(Sending::Sent),
+            Poll::Ready(Err(e)) => Poll::Ready(Sending::Failed(e)),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
 }
 
 /// Reads an open channel to its exit, to the deadline, or to a stop request.
@@ -1306,6 +1359,13 @@ async fn finish_read(
                     }
                     TerminalEvent::Lost => {
                         return Err(ExecError::Unreachable("the connection was lost".to_owned()));
+                    }
+                    // A close with no exit report from the server, or this side's own close:
+                    // the command may still run. It is neither a result nor a confirmed stop.
+                    TerminalEvent::Closed => {
+                        return Err(ExecError::Unreachable(
+                            "the channel closed without an exit report".to_owned(),
+                        ));
                     }
                 }
             }

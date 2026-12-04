@@ -91,6 +91,7 @@ async fn an_installer_that_never_ends_leaves_the_slot_held_with_a_fixed_message(
 async fn a_lost_link_and_a_deadline_hold_the_slot_the_same_way() {
     for (reply, why) in [
         (Reply::Lost, Interruption::LinkLost),
+        (Reply::ClosedWithoutExit, Interruption::LinkLost),
         (Reply::Hang, Interruption::Deadline),
     ] {
         let r = rig(FACTS_APT_USER).checked().await;
