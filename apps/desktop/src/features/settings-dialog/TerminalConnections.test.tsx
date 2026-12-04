@@ -86,7 +86,7 @@ describe("the Terminal group", () => {
       const control = document.getElementById(label?.htmlFor ?? "");
       expect(control).not.toBeNull();
     }
-    expect(catalog("terminal")).toHaveLength(12);
+    expect(catalog("terminal")).toHaveLength(13);
   });
 
   it("says when each setting applies", async () => {
@@ -146,7 +146,7 @@ describe("the Terminal group", () => {
   it("explains the paste confirm instead of promising one it does not have", async () => {
     await open({});
     await vi.waitFor(() => expect(row("Multi-line paste")).toBeTruthy());
-    expect(row("Multi-line paste").textContent).toContain("arrives with the clipboard policy");
+    expect(row("Multi-line paste").textContent).toContain("Production hosts always ask");
   });
 
   it("warns that a font missing on this device uses its fallback", async () => {

@@ -511,6 +511,20 @@ export const commands = {
 	/**  The clipboard's text, or "" when it holds none. */
 	clipboardReadText: () => typedError<string, CommandError>(__TAURI_INVOKE("clipboard_read_text")),
 	clipboardWriteText: (text: string) => typedError<null, CommandError>(__TAURI_INVOKE("clipboard_write_text", { text })),
+	/**
+	 *  Writes an OSC 52 base64 payload (capped at 1 MiB before decode) to the
+	 *  system clipboard only when the session's clipboard policy allows writes.
+	 */
+	clipboardOsc52Write: (sessionId: SessionHandle, payload: string) => typedError<Osc52WriteOutcomeSpec, CommandError>(__TAURI_INVOKE("clipboard_osc52_write", { sessionId, payload })),
+	/**
+	 *  Reads the system clipboard as a base64 payload for an OSC 52 query only
+	 *  when the session's clipboard policy allows reads.
+	 */
+	clipboardOsc52Read: (sessionId: SessionHandle) => typedError<Osc52ReadOutcomeSpec, CommandError>(__TAURI_INVOKE("clipboard_osc52_read", { sessionId })),
+	/**  Allows OSC 52 clipboard access for this session in memory only. */
+	clipboardAllowSession: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<null, CommandError>(__TAURI_INVOKE("clipboard_allow_session", { sessionId, access })),
+	/**  Persists OSC 52 clipboard access for this session's saved host in settings. */
+	clipboardAllowHost: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<ClipboardHostAllowView, CommandError>(__TAURI_INVOKE("clipboard_allow_host", { sessionId, access })),
 	vaultStatus: () => typedError<VaultStatusSpec, CommandError>(__TAURI_INVOKE("vault_status")),
 	/**  Creates the vault with a master password of at least 8 characters. */
 	vaultCreate: (password: string) => typedError<null, CommandError>(__TAURI_INVOKE("vault_create", { password })),
@@ -777,6 +791,15 @@ export type ClashView = {
 	field: string,
 	kept: string,
 	lost: string,
+};
+
+/**  Which OSC 52 clipboard operation the user is allowing. */
+export type ClipboardAccessSpec = "write" | "read";
+
+/**  Updated host settings after allowing clipboard access for a saved host. */
+export type ClipboardHostAllowView = {
+	hostId: string,
+	settings: SettingView[],
 };
 
 /**  Which address a new host takes. */
@@ -1559,6 +1582,12 @@ export type OpenBranchesSpec = {
 	projectsOpen: boolean,
 	flipped: TreeNodeSpec[],
 };
+
+/**  Result of an OSC 52 read query from a session. */
+export type Osc52ReadOutcomeSpec = { kind: "allowed"; payload: string } | { kind: "denied"; hostId: string | null };
+
+/**  Result of an OSC 52 write attempt from a session. */
+export type Osc52WriteOutcomeSpec = { kind: "allowed" } | { kind: "denied"; hostId: string | null };
 
 /**  One override a host holds. */
 export type OverrideView = {

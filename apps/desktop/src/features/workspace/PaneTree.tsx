@@ -204,6 +204,7 @@ function Node({
       <TerminalPane
         workspace={workspace}
         paneId={node.id}
+        tabName={tab.name}
         focused={tab.focused === node.id}
         split={tab.root.kind !== "pane"}
         filling={filling}
@@ -371,6 +372,7 @@ function ChildPanel({
 function TerminalPane({
   workspace,
   paneId,
+  tabName,
   focused,
   split,
   filling,
@@ -381,6 +383,7 @@ function TerminalPane({
 }: {
   workspace: Workspace<TerminalController, SessionSpec>;
   paneId: PaneId;
+  tabName: string | undefined;
   focused: boolean;
   /** Whether the tab holds more than this pane; only then are panes dimmed. */
   split: boolean;
@@ -451,6 +454,7 @@ function TerminalPane({
         {...(onUnlockVault ? { onUnlockVault } : {})}
         {...(onReview ? { onReview } : {})}
         project={projectOf?.(paneId)}
+        tab={tabName ?? (title || controller.defaultTitle || "Terminal")}
       />
       <PaneSize terminal={controller.terminal} />
     </section>

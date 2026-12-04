@@ -255,7 +255,7 @@ fn kind(kind: &Kind) -> SettingKindSpec {
     }
 }
 
-fn view_of(entry: &SettingEntry) -> SettingView {
+pub(crate) fn view_of(entry: &SettingEntry) -> SettingView {
     let Definition {
         id,
         group,
@@ -615,6 +615,6 @@ mod tests {
             );
             checked += 1;
         }
-        assert_eq!(checked, 17);
+        assert_eq!(checked, 18);
     }
 }

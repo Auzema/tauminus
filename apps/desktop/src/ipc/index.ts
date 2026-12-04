@@ -4,7 +4,7 @@
 // The only entry point to the backend. Lint forbids importing @tauri-apps/*
 // anywhere else, so every IPC call goes through a typed port here.
 import type { HostLinkClient } from "./host-links.ts";
-import type { TextClipboard } from "./clipboard.ts";
+import type { ClipboardGateClient, TextClipboard } from "./clipboard.ts";
 import type { FilesClient } from "./files.ts";
 import type { ProjectFilesClient } from "./project-files.ts";
 import type { FakeRules, ForwardsClient } from "./forwards.ts";
@@ -54,7 +54,16 @@ export {
   type CloudResult,
   tauriHosts,
 } from "./hosts.ts";
-export { type TextClipboard, tauriClipboard } from "./clipboard.ts";
+export {
+  type ClipboardAccess,
+  type ClipboardGateClient,
+  type ClipboardHostAllow,
+  type Osc52ReadOutcome,
+  type Osc52WriteOutcome,
+  type TextClipboard,
+  tauriClipboard,
+  tauriClipboardGate,
+} from "./clipboard.ts";
 export {
   type HostOverrides,
   type LegacyEntryInput,
@@ -517,6 +526,12 @@ export async function tmuxClient(): Promise<TmuxClient> {
 }
 
 export { type PreflightClient, type InventoryView, tauriPreflight } from "./preflight.ts";
+
+/** OSC 52 clipboard policy gate; undefined in the plain-browser `e2e` build (fails closed). */
+export async function clipboardGateClient(): Promise<ClipboardGateClient | undefined> {
+  if (import.meta.env.MODE === "e2e") return undefined;
+  return (await import("./clipboard.ts")).tauriClipboardGate;
+}
 
 /** Explicit environment checks; the `e2e` build keeps an in-memory inventory. */
 export async function preflightClient(): Promise<PreflightClient | undefined> {

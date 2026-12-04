@@ -19,6 +19,7 @@ export interface TerminalConfig {
   scrollback: number;
   copyOnSelect: boolean;
   paste: "ask" | "always";
+  clipboard: "deny" | "write" | "both";
   bell: "visual" | "sound" | "off";
   /** Fixed when the pane's session starts. */
   shellIntegration: boolean;
@@ -36,6 +37,7 @@ export const DEFAULT_TERMINAL_CONFIG: TerminalConfig = {
   scrollback: 10_000,
   copyOnSelect: false,
   paste: "ask",
+  clipboard: "deny",
   bell: "visual",
   shellIntegration: true,
 };
@@ -56,6 +58,7 @@ export const TERMINAL_READS = [
   "terminal.scrollback",
   "terminal.copyOnSelect",
   "terminal.paste",
+  "terminal.clipboard",
   "terminal.bell",
   "terminal.shellIntegration",
 ] as const;
@@ -108,6 +111,7 @@ export function readTerminalConfig(views: readonly SettingView[]): TerminalConfi
     ),
     copyOnSelect: flag(value("terminal.copyOnSelect"), d.copyOnSelect),
     paste: pick(value("terminal.paste"), ["ask", "always"], d.paste),
+    clipboard: pick(value("terminal.clipboard"), ["deny", "write", "both"], d.clipboard),
     bell: pick(value("terminal.bell"), ["visual", "sound", "off"], d.bell),
     shellIntegration: flag(value("terminal.shellIntegration"), d.shellIntegration),
   };

@@ -10,6 +10,7 @@
 pub mod agent_journal;
 pub mod agent_launch;
 pub mod agent_status;
+pub mod clipboard;
 mod flow;
 pub mod forge;
 mod forward;

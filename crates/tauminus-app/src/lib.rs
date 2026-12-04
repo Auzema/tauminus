@@ -9,6 +9,7 @@
 //! library.
 
 pub mod avatars;
+pub mod clipboard;
 pub mod cloud;
 mod connections;
 pub mod copy;

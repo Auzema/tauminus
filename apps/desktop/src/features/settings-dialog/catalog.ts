@@ -210,9 +210,18 @@ export const CATALOG: readonly Entry[] = [
     group: "terminal",
     label: "Multi-line paste",
     description:
-      "Whether a paste of several lines asks first. The confirm arrives with the clipboard policy, so every paste goes through until then.",
+      "Whether a paste of several lines asks first and shows the target. Production hosts always ask.",
     keywords: "clipboard confirm",
     optionLabels: { ask: "Ask first", always: "Paste without asking" },
+  },
+  {
+    id: "terminal.clipboard",
+    group: "terminal",
+    label: "Clipboard access (OSC 52)",
+    description:
+      "Whether a session may write to or read from the system clipboard over OSC 52. Denied by default; a host can override it.",
+    keywords: "osc 52 copy paste permission",
+    optionLabels: { deny: "Deny", write: "Allow write only", both: "Allow read and write" },
   },
   {
     id: "terminal.bell",

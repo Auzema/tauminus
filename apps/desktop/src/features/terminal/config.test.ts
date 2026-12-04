@@ -61,6 +61,7 @@ const READERS: readonly (readonly [string, SettingValue, Partial<TerminalConfig>
   ["terminal.scrollback", 2_000, { scrollback: 2_000 }],
   ["terminal.copyOnSelect", true, { copyOnSelect: true }],
   ["terminal.paste", "always", { paste: "always" }],
+  ["terminal.clipboard", "write", { clipboard: "write" }],
   ["terminal.bell", "off", { bell: "off" }],
   ["terminal.shellIntegration", false, { shellIntegration: false }],
 ];

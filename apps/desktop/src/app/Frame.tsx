@@ -71,6 +71,8 @@ export interface FrameProps {
    */
   cover?: ReactNode;
   status: StatusHost;
+  /** Quiet controls or marks shown on the right of the status bar. */
+  statusExtra?: ReactNode;
   /** The sidebar's form and the tree's width. A narrow window docks the rail and leaves this alone. */
   sidebarLayout: SidebarLayout;
   /** The user switched the form or moved the edge, by drag, key or the header's toggle. */
@@ -105,6 +107,7 @@ export function Frame({
   banner,
   cover,
   status,
+  statusExtra,
   sidebarLayout,
   onSidebarLayoutChange,
   treeHeld = false,
@@ -291,6 +294,9 @@ export function Frame({
           className="flex h-6 shrink-0 items-center gap-3 border-t border-line bg-background px-3 text-[12px] text-muted"
         >
           <span className="truncate">{statusText(status)}</span>
+          {statusExtra ? (
+            <div className="ml-auto flex shrink-0 items-center gap-2">{statusExtra}</div>
+          ) : null}
         </footer>
         {navSheetOpen && (
           <Sheet label="Sidebar" onClose={dismiss}>

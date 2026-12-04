@@ -231,18 +231,24 @@ export class CommandGuard {
     this.#host = host;
   }
 
+  /** Whether a check or confirmation is currently queued in this guard. */
+  get pending(): boolean {
+    return this.#queued > 0;
+  }
+
   /** Input from the terminal: keystrokes, pastes, and terminal replies. */
-  input(data: string): void {
+  input(data: string, onSent?: () => void): void {
     if (this.#disposed) return;
     if (this.#queued === 0 && !this.#source.active()) {
       this.#forget();
       this.#host.send(data);
+      onSent?.();
       return;
     }
     this.#queued += 1;
     const epoch = this.#epoch;
     this.#tail = this.#tail
-      .then(() => (epoch === this.#epoch ? this.#handle(data) : undefined))
+      .then(() => (epoch === this.#epoch ? this.#handle(data, onSent) : undefined))
       .catch((error: unknown) => console.error("prod guard failed:", errorKind(error)))
       .finally(() => {
         this.#queued -= 1;
@@ -281,11 +287,12 @@ export class CommandGuard {
     this.#forget();
   }
 
-  async #handle(data: string): Promise<void> {
+  async #handle(data: string, onSent?: () => void): Promise<void> {
     if (this.#disposed) return;
     if (!this.#source.active()) {
       this.#forget();
       this.#host.send(data);
+      onSent?.();
       return;
     }
     const edits =
@@ -295,9 +302,9 @@ export class CommandGuard {
     this.#lastKey = data;
     if (SUBMIT.has(data) || edits || data === COMMENT_AND_RUN) {
       const always = edits ? [EDIT] : data === COMMENT_AND_RUN ? [COMMENTED] : [];
-      await this.#submit(data, always);
+      await this.#submit(data, always, onSent);
     } else if (pasted(unbracketed(data))) {
-      await this.#paste(data);
+      await this.#paste(data, onSent);
     } else {
       if (data === INTERRUPT) {
         this.#forget();
@@ -307,6 +314,7 @@ export class CommandGuard {
       }
       this.#sentParse = this.#host.parsed();
       this.#host.send(data);
+      onSent?.();
     }
   }
 
@@ -336,7 +344,7 @@ export class CommandGuard {
   }
 
   /** `always` are findings that ask whatever the check says. */
-  async #submit(key: string, always: GuardFinding[]): Promise<void> {
+  async #submit(key: string, always: GuardFinding[], onSent?: () => void): Promise<void> {
     const epoch = this.#epoch;
     await this.#settle();
     if (this.#disposed || epoch !== this.#epoch) return;
@@ -353,6 +361,7 @@ export class CommandGuard {
     if (secret) {
       this.#forget();
       this.#host.send(key);
+      onSent?.();
       return;
     }
     const prefix = this.#pending ? `${this.#pending}\n` : "";
@@ -369,6 +378,7 @@ export class CommandGuard {
     if (first === undefined && always.length === 0) {
       this.#forget();
       this.#host.send(key);
+      onSent?.();
       return;
     }
     const verdict = await this.#check(candidates);
@@ -388,9 +398,10 @@ export class CommandGuard {
     this.#forget();
     this.#pending = pending;
     this.#host.send(key);
+    onSent?.();
   }
 
-  async #paste(data: string): Promise<void> {
+  async #paste(data: string, onSent?: () => void): Promise<void> {
     const epoch = this.#epoch;
     const bracketed = data.startsWith(PASTE_START) && data.endsWith(PASTE_END);
     const inner = bracketed ? data.slice(PASTE_START.length, -PASTE_END.length) : data;
@@ -420,6 +431,7 @@ export class CommandGuard {
       this.#typedValid = false;
       this.#sentParse = this.#host.parsed();
       this.#host.send(data);
+      onSent?.();
     }
   }
 

@@ -296,6 +296,15 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     device: false,
   },
   {
+    id: "terminal.clipboard",
+    group: "terminal",
+    kind: { type: "choice", options: ["deny", "write", "both"] },
+    default: "deny",
+    apply: "now",
+    host: true,
+    device: false,
+  },
+  {
     id: "terminal.bell",
     group: "terminal",
     kind: { type: "choice", options: ["visual", "sound", "off"] },

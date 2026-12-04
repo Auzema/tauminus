@@ -9,6 +9,7 @@ import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import { ConnectFailure } from "./ConnectFailure.tsx";
 import type { CompletionState, TerminalController, TerminalStatus } from "./controller.ts";
 import { GuardQuestion } from "./GuardQuestion.tsx";
+import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
 import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
 
 interface TerminalViewProps {
@@ -17,8 +18,10 @@ interface TerminalViewProps {
   onUnlockVault?: (retry: () => void) => void;
   /** Shows the review of the pane's saved host, then retries. */
   onReview?: (retry: () => void, host: string | undefined) => void;
-  /** The folder of the pane's own project, for the prod guard's question. */
+  /** The folder of the pane's own project, for the prod guard and paste questions. */
   project?: string | undefined;
+  /** The tab's shown name, for paste target confirmation. */
+  tab?: string | undefined;
 }
 
 /** The host's padding above and beside the cells; the completion layer copies it. */
@@ -31,11 +34,13 @@ export function TerminalView({
   onUnlockVault,
   onReview,
   project,
+  tab,
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const status = useSyncExternalStore(controller.subscribe, controller.getStatus);
   const prompt = useSyncExternalStore(controller.subscribe, controller.getPrompt);
   const guardRequest = useSyncExternalStore(controller.subscribe, controller.getGuardRequest);
+  const pasteRequest = useSyncExternalStore(controller.subscribe, controller.getPasteRequest);
   const recording = useSyncExternalStore(controller.subscribe, controller.getRecording);
   const fill = useSyncExternalStore(controller.subscribe, controller.getFill);
   const completion = useSyncExternalStore(controller.subscribe, controller.getCompletion);
@@ -162,7 +167,17 @@ export function TerminalView({
         <GuardQuestion
           request={guardRequest}
           project={project}
+          tab={tab}
           onAnswer={(run) => controller.answerGuard(run)}
+        />
+      )}
+      {!guardRequest && pasteRequest && (
+        <PasteConfirmDialog
+          request={pasteRequest}
+          host={controller.spec.kind === "local" ? "This computer" : controller.defaultTitle}
+          project={project}
+          tab={tab}
+          onAnswer={(paste) => controller.answerPaste(paste)}
         />
       )}
     </div>

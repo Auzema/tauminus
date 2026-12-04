@@ -96,6 +96,7 @@ import type {
   UpdatesClient,
   WorkspacesClient,
   FiredView,
+  ClipboardGateClient,
   TextClipboard,
   VaultClient,
   SettingsClient,
@@ -349,6 +350,8 @@ export class AppShell {
     storage: Storage | undefined;
     root: HTMLElement;
     clipboard: TextClipboard | undefined;
+    /** Backend-enforced OSC 52 clipboard policy gate. */
+    clipboardGate?: ClipboardGateClient | undefined;
     /** Where commands are recorded; none keeps no history. */
     history?: HistoryClient;
     /** The projects; without them a new local terminal takes its tab's project as it is. */
@@ -525,6 +528,12 @@ export class AppShell {
           config: this.settings.terminalFeed(savedHostId(spec) ?? null),
           copy: (text: string) => this.copyText(text),
           ring: ringBell,
+          ...(options.clipboardGate
+            ? {
+                clipboardGate: options.clipboardGate,
+                onClipboardHostAllowed: (hostId, settings) => this.settings.take(settings, hostId),
+              }
+            : {}),
           ...(spec ? { spec } : {}),
           ...(savedHostId(spec) ? { guard: this.hosts.guardFor(savedHostId(spec) ?? "") } : {}),
           ...(this.#history ? { record: this.#recorderFor(spec) } : {}),
