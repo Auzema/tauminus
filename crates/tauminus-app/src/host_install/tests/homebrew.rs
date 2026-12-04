@@ -63,6 +63,21 @@ async fn the_owner_of_the_prefix_installs_with_a_dry_run_scope_and_never_as_root
     for command in &plan.commands {
         assert!(command.contains("HOMEBREW_NO_INSTALL_UPGRADE=1"));
         assert!(command.contains("HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1"));
+        assert!(command.contains("HOMEBREW_NO_AUTO_UPDATE=1"));
+    }
+    // Building the plan ran the dry run and the list of formulae: both with no auto-update, so
+    // opening the plan changed nothing on the host.
+    let planning: Vec<_> = locked(&r.host.requests)
+        .iter()
+        .filter(|q| q.argv.iter().any(|w| w == "brew" || w.ends_with("/brew")))
+        .map(|q| q.argv.clone())
+        .collect();
+    assert_eq!(planning.len(), 2, "{planning:?}");
+    for argv in planning {
+        assert!(
+            argv.iter().any(|w| w == "HOMEBREW_NO_AUTO_UPDATE=1"),
+            "{argv:?}"
+        );
     }
     // The approved scope and the compile warning are in what the person confirms.
     assert!(

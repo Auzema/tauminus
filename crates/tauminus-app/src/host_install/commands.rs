@@ -45,11 +45,17 @@ fn words(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
-/// The two variables that stop Homebrew from upgrading an installed formula, and from upgrading
-/// or reinstalling dependents, as ADR 0043 requires of both Homebrew commands.
-const BREW_ENV: [&str; 2] = [
+/// What every Homebrew command of a plan runs with. The first two are the ADR 0043 pair: no
+/// upgrade of an installed formula, no upgrade or reinstall of dependents. `NO_AUTO_UPDATE` stops
+/// `brew install` from running `brew update` first, which would change the host while a plan is
+/// only being built. Analytics and environment hints would write to the host or into the output
+/// the scope is read from. `NO_INSTALL_FROM_API` is not set: nothing here needs it.
+pub(super) const BREW_ENV: [&str; 5] = [
     "HOMEBREW_NO_INSTALL_UPGRADE=1",
     "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1",
+    "HOMEBREW_NO_AUTO_UPDATE=1",
+    "HOMEBREW_NO_ANALYTICS=1",
+    "HOMEBREW_NO_ENV_HINTS=1",
 ];
 
 fn brew_words(program: &str, tail: &[&str]) -> Vec<String> {
@@ -249,6 +255,37 @@ mod tests {
                     })
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_homebrew_command_runs_with_the_same_environment_and_no_auto_update() {
+        let program = "/opt/homebrew/bin/brew";
+        let mut all = vec![
+            brew_dry_run(program),
+            brew_install(program),
+            brew_installed(program),
+        ];
+        all.extend(tmux_steps(PackageManager::Brew, program, false));
+        for step in &all {
+            // `env`, then exactly the variables in order, then the program: the planning checks
+            // and the install command see one environment.
+            assert_eq!(step.words[0], "env", "{:?}", step.words);
+            assert_eq!(
+                step.words[1..=BREW_ENV.len()],
+                BREW_ENV[..],
+                "{:?}",
+                step.words
+            );
+            assert_eq!(step.words[BREW_ENV.len() + 1], program);
+            assert!(step.words.iter().any(|w| w == "HOMEBREW_NO_AUTO_UPDATE=1"));
+            assert!(
+                !step
+                    .words
+                    .iter()
+                    .any(|w| w.starts_with("HOMEBREW_NO_INSTALL_FROM_API"))
+            );
+            assert!(!step.words.iter().any(|w| w == "sudo"));
         }
     }
 
