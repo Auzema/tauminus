@@ -179,12 +179,27 @@ export class RuntimeTabs {
 
   /** What a pane that opens a session hears. */
   events(paneId: PaneId, spec: RuntimeSpec | RuntimeNewSpec): RuntimeEvents {
+    // The control client belongs to the session's record from the moment it
+    // attached. Switching the window bar replaces the pane that opened it, so
+    // later changes are found through the record and never through the pane.
+    let owned: Record | undefined;
     return {
-      attached: (info) => this.#attached(paneId, spec, info),
+      attached: (info) => {
+        owned = this.#attached(paneId, spec, info);
+      },
       // The opening pane keeps the identity itself, for its retry.
       created: () => undefined,
-      topology: (event) => this.#topology(paneId, spec.hostId, event),
+      topology: (event) => {
+        const record = owned ?? this.#recordOf(paneId);
+        if (record && this.#owns(record)) this.#topology(record, spec.hostId, event);
+      },
     };
+  }
+
+  /** Whether `record` is still one of the open sessions. O(K). */
+  #owns(record: Record): boolean {
+    for (const known of this.#byKey.values()) if (known === record) return true;
+    return false;
   }
 
   /** The record a pane opened, found by pane and not by key: the key of a created session is new. */
@@ -195,7 +210,7 @@ export class RuntimeTabs {
     return undefined;
   }
 
-  #attached(paneId: PaneId, spec: RuntimeSpec | RuntimeNewSpec, info: RuntimeAttached): void {
+  #attached(paneId: PaneId, spec: RuntimeSpec | RuntimeNewSpec, info: RuntimeAttached): Record {
     const text = keyText(spec.hostId, info.key);
     let record = this.#byKey.get(text);
     if (!record) {
@@ -228,11 +243,11 @@ export class RuntimeTabs {
       this.#reconcile(record);
     }
     this.#publish();
+    return record;
   }
 
-  #topology(paneId: PaneId, hostId: string, event: TopologyView): void {
-    const record = this.#recordOf(paneId);
-    if (!record || record.hostId !== hostId) return;
+  #topology(record: Record, hostId: string, event: TopologyView): void {
+    if (record.hostId !== hostId) return;
     if (event.kind === "window") {
       const known = record.windows.findIndex((w) => w.window === event.window);
       const view: TabWindowView = { window: event.window, pane: event.pane, name: event.name };

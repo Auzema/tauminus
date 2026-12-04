@@ -151,6 +151,24 @@ export const fakeRuntimeControls = {
     state.sessions = [...state.sessions.filter((s) => s.id !== session.id), session];
     state.running = true;
   },
+  /** A window of a control's session is renamed on the host. */
+  remoteRename(control: number, window: number, name: string) {
+    const client = controls.get(control);
+    if (!client?.alive) return;
+    const shown = host(client.host)
+      .sessions.find((s) => s.id === client.session)
+      ?.windows.find((w) => w.index === window);
+    if (shown) shown.name = name;
+    client.topology?.({ kind: "renamed", window, name });
+  },
+  /** A window of a control's session is closed on the host. */
+  remoteClose(control: number, window: number) {
+    const client = controls.get(control);
+    if (!client?.alive) return;
+    const session = host(client.host).sessions.find((s) => s.id === client.session);
+    if (session) session.windows = session.windows.filter((w) => w.index !== window);
+    client.topology?.({ kind: "closed", window });
+  },
   /** The next check cannot run: it fails with `message`, once. */
   failNextCheck(message: string | null) {
     checkFailure = message;

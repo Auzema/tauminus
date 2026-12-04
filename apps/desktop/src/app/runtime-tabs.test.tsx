@@ -251,6 +251,42 @@ describe("a session of many windows", () => {
   });
 });
 
+describe("a session of six windows, after the bar switched windows", () => {
+  it("follows windows added, renamed and closed on the host", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$2"), witness("$2"));
+    await vi.waitFor(() => expect(app.runtimeTabs.getBars().size).toBe(1));
+    const tabId = app.workspace.activeTab!.id;
+    const bar = () => app.runtimeTabs.getBars().get(tabId);
+    const control = Number(
+      fakeRuntimeControls
+        .commands()
+        .find((c) => c.startsWith("pane "))!
+        .split(" ")[1],
+    );
+    expect(bar()?.windows).toHaveLength(6);
+    // The pane that opened the session is replaced here.
+    app.runtimeTabs.switchWindow(tabId, 3);
+    await vi.waitFor(() => expect(bar()?.active).toBe(3));
+    app.runtimeTabs.switchWindow(tabId, 4);
+    await vi.waitFor(() => expect(bar()?.active).toBe(4));
+
+    await fakeRuntimeClient.newWindow(control);
+    await vi.waitFor(() => expect(bar()?.windows).toHaveLength(7));
+    fakeRuntimeControls.remoteRename(control, 1, "renamed-on-host");
+    await vi.waitFor(() =>
+      expect(bar()?.windows.find((w) => w.window === 1)?.name).toBe("renamed-on-host"),
+    );
+    fakeRuntimeControls.remoteClose(control, 2);
+    await vi.waitFor(() => expect(bar()?.windows).toHaveLength(6));
+    expect(bar()?.windows.some((w) => w.window === 2)).toBe(false);
+    // The window being shown closes: another one takes its place.
+    fakeRuntimeControls.remoteClose(control, 4);
+    await vi.waitFor(() => expect(bar()?.windows.some((w) => w.window === 4)).toBe(false));
+    expect(bar()?.windows.map((w) => w.window)).toContain(bar()?.active);
+  });
+});
+
 describe("closing a tab of a session", () => {
   it("tells a control client to detach and never ends the session", async () => {
     const { app, host } = await setup();
