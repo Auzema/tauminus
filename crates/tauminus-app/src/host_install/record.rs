@@ -323,6 +323,7 @@ impl HostInstalls {
         };
         slot.plan = None;
         slot.record = Some(record.clone());
+        slot.result_binding = Some(record.binding.clone());
         slot.sent = true;
         // A retry that inherited an interruption carries it on: the host stays unknown since the
         // original time, and no check can end it before the installer is confirmed gone.
@@ -355,6 +356,7 @@ impl HostInstalls {
         let mut slots = locked(&self.slots);
         let slot = slots.entry(record.host.clone()).or_insert_with(Slot::new);
         if !slot.phase.holds_slot() {
+            slot.result_binding = Some(record.binding.clone());
             slot.phase = Phase::Ended {
                 plan: PlanId::new(record.id.clone()),
                 outcome: Outcome::Interrupted(why),

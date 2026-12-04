@@ -977,3 +977,78 @@ async fn a_retry_whose_first_write_fails_leaves_the_interruption_with_its_own_ro
     assert!(after.status(&r.web).unknown_since_ms.is_none());
     assert_eq!(r.runs.rows()[0].phase, RunPhase::Ended);
 }
+
+/// Points the saved host at `binding`, with no check.
+fn repointed(r: &Rig, binding: &str) {
+    *locked(&r.leases.binding) = Some(binding.into());
+    *locked(&r.bind.0) = Some(binding.into());
+}
+
+/// Points the saved host at `binding` and checks it there: tmux absent, verified.
+async fn pointed_at(r: &Rig, binding: &str) {
+    repointed(r, binding);
+    r.preflight
+        .run_with(&r.web, OsFamily::Posix, 9, Some(binding.into()), &*r.host)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_result_is_shown_only_for_the_endpoint_it_happened_on() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.runs.rows) = vec![stored(&r, "run-a", "b1", 5_000, RunPhase::AwaitingCheck)];
+    let after = restarted(&r);
+    after.recover().await;
+    // On endpoint A the result is A's, with its retry.
+    let on_a = after.status_now(&r.web).await;
+    assert_eq!(on_a.phase, PhaseName::Ended);
+    assert!(on_a.outcome.as_ref().is_some_and(|o| o.retry));
+    // Pointed at B, checked and verified: B has no result of its own. A is named in the list and
+    // is neither B's result nor a Retry for B.
+    pointed_at(&r, "b2").await;
+    let on_b = after.status_now(&r.web).await;
+    assert_eq!(on_b.phase, PhaseName::Idle);
+    assert!(on_b.outcome.is_none() && on_b.plan.is_none() && !on_b.ready);
+    assert_eq!(on_b.unknown_since_ms, None);
+    assert_eq!(
+        on_b.interrupted,
+        vec![InterruptedView {
+            endpoint: "ops@b1.example:22".into(),
+            since_ms: 5_000,
+            current: false
+        }]
+    );
+    // Back at A, with no check yet, A's result is there again with its retry.
+    repointed(&r, "b1");
+    let again = after.status_now(&r.web).await;
+    assert_eq!(again.phase, PhaseName::Ended);
+    assert!(again.outcome.as_ref().is_some_and(|o| o.retry));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_install_on_another_endpoint_has_its_own_result_beside_the_interruption() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.runs.rows) = vec![stored(&r, "run-a", "b1", 5_000, RunPhase::AwaitingCheck)];
+    let after = restarted(&r);
+    after.recover().await;
+    pointed_at(&r, "b2").await;
+    r.host.on_step(|_| Reply::Exit(0, ""));
+    r.host.set_runtimes(Ok(TMUX_34));
+    let plan = after
+        .plan(&r.web, InstallRuntime::Tmux)
+        .await
+        .expect("B plans while A awaits a check");
+    let status = after.run(&r.web, &plan.id, None, &*r.events).await.unwrap();
+    // B's own result, and A's interruption is still only in the list.
+    assert_eq!(status.phase, PhaseName::Ended);
+    assert!(status.ready);
+    assert_eq!(status.unknown_since_ms, None);
+    assert_eq!(status.interrupted.len(), 1);
+    assert!(!status.interrupted[0].current);
+    // At A, B's result is not A's: A shows its warning and no result.
+    repointed(&r, "b1");
+    let on_a = after.status_now(&r.web).await;
+    assert_eq!(on_a.phase, PhaseName::Idle);
+    assert!(!on_a.ready);
+    assert!(on_a.unknown_since_ms.is_some());
+}

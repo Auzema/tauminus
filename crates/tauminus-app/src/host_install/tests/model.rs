@@ -109,6 +109,9 @@ struct Model {
     check: Option<Check>,
     /// The installer of the last claimed run is still alive on the host.
     alive: bool,
+    /// The endpoints the result in the slot may belong to: the last run claimed, or the runs
+    /// found at start.
+    results: Vec<&'static str>,
 }
 
 struct Sim {
@@ -150,6 +153,7 @@ impl Sim {
                 open: Vec::new(),
                 check: None,
                 alive: false,
+                results: Vec::new(),
             },
             n: 0,
             log: Vec::new(),
@@ -223,6 +227,7 @@ impl Sim {
             }
             Ev::Withdraw => {
                 if self.plannable() {
+                    self.model.results = vec![self.model.now];
                     let plan = self
                         .installs
                         .plan(&self.r.web, InstallRuntime::Tmux)
@@ -317,6 +322,7 @@ impl Sim {
             self.log
         );
         if let Ok(plan) = planned {
+            self.model.results = vec![self.model.now];
             let gate = Arc::clone(&self.gate);
             self.r.host.on_step(move |_| Reply::Gate(Arc::clone(&gate)));
             self.answers("busy");
@@ -510,6 +516,10 @@ impl Sim {
         for open in &mut self.model.open {
             open.gone_at = 0;
         }
+        self.model.results = match &self.model.hold {
+            Some(hold) => vec![hold.binding],
+            None => self.model.open.iter().map(|o| o.binding).collect(),
+        };
         if let Some(hold) = self.model.hold.as_mut() {
             hold.stopped = true;
             for open in &mut self.model.open {
@@ -563,6 +573,12 @@ impl Sim {
             self.model.hold.is_some(),
             "I1 {log}: {:?}",
             status.phase
+        );
+        // I7: a result is shown only for the endpoint it happened on.
+        assert!(
+            status.phase != PhaseName::Ended || self.model.results.contains(&self.model.now),
+            "I7 {log}: {status:?} {:?}",
+            self.model.results
         );
         let rows = self.r.runs.rows();
         let open_rows = |binding: &str| {
@@ -895,6 +911,9 @@ fn a_refused_write_at_each_step_of_the_named_sequences_keeps_the_invariants() {
             CheckComplete,
             Restart,
         ],
+        // The result recovered for endpoint A is not B's after the host is pointed at B.
+        vec![Claim, Cancel, ConfirmStop, Restart, RepointChecked],
+        vec![Claim, Cancel, ConfirmStop, Restart, Repoint, Repoint],
     ];
     run_all(named);
 }

@@ -176,7 +176,7 @@ impl HostInstalls {
                     .await;
             }
         }
-        Ok(self.status_now(host).await)
+        Ok(self.status_after(host, &claimed.plan.id).await)
     }
 
     /// Whether the run still holds its claim: the phase is `Running` for this plan.

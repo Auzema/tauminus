@@ -297,4 +297,37 @@ describe("InstallDialog", () => {
     await expect.element(page.getByText("The install was cancelled.")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Retry" })).toBeVisible();
   });
+
+  it("opens from another endpoint under its own label with no result of the interrupted one", async () => {
+    // The saved host points at endpoint B. The backend keeps endpoint A's interrupted result out
+    // of B's status and lists it only as an interruption on another endpoint.
+    const installs = new FakeInstalls();
+    const base = await installs.status("h1");
+    const client: InstallClient = {
+      plan: (host, runtime) => installs.plan(host, runtime),
+      run: (host, id, name, on) => installs.run(host, id, name, on),
+      cancel: (host) => installs.cancel(host),
+      dismiss: (host) => installs.dismiss(host),
+      status: () =>
+        Promise.resolve({
+          ...base,
+          interrupted: [
+            { endpoint: "ops@a.example:22", sinceMs: Date.UTC(2026, 11, 4, 9, 30), current: false },
+          ],
+        }),
+    };
+    void render(
+      <InstallDialog
+        client={client}
+        host="h1"
+        label="dev-box"
+        runtime="tmux"
+        onClose={() => undefined}
+        onEnded={() => undefined}
+      />,
+    );
+    await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+    expect(page.getByText(/state is unknown/i).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: "Retry" }).elements()).toHaveLength(0);
+  });
 });

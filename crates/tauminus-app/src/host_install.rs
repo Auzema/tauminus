@@ -270,6 +270,9 @@ struct Slot {
     /// A command of the run in the slot may have been sent: the adapter took a step. A run that
     /// ended with this false dispatched nothing, so the host is exactly as unknown as it was.
     sent: bool,
+    /// The endpoint of the run whose result the slot holds: the last run claimed, or the last one
+    /// found at start. The result is that endpoint's, and is shown only for it.
+    result_binding: Option<Binding>,
 }
 
 /// An interruption that no check has resolved: the host is unknown on `binding` since `since_ms`.
@@ -308,6 +311,7 @@ impl Slot {
             record: None,
             pending: Vec::new(),
             sent: false,
+            result_binding: None,
         }
     }
 }
@@ -601,19 +605,31 @@ impl HostInstalls {
     /// interruption on another endpoint is named, and leaves the host's own state alone.
     pub async fn status_now(&self, host: &HostRef) -> StatusView {
         let current = self.preflight.current_binding(host).await;
-        self.status_for(host, current.as_ref())
+        self.status_for(host, current.as_ref(), None)
+    }
+
+    /// The status a run answers with: its own result is shown whatever the host points at now,
+    /// because it is the reply to the person who started it.
+    async fn status_after(&self, host: &HostRef, run: &PlanId) -> StatusView {
+        let current = self.preflight.current_binding(host).await;
+        self.status_for(host, current.as_ref(), Some(run))
     }
 
     /// The slot of a host as the view shows it, reading every interruption as being on the host's
     /// endpoint. [`Self::status_now`] tells them apart.
     #[must_use]
     pub fn status(&self, host: &HostRef) -> StatusView {
-        self.status_for(host, None)
+        self.status_for(host, None, None)
     }
 
     /// `current` is the binding the host resolves to now; `None` when it is not known, and then
     /// every interruption counts as being on it, the careful reading.
-    fn status_for(&self, host: &HostRef, current: Option<&Binding>) -> StatusView {
+    fn status_for(
+        &self,
+        host: &HostRef,
+        current: Option<&Binding>,
+        own: Option<&PlanId>,
+    ) -> StatusView {
         let slots = locked(&self.slots);
         let Some(slot) = slots.get(host) else {
             return StatusView {
@@ -630,6 +646,28 @@ impl HostInstalls {
                 interrupted: Vec::new(),
             };
         };
+        // The result in the slot is one endpoint's. The host now points at another: that
+        // endpoint has no result of its own, and the interruption on the first is named in
+        // `interrupted` and nowhere else.
+        if matches!(&slot.phase, Phase::Ended { plan, .. } if own != Some(plan))
+            && current
+                .zip(slot.result_binding.as_ref())
+                .is_some_and(|(now, mine)| now != mine)
+        {
+            return StatusView {
+                phase: PhaseName::Idle,
+                plan: None,
+                step: None,
+                outcome: None,
+                ready: false,
+                log: String::new(),
+                log_cut: false,
+                note: None,
+                since_ms: unknown_since(slot, current),
+                unknown_since_ms: unknown_since(slot, current),
+                interrupted: interrupted(slot, current),
+            };
+        }
         let (log, log_cut) = locked(&slot.log).tail(VIEW_CAP);
         let (phase, outcome) = match &slot.phase {
             Phase::Idle => (PhaseName::Idle, None),
@@ -734,6 +772,7 @@ impl HostInstalls {
         slot.record = None;
         let (stop, watcher) = watch::channel(false);
         slot.stop = Some(stop);
+        slot.result_binding = Some(plan.binding.clone());
         Ok(Claimed {
             plan,
             stopped: watcher,
