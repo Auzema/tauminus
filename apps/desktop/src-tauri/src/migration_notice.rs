@@ -11,12 +11,12 @@
 //! a dismissed notice stays dismissed even if the same old file is read again.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauminus_app::state::StateStore;
 use tauminus_domain::Inventory;
-use tauminus_store::{LeftoverOwner, TmuxLeftover};
+use tauminus_store::{JsonHostStore, LeftoverOwner, TmuxLeftover};
 use tauri::State;
 
 use crate::hosts::Hosts;
@@ -27,25 +27,47 @@ use crate::settings::StateDb;
 /// the settings book leaves it alone (as it does `_import.legacy`).
 const ROW: &str = "_migration.tmux-join";
 
-/// What the store reported at startup, until the row takes it.
+/// What the store reported at startup, kept until the row holds it durably.
+/// A read only looks at it: it goes once the write succeeded, so a failed
+/// write leaves it for the next read, and the store keeps its own copy beside
+/// `hosts.json` for a restart in between.
 #[derive(Default)]
-pub(crate) struct Pending(Mutex<Vec<TmuxLeftover>>);
+pub(crate) struct Pending {
+    items: Mutex<Vec<TmuxLeftover>>,
+    store: Option<Arc<JsonHostStore>>,
+}
 
 impl Pending {
+    pub(crate) fn new(store: Arc<JsonHostStore>) -> Self {
+        Self {
+            items: Mutex::default(),
+            store: Some(store),
+        }
+    }
+
     pub(crate) fn set(&self, leftovers: Vec<TmuxLeftover>) {
         *self
-            .0
+            .items
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = leftovers;
     }
 
-    fn take(&self) -> Vec<TmuxLeftover> {
-        std::mem::take(
-            &mut *self
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+    fn peek(&self) -> Vec<TmuxLeftover> {
+        self.items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The row holds the report: drop it, here and beside the file.
+    fn stored(&self) {
+        self.items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        if let Some(store) = &self.store {
+            store.mark_tmux_notice_stored();
+        }
     }
 }
 
@@ -55,6 +77,9 @@ struct Row {
     v: u32,
     state: RowState,
     items: Vec<Item>,
+    /// How many more hosts and groups held a value than `items` lists.
+    #[serde(default)]
+    more: u32,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -76,22 +101,52 @@ fn encode(row: &Row) -> String {
     serde_json::to_string(row).unwrap_or_default()
 }
 
-fn items_of(leftovers: Vec<TmuxLeftover>) -> Vec<Item> {
-    leftovers
-        .into_iter()
-        .map(|l| Item {
-            group: l.owner == LeftoverOwner::Group,
-            id: l.id,
-            session: l.session.filter(|s| !s.is_empty()),
-        })
-        .collect()
+/// The most bytes the row may take. The setting limit is 16 KiB; the rest is
+/// left so nothing near the limit is ever written.
+const ROW_BUDGET: usize = 12 * 1024;
+
+/// A name as the row keeps it: an id of at most 128 characters, a session
+/// name of the characters a session name may hold.
+fn item_of(l: TmuxLeftover) -> Item {
+    let session = l.session.filter(|s| !s.is_empty()).map(|s| {
+        let valid = s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+        if valid { s } else { "invalid".to_owned() }
+    });
+    Item {
+        group: l.owner == LeftoverOwner::Group,
+        id: l.id.chars().take(128).collect(),
+        session,
+    }
+}
+
+/// The items that fit the budget, and how many more there were. A file of
+/// 10 000 hosts holding a value cannot make the write fail or pass the
+/// limit: the rest is a count. O(n).
+fn items_of(leftovers: Vec<TmuxLeftover>) -> (Vec<Item>, u32) {
+    let mut kept = Vec::new();
+    let mut size = 0;
+    let total = leftovers.len();
+    for leftover in leftovers {
+        let item = item_of(leftover);
+        // One serialized item and its comma.
+        let bytes = serde_json::to_string(&item).map_or(0, |t| t.len()) + 1;
+        if size + bytes > ROW_BUDGET {
+            break;
+        }
+        size += bytes;
+        kept.push(item);
+    }
+    let more = u32::try_from(total - kept.len()).unwrap_or(u32::MAX);
+    (kept, more)
 }
 
 /// The words of the notice. Names of hosts and groups come from the saved
 /// list, and the id stands in for one that is gone. Hosts whose setting was
 /// `off`, or only the tabs flag, need no action and are not listed. Empty
 /// when nobody held a session. O(items + hosts).
-fn text_of(items: &[Item], inventory: &Inventory) -> Option<String> {
+fn text_of(items: &[Item], more: u32, inventory: &Inventory) -> Option<String> {
     let mut listed = Vec::new();
     for item in items {
         let Some(session) = &item.session else {
@@ -118,8 +173,13 @@ fn text_of(items: &[Item], inventory: &Inventory) -> Option<String> {
     if listed.is_empty() {
         return None;
     }
+    let rest = if more > 0 {
+        format!(", and {more} more")
+    } else {
+        String::new()
+    };
     Some(format!(
-        "Tauminus no longer joins a tmux session when it connects. These had one: {}. \
+        "Tauminus no longer joins a tmux session when it connects. These had one: {}{rest}. \
          The sessions are still on the hosts. Open one with the command palette: Attach tmux session.",
         listed.join(", ")
     ))
@@ -171,22 +231,26 @@ async fn show(
         Some(Err(_)) => return Ok(None),
         None if reported.is_empty() => return Ok(None),
         None => {
+            let (items, more) = items_of(reported);
             let row = Row {
                 v: 1,
                 state: RowState::Pending,
-                items: items_of(reported),
+                items,
+                more,
             };
             store
                 .put_setting(ROW.to_owned(), encode(&row))
                 .await
                 .map_err(failed)?;
+            // The only other copy of what an old file held goes after this.
+            store.make_durable().await.map_err(failed)?;
             row
         }
     };
     if row.state != RowState::Pending || row.v != 1 {
         return Ok(None);
     }
-    Ok(text_of(&row.items, inventory))
+    Ok(text_of(&row.items, row.more, inventory))
 }
 
 /// Keeps the row but marks it dismissed, so the notice never shows again.
@@ -216,7 +280,10 @@ pub(crate) async fn migration_notice_get(
 ) -> Result<Option<String>, CommandError> {
     let store = store_of(&state)?;
     let inventory = hosts.book()?.snapshot().await;
-    show(store, &inventory, pending.take()).await
+    let text = show(store, &inventory, pending.peek()).await?;
+    // The row holds the report durably: only now is it let go.
+    pending.stored();
+    Ok(text)
 }
 
 /// Marks the notice dismissed for good.

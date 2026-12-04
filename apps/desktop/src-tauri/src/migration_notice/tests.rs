@@ -135,3 +135,127 @@ async fn a_row_this_build_cannot_read_is_left_as_it_is() {
         Some(r#"{"v":2,"surprise":1}"#)
     );
 }
+
+/// A folder of this run's own, removed when it goes.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!(
+            "tauminus-migration-notice-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const OLD_HOSTS: &str = r#"{"version": 15,
+  "groups": [{"id": "g", "name": "g", "settings": {"tmux": "work"}}],
+  "hosts": [{"id": "h", "label": "h", "address": "h.test", "group": "g",
+             "settings": {"tmux": "ops", "user": "root"}}]}"#;
+
+/// What a start does: load the file, hand the report to a `Pending`.
+async fn start(
+    folder: &Folder,
+) -> (
+    Arc<JsonHostStore>,
+    Pending,
+    Inventory,
+    tauminus_app::ports::StoreVersion,
+) {
+    use tauminus_app::ports::HostStore as _;
+    let store = Arc::new(JsonHostStore::new(folder.0.join("hosts.json")));
+    let (inventory, version) = store.load().await.unwrap();
+    let pending = Pending::new(Arc::clone(&store));
+    pending.set(store.take_tmux_notice());
+    (store, pending, inventory, version)
+}
+
+#[tokio::test]
+async fn a_failed_write_a_host_edit_and_a_restart_lose_neither_the_report_nor_the_values() {
+    use tauminus_app::ports::HostStore as _;
+    let folder = Folder::new();
+    std::fs::write(folder.0.join("hosts.json"), OLD_HOSTS).unwrap();
+    let state = MemoryStateStore::new();
+    state.fail_make_durable(true);
+
+    let (store, pending, inventory, version) = start(&folder).await;
+    let held = pending.peek();
+    assert_eq!(held.len(), 2);
+    // The write is not durable: the read fails, and the report stays.
+    assert!(show(&state, &inventory, pending.peek()).await.is_err());
+    assert_eq!(pending.peek(), held);
+    // A host edit saves the current format, without the old fields.
+    store.save(&inventory, version).await.unwrap();
+    let saved = std::fs::read_to_string(folder.0.join("hosts.json")).unwrap();
+    assert!(!saved.contains("\"tmux\""), "{saved}");
+
+    // The app restarts: the report is still there, whole.
+    let (_, restarted, inventory, _) = start(&folder).await;
+    assert_eq!(restarted.peek(), held);
+    // The disk works again: the notice shows, with every value in it.
+    state.fail_make_durable(false);
+    let text = show(&state, &inventory, restarted.peek())
+        .await
+        .unwrap()
+        .expect("the notice");
+    assert!(
+        text.contains("(session work)") && text.contains("(session ops)"),
+        "{text}"
+    );
+    restarted.stored();
+    // Stored for good: the next restart finds nothing to report.
+    let (_, after, _, _) = start(&folder).await;
+    assert_eq!(after.peek(), Vec::<TmuxLeftover>::new());
+}
+
+#[tokio::test]
+async fn a_legacy_inventory_with_the_most_affected_hosts_fits_the_setting_limit() {
+    use tauminus_app::state::MAX_SETTING_BYTES;
+    // Every host and every group of a full inventory held a longest value.
+    let session = "s".repeat(64);
+    let reported: Vec<TmuxLeftover> = (0..tauminus_domain::MAX_HOSTS)
+        .map(|n| {
+            left(
+                false,
+                &format!("host-{n}-{}", "x".repeat(100)),
+                Some(&session),
+            )
+        })
+        .chain((0..tauminus_domain::MAX_GROUPS).map(|n| {
+            left(
+                true,
+                &format!("group-{n}-{}", "y".repeat(100)),
+                Some(&session),
+            )
+        }))
+        .collect();
+    let total = reported.len();
+    let store = MemoryStateStore::new();
+    let text = show(&store, &inventory(), reported)
+        .await
+        .expect("the write does not fail")
+        .expect("a notice");
+    let row = store.setting(ROW.to_owned()).await.unwrap().unwrap();
+    assert!(row.len() <= MAX_SETTING_BYTES, "{} bytes", row.len());
+    let row: Row = serde_json::from_str(&row).unwrap();
+    // What does not fit is a count, and the words say so.
+    assert_eq!(row.items.len() + row.more as usize, total);
+    assert!(row.more > 0);
+    assert!(text.contains(&format!("and {} more", row.more)), "{text}");
+    // The same notice reads back from the row.
+    assert_eq!(
+        show(&store, &inventory(), vec![]).await.unwrap().as_deref(),
+        Some(text.as_str())
+    );
+}

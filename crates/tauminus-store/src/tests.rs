@@ -371,6 +371,42 @@ async fn an_older_file_with_tmux_settings_loads_drops_them_and_reports_once() {
 }
 
 #[tokio::test]
+async fn a_report_not_stored_survives_a_host_edit_and_a_restart_until_it_is_stored() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    std::fs::write(
+        &path,
+        old_file(
+            15,
+            r#"{"tmux": "work"}"#,
+            r#"{"tmux": "ops", "user": "root"}"#,
+        ),
+    )
+    .unwrap();
+    let held = vec![
+        leftover(LeftoverOwner::Group, "g", Some("work"), None),
+        leftover(LeftoverOwner::Host, "h", Some("ops"), None),
+    ];
+    let store = dir.store();
+    let loaded = store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_notice(), held);
+    // The write of the notice failed: nothing marks it stored. A host edit
+    // then saves the current format, which has no legacy fields.
+    store.save(&loaded).await.unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("tmux"));
+    // After a restart the report is still there, whole.
+    let restarted = dir.store();
+    restarted.load().await.unwrap();
+    assert_eq!(restarted.store.take_tmux_notice(), held);
+    // Stored for good: the copy goes, and a later restart finds nothing.
+    restarted.store.mark_tmux_notice_stored();
+    let again = dir.store();
+    again.load().await.unwrap();
+    assert_eq!(again.store.take_tmux_notice(), Vec::<TmuxLeftover>::new());
+}
+
+#[tokio::test]
 async fn a_changed_old_file_reports_again_and_a_clean_file_reports_nothing() {
     let dir = Dir::new();
     std::fs::create_dir_all(&dir.0).unwrap();

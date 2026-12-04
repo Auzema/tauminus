@@ -248,6 +248,8 @@ impl JsonFile {
 pub struct JsonHostStore {
     file: JsonFile,
     notice: Arc<Mutex<TmuxNotice>>,
+    /// Where the dropped settings wait until the notice is stored for good.
+    sidecar: PathBuf,
 }
 
 /// The tmux settings a file written before version 17 held, waiting for the
@@ -258,14 +260,34 @@ struct TmuxNotice {
     /// same bytes again reports nothing, so it is one report per file state.
     reported: Option<u64>,
     pending: Vec<TmuxLeftover>,
+    /// The same report, until the code that shows it stored it durably. A
+    /// save writes it beside the file first, so a version 17 file never
+    /// replaces the only copy of what an older file held.
+    unstored: Vec<TmuxLeftover>,
 }
 
 impl JsonHostStore {
     pub fn new(path: PathBuf) -> Self {
+        let mut sidecar = path.clone().into_os_string();
+        sidecar.push(".tmux-notice.json");
         Self {
             file: JsonFile::new(path, "host list"),
             notice: Arc::default(),
+            sidecar: PathBuf::from(sidecar),
         }
+    }
+
+    /// The notice built from the dropped settings is stored for good: the
+    /// copy kept beside the file is no longer needed. Call it only after the
+    /// write succeeded. A failed call leaves the copy, and a later load
+    /// reports it again. O(1).
+    pub fn mark_tmux_notice_stored(&self) {
+        self.notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unstored
+            .clear();
+        let _ = std::fs::remove_file(&self.sidecar);
     }
 
     /// What the loaded file held in the `tmux` and tmux-tabs settings this
@@ -285,14 +307,23 @@ impl JsonHostStore {
 impl HostStore for JsonHostStore {
     fn load(&self) -> BoxFuture<'_, Result<(Inventory, StoreVersion), StoreError>> {
         let notice = Arc::clone(&self.notice);
+        let sidecar = self.sidecar.clone();
         Box::pin(self.file.load_at(Inventory::default, move |bytes| {
             let (inventory, dropped) = format::from_json_reporting(bytes)?;
             let mut notice = notice.lock().unwrap_or_else(PoisonError::into_inner);
             let seen = fingerprint(bytes);
             if dropped.is_empty() {
                 notice.reported = None;
+                // A report a save kept beside the file, not yet stored.
+                if notice.unstored.is_empty()
+                    && let Some(kept) = read_notice_sidecar(&sidecar)
+                {
+                    notice.pending.clone_from(&kept);
+                    notice.unstored = kept;
+                }
             } else if notice.reported != Some(seen) {
                 notice.reported = Some(seen);
+                notice.unstored.clone_from(&dropped);
                 notice.pending = dropped;
             }
             Ok(inventory)
@@ -306,7 +337,21 @@ impl HostStore for JsonHostStore {
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>> {
         // Serialize here, write on the blocking pool. O(H + G).
         let bytes = format::to_json(inventory);
-        Box::pin(self.file.save_at(bytes, read))
+        let keep = self
+            .notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unstored
+            .clone();
+        let sidecar = self.sidecar.clone();
+        Box::pin(async move {
+            // The file is about to lose the settings an older version held:
+            // what the notice still needs goes beside it first.
+            if !keep.is_empty() {
+                write_notice_sidecar(&sidecar, &keep).map_err(StoreError::Io)?;
+            }
+            self.file.save_at(bytes, read).await
+        })
     }
 
     fn new_id(&self) -> String {
@@ -718,3 +763,62 @@ fn write_atomic(path: &Path, bytes: &[u8], temp_name: &str) -> Result<(), StoreE
 
 #[cfg(test)]
 mod tests;
+
+/// One leftover as the sidecar keeps it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptLeftover {
+    group: bool,
+    id: String,
+    session: Option<String>,
+    tabs: Option<bool>,
+}
+
+/// Writes the dropped settings next to `hosts.json` by replacing a temporary
+/// file, so a crash leaves the old copy or the new one. O(n).
+fn write_notice_sidecar(path: &Path, items: &[TmuxLeftover]) -> std::io::Result<()> {
+    let kept: Vec<KeptLeftover> = items
+        .iter()
+        .map(|l| KeptLeftover {
+            group: l.owner == LeftoverOwner::Group,
+            id: l.id.clone(),
+            session: l.session.clone(),
+            tabs: l.tabs,
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&kept).map_err(std::io::Error::other)?;
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = PathBuf::from(temp);
+    {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&temp, path)
+}
+
+/// The dropped settings a save kept beside the file, if it is there and
+/// reads. A file that does not read is ignored. O(n).
+fn read_notice_sidecar(path: &Path) -> Option<Vec<TmuxLeftover>> {
+    let mut text = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_FILE)
+        .read_to_end(&mut text)
+        .ok()?;
+    let kept: Vec<KeptLeftover> = serde_json::from_slice(&text).ok()?;
+    let items: Vec<TmuxLeftover> = kept
+        .into_iter()
+        .map(|k| TmuxLeftover {
+            owner: if k.group {
+                LeftoverOwner::Group
+            } else {
+                LeftoverOwner::Host
+            },
+            id: k.id,
+            session: k.session,
+            tabs: k.tabs,
+        })
+        .collect();
+    (!items.is_empty()).then_some(items)
+}
