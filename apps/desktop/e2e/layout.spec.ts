@@ -400,20 +400,37 @@ test.describe("frame modes", () => {
     });
   }
 
-  test("keeps the Inspector toggle off, in every mode, until an Inspector exists", async ({
-    page,
-  }) => {
+  test("opens the Inspector dock or sheet in every window mode", async ({ page }) => {
     await page.goto("/");
     await frame(page).ready();
     for (const { width, mode } of [MODES[0], MODES[2], MODES[4]]) {
-      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      // oxlint-disable-next-line no-await-in-loop -- each viewport owns its dock/sheet
       await page.setViewportSize({ width, height: 760 });
-      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
+      // oxlint-disable-next-line no-await-in-loop -- wait for this viewport's real frame
       await expect(frame(page).root).toHaveAttribute("data-frame-mode", mode);
-      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
-      await expect(frame(page).inspectorToggle).toBeDisabled();
-      // oxlint-disable-next-line no-await-in-loop -- one window size at a time
-      await expect(frame(page).inspectorSheet).toHaveCount(0);
+      // oxlint-disable-next-line no-await-in-loop -- controls remain available in every mode
+      await expect(frame(page).inspectorToggle).toBeEnabled();
+      if (mode === "wide") {
+        // oxlint-disable-next-line no-await-in-loop -- close the default dock then reopen it
+        await frame(page).inspectorToggle.click();
+        // oxlint-disable-next-line no-await-in-loop -- verify actual dock content is hidden
+        await expect(page.getByRole("region", { name: "Project Inspector" })).not.toBeVisible();
+        // oxlint-disable-next-line no-await-in-loop -- reopen the wide dock
+        await frame(page).inspectorToggle.click();
+      } else {
+        // oxlint-disable-next-line no-await-in-loop -- sheets open explicitly after each size change
+        await frame(page).inspectorToggle.click();
+        // oxlint-disable-next-line no-await-in-loop -- verify actual sheet
+        await expect(frame(page).inspectorSheet).toBeVisible();
+      }
+      // oxlint-disable-next-line no-await-in-loop -- both slot types contain the real Inspector
+      await expect(page.getByRole("region", { name: "Project Inspector" })).toBeVisible();
+      if (mode !== "wide") {
+        // oxlint-disable-next-line no-await-in-loop -- Escape closes only this sheet
+        await page.keyboard.press("Escape");
+        // oxlint-disable-next-line no-await-in-loop -- no carried modal between viewport cases
+        await expect(frame(page).inspectorSheet).toHaveCount(0);
+      }
     }
   });
 

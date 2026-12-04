@@ -123,8 +123,8 @@ pub struct SqliteStateStore {
     /// Payload bytes of the jobs in the queue, and the most it may hold.
     pending: Arc<AtomicUsize>,
     pending_budget: Arc<AtomicUsize>,
-    /// Held until the store is dropped; declared last so it drops last.
-    _lock: File,
+    /// Held until the writer stops, then explicitly unlocked before the file drops.
+    lock: File,
 }
 
 impl SqliteStateStore {
@@ -294,7 +294,7 @@ impl SqliteStateStore {
             budget_ms,
             pending: Arc::new(AtomicUsize::new(0)),
             pending_budget: Arc::new(AtomicUsize::new(PENDING_BYTES)),
-            _lock: lock,
+            lock,
         }
     }
 
@@ -391,6 +391,9 @@ impl Drop for SqliteStateStore {
         self.queue = None;
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
+        }
+        if let Err(error) = self.lock.unlock() {
+            tracing::warn!(path = %self.dir.display(), error = %error, "cannot release state store lock");
         }
     }
 }

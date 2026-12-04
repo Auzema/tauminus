@@ -69,6 +69,11 @@ export class SettingsHub {
   #tick = 0;
   readonly #changedAt = new Map<string, number>();
   readonly #watches = new Set<Watch>();
+  readonly #connectionWatches = new Set<{
+    host: string | null;
+    last: string;
+    listener: () => void;
+  }>();
 
   constructor(
     client: SettingsClient | undefined,
@@ -187,8 +192,34 @@ export class SettingsHub {
     });
   }
 
+  /** Metadata-only invalidation for consumers of the effective next connection. */
+  connectionScope(host: string | null) {
+    const current = () =>
+      JSON.stringify(
+        this.#resolved(host)
+          .filter((v) => v.id === "connections.identity" || v.id === "connections.jump")
+          .map((v) => [v.id, v.value]),
+      );
+    return {
+      current,
+      subscribe: (listener: () => void) => {
+        const watch = { host, last: current(), listener };
+        this.#connectionWatches.add(watch);
+        return () => this.#connectionWatches.delete(watch);
+      },
+    };
+  }
+
   /** Tells the terminals whose settings now differ from what they were last told. */
   #tellTerminals(host: string | undefined): void {
+    for (const watch of this.#connectionWatches) {
+      if (host !== undefined && watch.host !== host) continue;
+      const next = this.connectionScope(watch.host).current();
+      if (next !== watch.last) {
+        watch.last = next;
+        watch.listener();
+      }
+    }
     for (const watch of this.#watches) {
       if (host !== undefined && watch.host !== host) continue;
       const next = readTerminalConfig(this.#resolved(watch.host));

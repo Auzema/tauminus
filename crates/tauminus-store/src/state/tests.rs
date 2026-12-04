@@ -61,6 +61,23 @@ fn make() -> Fixture {
     (Arc::new(opened.store), Box::new(dir))
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn drop_releases_lock_while_duplicate_handle_remains_open() {
+    let dir = Dir::new("duplicate-lock");
+    let opened = SqliteStateStore::open(&dir.0).unwrap();
+    let duplicate = opened.store.lock.try_clone().unwrap();
+    assert!(matches!(
+        SqliteStateStore::open(&dir.0),
+        Err(StateError::InUse)
+    ));
+    drop(opened);
+    let reopened = SqliteStateStore::open(&dir.0).unwrap();
+    assert!(duplicate.metadata().is_ok());
+    drop(reopened);
+    drop(duplicate);
+}
+
 mod contract {
     use super::*;
 

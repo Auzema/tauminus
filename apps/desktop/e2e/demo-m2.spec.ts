@@ -8,6 +8,9 @@ import { expect, test, type Page } from "@playwright/test";
 import type { WorkspaceSpec } from "../src/ipc/workspaces.ts";
 import { frame } from "./pages/index.ts";
 
+// The Inspector docks beside the demo; retain room for its deliberate 40/60 split.
+test.use({ viewport: { width: 1440, height: 900 } });
+
 const shortcut = process.platform === "darwin" ? "Meta" : "Control";
 const seed = {
   groups: [],

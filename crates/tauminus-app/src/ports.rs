@@ -1857,6 +1857,21 @@ pub trait ProjectReadHandle: Send + Sync + 'static {
 /// This computer, cached SFTP session on the shared connection for saved hosts).
 pub trait HostFs: Send + Sync + 'static {
     fn open<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<Arc<dyn ProjectFs>, FsError>>;
+
+    /// A view may reuse an authenticated lease, never create one silently.
+    fn open_live<'a>(
+        &'a self,
+        host: &'a HostRef,
+    ) -> BoxFuture<'a, Result<Arc<dyn ProjectFs>, FsError>> {
+        match host {
+            HostRef::Local => self.open(host),
+            HostRef::Saved(_) => Box::pin(async {
+                Err(FsError::Disconnected(
+                    "Listing needs a connection. Reconnect to continue.".into(),
+                ))
+            }),
+        }
+    }
 }
 
 /// Decoded editor text returned by [`FileCodec`].

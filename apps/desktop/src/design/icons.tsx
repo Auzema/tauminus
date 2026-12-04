@@ -30,6 +30,7 @@ import {
   Crosshair as PhCrosshair,
   Cube as PhCube,
   DotsThree as PhDotsThree,
+  File as PhFile,
   Folder as PhFolder,
   FolderOpen as PhFolderOpen,
   FolderPlus as PhFolderPlus,
@@ -110,6 +111,7 @@ export const WebPage = adapt(PhGlobe);
 export const CollapseAll = adapt(PhArrowsInLineVertical);
 export const ExpandAll = adapt(PhArrowsOutLineVertical);
 export const Reveal = adapt(PhCrosshair);
+export const File = adapt(PhFile);
 export const Folder = adapt(PhFolder);
 export const FolderPlus = adapt(PhFolderPlus);
 export const FolderOpen = adapt(PhFolderOpen);

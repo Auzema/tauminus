@@ -10,6 +10,7 @@ use tauminus_domain::{Host, HostName, Inventory, OsFamily};
 use crate::ports::{BoxFuture, ExecError, ExecOutput, HostStore, SubFolder};
 
 use super::*;
+use crate::ports::ExecRequest;
 
 #[derive(Default)]
 struct MemoryProjects {

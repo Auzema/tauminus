@@ -21,6 +21,31 @@ use tokio::time::advance;
 
 use super::*;
 
+#[tokio::test]
+async fn passive_inspector_never_dials_and_reuses_only_an_authorized_live_connection() {
+    let (hosts, connector, _, host) = setup();
+    assert!(matches!(
+        hosts.open_live(&host).await,
+        Err(FsError::Disconnected(_))
+    ));
+    assert_eq!(connector.logins.load(Ordering::SeqCst), 0);
+    assert_eq!(connector.opens.load(Ordering::SeqCst), 0);
+    let HostRef::Saved(id) = &host else {
+        panic!("saved host")
+    };
+    let lease = hosts
+        .connections
+        .acquire(&Logins::configured_login(id), Arc::new(NoPrompts))
+        .await
+        .unwrap();
+    let first = hosts.open_live(&host).await.unwrap();
+    let second = hosts.open_live(&host).await.unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(lease.is_open());
+    assert_eq!(connector.logins.load(Ordering::SeqCst), 1);
+    assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
+}
+
 #[derive(Default)]
 struct Logins {
     locked: AtomicBool,
@@ -172,69 +197,101 @@ async fn sftp_fallback_drops_an_in_flight_login_when_review_changes() {
 
 #[tokio::test]
 async fn sftp_open_revalidates_review_after_waiting_for_a_cached_slot() {
-    let (mut hosts, connector, _, host) = setup();
-    let (review, revision) = watch::channel(0);
-    hosts.logins = Arc::new(Logins {
-        review: Some(revision),
-        ..Logins::default()
-    });
-    let existing = hosts.open(&host).await.unwrap();
-    let HostRef::Saved(id) = &host else {
-        unreachable!()
-    };
-    let slot = Arc::clone(&hosts.hosts.lock().unwrap()[id]);
-    let locked = slot.lock().await;
-    let mut request = hosts.open(&host);
-    assert!(
-        std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx)))
+    for captured in [false, true] {
+        let (mut hosts, connector, _, host) = setup();
+        let (review, revision) = watch::channel(0);
+        hosts.logins = Arc::new(Logins {
+            review: Some(revision),
+            ..Logins::default()
+        });
+        let existing = hosts.open(&host).await.unwrap();
+        let HostRef::Saved(id) = &host else {
+            unreachable!()
+        };
+        let slot = Arc::clone(&hosts.hosts.lock().unwrap()[id]);
+        let locked = slot.lock().await;
+        let hosts = Arc::new(hosts);
+        let HostRef::Saved(saved_id) = &host else {
+            unreachable!()
+        };
+        let _lease = hosts
+            .connections
+            .acquire(&Logins::configured_login(saved_id), Arc::new(NoPrompts))
             .await
-            .is_pending()
-    );
-    review.send_replace(2);
-    drop(locked);
-    assert_eq!(
-        request.await.err(),
-        Some(FsError::Disconnected(
-            ConnectError::LoginChanged.to_string()
-        ))
-    );
-    assert!(Arc::ptr_eq(
-        &existing,
-        &slot.lock().await.as_ref().unwrap().fs
-    ));
-    assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
+            .unwrap();
+        let adapter: Arc<dyn HostFs> = if captured {
+            capture(&hosts, &host).await
+        } else {
+            hosts.clone()
+        };
+        let mut request = adapter.open(&host);
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        review.send_replace(2);
+        drop(locked);
+        assert_eq!(
+            request.await.err(),
+            Some(FsError::Disconnected(
+                ConnectError::LoginChanged.to_string()
+            ))
+        );
+        assert!(Arc::ptr_eq(
+            &existing,
+            &slot.lock().await.as_ref().unwrap().fs
+        ));
+        assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[tokio::test]
 async fn sftp_open_revalidates_review_before_caching_a_new_channel() {
-    let (mut hosts, connector, _, host) = setup();
-    let (review, revision) = watch::channel(0);
-    hosts.logins = Arc::new(Logins {
-        review: Some(revision),
-        ..Logins::default()
-    });
-    let opening = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    *connector.pause_open.lock().unwrap() = Some((Arc::clone(&opening), Arc::clone(&resume)));
-    let mut request = hosts.open(&host);
-    tokio::select! {
-        () = opening.notified() => {}
-        _ = &mut request => panic!("the channel opened before the review changed"),
+    for captured in [false, true] {
+        let (mut hosts, connector, _, host) = setup();
+        let (review, revision) = watch::channel(0);
+        hosts.logins = Arc::new(Logins {
+            review: Some(revision),
+            ..Logins::default()
+        });
+        let opening = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        *connector.pause_open.lock().unwrap() = Some((Arc::clone(&opening), Arc::clone(&resume)));
+        let hosts = Arc::new(hosts);
+        let HostRef::Saved(saved_id) = &host else {
+            unreachable!()
+        };
+        let _lease = hosts
+            .connections
+            .acquire(&Logins::configured_login(saved_id), Arc::new(NoPrompts))
+            .await
+            .unwrap();
+        let adapter: Arc<dyn HostFs> = if captured {
+            capture(&hosts, &host).await
+        } else {
+            hosts.clone()
+        };
+        let mut request = adapter.open(&host);
+        tokio::select! {
+            () = opening.notified() => {}
+            _ = &mut request => panic!("the channel opened before the review changed"),
+        }
+        review.send_replace(2);
+        resume.notify_one();
+        assert_eq!(
+            request.await.err(),
+            Some(FsError::Disconnected(
+                ConnectError::LoginChanged.to_string()
+            ))
+        );
+        let HostRef::Saved(id) = &host else {
+            unreachable!()
+        };
+        let slot = Arc::clone(&hosts.hosts.lock().unwrap()[id]);
+        assert!(slot.lock().await.is_none());
+        assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
     }
-    review.send_replace(2);
-    resume.notify_one();
-    assert_eq!(
-        request.await.err(),
-        Some(FsError::Disconnected(
-            ConnectError::LoginChanged.to_string()
-        ))
-    );
-    let HostRef::Saved(id) = &host else {
-        unreachable!()
-    };
-    let slot = Arc::clone(&hosts.hosts.lock().unwrap()[id]);
-    assert!(slot.lock().await.is_none());
-    assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
 }
 
 #[derive(Default)]
@@ -506,4 +563,85 @@ async fn interactive_or_locked_connection_reports_connect_first() {
     hosts.logins = logins;
     assert_eq!(hosts.open(&host).await.err(), Some(expected));
     assert_eq!(connector.logins.load(Ordering::SeqCst), 1);
+}
+
+async fn capture(hosts: &Arc<SshHostFs>, host: &HostRef) -> Arc<dyn HostFs> {
+    let HostRef::Saved(id) = host else {
+        unreachable!()
+    };
+    let key = hosts.logins.live_key(id).await.unwrap();
+    let epoch = hosts.connections.host_epoch(id);
+    let live = hosts
+        .connections
+        .authorized_live_by(&key, epoch)
+        .unwrap()
+        .unwrap();
+    hosts.captured(key, epoch, live)
+}
+
+#[tokio::test]
+async fn cold_files_and_captured_requests_coalesce_into_one_open() {
+    let (hosts, connector, _, host) = setup();
+    let hosts = Arc::new(hosts);
+    let HostRef::Saved(id) = &host else {
+        unreachable!()
+    };
+    let opening = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    *connector.pause_open.lock().unwrap() = Some((opening.clone(), resume.clone()));
+    let _lease = hosts
+        .connections
+        .acquire(&Logins::configured_login(id), Arc::new(NoPrompts))
+        .await
+        .unwrap();
+    let preview = capture(&hosts, &host).await;
+    let mut files_request = hosts.open(&host);
+    tokio::select! {
+        () = opening.notified() => {}
+        _ = &mut files_request => panic!("cold open should pause"),
+    }
+    let mut preview_request = preview.open(&host);
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(preview_request.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
+    resume.notify_one();
+    let (files, preview) = tokio::join!(files_request, preview_request);
+    assert!(Arc::ptr_eq(&files.unwrap(), &preview.unwrap()));
+    assert_eq!(connector.logins.load(Ordering::SeqCst), 1);
+    assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn replaced_capture_cannot_evict_new_session() {
+    let (hosts, connector, _, host) = setup();
+    let hosts = Arc::new(hosts);
+    let HostRef::Saved(id) = &host else {
+        unreachable!()
+    };
+    let mut login = Logins::configured_login(id);
+    let first = hosts
+        .connections
+        .acquire(&login, Arc::new(NoPrompts))
+        .await
+        .unwrap();
+    let stale = capture(&hosts, &host).await;
+    login.target.destination.user = UserName::parse("replacement").unwrap();
+    let second = hosts
+        .connections
+        .acquire(&login, Arc::new(NoPrompts))
+        .await
+        .unwrap();
+    assert!(!Arc::ptr_eq(&first, &second));
+    let current = hosts.captured(
+        LiveKey::of(&login),
+        hosts.connections.host_epoch(id),
+        second,
+    );
+    let newer_fs = current.open(&host).await.unwrap();
+    assert!(stale.open(&host).await.is_err());
+    assert!(Arc::ptr_eq(&newer_fs, &current.open(&host).await.unwrap()));
+    assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
 }

@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { Inspector } from "@/features/inspector/Inspector.tsx";
+import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
 
 import { Button } from "@/design/Button.tsx";
 import { type MenuEntry } from "@/design/Menu.tsx";
@@ -31,24 +33,20 @@ import { Icon } from "./icons.tsx";
 import { LegacyDialogs } from "./LegacyDialogs.tsx";
 import { type AppShell, paneProjectPath, sessionHost } from "./shell.ts";
 
-/** The reason the Inspector's toggle is off until the Inspector exists. */
-const NO_INSPECTOR = "The Inspector arrives with M7-03";
-
 /**
  * The window's content: the frame, its sidebar, the tab bar and panes in the
  * work area, the palette and the old dialogs. The shell and every terminal
  * live outside React, so mounting this twice, as StrictMode does, opens and
  * closes no session.
  */
-export function Root({ shell }: { shell: AppShell }) {
+export function Root({ shell, inspector }: { shell: AppShell; inspector?: InspectorStore }) {
   const { workspace } = shell;
   const { tabs, activeTabId } = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = tabs.find((tab) => tab.id === activeTabId);
   const focusedController = active ? workspace.terminal(active.focused) : undefined;
-  const subscribeFocused = useCallback(
-    (listener: () => void) => focusedController?.subscribe(listener) ?? (() => {}),
-    [focusedController],
-  );
+  // The compiler owns memoization; subscribing does not create or close a terminal.
+  const subscribeFocused = (listener: () => void) =>
+    focusedController?.subscribe(listener) ?? (() => {});
   const clipboardBlocked = useSyncExternalStore(subscribeFocused, () =>
     focusedController?.getClipboardBlocked(),
   );
@@ -182,7 +180,21 @@ export function Root({ shell }: { shell: AppShell }) {
         menu={menu}
         onSearch={() => shell.commands.run("palette.open")}
         onDismiss={() => shell.focusActivePane()}
-        inspectorReason={NO_INSPECTOR}
+        inspector={
+          inspector ? (
+            <Inspector
+              store={inspector}
+              project={
+                picked ??
+                projects.projects.find(
+                  (p) => p.id === (active ? shell.tabPlace(active).project : undefined),
+                )
+              }
+              shell={shell}
+              visible={!startOpen}
+            />
+          ) : undefined
+        }
         shortcuts={{
           sidebar: chord("hosts.toggle"),
           palette: chord("palette.open"),

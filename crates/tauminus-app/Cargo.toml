@@ -17,6 +17,8 @@ serde_json.workspace = true
 toml.workspace = true
 # Already in the tree; fingerprints what a connect to a synced host acts on.
 sha2 = { version = "0.11.1", default-features = false }
+# Already locked transitively; Git SHA-1 object IDs, never authentication.
+sha1 = { version = "=0.11.0", default-features = false }
 tauminus-domain.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
