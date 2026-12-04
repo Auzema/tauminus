@@ -17,6 +17,7 @@ mod host_links;
 mod host_opens;
 mod hosts;
 mod import;
+mod inventory;
 mod ipc;
 mod layout;
 mod links;
@@ -68,6 +69,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         commands::local_shells,
         preflight::preflight_run,
         preflight::inventory_get,
+        inventory::inventory_scan,
+        inventory::inventory_sessions_get,
         preflight::host_default_shell_set,
         commands::session_write,
         fill::session_fill_offer,
@@ -429,6 +432,10 @@ fn manage_projects<R: tauri::Runtime>(
         hosts::Hosts::Unavailable(reason) => {
             app.manage(projects::ProjectLogins(None));
             app.manage(preflight::PreflightState(None, None));
+            app.manage(inventory::InventoryState {
+                inventory: None,
+                access: None,
+            });
             app.manage(projects::ProjectsState::Unavailable(format!(
                 "the saved hosts could not be read: {reason}"
             )));
@@ -487,6 +494,27 @@ fn manage_projects<R: tauri::Runtime>(
         preflight,
         Some(Arc::clone(&saved)),
     ));
+    let inventory = app
+        .state::<settings::StateDb>()
+        .store
+        .as_ref()
+        .ok()
+        .map(|state| {
+            Arc::new(tauminus_app::inventory::Inventory::new(
+                Arc::new(tauminus_runtime::TmuxScanner),
+                Arc::new(tauminus_store::sessions::StateSessions::new(Arc::clone(
+                    state,
+                ))),
+                Arc::clone(&saved) as Arc<dyn tauminus_app::preflight::HostBindings>,
+                Arc::new(inventory::ProjectPlacements(
+                    Arc::clone(&store) as Arc<dyn tauminus_app::ports::ProjectStore>
+                )),
+            ))
+        });
+    app.manage(inventory::InventoryState {
+        inventory,
+        access: Some(Arc::clone(&saved)),
+    });
     let opened = tauri::async_runtime::block_on(tauminus_app::Projects::open(
         store,
         Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostFolders>,

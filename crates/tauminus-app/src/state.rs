@@ -59,11 +59,17 @@ pub const MAX_SESSIONS: usize = 2_000;
 pub const MAX_SEEN_MARKS: usize = 10_000;
 /// Confirmed session-to-project mappings in all.
 pub const MAX_MAPPINGS: usize = 10_000;
-/// Hosts with a cached inventory. With [`MAX_INVENTORY_BYTES`] the cache
-/// takes at most 64 MiB.
-pub const MAX_INVENTORY_HOSTS: usize = 2_000;
-/// Bytes of one cached inventory.
+/// Rows of the inventory cache: per host one preflight row and one session
+/// row (key prefix [`SESSION_ROWS`]). With the two byte limits below the
+/// cache takes at most 2 000 x (32 KiB + 256 KiB) = 576 MiB, and far less in
+/// practice: a session row of a host with a few dozen sessions is a few KiB.
+pub const MAX_INVENTORY_HOSTS: usize = 4_000;
+/// Bytes of one cached preflight inventory.
 pub const MAX_INVENTORY_BYTES: usize = 32 * 1024;
+/// Key prefix of the rows that hold a host's discovered sessions.
+pub const SESSION_ROWS: &str = "sessions:";
+/// Bytes of one session row. A session with ten windows is about 4 KiB.
+pub const MAX_SESSION_ROW_BYTES: usize = 256 * 1024;
 /// Recents kept per kind; the oldest drop first.
 pub const MAX_RECENTS_PER_KIND: usize = 50;
 /// Distinct recents kinds.
@@ -613,10 +619,16 @@ pub fn check_setting(setting_id: &str, value: &str) -> Result<(), StateError> {
 }
 
 /// # Errors
-/// An empty id or a payload over [`MAX_INVENTORY_BYTES`].
+/// An empty id or a payload over [`MAX_INVENTORY_BYTES`], or over
+/// [`MAX_SESSION_ROW_BYTES`] for a row keyed with [`SESSION_ROWS`].
 pub fn check_inventory(host_id: &str, entry: &InventoryCacheRecord) -> Result<(), StateError> {
     id("host id", host_id)?;
-    text("inventory", &entry.payload, MAX_INVENTORY_BYTES)
+    let max = if host_id.starts_with(SESSION_ROWS) {
+        MAX_SESSION_ROW_BYTES
+    } else {
+        MAX_INVENTORY_BYTES
+    };
+    text("inventory", &entry.payload, max)
 }
 
 /// A mark is stored as a signed 64-bit integer.

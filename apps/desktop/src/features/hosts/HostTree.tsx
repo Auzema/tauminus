@@ -42,7 +42,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { IconButton } from "@/design/Button.tsx";
+import { Button, IconButton, Spinner } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { describedBy } from "@/design/reason.tsx";
 import {
@@ -135,6 +135,8 @@ export interface HostTreeProps {
   onNewTerminal: (project: ProjectView) => void;
   /** Opens Add project with the host chosen. */
   onAddProject: (host: HostNode) => void;
+  /** Scans the host's sessions again, from the note a failed scan leaves. */
+  onRetryScan?: (host: HostNode) => void;
   /** Clears any host filter before a reveal scrolls to the tab. */
   onRevealStart?: () => void;
   /** A reveal asked for a tab that has no row. */
@@ -215,6 +217,7 @@ export function HostTree({
   onActivateTab,
   onNewTerminal,
   onAddProject,
+  onRetryScan,
   onRevealStart = noop,
   onRevealMissed = noop,
   renderHostMenu,
@@ -426,6 +429,10 @@ export function HostTree({
         return;
       case "addProject":
         onAddProject(row.host);
+        return;
+      case "note":
+        // Enter on a failed scan's note is its Retry.
+        if (row.discovery.kind === "failed") onRetryScan?.(row.host);
         return;
       case "place":
         return;
@@ -646,6 +653,31 @@ export function HostTree({
           />,
         );
         break;
+      case "note": {
+        const failed = row.discovery.kind === "failed";
+        const text = failed ? row.discovery.message : "Scanning sessions\u2026";
+        items.push(
+          <Item
+            key={row.key}
+            {...common}
+            label={failed ? `Session scan failed: ${text}` : "Scanning sessions"}
+            onActivate={() => activate(row)}
+            className={failed ? "text-error" : "text-muted"}
+          >
+            <span className="w-3.5 shrink-0" />
+            {failed ? <Warning className="shrink-0" /> : <Spinner className="shrink-0" />}
+            <span className="min-w-0 flex-1 truncate" data-tip={failed ? text : undefined}>
+              {text}
+            </span>
+            {failed && onRetryScan && (
+              <Button size="sm" variant="ghost" tabIndex={-1} onClick={() => onRetryScan(row.host)}>
+                Retry
+              </Button>
+            )}
+          </Item>,
+        );
+        break;
+      }
       case "addProject":
         items.push(
           <Item key={row.key} {...common} label="Add project" onActivate={() => activate(row)}>

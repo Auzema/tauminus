@@ -44,6 +44,7 @@ macro_rules! state_store_contract_tests {
             seen_marks_never_decrease,
             mappings_round_trip,
             inventory_round_trip,
+            session_rows_have_their_own_size_limit,
             recents_move_to_front_and_keep_the_newest,
             a_fresh_store_has_no_notice,
             writes_over_a_bound_are_refused,
@@ -750,6 +751,42 @@ pub async fn inventory_round_trip(store: Arc<dyn StateStore>) {
     assert!(store.delete_inventory("h1".into()).await.unwrap());
     assert!(!store.delete_inventory("h1".into()).await.unwrap());
     assert_eq!(store.inventory("h1".into()).await.unwrap(), None);
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn session_rows_have_their_own_size_limit(store: Arc<dyn StateStore>) {
+    use super::{MAX_INVENTORY_BYTES, MAX_SESSION_ROW_BYTES, SESSION_ROWS};
+    let row = |bytes: usize| InventoryCacheRecord {
+        payload: "x".repeat(bytes),
+        fetched_ms: 1,
+    };
+    let is_limit = |r: Result<(), StateError>| matches!(r, Err(StateError::Limit { .. }));
+    let sessions = format!("{SESSION_ROWS}ssh:web");
+    // A preflight row stops at 32 KiB, a session row at 256 KiB.
+    assert!(is_limit(
+        store
+            .put_inventory("ssh:web".into(), row(MAX_INVENTORY_BYTES + 1))
+            .await
+    ));
+    store
+        .put_inventory(sessions.clone(), row(MAX_SESSION_ROW_BYTES))
+        .await
+        .unwrap();
+    assert!(is_limit(
+        store
+            .put_inventory(sessions.clone(), row(MAX_SESSION_ROW_BYTES + 1))
+            .await
+    ));
+    // A refused write leaves the stored row.
+    assert_eq!(
+        store
+            .inventory(sessions)
+            .await
+            .unwrap()
+            .map(|r| r.payload.len()),
+        Some(MAX_SESSION_ROW_BYTES)
+    );
 }
 
 fn recent(kind: &str, item: &str, used_ms: i64) -> RecentRecord {

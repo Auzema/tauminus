@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use serde_json::json;
+use tauminus_app::inventory::{
+    HostSessions, PaneRecord, RuntimeFact, RuntimeState, ScanFacts, SessionRecord,
+};
+use tauminus_domain::{
+    DiscoveredSession, OsFamily, RuntimeId, RuntimeInstance, SessionKey, Window,
+};
+
+use super::*;
+use crate::ipc_tests::{app, call};
+
+fn record(id: &str, name: &str) -> SessionRecord {
+    SessionRecord {
+        session: DiscoveredSession {
+            key: SessionKey::new(
+                HostRef::Saved(HostId::parse("web").unwrap()),
+                RuntimeInstance::tmux(10, 20),
+                RuntimeId::parse(id).unwrap(),
+            ),
+            name: name.to_owned(),
+            os: OsFamily::Posix,
+            home: None,
+            windows: vec![Window {
+                index: 0,
+                name: "sh".into(),
+                start_dir: Some("/srv/api".into()),
+                current_dir: Some("/srv/api/src".into()),
+            }],
+        },
+        witness: 30,
+        attached: 2,
+        panes: vec![
+            PaneRecord {
+                window: 0,
+                id: "%0".into(),
+                pid: 1,
+                dead: false,
+                start_dir: None,
+                current_dir: None,
+            },
+            PaneRecord {
+                window: 0,
+                id: "%1".into(),
+                pid: 2,
+                dead: false,
+                start_dir: None,
+                current_dir: None,
+            },
+        ],
+    }
+}
+
+fn facts() -> HostSessions {
+    let mut sessions = HostSessions::default();
+    sessions.apply_success(
+        ScanFacts {
+            runtimes: vec![RuntimeFact {
+                kind: RuntimeKind::Tmux,
+                state: RuntimeState::NotRunning,
+                version: Some("3.4".into()),
+            }],
+            sessions: vec![record("$0", "build")],
+            skipped: 4,
+        },
+        1_000,
+    );
+    sessions
+}
+
+#[test]
+fn the_view_carries_the_inventory_as_the_ui_reads_it() {
+    let snapshot = Snapshot {
+        scanning: true,
+        sessions: facts(),
+        unassigned: Some(1),
+    };
+    let json = serde_json::to_value(view(snapshot, 1)).unwrap();
+    assert_eq!(
+        json,
+        json!({
+            "scanning": true,
+            "scannedMs": 1000.0,
+            "runtimes": [{"kind": "tmux", "state": "notRunning", "version": "3.4"}],
+            "sessions": [{
+                "runtime": "tmux",
+                "instance": "tmux:10:20",
+                "id": "$0",
+                "name": "build",
+                "attached": 2,
+                "windows": [{
+                    "index": 0,
+                    "name": "sh",
+                    "panes": 2,
+                    "startDir": "/srv/api",
+                    "currentDir": "/srv/api/src"
+                }]
+            }],
+            "skipped": 4,
+            "unassigned": 1,
+            "new": 1,
+            "failure": null
+        })
+    );
+}
+
+#[test]
+fn a_failure_reaches_the_ui_as_the_fixed_message_beside_the_last_sessions() {
+    let mut sessions = facts();
+    sessions.apply_failure(Reason::Overflow, 2_000);
+    let json = serde_json::to_value(view(
+        Snapshot {
+            scanning: false,
+            sessions,
+            unassigned: None,
+        },
+        0,
+    ))
+    .unwrap();
+    assert_eq!(
+        json["failure"],
+        json!({"message": Reason::Overflow.message(), "atMs": 2000.0})
+    );
+    assert_eq!(json["sessions"][0]["name"], "build");
+    assert_eq!(json["scannedMs"], 1000.0);
+    assert_eq!(json["unassigned"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_lease_that_failed_maps_to_one_scan_reason() {
+    for (lease, scan) in [
+        (LeaseReason::NotConnected, Reason::NotConnected),
+        (LeaseReason::ConnectFailed, Reason::ConnectFailed),
+        (LeaseReason::LeaseTimeout, Reason::TimedOut),
+        (LeaseReason::Timeout, Reason::TimedOut),
+        (LeaseReason::Unreachable, Reason::Unreachable),
+        (LeaseReason::WindowsSsh, Reason::Unreachable),
+    ] {
+        assert_eq!(lease_reason(lease), scan, "{lease:?}");
+    }
+}
+
+#[test]
+fn the_error_codes_tell_busy_from_changed_from_a_store_failure() {
+    let busy = error(InventoryError::Busy);
+    let changed = error(InventoryError::HostChanged);
+    let store = error(InventoryError::Store(
+        tauminus_app::state::StateError::Unavailable("x".into()),
+    ));
+    let code = |e: &CommandError| serde_json::to_value(e).unwrap()["code"].clone();
+    assert_eq!(code(&busy), "busy");
+    assert_eq!(code(&changed), "cancelled");
+    assert_eq!(code(&store), "store_failed");
+}
+
+#[test]
+fn the_commands_answer_through_ipc_and_a_host_that_cannot_be_reached_is_a_failed_scan() {
+    let (app, _dir) = app("inventory-scan");
+    // Nothing was scanned: no sessions, no failure, not scanning.
+    let read = call(&app, "inventory_sessions_get", json!({"hostId": "web"})).unwrap();
+    assert_eq!(read["sessions"], json!([]));
+    assert_eq!(read["scanning"], false);
+    assert_eq!(read["failure"], serde_json::Value::Null);
+    // A saved host the app does not know cannot be logged in to: the scan
+    // fails with a fixed message and nothing in the answer comes from the host.
+    let scan = call(&app, "inventory_scan", json!({"hostId": "web"})).unwrap();
+    assert_eq!(scan["sessions"], json!([]));
+    assert_eq!(scan["scanning"], false);
+    assert_eq!(scan["failure"]["message"], Reason::Unreachable.message());
+    // A bad id is refused before anything runs.
+    let bad = call(&app, "inventory_scan", json!({"hostId": ""})).unwrap_err();
+    assert_eq!(bad["code"], "invalid_argument");
+}
+
+#[test]
+fn a_linked_window_shows_under_each_of_its_indices_with_its_pane_once_in_each() {
+    let mut linked = record("$0", "build");
+    linked.session.windows.push(Window {
+        index: 7,
+        name: "sh".into(),
+        start_dir: None,
+        current_dir: None,
+    });
+    // One pane, listed under both memberships.
+    let pane = |window| PaneRecord {
+        window,
+        id: "%0".into(),
+        pid: 1,
+        dead: false,
+        start_dir: None,
+        current_dir: None,
+    };
+    linked.panes = vec![pane(0), pane(7)];
+    let sessions = HostSessions {
+        sessions: vec![linked],
+        ..HostSessions::default()
+    };
+    let json = serde_json::to_value(view(
+        Snapshot {
+            scanning: false,
+            sessions,
+            unassigned: None,
+        },
+        0,
+    ))
+    .unwrap();
+    let windows = json["sessions"][0]["windows"].as_array().unwrap();
+    let shape: Vec<(i64, i64)> = windows
+        .iter()
+        .map(|w| (w["index"].as_i64().unwrap(), w["panes"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(shape, [(0, 1), (7, 1)]);
+}

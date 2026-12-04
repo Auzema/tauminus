@@ -469,6 +469,39 @@ describe("HostTree", () => {
     expect(names()).toContain("title t5");
   });
 
+  it("shows a scan under its host and a failed scan's cause with Retry, also from the keyboard", async () => {
+    const retried: (string | null)[] = [];
+    const failed: HostNode = {
+      ...WEB,
+      discovery: { kind: "failed", message: "The host did not answer within 15 s" },
+    };
+    await show({ hosts: [LOCAL, failed], onRetryScan: (host) => retried.push(host.id) });
+    const note = page.getByRole("treeitem", {
+      name: "Session scan failed: The host did not answer within 15 s",
+    });
+    await expect.element(note).toHaveAttribute("aria-level", "2");
+    await expect.element(note).toHaveAttribute("aria-posinset", "1");
+    await note.getByRole("button", { name: "Retry" }).click();
+    expect(retried).toEqual(["web"]);
+    // Enter on the row is the same Retry, since its button is out of the tab order.
+    await note.click();
+    expect(retried).toEqual(["web", "web"]);
+    note.element().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(retried).toEqual(["web", "web", "web"]);
+  });
+
+  it("shows Scanning sessions with no button and nothing to activate", async () => {
+    const retried: (string | null)[] = [];
+    const scanning: HostNode = { ...WEB, discovery: { kind: "scanning" } };
+    await show({ hosts: [LOCAL, scanning], onRetryScan: (host) => retried.push(host.id) });
+    const note = page.getByRole("treeitem", { name: "Scanning sessions" });
+    await expect.element(note).toBeVisible();
+    await expect.element(note.getByRole("button")).not.toBeInTheDocument();
+    await note.click();
+    expect(retried).toEqual([]);
+  });
+
   it("sizes hosts, projects and tabs in px, whatever the root font size", async () => {
     document.documentElement.style.fontSize = "17px";
     const tree = new TreeState();

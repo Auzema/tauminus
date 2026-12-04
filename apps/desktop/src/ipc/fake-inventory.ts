@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// An in-memory session inventory for the e2e build and the unit tests. It
+// keeps the rules of the backend that the view depends on: a failed scan
+// answers with its fixed message beside the sessions of the last good scan,
+// one scan runs per host at a time, and a scan never creates a project.
+
+import type { SessionInventoryView } from "./bindings.ts";
+import type { SessionInventoryClient } from "./inventory.ts";
+import { SessionCommandError } from "./sessions.ts";
+
+/** What an e2e test sets on `window.tauminusInventory` before the page loads. */
+export interface FakeInventoryScript {
+  /** Milliseconds a scan takes; the tree shows Scanning sessions meanwhile. */
+  delayMs?: number;
+  /** One entry per scan, in order: a message makes that scan fail with it, null lets it succeed. */
+  fail?: (string | null)[];
+}
+
+declare global {
+  /** Set by a test's init script before the app loads. */
+  var tauminusInventory: FakeInventoryScript | undefined;
+}
+
+export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
+  {
+    runtime: "tmux",
+    instance: "tmux:4242:1700000000",
+    id: "$0",
+    name: "build",
+    attached: 0,
+    windows: [
+      { index: 0, name: "editor", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo/src" },
+    ],
+  },
+  {
+    runtime: "tmux",
+    instance: "tmux:4242:1700000000",
+    id: "$1",
+    name: "logs",
+    attached: 1,
+    windows: [{ index: 0, name: "tail", panes: 2, startDir: "/var/log", currentDir: "/var/log" }],
+  },
+];
+
+function empty(): SessionInventoryView {
+  return {
+    scanning: false,
+    scannedMs: null,
+    runtimes: [],
+    sessions: [],
+    skipped: 0,
+    unassigned: null,
+    new: 0,
+    failure: null,
+  };
+}
+
+export class FakeSessionInventory implements SessionInventoryClient {
+  readonly #views = new Map<string, SessionInventoryView>();
+  readonly #running = new Map<string, Promise<SessionInventoryView>>();
+  /** Every scan asked of the host, in order. */
+  readonly scans: string[] = [];
+  now = 1_700_000_000_000;
+  script: () => FakeInventoryScript | undefined = () => undefined;
+  #attempts = 0;
+
+  reset(): void {
+    this.#views.clear();
+    this.#running.clear();
+    this.scans.length = 0;
+    this.#attempts = 0;
+  }
+
+  get(hostId: string): Promise<SessionInventoryView> {
+    const view = this.#views.get(hostId) ?? empty();
+    return Promise.resolve({ ...view, scanning: this.#running.has(hostId) });
+  }
+
+  scan(hostId: string): Promise<SessionInventoryView> {
+    if (this.#running.has(hostId)) {
+      return Promise.reject(
+        new SessionCommandError({
+          code: "busy",
+          message: "a scan of this host is already running",
+        }),
+      );
+    }
+    this.scans.push(hostId);
+    const script = this.script();
+    const attempt = this.#attempts++;
+    const run = new Promise<SessionInventoryView>((resolve) => {
+      setTimeout(() => {
+        this.#running.delete(hostId);
+        this.now += 1000;
+        const before = this.#views.get(hostId) ?? empty();
+        const message = script?.fail?.[attempt] ?? null;
+        const next: SessionInventoryView =
+          message === null
+            ? {
+                ...before,
+                scannedMs: this.now,
+                runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+                sessions: FAKE_SESSIONS.map((s) => ({ ...s, windows: [...s.windows] })),
+                new: before.sessions.length === 0 ? FAKE_SESSIONS.length : 0,
+                unassigned: FAKE_SESSIONS.length,
+                failure: null,
+              }
+            : { ...before, new: 0, failure: { message, atMs: this.now } };
+        this.#views.set(hostId, next);
+        resolve({ ...next, scanning: false });
+      }, script?.delayMs ?? 0);
+    });
+    this.#running.set(hostId, run);
+    return run;
+  }
+}

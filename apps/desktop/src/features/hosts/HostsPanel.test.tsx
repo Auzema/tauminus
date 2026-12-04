@@ -16,10 +16,14 @@ import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type {
+  HostLinkClient,
   HostView,
+  LinkView,
   ProjectView,
   ProjectsClient,
   SessionClient,
+  SessionInventoryClient,
+  SessionInventoryView,
   SyncClient,
   SyncStatusView,
 } from "@/ipc/index.ts";
@@ -64,6 +68,9 @@ interface Options {
   repo?: Omit<FakeRepo, "host" | "root" | "branch">;
   /** What the forge sends for an owner, as the fake's `avatars`. */
   avatars?: Readonly<Record<string, string | null>>;
+  /** The session inventory and the links that decide when it scans. */
+  inventory?: SessionInventoryClient;
+  links?: HostLinkClient;
 }
 
 /** This computer with Home and one tab, and host web with project api. */
@@ -102,6 +109,8 @@ async function setup(options: Options = {}): Promise<Setup> {
     hosts,
     layout,
     vault: fakeVault(),
+    ...(options.inventory && { inventory: options.inventory }),
+    ...(options.links && { hostLinks: options.links }),
     ...(options.sync && { sync: options.sync }),
     userAgent: "test",
     storage: localStorage,
@@ -134,6 +143,66 @@ const names = () =>
     .getByRole("treeitem")
     .elements()
     .map((el) => el.getAttribute("aria-label"));
+
+/** Links the test drives. */
+class DrivenLinks implements HostLinkClient {
+  readonly #watchers = new Set<(link: LinkView) => void>();
+  #now: LinkView = { kind: "idle" };
+  subscribe(_id: string, status: (link: LinkView) => void): () => void {
+    this.#watchers.add(status);
+    status(this.#now);
+    return () => this.#watchers.delete(status);
+  }
+  emit(link: LinkView): void {
+    this.#now = link;
+    for (const watcher of this.#watchers) watcher(link);
+  }
+  reconnect = () => Promise.resolve();
+  cancel = () => Promise.resolve();
+  disable = () => Promise.resolve();
+}
+
+/** What a scan answers: these sessions, and a failure when given. */
+function inventoryAnswer(sessionNames: string[], failure?: string): SessionInventoryView {
+  return {
+    scanning: false,
+    scannedMs: sessionNames.length > 0 ? 1 : null,
+    runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+    sessions: sessionNames.map((name, i) => ({
+      runtime: "tmux",
+      instance: "tmux:1:2",
+      id: `$${i}`,
+      name,
+      attached: 0,
+      windows: [],
+    })),
+    skipped: 0,
+    unassigned: sessionNames.length,
+    new: sessionNames.length,
+    failure: failure === undefined ? null : { message: failure, atMs: 2 },
+  };
+}
+
+/** A host whose scans end when the test says. */
+class HeldInventory implements SessionInventoryClient {
+  readonly calls: string[] = [];
+  #open: ((answer: SessionInventoryView) => void) | undefined;
+  get(): Promise<SessionInventoryView> {
+    return Promise.resolve(inventoryAnswer([]));
+  }
+  scan(host: string): Promise<SessionInventoryView> {
+    this.calls.push(host);
+    return new Promise((resolve) => {
+      this.#open = resolve;
+    });
+  }
+  end(view: SessionInventoryView): void {
+    this.#open?.(view);
+  }
+}
+
+const rescan = () => page.getByRole("menuitem", { name: "Rescan sessions" });
+const scanning = () => page.getByRole("treeitem", { name: "Scanning sessions" });
 
 describe("HostsPanel", () => {
   it("collapses everything from the header and closes no tab", async () => {
@@ -620,5 +689,76 @@ describe("HostsPanel", () => {
       },
     });
     await expect.poll(names).toEqual(["This computer", "Home", "web", "ui", "api"]);
+  });
+
+  describe("session scans", () => {
+    it("shows Scanning sessions while a scan runs and disables Rescan with its reason", async () => {
+      const links = new DrivenLinks();
+      const held = new HeldInventory();
+      const { app } = await setup({ inventory: held, links });
+      await show(app);
+      // Not connected: nothing runs and Rescan says why.
+      await page.getByRole("button", { name: "More actions for web" }).click();
+      await expect.element(rescan()).toHaveAttribute("aria-disabled", "true");
+      await expect.element(rescan()).toHaveAccessibleDescription("Connect to this host first");
+      await userEvent.keyboard("{Escape}");
+      expect(held.calls).toEqual([]);
+
+      // Connecting starts one scan, and the tree says so under the host.
+      links.emit({ kind: "connected" });
+      await expect.element(scanning()).toBeVisible();
+      expect(held.calls).toHaveLength(1);
+      await page.getByRole("button", { name: "More actions for web" }).click();
+      await expect.element(rescan()).toHaveAttribute("aria-disabled", "true");
+      await expect
+        .element(rescan())
+        .toHaveAccessibleDescription("A scan of this host is already running");
+      await userEvent.keyboard("{Escape}");
+
+      held.end(inventoryAnswer(["build", "logs"]));
+      await expect.element(scanning()).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "More actions for web" }).click();
+      await expect.element(rescan()).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("shows the cause of a failed scan with Retry and keeps the sessions it had", async () => {
+      const links = new DrivenLinks();
+      const held = new HeldInventory();
+      const { app, web } = await setup({ inventory: held, links });
+      await show(app);
+      links.emit({ kind: "connected" });
+      held.end(inventoryAnswer(["build"]));
+      await expect.poll(() => app.inventory?.state(web.id).view?.sessions.length).toBe(1);
+
+      await page.getByRole("button", { name: "More actions for web" }).click();
+      await rescan().click();
+      held.end(inventoryAnswer(["build"], "The host did not answer within 15 s"));
+      const failed = page.getByRole("treeitem", {
+        name: "Session scan failed: The host did not answer within 15 s",
+      });
+      await expect.element(failed).toBeVisible();
+      // The sessions of the scan before are still held.
+      expect(app.inventory?.state(web.id).view?.sessions.map((s) => s.name)).toEqual(["build"]);
+
+      await failed.getByRole("button", { name: "Retry" }).click();
+      await expect.element(scanning()).toBeVisible();
+      held.end(inventoryAnswer(["build", "logs"]));
+      await expect.element(failed).not.toBeInTheDocument();
+      expect(app.inventory?.state(web.id).view?.sessions).toHaveLength(2);
+    });
+
+    it("finding sessions adds no project to the tree", async () => {
+      const links = new DrivenLinks();
+      const held = new HeldInventory();
+      const { app } = await setup({ inventory: held, links });
+      await show(app);
+      const before = names();
+      const projectsBefore = app.projects.getSnapshot().projects;
+      links.emit({ kind: "stateUnavailable", reason: "x" });
+      held.end(inventoryAnswer(["build", "logs", "notes"]));
+      await expect.element(scanning()).not.toBeInTheDocument();
+      expect(names()).toEqual(before);
+      expect(app.projects.getSnapshot().projects).toEqual(projectsBefore);
+    });
   });
 });
