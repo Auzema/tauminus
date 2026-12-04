@@ -53,6 +53,7 @@ impl InstallLeases for Leases {
                         OsFamily::Posix
                     },
                     binding: None,
+                    endpoint: String::new(),
                 }),
                 HostRef::Saved(_) => {
                     let lease = self
@@ -63,6 +64,7 @@ impl InstallLeases for Leases {
                     Ok(InstallLease {
                         family: lease.family,
                         binding: Some(lease.binding.clone()),
+                        endpoint: lease.endpoint.clone(),
                         exec: Arc::new(lease),
                     })
                 }
@@ -163,6 +165,20 @@ pub(crate) struct InstallStatusView {
     /// read the host since): when that run started. It does not depend on the result being shown
     /// or dismissed, so the host keeps its warning until a check ends it.
     unknown_since_ms: Option<f64>,
+    /// Every interruption no check has resolved, each with its endpoint and whether the host
+    /// points at that endpoint now. One on another endpoint does not make this host's state
+    /// unknown.
+    interrupted: Vec<InterruptedView>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InterruptedView {
+    /// `user@host:port` of the endpoint the run was on. No secret is in it.
+    endpoint: String,
+    since_ms: f64,
+    /// The host points at this endpoint now.
+    current: bool,
 }
 
 #[derive(Serialize, Type)]
@@ -267,6 +283,15 @@ fn status_view(status: StatusView) -> InstallStatusView {
         note: status.note.map(str::to_owned),
         since_ms: status.since_ms.map(millis),
         unknown_since_ms: status.unknown_since_ms.map(millis),
+        interrupted: status
+            .interrupted
+            .into_iter()
+            .map(|i| InterruptedView {
+                endpoint: i.endpoint,
+                since_ms: millis(i.since_ms),
+                current: i.current,
+            })
+            .collect(),
     }
 }
 
@@ -361,7 +386,9 @@ pub(crate) async fn runtime_install_status(
     state: State<'_, InstallState>,
     host_id: Option<String>,
 ) -> Result<InstallStatusView, CommandError> {
-    Ok(status_view(state.ready()?.status(&host(host_id)?)))
+    Ok(status_view(
+        state.ready()?.status_now(&host(host_id)?).await,
+    ))
 }
 
 /// Withdraws an offer or stops a running install. A stopped install is never reported as

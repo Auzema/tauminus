@@ -73,6 +73,8 @@ pub struct InstallLease {
     pub family: OsFamily,
     /// The binding of the login the link was made for; `None` for This computer.
     pub binding: Binding,
+    /// `user@host:port` of that login, as the panel names it; empty for This computer.
+    pub endpoint: String,
 }
 
 impl std::fmt::Debug for InstallLease {
@@ -198,6 +200,21 @@ pub struct StatusView {
     /// check has read the host since: when that run started. It does not depend on the result
     /// being shown, dismissed or replaced.
     pub unknown_since_ms: Option<u64>,
+    /// Every interruption nobody has resolved, each with the endpoint it happened on and whether
+    /// that is the endpoint the host points at now. Only an interruption on the current endpoint
+    /// makes the host's installed state unknown.
+    pub interrupted: Vec<InterruptedView>,
+}
+
+/// An install that was interrupted and whose host no check has read since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterruptedView {
+    /// `user@host:port` of the endpoint the run was on. Empty for This computer.
+    pub endpoint: String,
+    /// When that run started.
+    pub since_ms: u64,
+    /// The host points at this endpoint now.
+    pub current: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -215,6 +232,7 @@ struct InstallPlan {
     guard: GuardRead,
     inventory_rev: String,
     binding: Binding,
+    endpoint: String,
     built_ms: u64,
 }
 
@@ -555,6 +573,7 @@ impl HostInstalls {
             guard: assessed.guard,
             inventory_rev: assessed.inventory_rev,
             binding: lease.binding.clone(),
+            endpoint: lease.endpoint.clone(),
             built_ms: self.clock.unix_ms(),
         };
         let view = plan_view(&plan);
@@ -574,9 +593,23 @@ impl HostInstalls {
         Ok(view)
     }
 
-    /// The slot of a host as the view shows it.
+    /// The slot of a host as the view shows it, with the endpoint the host points at now: an
+    /// interruption on another endpoint is named, and leaves the host's own state alone.
+    pub async fn status_now(&self, host: &HostRef) -> StatusView {
+        let current = self.preflight.current_binding(host).await;
+        self.status_for(host, current.as_ref())
+    }
+
+    /// The slot of a host as the view shows it, reading every interruption as being on the host's
+    /// endpoint. [`Self::status_now`] tells them apart.
     #[must_use]
     pub fn status(&self, host: &HostRef) -> StatusView {
+        self.status_for(host, None)
+    }
+
+    /// `current` is the binding the host resolves to now; `None` when it is not known, and then
+    /// every interruption counts as being on it, the careful reading.
+    fn status_for(&self, host: &HostRef, current: Option<&Binding>) -> StatusView {
         let slots = locked(&self.slots);
         let Some(slot) = slots.get(host) else {
             return StatusView {
@@ -590,6 +623,7 @@ impl HostInstalls {
                 note: None,
                 since_ms: None,
                 unknown_since_ms: None,
+                interrupted: Vec::new(),
             };
         };
         let (log, log_cut) = locked(&slot.log).tail(VIEW_CAP);
@@ -623,13 +657,14 @@ impl HostInstalls {
             },
             // The time of an interrupted run, while its host is still unknown: held, or gone and
             // waiting for a check.
-            since_ms: unknown_since(slot).or_else(|| {
+            since_ms: unknown_since(slot, current).or_else(|| {
                 slot.record
                     .as_ref()
                     .filter(|_| slot.phase.holds_slot())
                     .map(|r| r.started_ms)
             }),
-            unknown_since_ms: unknown_since(slot),
+            unknown_since_ms: unknown_since(slot, current),
+            interrupted: interrupted(slot, current),
         }
     }
 
@@ -751,18 +786,57 @@ fn differs(plan: &InstallPlan, now: &Assessment) -> Option<Difference> {
 /// Since when the host is unknown: the earliest of the interruptions no check has resolved, and
 /// the run whose installer a stop could not confirm gone. A run that is merely running is not
 /// unknown.
-fn unknown_since(slot: &Slot) -> Option<u64> {
+fn unknown_since(slot: &Slot, current: Option<&Binding>) -> Option<u64> {
+    interruptions(slot, current)
+        .filter(|(_, on_current)| *on_current)
+        .map(|(view, _)| view.since_ms)
+        .min()
+}
+
+/// Every interruption in the slot, with whether it is on the endpoint the host points at: the
+/// pending ones, and the run whose installer a stop could not confirm gone.
+fn interruptions(
+    slot: &Slot,
+    current: Option<&Binding>,
+) -> impl Iterator<Item = (InterruptedView, bool)> {
     let held = slot
         .record
-        .as_ref()
+        .iter()
         .filter(|_| {
             matches!(
                 slot.phase,
                 Phase::Stopping { .. } | Phase::Unconfirmed { .. }
             )
         })
-        .map(|r| r.inherits_since_ms.unwrap_or(r.started_ms));
-    slot.pending.iter().map(|p| p.since_ms).chain(held).min()
+        .filter(|r| !slot.pending.iter().any(|p| p.run == r.id))
+        .map(|r| {
+            (
+                r.inherits_since_ms.unwrap_or(r.started_ms),
+                &r.endpoint,
+                &r.binding,
+            )
+        });
+    slot.pending
+        .iter()
+        .map(|p| (p.since_ms, &p.record.endpoint, &p.binding))
+        .chain(held)
+        .map(move |(since_ms, endpoint, binding)| {
+            let on_current = current.is_none_or(|c| c == binding);
+            (
+                InterruptedView {
+                    endpoint: endpoint.clone(),
+                    since_ms,
+                    current: on_current,
+                },
+                on_current,
+            )
+        })
+}
+
+fn interrupted(slot: &Slot, current: Option<&Binding>) -> Vec<InterruptedView> {
+    let mut all: Vec<_> = interruptions(slot, current).map(|(view, _)| view).collect();
+    all.sort_by_key(|v| v.since_ms);
+    all
 }
 
 fn plan_view(plan: &InstallPlan) -> PlanView {

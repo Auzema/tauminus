@@ -772,6 +772,7 @@ fn stored(r: &Rig, id: &str, binding: &str, started_ms: u64, phase: RunPhase) ->
             root: true,
             started_ms,
             inherits_since_ms: None,
+            endpoint: format!("ops@{binding}.example:22"),
         },
         phase,
         outcome: awaiting.then_some(StoredOutcome::Interrupted),
@@ -866,4 +867,35 @@ async fn a_check_that_resolves_the_interruption_before_its_row_lands_is_not_undo
     after.recover().await;
     assert_eq!(after.status(&r.web).phase, PhaseName::Idle);
     assert!(after.status(&r.web).unknown_since_ms.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interruption_on_another_endpoint_is_named_and_leaves_this_endpoints_state_alone() {
+    let r = rig(FACTS_APT_USER).checked().await;
+    *locked(&r.runs.rows) = vec![stored(&r, "run-a", "b1", 5_000, RunPhase::AwaitingCheck)];
+    let after = restarted(&r);
+    after.recover().await;
+    let a = InterruptedView {
+        endpoint: "ops@b1.example:22".into(),
+        since_ms: 5_000,
+        current: true,
+    };
+    // The host still points at endpoint A: its state is unknown since the interrupted run.
+    let status = after.status_now(&r.web).await;
+    assert_eq!(status.unknown_since_ms, Some(5_000));
+    assert_eq!(status.interrupted, vec![a.clone()]);
+    // The saved host now points at endpoint B, whose own check is verified: A's interruption is
+    // named with its endpoint and B's result is not unknown.
+    *locked(&r.bind.0) = Some("b2".into());
+    let status = after.status_now(&r.web).await;
+    assert_eq!(status.unknown_since_ms, None);
+    assert_eq!(
+        status.interrupted,
+        vec![InterruptedView {
+            current: false,
+            ..a
+        }]
+    );
+    // The row of A stays open for a check of A's own endpoint.
+    assert_eq!(r.runs.rows()[0].phase, RunPhase::AwaitingCheck);
 }

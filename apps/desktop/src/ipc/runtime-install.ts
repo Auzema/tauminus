@@ -8,6 +8,7 @@ import {
   type InstallEvent,
   type InstallPlanView,
   type InstallStatusView,
+  type InterruptedView,
   type PlanReply,
   type RefusalView,
   type RunReply,
@@ -15,7 +16,15 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { InstallEvent, InstallPlanView, InstallStatusView, PlanReply, RefusalView, RunReply };
+export type {
+  InstallEvent,
+  InstallPlanView,
+  InstallStatusView,
+  InterruptedView,
+  PlanReply,
+  RefusalView,
+  RunReply,
+};
 
 /** What a person can ask to install. Herdr Core is refused with its reason. */
 export type InstallRuntime = "tmux" | "herdr-core";

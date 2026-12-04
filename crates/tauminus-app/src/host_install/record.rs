@@ -32,6 +32,8 @@ pub struct RunRecord {
     pub digest: String,
     /// The endpoint identity the run was claimed under.
     pub binding: Binding,
+    /// `user@host:port` of that endpoint, as the panel names it. Empty for This computer.
+    pub endpoint: String,
     /// The installer ran as root or through `sudo`.
     pub root: bool,
     pub started_ms: u64,
@@ -106,6 +108,7 @@ impl HostInstalls {
             argv: plan.steps.iter().map(display).collect(),
             digest: plan.digest.clone(),
             binding: plan.binding.clone(),
+            endpoint: plan.endpoint.clone(),
             // Every install runs as root or through `sudo`: the stop check must see root.
             root: true,
             started_ms: self.clock.unix_ms(),

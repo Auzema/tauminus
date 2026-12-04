@@ -233,6 +233,8 @@ pub struct InstallRunRecord {
     pub argv_digest: String,
     /// The endpoint identity the run was claimed under; a later check must read this one.
     pub binding: Option<String>,
+    /// `user@host:port` of that endpoint, for the panel. Empty for This computer.
+    pub endpoint: String,
     /// The installer ran as root or through `sudo`, so a check must see root's processes.
     pub root: bool,
     pub started_ms: i64,
@@ -702,6 +704,7 @@ impl InstallRunRecord {
         text("install argv", &self.argv, MAX_INSTALL_ARGV_BYTES)?;
         text("install digest", &self.argv_digest, MAX_NAME_BYTES)?;
         opt_text("install binding", self.binding.as_deref(), MAX_NAME_BYTES)?;
+        text("install endpoint", &self.endpoint, MAX_NAME_BYTES)?;
         let bad = |why| StateError::Invalid {
             what: "install run",
             why,

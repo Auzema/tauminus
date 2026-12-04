@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9];
 
 const V1: &str = "
 CREATE TABLE workspaces (
@@ -155,6 +155,12 @@ UPDATE install_runs SET seq = (
     SELECT COUNT(*) FROM install_runs AS o
     WHERE (o.started_ms, o.id) < (install_runs.started_ms, install_runs.id)
 ) + 1;
+";
+
+/// The endpoint (`user@host:port`) a run was claimed under, so a host that was edited to point
+/// elsewhere can still say which endpoint an interrupted install was on.
+const V9: &str = "
+ALTER TABLE install_runs ADD COLUMN endpoint TEXT NOT NULL DEFAULT '';
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and

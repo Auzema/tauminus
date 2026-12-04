@@ -1544,6 +1544,20 @@ export type InstallStatusView = {
 	 *  or dismissed, so the host keeps its warning until a check ends it.
 	 */
 	unknownSinceMs: number | null,
+	/**
+	 *  Every interruption no check has resolved, each with its endpoint and whether the host
+	 *  points at that endpoint now. One on another endpoint does not make this host's state
+	 *  unknown.
+	 */
+	interrupted: InterruptedView[],
+};
+
+export type InterruptedView = {
+	/**  `user@host:port` of the endpoint the run was on. No secret is in it. */
+	endpoint: string,
+	sinceMs: number | null,
+	/**  The host points at this endpoint now. */
+	current: boolean,
 };
 
 export type InventoryView = {

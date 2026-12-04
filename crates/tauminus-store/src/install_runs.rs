@@ -73,6 +73,7 @@ fn encode(run: &StoredRun) -> Option<InstallRunRecord> {
         argv: serde_json::to_string(&record.argv).ok()?,
         argv_digest: record.digest.clone(),
         binding: record.binding.clone(),
+        endpoint: record.endpoint.clone(),
         root: record.root,
         started_ms: i64::try_from(record.started_ms).ok()?,
         ended_ms: run.ended_ms.map(i64::try_from).transpose().ok()?,
@@ -112,6 +113,7 @@ fn decode(row: &InstallRunRecord) -> Option<StoredRun> {
             argv: serde_json::from_str(&row.argv).ok()?,
             digest: row.argv_digest.clone(),
             binding: row.binding.clone(),
+            endpoint: row.endpoint.clone(),
             root: row.root,
             started_ms: u64::try_from(row.started_ms).ok()?,
             inherits_since_ms: row.inherits_since_ms.map(u64::try_from).transpose().ok()?,
@@ -182,6 +184,7 @@ mod tests {
                 root: true,
                 started_ms: 1_700_000_000_000,
                 inherits_since_ms: None,
+                endpoint: "ops@web.example:22".into(),
             },
             phase,
             outcome: if awaiting {

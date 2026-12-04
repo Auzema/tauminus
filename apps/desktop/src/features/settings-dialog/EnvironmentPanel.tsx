@@ -4,7 +4,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button, Select } from "@/design/index.ts";
-import type { InstallClient, InstallRuntime, InventoryView, PreflightClient } from "@/ipc/index.ts";
+import type {
+  InstallClient,
+  InstallRuntime,
+  InterruptedView,
+  InventoryView,
+  PreflightClient,
+} from "@/ipc/index.ts";
 
 import { InstallDialog } from "./InstallDialog.tsx";
 
@@ -81,7 +87,11 @@ export function EnvironmentPanel({
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState<InstallRuntime>();
   // An install that was interrupted, as the backend remembers it, also across a restart.
-  const [interrupted, setInterrupted] = useState<{ host: string | null; since: number | null }>();
+  const [interrupted, setInterrupted] = useState<{
+    host: string | null;
+    since: number | null;
+    elsewhere: InterruptedView[];
+  }>();
   const newest = useRef<object>(undefined);
   const inventory = loaded?.host === host ? loaded.inventory : undefined;
   const error = loaded?.host === host ? loaded.error : undefined;
@@ -110,8 +120,13 @@ export function EnvironmentPanel({
     if (!installs) return;
     installs.status(host).then(
       (status) => {
+        // An interruption on another endpoint is named with that endpoint and does not make this
+        // host's own result unknown.
+        const elsewhere = status.interrupted.filter((i) => !i.current);
         setInterrupted(
-          status.unknownSinceMs !== null ? { host, since: status.unknownSinceMs } : undefined,
+          status.unknownSinceMs !== null || elsewhere.length > 0
+            ? { host, since: status.unknownSinceMs, elsewhere }
+            : undefined,
         );
       },
       () => undefined,
@@ -206,14 +221,23 @@ export function EnvironmentPanel({
           {error}
         </p>
       ) : null}
-      {interrupted?.host === host ? (
+      {interrupted?.host === host
+        ? interrupted.elsewhere.map((other) => (
+            <output key={`${other.endpoint}-${other.sinceMs}`} className="tm-set-desc">
+              An interrupted install on {other.endpoint}
+              {other.sinceMs !== null
+                ? ` (it started at ${new Date(other.sinceMs).toLocaleTimeString()})`
+                : ""}{" "}
+              still waits for a check of that endpoint. The check shown for {label} is not affected.
+            </output>
+          ))
+        : null}
+      {interrupted?.host === host && interrupted.since !== null ? (
         <p className="tm-set-error" role="alert">
           An install on {label} was interrupted
-          {interrupted.since !== null
-            ? ` (it started at ${new Date(interrupted.since).toLocaleTimeString()})`
-            : ""}
-          . What is installed there is unknown until the installer is confirmed gone and the
-          environment is checked.
+          {` (it started at ${new Date(interrupted.since).toLocaleTimeString()})`}. What is
+          installed there is unknown until the installer is confirmed gone and the environment is
+          checked.
         </p>
       ) : null}
       {inventory && inventory.probes.length > 0 ? (

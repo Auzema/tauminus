@@ -360,10 +360,14 @@ impl InstallLeases for Leases {
             if !self.live.load(Ordering::SeqCst) {
                 return Err(Refusal::NoLiveLink);
             }
+            let binding = locked(&self.binding).clone();
             Ok(InstallLease {
                 exec: Arc::clone(&self.host) as Arc<dyn HostExec>,
                 family: *locked(&self.family),
-                binding: locked(&self.binding).clone(),
+                endpoint: binding
+                    .as_ref()
+                    .map_or_else(String::new, |b| format!("ops@{b}.example:22")),
+                binding,
             })
         })
     }

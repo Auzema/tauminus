@@ -319,6 +319,37 @@ describe("Terminal group install offer", () => {
     },
   );
 
+  it("names an interruption on another endpoint and leaves this endpoint's result alone", async () => {
+    // The saved host points at endpoint B, whose own check is verified. Endpoint A has an
+    // interrupted install that still waits for a check of A.
+    const installs = new FakeInstalls();
+    const base = await installs.status(null);
+    const elsewhere: InstallClient = {
+      plan: (host, runtime) => installs.plan(host, runtime),
+      run: (host, id, name, on) => installs.run(host, id, name, on),
+      status: () =>
+        Promise.resolve({
+          ...base,
+          unknownSinceMs: null,
+          interrupted: [
+            { endpoint: "ops@a.example:22", sinceMs: Date.UTC(2026, 11, 4, 9, 30), current: false },
+          ],
+        }),
+      cancel: (host) => installs.cancel(host),
+      dismiss: (host) => installs.dismiss(host),
+    };
+    await withRuntimes(runtimesView("notFound", []), elsewhere);
+    await expect
+      .element(page.getByText(/An interrupted install on ops@a\.example:22/))
+      .toBeVisible();
+    await expect.element(page.getByText(/The check shown for .* is not affected/)).toBeVisible();
+    // B's verified result is not marked unknown.
+    expect(page.getByText(/unknown until the installer is confirmed gone/).elements()).toHaveLength(
+      0,
+    );
+    await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+  });
+
   it("says nothing once the host is reported known, even beside an interrupted result", async () => {
     await withRuntimes(runtimesView("notFound", []), await pending("ended", () => null));
     await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();

@@ -152,6 +152,11 @@ impl Preflight {
         }
     }
 
+    /// The binding the host resolves to now. `None` when it cannot be resolved.
+    pub async fn current_binding(&self, host: &HostRef) -> Option<Option<String>> {
+        self.bindings.current(host).await.ok()
+    }
+
     /// Whether the host still resolves to `binding`. An unresolvable host is not current.
     pub async fn binding_is_current(&self, host: &HostRef, binding: Option<&str>) -> bool {
         self.still_current(host, binding).await.is_ok()

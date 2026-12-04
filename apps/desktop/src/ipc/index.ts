@@ -546,6 +546,7 @@ export {
   type InstallPlanView,
   type InstallRuntime,
   type InstallStatusView,
+  type InterruptedView,
   type PlanReply,
   type RefusalView,
   type RunReply,

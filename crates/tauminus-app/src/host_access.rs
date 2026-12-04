@@ -185,6 +185,8 @@ pub struct PreflightLease {
     slots: Arc<Semaphore>,
     pub family: OsFamily,
     pub binding: String,
+    /// `user@host:port` of the login the link was made for. No secret is in it.
+    pub endpoint: String,
 }
 impl std::fmt::Debug for PreflightLease {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -558,6 +560,11 @@ impl SshHosts {
             .await
             .map_err(|_| crate::preflight::Reason::Unreachable)?;
         let binding = crate::preflight::login_binding(&login);
+        let destination = &login.target.destination;
+        let endpoint = format!(
+            "{}@{}:{}",
+            destination.user, destination.host, destination.port
+        );
         *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(binding.clone());
         let connection = if live_only {
             self.connection_with(host, true)
@@ -583,6 +590,7 @@ impl SshHosts {
             slots,
             family,
             binding,
+            endpoint,
         })
     }
 
