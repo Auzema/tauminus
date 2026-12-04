@@ -1865,6 +1865,9 @@ async fn unread_output_does_not_lose_a_live_shell() {
 struct PrivateTmux {
     program: std::path::PathBuf,
     sockets: std::path::PathBuf,
+    /// Where a command run by a hostile folder name would write. It lives in
+    /// the fixture directory of this run, never in the real home.
+    marker: std::path::PathBuf,
 }
 impl PrivateTmux {
     fn command(&self) -> std::process::Command {
@@ -1873,7 +1876,8 @@ impl PrivateTmux {
             .args(["-f", "/dev/null", "-L", "default"])
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", &self.sockets);
+            .env("TMUX_TMPDIR", &self.sockets)
+            .env("TAUMINUS_MARKER", &self.marker);
         command
     }
 
@@ -1987,6 +1991,7 @@ impl AttachRig {
         let isolated = PrivateTmux {
             program: program.to_path_buf(),
             sockets,
+            marker: scratch.join("escape-marker"),
         };
         let key_file = client.user_key("id", "");
         let sshd = Sshd::start(
@@ -1995,9 +2000,10 @@ impl AttachRig {
             None,
             SshdOptions {
                 extra: vec![format!(
-                    "SetEnv PATH={}:/usr/bin:/bin TMUX_TMPDIR={}",
+                    "SetEnv PATH={}:/usr/bin:/bin TMUX_TMPDIR={} TAUMINUS_MARKER={}",
                     program.parent().unwrap().display(),
-                    isolated.sockets.display()
+                    isolated.sockets.display(),
+                    isolated.marker.display()
                 )],
                 ..SshdOptions::default()
             },
@@ -2284,12 +2290,11 @@ async fn phase_create(rig: &AttachRig) {
 /// starts in that directory, and the command never runs.
 async fn phase_hostile_folder(rig: &AttachRig) {
     use tauminus_app::TmuxError;
-    // A directory name cannot hold a slash, so the command writes a relative
-    // file: tmux runs it in its own directory, the home of the login.
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("a home directory"));
-    let marker = home.join("tmux-folder-escape-marker");
-    let _ = std::fs::remove_file(&marker);
-    let hostile = rig.scratch.join("dir#(touch tmux-folder-escape-marker)");
+    // A directory name cannot hold a slash, so the command names its target
+    // by a variable the server holds: a file in this run's fixture directory.
+    let marker = &rig.isolated.marker;
+    assert!(!marker.exists());
+    let hostile = rig.scratch.join("dir#(touch $TAUMINUS_MARKER)");
     std::fs::create_dir(&hostile).unwrap();
     rig.create("shared", hostile.to_str().unwrap())
         .await
@@ -2299,6 +2304,13 @@ async fn phase_hostile_folder(rig: &AttachRig) {
         !marker.exists(),
         "tmux ran a command found in a folder name"
     );
+    // The server is the test's own: its socket is under the fixture directory.
+    assert!(
+        std::fs::read_dir(&rig.isolated.sockets)
+            .unwrap()
+            .any(|entry| entry.unwrap().path().join("default").exists()),
+        "the sessions did not live on the isolated server"
+    );
     let output = tokio::process::Command::from(rig.isolated.command())
         .args(["list-sessions", "-F", "#{session_name} #{session_path}"])
         .output()
@@ -2306,7 +2318,11 @@ async fn phase_hostile_folder(rig: &AttachRig) {
         .unwrap();
     let listing = String::from_utf8(output.stdout).unwrap();
     assert!(
-        listing.contains(&format!("shared {}", hostile.display())),
+        // tmux writes a `$` of the path as `\$` when it lists it.
+        listing.contains(&format!(
+            "shared {}",
+            hostile.display().to_string().replace('$', "\\$")
+        )),
         "{listing}"
     );
     let with_semicolon = rig.create("semi", "/tmp/a;").await;
