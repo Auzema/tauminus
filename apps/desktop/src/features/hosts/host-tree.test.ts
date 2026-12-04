@@ -203,6 +203,50 @@ describe("tabs outside a listed project", () => {
   });
 });
 
+describe("a host's scan note", () => {
+  const scanning: HostNode = { ...WEB, discovery: { kind: "scanning" } };
+  const failed: HostNode = {
+    ...WEB,
+    discovery: { kind: "failed", message: "The host did not answer within 15 s" },
+  };
+
+  it("is the first row under an open host, before its projects", () => {
+    const rows = treeRows([scanning], indexTree(PROJECTS, TABS), opened());
+    expect(summary(rows)).toEqual(["1:h:web", "2:d:web", "2:p:api", "2:p:ui"]);
+    const note = rows[1];
+    expect(note?.kind).toBe("note");
+    // Its place counts among the host's children: three of three.
+    expect(rows.slice(1).map((r) => [r.pos, r.size, r.parent])).toEqual([
+      [1, 3, 0],
+      [2, 3, 0],
+      [3, 3, 0],
+    ]);
+  });
+
+  it("carries a failed scan's message and is not there without a scan or under a closed host", () => {
+    const [, note] = treeRows([failed], indexTree(PROJECTS, TABS), opened());
+    expect(note?.kind === "note" && note.discovery).toEqual(failed.discovery);
+    expect(summary(treeRows([WEB], indexTree(PROJECTS, TABS), opened()))).not.toContain("2:d:web");
+    expect(summary(treeRows([failed], indexTree(PROJECTS, TABS), () => false))).toEqual([
+      "1:h:web",
+    ]);
+  });
+
+  it("sits beside Add project for a host with no project", () => {
+    const empty: HostNode = { ...DB, discovery: { kind: "scanning" } };
+    const rows = treeRows([empty], indexTree(PROJECTS, TABS), opened());
+    expect(summary(rows)).toEqual(["1:h:db", "2:d:db", "2:a:db"]);
+    expect(rows.map((r) => r.size)).toEqual([1, 2, 2]);
+  });
+
+  it("is a leaf: Left goes to the host, Right does nothing, Enter acts", () => {
+    const rows = treeRows([failed], indexTree(PROJECTS, TABS), opened());
+    expect(keyAction(rows, 1, "ArrowLeft")).toEqual({ kind: "focus", index: 0 });
+    expect(keyAction(rows, 1, "ArrowRight")).toBeUndefined();
+    expect(keyAction(rows, 1, "Enter")).toEqual({ kind: "activate", index: 1 });
+  });
+});
+
 describe("keyAction", () => {
   const rows = treeRows([LOCAL, WEB], indexTree(PROJECTS, TABS), opened("p:api"));
   const at = (key: string) => rows.findIndex((r) => r.key === key);

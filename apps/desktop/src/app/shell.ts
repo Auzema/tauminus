@@ -40,6 +40,7 @@ import {
 import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
 import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
+import { InventoryStore } from "@/features/hosts/inventory-store.ts";
 import { AvatarStore } from "@/features/hosts/avatar-store.ts";
 import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import { TreeState } from "@/features/hosts/tree-state.ts";
@@ -67,6 +68,7 @@ import type {
   HistoryClient,
   HostView,
   HostLinkClient,
+  SessionInventoryClient,
   HostsClient,
   LayoutClient,
   LinkOpener,
@@ -236,6 +238,8 @@ export class AppShell {
   readonly tabNames: TabNames<TerminalController, SessionSpec>;
   readonly hosts: HostsStore;
   readonly hostLinks: HostLinkClient | undefined;
+  /** The tmux sessions of each saved host, and the scans that read them. */
+  readonly inventory: InventoryStore | undefined;
   /** The projects the host tree shows. */
   readonly projects: ProjectsStore;
   /** Each project row's forge mark and GitHub owner avatar. */
@@ -336,6 +340,8 @@ export class AppShell {
     sessions: SessionClient;
     hosts: HostsClient;
     hostLinks?: HostLinkClient;
+    /** The session inventory; without it the host tree scans nothing. */
+    inventory?: SessionInventoryClient;
     vault: VaultClient;
     links?: LinkOpener;
     userAgent: string;
@@ -375,6 +381,11 @@ export class AppShell {
     this.preflight = options.preflight;
     this.hosts = new HostsStore(options.hosts);
     this.hostLinks = options.hostLinks;
+    this.inventory = options.inventory
+      ? new InventoryStore(options.inventory, options.hostLinks, (message) =>
+          this.hosts.notify(message),
+        )
+      : undefined;
     this.projects = new ProjectsStore(options.projects);
     this.avatars = new AvatarStore(options.projects);
     // Each list the backend sends drops the avatars of projects and paths
@@ -2626,6 +2637,7 @@ export class AppShell {
     this.#stopSaving?.();
     clearInterval(this.#recordingWatch);
     this.#stopScheme?.();
+    this.inventory?.dispose();
     this.tabNames.dispose();
     this.workspace.dispose();
     this.#listeners.clear();
