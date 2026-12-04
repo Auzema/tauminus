@@ -664,26 +664,23 @@ async fn dial(
     if let Some(lease) = connections.authorized_live(&login, admitted)? {
         return Ok(lease);
     }
-    let lease = match prompter {
-        Some(prompter) => {
-            connections
-                .connect(&login, prompter, Arc::clone(&login.credentials), admitted)
-                .await?
-        }
-        None => {
-            // The saved connect timeout for this host, read with the login at
-            // this connect: each hop may take that long, as the connector allows.
-            let deadline = dial_deadline(&login.target);
-            timeout(deadline, connections.connect_background(&login, admitted))
-                .await
-                .map_err(|_| LinkFailure {
-                    kind: Failure::Passing,
-                    reason: format!(
-                        "The SSH link did not answer within {} seconds",
-                        deadline.as_secs()
-                    ),
-                })??
-        }
+    let lease = if let Some(prompter) = prompter {
+        connections
+            .connect(&login, prompter, Arc::clone(&login.credentials), admitted)
+            .await?
+    } else {
+        // The saved connect timeout for this host, read with the login at
+        // this connect: each hop may take that long, as the connector allows.
+        let deadline = dial_deadline(&login.target);
+        timeout(deadline, connections.connect_background(&login, admitted))
+            .await
+            .map_err(|_| LinkFailure {
+                kind: Failure::Passing,
+                reason: format!(
+                    "The SSH link did not answer within {} seconds",
+                    deadline.as_secs()
+                ),
+            })??
     };
     let checked = source.login(host).await;
     let same = checked.as_ref().is_ok_and(|rechecked| {
