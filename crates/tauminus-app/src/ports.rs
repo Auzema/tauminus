@@ -1525,12 +1525,34 @@ pub enum ExecError {
 /// Runs an argv on a host with bounded output: a local process for This
 /// computer, an SSH exec channel for a saved host (ADR 0043). This is the
 /// narrow form the Projects use case needs; later users extend it.
+/// Where a streaming call hands its output.
+pub type ExecSink<'a> = &'a (dyn Fn(&[u8]) + Send + Sync);
+
 pub trait HostExec: Send + Sync + 'static {
     fn run<'a>(
         &'a self,
         host: &'a HostRef,
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>>;
+
+    /// As [`HostExec::run`], handing the output to `sink` as it arrives. The sink gets every
+    /// byte and the result keeps none (`stdout` is empty): `max_output` does not apply, so
+    /// the sink bounds what it holds, and the deadline still ends the call. An adapter that
+    /// cannot stream runs the call whole, with the cap it has, and gives the sink its output
+    /// once at the end.
+    fn run_streaming<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: ExecSink<'a>,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            let mut output = self.run(host, request).await?;
+            sink(&output.stdout);
+            output.stdout.clear();
+            Ok(output)
+        })
+    }
 }
 
 /// Why a folder cannot be used as a project, with the cause the view shows.

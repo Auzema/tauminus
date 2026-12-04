@@ -29,6 +29,8 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// After the command exits, how long its output may still be read: a
 /// grandchild that keeps the pipe open must not hold the call.
 const DRAIN: Duration = Duration::from_millis(200);
+/// Chunks a streaming call may have queued for its reader before the program waits.
+const STREAM_CHUNKS: usize = 64;
 
 /// The machine the app runs on.
 #[derive(Debug, Clone)]
@@ -53,38 +55,76 @@ impl LocalHost {
 
 const REMOTE: &str = "saved hosts are not reachable by this adapter";
 
+impl LocalHost {
+    /// One call. With a `stream`, output goes to it chunk by chunk and nothing is capped here;
+    /// a closed stream (the caller left) stops the program.
+    async fn run_with(
+        &self,
+        host: &HostRef,
+        request: ExecRequest,
+        stream: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+    ) -> Result<ExecOutput, ExecError> {
+        if *host != HostRef::Local {
+            return Err(ExecError::Unreachable(REMOTE.to_owned()));
+        }
+        let deadline = tokio::time::Instant::now() + request.timeout;
+        // Cancellation while queued never schedules a command later.
+        let slot = tokio::time::timeout_at(deadline, Arc::clone(&self.slots).acquire_owned())
+            .await
+            .map_err(|_| ExecError::TimedOut)?
+            .map_err(|e| ExecError::Spawn(e.to_string()))?;
+        let (alive, mut cancelled) = tokio::sync::oneshot::channel::<()>();
+        let _alive = alive;
+        tokio::spawn(async move {
+            let _slot = slot;
+            if matches!(
+                cancelled.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+            ) {
+                return Err(ExecError::Spawn("command cancelled before start".into()));
+            }
+            // Once started, the task owns the process-group cleanup deadline
+            // even when the caller's 15-second guard drops its await.
+            run_local(request, deadline, stream).await
+        })
+        .await
+        .map_err(|e| ExecError::Spawn(e.to_string()))?
+    }
+}
+
 impl HostExec for LocalHost {
     fn run<'a>(
         &'a self,
         host: &'a HostRef,
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        Box::pin(self.run_with(host, request, None))
+    }
+
+    fn run_streaming<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: tauminus_app::ports::ExecSink<'a>,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
-            if *host != HostRef::Local {
-                return Err(ExecError::Unreachable(REMOTE.to_owned()));
-            }
-            let deadline = tokio::time::Instant::now() + request.timeout;
-            // Cancellation while queued never schedules a command later.
-            let slot = tokio::time::timeout_at(deadline, Arc::clone(&self.slots).acquire_owned())
-                .await
-                .map_err(|_| ExecError::TimedOut)?
-                .map_err(|e| ExecError::Spawn(e.to_string()))?;
-            let (alive, mut cancelled) = tokio::sync::oneshot::channel::<()>();
-            let _alive = alive;
-            tokio::spawn(async move {
-                let _slot = slot;
-                if matches!(
-                    cancelled.try_recv(),
-                    Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-                ) {
-                    return Err(ExecError::Spawn("command cancelled before start".into()));
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_CHUNKS);
+            let mut call = Box::pin(self.run_with(host, request, Some(tx)));
+            let result = loop {
+                tokio::select! {
+                    chunk = rx.recv() => {
+                        if let Some(chunk) = chunk {
+                            sink(&chunk);
+                        }
+                    }
+                    result = &mut call => break result,
                 }
-                // Once started, the task owns the process-group cleanup deadline
-                // even when the caller's 15-second guard drops its await.
-                run_local(request, deadline).await
-            })
-            .await
-            .map_err(|e| ExecError::Spawn(e.to_string()))?
+            };
+            // The call ended after queueing every chunk it read.
+            while let Ok(chunk) = rx.try_recv() {
+                sink(&chunk);
+            }
+            result
         })
     }
 }
@@ -100,6 +140,7 @@ impl HostExec for LocalHost {
 async fn run_local(
     request: ExecRequest,
     deadline: tokio::time::Instant,
+    stream: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
 ) -> Result<ExecOutput, ExecError> {
     let Some((program, args)) = request.argv.split_first() else {
         return Err(ExecError::Spawn("no command".to_owned()));
@@ -130,7 +171,7 @@ async fn run_local(
         .stdout
         .take()
         .ok_or_else(|| ExecError::Spawn("no output pipe".to_owned()))?;
-    let work = collect(&mut child, stdout, request.max_output);
+    let work = collect(&mut child, stdout, request.max_output, stream.as_ref());
     if let Ok(result) = tokio::time::timeout_at(deadline, work).await {
         return result;
     }
@@ -166,6 +207,7 @@ async fn collect(
     child: &mut Child,
     mut stdout: tokio::process::ChildStdout,
     cap: usize,
+    stream: Option<&tokio::sync::mpsc::Sender<Vec<u8>>>,
 ) -> Result<ExecOutput, ExecError> {
     let pid = child.id();
     let mut bytes = Vec::new();
@@ -178,10 +220,29 @@ async fn collect(
             status = child.wait() => {
                 break status.map_err(|e| ExecError::Spawn(e.to_string()))?;
             }
+            () = reader_left(stream) => {
+                // The caller of a streaming call left: stop the program.
+                truncated = true;
+                stop(child, pid);
+                break child
+                    .wait()
+                    .await
+                    .map_err(|e| ExecError::Spawn(e.to_string()))?;
+            }
             read = stdout.read(&mut chunk), if !eof => {
                 let n = read.map_err(|e| ExecError::Spawn(e.to_string()))?;
                 if n == 0 {
                     eof = true;
+                } else if let Some(stream) = stream {
+                    if stream.send(chunk[..n].to_vec()).await.is_err() {
+                        // The reader left: stop the program.
+                        truncated = true;
+                        stop(child, pid);
+                        break child
+                            .wait()
+                            .await
+                            .map_err(|e| ExecError::Spawn(e.to_string()))?;
+                    }
                 } else if take(&mut bytes, &chunk[..n], cap) {
                     truncated = true;
                     stop(child, pid);
@@ -199,7 +260,11 @@ async fn collect(
                 match stdout.read(&mut chunk).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if take(&mut bytes, &chunk[..n], cap) {
+                        if let Some(stream) = stream {
+                            if stream.send(chunk[..n].to_vec()).await.is_err() {
+                                break;
+                            }
+                        } else if take(&mut bytes, &chunk[..n], cap) {
                             truncated = true;
                             break;
                         }
@@ -214,6 +279,14 @@ async fn collect(
         stdout: bytes,
         truncated,
     })
+}
+
+/// Ends when the reader of a stream is gone, and never for a call with no stream.
+async fn reader_left(stream: Option<&tokio::sync::mpsc::Sender<Vec<u8>>>) {
+    match stream {
+        Some(stream) => stream.closed().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Appends up to the cap. `true` when more came than fits.
@@ -1419,6 +1492,70 @@ mod tests {
             host.list(&HostRef::Local, &share).await,
             Err(FolderProblem::Unreadable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_streamed_call_hands_every_byte_to_the_sink_past_the_output_cap() {
+        let seen = std::sync::Mutex::new(0usize);
+        let sink = |bytes: &[u8]| *seen.lock().unwrap() += bytes.len();
+        let request = run(&["sh", "-c", "yes | head -c 3000000; exit 7"])
+            .limited(1000, Duration::from_secs(20));
+        let out = LocalHost::new()
+            .run_streaming(&HostRef::Local, request, &sink)
+            .await
+            .unwrap();
+        assert_eq!(out.code, Some(7));
+        assert!(!out.truncated && out.stdout.is_empty());
+        assert_eq!(*seen.lock().unwrap(), 3_000_000);
+    }
+
+    #[tokio::test]
+    async fn a_streamed_call_joins_stderr_through_the_install_wrapper() {
+        let seen = std::sync::Mutex::new(Vec::new());
+        let sink = |bytes: &[u8]| seen.lock().unwrap().extend_from_slice(bytes);
+        let request = run(&[
+            "sh",
+            "-c",
+            "exec 2>&1; exec \"$@\"",
+            "tauminus",
+            "sh",
+            "-c",
+            "echo out; echo err >&2; exit 1",
+        ]);
+        let out = LocalHost::new()
+            .run_streaming(&HostRef::Local, request, &sink)
+            .await
+            .unwrap();
+        assert_eq!(out.code, Some(1));
+        assert_eq!(&*seen.lock().unwrap(), b"out\nerr\n");
+    }
+
+    #[tokio::test]
+    async fn a_streamed_call_keeps_its_deadline_and_stops_when_the_caller_leaves() {
+        let sink = |_: &[u8]| {};
+        let slow = run(&["sleep", "30"]).limited(10, Duration::from_millis(100));
+        assert_eq!(
+            LocalHost::new()
+                .run_streaming(&HostRef::Local, slow, &sink)
+                .await,
+            Err(ExecError::TimedOut)
+        );
+        let marker = std::env::temp_dir().join(format!("tauminus-stream-{}", std::process::id()));
+        let script = format!("sleep 0.3; touch {}", marker.display());
+        let leaving = run(&["sh", "-c", &script]);
+        let host = LocalHost::new();
+        let call = host.run_streaming(&HostRef::Local, leaving, &sink);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), call)
+                .await
+                .is_err()
+        );
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let started_and_finished = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        // Dropping the call drops the process with it (the same guarantee as `run`).
+        assert!(!started_and_finished);
+        assert_eq!(host.slots.available_permits(), 4);
     }
 }
 

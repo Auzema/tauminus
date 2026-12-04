@@ -188,41 +188,60 @@ impl std::fmt::Debug for PreflightLease {
             .finish_non_exhaustive()
     }
 }
+impl PreflightLease {
+    async fn run_lease(
+        &self,
+        host: &HostRef,
+        request: ExecRequest,
+        sink: Option<crate::ports::ExecSink<'_>>,
+    ) -> Result<ExecOutput, ExecError> {
+        if host != &self.host {
+            return Err(ExecError::Unreachable(
+                "preflight lease belongs to another host".into(),
+            ));
+        }
+        if self.family == OsFamily::Windows {
+            return Err(ExecError::Spawn(
+                "Windows SSH login shell is unsupported".into(),
+            ));
+        }
+        // The fixed scripts hold newlines; the channel carries them as one plain word.
+        let mut request = request;
+        request.argv = crate::preflight::wire_argv(&request.argv);
+        let command = remote_command(&request)?;
+        tokio::time::timeout(
+            request.timeout,
+            run_command_with(
+                &self.slots,
+                OpenClass::Regular,
+                &self.connection,
+                &command,
+                request.max_output,
+                request.timeout,
+                sink,
+            ),
+        )
+        .await
+        .unwrap_or(Err(ExecError::TimedOut))
+    }
+}
+
 impl HostExec for PreflightLease {
     fn run<'a>(
         &'a self,
         host: &'a HostRef,
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
-        Box::pin(async move {
-            if host != &self.host {
-                return Err(ExecError::Unreachable(
-                    "preflight lease belongs to another host".into(),
-                ));
-            }
-            if self.family == OsFamily::Windows {
-                return Err(ExecError::Spawn(
-                    "Windows SSH login shell is unsupported".into(),
-                ));
-            }
-            // The fixed scripts hold newlines; the channel carries them as one plain word.
-            let mut request = request;
-            request.argv = crate::preflight::wire_argv(&request.argv);
-            let command = remote_command(&request)?;
-            tokio::time::timeout(
-                request.timeout,
-                run_command(
-                    &self.slots,
-                    OpenClass::Regular,
-                    &self.connection,
-                    &command,
-                    request.max_output,
-                    request.timeout,
-                ),
-            )
-            .await
-            .unwrap_or(Err(ExecError::TimedOut))
-        })
+        Box::pin(self.run_lease(host, request, None))
+    }
+
+    fn run_streaming<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: crate::ports::ExecSink<'a>,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        Box::pin(self.run_lease(host, request, Some(sink)))
     }
 }
 
@@ -457,9 +476,22 @@ impl SshHosts {
     /// that login is the only attempt identity: it comes back with the lease and with
     /// every failure after the lookup, so no later lookup can name another endpoint.
     pub async fn preflight_lease(&self, host: &HostRef) -> Result<PreflightLease, LeaseFailure> {
+        self.lease(host, false).await
+    }
+
+    /// The lease of an install: only a connection that is already open and authorized.
+    /// It never logs in and never prompts, so an install cannot start a connection by itself.
+    pub async fn install_lease(&self, host: &HostRef) -> Result<PreflightLease, LeaseFailure> {
+        self.lease(host, true).await
+    }
+
+    async fn lease(&self, host: &HostRef, live_only: bool) -> Result<PreflightLease, LeaseFailure> {
         let seen = Mutex::new(None);
-        let outcome =
-            tokio::time::timeout(PROBE_TIMEOUT, self.acquire_preflight(host, &seen)).await;
+        let outcome = tokio::time::timeout(
+            PROBE_TIMEOUT,
+            self.acquire_preflight(host, &seen, live_only),
+        )
+        .await;
         let binding = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
         match outcome {
             Ok(Ok(lease)) => Ok(lease),
@@ -475,6 +507,7 @@ impl SshHosts {
         &self,
         host: &HostRef,
         seen: &Mutex<Option<String>>,
+        live_only: bool,
     ) -> Result<PreflightLease, crate::preflight::Reason> {
         let HostRef::Saved(id) = host else {
             return Err(crate::preflight::Reason::NotConnected);
@@ -486,11 +519,17 @@ impl SshHosts {
             .map_err(|_| crate::preflight::Reason::Unreachable)?;
         let binding = crate::preflight::login_binding(&login);
         *seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(binding.clone());
-        let connection = self
-            .connections
-            .acquire_background(&login)
-            .await
-            .map_err(|_| crate::preflight::Reason::ConnectFailed)?;
+        let connection = if live_only {
+            self.connection_with(host, true)
+                .await
+                .map(|(_, connection)| connection)
+                .map_err(|_| crate::preflight::Reason::NotConnected)?
+        } else {
+            self.connections
+                .acquire_background(&login)
+                .await
+                .map_err(|_| crate::preflight::Reason::ConnectFailed)?
+        };
         // The lease owns the exact connection and channel budget; no host-id
         // lookup occurs after this point, even if the saved endpoint changes.
         let family = self
@@ -924,7 +963,7 @@ fn sftp_problem(error: &SftpError) -> FolderProblem {
 /// word with either reaches the command changed, but still as one word. A
 /// control character (a newline breaks a csh word) is refused by the
 /// callers. O(text length).
-fn sh_quote(text: &str) -> String {
+pub(crate) fn sh_quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     let mut open = false;
     for c in text.chars() {
@@ -1086,6 +1125,21 @@ async fn run_command(
     cap: usize,
     timeout: Duration,
 ) -> Result<ExecOutput, ExecError> {
+    run_command_with(slots, class, connection, command, cap, timeout, None).await
+}
+
+/// As [`run_command`]. With a `sink`, every chunk goes to it and nothing is kept or capped
+/// here: the sink bounds what it holds, and the channel is read to the exit so a long
+/// install is never cut by an output cap. The deadline still ends the call.
+async fn run_command_with(
+    slots: &Arc<Semaphore>,
+    class: OpenClass,
+    connection: &Arc<dyn SshConnection>,
+    command: &str,
+    cap: usize,
+    timeout: Duration,
+    sink: Option<crate::ports::ExecSink<'_>>,
+) -> Result<ExecOutput, ExecError> {
     let conn = Arc::clone(connection);
     let command = command.to_owned();
     // Open the channel, then run the command only if the caller still
@@ -1132,6 +1186,11 @@ async fn run_command(
     let read = async {
         while let Some(event) = stream.stream.events.recv().await {
             match event {
+                TerminalEvent::Output(chunk) if sink.is_some() => {
+                    if let Some(sink) = sink {
+                        sink(&chunk);
+                    }
+                }
                 TerminalEvent::Output(chunk) => {
                     let room = cap.saturating_sub(bytes.len());
                     if chunk.len() > room {
@@ -1356,6 +1415,18 @@ impl<L: HostExec, S: HostExec> HostExec for Routed<L, S> {
         match host {
             HostRef::Local => self.local.run(host, request),
             HostRef::Saved(_) => self.saved.run(host, request),
+        }
+    }
+
+    fn run_streaming<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: crate::ports::ExecSink<'a>,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        match host {
+            HostRef::Local => self.local.run_streaming(host, request, sink),
+            HostRef::Saved(_) => self.saved.run_streaming(host, request, sink),
         }
     }
 }
