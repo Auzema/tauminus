@@ -118,12 +118,18 @@ export class RuntimeTabs {
 
   readonly getBars = (): RuntimeBars => this.#bars;
 
+  /** Whether a pane of `record` holds a client, or is getting one. O(P). */
+  #holdsClient(record: Record): boolean {
+    return [record.primary, ...record.shown.values()].some((pane) =>
+      holds(this.#host.workspace.terminal(pane)),
+    );
+  }
+
   /** The tab holding a live client of this key, if one is open. O(P). */
   openTab(hostId: string, key: SessionKeyView): Tab | undefined {
     const record = this.#byKey.get(keyText(hostId, key));
-    if (!record || record.ended) return undefined;
+    if (!record || record.ended || !this.#holdsClient(record)) return undefined;
     const panes = [record.primary, ...record.shown.values()];
-    if (!panes.some((pane) => holds(this.#host.workspace.terminal(pane)))) return undefined;
     return this.#host.workspace
       .getSnapshot()
       .tabs.find((tab) => paneIds(tab.root).some((pane) => panes.includes(pane)));
@@ -144,10 +150,19 @@ export class RuntimeTabs {
     return undefined;
   }
 
-  /** A pane of a session that is attached by its key came up: remember it. */
+  /**
+   * A pane that attaches a session by its key was made. The first pane to
+   * hold a key owns it: a later pane for the same key, such as a restored
+   * one, takes it over only when the backend let it acquire the client
+   * (`attached`). Until then the owner stays, so a refusal finds the
+   * original tab. O(P).
+   */
   register(paneId: PaneId, spec: RuntimeSpec): void {
     if (spec.control !== undefined) return;
-    this.#byKey.set(keyText(spec.hostId, spec.key), {
+    const text = keyText(spec.hostId, spec.key);
+    const owner = this.#byKey.get(text);
+    if (owner && !owner.ended && this.#holdsClient(owner)) return;
+    this.#byKey.set(text, {
       hostId: spec.hostId,
       label: spec.label,
       key: spec.key,

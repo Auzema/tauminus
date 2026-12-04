@@ -103,6 +103,38 @@ describe("attaching a session by its key", () => {
     expect(fakeRuntimeControls.commands()).toHaveLength(commands);
   });
 
+  it("keeps the owner of a key while a restored pane for it is refused, then selects the owner", async () => {
+    const { app, host } = await setup();
+    const key = keyOf(host.id, "$1");
+    app.attachRuntimeSession(host.id, key, witness("$1"));
+    await vi.waitFor(() => expect(attaches()).toHaveLength(1));
+    const owner = app.runtimeTabs.openTab(host.id, key)!;
+    expect(owner).toBeDefined();
+    void app.newLocalTerminal();
+    const tabs = app.workspace.getSnapshot().tabs.length;
+    // A restore opens a pane for the same key, as a saved workspace does.
+    const extra = app.workspace.newTab(
+      { host: host.id, project: owner.project, kind: owner.kind },
+      { kind: "runtime", hostId: host.id, label: host.label, key, witness: witness("$1") },
+    );
+    expect(extra.ok).toBe(true);
+    // The new pane does not take the key over before it holds the client.
+    expect(app.runtimeTabs.openTab(host.id, key)?.id).toBe(owner.id);
+    // The backend refuses the duplicate: the owner is selected and the extra
+    // tab, which opened nothing, is dropped.
+    await vi.waitFor(() => expect(app.workspace.activeTab?.id).toBe(owner.id), { timeout: 4000 });
+    await vi.waitFor(() => expect(app.workspace.getSnapshot().tabs).toHaveLength(tabs), {
+      timeout: 4000,
+    });
+    const failed = app.workspace
+      .getSnapshot()
+      .tabs.filter((t) =>
+        paneIds(t.root).some((p) => app.workspace.terminal(p)?.getStatus().kind === "failed"),
+      );
+    expect(failed).toEqual([]);
+    expect(app.runtimeTabs.openTab(host.id, key)?.id).toBe(owner.id);
+  });
+
   it("keeps at most one live tab per key over any sequence of attaches and closes", async () => {
     const { app, host } = await setup();
     const ids = ["$0", "$1", "$2"];
