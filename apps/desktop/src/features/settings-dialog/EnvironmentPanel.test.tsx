@@ -8,7 +8,7 @@ import { render } from "vitest-browser-react";
 import "@/design/tokens.css";
 import "@/design/primitives.css";
 import { fakeInventory, fakePreflight } from "@/ipc/fake-preflight.ts";
-import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+import type { InstallClient, InventoryView, PreflightClient } from "@/ipc/index.ts";
 import { FakeInstalls } from "@/ipc/fake-install.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 
@@ -136,7 +136,7 @@ function runtimesView(
   };
 }
 
-function withRuntimes(view: InventoryView, installs: FakeInstalls) {
+function withRuntimes(view: InventoryView, installs: InstallClient) {
   const client: PreflightClient = {
     get: () => Promise.resolve(view),
     run: () => Promise.resolve(view),
@@ -247,6 +247,40 @@ describe("Terminal group install offer", () => {
       "plan local tmux",
       "plan local herdr-core",
     ]);
+  });
+
+  it("says an install was interrupted after a restart, before any check, over the cached state", async () => {
+    // The backend read its record at start: a run that was open is held, with its start time.
+    const installs = new FakeInstalls();
+    const base = await installs.status(null);
+    const restarted: InstallClient = {
+      plan: (host, runtime) => installs.plan(host, runtime),
+      run: (host, id, name, on) => installs.run(host, id, name, on),
+      status: () =>
+        Promise.resolve({
+          ...base,
+          phase: "held",
+          note: "Tauminus could not confirm that the installer stopped.",
+          sinceMs: Date.UTC(2026, 11, 4, 9, 30),
+        }),
+      cancel: (host) => installs.cancel(host),
+      dismiss: (host) => installs.dismiss(host),
+    };
+    // The cached check still says no runtime was found.
+    await withRuntimes(runtimesView("notFound", []), restarted);
+    await expect
+      .element(page.getByText(/An install on This computer was interrupted/))
+      .toBeVisible();
+    await expect.element(page.getByText(/it started at/)).toBeVisible();
+    await expect
+      .element(page.getByText(/unknown until the installer is confirmed gone/))
+      .toBeVisible();
+  });
+
+  it("says nothing of an interruption when no install is held", async () => {
+    await withRuntimes(runtimesView("notFound", []), new FakeInstalls());
+    await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
+    expect(page.getByText(/was interrupted/).elements()).toHaveLength(0);
   });
 
   it("returns focus to the button that opened the dialog", async () => {

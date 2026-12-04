@@ -75,13 +75,13 @@ use rusqlite::{
 };
 use tauminus_app::ports::BoxFuture;
 use tauminus_app::state::{
-    DeviceClass, InventoryCacheRecord, MAX_ID_BYTES, MAX_INVENTORY_HOSTS, MAX_LAYOUT_BYTES,
-    MAX_MAPPINGS, MAX_NAME_BYTES, MAX_PANE_TREE_BYTES, MAX_PATH_BYTES, MAX_RECENT_KINDS,
-    MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSION_ROW_BYTES, MAX_SESSIONS, MAX_SETTING_BYTES,
-    MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, QuarantineNotice, RecentRecord,
-    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet, check_import,
-    check_inventory, check_key, check_layout, check_lookup, check_pane_tree, check_seen, check_set,
-    check_setting,
+    DeviceClass, InstallRunRecord, InventoryCacheRecord, MAX_ID_BYTES, MAX_INSTALL_RUNS,
+    MAX_INVENTORY_HOSTS, MAX_LAYOUT_BYTES, MAX_MAPPINGS, MAX_NAME_BYTES, MAX_PANE_TREE_BYTES,
+    MAX_PATH_BYTES, MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_SEEN_MARKS, MAX_SESSION_ROW_BYTES,
+    MAX_SESSIONS, MAX_SETTING_BYTES, MAX_SETTINGS, MAX_TABS, MAX_WORKSPACES,
+    ProjectSelectionRecord, QuarantineNotice, RecentRecord, SessionRecord, StateError, StateStore,
+    TabRecord, WorkspaceRecord, WorkspaceSet, check_import, check_inventory, check_key,
+    check_layout, check_lookup, check_pane_tree, check_seen, check_set, check_setting,
 };
 
 mod files;
@@ -1596,6 +1596,96 @@ impl StateStore for SqliteStateStore {
                 "DELETE FROM inventory_cache WHERE host_id = ?1",
                 &host_id,
             )
+        })
+    }
+
+    fn put_install_run(&self, run: InstallRunRecord) -> BoxFuture<'_, Result<(), StateError>> {
+        early!(run.check());
+        self.run_sized(len(&run.id) + len(&run.argv), move |conn| {
+            write(conn, |tx| {
+                db(tx.execute(
+                    "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
+                        binding, root, started_ms, ended_ms, phase, outcome)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     ON CONFLICT (id) DO UPDATE SET
+                        host_id = excluded.host_id, runtime = excluded.runtime,
+                        account = excluded.account, argv = excluded.argv,
+                        argv_digest = excluded.argv_digest, binding = excluded.binding,
+                        root = excluded.root, started_ms = excluded.started_ms,
+                        ended_ms = excluded.ended_ms, phase = excluded.phase,
+                        outcome = excluded.outcome",
+                    params![
+                        run.id,
+                        run.host_id,
+                        run.runtime,
+                        run.account,
+                        run.argv,
+                        run.argv_digest,
+                        run.binding,
+                        run.root,
+                        run.started_ms,
+                        run.ended_ms,
+                        run.phase,
+                        run.outcome
+                    ],
+                ))?;
+                // Over the cap, the oldest ended rows go first; an open row is never dropped.
+                // O(log n + rows dropped): the count reads the primary index.
+                let rows: i64 =
+                    db(tx.query_row("SELECT COUNT(*) FROM install_runs", [], |r| r.get(0)))?;
+                let over = rows - i64::try_from(MAX_INSTALL_RUNS).unwrap_or(i64::MAX);
+                if over > 0 {
+                    db(tx.execute(
+                        "DELETE FROM install_runs WHERE id IN (
+                            SELECT id FROM install_runs WHERE phase = 'ended'
+                            ORDER BY started_ms, id LIMIT ?1)",
+                        [over],
+                    ))?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    fn open_install_runs(&self) -> BoxFuture<'_, Result<Vec<InstallRunRecord>, StateError>> {
+        self.run_sized(0, move |conn| {
+            let mut statement = db(conn.prepare(
+                "SELECT id, host_id, runtime, account, argv, argv_digest, binding, root,
+                        started_ms, ended_ms, phase, outcome
+                 FROM install_runs WHERE phase != 'ended' ORDER BY started_ms, id",
+            ))?;
+            let rows = db(statement.query_map([], |r| {
+                Ok(InstallRunRecord {
+                    id: r.get(0)?,
+                    host_id: r.get(1)?,
+                    runtime: r.get(2)?,
+                    account: r.get(3)?,
+                    argv: r.get(4)?,
+                    argv_digest: r.get(5)?,
+                    binding: r.get(6)?,
+                    root: r.get(7)?,
+                    started_ms: r.get(8)?,
+                    ended_ms: r.get(9)?,
+                    phase: r.get(10)?,
+                    outcome: r.get(11)?,
+                })
+            }))?;
+            let mut runs = Vec::new();
+            for row in rows {
+                let run = db(row)?;
+                // A row this build would not have written is damage, not a run to act on.
+                run.check()
+                    .map_err(|e| StateError::Corrupt(e.to_string()))?;
+                runs.push(run);
+            }
+            Ok(runs)
+        })
+    }
+
+    fn delete_install_runs(&self, host_id: String) -> BoxFuture<'_, Result<usize, StateError>> {
+        early!(check_lookup("key", &host_id));
+        self.run_sized(len(&host_id), move |conn| {
+            db(conn.execute("DELETE FROM install_runs WHERE host_id = ?1", [&host_id]))
         })
     }
 

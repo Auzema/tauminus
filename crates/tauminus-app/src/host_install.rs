@@ -27,6 +27,7 @@
 mod commands;
 mod facts;
 mod log;
+mod record;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,7 @@ use tauminus_domain::{HostRef, OsFamily, TmuxVersion};
 use tokio::sync::watch;
 
 pub use log::{LINE_CAP, LOG_CAP, VIEW_CAP};
+pub use record::{InstallRuns, RunPhase, RunRecord, StoredOutcome, StoredRun};
 
 /// The whole run, all commands together.
 pub const RUN_DEADLINE: Duration = Duration::from_secs(600);
@@ -185,6 +187,8 @@ pub struct StatusView {
     pub log_cut: bool,
     /// A fixed sentence for a held slot.
     pub note: Option<&'static str>,
+    /// When the run of this slot started (unix ms): the time an interrupted run is shown with.
+    pub since_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +236,8 @@ struct Slot {
     /// The result is being written: from here a cancel is refused, so a cancelled run never
     /// has its inventory stored and a stored one is never reported as cancelled.
     committing: bool,
+    /// The run as written to the store before its first command, kept for the updates.
+    record: Option<RunRecord>,
 }
 
 impl Slot {
@@ -243,6 +249,7 @@ impl Slot {
             step: None,
             stop: None,
             committing: false,
+            record: None,
         }
     }
 }
@@ -254,6 +261,9 @@ pub struct HostInstalls {
     clock: Arc<dyn Clock>,
     slots: Mutex<HashMap<HostRef, Slot>>,
     counter: std::sync::atomic::AtomicU64,
+    runs: Arc<dyn InstallRuns>,
+    /// The record of earlier runs could not be read at start: no install starts.
+    recovery_failed: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for HostInstalls {
@@ -356,6 +366,7 @@ impl HostInstalls {
         guard: Arc<dyn InstallGuard>,
         preflight: Arc<Preflight>,
         clock: Arc<dyn Clock>,
+        runs: Arc<dyn InstallRuns>,
     ) -> Self {
         Self {
             leases,
@@ -364,6 +375,8 @@ impl HostInstalls {
             clock,
             slots: Mutex::new(HashMap::new()),
             counter: std::sync::atomic::AtomicU64::new(0),
+            runs,
+            recovery_failed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -533,6 +546,12 @@ impl HostInstalls {
         if runtime == InstallRuntime::HerdrCore {
             return Err(herdr_unsupported());
         }
+        if self
+            .recovery_failed
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Refusal::RecordUnavailable.into());
+        }
         if locked(&self.slots)
             .get(host)
             .is_some_and(|slot| slot.phase.holds_slot())
@@ -589,6 +608,7 @@ impl HostInstalls {
                 log: String::new(),
                 log_cut: false,
                 note: None,
+                since_ms: None,
             };
         };
         let (log, log_cut) = locked(&slot.log).tail(VIEW_CAP);
@@ -620,6 +640,7 @@ impl HostInstalls {
                 Phase::Unconfirmed { .. } => Some(UNCONFIRMED_NOTE),
                 _ => None,
             },
+            since_ms: slot.record.as_ref().map(|r| r.started_ms),
         }
     }
 
@@ -680,6 +701,7 @@ impl HostInstalls {
         slot.log = Arc::default();
         slot.step = None;
         slot.committing = false;
+        slot.record = None;
         let (stop, watcher) = watch::channel(false);
         slot.stop = Some(stop);
         Ok(Claimed {

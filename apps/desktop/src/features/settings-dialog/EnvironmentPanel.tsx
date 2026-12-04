@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button, Select } from "@/design/index.ts";
 import type { InstallClient, InstallRuntime, InventoryView, PreflightClient } from "@/ipc/index.ts";
@@ -80,6 +80,8 @@ export function EnvironmentPanel({
   }>();
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState<InstallRuntime>();
+  // An install that was interrupted, as the backend remembers it, also across a restart.
+  const [interrupted, setInterrupted] = useState<{ host: string | null; since: number | null }>();
   const newest = useRef<object>(undefined);
   const inventory = loaded?.host === host ? loaded.inventory : undefined;
   const error = loaded?.host === host ? loaded.error : undefined;
@@ -101,6 +103,24 @@ export function EnvironmentPanel({
       newest.current = undefined;
     };
   }, [client, host]);
+
+  const readInterrupted = useCallback(() => {
+    if (!installs) return;
+    installs.status(host).then(
+      (status) => {
+        const open =
+          status.phase === "held" ||
+          status.phase === "stopping" ||
+          (status.phase === "ended" && status.outcome?.kind === "interrupted");
+        setInterrupted(open ? { host, since: status.sinceMs } : undefined);
+      },
+      () => undefined,
+    );
+  }, [installs, host]);
+
+  useEffect(() => {
+    readInterrupted();
+  }, [readInterrupted]);
 
   const take = (job: Promise<InventoryView>, failure: string, saved?: () => void) => {
     const mine = newest.current;
@@ -185,6 +205,16 @@ export function EnvironmentPanel({
           {error}
         </p>
       ) : null}
+      {interrupted?.host === host ? (
+        <p className="tm-set-error" role="alert">
+          An install on {label} was interrupted
+          {interrupted.since !== null
+            ? ` (it started at ${new Date(interrupted.since).toLocaleTimeString()})`
+            : ""}
+          . What is installed there is unknown until the installer is confirmed gone and the
+          environment is checked.
+        </p>
+      ) : null}
       {inventory && inventory.probes.length > 0 ? (
         <ul className="tm-set-facts" aria-label={`Environment of ${label}`}>
           {inventory.probes.map((p) => (
@@ -239,7 +269,10 @@ export function EnvironmentPanel({
           label={label}
           runtime={installing}
           onClose={() => setInstalling(undefined)}
-          onEnded={() => void take(client.get(host), "Could not read the saved check.")}
+          onEnded={() => {
+            void take(client.get(host), "Could not read the saved check.");
+            readInterrupted();
+          }}
         />
       ) : null}
       {inventory && !inventory.tmuxControl.enabled ? (

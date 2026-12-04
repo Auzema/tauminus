@@ -70,6 +70,11 @@ pub const MAX_INVENTORY_BYTES: usize = 32 * 1024;
 pub const SESSION_ROWS: &str = "sessions:";
 /// Bytes of one session row. A session with ten windows is about 4 KiB.
 pub const MAX_SESSION_ROW_BYTES: usize = 256 * 1024;
+/// Install runs kept in all (ADR 0042 amendment). A write over the cap drops the oldest ended
+/// rows; a row that is still open is never dropped.
+pub const MAX_INSTALL_RUNS: usize = 200;
+/// Bytes of the argv of one install run, as the JSON the row holds.
+pub const MAX_INSTALL_ARGV_BYTES: usize = 16 * 1024;
 /// Recents kept per kind; the oldest drop first.
 pub const MAX_RECENTS_PER_KIND: usize = 50;
 /// Distinct recents kinds.
@@ -214,6 +219,30 @@ pub struct InventoryCacheRecord {
     pub fetched_ms: i64,
 }
 
+/// One install the user confirmed on a host (ADR 0042 amendment, ADR 0043): written before the
+/// first command, updated when the run is held or ends. It holds no log text and never syncs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallRunRecord {
+    pub id: String,
+    pub host_id: String,
+    pub runtime: String,
+    /// The effective user the commands ran as.
+    pub account: String,
+    /// The ordered argv list as the dialog showed it, as JSON.
+    pub argv: String,
+    pub argv_digest: String,
+    /// The endpoint identity the run was claimed under; a later check must read this one.
+    pub binding: Option<String>,
+    /// The installer ran as root or through `sudo`, so a check must see root's processes.
+    pub root: bool,
+    pub started_ms: i64,
+    pub ended_ms: Option<i64>,
+    /// `running`, `held` (interrupted, the installer not yet known to be gone) or `ended`.
+    pub phase: String,
+    /// `succeeded`, `failed` or `interrupted`; set when the phase is `ended`.
+    pub outcome: Option<String>,
+}
+
 /// One recent item of a kind (hosts, folders, commands).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentRecord {
@@ -352,6 +381,14 @@ pub trait StateStore: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<Option<InventoryCacheRecord>, StateError>>;
     fn delete_inventory(&self, host_id: String) -> BoxFuture<'_, Result<bool, StateError>>;
 
+    // Install runs. At most `MAX_INSTALL_RUNS`; see `InstallRunRecord`.
+    /// Adds or replaces a run by id. A write over the cap drops the oldest ended rows.
+    fn put_install_run(&self, run: InstallRunRecord) -> BoxFuture<'_, Result<(), StateError>>;
+    /// Every run whose phase is not `ended`, oldest first. A start reads this to recover.
+    fn open_install_runs(&self) -> BoxFuture<'_, Result<Vec<InstallRunRecord>, StateError>>;
+    /// Removes every run of a host. Returns how many rows went.
+    fn delete_install_runs(&self, host_id: String) -> BoxFuture<'_, Result<usize, StateError>>;
+
     // Recents. Pushing an item that is already there moves it to the front
     // with the new time; a kind keeps `MAX_RECENTS_PER_KIND` items.
     fn push_recent(&self, recent: RecentRecord) -> BoxFuture<'_, Result<(), StateError>>;
@@ -391,6 +428,10 @@ fn id(what: &'static str, value: &str) -> Result<(), StateError> {
         });
     }
     text(what, value, MAX_ID_BYTES)
+}
+
+fn opt_text(what: &'static str, value: Option<&str>, max: usize) -> Result<(), StateError> {
+    value.map_or(Ok(()), |v| text(what, v, max))
 }
 
 fn opt_id(what: &'static str, value: Option<&str>) -> Result<(), StateError> {
@@ -629,6 +670,49 @@ pub fn check_inventory(host_id: &str, entry: &InventoryCacheRecord) -> Result<()
         MAX_INVENTORY_BYTES
     };
     text("inventory", &entry.payload, max)
+}
+
+/// The phases and outcomes an install run row may hold.
+const RUN_PHASES: [&str; 3] = ["running", "held", "ended"];
+const RUN_OUTCOMES: [&str; 3] = ["succeeded", "failed", "interrupted"];
+
+impl InstallRunRecord {
+    /// # Errors
+    /// An empty or oversized field, a phase or outcome outside the sets, or an ended row with no
+    /// outcome and end time (or an open row with either).
+    pub fn check(&self) -> Result<(), StateError> {
+        id("install run id", &self.id)?;
+        id("host id", &self.host_id)?;
+        text("install runtime", &self.runtime, MAX_NAME_BYTES)?;
+        text("install account", &self.account, MAX_NAME_BYTES)?;
+        text("install argv", &self.argv, MAX_INSTALL_ARGV_BYTES)?;
+        text("install digest", &self.argv_digest, MAX_NAME_BYTES)?;
+        opt_text("install binding", self.binding.as_deref(), MAX_NAME_BYTES)?;
+        let bad = |why| StateError::Invalid {
+            what: "install run",
+            why,
+        };
+        if !RUN_PHASES.contains(&self.phase.as_str()) {
+            return Err(bad("the phase is not one of running, held, ended"));
+        }
+        if let Some(outcome) = &self.outcome
+            && !RUN_OUTCOMES.contains(&outcome.as_str())
+        {
+            return Err(bad(
+                "the outcome is not one of succeeded, failed, interrupted",
+            ));
+        }
+        let ended = self.phase == "ended";
+        if ended != (self.outcome.is_some() && self.ended_ms.is_some()) {
+            return Err(bad(
+                "an ended run has an outcome and an end time, an open one has neither",
+            ));
+        }
+        if !ended && (self.outcome.is_some() || self.ended_ms.is_some()) {
+            return Err(bad("an open run has no outcome or end time"));
+        }
+        Ok(())
+    }
 }
 
 /// A mark is stored as a signed 64-bit integer.

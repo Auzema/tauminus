@@ -159,6 +159,7 @@ impl HostInstalls {
         };
         match ending {
             Ending::Done(outcome) => {
+                let kind = record::stored_outcome(&outcome);
                 let finished = {
                     let mut slots = locked(&self.slots);
                     slots.get_mut(host).map(|slot| {
@@ -172,6 +173,9 @@ impl HostInstalls {
                         result
                     })
                 };
+                if finished == Some(Ok(())) {
+                    self.record(host, RunPhase::Ended, Some(kind)).await;
+                }
                 // A cancel that came in while the last check ran moved the slot to `Stopping`
                 // with no command alive: settle it at once.
                 if finished == Some(Err(Refusal::PlanGone))
@@ -240,6 +244,11 @@ impl HostInstalls {
                 }
             }
             Err(_) => return Ending::Done(Outcome::Rejected(Difference::Host)),
+        }
+        // The run is written before its first command. Without the row a restart could not know
+        // that a command may be running, so a store that refuses it stops the run here.
+        if !self.begin_record(host, plan).await {
+            return Ending::Done(Outcome::Rejected(Difference::Record));
         }
         let deadline = tokio::time::Instant::now() + RUN_DEADLINE;
         let total = plan.steps.len();
@@ -453,6 +462,12 @@ impl HostInstalls {
                 None => false,
             };
         self.apply_settled(host, plan, gone);
+        if gone {
+            self.record(host, RunPhase::Ended, Some(StoredOutcome::Interrupted))
+                .await;
+        } else {
+            self.record(host, RunPhase::Held, None).await;
+        }
         // A slot that is gone has nothing to watch.
         if let (false, Some(held)) = (gone, held) {
             let installs = Arc::clone(self);
@@ -490,11 +505,8 @@ impl HostInstalls {
             } if p == plan => binding.clone(),
             _ => return None,
         };
-        // A plan the slot cannot name is judged as root: the stricter view.
-        let root = slot
-            .plan
-            .as_ref()
-            .is_none_or(|p| p.id != *plan || p.privilege != Privilege::Owner);
+        // A run with no record is judged as root: the stricter view.
+        let root = slot.record.as_ref().is_none_or(|r| r.root);
         Some(Held { binding, root })
     }
 
@@ -546,7 +558,7 @@ impl HostInstalls {
 
     /// Keeps checking a held slot until the installer is gone. It ends with the app: a restart
     /// starts with no held slot, which is the other way out.
-    async fn watch_held(&self, host: &HostRef, plan: &PlanId, held: Held) {
+    pub(super) async fn watch_held(&self, host: &HostRef, plan: &PlanId, held: Held) {
         loop {
             tokio::time::sleep(WATCH_EVERY).await;
             let unconfirmed = locked(&self.slots).get(host).is_some_and(
@@ -557,6 +569,8 @@ impl HostInstalls {
             }
             if self.installer_gone(host, &held).await {
                 self.apply_settled(host, plan, true);
+                self.record(host, RunPhase::Ended, Some(StoredOutcome::Interrupted))
+                    .await;
                 return;
             }
         }

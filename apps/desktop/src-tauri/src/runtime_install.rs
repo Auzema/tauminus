@@ -155,6 +155,9 @@ pub(crate) struct InstallStatusView {
     log_cut: bool,
     /// A fixed sentence while the slot is held: the installer is not yet known to be gone.
     note: Option<String>,
+    /// When the run of this slot started, in unix milliseconds: the time an interrupted run is
+    /// shown with, also after a restart.
+    since_ms: Option<f64>,
 }
 
 #[derive(Serialize, Type)]
@@ -257,6 +260,7 @@ fn status_view(status: StatusView) -> InstallStatusView {
         log: status.log,
         log_cut: status.log_cut,
         note: status.note.map(str::to_owned),
+        since_ms: status.since_ms.map(millis),
     }
 }
 

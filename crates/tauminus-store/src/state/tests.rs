@@ -2422,7 +2422,7 @@ fn a_version_1_file_moves_to_version_2_with_its_workspaces() {
     drop(store);
     let conn = Connection::open(dir.db()).unwrap();
     assert_eq!(schema::version(&conn).unwrap(), schema::latest());
-    assert_eq!(schema::latest(), 4);
+    assert_eq!(schema::latest(), 5);
 }
 
 #[test]
@@ -2592,4 +2592,66 @@ fn recents_past_the_cap_or_their_bounds_still_read_and_a_note_trims_them() {
         .query_row("SELECT COUNT(*) FROM recents", [], |r| r.get(0))
         .unwrap();
     assert_eq!(usize::try_from(rows).unwrap(), MAX_RECENTS_PER_KIND);
+}
+
+fn run_row(id: &str, phase: &str) -> tauminus_app::state::InstallRunRecord {
+    let ended = phase == "ended";
+    tauminus_app::state::InstallRunRecord {
+        id: id.into(),
+        host_id: "h1".into(),
+        runtime: "tmux".into(),
+        account: "deploy (uid 1000)".into(),
+        argv: "[\"sudo\",\"-n\",\"true\"]".into(),
+        argv_digest: "d".repeat(64),
+        binding: Some("b1".into()),
+        root: true,
+        started_ms: 1_700_000_000_000,
+        ended_ms: ended.then_some(1_700_000_000_500),
+        phase: phase.into(),
+        outcome: ended.then(|| "failed".to_owned()),
+    }
+}
+
+#[test]
+fn a_version_4_file_gains_the_install_runs_table_and_keeps_its_data() {
+    let dir = Dir::new("v4-to-v5");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..4]).unwrap();
+        conn.execute_batch("INSERT INTO workspaces (id, name, position) VALUES ('w1', 'Main', 0);")
+            .unwrap();
+    }
+    let opened = open(&dir);
+    let store = opened.store;
+    assert_eq!(futures_block(store.workspaces()).unwrap().len(), 1);
+    assert_eq!(futures_block(store.open_install_runs()).unwrap().len(), 0);
+}
+
+#[test]
+fn an_install_run_written_before_a_stop_is_there_when_the_file_is_opened_again() {
+    let dir = Dir::new("install-run-reopen");
+    {
+        let opened = open(&dir);
+        futures_block(opened.store.put_install_run(run_row("run-1", "running"))).unwrap();
+        futures_block(opened.store.put_install_run(run_row("run-2", "ended"))).unwrap();
+    }
+    let opened = open(&dir);
+    let open_runs = futures_block(opened.store.open_install_runs()).unwrap();
+    assert_eq!(open_runs, vec![run_row("run-1", "running")]);
+}
+
+#[test]
+fn a_row_with_a_phase_the_table_does_not_allow_is_never_written() {
+    let dir = Dir::new("install-run-check");
+    let opened = open(&dir);
+    let mut bad = run_row("run-1", "running");
+    bad.phase = "paused".into();
+    assert!(futures_block(opened.store.put_install_run(bad)).is_err());
+    assert_eq!(
+        futures_block(opened.store.open_install_runs())
+            .unwrap()
+            .len(),
+        0
+    );
 }

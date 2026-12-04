@@ -571,19 +571,29 @@ fn manage_host_discovery<R: tauri::Runtime>(
         )
     });
     // The install use case shares the inventory and reaches a host only through a live link.
-    let installs = preflight.as_ref().map(|(preflight, _)| {
-        Arc::new(tauminus_app::host_install::HostInstalls::new(
-            Arc::new(runtime_install::Leases {
-                saved: Arc::clone(saved),
-                local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
-            }),
-            Arc::new(runtime_install::Guard {
-                book: Arc::clone(hosts),
-            }),
-            Arc::clone(preflight),
-            Arc::new(tauminus_app::ports::SystemClock),
-        ))
-    });
+    let installs = preflight
+        .as_ref()
+        .zip(state_store)
+        .map(|((preflight, _), state)| {
+            let installs = Arc::new(tauminus_app::host_install::HostInstalls::new(
+                Arc::new(runtime_install::Leases {
+                    saved: Arc::clone(saved),
+                    local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
+                }),
+                Arc::new(runtime_install::Guard {
+                    book: Arc::clone(hosts),
+                }),
+                Arc::clone(preflight),
+                Arc::new(tauminus_app::ports::SystemClock),
+                // Each run is written to state.db before its first command (ADR 0043).
+                Arc::new(tauminus_store::install_runs::StateInstallRuns::new(
+                    Arc::clone(state),
+                )),
+            ));
+            // A run a stop left open is read back before any plan: its host stays locked.
+            tauri::async_runtime::block_on(installs.recover());
+            installs
+        });
     app.manage(runtime_install::InstallState(installs));
     app.manage(preflight::PreflightState(
         preflight,

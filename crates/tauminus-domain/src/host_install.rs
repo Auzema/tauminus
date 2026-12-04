@@ -192,6 +192,9 @@ pub enum Refusal {
     NoLiveLink,
     /// The host's facts could not be read.
     ProbeFailed,
+    /// The record of earlier installs could not be read, so no install starts: one of them may
+    /// still be running.
+    RecordUnavailable,
     /// The prod guard of the host could not be read in time. A guard that fails denies.
     GuardUnavailable,
     /// The typed host name does not match.
@@ -225,6 +228,7 @@ impl Refusal {
             Self::InProgress => "in-progress",
             Self::NoLiveLink => "no-live-link",
             Self::ProbeFailed => "probe-failed",
+            Self::RecordUnavailable => "record-unavailable",
             Self::GuardUnavailable => "guard-unavailable",
             Self::NameMismatch => "name-mismatch",
             Self::NothingToCancel => "nothing-to-cancel",
@@ -260,6 +264,9 @@ impl Refusal {
             Self::InProgress => "An install is already running on this host.",
             Self::NoLiveLink => "The host is not connected.",
             Self::ProbeFailed => "The host could not be read for the plan.",
+            Self::RecordUnavailable => {
+                "The record of earlier installs could not be read, so no install starts."
+            }
             Self::GuardUnavailable => "The guard of this host could not be read, so nothing runs.",
             Self::NameMismatch => "The typed name does not match the host.",
             Self::NothingToCancel => "No install is running on this host.",
@@ -298,6 +305,8 @@ pub enum Difference {
     Binding,
     /// The formulae Homebrew would install are not the ones the plan was approved for.
     Scope,
+    /// The run could not be recorded before its first command, so nothing ran.
+    Record,
     Expired,
     /// The link was gone when the claim looked.
     Link,
@@ -316,6 +325,7 @@ impl Difference {
             Self::Commands => "The commands changed.",
             Self::Binding => "The saved host now points elsewhere.",
             Self::Scope => "The formulae Homebrew would install changed since this plan was built.",
+            Self::Record => "The install could not be recorded, so nothing ran.",
             Self::Expired => "The plan is older than 5 minutes.",
             Self::Link => "The host is no longer connected.",
             Self::Host => "The host changed since this plan was built.",
@@ -360,6 +370,8 @@ pub enum Interruption {
     HostChanged,
     /// The guard of the host or its binding changed between two commands of the plan.
     PolicyChanged,
+    /// Tauminus was closed while the install ran. Found at the next start from the stored run.
+    AppClosed,
 }
 
 impl Interruption {
@@ -373,6 +385,7 @@ impl Interruption {
             Self::PolicyChanged => {
                 "The guard of the host changed during the install. The commands after that point did not run."
             }
+            Self::AppClosed => "Tauminus was closed during the install.",
         }
     }
 }

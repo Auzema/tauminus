@@ -24,7 +24,7 @@ type View =
   | { step: "refused"; refusal: RefusalView }
   | { step: "review"; plan: InstallPlanView }
   | { step: "running"; plan: InstallPlanView | null; index: number; total: number; command: string }
-  | { step: "holding"; note: string; held: boolean }
+  | { step: "holding"; note: string; held: boolean; since: number | null }
   | { step: "ended"; status: InstallStatusView }
   | { step: "failed"; message: string };
 
@@ -45,7 +45,12 @@ function viewOf(status: InstallStatusView): View {
     };
   }
   if (status.phase === "stopping" || status.phase === "held") {
-    return { step: "holding", note: status.note ?? "", held: status.phase === "held" };
+    return {
+      step: "holding",
+      note: status.note ?? "",
+      held: status.phase === "held",
+      since: status.sinceMs,
+    };
   }
   if (status.phase === "ended") return { step: "ended", status };
   return { step: "loading" };
@@ -281,11 +286,12 @@ export function InstallDialog({
         ) : null}
         {view.step === "running" ? <Running view={view} quiet={quiet} /> : null}
         {view.step === "holding" ? (
-          view.held ? (
-            <p role="alert">{view.note}</p>
-          ) : (
-            <output>{view.note}</output>
-          )
+          <>
+            {view.held ? <p role="alert">{view.note}</p> : <output>{view.note}</output>}
+            {view.since !== null ? (
+              <p>The install started at {new Date(view.since).toLocaleTimeString()}.</p>
+            ) : null}
+          </>
         ) : null}
         {view.step === "ended" ? <Ended status={view.status} /> : null}
         {tail.size > 0 &&

@@ -1532,6 +1532,11 @@ export type InstallStatusView = {
 	logCut: boolean,
 	/**  A fixed sentence while the slot is held: the installer is not yet known to be gone. */
 	note: string | null,
+	/**
+	 *  When the run of this slot started, in unix milliseconds: the time an interrupted run is
+	 *  shown with, also after a restart.
+	 */
+	sinceMs: number | null,
 };
 
 export type InventoryView = {

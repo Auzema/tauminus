@@ -17,6 +17,7 @@ mod flow;
 mod homebrew;
 mod matrix;
 mod orders;
+mod records;
 mod runs;
 mod stopping;
 
@@ -438,8 +439,55 @@ impl InstallEvents for Recorder {
     }
 }
 
+/// The durable runs, in memory. `fail_puts` makes every write fail, `fail_open` the read.
+#[derive(Default)]
+pub(super) struct Runs {
+    rows: Mutex<Vec<StoredRun>>,
+    fail_puts: AtomicBool,
+    fail_open: AtomicBool,
+    /// Called with each run as it is written.
+    seen: Mutex<Vec<StoredRun>>,
+}
+
+impl Runs {
+    fn rows(&self) -> Vec<StoredRun> {
+        locked(&self.rows).clone()
+    }
+}
+
+impl InstallRuns for Runs {
+    fn put(&self, run: StoredRun) -> BoxFuture<'_, Result<(), ()>> {
+        Box::pin(async move {
+            if self.fail_puts.load(Ordering::SeqCst) {
+                return Err(());
+            }
+            locked(&self.seen).push(run.clone());
+            let mut rows = locked(&self.rows);
+            match rows.iter_mut().find(|r| r.record.id == run.record.id) {
+                Some(old) => *old = run,
+                None => rows.push(run),
+            }
+            Ok(())
+        })
+    }
+
+    fn open(&self) -> BoxFuture<'_, Result<Vec<StoredRun>, ()>> {
+        Box::pin(async move {
+            if self.fail_open.load(Ordering::SeqCst) {
+                return Err(());
+            }
+            Ok(locked(&self.rows)
+                .iter()
+                .filter(|r| r.phase != RunPhase::Ended)
+                .cloned()
+                .collect())
+        })
+    }
+}
+
 struct Rig {
     installs: Arc<HostInstalls>,
+    runs: Arc<Runs>,
     host: Arc<Host>,
     leases: Arc<Leases>,
     guard: Arc<Guard>,
@@ -480,14 +528,17 @@ fn rig(facts: &str) -> Rig {
         Arc::clone(&store) as Arc<dyn InventoryStore>,
         Arc::clone(&bind) as Arc<dyn HostBindings>,
     ));
+    let runs = Arc::new(Runs::default());
     let installs = Arc::new(HostInstalls::new(
         Arc::clone(&leases) as Arc<dyn InstallLeases>,
         Arc::clone(&guard) as Arc<dyn InstallGuard>,
         Arc::clone(&preflight),
         Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&runs) as Arc<dyn InstallRuns>,
     ));
     Rig {
         installs,
+        runs,
         host,
         leases,
         guard,

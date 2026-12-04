@@ -15,9 +15,10 @@
 use std::sync::Arc;
 
 use super::{
-    DeviceClass, InventoryCacheRecord, MAX_LAYOUT_BYTES, MAX_PANE_TREE_BYTES, MAX_RECENT_KINDS,
-    MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, RecentRecord,
-    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet,
+    DeviceClass, InstallRunRecord, InventoryCacheRecord, MAX_INSTALL_RUNS, MAX_LAYOUT_BYTES,
+    MAX_PANE_TREE_BYTES, MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES,
+    ProjectSelectionRecord, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
+    WorkspaceRecord, WorkspaceSet,
 };
 
 /// A store and whatever must outlive it (a temporary folder).
@@ -45,6 +46,7 @@ macro_rules! state_store_contract_tests {
             mappings_round_trip,
             inventory_round_trip,
             session_rows_have_their_own_size_limit,
+            install_runs_round_trip_and_keep_open_rows,
             recents_move_to_front_and_keep_the_newest,
             a_fresh_store_has_no_notice,
             writes_over_a_bound_are_refused,
@@ -1113,4 +1115,83 @@ pub async fn make_durable_returns_after_earlier_writes(store: Arc<dyn StateStore
     );
     // A second barrier with nothing new to cover is fine.
     store.make_durable().await.unwrap();
+}
+
+fn install_run(id: &str, host: &str, phase: &str, started_ms: i64) -> InstallRunRecord {
+    let ended = phase == "ended";
+    InstallRunRecord {
+        id: id.into(),
+        host_id: host.into(),
+        runtime: "tmux".into(),
+        account: "deploy (uid 1000)".into(),
+        argv: "[\"sudo\",\"-n\",\"true\"]".into(),
+        argv_digest: "d".repeat(64),
+        binding: Some("b1".into()),
+        root: true,
+        started_ms,
+        ended_ms: ended.then_some(started_ms + 5),
+        phase: phase.into(),
+        outcome: ended.then(|| "interrupted".to_owned()),
+    }
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn install_runs_round_trip_and_keep_open_rows(store: Arc<dyn StateStore>) {
+    // Only runs that are not ended are read back, oldest first, with every field.
+    store
+        .put_install_run(install_run("b", "h1", "running", 20))
+        .await
+        .unwrap();
+    store
+        .put_install_run(install_run("a", "h2", "held", 10))
+        .await
+        .unwrap();
+    store
+        .put_install_run(install_run("c", "h1", "ended", 5))
+        .await
+        .unwrap();
+    let open = store.open_install_runs().await.unwrap();
+    assert_eq!(
+        open,
+        vec![
+            install_run("a", "h2", "held", 10),
+            install_run("b", "h1", "running", 20)
+        ]
+    );
+    // A run moves from running to ended by the same id, and then is no longer open.
+    store
+        .put_install_run(install_run("b", "h1", "ended", 20))
+        .await
+        .unwrap();
+    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    // A row that breaks the rules is refused and changes nothing.
+    let mut bad = install_run("z", "h1", "running", 30);
+    bad.outcome = Some("failed".into());
+    assert!(store.put_install_run(bad).await.is_err());
+    let mut bad = install_run("z", "h1", "weird", 30);
+    bad.phase = "weird".into();
+    assert!(store.put_install_run(bad).await.is_err());
+    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    // Deleting a host removes its rows, and only its rows.
+    assert_eq!(store.delete_install_runs("h1".into()).await.unwrap(), 2);
+    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    // Over the cap the oldest ended rows go, and an open row stays.
+    for n in 0..=MAX_INSTALL_RUNS {
+        let id = format!("e{n:04}");
+        store
+            .put_install_run(install_run(
+                &id,
+                "h3",
+                "ended",
+                100 + i64::try_from(n).unwrap(),
+            ))
+            .await
+            .unwrap();
+    }
+    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    assert_eq!(
+        store.delete_install_runs("h3".into()).await.unwrap(),
+        MAX_INSTALL_RUNS - 1
+    );
 }

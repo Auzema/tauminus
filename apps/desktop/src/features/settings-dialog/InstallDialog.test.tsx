@@ -243,6 +243,7 @@ describe("InstallDialog", () => {
                 ...base,
                 phase: "held",
                 note: "This host stays locked for installs until the installer is confirmed gone.",
+                sinceMs: Date.UTC(2026, 11, 4, 9, 30),
               }
             : {
                 ...base,
@@ -268,6 +269,7 @@ describe("InstallDialog", () => {
       />,
     );
     await expect.element(page.getByText(/stays locked for installs/)).toBeVisible();
+    await expect.element(page.getByText(/The install started at/)).toBeVisible();
     expect(page.getByRole("button", { name: "Retry" }).elements()).toHaveLength(0);
     expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
     phase = "ended";

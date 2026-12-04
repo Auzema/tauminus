@@ -7,7 +7,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 const V1: &str = "
 CREATE TABLE workspaces (
@@ -110,6 +110,27 @@ UPDATE tabs SET kind = 'terminal' WHERE kind IS NULL;
 /// label would pin the tab's name and hide the titles its programs set.
 const V4: &str = "
 UPDATE tabs SET title = '';
+";
+
+/// The installs the user confirmed on a host (ADR 0042 amendment, ADR 0043): a row is written
+/// before the first command and updated when the run is held or ends. No log text.
+const V5: &str = "
+CREATE TABLE install_runs (
+    id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    account TEXT NOT NULL,
+    argv TEXT NOT NULL,
+    argv_digest TEXT NOT NULL,
+    binding TEXT,
+    root INTEGER NOT NULL,
+    started_ms INTEGER NOT NULL,
+    ended_ms INTEGER,
+    phase TEXT NOT NULL CHECK (phase IN ('running', 'held', 'ended')),
+    outcome TEXT CHECK (outcome IN ('succeeded', 'failed', 'interrupted'))
+) WITHOUT ROWID;
+CREATE INDEX install_runs_by_host ON install_runs (host_id);
+CREATE INDEX install_runs_by_phase ON install_runs (phase, started_ms);
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and
