@@ -173,3 +173,43 @@ fn the_commands_answer_through_ipc_and_a_host_that_cannot_be_reached_is_a_failed
     let bad = call(&app, "inventory_scan", json!({"hostId": ""})).unwrap_err();
     assert_eq!(bad["code"], "invalid_argument");
 }
+
+#[test]
+fn a_linked_window_shows_under_each_of_its_indices_with_its_pane_once_in_each() {
+    let mut linked = record("$0", "build");
+    linked.session.windows.push(Window {
+        index: 7,
+        name: "sh".into(),
+        start_dir: None,
+        current_dir: None,
+    });
+    // One pane, listed under both memberships.
+    let pane = |window| PaneRecord {
+        window,
+        id: "%0".into(),
+        pid: 1,
+        dead: false,
+        start_dir: None,
+        current_dir: None,
+    };
+    linked.panes = vec![pane(0), pane(7)];
+    let sessions = HostSessions {
+        sessions: vec![linked],
+        ..HostSessions::default()
+    };
+    let json = serde_json::to_value(view(
+        Snapshot {
+            scanning: false,
+            sessions,
+            unassigned: None,
+        },
+        0,
+    ))
+    .unwrap();
+    let windows = json["sessions"][0]["windows"].as_array().unwrap();
+    let shape: Vec<(i64, i64)> = windows
+        .iter()
+        .map(|w| (w["index"].as_i64().unwrap(), w["panes"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(shape, [(0, 1), (7, 1)]);
+}

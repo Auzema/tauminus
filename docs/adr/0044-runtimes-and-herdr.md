@@ -165,6 +165,11 @@ Amended 2026-12-04 (`M4-03`, the form of the scan as built):
   paths (`Q`, `#{pane_start_path}`, empty on a tmux that has no such format).
   A window shows the start directory of its first pane, else the session's,
   and the current directory of its first pane.
+  tmux lists a window linked into several sessions, or at several indices of
+  one, once per membership, and its panes the same way. A window is therefore a
+  membership keyed by (session, window index), and the `P` line carries the
+  window index and the pane index. A pane is listed under every membership of
+  its window, with its start directory on each.
 - The script ends with `#end <exit status> <kind>`, printed after tmux ended.
   The kind is `ok`, `absent`, `noserver` (exit 1 and the exact documented text
   for the default socket on one line) or `error`. The reader requires the
@@ -175,9 +180,12 @@ Amended 2026-12-04 (`M4-03`, the form of the scan as built):
   whatever the exit status. The 8 MiB bound is enforced while the output is
   read, so more is never held.
 - A name is shown without control, bidi and zero-width characters and cut to
-  128 characters. A record that contradicts another (one session id twice, two
-  server instances, more windows or panes than tmux counted) fails the scan. A
-  line with no valid shape is skipped and counted.
+  128 characters. A line with no valid shape, and a record that contradicts
+  another (one session id twice, a second server instance, a membership or
+  pane listed twice, a window or pane that disagrees with itself, more windows
+  or panes than tmux counted), is skipped and counted, and the first record
+  stays. The scan fails only past 1 000 skipped lines or on broken section
+  markers.
 - The stored row is `sessions:<host>` in the inventory cache of `state.db`
   ([ADR 0042](0042-device-state.md)), up to 256 KiB. The writer decodes its own
   output before it stores it. A scan binds to the login of its lease: a result
