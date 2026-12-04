@@ -1062,7 +1062,10 @@ async fn a_check_for_a_captured_identity_never_approves_through_another_one() {
         let inventory = f.hosts.reading().await;
         f.hosts.identity_in(&inventory, &hid("mine")).unwrap()
     };
-    assert_eq!(captured.as_ref().map(|i| i.as_str()), Some("k1"));
+    assert_eq!(
+        captured.as_ref().map(tauminus_domain::IdentityId::as_str),
+        Some("k1")
+    );
     *source.0.lock().unwrap() = Some("k2");
     let check = async |identity: Option<&tauminus_domain::IdentityId>| {
         f.trust
