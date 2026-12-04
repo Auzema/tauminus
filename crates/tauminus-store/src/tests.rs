@@ -332,6 +332,95 @@ fn leftover(
     }
 }
 
+fn sidecar_path(dir: &Dir) -> PathBuf {
+    dir.0.join("hosts.json.tmux-notice.json")
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn the_sidecar_write_never_follows_a_link_planted_at_the_old_temp_name() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let victim = dir.0.join("victim");
+    std::fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, dir.0.join("hosts.json.tmux-notice.json.tmp")).unwrap();
+    std::fs::write(
+        dir.0.join("hosts.json"),
+        old_file(15, r#"{"tmux": "work"}"#, "{}"),
+    )
+    .unwrap();
+    let store = dir.store();
+    let loaded = store.load().await.unwrap();
+    store.save(&loaded).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(store.store.sidecar_generation().is_some());
+    // 0600, and no temporary file is left behind.
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(sidecar_path(&dir)).unwrap().permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_fifo_at_the_sidecar_path_does_not_block_a_read() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(sidecar_path(&dir))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let store = JsonHostStore::new(dir.0.join("hosts.json"));
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(store.sidecar_generation());
+    });
+    let read = wait
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the read returns");
+    assert_eq!(read, None);
+}
+
+#[tokio::test]
+async fn a_hostile_sidecar_is_cleaned_or_ignored() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let clock = || 1_000_000_u64;
+    let item = |id: &str, session: &str| serde_json::json!({"group": false, "id": id, "session": session, "tabs": null});
+    // A generation far above the clock would hide every later report.
+    std::fs::write(
+        sidecar_path(&dir),
+        serde_json::json!({"generation": u64::MAX, "items": [item("h", "work")]}).to_string(),
+    )
+    .unwrap();
+    let store = JsonHostStore::new(dir.0.join("hosts.json")).with_clock(clock);
+    assert_eq!(store.sidecar_generation(), None);
+    // Text a person reads is cleaned as the hosts file's own is.
+    let long = "x".repeat(500);
+    std::fs::write(
+        sidecar_path(&dir),
+        serde_json::json!({"generation": 1_000, "items": [
+            item("h\u{202e}\u{7}1", "a\u{202e}b"),
+            item(&long, &"y".repeat(200)),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("hosts.json"),
+        r#"{"version": 17, "groups": [], "hosts": []}"#,
+    )
+    .unwrap();
+    let window = Window::new(JsonHostStore::new(dir.0.join("hosts.json")).with_clock(clock));
+    window.load().await.unwrap();
+    let report = window.store.take_tmux_report().expect("the report");
+    assert_eq!(report.items[0].id, "h1");
+    assert_eq!(report.items[0].session.as_deref(), Some("invalid"));
+    assert_eq!(report.items[1].id.chars().count(), 128);
+    assert_eq!(report.items[1].session.as_deref(), Some("invalid"));
+}
+
 #[tokio::test]
 async fn an_older_file_with_tmux_settings_loads_drops_them_and_reports_once() {
     let dir = Dir::new();

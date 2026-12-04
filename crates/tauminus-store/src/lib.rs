@@ -379,7 +379,9 @@ impl JsonHostStore {
         let Ok(_lock) = lock_writers(&self.file.path, "host list") else {
             return;
         };
-        if read_notice_sidecar(&self.sidecar).is_none_or(|kept| kept.generation <= generation) {
+        if read_notice_sidecar(&self.sidecar, (self.clock)())
+            .is_none_or(|kept| kept.generation <= generation)
+        {
             let _ = std::fs::remove_file(&self.sidecar);
         }
     }
@@ -411,7 +413,7 @@ impl JsonHostStore {
     /// The generation of the report beside the host file, if any. For tests.
     #[doc(hidden)]
     pub fn sidecar_generation(&self) -> Option<u64> {
-        read_notice_sidecar(&self.sidecar).map(|r| r.generation)
+        read_notice_sidecar(&self.sidecar, (self.clock)()).map(|r| r.generation)
     }
 
     /// The items of [`take_tmux_report`](Self::take_tmux_report).
@@ -429,7 +431,7 @@ impl HostStore for JsonHostStore {
             let (inventory, dropped) = format::from_json_reporting(bytes)?;
             let mut notice = notice.lock().unwrap_or_else(PoisonError::into_inner);
             let seen = fingerprint(bytes);
-            let kept = read_notice_sidecar(&sidecar);
+            let kept = read_notice_sidecar(&sidecar, clock());
             if dropped.is_empty() {
                 notice.reported = None;
                 // A report a save kept beside the file, not yet stored. The
@@ -470,6 +472,7 @@ impl HostStore for JsonHostStore {
         let sidecar = self.sidecar.clone();
         let notice = Arc::clone(&self.notice);
         let fail = Arc::clone(&self.fail_host_write);
+        let now = Arc::clone(&self.clock);
         let has_report = notice
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -488,7 +491,7 @@ impl HostStore for JsonHostStore {
                 .then(|| {
                     Arc::new(move || {
                         let mut notice = notice.lock().unwrap_or_else(PoisonError::into_inner);
-                        if let Some(kept) = read_notice_sidecar(&sidecar) {
+                        if let Some(kept) = read_notice_sidecar(&sidecar, now()) {
                             notice.adopt_if_newer(&kept);
                         }
                         if let Some(report) = &notice.unstored {
@@ -957,27 +960,40 @@ fn write_notice_sidecar(path: &Path, report: &TmuxReport) -> std::io::Result<()>
             .collect(),
     };
     let bytes = serde_json::to_vec(&kept).map_err(std::io::Error::other)?;
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = PathBuf::from(temp);
-    {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&temp, path)
+    // The hardening of every other file here: 0600, created exclusively under
+    // an unguessable name, so a link planted at a fixed name is never followed.
+    write_atomic(path, &bytes, &new_id()).map_err(|e| match e {
+        StoreError::Io(e) => e,
+        other => std::io::Error::other(other.to_string()),
+    })
 }
+
+/// How far past the clock a report's generation may be, in milliseconds. A
+/// larger one cannot come from this app and would hide every later report.
+const GENERATION_SLACK: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// A control character, or one that reorders or hides the text around it.
+fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The most leftovers a sidecar may hold.
+const MAX_KEPT: usize = 100_000;
 
 /// The report a save kept beside the file, if it is there and reads. A file
 /// that does not read is ignored. O(n).
-fn read_notice_sidecar(path: &Path) -> Option<TmuxReport> {
-    let mut text = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(MAX_FILE)
-        .read_to_end(&mut text)
-        .ok()?;
+fn read_notice_sidecar(path: &Path, now: u64) -> Option<TmuxReport> {
+    // A regular file reached without a link, opened so a FIFO planted there
+    // does not block: the notice is locked while this reads.
+    let text = read_with(path, true).ok()??;
     let kept: KeptReport = serde_json::from_slice(&text).ok()?;
+    if kept.generation > now.saturating_add(GENERATION_SLACK) || kept.items.len() > MAX_KEPT {
+        return None;
+    }
+    // Text from a file anyone with the folder can write is cleaned as the
+    // hosts file's own is: a session name of the characters a name may hold,
+    // an id of at most 128 characters.
     let items: Vec<TmuxLeftover> = kept
         .items
         .into_iter()
@@ -987,8 +1003,14 @@ fn read_notice_sidecar(path: &Path) -> Option<TmuxReport> {
             } else {
                 LeftoverOwner::Host
             },
-            id: k.id,
-            session: k.session,
+            id: k.id.chars().filter(|c| !hides_text(*c)).take(128).collect(),
+            session: k.session.map(|name| {
+                let valid = name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+                if valid { name } else { "invalid".to_owned() }
+            }),
             tabs: k.tabs,
         })
         .collect();
