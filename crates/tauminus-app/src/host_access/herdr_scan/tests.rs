@@ -258,7 +258,7 @@ const CONFIG: &str = "/home/me/.config/herdr-core/config.toml";
 const CONFIG_TEXT: &str = "socket = '/custom/herdr.sock'\n";
 const HELLO_REPLY: &[u8] = br#"{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.22","framed":false,"core":{"id":"fixture_core"}}}
 "#;
-const LIST_REPLY: &[u8] = br#"{"jsonrpc":"2.0","id":2,"result":{"terminals":[{"address":"t7","created_ms":1234,"name":"editor","cwd":"/home/me","labels":{},"state":"live"},{"address":"lab/t7","created_ms":1,"name":null,"cwd":"/","labels":{},"state":"live"}]}}
+const LIST_REPLY: &[u8] = br#"{"jsonrpc":"2.0","id":2,"result":{"terminals":[{"address":"t7","created_ms":1234,"name":"editor","cwd":"/home/me","foreground":{"cwd":"/srv/active"},"labels":{},"state":"live"},{"address":"lab/t7","created_ms":1,"name":null,"cwd":"/","labels":{},"state":"live"}]}}
 "#;
 
 #[derive(Clone, Copy)]
@@ -579,6 +579,11 @@ async fn a_running_core_lists_its_own_sessions_after_hello_and_list() {
     assert_eq!(session.key.runtime_id.as_str(), "t7");
     assert_eq!(session.key.instance.as_str(), "herdr:fixture_core");
     assert_eq!(session.created_ms, Some(1234));
+    let (_, records) = crate::inventory::herdr::read(HerdrScan::Running { version, sessions });
+    let records = records.unwrap();
+    let window = &records[0].session.windows[0];
+    assert_eq!(window.start_dir.as_deref(), Some("/home/me"));
+    assert_eq!(window.current_dir.as_deref(), Some("/srv/active"));
     assert_eq!(*conn.opened.lock().unwrap(), [SOCKET]);
     assert_eq!(
         *conn.requests.lock().unwrap(),

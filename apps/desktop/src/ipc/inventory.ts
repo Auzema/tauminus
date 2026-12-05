@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type SessionInventoryView, commands } from "./bindings.ts";
+import { type SessionInventoryView, type SessionKeyView, commands } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
 export type { SessionInventoryView } from "./bindings.ts";
@@ -12,12 +12,17 @@ export type { SessionInventoryView } from "./bindings.ts";
  * last good scan and, when the last scan failed, its cause.
  */
 export interface SessionInventoryClient {
+  setMapping?(hostId: string, key: SessionKeyView, projectId: string | null): Promise<void>;
   get(hostId: string): Promise<SessionInventoryView>;
   scan(hostId: string): Promise<SessionInventoryView>;
 }
 
 export function tauriSessionInventory(): SessionInventoryClient {
   return {
+    async setMapping(hostId, key, projectId) {
+      const result = await commands.inventorySetMapping(hostId, key, projectId);
+      if (result.status === "error") throw new SessionCommandError(result.error);
+    },
     async get(hostId) {
       const result = await commands.inventorySessionsGet(hostId);
       if (result.status === "error") throw new SessionCommandError(result.error);

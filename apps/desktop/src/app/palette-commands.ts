@@ -83,8 +83,7 @@ export function paletteCommands(
       },
       run: () => shell.connectHost(host),
     })),
-    // The sessions a scan found on a host, to attach by their key. Where each
-    // belongs in a project is a later choice; this opens one tab on the host.
+    // Attach the scanned runtime identity in its project when one was confirmed.
     ...hosts.flatMap((host) =>
       (shell.inventory?.state(host.id).view?.sessions ?? [])
         .filter((session) => session.runtime === "tmux")
@@ -95,10 +94,22 @@ export function paletteCommands(
           target: host.label,
           keywords: ["tmux", "session", "attach", session.name, host.label],
           run: () => {
+            const placement = shell.inventory
+              ?.state(host.id)
+              .view?.sessions.find(
+                (current) => current.instance === session.instance && current.id === session.id,
+              )?.placement;
+            const project =
+              placement?.kind === "project" && placement.confirmed
+                ? shell.projects
+                    .getSnapshot()
+                    .projects.find((p) => p.host === host.id && p.id === placement.projectId)
+                : undefined;
             shell.attachRuntimeSession(
               host.id,
               { instance: session.instance, runtimeId: session.id },
               session.witness ?? 0,
+              project ? { host: host.id, project: project.id, kind: "terminal" } : undefined,
             );
           },
         })),

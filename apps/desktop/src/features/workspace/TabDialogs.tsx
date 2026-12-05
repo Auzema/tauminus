@@ -12,6 +12,9 @@ import { Dialog } from "@/design/Dialog.tsx";
 import type { TerminalController, TerminalStatus } from "@/features/terminal/controller.ts";
 import type { AppShell } from "@/app/shell.ts";
 
+import { RemoveSessionMapping } from "@/features/hosts/AssignSessionDialog.tsx";
+import { sessionKey, type InventoryStore } from "@/features/hosts/inventory-store.ts";
+
 import { paneIds } from "./layout.ts";
 
 export function TabDialogs({ shell }: { shell: AppShell }) {
@@ -78,10 +81,33 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
               return <PaneInfo key={id} terminal={terminal} number={index + 1} />;
             })}
           </dl>
+          {shell.inventory && (
+            <TabMapping shell={shell} tabId={infoTab.id} inventory={shell.inventory} />
+          )}
         </Dialog>
       )}
     </>
   );
+}
+
+function TabMapping({
+  shell,
+  tabId,
+  inventory,
+}: {
+  shell: AppShell;
+  tabId: string;
+  inventory: InventoryStore;
+}) {
+  const keys = useSyncExternalStore(shell.runtimeTabs.subscribe, shell.runtimeTabs.getTabSessions);
+  const views = useSyncExternalStore(inventory.subscribe, inventory.getSnapshot);
+  const key = keys.get(tabId);
+  if (!key) return null;
+  const host = key.slice(0, key.indexOf("\u0000"));
+  const session = views
+    .get(host)
+    ?.view?.sessions.find((s) => sessionKey(host, s.instance, s.id) === key);
+  return <RemoveSessionMapping inventory={inventory} host={host} session={session} />;
 }
 
 function PaneInfo({

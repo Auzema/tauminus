@@ -29,6 +29,7 @@ export const commands = {
 	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
 	inventoryScan: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
 	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
+	inventorySetMapping: (hostId: string, key: SessionKeyView, projectId: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("inventory_set_mapping", { hostId, key, projectId })),
 	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
 	/**  Reads the host and offers one plan. Nothing on the host changes. */
 	runtimeInstallPlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_install_plan", { hostId, runtime })),

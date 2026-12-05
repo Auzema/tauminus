@@ -272,6 +272,41 @@ class Gated implements SessionInventoryClient {
   }
 }
 
+it("reads the committed mapping after a pending scan and ignores an older cached answer", async () => {
+  const client = new Gated();
+  const store = new InventoryStore({
+    get: () => client.get(),
+    scan: () => client.scan(),
+    setMapping: () => Promise.resolve(),
+  });
+  const before = listing(1, "$0");
+  const after = listing(1, "$0");
+  after.sessions[0]!.placement = { kind: "project", projectId: "chosen", confirmed: true };
+  const oldRead = store.read("web");
+  const scan = store.scan("web");
+  const save = store.setMapping("web", { instance: "tmux:10:20", runtimeId: "$0" }, "chosen");
+  client.scans.shift()?.(before);
+  await scan;
+  await settle();
+  expect(client.reads).toHaveLength(2);
+  client.reads[1]?.(after);
+  await save;
+  client.reads[0]?.(before);
+  await oldRead;
+  expect(store.state("web").view?.sessions[0]?.placement).toEqual(after.sessions[0]?.placement);
+});
+
+it("reports a committed mapping whose updated inventory could not be read", async () => {
+  const store = new InventoryStore({
+    get: () => Promise.reject(new Error("device busy")),
+    scan: () => Promise.resolve(view(0)),
+    setMapping: () => Promise.resolve(),
+  });
+  await expect(
+    store.setMapping("web", { instance: "tmux:10:20", runtimeId: "$0" }, null),
+  ).rejects.toThrow("The mapping changed, but the session inventory could not be refreshed");
+});
+
 type Step = "readStart" | "readEnd" | "scanStart" | "scanEnd";
 const STEPS: readonly Step[] = ["readStart", "readEnd", "scanStart", "scanEnd"];
 

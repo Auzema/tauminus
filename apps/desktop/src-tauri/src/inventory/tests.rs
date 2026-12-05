@@ -80,7 +80,7 @@ fn the_view_carries_the_inventory_as_the_ui_reads_it() {
         sessions: facts(),
         unassigned: Some(1),
         placements: Some(vec![Placement::Project {
-            id: tauminus_domain::ProjectId::parse("api").unwrap(),
+            id: ProjectId::parse("api").unwrap(),
             confirmed: false,
         }]),
     };
@@ -367,6 +367,98 @@ fn a_placement_reaches_the_ui_as_a_project_or_the_reason_it_is_unassigned() {
         assert_eq!(placement["kind"], "unassigned");
         assert_eq!(placement["reason"], PROJECTS_UNREADABLE);
     }
+}
+
+#[test]
+fn assigning_a_cached_session_and_removing_its_mapping_replaces_its_placement_without_a_scan() {
+    use tauminus_app::inventory::SessionStore;
+    use tauminus_app::preflight::HostBindings;
+    use tauri::Manager as _;
+
+    use tauminus_app::ports::HostStore as _;
+    use tauminus_domain::{Host, HostName, Label};
+    let host_id = "web";
+    let (app, _dir) = crate::ipc_tests::app_with_builder(
+        "assign-session",
+        |config| {
+            std::fs::create_dir_all(config).unwrap();
+            let mut hosts = tauminus_domain::Inventory::default();
+            hosts
+                .put_host(Host::new(
+                    HostId::parse(host_id).unwrap(),
+                    Label::parse("Synthetic").unwrap(),
+                    HostName::parse("synthetic.invalid").unwrap(),
+                ))
+                .unwrap();
+            let store = tauminus_store::JsonHostStore::new(config.join("hosts.json"));
+            tauri::async_runtime::block_on(async {
+                let (_, version) = store.load().await.unwrap();
+                store.save(&hosts, version).await.unwrap();
+            });
+            let projects = [("target", host_id), ("foreign", "another")].map(|(id, host)| {
+                json!({"id": id, "host": host, "name": "Target", "path": "/outside",
+                    "order": 0, "origin": {"kind": "manual"}})
+            });
+            std::fs::write(
+                config.join("projects.json"),
+                json!({"version": 1, "projects": projects}).to_string(),
+            )
+            .unwrap();
+        },
+        tauri::test::mock_builder(),
+    );
+    let host = host(host_id).unwrap();
+    let state = app.state::<InventoryState>();
+    let device = app.state::<crate::settings::StateDb>();
+    let db = device.store.as_ref().unwrap();
+    let cache = tauminus_store::sessions::StateSessions::new(Arc::clone(db));
+    let key = json!({"instance": "tmux:10:20", "runtimeId": "$0"});
+    let assign = |id: serde_json::Value| {
+        call(
+            &app,
+            "inventory_set_mapping",
+            json!({"hostId": host_id, "key": key, "projectId": id}),
+        )
+    };
+    let read = || call(&app, "inventory_sessions_get", json!({"hostId": host_id})).unwrap();
+    let mut sessions = facts();
+    sessions.sessions[0].session.key.host = host.clone();
+    tauri::async_runtime::block_on(async {
+        sessions.binding = state.access.as_ref().unwrap().current(&host).await.unwrap();
+        cache.put(&host, &sessions, 1_000).await.unwrap();
+    });
+    assert_eq!(read()["sessions"][0]["placement"]["kind"], "unassigned");
+    assert_eq!(
+        assign(json!("home")).unwrap_err()["code"],
+        "invalid_argument"
+    );
+    assert!(
+        tauri::async_runtime::block_on(db.mappings())
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        assign(json!("foreign")).unwrap_err()["code"],
+        "invalid_argument"
+    );
+    assign(json!("target")).unwrap();
+    assert_eq!(
+        read()["sessions"][0]["placement"],
+        json!({"kind":"project", "projectId":"target", "confirmed":true})
+    );
+    assign(serde_json::Value::Null).unwrap();
+    assert!(
+        tauri::async_runtime::block_on(db.mappings())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(read()["sessions"][0]["placement"]["kind"], "unassigned");
+
+    let absent = call(&app, "inventory_set_mapping", json!({
+        "hostId": host_id, "key": {"instance": "tmux:10:21", "runtimeId": "$0"}, "projectId":"gone"
+    })).unwrap_err();
+    assert_eq!(absent["code"], "not_found");
 }
 
 #[test]

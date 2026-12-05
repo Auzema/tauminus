@@ -39,8 +39,11 @@
 //! Cost: a scan is one round trip. Parsing is O(L) for L output lines, at
 //! most [`MAX_LINES`]. A merge is O(P + S) (see `model`). Reading is one row.
 
+mod assignments;
 pub mod herdr;
 mod model;
+
+pub use assignments::{AssignmentError, SessionAssignments};
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};

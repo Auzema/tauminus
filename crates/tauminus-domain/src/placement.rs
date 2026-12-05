@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::project::{HostPath, HostRef, OsFamily, PathError, Project, ProjectId, ProjectList};
+use crate::project::{HostPath, OsFamily, PathError, Project, ProjectId, ProjectList};
 use crate::runtime::SessionKey;
 
 /// One window of a discovered session, as the runtime reports it.
@@ -212,18 +212,13 @@ pub fn place(
     projects: &ProjectList,
     confirmed: &BTreeMap<SessionKey, ProjectId>,
 ) -> Placement {
-    if let Some(id) = confirmed.get(&session.key) {
-        let valid = if id.is_home() {
-            session.key.host == HostRef::Local
-        } else {
-            projects.get(id).is_some_and(|p| p.host == session.key.host)
+    if let Some(id) = confirmed.get(&session.key)
+        && projects.belongs_to_host(id, &session.key.host)
+    {
+        return Placement::Project {
+            id: id.clone(),
+            confirmed: true,
         };
-        if valid {
-            return Placement::Project {
-                id: id.clone(),
-                confirmed: true,
-            };
-        }
     }
     let unassigned = |reason| Placement::Unassigned { reason };
     if session.windows.is_empty() {

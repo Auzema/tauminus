@@ -775,6 +775,7 @@ fn herdr_terminal(address: &str, cwd: &str, space: &str) -> crate::host_links::H
         created_ms: Some(7),
         name: Some(address.to_owned()),
         cwd: Some(cwd.to_owned()),
+        current_dir: None,
         labels: std::collections::BTreeMap::from([(
             crate::host_links::HERDR_SPACE_LABEL.to_owned(),
             space.to_owned(),

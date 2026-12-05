@@ -11,6 +11,7 @@
     "allow-inventory-get",
     "allow-inventory-scan",
     "allow-inventory-sessions-get",
+    "allow-inventory-set-mapping",
     "allow-host-default-shell-set",
     "allow-runtime-install-plan",
     "allow-runtime-install",

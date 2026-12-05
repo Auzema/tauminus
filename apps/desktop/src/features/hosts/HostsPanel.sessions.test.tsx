@@ -10,19 +10,25 @@
 
 import "@/app/styles.css";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
 import { AppShell } from "@/app/shell.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { FakeSessionMappings } from "@/ipc/fake-inventory.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
-import type { HostView, SessionInventoryClient, SessionInventoryView } from "@/ipc/index.ts";
+import type {
+  HostView,
+  SessionInventoryClient,
+  SessionInventoryView,
+  SessionKeyView,
+} from "@/ipc/index.ts";
 
 type Listed = SessionInventoryView["sessions"][number];
 
@@ -31,6 +37,10 @@ const SPAN = "Windows span 2 projects";
 
 /** A host whose scans answer what the test last set; every scan is counted. */
 class ScriptedInventory implements SessionInventoryClient {
+  readonly mappings = new FakeSessionMappings();
+  async setMapping(host: string, key: SessionKeyView, project: string | null): Promise<void> {
+    this.mappings.set(host, key, project);
+  }
   scans = 0;
   sessions: Listed[] = [];
   spaces: SessionInventoryView["spaces"] = [];
@@ -48,12 +58,12 @@ class ScriptedInventory implements SessionInventoryClient {
       failure: this.failure === null ? null : { message: this.failure, atMs: 2 },
     };
   }
-  get(): Promise<SessionInventoryView> {
-    return Promise.resolve(this.#view());
+  get(host: string): Promise<SessionInventoryView> {
+    return Promise.resolve(this.mappings.place(host, this.#view()));
   }
-  scan(): Promise<SessionInventoryView> {
+  scan(host: string): Promise<SessionInventoryView> {
     this.scans += 1;
-    return Promise.resolve(this.#view());
+    return this.get(host);
   }
 }
 
@@ -101,11 +111,15 @@ async function setup() {
     folders: [
       { host: null, path: "/home/me" },
       { host: dev.id, path: "/srv/ops" },
+      { host: dev.id, path: "/srv/ops " },
+      { host: dev.id, path: "/srv/work" },
+      { host: "foreign", path: "/srv/ops" },
       { host: dev.id, path: "/srv/train" },
     ],
-    hosts: () => [dev.id],
+    hosts: () => [dev.id, "foreign"],
   });
   const { added: ops } = await projects.add({ host: dev.id, path: "/srv/ops", name: "ops" });
+  await projects.add({ host: "foreign", path: "/srv/ops", name: "Foreign project" });
   const inventory = new ScriptedInventory();
   const app = new AppShell({
     sessions: fakeSessions,
@@ -366,17 +380,12 @@ describe("a session row", () => {
     const menu = page.getByRole("menu", { name: /Actions for/u });
     await expect.element(menu).toBeInTheDocument();
     await expect.element(entry("Attach")).toBeEnabled();
-    await Promise.all(
-      ["Assign…", "Session info", "End session"].map((name) =>
-        expect.element(entry(name)).toHaveAttribute("aria-disabled", "true"),
-      ),
-    );
-    await expect
-      .element(entry("Assign…"))
-      .toHaveAccessibleDescription("Available with Assign session");
+    await expect.element(entry("Assign…")).not.toHaveAttribute("aria-disabled", "true");
+    await expect.element(entry("Session info")).not.toHaveAttribute("aria-disabled", "true");
+    await expect.element(entry("End session")).toHaveAttribute("aria-disabled", "true");
     await expect
       .element(entry("End session"))
-      .toHaveAccessibleDescription("Available with Session info and End session");
+      .toHaveAccessibleDescription("Ending a discovered session is unavailable");
     // The menu's Attach does what the row's button does.
     const before = tabs(app).length;
     await entry("Attach").click();
@@ -405,6 +414,207 @@ describe("a session row", () => {
     await app.inventory?.scan(host.id);
     await app.inventory?.scan(host.id);
     expect(document.activeElement?.getAttribute("data-key")).toContain("%241");
+  });
+});
+
+async function openAssignment(currentDir = "/srv/other") {
+  const { app, host, inventory, ops } = await setup();
+  const session = inventory.sessions.find((s) => s.id === "$0")!;
+  session.windows = [
+    { index: 2, name: "editor", panes: 1, startDir: "/srv/work", currentDir: null },
+    { index: 9, name: "build", panes: 2, startDir: null, currentDir },
+  ];
+  const writes = vi.spyOn(inventory, "setMapping");
+  await show(app, host);
+  const row = item(/tmux session build,.*waiting/u);
+  const opener = row.getByRole("button", { name: "Assign", exact: true });
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: "Assign session" });
+  const picker = dialog.getByRole("button", { name: "Project", exact: true });
+  return { app, host, ops, dialog, picker, opener, writes, inventory };
+}
+
+describe("Assign session", () => {
+  it("lists every window and its directories, restricts projects to this host, and Cancel writes nothing", async () => {
+    const { app, dialog, picker, opener, writes } = await openAssignment();
+    const rows = dialog
+      .getByRole("row")
+      .elements()
+      .map((row) => [...row.children].map((c) => c.textContent));
+    expect(rows).toEqual([
+      ["Window", "Start directory", "Current directory"],
+      ["2 · editor", "/srv/work", "unknown"],
+      ["9 · build", "unknown", "/srv/other"],
+    ]);
+    const before = app.projects.getSnapshot().projects;
+    await picker.click();
+    expect(
+      page
+        .getByRole("option")
+        .elements()
+        .map((o) => o.textContent),
+    ).toEqual([
+      "ops (/srv/ops)",
+      "Create project from /srv/work",
+      "Create project from /srv/other",
+    ]);
+    await page.getByRole("option", { name: "Create project from /srv/work" }).click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(opener).toHaveFocus();
+    expect(writes).not.toHaveBeenCalled();
+    expect(app.projects.getSnapshot().projects).toEqual(before);
+  });
+
+  it("offers a listed POSIX folder that differs from an existing project by a trailing space", async () => {
+    const { app, picker, dialog } = await openAssignment("/srv/ops ");
+    await picker.click();
+    await page.getByRole("option", { name: /Create project from \/srv\/ops/u }).click();
+    await dialog.getByRole("button", { name: "Assign", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(
+      app.projects.getSnapshot().projects.find((p) => p.path === "/srv/ops ")?.origin.kind,
+    ).toBe("assignSession");
+  });
+
+  it("confirms a same-host project and restores automatic placement from Session info", async () => {
+    const { host, ops, dialog, picker, writes } = await openAssignment();
+    await picker.click();
+    await page.getByRole("option", { name: "ops (/srv/ops)" }).click();
+    await dialog.getByRole("button", { name: "Assign", exact: true }).click();
+    const key = { instance: fakeRuntimeControls.instance(host.id), runtimeId: "$0" };
+    await expect.poll(() => writes.mock.calls).toEqual([[host.id, key, ops.id]]);
+    await page.getByRole("button", { name: "Show tabs in ops" }).click();
+    await item(/tmux session build,.*assigned to ops/u).click({ button: "right" });
+    await entry("Session info").click();
+    const info = page.getByRole("dialog", { name: "Session info" });
+    await info.getByRole("button", { name: "Remove mapping" }).click();
+    await expect.element(info.getByText("Unassigned", { exact: true })).toBeInTheDocument();
+    await info.getByRole("button", { name: "Done" }).click();
+    await expect.element(item(/tmux session build,.*waiting/u)).toBeInTheDocument();
+    expect(writes.mock.calls).toEqual([
+      [host.id, key, ops.id],
+      [host.id, key, null],
+    ]);
+  });
+
+  it("removes the mapping from an attached tab's Session info without closing the tab", async () => {
+    const { app, host, ops, dialog, picker, writes } = await openAssignment();
+    await picker.click();
+    await page.getByRole("option", { name: "ops (/srv/ops)" }).click();
+    await dialog.getByRole("button", { name: "Assign", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    app.setPaletteOpen(true);
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette.getByRole("combobox").fill("Attach tmux session build");
+    await palette.getByRole("option", { name: /Attach tmux session build/u }).click();
+    expect(app.workspace.activeTab?.project).toBe(ops.id);
+    const tab = app.workspace.activeTab;
+    if (!tab) throw new Error("the attached session has no tab");
+    app.showSessionInfo(tab.id);
+    const info = page.getByRole("dialog", { name: "Session info" });
+    await info.getByRole("button", { name: "Remove mapping" }).click();
+    await expect
+      .element(info.getByRole("button", { name: "Remove mapping" }))
+      .not.toBeInTheDocument();
+    expect(writes).toHaveBeenLastCalledWith(
+      host.id,
+      { instance: fakeRuntimeControls.instance(host.id), runtimeId: "$0" },
+      null,
+    );
+    expect(app.workspace.activeTab?.id).toBe(tab.id);
+  });
+
+  it("attaches on the host when a confirmed project disappears while the palette is open", async () => {
+    const { app, host, ops, inventory, dialog, picker } = await openAssignment();
+    await picker.click();
+    await page.getByRole("option", { name: "ops (/srv/ops)" }).click();
+    await dialog.getByRole("button", { name: "Assign", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    app.setPaletteOpen(true);
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette.getByRole("combobox").fill("Attach tmux session build");
+    const command = palette.getByRole("option", { name: /Attach tmux session build/u });
+    await expect.element(command).toBeVisible();
+    await app.projects.remove(ops.id);
+    const listedBuild = () =>
+      app.inventory?.state(host.id).view?.sessions.find((s) => s.id === "$0");
+    expect(listedBuild()?.placement).toEqual({
+      kind: "project",
+      projectId: ops.id,
+      confirmed: true,
+    });
+    await command.click();
+    const tab = app.workspace.activeTab!;
+    expect(app.tabPlace(tab)).toMatchObject({ host: host.id, project: null });
+    const key = { instance: fakeRuntimeControls.instance(host.id), runtimeId: "$0" };
+    // The real placement source ignores mappings whose project has been deleted.
+    inventory.mappings.set(host.id, key, null);
+    await app.inventory!.scan(host.id);
+    expect(listedBuild()?.placement.kind).toBe("unassigned");
+    expect(app.workspace.activeTab?.id).toBe(tab.id);
+    expect(app.tabPlace(tab)).toMatchObject({ host: host.id, project: null });
+  });
+
+  it("removes a mapping from Session info when the attached tab lives in Home", async () => {
+    const { app, host, inventory, ops } = await setup();
+    await show(app, host);
+    const session = inventory.sessions.find((s) => s.id === "$0")!;
+    const key = { instance: session.instance, runtimeId: session.id };
+    app.attachRuntimeSession(host.id, key, session.witness ?? 0);
+    const tab = app.workspace.activeTab!;
+    expect(tab.host).toBeNull();
+    await app.inventory!.setMapping(host.id, key, ops.id);
+    app.showSessionInfo(tab.id);
+    const info = page.getByRole("dialog", { name: "Session info" });
+    await info.getByRole("button", { name: "Remove mapping" }).click();
+    await expect
+      .element(info.getByRole("button", { name: "Remove mapping" }))
+      .not.toBeInTheDocument();
+    expect(app.workspace.activeTab?.id).toBe(tab.id);
+  });
+
+  it("keeps the draft on Escape and discards it only on confirmation", async () => {
+    const { dialog, picker, opener, writes } = await openAssignment();
+    await picker.click();
+    await page.getByRole("option", { name: "ops (/srv/ops)" }).click();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+    await dialog.getByRole("button", { name: "Discard" }).click();
+    await expect.element(opener).toHaveFocus();
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed assignment without creating a second project", async () => {
+    const { app, dialog, picker, writes } = await openAssignment();
+    writes.mockRejectedValueOnce(new Error("disk full"));
+    await picker.click();
+    await page.getByRole("option", { name: "Create project from /srv/work" }).click();
+    const assign = dialog.getByRole("button", { name: "Assign", exact: true });
+    await assign.click();
+    await expect.element(dialog.getByRole("alert")).toHaveTextContent("Project created. disk full");
+    await assign.click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(app.projects.getSnapshot().projects.filter((p) => p.path === "/srv/work")).toHaveLength(
+      1,
+    );
+    expect(writes.mock.calls[1]).toEqual(writes.mock.calls[0]);
+  });
+
+  it("creates a project from the listed folder only on confirmation and records its origin", async () => {
+    const { app, host, dialog, picker, writes } = await openAssignment();
+    await picker.click();
+    await page.getByRole("option", { name: "Create project from /srv/work" }).click();
+    await expect.element(dialog.getByRole("textbox", { name: "Name" })).toHaveValue("work");
+    await dialog.getByRole("button", { name: "Assign", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    const made = app.projects.getSnapshot().projects.find((p) => p.path === "/srv/work");
+    expect(made).toMatchObject({ host: host.id, name: "work", origin: { kind: "assignSession" } });
+    expect(writes).toHaveBeenCalledWith(
+      host.id,
+      { instance: fakeRuntimeControls.instance(host.id), runtimeId: "$0" },
+      made?.id,
+    );
   });
 });
 

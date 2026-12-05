@@ -6,7 +6,7 @@
 // answers with its fixed message beside the sessions of the last good scan,
 // one scan runs per host at a time, and a scan never creates a project.
 
-import type { SessionInventoryView } from "./bindings.ts";
+import type { SessionInventoryView, SessionKeyView } from "./bindings.ts";
 import type { SessionInventoryClient } from "./inventory.ts";
 import { SessionCommandError } from "./sessions.ts";
 
@@ -92,7 +92,39 @@ function empty(): SessionInventoryView {
   };
 }
 
+/** Device-local confirmed choices over a scripted inventory's automatic placements. */
+export class FakeSessionMappings {
+  readonly #confirmed = new Map<string, string>();
+
+  set(host: string, key: SessionKeyView, project: string | null): void {
+    const id = JSON.stringify([host, key.instance, key.runtimeId]);
+    if (project === null) this.#confirmed.delete(id);
+    else this.#confirmed.set(id, project);
+  }
+
+  place(host: string, view: SessionInventoryView): SessionInventoryView {
+    const sessions = view.sessions.map((session) => {
+      const projectId = this.#confirmed.get(JSON.stringify([host, session.instance, session.id]));
+      return projectId === undefined
+        ? session
+        : {
+            ...session,
+            placement: { kind: "project" as const, projectId, confirmed: true },
+          };
+    });
+    return {
+      ...view,
+      sessions,
+      unassigned:
+        view.unassigned === null
+          ? null
+          : sessions.filter((s) => s.placement.kind === "unassigned").length,
+    };
+  }
+}
+
 export class FakeSessionInventory implements SessionInventoryClient {
+  #mappings = new FakeSessionMappings();
   readonly #views = new Map<string, SessionInventoryView>();
   readonly #running = new Map<string, Promise<SessionInventoryView>>();
   /** Every scan asked of the host, in order. */
@@ -102,15 +134,22 @@ export class FakeSessionInventory implements SessionInventoryClient {
   #attempts = 0;
 
   reset(): void {
+    this.#mappings = new FakeSessionMappings();
     this.#views.clear();
     this.#running.clear();
     this.scans.length = 0;
     this.#attempts = 0;
   }
 
+  async setMapping(host: string, key: SessionKeyView, project: string | null): Promise<void> {
+    this.#mappings.set(host, key, project);
+  }
+
   get(hostId: string): Promise<SessionInventoryView> {
     const view = this.#views.get(hostId) ?? empty();
-    return Promise.resolve({ ...view, scanning: this.#running.has(hostId) });
+    return Promise.resolve(
+      this.#mappings.place(hostId, { ...view, scanning: this.#running.has(hostId) }),
+    );
   }
 
   scan(hostId: string): Promise<SessionInventoryView> {
@@ -144,7 +183,7 @@ export class FakeSessionInventory implements SessionInventoryClient {
               }
             : { ...before, new: 0, failure: { message, atMs: this.now } };
         this.#views.set(hostId, next);
-        resolve({ ...next, scanning: false });
+        resolve(this.#mappings.place(hostId, { ...next, scanning: false }));
       }, script?.delayMs ?? 0);
     });
     this.#running.set(hostId, run);

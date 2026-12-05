@@ -266,6 +266,15 @@ impl ProjectList {
         self.projects.iter().find(|p| p.id == *id)
     }
 
+    /// Whether this project, including the synthetic Home project, belongs to the host.
+    pub fn belongs_to_host(&self, id: &ProjectId, host: &HostRef) -> bool {
+        if id.is_home() {
+            *host == HostRef::Local
+        } else {
+            self.get(id).is_some_and(|p| p.host == *host)
+        }
+    }
+
     /// One host's projects in their order.
     pub fn on_host<'a>(&'a self, host: &'a HostRef) -> impl Iterator<Item = &'a Project> {
         self.projects.iter().filter(move |p| p.host == *host)
