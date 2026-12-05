@@ -28,19 +28,38 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     runtime: "tmux",
     instance: "tmux:4242:1700000000",
     id: "$0",
+    witness: 1_700_000_100,
     name: "build",
     attached: 0,
     windows: [
       { index: 0, name: "editor", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo/src" },
+      { index: 1, name: "shell", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo" },
     ],
   },
   {
     runtime: "tmux",
     instance: "tmux:4242:1700000000",
     id: "$1",
+    witness: 1_700_000_101,
     name: "logs",
     attached: 1,
     windows: [{ index: 0, name: "tail", panes: 2, startDir: "/var/log", currentDir: "/var/log" }],
+  },
+  {
+    runtime: "tmux",
+    instance: "tmux:4242:1700000000",
+    id: "$2",
+    witness: 1_700_000_102,
+    name: "ops",
+    attached: 0,
+    // Six windows: more than fit as panes, so the tab shows a window bar.
+    windows: ["editor", "shell", "logs", "build", "db", "notes"].map((name, index) => ({
+      index,
+      name,
+      panes: 1,
+      startDir: "/srv/ops",
+      currentDir: "/srv/ops",
+    })),
   },
 ];
 

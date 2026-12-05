@@ -68,6 +68,15 @@ class FakeSessions implements SessionClient {
   }
 }
 
+/** A promise the test settles by hand. */
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 const bytes = (length: number) => new Uint8Array(length).fill(0x61);
 const sshTo = (host: string): SessionSpec => ({
   kind: "ssh",
@@ -108,6 +117,100 @@ afterEach(() => {
 });
 
 describe("TerminalController with TerminalView", () => {
+  it("holds its first open until the pane it replaces has closed its session", async () => {
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "runtime",
+        hostId: "web",
+        label: "web",
+        key: { instance: "tmux:1:2", runtimeId: "$0" },
+        witness: 1,
+      },
+    });
+    const late = deferred();
+    controller.holdOpenUntil(late.promise);
+    await mount(controller);
+    // The old session's permit is not back yet: nothing is opened.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sessions.opened).toHaveLength(0);
+    late.resolve();
+    await vi.waitFor(() => expect(sessions.opened).toHaveLength(1));
+  });
+
+  it.each([
+    ["the client ended: the app attaches the key, nothing opens again", true, 1],
+    ["the client is alive: the pane opens again as it was", false, 2],
+  ])("Try again on a window's pane, where %s", async (_name, ended, opens) => {
+    const retryByKey = vi.fn<() => boolean>(() => ended);
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "runtime",
+        hostId: "web",
+        label: "web",
+        key: { instance: "tmux:1:2", runtimeId: "$0" },
+        witness: 1,
+        control: 7,
+        window: 0,
+        pane: 1,
+      },
+      retryByKey,
+    });
+    await mount(controller);
+    sessions.rejectOpen(offline());
+    await vi.waitFor(() => expect(controller.status.kind).toBe("failed"));
+    controller.retry();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(retryByKey).toHaveBeenCalledOnce();
+    expect(sessions.opened).toHaveLength(opens);
+  });
+
+  it.each([
+    ["a switch chain A to B to C", 2],
+    ["a switch chain A to B to C to D", 3],
+    ["a switch chain of eight", 7],
+  ])("keeps the oldest outstanding close in a replacement chain: %s", async (_name, switches) => {
+    // A backend with room for exactly one session whose close takes a moment:
+    // an open that comes before the oldest permit is back is refused.
+    let live = 0;
+    const refused: string[] = [];
+    const backend: SessionClient = {
+      async open(spec) {
+        if (live >= 1) {
+          refused.push(spec.kind);
+          throw new SessionCommandError({ code: "limit_reached", message: "full" });
+        }
+        live += 1;
+        return {
+          ...new FakeSessions().session,
+          async close() {
+            await new Promise((resolve) => setTimeout(resolve, 80));
+            live -= 1;
+          },
+        };
+      },
+    };
+    const make = () => {
+      const controller = new TerminalController(backend, { spec: sshTo("a") });
+      controllers.push(controller);
+      return controller;
+    };
+    let current = make();
+    await mount(current);
+    await vi.waitFor(() => expect(current.status.kind).toBe("running"));
+    // Each switch replaces the pane before the previous one has opened.
+    for (let n = 0; n < switches; n += 1) {
+      const old = current;
+      old.dispose();
+      current = make();
+      current.holdOpenUntil(old.closed);
+      // oxlint-disable-next-line no-await-in-loop -- one pane at a time, as a person clicks
+      await mount(current);
+    }
+    await vi.waitFor(() => expect(current.status.kind).toBe("running"), { timeout: 5000 });
+    expect(refused).toEqual([]);
+    expect(live).toBe(1);
+  });
+
   it("keeps a host suggestion out of the terminal and accepts only its next word", async () => {
     let unlocked = true;
     let changed: (() => void) | undefined;
@@ -543,6 +646,38 @@ describe("TerminalController with TerminalView", () => {
       expect(await wholeScreen(controller)).toContain("[connection lost]");
     });
 
+    it("retries a create that made its session by attaching its key, never by creating again", async () => {
+      const key = { instance: "tmux:4242:1700000000", runtimeId: "$3" };
+      const { sessions, controller } = setup({
+        spec: { kind: "runtime-new", hostId: "web", label: "web", name: "work" },
+      });
+      await mount(controller);
+      expect(sessions.opened[0]?.spec.kind).toBe("runtime-new");
+      // The host made the session, then the link dropped.
+      sessions.events.runtime?.created({ key, witness: 1_700_000_005 });
+      sessions.rejectOpen(offline());
+      await vi.waitFor(() => expect(controller.status.kind).toBe("failed"));
+      controller.retry();
+      expect(sessions.opened).toHaveLength(2);
+      expect(sessions.opened[1]?.spec).toMatchObject({
+        kind: "runtime",
+        hostId: "web",
+        key,
+        witness: 1_700_000_005,
+      });
+    });
+
+    it("retries a create that made nothing as a create", async () => {
+      const { sessions, controller } = setup({
+        spec: { kind: "runtime-new", hostId: "web", label: "web" },
+      });
+      await mount(controller);
+      sessions.rejectOpen(offline());
+      await vi.waitFor(() => expect(controller.status.kind).toBe("failed"));
+      controller.retry();
+      expect(sessions.opened[1]?.spec.kind).toBe("runtime-new");
+    });
+
     it("keeps the screen and drops keys typed before an explicit retry is running", async () => {
       const { sessions, controller } = await running("a5");
       sessions.events.onExit(null, true);
@@ -599,8 +734,10 @@ describe("TerminalController with TerminalView", () => {
       expect(screen).toMatch(/kept[\s\S]*\[connection lost\]/u);
     });
 
-    it.each(["mosh", "tmux"] as const)("keeps the lost host link on a %s exit", async (kind) => {
-      const { sessions, controller } = setup({ spec: { kind, hostId: "web", label: "web" } });
+    it("keeps the lost host link on a mosh exit", async () => {
+      const { sessions, controller } = setup({
+        spec: { kind: "mosh", hostId: "web", label: "web" },
+      });
       await mount(controller);
       sessions.resolveOpen();
       await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
@@ -1680,9 +1817,11 @@ describe("saved panes with a host link", () => {
     target: { destination: { user: "ops", host: "db", port: 22 }, route: { kind: "direct" } },
   };
   const TMUX: SessionSpec = {
-    kind: "tmux",
+    kind: "runtime",
     hostId: "db",
     label: "Database",
+    key: { instance: "tmux:1:2", runtimeId: "$0" },
+    witness: 3,
     control: 1,
     window: 1,
     pane: 1,
@@ -1740,7 +1879,16 @@ describe("saved panes with a host link", () => {
 describe("TerminalController showing a tmux pane", () => {
   it("drops what xterm.js answers, but not a key that looks like an answer", async () => {
     const { sessions, controller } = setup({
-      spec: { kind: "tmux", hostId: "db", label: "db", control: 1, window: 1, pane: 1 },
+      spec: {
+        kind: "runtime",
+        hostId: "db",
+        label: "db",
+        key: { instance: "tmux:1:2", runtimeId: "$0" },
+        witness: 3,
+        control: 1,
+        window: 1,
+        pane: 1,
+      },
     });
     await mount(controller);
     sessions.resolveOpen();

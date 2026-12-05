@@ -35,6 +35,8 @@ pub mod vault;
 mod vault_backend;
 mod workspaces;
 
+pub use format::{LeftoverOwner, TmuxLeftover};
+// `TmuxReport` is defined below, beside the host store.
 pub use history_backend::FileHistoryBackend;
 pub use keychain::OsKeychain;
 pub use layout::JsonLayouts;
@@ -172,6 +174,7 @@ impl JsonFile {
                 strict,
                 expected: *seen,
                 pause: &pause,
+                before: None,
             };
             replace_if(&path, &check, &bytes, &temp_name)?;
             *seen = Some(Some(fingerprint(&bytes)));
@@ -211,10 +214,14 @@ impl JsonFile {
     /// never the last any caller read: a load in between that the caller
     /// did not take in must not let a stale write pass. One read of the
     /// file per save.
+    /// `before` runs under the writers' lock once the version check passed
+    /// and before the file is replaced. A stale writer, whose check fails,
+    /// never runs it.
     async fn save_at(
         &self,
         bytes: Result<Vec<u8>, serde_json::Error>,
         read: StoreVersion,
+        before: Option<Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>>,
     ) -> Result<StoreVersion, StoreError> {
         let bytes = bytes.map_err(|e| StoreError::Io(std::io::Error::other(e)))?;
         if bytes.len() as u64 > MAX_FILE {
@@ -234,6 +241,9 @@ impl JsonFile {
                 strict,
                 expected: Some(read.0),
                 pause: &pause,
+                before: before
+                    .as_deref()
+                    .map(|f| f as &(dyn Fn() -> std::io::Result<()> + Sync)),
             };
             replace_if(&path, &check, &bytes, &temp_name)?;
             Ok(StoreVersion(Some(fingerprint(&bytes))))
@@ -243,18 +253,242 @@ impl JsonFile {
 }
 
 /// Hosts kept in `path`, usually `hosts.json` in the app's config directory.
-#[derive(Debug, Clone)]
-pub struct JsonHostStore(JsonFile);
+#[derive(Clone)]
+pub struct JsonHostStore {
+    file: JsonFile,
+    notice: Arc<Mutex<TmuxNotice>>,
+    /// Where the dropped settings wait until the notice is stored for good.
+    sidecar: PathBuf,
+    /// The clock a report's generation is taken from, in milliseconds.
+    clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// A test makes the host write fail right after the sidecar was written.
+    fail_host_write: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for JsonHostStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsonHostStore")
+            .field("file", &self.file)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a file written before version 17 held in the tmux settings this
+/// build drops, with the generation that orders it against any other report
+/// of the same settings: the clock's reading when this report was read from
+/// the old file. A newer generation is a later reading, so it carries newer
+/// values. The generation travels with the report to the sidecar and to the
+/// notice row, and is what ownership is decided by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TmuxReport {
+    /// What the report describes: a hash of the legacy fields and of the file
+    /// version they were read from. The same old file read again, by any
+    /// process at any time, gives the same identity, so a notice dismissed
+    /// for it is not shown for it again. A different state gives another one.
+    pub identity: String,
+    pub generation: u64,
+    pub items: Vec<TmuxLeftover>,
+}
+
+/// The tmux settings a file written before version 17 held, waiting for the
+/// code that reports them.
+#[derive(Debug, Default)]
+struct TmuxNotice {
+    /// The fingerprint of the file the last report came from: reading the
+    /// same bytes again reports nothing, so it is one report per file state.
+    reported: Option<u64>,
+    /// What the code that shows the notice has not taken yet.
+    pending: Option<TmuxReport>,
+    /// The newest report this process knows that no notice has stored: a
+    /// save writes it beside the file first, so a version 17 file never
+    /// replaces the only copy of what an older file held. It is let go by
+    /// generation, once a row of at least that generation is durable.
+    unstored: Option<TmuxReport>,
+    /// The highest generation seen in this process, the sidecar or a row. A
+    /// new report is numbered above it, so a clock set back never makes a
+    /// later reading look older than one already stored.
+    highest: u64,
+}
+
+impl TmuxNotice {
+    /// The generation of a reading taken at `clock`: the clock, and above
+    /// every generation seen. O(1).
+    fn next_generation(&mut self, clock: u64) -> u64 {
+        let next = clock.max(self.highest.saturating_add(1));
+        self.highest = next;
+        next
+    }
+
+    /// Takes `report` as the newest this process knows, if it is newer than
+    /// the one it holds. O(n).
+    fn adopt_if_newer(&mut self, report: &TmuxReport) {
+        self.highest = self.highest.max(report.generation);
+        if self
+            .unstored
+            .as_ref()
+            .is_none_or(|mine| report.generation > mine.generation)
+        {
+            self.unstored = Some(report.clone());
+        }
+    }
+}
 
 impl JsonHostStore {
     pub fn new(path: PathBuf) -> Self {
-        Self(JsonFile::new(path, "host list"))
+        let mut sidecar = path.clone().into_os_string();
+        sidecar.push(".tmux-notice.json");
+        Self {
+            file: JsonFile::new(path, "host list"),
+            notice: Arc::default(),
+            sidecar: PathBuf::from(sidecar),
+            clock: Arc::new(|| {
+                // Milliseconds, and strictly increasing inside the process, so
+                // two readings in the same millisecond still order.
+                static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                LAST.fetch_max(now, Ordering::SeqCst);
+                LAST.fetch_add(1, Ordering::SeqCst) + 1
+            }),
+            fail_host_write: Arc::default(),
+        }
+    }
+
+    /// The same store with its own clock for generations. For tests.
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.clock = Arc::new(clock);
+        self
+    }
+
+    /// Makes the next host write fail after the sidecar was written, as a
+    /// disk error before the rename does. For tests.
+    #[doc(hidden)]
+    pub fn fail_host_write_after_sidecar(&self, fail: bool) {
+        self.fail_host_write.store(fail, Ordering::SeqCst);
+    }
+
+    /// A row holds this generation: later reports are numbered above it.
+    /// O(1).
+    pub fn observe_tmux_generation(&self, generation: u64) {
+        let mut notice = self.notice.lock().unwrap_or_else(PoisonError::into_inner);
+        notice.highest = notice.highest.max(generation);
+    }
+
+    /// The notice built from the report of this `generation` is stored for
+    /// good: the row holds a generation at least that new, durably. What this
+    /// process holds, and the copy beside the file, are let go only if they
+    /// are not newer than that: a newer report, read in the meantime or by
+    /// another process, stays for its own notice. Call it only after the write
+    /// succeeded. O(1).
+    pub fn mark_tmux_report_stored(&self, generation: u64) {
+        let mut notice = self.notice.lock().unwrap_or_else(PoisonError::into_inner);
+        if notice
+            .unstored
+            .as_ref()
+            .is_some_and(|mine| mine.generation <= generation)
+        {
+            notice.unstored = None;
+        }
+        if notice
+            .pending
+            .as_ref()
+            .is_some_and(|mine| mine.generation <= generation)
+        {
+            notice.pending = None;
+        }
+        drop(notice);
+        // Under the writers' lock, so a save that writes a newer sidecar is
+        // either before this check or after the removal.
+        let Ok(_lock) = lock_writers(&self.file.path, "host list") else {
+            return;
+        };
+        if read_notice_sidecar(&self.sidecar, (self.clock)())
+            .is_none_or(|kept| kept.generation <= generation)
+        {
+            let _ = std::fs::remove_file(&self.sidecar);
+        }
+    }
+
+    /// What the loaded file held in the `tmux` and tmux-tabs settings this
+    /// build drops, once per state of the file, with its generation. The next
+    /// save writes version 17 without them, so a later load reports nothing.
+    /// O(H + G).
+    pub fn take_tmux_report(&self) -> Option<TmuxReport> {
+        self.notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .take()
+    }
+
+    /// The generation of the newest report this process holds that no notice
+    /// has stored, if any. For tests.
+    #[doc(hidden)]
+    pub fn unstored_generation(&self) -> Option<u64> {
+        self.notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unstored
+            .as_ref()
+            .map(|r| r.generation)
+    }
+
+    /// The generation of the report beside the host file, if any. For tests.
+    #[doc(hidden)]
+    pub fn sidecar_generation(&self) -> Option<u64> {
+        read_notice_sidecar(&self.sidecar, (self.clock)()).map(|r| r.generation)
+    }
+
+    /// The items of [`take_tmux_report`](Self::take_tmux_report).
+    pub fn take_tmux_notice(&self) -> Vec<TmuxLeftover> {
+        self.take_tmux_report().map_or_else(Vec::new, |r| r.items)
     }
 }
 
 impl HostStore for JsonHostStore {
     fn load(&self) -> BoxFuture<'_, Result<(Inventory, StoreVersion), StoreError>> {
-        Box::pin(self.0.load_at(Inventory::default, format::from_json))
+        let notice = Arc::clone(&self.notice);
+        let sidecar = self.sidecar.clone();
+        let clock = Arc::clone(&self.clock);
+        Box::pin(self.file.load_at(Inventory::default, move |bytes| {
+            let (inventory, dropped) = format::from_json_reporting(bytes)?;
+            let mut notice = notice.lock().unwrap_or_else(PoisonError::into_inner);
+            let seen = fingerprint(bytes);
+            let kept = read_notice_sidecar(&sidecar, clock());
+            if dropped.is_empty() {
+                notice.reported = None;
+                // A report a save kept beside the file, not yet stored. The
+                // newest generation wins, whichever file it was saved with: a
+                // process that reloads carries the newer one on.
+                if let Some(kept) = &kept {
+                    if notice.unstored.is_none() {
+                        notice.pending = Some(kept.clone());
+                    }
+                    notice.adopt_if_newer(kept);
+                }
+            } else if notice.reported != Some(seen) {
+                notice.reported = Some(seen);
+                if let Some(kept) = &kept {
+                    notice.highest = notice.highest.max(kept.generation);
+                }
+                let read = TmuxReport {
+                    identity: report_identity(file_version(bytes), &dropped),
+                    generation: notice.next_generation(clock()),
+                    items: dropped,
+                };
+                // A report beside the file that is newer than this reading
+                // is the one to carry.
+                let newest = match &kept {
+                    Some(kept) if kept.generation > read.generation => kept.clone(),
+                    _ => read,
+                };
+                notice.pending = Some(newest.clone());
+                notice.adopt_if_newer(&newest);
+            }
+            Ok(inventory)
+        }))
     }
 
     fn save<'a>(
@@ -264,7 +498,45 @@ impl HostStore for JsonHostStore {
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>> {
         // Serialize here, write on the blocking pool. O(H + G).
         let bytes = format::to_json(inventory);
-        Box::pin(self.0.save_at(bytes, read))
+        let sidecar = self.sidecar.clone();
+        let notice = Arc::clone(&self.notice);
+        let fail = Arc::clone(&self.fail_host_write);
+        let now = Arc::clone(&self.clock);
+        let has_report = notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unstored
+            .is_some();
+        Box::pin(async move {
+            // The file is about to lose the settings an older version held:
+            // what the notice still needs goes beside it first, under the
+            // same lock and after the version check, so a writer whose file
+            // changed under it never replaces a newer report. Which report
+            // is by generation alone: the newest of this process's and the
+            // one beside the file is written, and the process carries it on.
+            // The file it was saved with does not matter, so a host write
+            // that then fails leaves a report that any process finds.
+            let before: Option<Arc<dyn Fn() -> std::io::Result<()> + Send + Sync>> = has_report
+                .then(|| {
+                    Arc::new(move || {
+                        let mut notice = notice.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(kept) = read_notice_sidecar(&sidecar, now()) {
+                            notice.adopt_if_newer(&kept);
+                        }
+                        if let Some(report) = &notice.unstored {
+                            write_notice_sidecar(&sidecar, report)?;
+                        }
+                        drop(notice);
+                        if fail.swap(false, Ordering::SeqCst) {
+                            return Err(std::io::Error::other(
+                                "the host file could not be written",
+                            ));
+                        }
+                        Ok(())
+                    }) as Arc<_>
+                });
+            self.file.save_at(bytes, read, before).await
+        })
     }
 
     fn new_id(&self) -> String {
@@ -444,6 +716,7 @@ impl TrustStore for JsonTrustStore {
                     strict: false,
                     expected: Some(read.0),
                     pause: &Pause::default(),
+                    before: None,
                 };
                 replace_if(&path, &check, &bytes, &temp_name)
             })
@@ -557,6 +830,9 @@ struct Check<'a> {
     /// check (a store's first save before any load).
     expected: Option<Seen>,
     pause: &'a Pause,
+    /// Runs under the lock, after the version check and before the file is
+    /// replaced: a writer whose check failed never reaches it.
+    before: Option<&'a (dyn Fn() -> std::io::Result<()> + Sync)>,
 }
 
 /// Replaces `path` with `bytes` if it still holds `check.expected`, under
@@ -576,6 +852,9 @@ fn replace_if(
         return Err(StoreError::Conflict);
     }
     check.pause.run();
+    if let Some(before) = check.before {
+        before()?;
+    }
     write_atomic(path, bytes, temp_name)
 }
 
@@ -676,3 +955,150 @@ fn write_atomic(path: &Path, bytes: &[u8], temp_name: &str) -> Result<(), StoreE
 
 #[cfg(test)]
 mod tests;
+
+/// One leftover as the sidecar keeps it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptLeftover {
+    group: bool,
+    id: String,
+    session: Option<String>,
+    tabs: Option<bool>,
+}
+
+/// What the sidecar holds: the report and its generation.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptReport {
+    #[serde(default)]
+    identity: String,
+    generation: u64,
+    items: Vec<KeptLeftover>,
+}
+
+/// Writes the report next to `hosts.json` by replacing a temporary file, so a
+/// crash leaves the old copy or the new one. O(n).
+fn write_notice_sidecar(path: &Path, report: &TmuxReport) -> std::io::Result<()> {
+    let kept = KeptReport {
+        identity: report.identity.clone(),
+        generation: report.generation,
+        items: report
+            .items
+            .iter()
+            .map(|l| KeptLeftover {
+                group: l.owner == LeftoverOwner::Group,
+                id: l.id.clone(),
+                session: l.session.clone(),
+                tabs: l.tabs,
+            })
+            .collect(),
+    };
+    let bytes = serde_json::to_vec(&kept).map_err(std::io::Error::other)?;
+    // The hardening of every other file here: 0600, created exclusively under
+    // an unguessable name, so a link planted at a fixed name is never followed.
+    write_atomic(path, &bytes, &new_id()).map_err(|e| match e {
+        StoreError::Io(e) => e,
+        other => std::io::Error::other(other.to_string()),
+    })
+}
+
+/// How far past the clock a report's generation may be, in milliseconds. A
+/// larger one cannot come from this app and would hide every later report.
+const GENERATION_SLACK: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// The `version` a hosts file declares, 0 when it does not.
+fn file_version(bytes: &[u8]) -> u64 {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("version").and_then(serde_json::Value::as_u64))
+        .unwrap_or(0)
+}
+
+/// FNV-1a over `bytes` from `basis`. Fixed by its definition, so a value kept
+/// on disk reads the same in any build. O(n).
+fn fnv1a(basis: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(basis, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The identity of a report: 128 bits as 32 hex digits, from the file version
+/// and the fields the report holds, in an order that does not depend on how
+/// the file listed them. Not the clock, not the process. O(n log n).
+fn report_identity(version: u64, items: &[TmuxLeftover]) -> String {
+    let mut lines: Vec<String> = items
+        .iter()
+        .map(|l| {
+            format!(
+                "{}|{}|{:?}|{:?}",
+                u8::from(l.owner == LeftoverOwner::Host),
+                l.id,
+                l.session,
+                l.tabs
+            )
+        })
+        .collect();
+    lines.sort();
+    let text = format!("v{version}\n{}", lines.join("\n"));
+    format!(
+        "{:016x}{:016x}",
+        fnv1a(0xcbf2_9ce4_8422_2325, text.as_bytes()),
+        fnv1a(0x8422_2325_cbf2_9ce4, text.as_bytes())
+    )
+}
+
+/// A control character, or one that reorders or hides the text around it.
+fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The most leftovers a sidecar may hold.
+const MAX_KEPT: usize = 100_000;
+
+/// The report a save kept beside the file, if it is there and reads. A file
+/// that does not read is ignored. O(n).
+fn read_notice_sidecar(path: &Path, now: u64) -> Option<TmuxReport> {
+    // A regular file reached without a link, opened so a FIFO planted there
+    // does not block: the notice is locked while this reads.
+    let text = read_with(path, true).ok()??;
+    let kept: KeptReport = serde_json::from_slice(&text).ok()?;
+    if kept.generation > now.saturating_add(GENERATION_SLACK) || kept.items.len() > MAX_KEPT {
+        return None;
+    }
+    // Text from a file anyone with the folder can write is cleaned as the
+    // hosts file's own is: a session name of the characters a name may hold,
+    // an id of at most 128 characters.
+    let items: Vec<TmuxLeftover> = kept
+        .items
+        .into_iter()
+        .map(|k| TmuxLeftover {
+            owner: if k.group {
+                LeftoverOwner::Group
+            } else {
+                LeftoverOwner::Host
+            },
+            id: k.id.chars().filter(|c| !hides_text(*c)).take(128).collect(),
+            session: k.session.map(|name| {
+                let valid = name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+                if valid { name } else { "invalid".to_owned() }
+            }),
+            tabs: k.tabs,
+        })
+        .collect();
+    // A copy from before reports had an identity gets the one its items give.
+    let identity = if kept.identity.is_empty() || kept.identity.len() > 64 {
+        report_identity(0, &items)
+    } else {
+        kept.identity
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .collect()
+    };
+    (!items.is_empty()).then_some(TmuxReport {
+        identity,
+        generation: kept.generation,
+        items,
+    })
+}

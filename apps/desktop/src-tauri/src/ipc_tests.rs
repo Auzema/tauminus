@@ -191,15 +191,18 @@ fn pending_saved_host_commands_share_admission_and_settle_without_a_prompt() {
     .unwrap_err();
     assert_eq!(result["code"], "cancelled");
 
-    let next = begin("tmux");
+    let next = begin("runtime");
     let result = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             call_from(
                 &webview,
-                "tmux_open",
+                "runtime_attach",
                 json!({
                     "id": id, "attempt": next, "size": {"cols": 80, "rows": 24},
-                    "onTopology": "__CHANNEL__:4", "onPrompt": "__CHANNEL__:5"
+                    "key": {"instance": "tmux:4242:1700000000", "runtimeId": "$0"},
+                    "witness": 1_700_000_001,
+                    "onTopology": "__CHANNEL__:4", "onOutput": "__CHANNEL__:6",
+                    "onExit": "__CHANNEL__:7", "onPrompt": "__CHANNEL__:5"
                 }),
             )
         });
@@ -765,11 +768,18 @@ fn triggers_fire_on_lines_and_notify_only_from_the_backend_s_own_text() {
 }
 
 #[test]
-fn tmux_tabs_name_a_control_client_and_a_pane() {
-    let (app, _dir) = app("tmux");
-    let missing = call(&app, "tmux_new_window", json!({"control": 999})).unwrap_err();
+fn runtime_windows_name_a_control_client_and_a_pane() {
+    let (app, _dir) = app("runtime");
+    let missing = call(&app, "runtime_window_new", json!({"control": 999})).unwrap_err();
     assert_eq!(missing["code"], "not_found");
-    let missing = call(&app, "tmux_detach", json!({"control": 999})).unwrap_err();
+    let missing = call(&app, "runtime_detach", json!({"control": 999})).unwrap_err();
+    assert_eq!(missing["code"], "not_found");
+    let missing = call(
+        &app,
+        "runtime_windows",
+        json!({"control": 999, "query": "", "offset": 0, "limit": 10}),
+    )
+    .unwrap_err();
     assert_eq!(missing["code"], "not_found");
 }
 

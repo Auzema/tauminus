@@ -99,7 +99,6 @@ pub(crate) enum TransportSpec {
     PlainSsh,
     Telnet,
     Mosh,
-    Tmux,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -125,6 +124,18 @@ pub(crate) enum PaneLaunchSpec {
     Host {
         host_id: String,
         transport: TransportSpec,
+    },
+    /// A persistent session by its key (ADR 0044). The witness is the
+    /// creation second, below 2^53.
+    #[serde(rename_all = "camelCase")]
+    Session {
+        host_id: String,
+        instance: String,
+        runtime_id: String,
+        witness: f64,
+        /// The person detached the tab: a restore shows it detached.
+        #[serde(default)]
+        detached: bool,
     },
     Serial {
         port: SerialSpec,
@@ -266,8 +277,20 @@ fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
                 TransportSpec::PlainSsh => Transport::PlainSsh,
                 TransportSpec::Telnet => Transport::Telnet,
                 TransportSpec::Mosh => Transport::Mosh,
-                TransportSpec::Tmux => Transport::Tmux,
             },
+        },
+        PaneLaunchSpec::Session {
+            host_id,
+            instance,
+            runtime_id,
+            witness,
+            detached,
+        } => PaneLaunch::Session {
+            host: host_id,
+            instance,
+            runtime_id,
+            witness: crate::runtime_sessions::witness_of(witness)?,
+            detached,
         },
         PaneLaunchSpec::Serial { port } => PaneLaunch::Serial(crate::serial::settings(&port)?),
         PaneLaunchSpec::Unavailable { label, reason } => PaneLaunch::Unavailable {
@@ -351,8 +374,20 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
                 Transport::PlainSsh => TransportSpec::PlainSsh,
                 Transport::Telnet => TransportSpec::Telnet,
                 Transport::Mosh => TransportSpec::Mosh,
-                Transport::Tmux => TransportSpec::Tmux,
             },
+        },
+        PaneLaunch::Session {
+            host,
+            instance,
+            runtime_id,
+            witness,
+            detached,
+        } => PaneLaunchSpec::Session {
+            host_id: host,
+            instance,
+            runtime_id,
+            witness: crate::runtime_sessions::witness_f64(witness),
+            detached,
         },
         PaneLaunch::Serial(port) => PaneLaunchSpec::Serial {
             port: SerialSpec {

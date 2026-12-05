@@ -42,6 +42,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -1060,8 +1061,33 @@ async fn run_command(
     cap: usize,
     timeout: Duration,
 ) -> Result<ExecOutput, ExecError> {
+    run_command_noting(
+        slots,
+        class,
+        connection,
+        command,
+        cap,
+        timeout,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .await
+}
+
+/// As [`run_command`], and `sent` is set once the exec request was handed to
+/// the channel: from then on the command may run on the host, and a
+/// transport error or a timeout does not say whether it did.
+async fn run_command_noting(
+    slots: &Arc<Semaphore>,
+    class: OpenClass,
+    connection: &Arc<dyn SshConnection>,
+    command: &str,
+    cap: usize,
+    timeout: Duration,
+    sent: &Arc<AtomicBool>,
+) -> Result<ExecOutput, ExecError> {
     let conn = Arc::clone(connection);
     let command = command.to_owned();
+    let dispatched = Arc::clone(sent);
     // Open the channel, then run the command only if the caller still
     // waits; a channel that arrives late is closed with nothing sent.
     let stream = open_owned(
@@ -1079,7 +1105,11 @@ async fn run_command(
                     sent = channel.exec(command) => Some(sent),
                 };
                 match sent {
-                    Some(Ok(())) => Ok(channel.stream()),
+                    Some(Ok(())) => {
+                        // From here the command may run, whatever comes back.
+                        dispatched.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(channel.stream())
+                    }
                     Some(Err(e)) => {
                         channel.close().await;
                         Err(e)
@@ -1387,4 +1417,7 @@ mod tests;
 mod herdr_scan;
 mod journal_scan;
 mod tmux_scan;
-pub(crate) use tmux_scan::verified_tmux_attach;
+pub(crate) use tmux_scan::{
+    Attach, Guarded, attach_acknowledgement, attach_refusal, check_create_request,
+    verified_tmux_attach,
+};

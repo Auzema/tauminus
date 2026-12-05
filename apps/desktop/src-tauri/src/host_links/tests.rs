@@ -96,7 +96,7 @@ fn sync_removal_retires_the_old_worker_and_stream_before_recreation() {
 }
 
 #[test]
-fn a_disabled_host_refuses_new_shell_and_tmux_opens_before_sign_in() {
+fn a_disabled_host_refuses_new_shell_and_runtime_opens_before_sign_in() {
     let (app, _scratch) = app("disabled-opens");
     let inventory = call(
         &app,
@@ -108,13 +108,15 @@ fn a_disabled_host_refuses_new_shell_and_tmux_opens_before_sign_in() {
     .unwrap();
     let id = inventory["hosts"][0]["id"].as_str().unwrap();
     call(&app, "link_disable", json!({"id": id, "disabled": true})).unwrap();
-    for (kind, command) in [("shell", "host_connect"), ("tmux", "tmux_open")] {
+    for (kind, command) in [("shell", "host_connect"), ("runtime", "runtime_attach")] {
         let attempt = call(&app, "host_open_begin", json!({"hostId": id, "kind": kind})).unwrap();
         let error = call(
             &app,
             command,
             json!({
                 "id": id, "attempt": attempt, "size": {"cols": 80, "rows": 24},
+                "key": {"instance": "tmux:4242:1700000000", "runtimeId": "$0"},
+                "witness": 1_700_000_001,
                 "onTopology": "__CHANNEL__:1", "onPrompt": "__CHANNEL__:2",
                 "onOutput": "__CHANNEL__:3", "onExit": "__CHANNEL__:4"
             }),
@@ -125,37 +127,50 @@ fn a_disabled_host_refuses_new_shell_and_tmux_opens_before_sign_in() {
 }
 
 #[test]
-fn restoring_a_tmux_tab_requires_the_hosts_tabs_setting() {
-    let (app, _scratch) = app("tmux-restore-tabs-off");
+fn a_runtime_attach_with_a_key_that_is_not_one_is_refused_before_it_connects() {
+    let (app, _scratch) = app("runtime-bad-key");
     let inventory = call(
         &app,
         "host_save",
-        json!({
-            "host": {
-                "label": "db", "address": "127.0.0.1",
-                "settings": {"port": 1, "tmux": "work", "tmuxTabs": false}
-            }
-        }),
+        json!({"host": {"label": "db", "address": "127.0.0.1", "settings": {"port": 1}}}),
     )
     .unwrap();
     let id = inventory["hosts"][0]["id"].as_str().unwrap();
     let attempt = call(
         &app,
         "host_open_begin",
-        json!({"hostId": id, "kind": "tmux"}),
+        json!({"hostId": id, "kind": "runtime"}),
     )
     .unwrap();
-    let error = call(
-        &app,
-        "tmux_open",
-        json!({
-            "id": id, "attempt": attempt, "attachExisting": true,
-            "size": {"cols": 80, "rows": 24},
-            "onTopology": "__CHANNEL__:1", "onPrompt": "__CHANNEL__:2"
-        }),
-    )
-    .unwrap_err();
-    assert_eq!(error["code"], "unsupported", "{error}");
+    for (instance, runtime_id, witness) in [
+        ("herdr:core1", "t7", json!(1)),
+        ("tmux:1", "$0", json!(1)),
+        ("tmux:4242:1700000000", "work", json!(1)),
+        ("tmux:4242:1700000000", "$0", json!(-1)),
+        ("tmux:4242:1700000000", "$0", json!(1.5)),
+        (
+            "tmux:4242:1700000000",
+            "$0",
+            json!(9_007_199_254_740_992_u64),
+        ),
+    ] {
+        let error = call(
+            &app,
+            "runtime_attach",
+            json!({
+                "id": id, "attempt": attempt, "size": {"cols": 80, "rows": 24},
+                "key": {"instance": instance, "runtimeId": runtime_id},
+                "witness": witness,
+                "onTopology": "__CHANNEL__:1", "onPrompt": "__CHANNEL__:2",
+                "onOutput": "__CHANNEL__:3", "onExit": "__CHANNEL__:4"
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error["code"], "invalid_argument",
+            "{instance} {runtime_id} {witness}: {error}"
+        );
+    }
 }
 
 struct TrustFixture(String);
@@ -391,7 +406,7 @@ fn saved_source_watches_transport_settings_even_during_admission() {
             .hosts
             .edit(|inventory| {
                 let mut saved = inventory.host(&host).unwrap().clone();
-                saved.settings.tmux_tabs = Some(true);
+                saved.settings.history = Some(false);
                 inventory.put_host(saved)
             })
             .await

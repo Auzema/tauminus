@@ -15,7 +15,8 @@ import { AppShell } from "@/app/shell.ts";
 import {
   type ForwardSpec,
   filesClient,
-  tmuxClient,
+  runtimeClient,
+  migrationNoticeClient,
   forwardsClient,
   historyClient,
   hostsClient,
@@ -86,7 +87,8 @@ const shell = new AppShell({
   files: await filesClient(),
   serial: await serialClient(),
   recordings: await recordingsClient(),
-  tmux: await tmuxClient(),
+  runtime: await runtimeClient(),
+  migrationNotice: await migrationNoticeClient(),
   zmodem: await zmodemClient(),
   snippets: await snippetsClient(
     (host) => shell.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.startup ?? [],

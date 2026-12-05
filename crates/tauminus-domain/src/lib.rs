@@ -43,6 +43,7 @@ mod ssh;
 mod telnet;
 mod terminal;
 mod tmux_control;
+mod tmux_session;
 mod transfer;
 pub mod tree;
 mod trigger;
@@ -110,13 +111,19 @@ pub use snippet::{
 pub use ssh::{
     AuthMethod, AuthOptions, Encoding, Endpoint, EnvError, EnvVar, HostName, IdentityAgent,
     LinkTuning, MAX_ENV, NameError, ProxyCommandError, Route, SessionOptions, SshTarget,
-    TargetError, Tmux, TmuxSession, UserName, env_list, expand_proxy_command,
+    TargetError, UserName, env_list, expand_proxy_command,
 };
 pub use telnet::{TELNET_PORT, TelnetTarget};
 pub use terminal::{TerminalSize, TerminalSizeError};
 pub use tmux_control::{
-    Command as TmuxCommand, ControlError, ControlEvent, ControlParser, MAX_CONTROL_LINE,
-    MAX_REPLY_LINES, PaneCursor, PaneId, TmuxVersion, WindowId, WindowInfo, layout_panes,
+    Command as TmuxCommand, ControlError, ControlEvent, ControlParser, GuardRefusal,
+    MAX_CONTROL_LINE, MAX_NAME_CHARS, MAX_REPLY_LINES, MAX_WINDOWS, PaneCursor, PaneId,
+    TmuxVersion, WindowId, WindowInfo, layout_panes, shown_text,
+};
+pub use tmux_session::{
+    Acted, AttachPath, CreateError, MAX_LISTED_SESSIONS, MAX_PROBE_WINDOWS, MAX_SESSION_NAME,
+    Probe, ProbeError, SessionName, SessionNameError, SessionVerdict, WindowLayout, choose_path,
+    judge, read_action, read_by_token, read_created, read_probe, tmux_session_id, window_layout,
 };
 pub use transfer::{
     DEFAULT_CONCURRENT, DEFAULT_HISTORY, Effect as TransferEffect, Limits as TransferLimits,

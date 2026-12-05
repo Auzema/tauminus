@@ -237,9 +237,7 @@ impl HostBook {
                         .send_modify(|value| *value = value.wrapping_add(1));
                 }
                 if session_watched
-                    && (transport_changed
-                        || before.session(id).ok() != inventory.session(id).ok()
-                        || before.shows_tmux_tabs(id).ok() != inventory.shows_tmux_tabs(id).ok())
+                    && (transport_changed || before.session(id).ok() != inventory.session(id).ok())
                 {
                     revision
                         .session
@@ -438,11 +436,6 @@ impl HostBook {
     /// Whether a host's commands go into the history. O(d).
     pub async fn records_history(&self, id: &HostId) -> Result<bool, HostsError> {
         self.inventory.lock().await.records_history(id)
-    }
-
-    /// Whether a host's tmux windows show as tabs. O(d).
-    pub async fn shows_tmux_tabs(&self, id: &HostId) -> Result<bool, HostsError> {
-        self.inventory.lock().await.shows_tmux_tabs(id)
     }
 
     /// The address a host is saved with now. O(log H).

@@ -3,7 +3,7 @@
 
 import type { Action } from "@/features/keymap/keymap.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
-import type { ImportKind, TmuxClient } from "@/ipc/index.ts";
+import type { ImportKind, RuntimeClient } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
 import type { LegacyDialog } from "./legacy-bridge.ts";
@@ -249,9 +249,9 @@ export function registerCommands(shell: AppShell): void {
 
   const noSplit = () =>
     needTab() ??
-    // A tmux tab shows one pane of its window; a split would show it twice.
-    (w.focusedSpec()?.kind === "tmux"
-      ? "A tmux tab shows one window: open another with New tmux window"
+    // A session's tab shows its windows itself; a split would attach it twice.
+    (w.focusedSpec()?.kind === "runtime" || w.focusedSpec()?.kind === "runtime-new"
+      ? "A tmux tab shows its windows itself: open another with New tmux window"
       : undefined);
   add(
     "pane.splitRight",
@@ -377,31 +377,62 @@ export function registerCommands(shell: AppShell): void {
     () => shell.toggleRecording(),
     () => missing(shell.recordings, "Recording") ?? needTerminal(),
   );
-  const noTmux = () =>
-    missing(shell.tmux, "tmux") ??
-    (shell.focusedTmux() === undefined ? "The focused pane is not a tmux session" : undefined);
-  const tmuxCall = (call: (client: TmuxClient, control: number) => Promise<unknown>) => () => {
-    const control = shell.focusedTmux();
-    if (control === undefined || !shell.tmux) return;
-    call(shell.tmux, control).catch((error: unknown) =>
-      shell.hosts.notify(`tmux: ${messageOf(error)}`),
-    );
-  };
+  const noControl = () =>
+    missing(shell.runtime, "tmux") ??
+    (shell.focusedRuntime()?.kind === "control"
+      ? undefined
+      : "The focused pane is not a tmux session in control mode");
+  const noRuntime = () =>
+    missing(shell.runtime, "tmux") ??
+    (shell.focusedRuntime() === undefined ? "The focused pane is not a tmux session" : undefined);
+  const runtimeCall =
+    (call: (client: RuntimeClient, control: number) => Promise<unknown>) => () => {
+      const focused = shell.focusedRuntime();
+      if (focused?.kind !== "control" || !shell.runtime) return;
+      call(shell.runtime, focused.control).catch((error: unknown) =>
+        shell.hosts.notify(`tmux: ${messageOf(error)}`),
+      );
+    };
   add(
     "tmux.newWindow",
     "New tmux window",
     "Terminal & agents",
     [],
-    tmuxCall((client, control) => client.newWindow(control)),
-    noTmux,
+    runtimeCall((client, control) => client.newWindow(control)),
+    noControl,
   );
   add(
     "tmux.detach",
     "Detach from tmux, leaving its windows running",
     "Terminal & agents",
     [],
-    tmuxCall((client, control) => client.detach(control)),
-    noTmux,
+    () => {
+      const focused = shell.focusedRuntime();
+      if (focused?.kind === "pty") {
+        // tmux's own client ends with its terminal, and the session goes on.
+        const tab = shell.workspace.activeTab;
+        if (tab) shell.workspace.closeTab(tab.id);
+      } else {
+        shell.detachRuntime();
+      }
+    },
+    () => (shell.focusedDetached() ? "This tab is detached already" : noRuntime()),
+  );
+  add(
+    "tmux.fullView",
+    "Open full tmux view, with all the panes of a split window",
+    "Terminal & agents",
+    ["split", "panes"],
+    () => shell.openFullTmuxView(),
+    noControl,
+  );
+  add(
+    "tmux.attachAgain",
+    "Attach this tmux session again",
+    "Terminal & agents",
+    ["reattach"],
+    () => shell.attachRuntimeAgain(),
+    () => (shell.focusedDetached() ? undefined : "This tab is not detached"),
   );
 
   for (const [id, label] of [

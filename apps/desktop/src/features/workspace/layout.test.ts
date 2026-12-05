@@ -10,6 +10,7 @@ import {
   assertValid,
   balanced,
   closePane,
+  dropPane,
   MIN_PANE_HEIGHT,
   MIN_PANE_WIDTH,
   minSpan,
@@ -113,6 +114,46 @@ describe("closePane", () => {
   it("leaves the tree unchanged for an unknown pane", () => {
     const root = build([["p1", "row"]]);
     expect(closePane(root, "nope")).toBe(root);
+  });
+});
+
+describe("dropPane", () => {
+  it("keeps the shares of the others in proportion, where closePane gives the space to one", () => {
+    const root = build([
+      ["p1", "row"],
+      ["p2", "row"],
+    ]); // sizes 50, 25, 25
+    const dropped = dropPane(root, "p1");
+    expect(paneIds(dropped!)).toEqual(["p2", "p3"]);
+    expect(dropped?.kind === "split" && dropped.sizes).toEqual([50, 50]);
+    const uneven = resizeSplit(root, "s1", [10, 20, 70]);
+    const kept = dropPane(uneven, "p1");
+    const sizes = kept?.kind === "split" ? kept.sizes : [];
+    // 20:70 as before, summing to 100.
+    expect(sizes.reduce((a, b) => a + b, 0)).toBeCloseTo(100, 6);
+    expect((sizes[0] ?? 0) / (sizes[1] ?? 1)).toBeCloseTo(20 / 70, 6);
+    expect(closePane(uneven, "p1")?.kind === "split" && closePane(uneven, "p1")).not.toEqual(kept);
+  });
+
+  it("collapses a split left with one child, and returns null for the last pane", () => {
+    const root = build([["p1", "row"]]);
+    expect(dropPane(root, "p2")).toEqual(pane("p1"));
+    expect(dropPane(pane("a"), "a")).toBeNull();
+  });
+
+  it("changes nothing when the pane is not there", () => {
+    const root = build([["p1", "row"]]);
+    expect(dropPane(root, "zzz")).toBe(root);
+  });
+
+  it("drops a pane of a nested split and leaves the rest of the tree as it was", () => {
+    const root = build([
+      ["p1", "row"],
+      ["p2", "column"],
+    ]);
+    const dropped = dropPane(root, "p3");
+    expect(paneIds(dropped!)).toEqual(["p1", "p2"]);
+    assertValid(dropped!);
   });
 });
 

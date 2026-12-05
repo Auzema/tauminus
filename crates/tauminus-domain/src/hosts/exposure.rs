@@ -92,8 +92,6 @@ fn settings_lines(out: &mut Vec<Exposed>, level: usize, place: &str, settings: &
         identity,
         history,
         encoding,
-        tmux,
-        tmux_tabs,
         triggers,
     } = settings;
     let mut push = |field, value: String| {
@@ -123,9 +121,7 @@ fn settings_lines(out: &mut Vec<Exposed>, level: usize, place: &str, settings: &
         forward_agent,
         identity,
         history,
-        encoding,
-        tmux,
-        tmux_tabs
+        encoding
     );
     if *guard != super::GuardSettings::default() {
         push("guard", format!("{guard:?}"));

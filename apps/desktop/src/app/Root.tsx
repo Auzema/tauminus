@@ -18,10 +18,12 @@ import { isProd, messageOf } from "@/features/hosts/hosts-store.ts";
 import { type Action, displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
 import { FirstLaunchHint } from "@/features/start/FirstLaunchHint.tsx";
+import { MigrationBanner } from "./MigrationBanner.tsx";
 import { StartScreen as Start } from "@/features/start/StartScreen.tsx";
 import { Rail } from "@/features/sidebar/Rail.tsx";
 import type { PaneId } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
+import { SplitBanner, WindowBar } from "@/features/workspace/WindowBar.tsx";
 import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
 import { TabStrip } from "@/features/workspace/TabStrip.tsx";
 import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
@@ -226,7 +228,12 @@ export function Root({
           sidebar: chord("hosts.toggle"),
           palette: chord("palette.open"),
         }}
-        banner={shell.updates && <UpdateBanner store={shell.updates} />}
+        banner={
+          <>
+            {shell.migration && <MigrationBanner store={shell.migration} />}
+            {shell.updates && <UpdateBanner store={shell.updates} />}
+          </>
+        }
         cover={startOpen ? <Start shell={shell} /> : undefined}
         sidebar={<HostSidebar shell={shell} />}
         rail={
@@ -256,23 +263,29 @@ export function Root({
             {/* Under an open file the sessions keep running, out of reach of focus. */}
             <div className="contents" inert={editing}>
               {active ? (
-                <PaneTree
-                  key={active.id}
-                  workspace={workspace}
-                  broadcast={shell.broadcast}
-                  tab={active}
-                  maximized={maximized === active.id}
-                  onRestore={() => shell.toggleMaximize(active.id)}
-                  onSpace={shell.setWorkArea}
-                  projectOf={projectOf}
-                  onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
-                  {...(shell.sync
-                    ? {
-                        onReview: (retry: () => void, host: string | undefined) =>
-                          shell.reviewSyncThen(retry, host),
-                      }
-                    : {})}
-                />
+                <div className="flex h-full min-h-0 flex-col">
+                  <SplitBanner shell={shell} tabId={active.id} />
+                  <WindowBar shell={shell} tabId={active.id} />
+                  <div className="min-h-0 flex-1">
+                    <PaneTree
+                      key={active.id}
+                      workspace={workspace}
+                      broadcast={shell.broadcast}
+                      tab={active}
+                      maximized={maximized === active.id}
+                      onRestore={() => shell.toggleMaximize(active.id)}
+                      onSpace={shell.setWorkArea}
+                      projectOf={projectOf}
+                      onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
+                      {...(shell.sync
+                        ? {
+                            onReview: (retry: () => void, host: string | undefined) =>
+                              shell.reviewSyncThen(retry, host),
+                          }
+                        : {})}
+                    />
+                  </div>
+                </div>
               ) : picked ? (
                 <ProjectEmpty
                   message={`No open tabs in ${picked.name}`}

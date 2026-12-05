@@ -72,7 +72,7 @@ async function show(overrides: Partial<HostTreeProps> = {}) {
         projects={PROJECTS}
         tabs={TABS}
         tree={tree}
-        tmuxTabs={new Set(["t2"])}
+        sessionTabs={new Set(["t2"])}
         activeTab="t1"
         selectedProject="home"
         localOs="Linux"
@@ -129,8 +129,6 @@ function savedView(label: string, address: string, user: string): HostView {
     forwards: [],
     startup: [],
     protocol: "ssh",
-    joinsTmux: false,
-    tmuxTabs: false,
   };
 }
 
@@ -387,7 +385,7 @@ describe("HostTree", () => {
       { id: "t4", host: "web", project: "api" },
     ];
     // api holds three tabs, one of them a tmux tab, and a Herdr mark.
-    await show({ tabs, tmuxTabs: new Set(["t4"]) });
+    await show({ tabs, sessionTabs: new Set(["t4"]) });
     expectNameOnly();
     await page.getByRole("button", { name: "Show tabs in api" }).click();
     expect(names()).toContain("title t4");

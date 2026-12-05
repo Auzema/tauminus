@@ -263,3 +263,57 @@ fn seventeen_panes_in_a_tab_and_sixty_five_in_a_workspace_are_refused() {
         })
     );
 }
+
+fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
+    PaneTree::Pane(PaneLaunch::Session {
+        host: "web".into(),
+        instance: instance.into(),
+        runtime_id: id.into(),
+        witness,
+        detached: false,
+    })
+}
+
+#[test]
+fn a_session_pane_keeps_a_key_the_runtime_would_accept() {
+    for (instance, id, witness) in [
+        ("tmux:4242:1700000000", "$0", 0),
+        ("tmux:1:1", "$12", MAX_WITNESS),
+        ("herdr:core-1", "t7", 1),
+    ] {
+        let tree = session(instance, id, witness);
+        assert_eq!(tree.clone().check().unwrap(), tree, "{instance} {id}");
+        assert_eq!(tree.launches()[0].host(), Some("web"));
+    }
+}
+
+#[test]
+fn a_session_pane_with_a_key_nothing_would_write_is_refused() {
+    for (instance, id, witness) in [
+        ("", "$0", 1),
+        ("tmux:4242", "$0", 1),
+        ("tmux:04242:1", "$0", 1),
+        ("tmux:+1:1", "$0", 1),
+        ("tmux:1:1:1", "$0", 1),
+        ("screen:1:1", "$0", 1),
+        ("tmux:4242:1700000000", "", 1),
+        ("tmux:4242:1700000000", "$ 0", 1),
+        ("tmux:4242:1700000000", "$0\n", 1),
+        ("tmux:4242:1700000000", "$0", MAX_WITNESS + 1),
+        ("tmux:4242:1700000000", "$0", u64::MAX),
+    ] {
+        assert!(
+            session(instance, id, witness).check().is_err(),
+            "{instance:?} {id:?} {witness}"
+        );
+    }
+    let long = "x".repeat(MAX_ID_BYTES + 1);
+    let pane = PaneTree::Pane(PaneLaunch::Session {
+        host: long,
+        instance: "tmux:1:1".into(),
+        runtime_id: "$0".into(),
+        witness: 1,
+        detached: false,
+    });
+    assert!(pane.check().is_err());
+}

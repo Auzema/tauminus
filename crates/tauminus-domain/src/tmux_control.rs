@@ -24,6 +24,21 @@ pub(crate) const MAX_REPLY_BYTES: usize = 8 << 20;
 /// on longer ones.
 const MAX_COMMAND_LINE: usize = 1000;
 
+/// Most characters of a window name or a reason the host gives that are kept.
+pub const MAX_NAME_CHARS: usize = 256;
+/// Most windows one control client tracks; more are counted, not kept.
+pub const MAX_WINDOWS: usize = 256;
+
+/// Text the host wrote, as it may be shown: control characters and those that
+/// reorder or hide the text around them out, at most `max` characters. O(n).
+#[must_use]
+pub fn shown_text(text: &str, max: usize) -> String {
+    text.chars()
+        .filter(|&c| !c.is_control() && !crate::history::invisible(c))
+        .take(max)
+        .collect()
+}
+
 /// A tmux pane, `%N`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PaneId(pub u32);
@@ -228,7 +243,7 @@ impl ControlParser {
                 let (window, name) = args.split_once(' ').unwrap_or((args, ""));
                 Some(ControlEvent::WindowRenamed {
                     window: window_id(window)?,
-                    name: name.to_owned(),
+                    name: shown_text(name, MAX_NAME_CHARS),
                 })
             }
             "%layout-change" => {
@@ -242,11 +257,11 @@ impl ControlParser {
             "%session-changed" => {
                 let (_, name) = args.split_once(' ')?;
                 Some(ControlEvent::SessionChanged {
-                    name: name.to_owned(),
+                    name: shown_text(name, MAX_NAME_CHARS),
                 })
             }
             "%exit" => Some(ControlEvent::Exit {
-                reason: (!args.is_empty()).then(|| args.to_owned()),
+                reason: (!args.is_empty()).then(|| shown_text(args, MAX_NAME_CHARS)),
             }),
             // The rest (%sessions-changed, %pane-mode-changed, ...) and any
             // line outside a reply that is not a notification.
@@ -372,7 +387,7 @@ impl WindowInfo {
             window,
             pane,
             panes,
-            name: parts.next().unwrap_or("").to_owned(),
+            name: shown_text(parts.next().unwrap_or(""), MAX_NAME_CHARS),
         })
     }
 }
@@ -430,6 +445,14 @@ pub enum Command {
     Version,
     /// Each window: `@W %P PANES NAME`.
     ListWindows,
+    /// Only `window`, in the same form: empty when it is gone.
+    ListWindow {
+        window: WindowId,
+    },
+    /// The id of each pane of `window`, one per line.
+    ListPanes {
+        window: WindowId,
+    },
     /// The pane's screen and up to `history` lines above it, with colours.
     Capture {
         pane: PaneId,
@@ -473,18 +496,76 @@ pub enum Command {
         window: WindowId,
     },
     Detach,
+    /// `command`, which targets `pane`, run only if tmux finds `pane` in
+    /// `window` at the moment it executes it: the check and the command are
+    /// consecutive items of one queue, so no other client acts between them.
+    /// Otherwise tmux prints the refusal (see [`GuardRefusal`]) in place of the
+    /// command's reply, once for each reply the command would have made.
+    /// `attach` is the id of the attach that decided on it.
+    Guarded {
+        window: WindowId,
+        pane: PaneId,
+        attach: u64,
+        command: Box<Command>,
+    },
+}
+
+/// What tmux prints, in place of a guarded command's reply, when the pane is
+/// not in the window the command was decided for.
+const GUARD_REFUSED: &str = "tauminus-guard-refused";
+
+/// The refusal of a guarded command: the attach that sent it, and the binding
+/// it expected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuardRefusal {
+    pub attach: u64,
+    pub pane: PaneId,
+    pub window: WindowId,
+}
+
+impl GuardRefusal {
+    /// The refusal a reply line is, if it is one.
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split(' ');
+        if words.next()? != GUARD_REFUSED {
+            return None;
+        }
+        let attach = words.next()?.parse().ok()?;
+        let pane = words.next()?.strip_prefix('%')?.parse().ok()?;
+        let window = words.next()?.strip_prefix('@')?.parse().ok()?;
+        if words.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            attach,
+            pane: PaneId(pane),
+            window: WindowId(window),
+        })
+    }
 }
 
 impl Command {
     /// The command as lines for tmux, each ending in `\n`. Keys longer than
     /// one line goes as several commands, so several replies.
     pub fn encode(&self) -> Vec<String> {
+        self.encode_within(0)
+    }
+
+    /// [`Command::encode`] for a command that goes inside a wrapper of
+    /// `overhead` bytes, so that no line is longer than one line may be.
+    fn encode_within(&self, overhead: usize) -> Vec<String> {
         match self {
             Self::Version => vec!["display-message -p '#{version}'\n".to_owned()],
             Self::ListWindows => vec![
                 "list-windows -F '#{window_id} #{pane_id} #{window_panes} #{window_name}'\n"
                     .to_owned(),
             ],
+            Self::ListWindow { window } => vec![format!(
+                "list-windows -f '#{{==:#{{window_id}},{window}}}' -F '#{{window_id}} #{{pane_id}} #{{window_panes}} #{{window_name}}'\n"
+            )],
+            Self::ListPanes { window } => {
+                vec![format!("list-panes -t {window} -F '#{{pane_id}}'\n")]
+            }
             // Rows as they are, not joined: the screen is drawn again row
             // by row, and the cursor lands where it was.
             Self::Capture { pane, history } => {
@@ -499,7 +580,7 @@ impl Command {
             }
             Self::Keys { pane, bytes } => {
                 let head = format!("send-keys -H -t {pane}");
-                let per_line = (MAX_COMMAND_LINE - head.len() - 1) / 3;
+                let per_line = (MAX_COMMAND_LINE - overhead - head.len() - 1) / 3;
                 bytes
                     .chunks(per_line.max(1))
                     .map(|chunk| {
@@ -521,6 +602,33 @@ impl Command {
             Self::NewWindow => vec!["new-window\n".to_owned()],
             Self::KillWindow { window } => vec![format!("kill-window -t {window}\n")],
             Self::Detach => vec!["detach-client\n".to_owned()],
+            Self::Guarded {
+                window,
+                pane,
+                attach,
+                command,
+            } => {
+                let refused =
+                    format!("display-message -p '{GUARD_REFUSED} {attach} {pane} {window}'");
+                let wrap = |inner: &str, replies: usize| {
+                    let refusals = vec![refused.as_str(); replies].join(" ; ");
+                    format!(
+                        "if-shell -F -t {pane} '#{{==:#{{window_id}},{window}}}' \"{inner}\" \"{refusals}\"\n"
+                    )
+                };
+                // What the wrapper adds to a line of one reply.
+                let added = wrap("", 1).len() - 1;
+                command
+                    .encode_within(overhead + added)
+                    .into_iter()
+                    .map(|line| {
+                        let inner = line.trim_end_matches('\n');
+                        debug_assert!(!inner.contains(['"', '\\', '$']), "{inner}");
+                        // A command line `a ; b` has a reply for each.
+                        wrap(inner, inner.matches(" ; ").count() + 1)
+                    })
+                    .collect()
+            }
         }
     }
 }

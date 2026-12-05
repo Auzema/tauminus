@@ -39,6 +39,7 @@ macro_rules! state_store_contract_tests {
             pane_trees_round_trip,
             layouts_round_trip,
             settings_round_trip,
+            swap_setting_writes_only_over_the_value_it_expects,
             make_durable_returns_after_earlier_writes,
             sessions_round_trip,
             seen_marks_never_decrease,
@@ -637,6 +638,54 @@ pub async fn layouts_round_trip(store: Arc<dyn StateStore>) {
         store.layout(DeviceClass::Phone).await.unwrap().as_deref(),
         Some("{\"sheet\":1}")
     );
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn swap_setting_writes_only_over_the_value_it_expects(store: Arc<dyn StateStore>) {
+    let id = |s: &str| s.to_owned();
+    // Absent: only an expectation of absence writes.
+    assert!(
+        !store
+            .swap_setting(id("k"), Some(id("a")), id("b"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.setting(id("k")).await.unwrap(), None);
+    assert!(store.swap_setting(id("k"), None, id("a")).await.unwrap());
+    assert!(!store.swap_setting(id("k"), None, id("x")).await.unwrap());
+    // Present: the exact text it holds.
+    assert!(
+        !store
+            .swap_setting(id("k"), Some(id("other")), id("x"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.setting(id("k")).await.unwrap().as_deref(), Some("a"));
+    assert!(
+        store
+            .swap_setting(id("k"), Some(id("a")), id("b"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.setting(id("k")).await.unwrap().as_deref(), Some("b"));
+    // Racing writers of the same expectation: exactly one wins.
+    let racers: Vec<_> = (0..8)
+        .map(|n| {
+            let store = Arc::clone(&store);
+            tokio::spawn(async move {
+                store
+                    .swap_setting("k".to_owned(), Some("b".to_owned()), format!("w{n}"))
+                    .await
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut wins = 0;
+    for racer in racers {
+        wins += usize::from(racer.await.unwrap());
+    }
+    assert_eq!(wins, 1);
 }
 
 /// # Panics

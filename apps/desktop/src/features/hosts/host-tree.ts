@@ -190,7 +190,7 @@ export function unlistedHosts(saved: ReadonlySet<string>, tabs: readonly TabRef[
 
 export interface TreeOptions {
   /** Tabs that hold a tmux pane. */
-  readonly tmuxTabs?: ReadonlySet<string>;
+  readonly sessionTabs?: ReadonlySet<string>;
   /**
    * Whether a host with no project shows Add project. Off while the
    * projects are not in, since a host's projects are then unknown.
@@ -210,7 +210,7 @@ export function treeRows(
   hosts: readonly HostNode[],
   index: TreeIndex,
   isOpen: (key: NodeKey) => boolean,
-  { tmuxTabs = NONE, addProject = true }: TreeOptions = {},
+  { sessionTabs = NONE, addProject = true }: TreeOptions = {},
 ): Row[] {
   const rows: Row[] = [];
   hosts.forEach((host, h) => {
@@ -288,7 +288,7 @@ export function treeRows(
         host,
         project,
         open: projectOpen,
-        tmux: tabs.some((tab) => tmuxTabs.has(tab.id)),
+        tmux: tabs.some((tab) => sessionTabs.has(tab.id)),
       });
       if (!projectOpen) continue;
       if (tabs.length === 0) {

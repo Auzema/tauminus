@@ -111,50 +111,6 @@ async fn project_shell_starts_in_its_saved_folder() {
 }
 
 #[tokio::test]
-async fn tmux_session_takes_precedence_over_a_project_folder() {
-    let Some(sshd_bin) = sshd_binary() else {
-        return;
-    };
-    let Some(tmux) = which("tmux") else {
-        assert!(
-            std::env::var_os("CI").is_none() || !cfg!(target_os = "linux"),
-            "CI needs tmux"
-        );
-        return;
-    };
-    let client = Client::new("");
-    let key = client.user_key("id", "");
-    let sockets = client.scratch.path("tmux");
-    std::fs::create_dir(&sockets).unwrap();
-    let sshd = Sshd::start(
-        &sshd_bin,
-        &[&client.scratch.path("id.pub")],
-        None,
-        SshdOptions {
-            extra: vec![format!(
-                "SetEnv PATH={}:/usr/bin:/bin TMUX_TMPDIR={}",
-                tmux.parent().unwrap().display(),
-                sockets.display(),
-            )],
-            ..SshdOptions::default()
-        },
-    );
-    let mut target = target(sshd.endpoint(), vec![], Route::Direct, key_auth(&[key]));
-    let folder = client.scratch.path("missing project");
-    target.session.folder = Some(HostPath::parse_stored(folder.to_str().unwrap()).unwrap());
-    target.session.tmux = Some(tauminus_domain::TmuxSession::parse("proj").unwrap());
-
-    let mut stream = client
-        .connector
-        .connect(&target, SIZE(), prompter(&ScriptedPrompter::trust()))
-        .await
-        .unwrap();
-    output_until(&mut stream, "[proj]").await;
-    let (output, code) = run_shell(&mut stream, "exit\r").await;
-    assert_eq!(code, Some(0), "{output}");
-}
-
-#[tokio::test]
 async fn key_login_asks_about_the_host_once_then_remembers_it() {
     let Some(sshd_bin) = sshd_binary() else {
         return;
@@ -1725,7 +1681,10 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
         tauminus_domain::EnvVar::parse("TMUX_TMPDIR", &sockets.display().to_string()).unwrap(),
     ])
     .unwrap();
-    target.session.tmux = Some(tauminus_domain::TmuxSession::parse("work").unwrap());
+    // The test's own session on its own server: the shell channel runs tmux, so
+    // the session outlives the link, and the second connect finds it as left.
+    target.session.command =
+        Some("exec \"$SHELL\" -lc 'exec tmux -u new-session -A -s work'".to_owned());
 
     let connection = client
         .connector
@@ -1906,6 +1865,9 @@ async fn unread_output_does_not_lose_a_live_shell() {
 struct PrivateTmux {
     program: std::path::PathBuf,
     sockets: std::path::PathBuf,
+    /// Where a command run by a hostile folder name would write. It lives in
+    /// the fixture directory of this run, never in the real home.
+    marker: std::path::PathBuf,
 }
 impl PrivateTmux {
     fn command(&self) -> std::process::Command {
@@ -1914,8 +1876,49 @@ impl PrivateTmux {
             .args(["-f", "/dev/null", "-L", "default"])
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
-            .env("TMUX_TMPDIR", &self.sockets);
+            .env("TMUX_TMPDIR", &self.sockets)
+            .env("TAUMINUS_MARKER", &self.marker);
         command
+    }
+
+    /// A tmux client on a terminal of its own, which `script` provides, kept
+    /// open until the child is killed. `None` without `script`.
+    fn terminal_client(&self, args: &[&str]) -> Option<std::process::Child> {
+        let mut inner = format!("{} -f /dev/null -L default", self.program.display());
+        for arg in args {
+            inner.push(' ');
+            inner.push_str(arg);
+        }
+        std::process::Command::new("script")
+            .args(["-qec", &inner, "/dev/null"])
+            .env_remove("TMUX")
+            .env("TMUX_TMPDIR", &self.sockets)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+    }
+
+    /// Ends this test's own server; the client may report that it exited.
+    async fn kill(&self) {
+        let _ = tokio::process::Command::from(self.command())
+            .arg("kill-server")
+            .output()
+            .await;
+        // The server leaves after the command returns: wait until a listing
+        // finds none, or the next command meets the dying one.
+        for _ in 0..100 {
+            let listing = tokio::process::Command::from(self.command())
+                .arg("list-sessions")
+                .output()
+                .await
+                .unwrap();
+            if !listing.status.success() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn run(&self, args: &[&str]) {
@@ -1937,33 +1940,540 @@ impl Drop for PrivateTmux {
     }
 }
 
-#[tokio::test]
-async fn explicit_tmux_restore_attaches_only_the_configured_existing_session() {
-    use tauminus_app::ports::{BoxFuture, SinkClosed};
-    use tauminus_app::{
-        Connections, LiveKey, Login, LoginSource, SessionConfig, SessionManager, SshHosts,
-        TmuxError, TmuxSessions, TopologyEvent, TopologySink,
+/// Collects what a PTY session streams.
+#[derive(Clone, Default)]
+struct Collect(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl tauminus_app::ports::OutputSink for Collect {
+    fn send_output(&self, batch: Vec<u8>) -> Result<(), tauminus_app::ports::SinkClosed> {
+        self.0.lock().unwrap().extend(batch);
+        Ok(())
+    }
+
+    fn send_exit(&self, _code: Option<u32>) {}
+}
+
+impl Collect {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+struct NoBackground;
+
+impl tauminus_app::LoginSource for NoBackground {
+    fn login<'a>(
+        &'a self,
+        _: &'a tauminus_domain::HostId,
+    ) -> tauminus_app::ports::BoxFuture<'a, Result<tauminus_app::Login, String>> {
+        Box::pin(async { Err("the verification must use the private lease".into()) })
+    }
+
+    fn live_key<'a>(
+        &'a self,
+        _: &'a tauminus_domain::HostId,
+    ) -> tauminus_app::ports::BoxFuture<'a, Result<tauminus_app::LiveKey, String>> {
+        Box::pin(async { Err("the verification must use the private lease".into()) })
+    }
+}
+
+/// The topology events a control client reported, for the test to read.
+#[derive(Clone, Default)]
+struct Events(Arc<std::sync::Mutex<Vec<tauminus_app::TopologyEvent>>>);
+
+impl Events {
+    fn seen(&self) -> Vec<tauminus_app::TopologyEvent> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl tauminus_app::TopologySink for Events {
+    fn send(
+        &self,
+        event: tauminus_app::TopologyEvent,
+    ) -> Result<(), tauminus_app::ports::SinkClosed> {
+        self.0.lock().unwrap().push(event);
+        Ok(())
+    }
+}
+
+struct NoTopology;
+
+impl tauminus_app::TopologySink for NoTopology {
+    fn send(&self, _: tauminus_app::TopologyEvent) -> Result<(), tauminus_app::ports::SinkClosed> {
+        Ok(())
+    }
+}
+
+/// A real sshd, a real tmux on a socket of its own, and the app's session
+/// use cases over them.
+struct AttachRig {
+    isolated: PrivateTmux,
+    host: tauminus_domain::HostId,
+    login: tauminus_app::Login,
+    connections: Arc<tauminus_app::Connections>,
+    access: tauminus_app::SshHosts,
+    sessions: Arc<tauminus_app::SessionManager>,
+    tmux: tauminus_app::TmuxSessions,
+    scratch: std::path::PathBuf,
+    _sshd: Sshd,
+    _client: Client,
+}
+
+impl AttachRig {
+    fn new(sshd_bin: &std::path::Path, program: &std::path::Path) -> Self {
+        let client = Client::new("");
+        let scratch = client.scratch.path("hostile-folders");
+        std::fs::create_dir(&scratch).unwrap();
+        let sockets = client.scratch.path("tmux-attach");
+        std::fs::create_dir(&sockets).unwrap();
+        let isolated = PrivateTmux {
+            program: program.to_path_buf(),
+            sockets,
+            marker: scratch.join("escape-marker"),
+        };
+        let key_file = client.user_key("id", "");
+        let sshd = Sshd::start(
+            sshd_bin,
+            &[&client.scratch.path("id.pub")],
+            None,
+            SshdOptions {
+                extra: vec![format!(
+                    "SetEnv PATH={}:/usr/bin:/bin TMUX_TMPDIR={} TAUMINUS_MARKER={}",
+                    program.parent().unwrap().display(),
+                    isolated.sockets.display(),
+                    isolated.marker.display()
+                )],
+                ..SshdOptions::default()
+            },
+        );
+        let target = target(
+            sshd.endpoint(),
+            vec![],
+            Route::Direct,
+            key_auth(&[key_file]),
+        );
+        let host = tauminus_domain::HostId::parse("attach-host").unwrap();
+        let login = tauminus_app::Login::new(host.clone(), target, None, Arc::default());
+        let connector = client.connector.clone();
+        let connections = Arc::new(tauminus_app::Connections::new(Arc::new(connector)));
+        let sessions = Arc::new(tauminus_app::SessionManager::new(
+            tauminus_app::SessionConfig::default(),
+        ));
+        Self {
+            access: tauminus_app::SshHosts::new(Arc::new(NoBackground), Arc::clone(&connections)),
+            tmux: tauminus_app::TmuxSessions::new(Arc::clone(&sessions)),
+            isolated,
+            host,
+            login,
+            connections,
+            sessions,
+            scratch,
+            _sshd: sshd,
+            _client: client,
+        }
+    }
+
+    /// The key and witness of the session named `name`, as the host lists it.
+    async fn identity(&self, name: &str) -> Option<(tauminus_domain::SessionKey, u64)> {
+        use tauminus_domain::{HostRef, RuntimeId, RuntimeInstance, SessionKey};
+        let output = tokio::process::Command::from(self.isolated.command())
+            .args([
+                "list-sessions",
+                "-F",
+                "#{pid} #{start_time} #{session_id} #{session_created} #{session_name}",
+            ])
+            .output()
+            .await
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let line = text.lines().find(|l| l.ends_with(&format!(" {name}")))?;
+        let mut f = line.split(' ');
+        let (pid, start) = (f.next()?, f.next()?);
+        let (id, created) = (f.next()?, f.next()?);
+        Some((
+            SessionKey::new(
+                HostRef::Saved(self.host.clone()),
+                RuntimeInstance::tmux(pid.parse().ok()?, start.parse().ok()?),
+                RuntimeId::parse(id).ok()?,
+            ),
+            created.parse().ok()?,
+        ))
+    }
+
+    /// The names of the sessions the host holds, in one line.
+    async fn names(&self) -> String {
+        let output = tokio::process::Command::from(self.isolated.command())
+            .args(["list-sessions", "-F", "#{session_name}"])
+            .output()
+            .await
+            .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .replace('\n', " ")
+            .trim()
+            .to_owned()
+    }
+
+    async fn attach_events(
+        &self,
+        key: &tauminus_domain::SessionKey,
+        witness: u64,
+        events: Events,
+    ) -> Result<tauminus_app::Attached, tauminus_app::TmuxError> {
+        self.tmux
+            .attach(
+                self.connections.reserve_dial(&self.host).await.unwrap(),
+                &self.login,
+                tauminus_app::AttachRequest {
+                    key: key.clone(),
+                    witness: Some(witness),
+                    size: SIZE(),
+                },
+                prompter(&ScriptedPrompter::trust()),
+                events,
+                Collect::default(),
+                &self.access,
+            )
+            .await
+    }
+
+    async fn attach(
+        &self,
+        key: &tauminus_domain::SessionKey,
+        witness: u64,
+        sink: Collect,
+    ) -> Result<tauminus_app::Attached, tauminus_app::TmuxError> {
+        self.tmux
+            .attach(
+                self.connections.reserve_dial(&self.host).await.unwrap(),
+                &self.login,
+                tauminus_app::AttachRequest {
+                    key: key.clone(),
+                    witness: Some(witness),
+                    size: SIZE(),
+                },
+                prompter(&ScriptedPrompter::trust()),
+                NoTopology,
+                sink,
+                &self.access,
+            )
+            .await
+    }
+
+    async fn rename(
+        &self,
+        key: &tauminus_domain::SessionKey,
+        witness: u64,
+        name: &str,
+    ) -> Result<(), tauminus_app::TmuxError> {
+        self.tmux
+            .rename(
+                self.connections.reserve_dial(&self.host).await.unwrap(),
+                &self.login,
+                key,
+                witness,
+                tauminus_domain::SessionName::parse(name).unwrap(),
+                prompter(&ScriptedPrompter::trust()),
+                &self.access,
+            )
+            .await
+    }
+
+    async fn end(
+        &self,
+        key: &tauminus_domain::SessionKey,
+        witness: u64,
+    ) -> Result<tauminus_app::EndOutcome, tauminus_app::TmuxError> {
+        self.tmux
+            .end(
+                self.connections.reserve_dial(&self.host).await.unwrap(),
+                &self.login,
+                key,
+                witness,
+                prompter(&ScriptedPrompter::trust()),
+                &self.access,
+            )
+            .await
+    }
+
+    async fn create(
+        &self,
+        name: &str,
+        folder: &str,
+    ) -> Result<tauminus_app::Attached, tauminus_app::TmuxError> {
+        // One token per create: the same name is the same create.
+        let token = format!(
+            "{:032x}",
+            name.bytes()
+                .fold(0xcbf2_9ce4_8422_2325_u128, |h, b| (h ^ u128::from(b))
+                    .wrapping_mul(0x0100_0000_01b3))
+        );
+        self.create_with(name, folder, &token).await
+    }
+
+    async fn create_with(
+        &self,
+        name: &str,
+        folder: &str,
+        token: &str,
+    ) -> Result<tauminus_app::Attached, tauminus_app::TmuxError> {
+        self.tmux
+            .create(
+                self.connections.reserve_dial(&self.host).await.unwrap(),
+                &self.login,
+                &tauminus_domain::SessionName::parse(name).unwrap(),
+                Some(folder),
+                token,
+                SIZE(),
+                prompter(&ScriptedPrompter::trust()),
+                NoTopology,
+                Collect::default(),
+                &self.access,
+                &tauminus_app::CreateProgress::default(),
+            )
+            .await
+    }
+
+    /// Starts a detached session on the private server.
+    async fn start(&self, name: &str) {
+        self.isolated
+            .run(&[
+                "new-session",
+                "-d",
+                "-s",
+                name,
+                "-n",
+                "editor",
+                "-x",
+                "100",
+                "-y",
+                "30",
+            ])
+            .await;
+    }
+}
+
+/// With no server, a saved key cannot attach and nothing is created.
+async fn phase_no_server(rig: &AttachRig) {
+    use tauminus_app::{Change, TmuxError};
+    rig.start("probe").await;
+    let (ghost, _) = rig.identity("probe").await.unwrap();
+    rig.isolated.kill().await;
+    let refused = rig.attach(&ghost, 1, Collect::default()).await;
+    assert!(
+        matches!(refused, Err(TmuxError::Changed(Change::NotRunning))),
+        "{refused:?}"
+    );
+    assert_eq!(rig.names().await, "");
+}
+
+/// Control mode for one-pane windows, an open key held, tmux's own client
+/// for a split window.
+async fn phase_paths(rig: &AttachRig) -> (tauminus_domain::SessionKey, u64) {
+    use tauminus_app::{AttachedHow, TmuxError};
+    rig.start("work").await;
+    rig.isolated
+        .run(&["new-window", "-t", "work:", "-n", "logs"])
+        .await;
+    let (key, witness) = rig.identity("work").await.unwrap();
+    let opened = rig.attach(&key, witness, Collect::default()).await.unwrap();
+    let AttachedHow::Control(control) = &opened.how else {
+        panic!("{opened:?}");
     };
-    use tauminus_domain::{HostId, TmuxSession};
+    let window_names: Vec<_> = control.windows.iter().map(|w| w.name.as_str()).collect();
+    assert_eq!(window_names, ["editor", "logs"]);
+    // The key is held: a second attach opens no second client.
+    let again = rig.attach(&key, witness, Collect::default()).await;
+    assert!(matches!(again, Err(TmuxError::AlreadyOpen)), "{again:?}");
+    rig.tmux.detach(control.control).unwrap();
 
-    struct NoBackground;
-    impl LoginSource for NoBackground {
-        fn login<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
-            Box::pin(async { Err("the verification must use the private lease".into()) })
-        }
-
-        fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
-            Box::pin(async { Err("the verification must use the private lease".into()) })
+    // A split window attaches with tmux's own client, which keeps its layout.
+    rig.isolated.run(&["split-window", "-t", "work:logs"]).await;
+    let sink = Collect::default();
+    let mut pty = None;
+    for _ in 0..50 {
+        match rig.attach(&key, witness, sink.clone()).await {
+            Ok(attached) => {
+                pty = Some(attached);
+                break;
+            }
+            // The control client is still detaching.
+            Err(TmuxError::AlreadyOpen) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(other) => panic!("{other:?}"),
         }
     }
+    let pty = pty.expect("the split session attaches");
+    let AttachedHow::Pty(session) = pty.how else {
+        panic!("a split window must use tmux's own client: {pty:?}");
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !sink.text().contains("[work]") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("tmux drew its own status line");
+    rig.sessions.close(session).unwrap();
+    (key, witness)
+}
 
-    struct NoTopology;
-    impl TopologySink for NoTopology {
-        fn send(&self, _: TopologyEvent) -> Result<(), SinkClosed> {
-            Ok(())
+/// A restart that gave `$0` to a stranger: the old key attaches, renames and
+/// ends nothing, and the stranger's own key does act.
+async fn phase_restart(rig: &AttachRig, key: &tauminus_domain::SessionKey, witness: u64) {
+    use tauminus_app::{Change, EndOutcome, TmuxError};
+    rig.rename(key, witness, "renamed").await.unwrap();
+    assert_eq!(rig.names().await, "renamed");
+    rig.isolated.kill().await;
+    rig.start("stranger").await;
+    let stale = rig.attach(key, witness, Collect::default()).await;
+    assert!(
+        matches!(stale, Err(TmuxError::Changed(Change::InstanceChanged))),
+        "{stale:?}"
+    );
+    let renamed = rig.rename(key, witness, "hijacked").await;
+    assert!(
+        matches!(renamed, Err(TmuxError::Changed(Change::Mismatch))),
+        "{renamed:?}"
+    );
+    let ended = rig.end(key, witness).await;
+    assert!(
+        matches!(ended, Err(TmuxError::Changed(Change::Mismatch))),
+        "{ended:?}"
+    );
+    assert_eq!(rig.names().await, "stranger");
+    // The last session takes the server with it.
+    let (own, own_witness) = rig.identity("stranger").await.unwrap();
+    assert_eq!(
+        rig.end(&own, own_witness).await.unwrap(),
+        EndOutcome::Requested
+    );
+    assert_eq!(rig.names().await, "");
+}
+
+/// Create makes a detached session, never joins one, and attaches it.
+async fn phase_create(rig: &AttachRig) {
+    use tauminus_app::{AttachedHow, TmuxError};
+    let created = rig.create("made", "/tmp").await.unwrap();
+    assert!(
+        matches!(created.how, AttachedHow::Control(_)),
+        "{created:?}"
+    );
+    assert_eq!(rig.names().await, "made");
+    // Another create under the same name is refused: the session is not its own.
+    let other = rig
+        .create_with("made", "/tmp", "fedcba9876543210fedcba9876543210")
+        .await;
+    assert!(matches!(other, Err(TmuxError::NameTaken(_))), "{other:?}");
+    assert_eq!(rig.names().await, "made");
+    // The same create tried again, as after a lost reply, finds the session by
+    // its token and attaches it: no second session is made. The first client
+    // still holds the key, so that attach is the only thing refused.
+    let again = rig.create("made", "/tmp").await;
+    assert!(
+        matches!(&again, Err(TmuxError::Created { cause, .. }) if matches!(**cause, TmuxError::AlreadyOpen)),
+        "{again:?}"
+    );
+    assert_eq!(rig.names().await, "made");
+    // Once that client ends, the retry attaches the session it made.
+    if let AttachedHow::Control(opened) = &created.how {
+        rig.tmux.detach(opened.control).unwrap();
+    }
+    let mut attached = None;
+    for _ in 0..50 {
+        match rig.create("made", "/tmp").await {
+            Ok(found) => {
+                attached = Some(found);
+                break;
+            }
+            Err(TmuxError::Created { cause, .. }) if matches!(*cause, TmuxError::AlreadyOpen) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(other) => panic!("{other:?}"),
         }
     }
+    let attached = attached.expect("the retry attaches the session");
+    assert_eq!(attached.key, created.key);
+    assert_eq!(rig.names().await, "made", "no second session was made");
+    if let AttachedHow::Control(opened) = &attached.how {
+        rig.tmux.detach(opened.control).unwrap();
+    }
+    // The live session is renamed before the next try: the token finds it
+    // across all sessions, not the name it had, and the original key comes
+    // back with still one session.
+    rig.isolated
+        .run(&["rename-session", "-t", "made", "renamed"])
+        .await;
+    let mut renamed = None;
+    for _ in 0..50 {
+        match rig.create("made", "/tmp").await {
+            Ok(found) => {
+                renamed = Some(found);
+                break;
+            }
+            Err(TmuxError::Created { cause, .. }) if matches!(*cause, TmuxError::AlreadyOpen) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    let renamed = renamed.expect("the retry finds the renamed session");
+    assert_eq!(renamed.key, created.key);
+    assert_eq!(renamed.witness, created.witness);
+    assert_eq!(rig.names().await, "renamed");
+    if let AttachedHow::Control(opened) = &renamed.how {
+        rig.tmux.detach(opened.control).unwrap();
+    }
+}
 
+/// A directory named like a tmux format that runs a command: the session
+/// starts in that directory, and the command never runs.
+async fn phase_hostile_folder(rig: &AttachRig) {
+    use tauminus_app::TmuxError;
+    // A directory name cannot hold a slash, so the command names its target
+    // by a variable the server holds: a file in this run's fixture directory.
+    let marker = &rig.isolated.marker;
+    assert!(!marker.exists());
+    let hostile = rig.scratch.join("dir#(touch $TAUMINUS_MARKER)");
+    std::fs::create_dir(&hostile).unwrap();
+    rig.create("shared", hostile.to_str().unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !marker.exists(),
+        "tmux ran a command found in a folder name"
+    );
+    // The server is the test's own: its socket is under the fixture directory.
+    assert!(
+        std::fs::read_dir(&rig.isolated.sockets)
+            .unwrap()
+            .any(|entry| entry.unwrap().path().join("default").exists()),
+        "the sessions did not live on the isolated server"
+    );
+    let output = tokio::process::Command::from(rig.isolated.command())
+        .args(["list-sessions", "-F", "#{session_name} #{session_path}"])
+        .output()
+        .await
+        .unwrap();
+    let listing = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        // tmux writes a `$` of the path as `\$` when it lists it.
+        listing.contains(&format!(
+            "shared {}",
+            hostile.display().to_string().replace('$', "\\$")
+        )),
+        "{listing}"
+    );
+    let with_semicolon = rig.create("semi", "/tmp/a;").await;
+    assert!(
+        matches!(with_semicolon, Err(TmuxError::Refused(_))),
+        "{with_semicolon:?}"
+    );
+}
+
+#[tokio::test]
+async fn sessions_attach_by_verified_key_over_a_real_host_with_a_real_tmux() {
     let Some(sshd_bin) = sshd_binary() else {
         return;
     };
@@ -1974,66 +2484,146 @@ async fn explicit_tmux_restore_attaches_only_the_configured_existing_session() {
         );
         return;
     };
-    let client = Client::new("");
-    let sockets = client.scratch.path("tmux-restore");
-    std::fs::create_dir(&sockets).unwrap();
-    let isolated = PrivateTmux { program, sockets };
-    let key = client.user_key("id", "");
-    let sshd = Sshd::start(
-        &sshd_bin,
-        &[&client.scratch.path("id.pub")],
-        None,
-        SshdOptions {
-            extra: vec![format!("SetEnv TMUX_TMPDIR={}", isolated.sockets.display())],
-            ..SshdOptions::default()
-        },
+    let rig = AttachRig::new(&sshd_bin, &program);
+    phase_no_server(&rig).await;
+    let (key, witness) = phase_paths(&rig).await;
+    phase_restart(&rig, &key, witness).await;
+    phase_create(&rig).await;
+    phase_hostile_folder(&rig).await;
+    phase_attach_beside_an_existing_client(&rig).await;
+    phase_active_window_close(&rig).await;
+}
+
+/// A split session that another client already shows: tmux's own client
+/// attaches beside it. The acknowledgement goes to this attempt's terminal
+/// and not to the client tmux would call current, so the attach is confirmed
+/// and registers; the other client is the one that stays untouched.
+async fn phase_attach_beside_an_existing_client(rig: &AttachRig) {
+    use tauminus_app::AttachedHow;
+    rig.isolated.kill().await;
+    rig.start("dual").await;
+    rig.isolated.run(&["split-window", "-t", "dual:"]).await;
+    let (key, witness) = rig.identity("dual").await.unwrap();
+    // The other client, on a terminal of its own: `script` gives it one.
+    let mut other = rig
+        .isolated
+        .terminal_client(&["attach-session", "-t", "dual"])
+        .expect("script is installed");
+    let mut waited = 0;
+    loop {
+        let listing = tokio::process::Command::from(rig.isolated.command())
+            .args(["list-clients", "-F", "#{client_tty}"])
+            .output()
+            .await
+            .unwrap();
+        if !String::from_utf8_lossy(&listing.stdout).trim().is_empty() {
+            break;
+        }
+        waited += 1;
+        assert!(waited < 100, "the other client never attached");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let sink = Collect::default();
+    let attached = rig
+        .attach(&key, witness, sink.clone())
+        .await
+        .expect("the attach beside an existing client is confirmed");
+    let AttachedHow::Pty(session) = attached.how else {
+        panic!("a split session uses tmux's own client: {attached:?}");
+    };
+    // The acknowledgement was taken out of what the view shows.
+    assert!(
+        !String::from_utf8_lossy(&sink.0.lock().unwrap()).contains("tauminus-ack"),
+        "the acknowledgement reached the view"
     );
-    let mut target = target(sshd.endpoint(), vec![], Route::Direct, key_auth(&[key]));
-    target.session.tmux = Some(TmuxSession::parse("work").unwrap());
-    let host = HostId::parse("restore-host").unwrap();
-    let login = Login::new(host.clone(), target, None, Arc::default());
-    let connections = Arc::new(Connections::new(Arc::new(client.connector)));
-    let access = SshHosts::new(Arc::new(NoBackground), Arc::clone(&connections));
-    let tmux = TmuxSessions::new(Arc::new(SessionManager::new(SessionConfig::default())));
-    let attach = || async {
-        tmux.open_existing(
-            connections.reserve_dial(&host).await.unwrap(),
-            &login,
+    let clients = tokio::process::Command::from(rig.isolated.command())
+        .args(["list-clients", "-F", "#{client_tty}"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&clients.stdout).lines().count(), 2);
+    rig.sessions.close(session).unwrap();
+    let _ = other.kill();
+    let _ = other.wait();
+}
+
+/// The window on screen closes on the host while others remain: the control
+/// client stays, so the tab can show another window, and the host still sees
+/// it attached.
+async fn phase_active_window_close(rig: &AttachRig) {
+    use tauminus_app::{AttachedHow, TopologyEvent};
+    rig.isolated.kill().await;
+    rig.start("winclose").await;
+    for name in ["logs", "build"] {
+        rig.isolated
+            .run(&["new-window", "-t", "winclose:", "-n", name])
+            .await;
+    }
+    let (key, witness) = rig.identity("winclose").await.unwrap();
+    let events = Events::default();
+    let opened = rig
+        .attach_events(&key, witness, events.clone())
+        .await
+        .unwrap();
+    let AttachedHow::Control(control) = &opened.how else {
+        panic!("{opened:?}");
+    };
+    assert_eq!(control.windows.len(), 3);
+    let shown = control.windows[0].clone();
+    rig.tmux
+        .attach_window(
+            control.control,
+            shown.window,
+            shown.pane,
             SIZE(),
-            prompter(&ScriptedPrompter::trust()),
-            NoTopology,
-            &access,
+            Collect::default(),
         )
         .await
-    };
-
-    assert!(matches!(
-        attach().await,
-        Err(TmuxError::AttachUnavailable(_))
-    ));
-    assert_eq!(std::fs::read_dir(&isolated.sockets).unwrap().count(), 0);
-    isolated
-        .run(&["new-session", "-d", "-s", "work-other"])
+        .unwrap();
+    rig.isolated
+        .run(&["kill-window", "-t", "winclose:editor"])
         .await;
-    assert!(matches!(
-        attach().await,
-        Err(TmuxError::AttachUnavailable(_))
-    ));
-
-    isolated
-        .run(&["new-session", "-d", "-s", "work", "-n", "editor"])
-        .await;
-    isolated
-        .run(&["new-window", "-t", "work:", "-n", "logs"])
-        .await;
-    let opened = attach().await.unwrap();
-    let names = opened
-        .windows
-        .iter()
-        .map(|window| window.name.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["editor", "logs"]);
-    tmux.detach(opened.control).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !events.seen().contains(&TopologyEvent::Closed {
+            window: shown.window,
+        }) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the close reaches the tab");
+    // Well inside the grace: the client has not detached, and tmux agrees.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !events
+            .seen()
+            .iter()
+            .any(|e| matches!(e, TopologyEvent::Ended { .. })),
+        "{:?}",
+        events.seen()
+    );
+    let clients = tokio::process::Command::from(rig.isolated.command())
+        .args(["list-clients", "-F", "#{client_control_mode}"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&clients.stdout).contains('1'),
+        "the control client was detached: {clients:?}"
+    );
+    // The replacement attaches on the same client.
+    let next = control.windows[1].clone();
+    rig.tmux
+        .attach_window(
+            control.control,
+            next.window,
+            next.pane,
+            SIZE(),
+            Collect::default(),
+        )
+        .await
+        .expect("another window shows on the client that stayed");
+    rig.tmux.detach(control.control).unwrap();
 }
 
 /// A login to a scratch sshd that forwards Unix sockets and serves SFTP.

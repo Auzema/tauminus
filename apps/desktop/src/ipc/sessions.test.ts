@@ -7,11 +7,11 @@ import type {
   AnswerSpec,
   CommandError,
   PromptRequest,
-  TmuxOpenedView,
+  RuntimeAttachedView,
   TopologyView,
   commands as wireCommands,
 } from "./bindings.ts";
-import type { SessionEvents, SessionSpec, TmuxEvents } from "./sessions.ts";
+import type { RuntimeEvents, SessionEvents, SessionSpec } from "./sessions.ts";
 
 const replies = vi.hoisted(() => [] as [number, AnswerSpec][]);
 const commands = vi.hoisted(() => ({
@@ -20,10 +20,12 @@ const commands = vi.hoisted(() => ({
   hostConnect: vi
     .fn<typeof wireCommands.hostConnect>()
     .mockResolvedValue({ status: "ok", data: 44 }),
-  tmuxOpen: vi.fn<typeof wireCommands.tmuxOpen>(),
-  tmuxPaneAttach: vi.fn<typeof wireCommands.tmuxPaneAttach>(),
-  tmuxDetach: vi
-    .fn<typeof wireCommands.tmuxDetach>()
+  runtimeAttach: vi.fn<typeof wireCommands.runtimeAttach>(),
+  runtimeCreate: vi.fn<typeof wireCommands.runtimeCreate>(),
+  runtimePaneAttach: vi.fn<typeof wireCommands.runtimePaneAttach>(),
+  runtimeWindowResolve: vi.fn<typeof wireCommands.runtimeWindowResolve>(),
+  runtimeDetach: vi
+    .fn<typeof wireCommands.runtimeDetach>()
     .mockResolvedValue({ status: "ok", data: null }),
   sessionClose: vi
     .fn<typeof wireCommands.sessionClose>()
@@ -59,8 +61,24 @@ const SAVED: Extract<SessionSpec, { kind: "host" }> = {
   label: "DB",
   target: { destination: { user: "u", host: "db", port: 22 }, route: { kind: "direct" } },
 };
-const TMUX: SessionSpec = { kind: "tmux", hostId: "db", label: "DB" };
+const KEY = { instance: "tmux:4242:1700000000", runtimeId: "$3" };
+const TMUX: SessionSpec = {
+  kind: "runtime",
+  hostId: "db",
+  label: "DB",
+  key: KEY,
+  witness: 1700000005,
+};
 const FIRST_WINDOW = { window: 1, pane: 2, name: "shell" };
+/** What the backend answers for a session attached through control mode. */
+const control = (id: number, windows = [FIRST_WINDOW]): RuntimeAttachedView => ({
+  path: "control",
+  key: KEY,
+  witness: 1700000005,
+  control: id,
+  windows,
+  total: windows.length,
+});
 const SIZE = { cols: 80, rows: 24 };
 
 function deferred<T>() {
@@ -80,15 +98,15 @@ function ok<T>(data: T): Reply<T> {
 function savedOpen(spec: SessionSpec) {
   const abort = new AbortController();
   const tmux = {
-    opened: vi.fn<TmuxEvents["opened"]>(),
-    topology: vi.fn<TmuxEvents["topology"]>(),
-    fellBack: vi.fn<TmuxEvents["fellBack"]>(),
+    attached: vi.fn<RuntimeEvents["attached"]>(),
+    topology: vi.fn<RuntimeEvents["topology"]>(),
+    created: vi.fn<RuntimeEvents["created"]>(),
   };
   const opened = tauriSessions.open(spec, SIZE, {
     onOutput: vi.fn<SessionEvents["onOutput"]>(),
     onExit: vi.fn<SessionEvents["onExit"]>(),
     signal: abort.signal,
-    tmux,
+    runtime: tmux,
   });
   return { abort, opened, tmux };
 }
@@ -143,131 +161,330 @@ describe("opening a saved host", () => {
   });
 
   it("detaches a late tmux control without publishing windows or opening a pane", async () => {
-    const reply = deferred<Reply<TmuxOpenedView>>();
+    const reply = deferred<Reply<RuntimeAttachedView>>();
     commands.hostOpenBegin.mockResolvedValueOnce(ok(13));
-    commands.tmuxOpen.mockReturnValueOnce(reply.promise);
+    commands.runtimeAttach.mockReturnValueOnce(reply.promise);
     const { abort, opened, tmux } = savedOpen(TMUX);
-    await vi.waitFor(() => expect(commands.tmuxOpen).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(commands.runtimeAttach).toHaveBeenCalledOnce());
     abort.abort();
     expect(commands.hostOpenCancel).toHaveBeenCalledWith(13);
-    reply.resolve(ok({ control: 5, windows: [FIRST_WINDOW] }));
+    reply.resolve(ok(control(5)));
 
     await expect(opened).rejects.toMatchObject({ code: "cancelled" });
-    expect(commands.tmuxDetach).toHaveBeenCalledWith(5);
-    expect(commands.tmuxPaneAttach).not.toHaveBeenCalled();
-    expect(tmux.opened).not.toHaveBeenCalled();
+    expect(commands.runtimeDetach).toHaveBeenCalledWith(5);
+    expect(commands.runtimePaneAttach).not.toHaveBeenCalled();
+    expect(tmux.attached).not.toHaveBeenCalled();
   });
 
   it("detaches a control on abort during attach and closes a late pane", async () => {
     const reply = deferred<Reply<number>>();
     commands.hostOpenBegin.mockResolvedValueOnce(ok(14));
-    commands.tmuxOpen.mockResolvedValueOnce(ok({ control: 6, windows: [FIRST_WINDOW] }));
-    commands.tmuxPaneAttach.mockReturnValueOnce(reply.promise);
+    commands.runtimeAttach.mockResolvedValueOnce(ok(control(6)));
+    commands.runtimePaneAttach.mockReturnValueOnce(reply.promise);
     const { abort, opened, tmux } = savedOpen(TMUX);
-    await vi.waitFor(() => expect(commands.tmuxPaneAttach).toHaveBeenCalledOnce());
-    const topology = commands.tmuxOpen.mock.calls[0]?.[4];
+    await vi.waitFor(() => expect(commands.runtimePaneAttach).toHaveBeenCalledOnce());
+    const topology = commands.runtimeAttach.mock.calls[0]?.[5];
     topology?.onmessage({ kind: "closed", window: 2 });
     abort.abort();
     topology?.onmessage({ kind: "renamed", window: 1, name: "late" });
-    expect(commands.tmuxDetach).toHaveBeenCalledWith(6);
+    expect(commands.runtimeDetach).toHaveBeenCalledWith(6);
     reply.resolve(ok(47));
 
     await expect(opened).rejects.toMatchObject({ code: "cancelled" });
     expect(commands.sessionClose).toHaveBeenCalledWith(47);
-    expect(tmux.opened).not.toHaveBeenCalled();
+    expect(tmux.attached).not.toHaveBeenCalled();
     expect(tmux.topology).not.toHaveBeenCalled();
   });
 
   it("publishes tmux windows and topology only after attaching the first pane", async () => {
-    const openReply = deferred<Reply<TmuxOpenedView>>();
+    const openReply = deferred<Reply<RuntimeAttachedView>>();
     const attachReply = deferred<Reply<number>>();
     commands.hostOpenBegin.mockResolvedValueOnce(ok(17));
-    commands.tmuxOpen.mockReturnValueOnce(openReply.promise);
-    commands.tmuxPaneAttach.mockReturnValueOnce(attachReply.promise);
+    commands.runtimeAttach.mockReturnValueOnce(openReply.promise);
+    commands.runtimePaneAttach.mockReturnValueOnce(attachReply.promise);
     const { opened, tmux } = savedOpen(TMUX);
-    await vi.waitFor(() => expect(commands.tmuxOpen).toHaveBeenCalledOnce());
-    const topology = commands.tmuxOpen.mock.calls[0]?.[4];
+    await vi.waitFor(() => expect(commands.runtimeAttach).toHaveBeenCalledOnce());
+    const topology = commands.runtimeAttach.mock.calls[0]?.[5];
     const early: TopologyView = { kind: "renamed", window: 1, name: "before open reply" };
     topology?.onmessage(early);
-    openReply.resolve(ok({ control: 7, windows: [FIRST_WINDOW] }));
-    await vi.waitFor(() => expect(commands.tmuxPaneAttach).toHaveBeenCalledOnce());
+    openReply.resolve(ok(control(7)));
+    await vi.waitFor(() => expect(commands.runtimePaneAttach).toHaveBeenCalledOnce());
     const event: TopologyView = { kind: "renamed", window: 1, name: "during attach" };
     topology?.onmessage(event);
-    expect(tmux.opened).not.toHaveBeenCalled();
+    expect(tmux.attached).not.toHaveBeenCalled();
     expect(tmux.topology).not.toHaveBeenCalled();
     attachReply.resolve(ok(49));
 
     await expect(opened).resolves.toMatchObject({ id: 49 });
-    expect(tmux.opened).toHaveBeenCalledWith(7, FIRST_WINDOW, []);
+    expect(tmux.attached).toHaveBeenCalledWith(control(7));
     expect(tmux.topology.mock.calls).toEqual([[early], [event]]);
-    expect(commands.tmuxDetach).not.toHaveBeenCalled();
+    expect(commands.runtimeDetach).not.toHaveBeenCalled();
   });
 
   it("detaches when events overflow during a stalled tmux attach", async () => {
     const attachReply = deferred<Reply<number>>();
     commands.hostOpenBegin.mockResolvedValueOnce(ok(19));
-    commands.tmuxOpen.mockResolvedValueOnce(ok({ control: 9, windows: [FIRST_WINDOW] }));
-    commands.tmuxPaneAttach.mockReturnValueOnce(attachReply.promise);
+    commands.runtimeAttach.mockResolvedValueOnce(ok(control(9)));
+    commands.runtimePaneAttach.mockReturnValueOnce(attachReply.promise);
     const { opened, tmux } = savedOpen(TMUX);
-    await vi.waitFor(() => expect(commands.tmuxPaneAttach).toHaveBeenCalledOnce());
-    const topology = commands.tmuxOpen.mock.calls[0]?.[4];
+    await vi.waitFor(() => expect(commands.runtimePaneAttach).toHaveBeenCalledOnce());
+    const topology = commands.runtimeAttach.mock.calls[0]?.[5];
     for (let n = 0; n < 257; n += 1) topology?.onmessage({ kind: "closed", window: n });
-    expect(commands.tmuxDetach).toHaveBeenCalledWith(9);
+    expect(commands.runtimeDetach).toHaveBeenCalledWith(9);
     attachReply.resolve(ok(51));
 
     await expect(opened).rejects.toMatchObject({ code: "busy" });
     expect(commands.sessionClose).toHaveBeenCalledWith(51);
-    expect(tmux.opened).not.toHaveBeenCalled();
+    expect(tmux.attached).not.toHaveBeenCalled();
     expect(tmux.topology).not.toHaveBeenCalled();
   });
 
   it("keeps an adopted tmux control when its first pane closes during publication", async () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(18));
-    commands.tmuxOpen.mockResolvedValueOnce(ok({ control: 8, windows: [FIRST_WINDOW] }));
-    commands.tmuxPaneAttach.mockResolvedValueOnce(ok(50));
+    commands.runtimeAttach.mockResolvedValueOnce(ok(control(8)));
+    commands.runtimePaneAttach.mockResolvedValueOnce(ok(50));
     const { abort, opened, tmux } = savedOpen(TMUX);
-    tmux.opened.mockImplementationOnce(() => abort.abort());
+    tmux.attached.mockImplementationOnce(() => abort.abort());
 
     await expect(opened).rejects.toMatchObject({ code: "cancelled" });
     const event: TopologyView = { kind: "renamed", window: 1, name: "active" };
-    commands.tmuxOpen.mock.calls[0]?.[4].onmessage(event);
+    commands.runtimeAttach.mock.calls[0]?.[5].onmessage(event);
     expect(tmux.topology).toHaveBeenCalledWith(event);
     expect(commands.sessionClose).toHaveBeenCalledWith(50);
-    expect(commands.tmuxDetach).not.toHaveBeenCalled();
+    expect(commands.runtimeDetach).not.toHaveBeenCalled();
   });
 
-  it("never falls back to a create-capable connection after an explicit reattach fails", async () => {
-    commands.hostOpenBegin.mockResolvedValueOnce(ok(19));
-    commands.tmuxOpen.mockResolvedValueOnce({
-      status: "error",
-      error: { code: "unsupported", message: "cannot show this tmux session" },
-    });
-    const { opened, tmux } = savedOpen({ ...TMUX, reattach: "tmux" });
-
-    await expect(opened).rejects.toMatchObject({ code: "unsupported" });
-    expect(commands.tmuxOpen.mock.calls[0]?.slice(0, 3)).toEqual(["db", 19, true]);
+  it("never creates, and never opens a plain shell, when an attach fails", async () => {
+    for (const code of [
+      "session_changed",
+      "session_gone",
+      "check_failed",
+      "unsupported",
+    ] as const) {
+      commands.hostOpenBegin.mockResolvedValueOnce(ok(19));
+      commands.runtimeAttach.mockResolvedValueOnce({
+        status: "error",
+        error: { code, message: "no" },
+      });
+      const { opened, tmux } = savedOpen(TMUX);
+      // oxlint-disable-next-line no-await-in-loop -- each failure is its own open
+      await expect(opened).rejects.toMatchObject({ code });
+      expect(tmux.attached).not.toHaveBeenCalled();
+    }
+    expect(commands.runtimeCreate).not.toHaveBeenCalled();
     expect(commands.hostConnect).not.toHaveBeenCalled();
-    expect(commands.tmuxPaneAttach).not.toHaveBeenCalled();
-    expect(tmux.fellBack).not.toHaveBeenCalled();
+    expect(commands.runtimePaneAttach).not.toHaveBeenCalled();
+    expect(commands.hostOpenBegin.mock.calls.every(([, kind]) => kind === "runtime")).toBe(true);
   });
 
-  it("claims another ticket for the plain shell fallback", async () => {
-    commands.hostOpenBegin.mockResolvedValueOnce(ok(15)).mockResolvedValueOnce(ok(16));
-    commands.tmuxOpen.mockResolvedValueOnce({
-      status: "error",
-      error: { code: "unsupported", message: "tmux too old" },
-    });
-    commands.hostConnect.mockResolvedValueOnce(ok(48));
+  it("returns the session of a tmux client on a PTY and attaches no pane", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(20));
+    commands.runtimeAttach.mockResolvedValueOnce(
+      ok({ path: "pty", key: KEY, witness: 1700000005, session: 61 }),
+    );
     const { opened, tmux } = savedOpen(TMUX);
+    await expect(opened).resolves.toMatchObject({ id: 61 });
+    expect(tmux.attached).toHaveBeenCalledWith({ path: "pty", key: KEY, witness: 1700000005 });
+    expect(commands.runtimePaneAttach).not.toHaveBeenCalled();
+  });
 
-    await expect(opened).resolves.toMatchObject({ id: 48 });
-    expect(commands.hostOpenBegin.mock.calls).toEqual([
-      ["db", "tmux"],
-      ["db", "shell"],
+  it("sends the key and witness to an attach and a ticket of the runtime kind", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(21));
+    commands.runtimeAttach.mockResolvedValueOnce(
+      ok({ path: "pty", key: KEY, witness: 1700000005, session: 62 }),
+    );
+    await savedOpen(TMUX).opened;
+    expect(commands.hostOpenBegin).toHaveBeenCalledWith("db", "runtime");
+    expect(commands.runtimeAttach.mock.calls[0]?.slice(0, 5)).toEqual([
+      "db",
+      21,
+      KEY,
+      1700000005,
+      SIZE,
     ]);
-    expect(commands.tmuxOpen.mock.calls[0]?.slice(0, 2)).toEqual(["db", 15]);
-    expect(commands.hostConnect.mock.calls[0]?.slice(0, 2)).toEqual(["db", 16]);
-    expect(tmux.fellBack).toHaveBeenCalledWith("tmux too old");
+    expect(commands.runtimeCreate).not.toHaveBeenCalled();
+  });
+
+  it("creates only for an explicit new-session spec", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(22));
+    commands.runtimeCreate.mockResolvedValueOnce({
+      status: "ok",
+      data: { path: "pty", key: KEY, witness: 1700000006, session: 63 },
+    });
+    const { opened } = savedOpen({
+      kind: "runtime-new",
+      hostId: "db",
+      label: "DB",
+      name: "work",
+      folder: "/srv/app",
+    });
+    await expect(opened).resolves.toMatchObject({ id: 63 });
+    expect(commands.runtimeAttach).not.toHaveBeenCalled();
+    expect(commands.runtimeCreate.mock.calls[0]?.slice(0, 4)).toEqual([
+      "db",
+      22,
+      { name: "work", folder: "/srv/app", token: null },
+      SIZE,
+    ]);
+  });
+
+  it("hands the key of a session a failed create made to its opener", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(23));
+    commands.runtimeCreate.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "connect_failed",
+        message: "link dropped",
+        created: { key: KEY, witness: 1700000007 },
+      },
+    });
+    const { opened, tmux } = savedOpen({
+      kind: "runtime-new",
+      hostId: "db",
+      label: "DB",
+      name: "work",
+    });
+    await expect(opened).rejects.toMatchObject({ code: "connect_failed" });
+    expect(tmux.created).toHaveBeenCalledWith({ key: KEY, witness: 1700000007 });
+    expect(tmux.attached).not.toHaveBeenCalled();
+  });
+
+  it("reports a cancelled create that was sent and not answered as unconfirmed", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(26));
+    const { opened, abort } = savedOpen({
+      kind: "runtime-new",
+      hostId: "db",
+      label: "DB",
+      token: "0123456789abcdef0123456789abcdef",
+    });
+    commands.runtimeCreate.mockImplementationOnce(() => {
+      abort.abort();
+      return Promise.resolve({
+        status: "error" as const,
+        error: { code: "unconfirmed" as const, message: "not known", created: null },
+      });
+    });
+    await expect(opened).rejects.toMatchObject({ code: "unconfirmed" });
+  });
+
+  it("keeps a plain cancel a cancel", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(27));
+    const { opened, abort } = savedOpen({ kind: "runtime-new", hostId: "db", label: "DB" });
+    commands.runtimeCreate.mockImplementationOnce(() => {
+      abort.abort();
+      return Promise.resolve({
+        status: "error" as const,
+        error: { code: "cancelled" as const, message: "cancelled", created: null },
+      });
+    });
+    await expect(opened).rejects.toMatchObject({ code: "cancelled" });
+  });
+
+  it("hands over the key of a created session before the first window attaches", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(25));
+    commands.runtimeCreate.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        path: "control",
+        key: KEY,
+        witness: 1700000008,
+        control: 7,
+        windows: [{ window: 0, pane: 1, name: "shell" }],
+        total: 1,
+      },
+    });
+    const order: string[] = [];
+    // The link drops before the first window attaches.
+    commands.runtimePaneAttach.mockImplementationOnce(async () => {
+      order.push("pane");
+      return { status: "error", error: { code: "connect_failed", message: "link dropped" } };
+    });
+    const { opened, tmux } = savedOpen({
+      kind: "runtime-new",
+      hostId: "db",
+      label: "DB",
+      token: "0123456789abcdef0123456789abcdef",
+    });
+    tmux.created.mockImplementation(() => order.push("created"));
+    await expect(opened).rejects.toMatchObject({ code: "connect_failed" });
+    // The pane had the identity first, and the token went with the create.
+    expect(order).toEqual(["created", "pane"]);
+    expect(tmux.created).toHaveBeenCalledWith({ key: KEY, witness: 1700000008 });
+    expect(commands.runtimeCreate.mock.calls[0]?.[2]).toMatchObject({
+      token: "0123456789abcdef0123456789abcdef",
+    });
+  });
+
+  it("hands nothing over when a create failed before it made the session", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(24));
+    commands.runtimeCreate.mockResolvedValueOnce({
+      status: "error",
+      error: { code: "already_exists", message: "name taken", created: null },
+    });
+    const { opened, tmux } = savedOpen({ kind: "runtime-new", hostId: "db", label: "DB" });
+    await expect(opened).rejects.toMatchObject({ code: "already_exists" });
+    expect(tmux.created).not.toHaveBeenCalled();
+  });
+
+  it("attaches the pane of a window with the control it names", async () => {
+    commands.runtimePaneAttach.mockResolvedValueOnce(ok(64));
+    const spec: SessionSpec = {
+      ...TMUX,
+      control: 5,
+      window: 2,
+      pane: 3,
+    };
+    await expect(
+      tauriSessions.open(spec, SIZE, { onOutput: () => {}, onExit: () => {} }),
+    ).resolves.toMatchObject({ id: 64 });
+    expect(commands.runtimePaneAttach.mock.calls[0]?.slice(0, 4)).toEqual([5, 2, 3, SIZE]);
+    expect(commands.hostOpenBegin).not.toHaveBeenCalled();
+  });
+
+  it("resolves the window again once when the backend finds another pane in it", async () => {
+    commands.runtimePaneAttach
+      .mockResolvedValueOnce({
+        status: "error",
+        error: { code: "window_changed", message: "swapped" },
+      })
+      .mockResolvedValueOnce(ok(65));
+    commands.runtimeWindowResolve.mockResolvedValueOnce(ok({ window: 2, pane: 9, name: "w" }));
+    const spec: SessionSpec = { ...TMUX, control: 5, window: 2, pane: 3 };
+    await expect(
+      tauriSessions.open(spec, SIZE, { onOutput: () => {}, onExit: () => {} }),
+    ).resolves.toMatchObject({ id: 65 });
+    expect(commands.runtimeWindowResolve.mock.calls).toEqual([[5, 2]]);
+    expect(commands.runtimePaneAttach.mock.calls.map((c) => c.slice(0, 3))).toEqual([
+      [5, 2, 3],
+      [5, 2, 9],
+    ]);
+  });
+
+  it("fails with window_gone when the window closed after the swap", async () => {
+    commands.runtimePaneAttach.mockResolvedValueOnce({
+      status: "error",
+      error: { code: "window_changed", message: "swapped" },
+    });
+    commands.runtimeWindowResolve.mockResolvedValueOnce({
+      status: "error",
+      error: { code: "window_gone", message: "gone" },
+    });
+    const spec: SessionSpec = { ...TMUX, control: 5, window: 2, pane: 3 };
+    await expect(
+      tauriSessions.open(spec, SIZE, { onOutput: () => {}, onExit: () => {} }),
+    ).rejects.toMatchObject({ code: "window_gone" });
+    expect(commands.runtimePaneAttach).toHaveBeenCalledOnce();
+  });
+
+  it("does not retry twice when the second attach also finds another pane", async () => {
+    const changed = { status: "error", error: { code: "window_changed", message: "x" } } as const;
+    commands.runtimePaneAttach.mockResolvedValueOnce(changed).mockResolvedValueOnce(changed);
+    commands.runtimeWindowResolve.mockResolvedValueOnce(ok({ window: 2, pane: 9, name: "w" }));
+    const spec: SessionSpec = { ...TMUX, control: 5, window: 2, pane: 3 };
+    await expect(
+      tauriSessions.open(spec, SIZE, { onOutput: () => {}, onExit: () => {} }),
+    ).rejects.toMatchObject({ code: "window_changed" });
+    expect(commands.runtimePaneAttach).toHaveBeenCalledTimes(2);
   });
 });
 

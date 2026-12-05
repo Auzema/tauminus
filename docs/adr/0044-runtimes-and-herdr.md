@@ -1,6 +1,6 @@
 # ADR 0044: Runtimes, session keys and the Herdr adapter
 
-- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys), amended 2026-12-03 (the `hosts.json` migration targets version 16), amended 2026-12-04 (the form of the tmux scan, `M4-03`)
+- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys), amended 2026-12-03 (the `hosts.json` migration targets version 16), amended 2026-12-04 (the form of the tmux scan, `M4-03`), amended 2026-12-04 (attach, create, rename and end as built, `M4-04`)
 - Date: 2026-12-01
 
 ## Context
@@ -555,9 +555,10 @@ creates. Create always makes a detached session and attaches it, so
 
 Migration of `hosts.json`:
 
-- The format version goes from 15 to 16. Versions 14 (a forwarding rule's
-  project) and 15 (policy revisions and their high water) shipped before this
-  migration, so it takes the next number. A file of version 15 or older loads.
+- The format version goes from 15 to 16 (built as 17, see "Attach, create,
+  rename and end as built"). Versions 14 (a forwarding rule's project) and 15
+  (policy revisions and their high water) shipped before this migration, so it
+  takes the next number. A file of version 15 or older loads.
   The loader reads both fields and drops them, and the next save writes version
   16, keeping what versions 14 and 15 added. An older build refuses version 16,
   as it does any newer file
@@ -569,8 +570,11 @@ Migration of `hosts.json`:
   lose it. It is device-only and never syncs.
 - The notice appears once per device and says: "Tauminus no longer joins a tmux
   session when it connects. These hosts had one: <host, session name>. The
-  session is still on the host. Open it from the sidebar." For a group it lists
-  the group and the count of hosts that inherited the value.
+  session is still on the host. Open it with the command palette: Attach tmux
+  session." For a group it lists the group and the count of hosts that
+  inherited the value. A banner under the tabs shows it, whether or not the
+  sidebar is open, and only its dismissal marks the row dismissed: a window
+  closed before that shows it again at the next start.
 - A value of `off` needs no action and is listed only as dropped.
 - No default runtime is set on the user's behalf. That setting is stored on the
   host and changes only while the host is connected (22.2-R2), and nothing is
@@ -578,6 +582,72 @@ Migration of `hosts.json`:
   terminals on this host**, which asks first.
 - Until then, a host that auto-joined opens a plain terminal. The old session
   is a Discovered session in the tree after the first scan.
+
+### Attach, create, rename and end as built
+
+Amended 2026-12-04 (`M4-04`). The code differs from the sketch above in these
+points, and this text wins where they disagree.
+
+- **Format version.** The sidebar host order took version 16 first, so the
+  `hosts.json` migration writes version 17. A file of version 16 or older loads
+  and keeps what versions 14 to 16 added. An older build refuses version 17.
+  The sync wire stays at 12, 14 or 16 as before: dropping two optional fields
+  changes no record a reader of those versions reads.
+- **The notice row.** The store reports what a file held in `tmux` and
+  `tmuxTabs`, once per state of the file (a hash of its bytes). The device row
+  is `_migration.tmux-join` in the device settings of `state.db`, with the
+  state `pending` or `dismissed`. A row that exists is never replaced, so a
+  dismissed notice stays dismissed when the same old file is read again. Hosts
+  whose setting was `off`, and a bare `tmuxTabs`, leave a row and no words.
+- **One probe, one invocation.** Verify is a single tmux invocation joined by
+  `;`: `display-message -p -t '$N' 'P #{pid} #{start_time} #{session_id}
+  #{session_created}'`, `display-message -p 'V #{version}'` and `list-windows
+  -t '$N' -F 'W #{window_id} #{window_panes}'`. It runs on the lease that
+  attaches. The reply is read in one exact shape (every line ends with a line
+  feed, ids and numbers have no sign or leading zero, at most 1 000 windows).
+  Any other shape is a failed check, never "gone". "Gone" is the one documented
+  line `can't find session: $N`, and a server that prints no server only the
+  documented text for the default socket. The probe also gives the version and
+  the panes of each window, which choose the path.
+- **Path B is verified in the server's queue.** The second-channel `Verify` of
+  step 3 is replaced. Both paths run `if-shell -F -t '$N:' GUARD
+  "attach-session -t '$N'" "display-message -p MISMATCH"`, where the guard
+  holds the server pid and start time and the session id and creation second.
+  On a PTY a failed guard prints `MISMATCH` and exits 0, and a client that
+  attached starts with an escape sequence, so the first eight bytes tell the two
+  apart. A server that restarted between the probe and the attach attaches
+  nothing on either path. A tmux that prints `MISMATCH` for a missing id (tested
+  on 3.4) reads as the same failed guard.
+- **Path is chosen again, and checked once more.** If the probe saw one pane in
+  each window and control mode then lists a split, the control client detaches
+  and the session attaches on a PTY with a new guarded command.
+- **Create** uses `tmux -L default` (it may start a server and make the socket
+  folder) after `tmux -V` read 3.2 or later. Every other command uses `-S` on
+  the default socket path, which never makes the folder. The new session's
+  identity comes from `new-session -P -F 'P #{pid} #{start_time} #{session_id}
+  #{session_created}'`, read as one line.
+- **Create escapes the folder.** tmux expands `-c` as a format, and `#(...)`
+  in it runs a command as the user (tested on 3.4: a directory named
+  `dir#(touch x)` made `x`). A directory name on a shared host is the host's
+  to choose, so each `#` in the folder is doubled, which tmux reads as one
+  `#`. A folder with `;` is refused, because a `;` that closes an argument
+  ends the tmux command. The session name, the token and the guard hold no
+  character a format reads.
+- **Rename** is guarded like End: `if-shell -F -t '$N:' GUARD "rename-session -t
+  '$N' 'NAME'" "display-message -p MISMATCH"`, with the name limited to the set
+  above.
+- **One client per key.** The use case claims the key before it connects. A
+  second attach of an open key, and a second attach that overlaps the first,
+  is refused with `already_exists` before any command reaches the host. A key
+  whose client ended is free again.
+- **Error codes** the view branches on: `session_changed` (another instance, a
+  session of another creation second, or a failed guard), `session_gone` (the
+  same server, the session ended, or no server runs), `check_failed` (the host
+  could not be asked or its answer is not one of the documented shapes) and
+  `unconfirmed` (a rename or an end whose reply is not documented).
+- **Saved tabs** keep a pane as `session` with the host, the instance, the id
+  and the witness, and nothing else: no name, no windows. The witness is below
+  2^53, the integers a JavaScript number holds exactly.
 
 ### Cases and what the UI says
 

@@ -4,16 +4,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
-import { TerminalView } from "@/features/terminal/TerminalView.tsx";
+import { Root } from "@/app/Root.tsx";
 import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
 import { restoreNote, restoreUnavailable } from "@/features/start/start-store.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeSync } from "@/ipc/fake-sync.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
-import type { SessionClient, WorkspacesClient } from "@/ipc/index.ts";
+import type { RuntimeClient, SessionClient, WorkspacesClient } from "@/ipc/index.ts";
 import "@/app/styles.css";
 
 import { AppShell } from "./shell.ts";
@@ -23,9 +24,14 @@ afterEach(() => {
   for (const made of shells.splice(0)) made.dispose();
 });
 
-function shell(hosts = fakeHosts(), sessions: SessionClient = fakeSessions): AppShell {
+function shell(
+  hosts = fakeHosts(),
+  sessions: SessionClient = fakeSessions,
+  runtime?: RuntimeClient,
+): AppShell {
   const made = new AppShell({
     sessions,
+    ...(runtime ? { runtime } : {}),
     hosts,
     vault: fakeVault(),
     snippets: fakeSnippets(() => []),
@@ -92,6 +98,8 @@ function row(id: string, kind: string | null) {
     tree: { kind: "pane", launch: { kind: "local" } },
   };
 }
+
+const attaches = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("attach"));
 
 describe("AppShell restore outcome", () => {
   it("opens a Home terminal and keeps Restore available when the only saved tab is unreadable", async () => {
@@ -451,114 +459,188 @@ describe("AppShell workspaces", () => {
     });
   });
 
-  it.each(["tmux", "ssh"] as const)(
-    "keeps the selected legacy %s pane when the existing tmux session cannot attach",
-    async (transport) => {
-      const hosts = fakeHosts();
-      await hosts.saveHost({
-        label: "work",
-        address: "reconnect.test",
-        settings: { tmux: "work", tmuxTabs: true },
-      });
-      const store = fakeWorkspace();
-      const first = shell(hosts);
-      await first.restoreWorkspace(store);
-      const { id, label, target } = first.hosts.getSnapshot().view.hosts[0]!;
-      first.workspace.newTab(
-        HOME_TERMINAL,
-        transport === "tmux"
-          ? { kind: "tmux", hostId: id, label }
-          : { kind: "host", hostId: id, label, target: target! },
-      );
-      await settle();
-
-      const open = vi.fn<SessionClient["open"]>((...args) => fakeSessions.open(...args));
-      const fresh = shell(hosts, { open });
-      await fresh.restoreWorkspace(store);
-      const tab = fresh.workspace.activeTab!;
-      expect(fresh.workspace.getSnapshot().tabs).toHaveLength(2);
-      expect(fresh.workspace.focusedSpec()).toMatchObject({
-        kind: "tmux",
-        hostId: id,
-        reattach: transport,
-      });
-      const controller = fresh.workspace.terminal(tab.focused)!;
-      const view = await render(
-        <TerminalView controller={controller} className="h-[300px] w-[600px]" />,
-      );
-      await expect
-        .element(view.getByText(/It may differ from the session this tab showed/u))
-        .toBeVisible();
-      expect(open).not.toHaveBeenCalled();
-      await view.getByRole("button", { name: "Reattach" }).click();
-      await expect
-        .element(view.getByText("No existing tmux session has the configured name."))
-        .toBeVisible();
-      expect(open).toHaveBeenCalledOnce();
-      expect(fresh.workspace.activeTab?.id).toBe(tab.id);
-      expect(fresh.workspace.activeTab?.focused).toBe(tab.focused);
-      expect(fresh.workspace.getSnapshot().tabs).toHaveLength(2);
-      expect(controller.terminal.options.disableStdin).toBe(true);
-      await view.getByRole("button", { name: "New terminal" }).click();
-      expect(fresh.workspace.getSnapshot().tabs.map(({ id: tabId }) => tabId)).toContain(tab.id);
-      expect(fresh.workspace.focusedSpec()).toMatchObject({
-        kind: "host",
-        hostId: id,
-        plain: true,
-      });
-      await settle();
-      const again = shell(hosts);
-      await again.restoreWorkspace(store);
-      expect(again.workspace.getSnapshot().tabs).toHaveLength(3);
-      expect(again.workspace.focusedSpec()).toMatchObject({
-        kind: "host",
-        hostId: id,
-        plain: true,
-      });
-    },
-  );
-
-  it("keeps one tmux restore action in a split tab after its primary tab closes", async () => {
+  it("restores a session pane by attaching its key and never creates", async () => {
+    fakeRuntimeControls.reset();
     const hosts = fakeHosts();
-    await hosts.saveHost({
-      label: "work",
-      address: "tmux.test",
-      settings: { tmux: "work", tmuxTabs: true },
-    });
+    await hosts.saveHost({ label: "work", address: "reconnect.test" });
     const store = fakeWorkspace();
-    const app = shell(hosts);
-    await app.restoreWorkspace(store);
-    const { id: hostId, label } = app.hosts.getSnapshot().view.hosts[0]!;
-    app.workspace.newTab(HOME_TERMINAL, { kind: "tmux", hostId, label });
-    const primary = app.workspace.activeTab!;
-    app.workspace.newTab(HOME_TERMINAL, {
-      kind: "tmux",
-      hostId,
-      label,
-      primaryPane: primary.focused,
-      control: 1,
-      window: 7,
-      pane: 2,
-    });
-    app.workspace.split("row");
-    const secondary = app.workspace.activeTab!;
-    app.workspace.closeTab(primary.id);
+    const first = shell(hosts);
+    await first.restoreWorkspace(store);
+    await render(<Root shell={first} />);
+    const { id } = first.hosts.getSnapshot().view.hosts[0]!;
+    // `$0` has two windows with one pane each: it attaches through control mode.
+    first.attachRuntimeSession(
+      id,
+      { instance: fakeRuntimeControls.instance(id), runtimeId: "$0" },
+      1_700_000_100,
+    );
+    await vi.waitFor(() => expect(first.workspace.paneCount).toBe(3));
     await settle();
-    expect(store.saved?.activeTab).toBe(secondary.id);
-    expect(store.saved?.tabs.at(-1)?.tree).toMatchObject({
-      kind: "split",
-      children: [
-        { launch: { kind: "unavailable", reason: "notRestorable" } },
-        { launch: { kind: "host", hostId, transport: "tmux" } },
-      ],
+    // One pane per tab is kept: the session by its key, not one pane per window.
+    const saved = store.saved!.tabs.at(-1)!;
+    expect(saved.tree).toEqual({
+      kind: "pane",
+      launch: {
+        kind: "session",
+        hostId: id,
+        instance: fakeRuntimeControls.instance(id),
+        runtimeId: "$0",
+        witness: 1_700_000_100,
+      },
     });
+    const before = fakeRuntimeControls.commands();
+    first.dispose();
 
-    const revived = shell(hosts);
-    await revived.restoreWorkspace(store);
-    expect(revived.workspace.templates().at(-1)).toMatchObject({
-      kind: "split",
-      children: [{ spec: { kind: "unavailable" } }, { spec: { kind: "tmux", reattach: "tmux" } }],
-    });
+    const open = vi.fn<SessionClient["open"]>((...args) => fakeSessions.open(...args));
+    const fresh = shell(hosts, { open });
+    await fresh.restoreWorkspace(store);
+    await render(<Root shell={fresh} />);
+    expect(fresh.workspace.focusedSpec()).toMatchObject({ kind: "runtime", hostId: id });
+    await vi.waitFor(() => expect(open).toHaveBeenCalled());
+    // Restoring attached the session by its key.
+    await vi.waitFor(() =>
+      expect(fakeRuntimeControls.commands().slice(before.length)).toContain("attach $0"),
+    );
+    expect(fakeRuntimeControls.commands().join("\n")).not.toContain("create");
+  });
+
+  it("restores a tab the person detached as detached, and attaches nothing until they do", async () => {
+    fakeRuntimeControls.reset();
+    const hosts = fakeHosts();
+    await hosts.saveHost({ label: "work", address: "reconnect.test" });
+    const store = fakeWorkspace();
+    const first = shell(hosts, fakeSessions, fakeRuntimeClient);
+    await first.restoreWorkspace(store);
+    await render(<Root shell={first} />);
+    const { id } = first.hosts.getSnapshot().view.hosts[0]!;
+    first.attachRuntimeSession(
+      id,
+      { instance: fakeRuntimeControls.instance(id), runtimeId: "$0" },
+      1_700_000_100,
+    );
+    await vi.waitFor(() => expect(first.workspace.paneCount).toBe(3));
+    await vi.waitFor(() => expect(first.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    first.commands.run("tmux.detach");
+    await vi.waitFor(() => expect(first.focusedDetached()).toBe(true));
+    await vi.waitFor(() =>
+      expect(store.saved!.tabs.at(-1)!.tree).toMatchObject({
+        kind: "pane",
+        launch: { kind: "session", runtimeId: "$0", detached: true },
+      }),
+    );
+    first.dispose();
+    const before = attaches().length;
+
+    // The app starts again: the tab is detached, and nothing attaches.
+    const fresh = shell(hosts, fakeSessions, fakeRuntimeClient);
+    await fresh.restoreWorkspace(store);
+    await render(<Root shell={fresh} />);
+    await vi.waitFor(() => expect(fresh.focusedDetached()).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(attaches()).toHaveLength(before);
+    const tab = fresh.workspace.activeTab!;
+    expect(fresh.workspace.terminal(tab.focused)!.getStatus().kind).toBe("exited");
+    // It keeps being saved as detached.
+    expect(store.saved!.tabs.at(-1)!.tree).toMatchObject({ launch: { detached: true } });
+    // The person attaches it: the same key, and the bit is gone.
+    fresh.commands.run("tmux.attachAgain");
+    await vi.waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    await vi.waitFor(() => expect(fresh.focusedDetached()).toBe(false));
+    await vi.waitFor(() =>
+      expect(store.saved!.tabs.at(-1)!.tree).not.toMatchObject({ launch: { detached: true } }),
+    );
+  });
+
+  it("keeps the tab of a session whose server restarted, with the cause and New session", async () => {
+    fakeRuntimeControls.reset();
+    const hosts = fakeHosts();
+    await hosts.saveHost({ label: "work", address: "reconnect.test" });
+    const store = fakeWorkspace();
+    const first = shell(hosts);
+    await first.restoreWorkspace(store);
+    const { id } = first.hosts.getSnapshot().view.hosts[0]!;
+    first.attachRuntimeSession(
+      id,
+      { instance: fakeRuntimeControls.instance(id), runtimeId: "$1" },
+      1_700_000_101,
+    );
+    await vi.waitFor(() => expect(first.workspace.paneCount).toBe(2));
+    await settle();
+    first.dispose();
+    // The server restarts while the app is away.
+    fakeRuntimeControls.restart(id);
+
+    const fresh = shell(hosts);
+    await fresh.restoreWorkspace(store);
+    const tab = fresh.workspace.activeTab!;
+    const controller = fresh.workspace.terminal(tab.focused)!;
+    const view = await render(
+      <div style={{ height: 600, width: 1200 }}>
+        <Root shell={fresh} />
+      </div>,
+    );
+    await expect
+      .element(view.getByRole("heading", { name: /This session is gone from/u }))
+      .toBeVisible();
+    // Nothing attached, nothing created, and the tab is still here.
+    expect(fakeRuntimeControls.commands().join("\n")).not.toContain("create");
+    expect(fresh.workspace.getSnapshot().tabs.map(({ id: tabId }) => tabId)).toContain(tab.id);
+    expect(controller.getStatus()).toMatchObject({ kind: "failed", code: "session_changed" });
+    await view.getByRole("button", { name: "New session" }).click();
+    // An explicit create, in a tab of its own; the old tab stays.
+    await vi.waitFor(() =>
+      expect(fakeRuntimeControls.commands().filter((c) => c.startsWith("create"))).toHaveLength(1),
+    );
+    expect(fresh.workspace.getSnapshot().tabs).toHaveLength(3);
+    expect(fresh.workspace.getSnapshot().tabs.map(({ id: tabId }) => tabId)).toContain(tab.id);
+  });
+
+  it("keeps a session pane whose key does not read as a placeholder", async () => {
+    const hosts = fakeHosts();
+    await hosts.saveHost({ label: "work", address: "reconnect.test" });
+    const store = fakeWorkspace();
+    const first = shell(hosts);
+    await first.restoreWorkspace(store);
+    const { id } = first.hosts.getSnapshot().view.hosts[0]!;
+    first.dispose();
+    const hostile = [
+      { instance: "", runtimeId: "$0", witness: 1 },
+      { instance: "tmux:1:2", runtimeId: "", witness: 1 },
+      { instance: "tmux:1:2", runtimeId: "$0", witness: -1 },
+      { instance: "tmux:1:2", runtimeId: "$0", witness: 1.5 },
+      { instance: "tmux:1:2", runtimeId: "$0", witness: null },
+    ];
+    for (const key of hostile) {
+      const damaged: WorkspacesClient = {
+        ...store,
+        load: async () => {
+          const view = await store.load();
+          const tab = {
+            id: "t1",
+            title: "",
+            hostId: id,
+            projectId: "home",
+            kind: "terminal" as const,
+            folder: null,
+            tree: {
+              kind: "pane" as const,
+              launch: { kind: "session" as const, hostId: id, ...key },
+            },
+          };
+          return {
+            ...view,
+            workspace: { ...view.workspace, tabs: [tab], activeTab: "t1" },
+          };
+        },
+      };
+      const fresh = shell(hosts);
+      // oxlint-disable-next-line no-await-in-loop -- each shell restores on its own
+      await fresh.restoreWorkspace(damaged);
+      expect(fresh.workspace.templates().at(-1)).toMatchObject({
+        kind: "pane",
+        spec: { kind: "unavailable" },
+      });
+    }
   });
 
   it("keeps a renamed tab's name and the tab order across a restart", async () => {

@@ -305,6 +305,16 @@ pub trait StateStore: Send + Sync + 'static {
     // Device settings, by setting id. At most `MAX_SETTINGS`.
     fn put_setting(&self, id: String, value: String) -> BoxFuture<'_, Result<(), StateError>>;
     fn setting(&self, id: String) -> BoxFuture<'_, Result<Option<String>, StateError>>;
+    /// Writes `value` only if the setting holds exactly `expected` now
+    /// (`None`: it is absent), in one step with the comparison: a compare and
+    /// set. `true` when it wrote. Callers that read a value and write one
+    /// derived from it use it, so a change made in between is never lost.
+    fn swap_setting(
+        &self,
+        id: String,
+        expected: Option<String>,
+        value: String,
+    ) -> BoxFuture<'_, Result<bool, StateError>>;
     /// In id order.
     fn settings(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, StateError>>;
     fn delete_setting(&self, id: String) -> BoxFuture<'_, Result<bool, StateError>>;

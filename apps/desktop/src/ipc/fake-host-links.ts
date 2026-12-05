@@ -58,7 +58,9 @@ export function observeFakeSessions(sessions: SessionClient): SessionClient {
   return {
     ...sessions,
     async open(spec, size, events) {
-      if (spec.kind !== "host" && spec.kind !== "tmux") return sessions.open(spec, size, events);
+      if (spec.kind !== "host" && spec.kind !== "runtime" && spec.kind !== "runtime-new") {
+        return sessions.open(spec, size, events);
+      }
       const link = linkFor(spec.hostId);
       if (link.status.kind === "disabled") {
         throw new SessionCommandError({ code: "not_allowed", message: "This host is disabled" });

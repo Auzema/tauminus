@@ -1316,6 +1316,33 @@ impl StateStore for SqliteStateStore {
         })
     }
 
+    fn swap_setting(
+        &self,
+        id: String,
+        expected: Option<String>,
+        value: String,
+    ) -> BoxFuture<'_, Result<bool, StateError>> {
+        early!(check_setting(&id, &value));
+        self.run_sized(len(&id) + len(&value), move |conn| {
+            write(conn, |tx| {
+                if let Some(old) = &expected {
+                    return Ok(db(tx.execute(
+                        "UPDATE device_settings SET value = ?2 WHERE id = ?1 AND value = ?3",
+                        params![id, value, old],
+                    ))? == 1);
+                }
+                if !exists(tx, "SELECT 1 FROM device_settings WHERE id = ?1", &id)? {
+                    room(tx, "device_settings", MAX_SETTINGS, "settings")?;
+                }
+                Ok(db(tx.execute(
+                    "INSERT INTO device_settings (id, value) VALUES (?1, ?2)
+                     ON CONFLICT (id) DO NOTHING",
+                    params![id, value],
+                ))? == 1)
+            })
+        })
+    }
+
     fn setting(&self, id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
         early!(check_lookup("key", &id));
         self.run_sized(len(&id), move |conn| {

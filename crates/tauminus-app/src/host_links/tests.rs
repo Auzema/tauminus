@@ -800,21 +800,33 @@ async fn a_vault_lock_and_unrelated_save_keep_an_authenticated_link() {
     assert_eq!(rig.targets(), [ADDRESS]);
 }
 
-async fn set_tmux_tabs(book: &HostBook, host: &HostId, enabled: bool) {
+async fn set_history(book: &HostBook, host: &HostId, enabled: bool) {
     book.edit(|inventory| {
         let mut saved = inventory.host(host).unwrap().clone();
-        saved.settings.tmux_tabs = Some(enabled);
+        saved.settings.history = Some(enabled);
         inventory.put_host(saved)
     })
     .await
     .unwrap();
 }
 
-async fn assert_tmux_tabs_keep_link(rig: &Rig, saved: &SavedFixture, transport: Arc<Transport>) {
+/// A setting the session options carry, which a pending private sign-in
+/// must not outlive.
+async fn set_forward_agent(book: &HostBook, host: &HostId, enabled: bool) {
+    book.edit(|inventory| {
+        let mut saved = inventory.host(host).unwrap().clone();
+        saved.settings.forward_agent = Some(enabled);
+        inventory.put_host(saved)
+    })
+    .await
+    .unwrap();
+}
+
+async fn assert_history_keeps_link(rig: &Rig, saved: &SavedFixture, transport: Arc<Transport>) {
     let original = Arc::downgrade(&transport);
     let mut probes = transport.probes.subscribe();
     drop(transport);
-    set_tmux_tabs(&saved.book, &rig.host, true).await;
+    set_history(&saved.book, &rig.host, true).await;
     rig.links.wake();
     timeout(STEP_TIMEOUT, probes.wait_for(|count| *count == 1))
         .await
@@ -826,7 +838,7 @@ async fn assert_tmux_tabs_keep_link(rig: &Rig, saved: &SavedFixture, transport: 
 }
 
 #[tokio::test(start_paused = true)]
-async fn enabling_tmux_tabs_keeps_a_password_authenticated_link() {
+async fn changing_a_setting_the_link_ignores_keeps_a_password_authenticated_link() {
     let (mut rig, saved) = saved_rig(false).await;
     *rig.connector.reply.lock().unwrap() = DialReply::Password;
     let (prompter, shown, answer) = password_prompt();
@@ -838,22 +850,22 @@ async fn enabling_tmux_tabs_keeps_a_password_authenticated_link() {
     rig.wait_for(|status| matches!(status, LinkStatus::Connected(_)))
         .await;
     let transport = rig.newest();
-    assert_tmux_tabs_keep_link(&rig, &saved, transport).await;
+    assert_history_keeps_link(&rig, &saved, transport).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn enabling_tmux_tabs_keeps_a_live_link_with_the_vault_locked() {
+async fn changing_a_setting_the_link_ignores_keeps_a_live_link_with_the_vault_locked() {
     let (mut rig, saved) = saved_rig(true).await;
     let transport = rig.online().await;
     saved.vault.lock().await;
     assert!(rig.source.login(&rig.host).await.is_err());
-    assert_tmux_tabs_keep_link(&rig, &saved, transport).await;
+    assert_history_keeps_link(&rig, &saved, transport).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn disabling_tmux_tabs_still_cancels_the_pending_private_sign_in() {
+async fn changing_a_setting_still_cancels_the_pending_private_sign_in() {
     let (rig, saved) = saved_rig(false).await;
-    set_tmux_tabs(&saved.book, &rig.host, true).await;
+    set_forward_agent(&saved.book, &rig.host, true).await;
     let login = Login::resolve(&saved.book, &saved.vault, &rig.host, &saved.user)
         .await
         .unwrap();
@@ -872,7 +884,7 @@ async fn disabling_tmux_tabs_still_cancels_the_pending_private_sign_in() {
         }
     });
     timeout(STEP_TIMEOUT, shown.notified()).await.unwrap();
-    set_tmux_tabs(&saved.book, &rig.host, false).await;
+    set_forward_agent(&saved.book, &rig.host, false).await;
     assert!(matches!(
         timeout(STEP_TIMEOUT, attempt).await.unwrap().unwrap(),
         Err(ConnectError::LoginChanged)

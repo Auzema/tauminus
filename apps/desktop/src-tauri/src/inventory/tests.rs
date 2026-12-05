@@ -88,6 +88,7 @@ fn the_view_carries_the_inventory_as_the_ui_reads_it() {
                 "runtime": "tmux",
                 "instance": "tmux:10:20",
                 "id": "$0",
+                "witness": 30.0,
                 "name": "build",
                 "attached": 2,
                 "windows": [{

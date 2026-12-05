@@ -29,7 +29,8 @@ import {
   type SessionSpec,
   type SettingView,
   type TerminalSession,
-  type TmuxEvents,
+  type RuntimeAttached,
+  type RuntimeEvents,
 } from "@/ipc/index.ts";
 
 import { ACK_THRESHOLD_BYTES, AckBatcher } from "./ack-batcher.ts";
@@ -176,6 +177,17 @@ export interface ClipboardBlocked {
 
 type Listener = () => void;
 
+/** 32 lowercase hex digits from the browser's random source. */
+function creationToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** A link on which a session can attach: SSH is up, with or without the host state. */
+function linkIsUp(link: LinkView | undefined): boolean {
+  return link?.kind === "connected" || link?.kind === "stateUnavailable";
+}
+
 /**
  * One terminal and the session behind it, independent of React.
  *
@@ -189,11 +201,33 @@ type Listener = () => void;
  */
 export class TerminalController {
   readonly terminal: Terminal;
-  readonly spec: SessionSpec;
+  /** What the session opens: the runtime spec of a created session once it is attached. */
+  #spec: SessionSpec;
   readonly #sessions: SessionClient;
   readonly #hostLinks: HostLinkClient | undefined;
   readonly #savedLinkHost: string | undefined;
   readonly openFresh: (() => void) | undefined;
+  /** Starts a new session after the key this pane held stopped answering. */
+  readonly newSession: (() => void) | undefined;
+  /** Reads the host's sessions again: what an unconfirmed request did. */
+  readonly rescan: (() => void) | undefined;
+  readonly #reattach: (() => void) | undefined;
+  readonly #retryByKey: (() => boolean) | undefined;
+  readonly #mayReattach: (() => boolean) | undefined;
+  readonly #specChanged: (() => void) | undefined;
+  /** Settles once this terminal's session is closed; at once when it had none. */
+  closed: Promise<void> = Promise.resolve();
+  #openGate: Promise<unknown> | undefined;
+  /** The close this terminal waited for before it opened, whether it has opened or not. */
+  #heldUntil: Promise<unknown> | undefined;
+  /** The open in flight, settled once it ended and, if it was stale, was closed. */
+  #inflight: Promise<unknown> | undefined;
+  /**
+   * The link was seen down since this pane attached, or the user asked for
+   * a reconnect. Kept whatever the order of the link and the loss, and
+   * spent by the one reattach it allows.
+   */
+  #linkWasDown = false;
   #stopLink: (() => void) | undefined;
   #link: LinkView | undefined;
   #linkError: string | undefined;
@@ -206,7 +240,9 @@ export class TerminalController {
   readonly #input: InputQueue;
   readonly #listeners = new Set<Listener>();
   readonly #openLink: ((url: string) => void) | undefined;
-  readonly #tmux: TmuxEvents | undefined;
+  readonly #runtime: RuntimeEvents | undefined;
+  /** Whether this pane is a pane of a control-mode client, whose queries tmux answers itself. */
+  #controlPane = false;
   /** Cursor position queries (DSR 6) a tmux pane's program sent, not yet answered. */
   #cursorQueries = 0;
   /** The last bytes of output, where a query may have started. */
@@ -363,8 +399,34 @@ export class TerminalController {
       highlights?: HighlightSource;
       /** The trigger rules for this pane's host, and what to do when one fires. */
       triggers?: { source: TriggerSource; fired: (batch: FiredBatch) => void };
-      /** For a pane that starts a tmux session's tabs. */
-      tmux?: TmuxEvents;
+      /** For a pane that attaches a persistent session. */
+      runtime?: RuntimeEvents;
+      /** Starts a new session in this pane's place, offered once its session is gone. */
+      newSession?: () => void;
+      rescan?: () => void;
+      /**
+       * For a pane of a session that is attached by its key: the app
+       * reattaches the tab when the link returns. Used by panes that
+       * cannot attach by themselves (a window's pane of a control client).
+       */
+      reattach?: () => void;
+      /**
+       * For a window's pane of a control client: Try again asks the app to
+       * attach the session's key instead when that client has ended. `true`
+       * when it did, `false` when the pane may open again as it was.
+       */
+      retryByKey?: () => boolean;
+      /**
+       * Asked before any reattach on its own: `false` while the person has
+       * the session detached on purpose.
+       */
+      mayReattach?: () => boolean;
+      /**
+       * Called when the spec this terminal opens changes by itself, as when a
+       * created session becomes an attach of its key: what is kept of the
+       * pane changes with it, though no tab or pane did.
+       */
+      specChanged?: () => void;
       /** Files hosts send with `sz`, or take with `rz`. */
       zmodem?: ZmodemHub;
       /** The Terminal settings for this pane's host; the shipped values without it. */
@@ -382,14 +444,22 @@ export class TerminalController {
     this.#sessions = sessions;
     this.#zmodem = options.zmodem;
     this.#stopZmodem = options.zmodem?.subscribe(() => this.#notify());
-    this.spec = options.spec ?? LOCAL;
+    this.#spec = options.spec ?? LOCAL;
+    this.#controlPane = this.#spec.kind === "runtime" && this.#spec.control !== undefined;
     this.#savedLinkHost =
-      this.spec.kind === "host" || (this.spec.kind === "tmux" && options.hostLinks)
-        ? this.spec.hostId
+      this.#spec.kind === "host" ||
+      ((this.#spec.kind === "runtime" || this.#spec.kind === "runtime-new") && options.hostLinks)
+        ? this.#spec.hostId
         : undefined;
     this.#hostLinks = options.hostLinks;
     this.openFresh = options.openFresh;
-    this.#tmux = options.tmux;
+    this.#runtime = options.runtime;
+    this.newSession = options.newSession;
+    this.rescan = options.rescan;
+    this.#reattach = options.reattach;
+    this.#retryByKey = options.retryByKey;
+    this.#mayReattach = options.mayReattach;
+    this.#specChanged = options.specChanged;
     this.#openLink = options.openLink;
     this.#suggestions = options.suggestions;
     this.#mac = options.mac ?? false;
@@ -586,7 +656,7 @@ export class TerminalController {
       if (this.#inputLocked()) return;
       // tmux answers its panes' queries itself: an answer from here would
       // reach the program twice.
-      if (this.spec.kind === "tmux" && this.#isReply(raw)) return;
+      if (this.#controlPane && this.#isReply(raw)) return;
       // While files come, keys would go into the protocol; the backend
       // refuses them too. Ctrl+C stops the transfer.
       if (this.#transferring()) {
@@ -652,10 +722,38 @@ export class TerminalController {
       (link) => {
         this.#link = link;
         this.#linkError = undefined;
+        if (!linkIsUp(link)) this.#linkWasDown = true;
         this.#refreshCached();
+        this.#linkChanged(link);
       },
       (error) => this.#linkFailed(error),
     );
+  }
+
+  /**
+   * A session attached by its key does not stay cached when its link comes
+   * back: it attaches the same key and witness again, with `attach-session`
+   * and never `new-session`. The host is asked first, so a server that
+   * restarted shows its error, with New session, and not a stale screen.
+   * Only a link seen down since the pane was cached counts, or a reconnect
+   * the user asked for.
+   */
+  #linkChanged(link: LinkView): void {
+    const spec = this.#spec;
+    if (this.#disposed || this.#status.kind !== "cached" || spec.kind !== "runtime") return;
+    if (!linkIsUp(link)) return;
+    if (!this.#linkWasDown) return;
+    // Detached on purpose: the link coming back attaches nothing.
+    if (this.#mayReattach?.() === false) return;
+    this.#linkWasDown = false;
+    if (spec.control !== undefined) {
+      this.#reattach?.();
+      return;
+    }
+    // The screen is the user's work: it stays, as after any lost connection.
+    this.#afterLoss = true;
+    this.#setStatus({ kind: "starting" });
+    this.#open();
   }
 
   #linkFailed(error: unknown): void {
@@ -671,9 +769,66 @@ export class TerminalController {
   /** Reconnects the supervised host now. */
   reconnectNow(): void {
     if (this.#status.kind !== "cached" || !this.#savedLinkHost || !this.#hostLinks) return;
+    this.#linkWasDown = true;
     void this.#hostLinks
       .reconnect(this.#savedLinkHost, (prompt, withdrawn) => this.#ask(prompt, withdrawn))
       .catch((error: unknown) => this.#linkFailed(error));
+  }
+
+  /** What this terminal opens: the spec it was made with, or the key of the session it made. */
+  get spec(): SessionSpec {
+    return this.#spec;
+  }
+
+  /**
+   * The backend confirmed the session. A created session becomes an attach
+   * of its key, so a reconnect or a retry can never create another.
+   */
+  #attached(info: RuntimeAttached): void {
+    if (this.#disposed) return;
+    this.#controlPane = info.path === "control";
+    const spec = this.#spec;
+    if (spec.kind === "runtime-new") {
+      this.#spec = {
+        kind: "runtime",
+        hostId: spec.hostId,
+        label: spec.label,
+        key: info.key,
+        witness: info.witness,
+        ...(spec.project === undefined ? {} : { project: spec.project }),
+      };
+      this.#specChanged?.();
+    }
+    this.#runtime?.attached(info);
+  }
+
+  /**
+   * A create made its session and failed after that. The terminal turns into
+   * an attach of that key, so Try again never creates a second session.
+   */
+  #created(info: Parameters<RuntimeEvents["created"]>[0]): void {
+    if (this.#disposed) return;
+    const spec = this.#spec;
+    if (spec.kind !== "runtime-new") return;
+    this.#spec = {
+      kind: "runtime",
+      hostId: spec.hostId,
+      label: spec.label,
+      key: info.key,
+      witness: info.witness,
+      ...(spec.project === undefined ? {} : { project: spec.project }),
+    };
+    this.#specChanged?.();
+  }
+
+  /**
+   * Holds the first open of this terminal until `until` settles. Called
+   * right after it was made, by the pane that takes the place of one whose
+   * session must close first.
+   */
+  holdOpenUntil(until: Promise<unknown>): void {
+    this.#openGate = until.catch(() => undefined);
+    this.#heldUntil = this.#openGate;
   }
 
   /** Cancels the supervised host's current reconnect. */
@@ -685,11 +840,7 @@ export class TerminalController {
   }
 
   #inputLocked(): boolean {
-    return (
-      this.#afterLoss ||
-      this.#status.kind === "cached" ||
-      (this.spec.kind === "tmux" && this.spec.reattach !== undefined && this.#session === undefined)
-    );
+    return this.#afterLoss || this.#status.kind === "cached";
   }
 
   /** Hears what the user types here, for broadcast input. */
@@ -1602,6 +1753,10 @@ export class TerminalController {
   /** Opens the session again after it failed to start. */
   retry(): void {
     if (this.#disposed || this.#status.kind !== "failed" || this.#opening) return;
+    // A window of a client that ended is never opened again with its control.
+    if (this.#spec.kind === "runtime" && this.#spec.control !== undefined && this.#retryByKey?.()) {
+      return;
+    }
     // After a lost connection the screen is the user's work: keep it,
     // through as many retries as it takes.
     this.#afterLoss = this.#status.afterLoss === true;
@@ -1617,7 +1772,8 @@ export class TerminalController {
       case "host":
       case "telnet":
       case "mosh":
-      case "tmux":
+      case "runtime":
+      case "runtime-new":
         return this.spec.label;
       case "ssh":
         return formatEndpoint(this.spec.target.destination);
@@ -1742,16 +1898,7 @@ export class TerminalController {
     this.#observer.observe(host);
     if (!this.#started) {
       this.#started = true;
-      if (this.spec.kind === "tmux" && this.spec.reattach) {
-        this.#setStatus({
-          kind: "failed",
-          code: undefined,
-          message:
-            "Reattach checks the currently configured tmux session. It may differ from the session this tab showed.",
-        });
-      } else {
-        this.#open();
-      }
+      this.#open();
     }
   }
 
@@ -1808,7 +1955,12 @@ export class TerminalController {
     this.#output.close();
     for (const pending of this.#prompts.splice(0)) pending.resolve(CANCEL);
     if (this.#session) this.#zmodem?.dismiss(this.#session.id);
-    this.#session?.close().catch(ignoreEndedSession);
+    const closing = this.#session?.close().catch(ignoreEndedSession);
+    // Everything this terminal still owes the session limit: the close it
+    // waited for before it opened, an open in flight that will be closed, and
+    // its own session's close. A replacement waits for all of them, so a
+    // chain of switches never reserves before the oldest permit is back.
+    this.closed = Promise.all([this.#heldUntil, this.#inflight, closing]).then(() => undefined);
     this.#session = undefined;
     this.#settleOpened?.(undefined);
     this.terminal.dispose();
@@ -1828,6 +1980,17 @@ export class TerminalController {
   }
 
   #open(): void {
+    // Restored from a tab the person had detached: nothing attaches, and the
+    // pane shows it so, as it did when they detached it. The explicit attach
+    // replaces this pane with one that opens the key.
+    if (this.#spec.kind === "runtime" && this.#spec.detached === true) {
+      this.#setStatus({ kind: "exited", code: null });
+      return;
+    }
+    // A create keeps one token for all its tries.
+    if (this.#spec.kind === "runtime-new" && this.#spec.token === undefined) {
+      this.#spec = { ...this.#spec, token: creationToken() };
+    }
     const abort = new AbortController();
     this.#openingAbort = abort;
     const release = () => {
@@ -1850,9 +2013,28 @@ export class TerminalController {
     // The backend counts output per session, from its first byte, which
     // may be parsed before `open` returns.
     this.#parsedBytes = 0;
-    this.#sessions
+    // A pane that took the place of another waits for that one's session to
+    // close first, so the two never hold the session limit at once.
+    const gate = this.#openGate;
+    this.#openGate = undefined;
+    const sessions: Pick<SessionClient, "open"> = gate
+      ? {
+          open: async (...args) => {
+            await gate;
+            // Gone while it waited: nothing is opened, so nothing is left
+            // to close for the pane that took this one's place.
+            if (this.#disposed) throw new Error("the pane was replaced before it opened");
+            return this.#sessions.open(...args);
+          },
+        }
+      : this.#sessions;
+    this.#inflight = sessions
       .open(this.spec, this.#sentSize, {
-        ...(this.#tmux ? { tmux: this.#tmux } : {}),
+        runtime: {
+          attached: (info) => this.#attached(info),
+          created: (info) => this.#created(info),
+          topology: (event) => this.#runtime?.topology(event),
+        },
         signal: abort.signal,
         onPrompt: (prompt, withdrawn) =>
           current() ? this.#ask(prompt, withdrawn) : Promise.resolve(CANCEL),
@@ -1872,7 +2054,7 @@ export class TerminalController {
             this.#lost();
           } else {
             this.#afterLoss = false;
-            const hostLinkLost = lost && (this.spec.kind === "mosh" || this.spec.kind === "tmux");
+            const hostLinkLost = lost && this.spec.kind === "mosh";
             this.#setStatus({ kind: "exited", code, ...(hostLinkLost ? { lost: true } : {}) });
           }
         },
@@ -1881,8 +2063,8 @@ export class TerminalController {
         release();
         if (!current()) {
           // Stopped or gone while connecting.
-          opened.close().catch(ignoreEndedSession);
-          return;
+          // The pane that took this one's place waits for this close too.
+          return opened.close().catch(ignoreEndedSession);
         }
         this.#opening = false;
         if (ended) {
@@ -1891,11 +2073,13 @@ export class TerminalController {
           this.#coalescedClipboard = 0;
           // The exit callback already handled this session.
           this.#settleOpened?.(undefined);
-          return;
+          return undefined;
         }
         this.#session = opened;
         void this.#drainClipboard(opened.id);
         this.#settleOpened?.(opened);
+        // A new client: the link counts as down only from here on.
+        this.#linkWasDown = false;
         this.#watchLink();
         if (this.#afterLoss) {
           this.terminal.write("\u001b[2m[connected again]\u001b[0m\r\n");
@@ -1905,10 +2089,11 @@ export class TerminalController {
         this.#flushAcknowledgements();
         // The grid may have changed while the session was opening.
         this.#resizeSession();
+        return undefined;
       })
       .catch((error: unknown) => {
         release();
-        if (!current()) return;
+        if (!current()) return undefined;
         this.#opening = false;
         this.#startupClipboard = [];
         this.#startupClipboardBytes = 0;
@@ -1924,6 +2109,7 @@ export class TerminalController {
           code,
           ...(this.#afterLoss ? { afterLoss: true } : {}),
         });
+        return undefined;
       });
   }
 
@@ -1946,7 +2132,10 @@ export class TerminalController {
     const now = Date.now();
     if (this.#savedLinkHost) {
       this.#watchLink();
+      if (!linkIsUp(this.#link)) this.#linkWasDown = true;
       this.#setStatus({ kind: "cached", since: now, link: this.#link, error: this.#linkError });
+      // The link may have gone down and come back before this loss arrived.
+      if (this.#link) this.#linkChanged(this.#link);
       return;
     }
     this.#afterLoss = true;
@@ -2005,7 +2194,7 @@ export class TerminalController {
     if (this.#disposed) {
       return;
     }
-    if (this.spec.kind === "tmux") {
+    if (this.#controlPane) {
       // A query may straddle two chunks: the end of the last goes first.
       const seen = new Uint8Array(this.#queryTail.length + data.length);
       seen.set(this.#queryTail);

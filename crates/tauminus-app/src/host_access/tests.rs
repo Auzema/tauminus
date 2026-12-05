@@ -38,7 +38,7 @@ struct FakeSftp {
     entries: StdMutex<BTreeMap<String, Vec<(String, EntryKind)>>>,
     stat_calls: StdMutex<Vec<String>>,
     canonicalized: AtomicUsize,
-    stall_canonicalize: std::sync::atomic::AtomicBool,
+    stall_canonicalize: AtomicBool,
     /// Mode, owner and group by full path, as the server reports them.
     perms: StdMutex<BTreeMap<String, (u32, u32, u32)>>,
 }
@@ -227,9 +227,9 @@ struct FakeConn {
     normal_opens: AtomicUsize,
     mode: StdMutex<Option<OpenMode>>,
     /// Queueing a command on a new channel never finishes.
-    dispatch_pending: std::sync::atomic::AtomicBool,
+    dispatch_pending: AtomicBool,
     /// False once the connection has ended: the pool logs in again.
-    ended: std::sync::atomic::AtomicBool,
+    ended: AtomicBool,
     /// What a Unix socket opened on the server answers, request by request.
     /// `None` refuses the open.
     socket_replies: StdMutex<Option<Vec<&'static [u8]>>>,
@@ -406,12 +406,12 @@ struct FakeSsh {
     conn: StdMutex<Arc<FakeConn>>,
     logins: AtomicUsize,
     /// The login asks for a password and fails without one.
-    asks: std::sync::atomic::AtomicBool,
+    asks: AtomicBool,
     prompt: StdMutex<Option<Prompt>>,
-    stall_after_decline: std::sync::atomic::AtomicBool,
+    stall_after_decline: AtomicBool,
     answers: AtomicUsize,
     /// Refuses every connection, as an unreachable endpoint does.
-    refuse: std::sync::atomic::AtomicBool,
+    refuse: AtomicBool,
 }
 
 impl SshConnector for FakeSsh {
@@ -465,7 +465,7 @@ impl SshConnector for FakeSsh {
 
 struct FixedLogins {
     missing: bool,
-    stall: std::sync::atomic::AtomicBool,
+    stall: AtomicBool,
 }
 
 impl LoginSource for FixedLogins {
@@ -504,18 +504,18 @@ fn rig_with(missing: bool) -> Rig {
     let connector = Arc::new(FakeSsh {
         conn: StdMutex::new(Arc::clone(&conn)),
         logins: AtomicUsize::new(0),
-        asks: std::sync::atomic::AtomicBool::default(),
+        asks: AtomicBool::default(),
         prompt: StdMutex::default(),
-        stall_after_decline: std::sync::atomic::AtomicBool::new(false),
+        stall_after_decline: AtomicBool::new(false),
         answers: AtomicUsize::new(0),
-        refuse: std::sync::atomic::AtomicBool::default(),
+        refuse: AtomicBool::default(),
     });
     let connections = Arc::new(Connections::new(
         Arc::clone(&connector) as Arc<dyn SshConnector>
     ));
     let logins = Arc::new(FixedLogins {
         missing,
-        stall: std::sync::atomic::AtomicBool::default(),
+        stall: AtomicBool::default(),
     });
     Rig {
         hosts: SshHosts::new(Arc::clone(&logins) as Arc<dyn LoginSource>, connections),
@@ -1002,7 +1002,9 @@ async fn tmux_state_uses_the_exact_lease_and_its_existing_open_slots() {
     assert!(command.contains(
         "'-u' 'TMUX' '-u' 'TMUX_PANE' '-u' 'HC_SESSION' '-u' 'HC_SOCKET' '-u' 'HC_TERMINAL_ID'"
     ));
-    assert!(command.contains("tmux -S \"${TMUX_TMPDIR:-/tmp}/tmux-$uid/default\""));
+    assert!(command.contains("d=\"${TMUX_TMPDIR:-/tmp}/tmux-$uid\""));
+    assert!(command.contains("exit 126"));
+    assert!(command.contains("tmux -S \"$d/default\""));
     assert!(command.contains("'list-sessions' '-F'"));
     assert!(command.contains("2>&1"));
 }
@@ -2788,11 +2790,11 @@ async fn a_failed_lease_carries_the_binding_of_the_one_login_it_resolved() {
     let connector = Arc::new(FakeSsh {
         conn: StdMutex::new(conn),
         logins: AtomicUsize::new(0),
-        asks: std::sync::atomic::AtomicBool::new(false),
+        asks: AtomicBool::new(false),
         prompt: StdMutex::default(),
-        stall_after_decline: std::sync::atomic::AtomicBool::new(false),
+        stall_after_decline: AtomicBool::new(false),
         answers: AtomicUsize::new(0),
-        refuse: std::sync::atomic::AtomicBool::new(true),
+        refuse: AtomicBool::new(true),
     });
     let logins = Arc::new(FlippingLogins {
         lookups: AtomicUsize::new(0),

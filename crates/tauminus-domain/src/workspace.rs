@@ -5,7 +5,7 @@
 //! tab, and what each pane was launched with.
 //!
 //! A pane stores launch data only: a shell and its folder, a saved host's id
-//! and the transport to it, or a serial port. It never stores output, and it
+//! and the transport to it, a persistent session by its key, or a serial port. It never stores output, and it
 //! never stores an endpoint, a jump host or a proxy command: a connection is
 //! read from `hosts.json` when the pane opens, so nothing read back from
 //! storage decides where a session goes. A pane that cannot be launched again
@@ -23,6 +23,7 @@ use thiserror::Error;
 
 use crate::SerialSettings;
 use crate::project::{HostRef, ProjectId};
+use crate::runtime::{RuntimeId, RuntimeInstance};
 
 /// Panes in one tab: more stop being readable on one screen.
 pub const MAX_PANES_PER_TAB: usize = 16;
@@ -36,6 +37,9 @@ pub const MAX_LABEL_BYTES: usize = 1024;
 pub const MAX_FOLDER_BYTES: usize = 4 * 1024;
 /// Bytes of an id: tab, host, project.
 pub const MAX_ID_BYTES: usize = 256;
+/// The largest witness a pane keeps: 2^53 - 1, the last integer a JavaScript
+/// number holds exactly.
+pub const MAX_WITNESS: u64 = (1 << 53) - 1;
 
 /// Why a workspace or a pane tree was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -66,8 +70,6 @@ pub enum Transport {
     PlainSsh,
     Telnet,
     Mosh,
-    /// The host's tmux session, shown as tabs (ADR 0024).
-    Tmux,
 }
 
 /// Why a pane is a placeholder.
@@ -76,8 +78,7 @@ pub enum UnavailableReason {
     /// A connection typed in by hand: it has no saved host to read again,
     /// and its endpoint is never stored. The user picks a host again.
     ConnectionNotSaved,
-    /// A pane that only exists while another pane runs, such as one window
-    /// of a tmux session shown as tabs.
+    /// A pane that only exists while another pane runs.
     NotRestorable,
 }
 
@@ -88,6 +89,23 @@ pub enum PaneLaunch {
     Local { folder: Option<String> },
     /// A saved host, by id. Its endpoint is read from `hosts.json`.
     Host { host: String, transport: Transport },
+    /// A persistent session on a saved host, by its key (ADR 0044): the
+    /// runtime instance, the id the runtime gave it, and the witness. The
+    /// session's name, windows and panes are not kept: a reconnect asks the
+    /// host for them after it verified the key. It is never opened by
+    /// creating anything.
+    Session {
+        host: String,
+        /// [`RuntimeInstance`]'s text.
+        instance: String,
+        /// [`RuntimeId`]'s text.
+        runtime_id: String,
+        /// The creation second kept beside the key.
+        witness: u64,
+        /// The person detached the tab: a restore shows it detached and
+        /// attaches nothing until they do.
+        detached: bool,
+    },
     /// A serial port and its line settings.
     Serial(SerialSettings),
     /// A pane kept for its place in the layout. It opens nothing.
@@ -219,6 +237,28 @@ impl PaneLaunch {
                 .as_deref()
                 .map_or(Ok(()), |f| bytes("folder", f, MAX_FOLDER_BYTES)),
             Self::Host { host, .. } => id("host id", host),
+            Self::Session {
+                host,
+                instance,
+                runtime_id,
+                witness,
+                ..
+            } => {
+                id("host id", host)?;
+                let invalid = |why| WorkspaceError::Invalid {
+                    what: "session key",
+                    why,
+                };
+                RuntimeInstance::parse(instance)
+                    .map_err(|_| invalid("the runtime instance is not one"))?;
+                RuntimeId::parse(runtime_id).map_err(|_| invalid("the session id is not one"))?;
+                // The browser's number type keeps integers exactly up to
+                // here, so a witness that crossed the view reads back equal.
+                if *witness > MAX_WITNESS {
+                    return Err(invalid("the witness is out of range"));
+                }
+                Ok(())
+            }
             // Its fields were checked when it was built.
             Self::Serial(_) => Ok(()),
             Self::Unavailable { label, .. } => bytes("pane label", label, MAX_LABEL_BYTES),
@@ -229,7 +269,7 @@ impl PaneLaunch {
     #[must_use]
     pub fn host(&self) -> Option<&str> {
         match self {
-            Self::Host { host, .. } => Some(host),
+            Self::Host { host, .. } | Self::Session { host, .. } => Some(host),
             _ => None,
         }
     }

@@ -13,11 +13,13 @@ import {
   balanced,
   closePane,
   countPanes,
+  dropPane,
   fromTemplate,
   neighbor,
   pane,
   paneIds,
   paneReceivingSpace,
+  renamePane,
   resizeSplit,
   splitPane,
   templatePanes,
@@ -30,6 +32,10 @@ export interface PaneTerminal {
   subscribe(listener: () => void): () => void;
   focus(): void;
   dispose(): void;
+  /** Settles once the terminal's session is closed, after `dispose`. */
+  readonly closed?: Promise<void>;
+  /** Holds the first open until the other pane's session is closed. */
+  holdOpenUntil?(until: Promise<unknown>): void;
 }
 
 /** What a tab shows. */
@@ -317,6 +323,9 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     for (const paneId of paneIds(tab.root)) {
       this.#disposePane(paneId);
     }
+    // The layout changed before its terminals went: whoever keeps state for
+    // them reads it again now that they are gone.
+    for (const listener of this.#listeners) listener();
   }
 
   /** Shows no tab, as when a project with no tab of its own is picked. */
@@ -406,12 +415,68 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return OPENED;
   }
 
-  /** Closes a pane, the focused one by default. Closing the last pane closes its tab. */
-  closePane(paneId?: PaneId): void {
+  /**
+   * Adds a pane opening `spec` beside `target` in tab `tabId`, without taking
+   * focus or the active tab. At a pane limit it opens nothing and says why.
+   */
+  splitIn(
+    tabId: string,
+    target: PaneId,
+    direction: Direction,
+    spec: S,
+  ): Opened & { pane?: PaneId } {
+    const tab = this.#byId.get(tabId);
+    if (!tab || !paneIds(tab.root).includes(target)) return NO_TAB;
+    if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
+    if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
+    const paneId = this.#newPane(spec);
+    const root = splitPane(tab.root, target, direction, paneId, this.#id("split"));
+    this.#replaceTab({ ...tab, root });
+    return { ok: true, pane: paneId };
+  }
+
+  /**
+   * Shows `spec` where `paneId` is, with the same place and size. The old
+   * terminal is disposed once `ready` says the new one is up (or failed), so
+   * a session client that serves both never sees a moment with no pane
+   * shown. Without `ready`, or at the pane limit, it is disposed at once and
+   * the new one opens after its session closed. Returns the new pane.
+   */
+  replacePane(paneId: PaneId, spec: S, ready?: (fresh: T) => Promise<unknown>): PaneId | undefined {
+    const tab = this.#tabOf(paneId);
+    if (!tab || this.#disposed) return undefined;
+    // At the pane limit a second terminal cannot exist beside the old one,
+    // and the backend holds at most as many sessions as there are panes: the
+    // old pane goes first, and the new one opens once its session is closed.
+    const handoff = this.#terminals.size >= MAX_PANES;
+    const old = this.#terminals.get(paneId)?.terminal;
+    const fresh = this.#newPane(spec);
+    const root = renamePane(tab.root, paneId, fresh);
+    this.#replaceTab({ ...tab, root, focused: tab.focused === paneId ? fresh : tab.focused });
+    const terminal = this.#terminals.get(fresh)?.terminal;
+    if (handoff) {
+      this.#disposePane(paneId);
+      if (terminal && old?.closed) terminal.holdOpenUntil?.(old.closed);
+    } else if (ready && terminal) {
+      void ready(terminal)
+        .catch(() => undefined)
+        .finally(() => this.#disposePane(paneId));
+    } else {
+      this.#disposePane(paneId);
+    }
+    return fresh;
+  }
+
+  /**
+   * Closes a pane, the focused one by default. Closing the last pane closes
+   * its tab. With `keepShares` the other panes keep their shares in proportion
+   * to each other, as for a pane that never showed anything.
+   */
+  closePane(paneId?: PaneId, keepShares = false): void {
     const tab = paneId ? this.#tabOf(paneId) : this.#byId.get(this.#snapshot.activeTabId ?? "");
     const target = paneId ?? tab?.focused;
     if (!tab || !target) return;
-    const root = closePane(tab.root, target);
+    const root = keepShares ? dropPane(tab.root, target) : closePane(tab.root, target);
     if (!root) {
       this.closeTab(tab.id);
       return;

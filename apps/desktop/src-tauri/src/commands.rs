@@ -222,16 +222,14 @@ pub(crate) fn session_acknowledge(
 
 #[tauri::command]
 #[specta::specta]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Tauri injects State by value into command handlers"
-)]
-pub(crate) fn session_close(
+pub(crate) async fn session_close(
     sessions: State<'_, Arc<SessionManager>>,
     clipboard_gate: State<'_, Arc<tauminus_app::clipboard::ClipboardGate>>,
     id: SessionHandle,
 ) -> Result<(), CommandError> {
     let session_id = id.into();
     clipboard_gate.forget_session(session_id);
-    Ok(sessions.close(session_id)?)
+    // Settles once the session's permit is back: a pane that takes its place
+    // at the session limit reserves only after this.
+    Ok(sessions.close_and_wait(session_id).await?)
 }

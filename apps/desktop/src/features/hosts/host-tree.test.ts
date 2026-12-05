@@ -97,7 +97,7 @@ describe("treeRows", () => {
 
   it("marks a project with a tmux tab", () => {
     const rows = treeRows([WEB], indexTree(PROJECTS, TABS), opened(), {
-      tmuxTabs: new Set(["t3"]),
+      sessionTabs: new Set(["t3"]),
     });
     expect(rows.filter((r) => r.kind === "project").map((r) => [r.key, r.tmux])).toEqual([
       ["p:api", true],

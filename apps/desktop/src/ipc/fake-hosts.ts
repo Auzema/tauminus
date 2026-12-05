@@ -148,12 +148,6 @@ export function fakeHosts(storage?: Storage): HostsClient {
       ),
       startup: input.startup ?? existing?.startup ?? [],
       protocol: input.protocol ?? "ssh",
-      // The fake reads only the host's own setting, not its groups'.
-      joinsTmux: (input.protocol ?? "ssh") === "ssh" && Boolean(input.settings?.tmux),
-      tmuxTabs:
-        (input.protocol ?? "ssh") === "ssh" &&
-        Boolean(input.settings?.tmux) &&
-        input.settings?.tmuxTabs === true,
     };
     if (!host.label || !host.address) throw new Error("label and address are required");
     hosts = [...hosts.filter((h) => h.id !== host.id), host];

@@ -29,7 +29,8 @@ import type { HostsClient } from "./hosts.ts";
 import type { LinkOpener } from "./links.ts";
 import type { ZmodemClient } from "./zmodem.ts";
 import type { RecordingsClient } from "./recordings.ts";
-import type { SessionClient, TmuxClient } from "./sessions.ts";
+import type { MigrationNoticeClient } from "./migration-notice.ts";
+import type { RuntimeClient, SessionClient } from "./sessions.ts";
 
 export {
   type GroupInput,
@@ -265,11 +266,14 @@ export {
   type SshTargetSpec,
   type TabWindowView,
   type TerminalSession,
-  type TmuxClient,
-  type TmuxEvents,
+  type RuntimeAttached,
+  type RuntimeClient,
+  type WindowPage,
+  type RuntimeEvents,
+  type SessionKeyView,
   type TopologyView,
+  tauriRuntime,
   tauriSessions,
-  tauriTmux,
 } from "./sessions.ts";
 
 /**
@@ -518,12 +522,22 @@ export async function zmodemClient(): Promise<ZmodemClient> {
   return (await import("./zmodem.ts")).tauriZmodem;
 }
 
-/** tmux sessions as tabs; the `e2e` build's fake shows two windows. */
-export async function tmuxClient(): Promise<TmuxClient> {
+/** Attached persistent sessions; the `e2e` build keeps them in memory. */
+export async function runtimeClient(): Promise<RuntimeClient> {
   if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake.ts")).fakeTmux;
+    return (await import("./fake-runtime.ts")).fakeRuntimeClient;
   }
-  return (await import("./sessions.ts")).tauriTmux;
+  return (await import("./sessions.ts")).tauriRuntime;
+}
+
+export type { MigrationNoticeClient } from "./migration-notice.ts";
+
+/** The notice for settings this build dropped; the `e2e` build has none unless a test sets one. */
+export async function migrationNoticeClient(): Promise<MigrationNoticeClient> {
+  if (import.meta.env.MODE === "e2e") {
+    return (await import("./fake-runtime.ts")).fakeMigrationNotice;
+  }
+  return (await import("./migration-notice.ts")).tauriMigrationNotice;
 }
 
 export { type PreflightClient, type InventoryView, tauriPreflight } from "./preflight.ts";

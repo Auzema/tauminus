@@ -2480,3 +2480,95 @@ mod live_sz {
         assert!(w.sink.output().len() < 1000, "{}", w.sink.output().len());
     }
 }
+
+/// A stream whose pump ends only `delay` after it was told to stop, as a
+/// connection that takes a moment to wind down.
+fn slow_ending_stream(delay: Duration) -> (TerminalStream, mpsc::Sender<TerminalEvent>) {
+    struct Slow(Mutex<Option<mpsc::Sender<TerminalEvent>>>, Duration);
+    impl Terminator for Slow {
+        fn terminate(&self) {
+            let held = lock(&self.0).take();
+            let delay = self.1;
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                drop(held);
+            });
+        }
+    }
+    let (events_tx, events_rx) = mpsc::channel(8);
+    let (input, _input_rx) = mpsc::channel(8);
+    let keep = events_tx.clone();
+    (
+        TerminalStream {
+            input,
+            events: events_rx,
+            terminator: Box::new(Slow(Mutex::new(Some(events_tx)), delay)),
+        },
+        keep,
+    )
+}
+
+/// A manager with all 64 permits held by sessions that end 150 ms after they
+/// are closed.
+fn full_of_slow_sessions() -> (
+    SessionManager,
+    Vec<SessionId>,
+    Vec<mpsc::Sender<TerminalEvent>>,
+) {
+    let sessions = SessionManager::new(SessionConfig {
+        max_sessions: 64,
+        ..SessionConfig::default()
+    });
+    let mut keep = Vec::new();
+    let mut ids = Vec::new();
+    for _ in 0..64 {
+        let (stream, held) = slow_ending_stream(Duration::from_millis(150));
+        keep.push(held);
+        let slot = sessions.reserve().unwrap();
+        ids.push(sessions.attach(
+            slot,
+            stream,
+            RecordingSink::default(),
+            SessionMeta::of(tauminus_domain::SessionKind::Ssh),
+        ));
+    }
+    assert!(matches!(
+        sessions.reserve(),
+        Err(SessionError::LimitReached { .. })
+    ));
+    (sessions, ids, keep)
+}
+
+#[tokio::test]
+async fn a_close_that_only_signals_leaves_the_permit_held_while_the_pump_winds_down() {
+    let (sessions, ids, _keep) = full_of_slow_sessions();
+    sessions.close(ids[0]).unwrap();
+    // The replacement meets the limit: this is the race the wait removes.
+    assert!(matches!(
+        sessions.reserve(),
+        Err(SessionError::LimitReached { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_replacement_at_the_limit_reserves_once_the_close_that_waited_returns() {
+    let (sessions, ids, _keep) = full_of_slow_sessions();
+    sessions.close_and_wait(ids[0]).await.unwrap();
+    // Its permit is back by the time the close returns, with the pump delayed.
+    let held = sessions.reserve().unwrap();
+    // And only one: the others are still held.
+    assert!(matches!(
+        sessions.reserve(),
+        Err(SessionError::LimitReached { .. })
+    ));
+    drop(held);
+}
+
+#[tokio::test]
+async fn closing_a_session_that_is_not_open_says_so() {
+    let sessions = SessionManager::new(SessionConfig::default());
+    assert!(matches!(
+        sessions.close_and_wait(SessionId::new(9_999)).await,
+        Err(SessionError::NotFound(_))
+    ));
+}

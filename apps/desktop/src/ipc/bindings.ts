@@ -48,19 +48,66 @@ export const commands = {
 	 *  the session showed more since, nothing is typed (`cancelled`).
 	 */
 	sessionFillPassword: (id: SessionHandle, seen: number | null) => typedError<null, CommandError>(__TAURI_INVOKE("session_fill_password", { id, seen })),
+	/**  The notice to show, or `None`. O(items). */
+	migrationNoticeGet: () => typedError<{
+	text: string,
+	identity: string,
+	/**  A decimal text: a generation is a clock reading that a number may not hold. */
+	generation: string,
+} | null, CommandError>(__TAURI_INVOKE("migration_notice_get")),
+	/**  Dismisses the notice a window showed, by the identity that came with it. */
+	migrationNoticeDismiss: (shown: NoticeRef) => typedError<null, CommandError>(__TAURI_INVOKE("migration_notice_dismiss", { shown })),
 	/**
-	 *  Joins saved host `id`'s tmux session as tabs: the windows to show, and
-	 *  what changes on `on_topology`. `unsupported` when the host's tmux cannot
-	 *  (before 3.2, a split window, not UTF-8): the view joins it the plain
-	 *  way instead.
+	 *  Attaches the session `key` names on saved host `id`, after the host's
+	 *  server confirmed the key and `witness`. Control mode when the session
+	 *  allows it, else tmux's own client, which streams to `on_output`. The
+	 *  error says why a changed session cannot attach (`session_changed`,
+	 *  `session_gone`) and that a failed check could not tell (`check_failed`).
 	 */
-	tmuxOpen: (id: string, attempt: number, attachExisting: boolean | null, size: GridSize, onTopology: Channel<TopologyView>, onPrompt: Channel<PromptRequest>) => typedError<TmuxOpenedView, CommandError>(__TAURI_INVOKE("tmux_open", { id, attempt, attachExisting, size, onTopology, onPrompt })),
-	/**  Shows `pane` of control client `control` in a session of its own. */
-	tmuxPaneAttach: (control: number, pane: number, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("tmux_pane_attach", { control, pane, size, onOutput, onExit })),
-	/**  A new tmux window; it comes back as a topology event. */
-	tmuxNewWindow: (control: number) => typedError<null, CommandError>(__TAURI_INVOKE("tmux_new_window", { control })),
-	/**  Leaves the tmux session running and stops showing it. */
-	tmuxDetach: (control: number) => typedError<null, CommandError>(__TAURI_INVOKE("tmux_detach", { control })),
+	runtimeAttach: (id: string, attempt: number, key: SessionKeyView, witness: number | null, size: GridSize, onTopology: Channel<TopologyView>, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<RuntimeAttachedView, CommandError>(__TAURI_INVOKE("runtime_attach", { id, attempt, key, witness, size, onTopology, onOutput, onExit, onPrompt })),
+	/**
+	 *  Makes a detached session on saved host `id` and attaches it. `name` is
+	 *  1 to 64 of `[A-Za-z0-9_.-]` and may not start with `-`; without one the
+	 *  session is named after its token. A name that exists is refused
+	 *  (`already_exists`), never joined.
+	 */
+	runtimeCreate: (id: string, attempt: number, request: RuntimeCreateRequest, size: GridSize, onTopology: Channel<TopologyView>, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<RuntimeAttachedView, RuntimeCreateError>(__TAURI_INVOKE("runtime_create", { id, attempt, request, size, onTopology, onOutput, onExit, onPrompt })),
+	/**
+	 *  Shows `pane` of `window` of control client `control` in a session of its
+	 *  own. The window must hold the pane: otherwise `window_changed`, and nothing
+	 *  is shown.
+	 */
+	runtimePaneAttach: (control: number, window: number, pane: number, size: GridSize, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("runtime_pane_attach", { control, window, pane, size, onOutput, onExit })),
+	/**  A new window in the attached session; it comes back as a topology event. */
+	runtimeWindowNew: (control: number) => typedError<null, CommandError>(__TAURI_INVOKE("runtime_window_new", { control })),
+	/**
+	 *  The windows of an attached session whose name or number holds `query`
+	 *  (all when it is empty), `limit` at most 100 from `offset`, read from tmux
+	 *  now. A window on the page can be shown like any other.
+	 */
+	runtimeWindows: (control: number, query: string, offset: number, limit: number) => typedError<WindowPageView, CommandError>(__TAURI_INVOKE("runtime_windows", { control, query, offset, limit })),
+	/**
+	 *  Finds a window a list offered on the host now and tracks it, so showing it
+	 *  works however many pages came after. A window that closed since answers
+	 *  `window_gone`.
+	 */
+	runtimeWindowResolve: (control: number, window: number) => typedError<TabWindowView, CommandError>(__TAURI_INVOKE("runtime_window_resolve", { control, window })),
+	/**
+	 *  Leaves the session running and stops showing it (control mode; a session
+	 *  attached with tmux's own client detaches when its terminal closes).
+	 */
+	runtimeDetach: (control: number) => typedError<null, CommandError>(__TAURI_INVOKE("runtime_detach", { control })),
+	/**
+	 *  Renames the session in the server that holds it, which checks the key and
+	 *  the witness itself.
+	 */
+	runtimeRename: (id: string, key: SessionKeyView, witness: number | null, name: string, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("runtime_rename", { id, key, witness, name, onPrompt })),
+	/**
+	 *  Ends the session in the server that holds it, bound to the verified key
+	 *  and witness. An answer that is not one of the documented ones is
+	 *  `unconfirmed`: the call is not repeated, and a scan decides.
+	 */
+	runtimeEnd: (id: string, key: SessionKeyView, witness: number | null, onPrompt: Channel<PromptRequest>) => typedError<EndView, CommandError>(__TAURI_INVOKE("runtime_end", { id, key, witness, onPrompt })),
 	/**  Where transfer events go from now on. */
 	zmodemListen: (onEvent: Channel<ZmodemView>) => __TAURI_INVOKE<void>("zmodem_listen", { onEvent }),
 	/**
@@ -929,6 +976,12 @@ export type CommandError = {
 
 export type CreateKindSpec = "file" | "dir";
 
+/**  The identity of a session a create made before it failed. */
+export type CreatedSessionView = {
+	key: SessionKeyView,
+	witness: number | null,
+};
+
 /**  One step of the path above an opened folder. */
 export type CrumbView = {
 	/**  The folder's own name; the whole root for a root. */
@@ -967,6 +1020,12 @@ export type DroppedFiles = {
 /**  A character set a host's shell may speak, by its WHATWG name. */
 export type EncodingSpec = "UTF-8" | "windows-1252" | "windows-1251" | "KOI8-R" | "ISO-8859-2" | "Shift_JIS" | "EUC-JP" | "gb18030" | "Big5" | "EUC-KR";
 
+export type EndView = 
+/**  The server ran the kill. A scan confirms it. */
+"requested" | 
+/**  No server runs: the session is gone, and this call killed nothing. */
+"alreadyGone";
+
 /**  `user@host:port` as the view sends it. */
 export type EndpointSpec = {
 	/**  Empty means the local user name, as `ssh` does. */
@@ -999,7 +1058,11 @@ export type EnvSpec = {
  *  Stable error codes the view can branch on. Messages are for logs and may
  *  change.
  */
-export type ErrorCode = "invalid_argument" | "not_found" | "limit_reached" | "launch_failed" | 
+export type ErrorCode = "invalid_argument" | "not_found" | 
+/**  A tmux window a list offered is closed on the host now. */
+"window_gone" | 
+/**  A tmux window holds another pane than the one the view asked for. */
+"window_changed" | "limit_reached" | "launch_failed" | 
 /**  Could not reach the host: DNS, refused, timeout, proxy, or network. */
 "connect_failed" | 
 /**  The host key differs from the one on record. Never offered for trust. */
@@ -1066,7 +1129,28 @@ export type ErrorCode = "invalid_argument" | "not_found" | "limit_reached" | "la
  */
 "cannot_replace" | 
 /**  The host took longer than the limit to answer. Trying again may work. */
-"timed_out" | "internal";
+"timed_out" | 
+/**
+ *  The runtime instance or the witness a tab holds is not the one the
+ *  host has now: the server restarted, or another session took the id.
+ *  The tab keeps its place and offers a new session.
+ */
+"session_changed" | 
+/**
+ *  The runtime instance is the same and the session ended, or no server
+ *  runs. The tab keeps its place and offers a new session.
+ */
+"session_gone" | 
+/**
+ *  The host could not be asked, or its answer cannot be trusted. The tab
+ *  keeps its state and offers Retry.
+ */
+"check_failed" | 
+/**
+ *  A request was sent and its result is not known. It is never repeated
+ *  by itself.
+ */
+"unconfirmed" | "internal";
 
 export type ExitFilterSpec = "any" | "success" | "failure";
 
@@ -1424,7 +1508,7 @@ export type HostMoveResult = {
 
 export type HostMoveTarget = { kind: "afterLocal" } | { kind: "before"; id: string } | { kind: "after"; id: string } | { kind: "stepUp" } | { kind: "stepDown" };
 
-export type HostOpenKind = "shell" | "tmux";
+export type HostOpenKind = "shell" | "runtime";
 
 /**  The overrides one host holds, for the readers that resolve a value per host. */
 export type HostOverridesView = {
@@ -1453,13 +1537,6 @@ export type HostView = {
 	/**  Ids of the snippets typed into each new shell, in order. */
 	startup: string[],
 	protocol: ProtocolSpec,
-	/**  Each connect joins a tmux session, by the host's setting or a group's. */
-	joinsTmux: boolean,
-	/**
-	 *  That session's windows show as tabs, by the host's setting or a
-	 *  group's.
-	 */
-	tmuxTabs: boolean,
 };
 
 export type HostsView = {
@@ -1663,6 +1740,27 @@ export type LocalShellView = {
 export type MetadataReasonSpec = "tooLarge" | "binary" | "privateKey" | "notRegularFile";
 
 /**
+ *  Which notice a dismissal is for: the identity and generation of the reply
+ *  whose words were on screen.
+ */
+export type NoticeRef = {
+	identity: string,
+	generation: string,
+};
+
+/**
+ *  The notice a reply carries: its words, and which notice they are. The view
+ *  sends the identity back to dismiss exactly this one. Nothing in the
+ *  backend remembers which notice a window saw.
+ */
+export type NoticeView = {
+	text: string,
+	identity: string,
+	/**  A decimal text: a generation is a clock reading that a number may not hold. */
+	generation: string,
+};
+
+/**
  *  Which branches are open: hosts follow `hostsOpen` and tab lists follow
  *  `projectsOpen`, except the nodes in `flipped`, which take the opposite.
  */
@@ -1688,7 +1786,14 @@ export type OverrideView = {
  *  What a pane opens when the workspace is restored. Never a command line,
  *  an endpoint, a jump host, or a proxy command.
  */
-export type PaneLaunchSpec = { kind: "local"; folder?: string | null } | { kind: "host"; hostId: string; transport: TransportSpec } | { kind: "serial"; port: SerialSpec } | 
+export type PaneLaunchSpec = { kind: "local"; folder?: string | null } | { kind: "host"; hostId: string; transport: TransportSpec } | 
+/**
+ *  A persistent session by its key (ADR 0044). The witness is the
+ *  creation second, below 2^53.
+ */
+{ kind: "session"; hostId: string; instance: string; runtimeId: string; witness: number | null; 
+/**  The person detached the tab: a restore shows it detached. */
+detached?: boolean } | { kind: "serial"; port: SerialSpec } | 
 /**  Shown in an error state; opens nothing. */
 { kind: "unavailable"; label: string; reason: UnavailableReasonSpec };
 
@@ -1965,6 +2070,42 @@ export type RuleSpec = {
 	action: ActionSpec,
 };
 
+/**
+ *  What an attach or a create gives the view: the key and witness the host
+ *  confirmed, and how the session reaches the view.
+ */
+export type RuntimeAttachedView = 
+/**
+ *  Control mode: the view shows each window's pane with
+ *  `runtime_pane_attach`.
+ */
+{ path: "control"; key: SessionKeyView; witness: number | null; control: number; windows: TabWindowView[]; 
+/**  How many windows the session has: `windows` lists the first 256. */
+total: number } | 
+/**  tmux's own client on a PTY: one session streams to the channels given. */
+{ path: "pty"; key: SessionKeyView; witness: number | null; session: SessionHandle };
+
+/**
+ *  A failed create. When the host had made the session already, `created`
+ *  holds its key and witness: the tab keeps them, and a retry attaches that
+ *  session and never creates another.
+ */
+export type RuntimeCreateError = {
+	code: ErrorCode,
+	message: string,
+	created: CreatedSessionView | null,
+};
+
+/**
+ *  What a create asks for. The `token` is the tab's own, the same for every
+ *  try of one create.
+ */
+export type RuntimeCreateRequest = {
+	name: string | null,
+	folder: string | null,
+	token: string | null,
+};
+
 export type RuntimeView = {
 	/**  `tmux` or `herdr`. */
 	kind: string,
@@ -2110,11 +2251,26 @@ export type SessionInventoryView = {
 	failure: FailureView | null,
 };
 
+/**
+ *  The key of a session on the host the command names. The instance is
+ *  opaque to the view: it compares two for equality and sends back what it
+ *  was given.
+ */
+export type SessionKeyView = {
+	instance: string,
+	runtimeId: string,
+};
+
 export type SessionView = {
 	runtime: string,
 	/**  Opaque: compared for equality, shown only in Session info. */
 	instance: string,
 	id: string,
+	/**
+	 *  The creation second the runtime reported, kept beside the key and sent
+	 *  back with an attach, a rename and an end.
+	 */
+	witness: number | null,
 	name: string,
 	attached: number,
 	windows: WindowView[],
@@ -2173,11 +2329,6 @@ export type SettingsSpec = {
 	/**  Record commands in the history; `null` inherits (on at the root). */
 	history?: boolean | null,
 	/**
-	 *  Show the tmux session's windows as tabs; `null` inherits (off at
-	 *  the root).
-	 */
-	tmuxTabs?: boolean | null,
-	/**
 	 *  Variables sent before the shell starts. A host's value for a name
 	 *  wins over its groups'.
 	 */
@@ -2186,11 +2337,6 @@ export type SettingsSpec = {
 	identity?: string | null,
 	/**  The shell's character set; `null` inherits (UTF-8 at the root). */
 	encoding?: EncodingSpec | null,
-	/**
-	 *  A tmux session joined on every connect; `""` is none even where a
-	 *  group sets one, and `null` inherits.
-	 */
-	tmux?: string | null,
 	/**
 	 *  Highlight set ids, in precedence order; they add up with the
 	 *  groups', this level's first.
@@ -2316,6 +2462,7 @@ export type TAURI_REQUEST = null;
 /**  What a tab shows. */
 export type TabKindSpec = "terminal" | "agent" | "preview" | "diff";
 
+/**  A window of the session, as the view shows it. */
 export type TabWindowView = {
 	window: number,
 	pane: number,
@@ -2334,17 +2481,24 @@ export type TargetInput = {
 
 export type TargetKind = "folder" | "git" | "s3";
 
-export type TmuxOpenedView = {
-	control: number,
-	windows: TabWindowView[],
-};
-
-/**  What changes in a tmux session shown as tabs. */
+/**  What changes in a session attached through control mode. */
 export type TopologyView = {
 	kind: "window",
-} & TabWindowView | ({ kind: "renamed"; window: number; name: string }) & { lost?: never; reason?: never } | ({ kind: "closed"; window: number }) & { lost?: never; name?: never; reason?: never } | 
+} & TabWindowView | ({ kind: "renamed"; window: number; name: string }) & { lost?: never; panes?: never; reason?: never; shown?: never; total?: never } | ({ kind: "closed"; window: number }) & { lost?: never; name?: never; panes?: never; reason?: never; shown?: never; total?: never } | 
+/**
+ *  How many windows the session has: more than the bar lists when it is
+ *  past 256, the rest found through `runtime_windows`.
+ */
+({ kind: "total"; total: number }) & { lost?: never; name?: never; panes?: never; reason?: never; shown?: never; window?: never } | 
+/**
+ *  Another client split a window: it holds more panes, and `shown` is the
+ *  one the view has, which stays attached.
+ */
+({ kind: "windowSplit"; window: number; panes: number[]; shown: number }) & { lost?: never; name?: never; reason?: never; total?: never } | 
+/**  A window that was split holds one pane again: its notice goes. */
+({ kind: "windowUnsplit"; window: number }) & { lost?: never; name?: never; panes?: never; reason?: never; shown?: never; total?: never } | 
 /**  Detached, the session gone, or the link lost. */
-({ kind: "ended"; reason: string | null; lost: boolean }) & { name?: never; window?: never };
+({ kind: "ended"; reason: string | null; lost: boolean }) & { name?: never; panes?: never; shown?: never; total?: never; window?: never };
 
 /**  Which protocol an offer came in. */
 export type TransferProtocolView = "zmodem" | 
@@ -2386,7 +2540,7 @@ export type TransferView = {
 	revision: number,
 };
 
-export type TransportSpec = "ssh" | "plainSsh" | "telnet" | "mosh" | "tmux";
+export type TransportSpec = "ssh" | "plainSsh" | "telnet" | "mosh";
 
 /**  A branch of the sidebar tree. A host with no id is This computer. */
 export type TreeNodeSpec = { kind: "host"; id: string | null } | { kind: "project"; id: string };
@@ -2444,6 +2598,16 @@ export type VaultStatusSpec = {
 	presence: PresenceSpec,
 	/**  Minutes unused before the vault locks itself. */
 	idleMinutes: number,
+};
+
+/**  One page of the windows of an attached session, for the overflow list. */
+export type WindowPageView = {
+	/**  Every window the session has. */
+	total: number,
+	/**  How many match the query. */
+	matched: number,
+	/**  The page. Each window on it can be shown with `runtime_pane_attach`. */
+	windows: TabWindowView[],
 };
 
 export type WindowView = {

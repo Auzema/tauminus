@@ -25,6 +25,10 @@ impl Dir {
     fn store(&self) -> Window {
         Window::new(JsonHostStore::new(self.0.join("hosts.json")))
     }
+
+    fn store_with_clock(&self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Window {
+        Window::new(JsonHostStore::new(self.0.join("hosts.json")).with_clock(clock))
+    }
 }
 
 /// The host store as a window uses it: each save is checked against the
@@ -77,7 +81,7 @@ async fn host_order_survives_reopening_a_version_14_store() {
     ));
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(json["hostOrder"], serde_json::json!(["b", "a"]));
     let reopened = dir.store().load().await.unwrap();
     assert_eq!(reopened, inventory);
@@ -184,7 +188,7 @@ async fn forwarding_rules_load_back_and_the_file_is_written_at_the_current_versi
     };
     let mut inventory = rich();
     store.save(&inventory).await.unwrap();
-    assert_eq!(version(), 16);
+    assert_eq!(version(), 17);
     let mut host = inventory
         .host(&HostId::parse("db1").unwrap())
         .unwrap()
@@ -225,7 +229,7 @@ async fn forwarding_rules_load_back_and_the_file_is_written_at_the_current_versi
     ];
     inventory.put_host(host).unwrap();
     store.save(&inventory).await.unwrap();
-    assert_eq!(version(), 16);
+    assert_eq!(version(), 17);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
@@ -247,7 +251,7 @@ async fn startup_snippets_load_back_at_the_current_version() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
@@ -266,7 +270,7 @@ async fn an_encoding_loads_back_at_the_current_version() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert!(String::from_utf8_lossy(&bytes).contains("\"encoding\": \"EUC-JP\""));
     assert_eq!(store.load().await.unwrap(), inventory);
 }
@@ -287,7 +291,7 @@ async fn an_encoding_set_on_a_group_loads_back_at_the_current_version() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
@@ -306,34 +310,476 @@ async fn a_telnet_host_loads_back_at_the_current_version() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
+/// A file of `version` with a group `g` and a host `h`, each holding the given
+/// raw settings JSON.
+fn old_file(version: u32, group: &str, host: &str) -> String {
+    format!(
+        r#"{{"version": {version}, "groups": [{{"id": "g", "name": "g", "settings": {group}}}], "hosts": [{{"id": "h", "label": "h", "address": "h.test", "group": "g", "settings": {host}}}]}}"#
+    )
+}
+
+fn leftover(
+    owner: LeftoverOwner,
+    id: &str,
+    session: Option<&str>,
+    tabs: Option<bool>,
+) -> TmuxLeftover {
+    TmuxLeftover {
+        owner,
+        id: id.to_owned(),
+        session: session.map(str::to_owned),
+        tabs,
+    }
+}
+
+fn sidecar_path(dir: &Dir) -> PathBuf {
+    dir.0.join("hosts.json.tmux-notice.json")
+}
+
 #[tokio::test]
-async fn a_tmux_session_and_one_turned_off_load_back_at_the_current_version() {
-    use tauminus_domain::{Tmux, TmuxSession};
+#[cfg(unix)]
+async fn the_sidecar_write_never_follows_a_link_planted_at_the_old_temp_name() {
     let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let victim = dir.0.join("victim");
+    std::fs::write(&victim, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, dir.0.join("hosts.json.tmux-notice.json.tmp")).unwrap();
+    std::fs::write(
+        dir.0.join("hosts.json"),
+        old_file(15, r#"{"tmux": "work"}"#, "{}"),
+    )
+    .unwrap();
     let store = dir.store();
-    let mut inventory = rich();
-    let mut prod = inventory
-        .groups()
-        .find(|g| g.id.as_str() == "prod")
-        .unwrap()
-        .clone();
-    prod.settings.tmux = Some(Tmux::Join(TmuxSession::parse("work").unwrap()));
-    inventory.put_group(prod).unwrap();
-    let mut host = inventory
-        .host(&HostId::parse("db1").unwrap())
-        .unwrap()
-        .clone();
-    host.settings.tmux = Some(Tmux::Off);
-    inventory.put_host(host).unwrap();
-    store.save(&inventory).await.unwrap();
-    let json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 16);
-    assert_eq!(store.load().await.unwrap(), inventory);
+    let loaded = store.load().await.unwrap();
+    store.save(&loaded).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    assert!(store.store.sidecar_generation().is_some());
+    // 0600, and no temporary file is left behind.
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(sidecar_path(&dir)).unwrap().permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_fifo_at_the_sidecar_path_does_not_block_a_read() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(sidecar_path(&dir))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let store = JsonHostStore::new(dir.0.join("hosts.json"));
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(store.sidecar_generation());
+    });
+    let read = wait
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the read returns");
+    assert_eq!(read, None);
+}
+
+#[tokio::test]
+async fn a_hostile_sidecar_is_cleaned_or_ignored() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let clock = || 1_000_000_u64;
+    let item = |id: &str, session: &str| serde_json::json!({"group": false, "id": id, "session": session, "tabs": null});
+    // A generation far above the clock would hide every later report.
+    std::fs::write(
+        sidecar_path(&dir),
+        serde_json::json!({"generation": u64::MAX, "items": [item("h", "work")]}).to_string(),
+    )
+    .unwrap();
+    let store = JsonHostStore::new(dir.0.join("hosts.json")).with_clock(clock);
+    assert_eq!(store.sidecar_generation(), None);
+    // Text a person reads is cleaned as the hosts file's own is.
+    let long = "x".repeat(500);
+    std::fs::write(
+        sidecar_path(&dir),
+        serde_json::json!({"generation": 1_000, "items": [
+            item("h\u{202e}\u{7}1", "a\u{202e}b"),
+            item(&long, &"y".repeat(200)),
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.0.join("hosts.json"),
+        r#"{"version": 17, "groups": [], "hosts": []}"#,
+    )
+    .unwrap();
+    let window = Window::new(JsonHostStore::new(dir.0.join("hosts.json")).with_clock(clock));
+    window.load().await.unwrap();
+    let report = window.store.take_tmux_report().expect("the report");
+    assert_eq!(report.items[0].id, "h1");
+    assert_eq!(report.items[0].session.as_deref(), Some("invalid"));
+    assert_eq!(report.items[1].id.chars().count(), 128);
+    assert_eq!(report.items[1].session.as_deref(), Some("invalid"));
+}
+
+#[tokio::test]
+async fn a_new_report_is_numbered_above_every_generation_seen_whatever_the_clock_says() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    // A clock that stands still, and then a row that holds a later one.
+    let store = Window::new(JsonHostStore::new(path.clone()).with_clock(|| 1_000));
+    std::fs::write(&path, old_file(15, r#"{"tmux": "a"}"#, "{}")).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_report().unwrap().generation, 1_000);
+    std::fs::write(&path, old_file(15, r#"{"tmux": "b"}"#, "{}")).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_report().unwrap().generation, 1_001);
+    store.store.observe_tmux_generation(5_000);
+    std::fs::write(&path, old_file(15, r#"{"tmux": "c"}"#, "{}")).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_report().unwrap().generation, 5_001);
+    // A report beside the file from a later clock, read by a process whose
+    // clock was set back.
+    let behind = dir.store_with_clock(|| 10);
+    std::fs::write(
+        sidecar_path(&dir),
+        serde_json::json!({"generation": 700, "items": [
+            {"group": false, "id": "h", "session": "w", "tabs": null}]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&path, old_file(15, r#"{"tmux": "d"}"#, "{}")).unwrap();
+    behind.load().await.unwrap();
+    assert!(behind.store.take_tmux_report().unwrap().generation > 700);
+}
+
+#[tokio::test]
+async fn a_report_has_an_identity_of_the_file_state_and_not_of_the_process_or_clock() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    let read = |clock: u64, text: String| {
+        let path = path.clone();
+        async move {
+            std::fs::write(&path, text).unwrap();
+            let window = Window::new(JsonHostStore::new(path).with_clock(move || clock));
+            window.load().await.unwrap();
+            window.store.take_tmux_report().expect("a report")
+        }
+    };
+    let file = old_file(15, r#"{"tmux": "work"}"#, r#"{"tmux": "ops"}"#);
+    // The same old file, in two processes started at different times.
+    let first = read(1_000, file.clone()).await;
+    let second = read(9_000_000, file.clone()).await;
+    assert_ne!(first.generation, second.generation);
+    assert_eq!(first.identity, second.identity);
+    assert_eq!(first.identity.len(), 32);
+    // Another host edited before the save: another state, another identity.
+    let edited = read(
+        20_000,
+        old_file(15, r#"{"tmux": "work"}"#, r#"{"tmux": "other"}"#),
+    )
+    .await;
+    assert_ne!(edited.identity, first.identity);
+    // The same fields in a file of another version are another state.
+    let versioned = read(
+        30_000,
+        old_file(16, r#"{"tmux": "work"}"#, r#"{"tmux": "ops"}"#),
+    )
+    .await;
+    assert_ne!(versioned.identity, first.identity);
+    // The identity travels beside the file and comes back as it was.
+    let window = Window::new(JsonHostStore::new(path.clone()).with_clock(|| 40_000));
+    std::fs::write(&path, &file).unwrap();
+    let loaded = window.load().await.unwrap();
+    window.save(&loaded).await.unwrap();
+    let restarted = Window::new(JsonHostStore::new(path).with_clock(|| 50_000));
+    restarted.load().await.unwrap();
+    assert_eq!(
+        restarted.store.take_tmux_report().expect("kept").identity,
+        first.identity
+    );
+}
+
+#[tokio::test]
+async fn an_older_file_with_tmux_settings_loads_drops_them_and_reports_once() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    let text = old_file(
+        15,
+        r#"{"tmux": "work", "tmuxTabs": true}"#,
+        r#"{"tmux": "", "user": "root"}"#,
+    );
+    std::fs::write(&path, &text).unwrap();
+    let store = dir.store();
+    let loaded = store.load().await.unwrap();
+    assert_eq!(loaded.hosts().count(), 1);
+    // The notice names each owner and what it held.
+    let notice = store.store.take_tmux_notice();
+    assert_eq!(
+        notice,
+        vec![
+            leftover(LeftoverOwner::Group, "g", Some("work"), Some(true)),
+            leftover(LeftoverOwner::Host, "h", Some(""), None),
+        ]
+    );
+    // Once: taken, and reading the same bytes again reports nothing.
+    assert_eq!(store.store.take_tmux_notice(), Vec::<TmuxLeftover>::new());
+    store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_notice(), Vec::<TmuxLeftover>::new());
+    // The next save writes the current version without either field, and the
+    // file reads back to the same inventory with nothing to report.
+    store.save(&loaded).await.unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("tmux"), "{saved}");
+    let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(json["version"], 17);
+    assert_eq!(store.load().await.unwrap(), loaded);
+    assert_eq!(store.store.take_tmux_notice(), Vec::<TmuxLeftover>::new());
+}
+
+#[tokio::test]
+async fn a_report_not_stored_survives_a_host_edit_and_a_restart_until_it_is_stored() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    std::fs::write(
+        &path,
+        old_file(
+            15,
+            r#"{"tmux": "work"}"#,
+            r#"{"tmux": "ops", "user": "root"}"#,
+        ),
+    )
+    .unwrap();
+    let held = vec![
+        leftover(LeftoverOwner::Group, "g", Some("work"), None),
+        leftover(LeftoverOwner::Host, "h", Some("ops"), None),
+    ];
+    let store = dir.store();
+    let loaded = store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_notice(), held);
+    // The write of the notice failed: nothing marks it stored. A host edit
+    // then saves the current format, which has no legacy fields.
+    store.save(&loaded).await.unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("tmux"));
+    // After a restart the report is still there, whole.
+    let restarted = dir.store();
+    restarted.load().await.unwrap();
+    assert_eq!(restarted.store.take_tmux_notice(), held);
+    // Stored for good: the copy goes, and a later restart finds nothing.
+    restarted.store.mark_tmux_report_stored(u64::MAX);
+    let again = dir.store();
+    again.load().await.unwrap();
+    assert_eq!(again.store.take_tmux_notice(), Vec::<TmuxLeftover>::new());
+}
+
+#[tokio::test]
+async fn a_stale_writer_never_replaces_the_newer_report_beside_the_file() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    std::fs::write(&path, old_file(15, "{}", r#"{"tmux": "older"}"#)).unwrap();
+    // Two app processes loaded the file while it held the older legacy values.
+    let stale = dir.store();
+    let stale_inventory = stale.load().await.unwrap();
+    // Another process saw a newer legacy file and saved: its report goes
+    // beside the file with version 17.
+    std::fs::write(&path, old_file(16, "{}", r#"{"tmux": "newer"}"#)).unwrap();
+    let newer = dir.store();
+    let newer_inventory = newer.load().await.unwrap();
+    assert_eq!(
+        newer.store.take_tmux_notice(),
+        vec![leftover(LeftoverOwner::Host, "h", Some("newer"), None)]
+    );
+    newer.save(&newer_inventory).await.unwrap();
+    // The stale writer's save loses on the version check, and must not have
+    // touched the report before it did.
+    let lost = stale.save(&stale_inventory).await;
+    assert!(matches!(lost, Err(StoreError::Conflict)), "{lost:?}");
+    // A restart with nothing else to ask reports the newer values only.
+    let restarted = dir.store();
+    restarted.load().await.unwrap();
+    assert_eq!(
+        restarted.store.take_tmux_notice(),
+        vec![leftover(LeftoverOwner::Host, "h", Some("newer"), None)]
+    );
+}
+
+#[tokio::test]
+async fn a_stale_process_that_reloads_carries_the_newer_report_forward_not_its_own() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    std::fs::write(&path, old_file(15, "{}", r#"{"tmux": "older"}"#)).unwrap();
+    let stale = dir.store();
+    let stale_inventory = stale.load().await.unwrap();
+    std::fs::write(&path, old_file(16, "{}", r#"{"tmux": "newer"}"#)).unwrap();
+    let newer = dir.store();
+    let newer_inventory = newer.load().await.unwrap();
+    assert_eq!(newer.store.take_tmux_notice().len(), 1);
+    newer.save(&newer_inventory).await.unwrap();
+    // The stale save loses on the version check, as before.
+    assert!(matches!(
+        stale.save(&stale_inventory).await,
+        Err(StoreError::Conflict)
+    ));
+    // Conflict recovery: the stale process reloads the file the newer one
+    // saved and adopts the report that belongs to it. Its next edit passes
+    // the version check and must carry that report, not the older one.
+    let reloaded = stale.load().await.unwrap();
+    stale.save(&reloaded).await.unwrap();
+    let newer_report = vec![leftover(LeftoverOwner::Host, "h", Some("newer"), None)];
+    // A third process starting with nothing else to ask finds the newer values.
+    let third = dir.store();
+    third.load().await.unwrap();
+    assert_eq!(third.store.take_tmux_notice(), newer_report);
+    // And a longer chain keeps it: the newer process edits again, then the
+    // stale one, each after reloading.
+    let again = newer.load().await.unwrap();
+    newer.save(&again).await.unwrap();
+    let last = dir.store();
+    last.load().await.unwrap();
+    assert_eq!(last.store.take_tmux_notice(), newer_report);
+}
+
+#[tokio::test]
+async fn a_changed_old_file_reports_again_and_a_clean_file_reports_nothing() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    let store = dir.store();
+    std::fs::write(&path, old_file(10, "{}", r#"{"tmuxTabs": false}"#)).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(
+        store.store.take_tmux_notice(),
+        vec![leftover(LeftoverOwner::Host, "h", None, Some(false))]
+    );
+    // Another window wrote another old file with other values.
+    std::fs::write(&path, old_file(15, "{}", r#"{"tmux": "ops"}"#)).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(
+        store.store.take_tmux_notice(),
+        vec![leftover(LeftoverOwner::Host, "h", Some("ops"), None)]
+    );
+    std::fs::write(&path, old_file(17, "{}", "{}")).unwrap();
+    store.load().await.unwrap();
+    assert_eq!(store.store.take_tmux_notice(), Vec::<TmuxLeftover>::new());
+}
+
+#[tokio::test]
+async fn hostile_session_names_never_reach_the_notice_and_never_stop_the_load() {
+    let dir = Dir::new();
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("hosts.json");
+    let long = "x".repeat(65);
+    for name in [
+        "a b",
+        "a;b",
+        "é",
+        r"a\u202eb",
+        r"a\nb",
+        "<b>",
+        long.as_str(),
+    ] {
+        std::fs::write(
+            &path,
+            old_file(15, "{}", &format!(r#"{{"tmux": "{name}"}}"#)),
+        )
+        .unwrap();
+        let store = dir.store();
+        store.load().await.unwrap();
+        assert_eq!(
+            store.store.take_tmux_notice(),
+            vec![leftover(LeftoverOwner::Host, "h", Some("invalid"), None)],
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_combination_of_dropped_settings_loads_as_the_file_without_them() {
+    // The model: the same file with the two fields removed. Whatever a file
+    // holds in them, the inventory is the model's, the notice lists exactly
+    // the owners that held a value, and a save never writes either field and
+    // reads back equal.
+    let names = [None, Some(""), Some("work"), Some("a.b_c-d")];
+    let tabs = [None, Some(true), Some(false)];
+    let versions = [6_u32, 10, 15, 16, 17];
+    for version in versions {
+        for group_name in names {
+            for group_tabs in tabs {
+                for host_name in names {
+                    for host_tabs in tabs {
+                        let raw = |name: Option<&str>, tabs: Option<bool>, extra: bool| {
+                            let mut fields = Vec::new();
+                            if let Some(name) = name {
+                                fields.push(format!(r#""tmux": "{name}""#));
+                            }
+                            if let Some(tabs) = tabs {
+                                fields.push(format!(r#""tmuxTabs": {tabs}"#));
+                            }
+                            if extra {
+                                fields.push(r#""user": "root""#.to_owned());
+                            }
+                            format!("{{{}}}", fields.join(", "))
+                        };
+                        let dir = Dir::new();
+                        std::fs::create_dir_all(&dir.0).unwrap();
+                        let path = dir.0.join("hosts.json");
+                        std::fs::write(
+                            &path,
+                            old_file(
+                                version,
+                                &raw(group_name, group_tabs, false),
+                                &raw(host_name, host_tabs, true),
+                            ),
+                        )
+                        .unwrap();
+                        let store = dir.store();
+                        let loaded = store.load().await.unwrap();
+                        let model = JsonHostStore::new(dir.0.join("model.json"));
+                        std::fs::write(
+                            dir.0.join("model.json"),
+                            old_file(version, &raw(None, None, false), &raw(None, None, true)),
+                        )
+                        .unwrap();
+                        assert_eq!(loaded, model.load().await.unwrap().0);
+                        let mut expected = Vec::new();
+                        if group_name.is_some() || group_tabs.is_some() {
+                            expected.push(leftover(
+                                LeftoverOwner::Group,
+                                "g",
+                                group_name,
+                                group_tabs,
+                            ));
+                        }
+                        if host_name.is_some() || host_tabs.is_some() {
+                            expected.push(leftover(LeftoverOwner::Host, "h", host_name, host_tabs));
+                        }
+                        assert_eq!(store.store.take_tmux_notice(), expected);
+                        store.save(&loaded).await.unwrap();
+                        let saved = std::fs::read_to_string(&path).unwrap();
+                        assert!(!saved.contains("tmux"), "{saved}");
+                        assert_eq!(store.load().await.unwrap(), loaded);
+                        assert_eq!(store.store.take_tmux_notice(), Vec::<TmuxLeftover>::new());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_of_a_newer_version_is_still_refused() {
+    let bytes = old_file(18, "{}", "{}");
+    let error = format::from_json_reporting(bytes.as_bytes()).err().unwrap();
+    assert!(error.contains("version 18"), "{error}");
 }
 
 #[tokio::test]
@@ -355,7 +801,7 @@ async fn highlight_sets_load_back_in_order_at_the_current_version() {
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
@@ -376,27 +822,8 @@ async fn a_file_with_the_retired_leave_loads_and_saves_at_the_current_version_wi
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(!text.contains("aiOutput"), "{text}");
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), loaded);
-}
-
-#[tokio::test]
-async fn tmux_tabs_load_back_at_the_current_version() {
-    let dir = Dir::new();
-    let store = dir.store();
-    let mut inventory = rich();
-    let mut prod = inventory
-        .groups()
-        .find(|g| g.id.as_str() == "prod")
-        .unwrap()
-        .clone();
-    prod.settings.tmux_tabs = Some(true);
-    inventory.put_group(prod).unwrap();
-    store.save(&inventory).await.unwrap();
-    let json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 16);
-    assert_eq!(store.load().await.unwrap(), inventory);
 }
 
 #[tokio::test]
@@ -411,7 +838,7 @@ async fn a_host_s_origin_loads_back_at_the_current_version() {
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), inventory);
     // A file whose origin is not one is refused, not read without it.
     let text = std::fs::read_to_string(dir.0.join("hosts.json"))
@@ -436,7 +863,7 @@ async fn an_identity_agent_loads_back_at_the_current_version() {
     store.save(&inventory).await.unwrap();
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("hosts.json")).unwrap()).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), inventory);
     // `none` and `SSH_AUTH_SOCK` keep their meaning.
     for agent in [IdentityAgent::None, IdentityAgent::Environment] {
@@ -465,7 +892,7 @@ async fn policy_revisions_load_back_and_only_past_the_first_are_written() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     let written: Vec<_> = json["hosts"]
         .as_array()
         .unwrap()
@@ -627,7 +1054,7 @@ async fn a_file_without_policy_revisions_loads_at_the_first() {
     store.save(&inventory).await.unwrap();
     let text = std::fs::read_to_string(dir.0.join("hosts.json")).unwrap();
     assert!(!text.contains("policyRevision"), "{text}");
-    assert!(text.contains("\"version\": 16"), "{text}");
+    assert!(text.contains("\"version\": 17"), "{text}");
 }
 
 #[tokio::test]
@@ -643,7 +1070,7 @@ async fn a_damaged_or_newer_file_is_reported_and_kept() {
     let path = dir.0.join("hosts.json");
     for (label, contents) in [
         ("not json", "{ hosts: ".to_owned()),
-        ("newer", r#"{"version": 17, "hosts": []}"#.to_owned()),
+        ("newer", r#"{"version": 18, "hosts": []}"#.to_owned()),
         (
             "highlight set id",
             r#"{"version": 8, "hosts": [{"id": "a", "label": "a", "address": "a", "settings": {"triggers": ["no spaces"]}}]}"#.to_owned(),
@@ -651,10 +1078,6 @@ async fn a_damaged_or_newer_file_is_reported_and_kept() {
         (
             "a highlight set twice",
             r#"{"version": 8, "hosts": [{"id": "a", "label": "a", "address": "a", "settings": {"triggers": ["x", "x"]}}]}"#.to_owned(),
-        ),
-        (
-            "tmux name",
-            r#"{"version": 6, "hosts": [{"id": "a", "label": "a", "address": "a", "settings": {"tmux": "a b"}}]}"#.to_owned(),
         ),
         (
             "unknown protocol",
@@ -839,7 +1262,7 @@ type Meeting = Arc<(Mutex<usize>, std::sync::Condvar)>;
 fn paused(path: PathBuf, at: &Meeting, wait: std::time::Duration) -> JsonHostStore {
     let mut store = JsonHostStore::new(path);
     let at = Arc::clone(at);
-    store.0.pause = Pause(Some(Arc::new(move || {
+    store.file.pause = Pause(Some(Arc::new(move || {
         let (count, arrived) = &*at;
         let mut count = count.lock().unwrap();
         *count += 1;
@@ -1125,7 +1548,7 @@ async fn a_mosh_host_loads_back_at_the_current_version() {
     store.save(&inventory).await.unwrap();
     let bytes = std::fs::read(dir.0.join("hosts.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), inventory);
 }
 
@@ -1217,7 +1640,7 @@ async fn a_file_of_the_previous_version_loads_with_no_project_and_saves_at_the_n
     assert_eq!(host.forwards, vec![rule_with_project(None)]);
     store.save(&loaded).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(json["version"], 16);
+    assert_eq!(json["version"], 17);
     assert_eq!(store.load().await.unwrap(), loaded);
 }
 
@@ -1287,7 +1710,7 @@ async fn a_file_one_version_newer_than_the_build_is_refused_and_left_as_it_is() 
     let dir = Dir::new();
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("hosts.json");
-    let contents = r#"{"version": 17, "hosts": [{"id": "a", "label": "a", "address": "a", "forwards": [{"id": "pg", "label": "pg", "kind": "dynamic", "bind": "loopback", "port": 1080, "project": "web-app"}]}]}"#;
+    let contents = r#"{"version": 18, "hosts": [{"id": "a", "label": "a", "address": "a", "forwards": [{"id": "pg", "label": "pg", "kind": "dynamic", "bind": "loopback", "port": 1080, "project": "web-app"}]}]}"#;
     std::fs::write(&path, contents).unwrap();
     let result = dir.store().load().await;
     let Err(StoreError::Corrupt(message)) = result else {

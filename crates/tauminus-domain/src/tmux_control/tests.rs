@@ -352,3 +352,103 @@ fn a_snapshot_is_one_line_of_two_commands() {
     );
     assert_eq!(TmuxVersion::parse("openbsd-7.4"), Some(TmuxVersion::MIN));
 }
+
+fn guarded(command: Command) -> Command {
+    Command::Guarded {
+        window: WindowId(2),
+        pane: PaneId(3),
+        attach: 41,
+        command: Box::new(command),
+    }
+}
+
+#[test]
+fn a_guarded_command_runs_only_where_tmux_finds_the_pane_in_the_window() {
+    assert_eq!(
+        guarded(Command::Keys {
+            pane: PaneId(3),
+            bytes: b"ls\r".to_vec()
+        })
+        .encode(),
+        vec![
+            "if-shell -F -t %3 '#{==:#{window_id},@2}' \"send-keys -H -t %3 6c 73 0d\" \
+             \"display-message -p 'tauminus-guard-refused 41 %3 @2'\"\n"
+                .to_owned()
+        ]
+    );
+    // One refusal for each reply the command makes.
+    let snapshot = guarded(Command::Snapshot {
+        pane: PaneId(3),
+        history: 5,
+    })
+    .encode();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(
+        snapshot[0]
+            .matches("display-message -p 'tauminus-guard-refused 41 %3 @2'")
+            .count(),
+        2
+    );
+    assert_eq!(
+        guarded(Command::Keys {
+            pane: PaneId(3),
+            bytes: vec![]
+        })
+        .encode(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn guarded_keys_keep_every_line_within_the_limit_and_lose_no_byte() {
+    let lines = guarded(Command::Keys {
+        pane: PaneId(3),
+        bytes: vec![0x61; 5000],
+    })
+    .encode();
+    assert!(lines.len() > 5);
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.len() <= 1000 && l.starts_with("if-shell -F -t %3 ") && l.ends_with("\"\n"))
+    );
+    let sent: usize = lines
+        .iter()
+        .map(|l| l.split('"').nth(1).unwrap().matches(" 61").count())
+        .sum();
+    assert_eq!(sent, 5000);
+}
+
+#[test]
+fn a_refusal_names_the_attach_and_the_binding_and_nothing_else_parses() {
+    assert_eq!(
+        GuardRefusal::parse("tauminus-guard-refused 41 %3 @2"),
+        Some(GuardRefusal {
+            attach: 41,
+            pane: PaneId(3),
+            window: WindowId(2)
+        })
+    );
+    for line in [
+        "",
+        "3 1 0",
+        "tauminus-guard-refused",
+        "tauminus-guard-refused x %3 @2",
+        "tauminus-guard-refused 41 3 @2",
+        "tauminus-guard-refused 41 %3 2",
+        "tauminus-guard-refused 41 %3 @2 extra",
+    ] {
+        assert_eq!(GuardRefusal::parse(line), None, "{line:?}");
+    }
+}
+
+#[test]
+fn the_panes_of_a_window_are_listed_by_id() {
+    assert_eq!(
+        Command::ListPanes {
+            window: WindowId(4)
+        }
+        .encode(),
+        vec!["list-panes -t @4 -F '#{pane_id}'\n".to_owned()]
+    );
+}

@@ -45,8 +45,24 @@ struct Inner {
     /// `put_setting` commits this long after it is called, on a task the
     /// caller cannot cancel, as a slow disk finishing after a timeout would.
     put_setting_delay: std::time::Duration,
+    /// Runs once, right after the next `setting` read has taken its value:
+    /// another writer acting between a caller's read and its write.
+    after_setting_read: ReadHook,
     /// Calls to `save_workspace` that wrote.
     workspace_saves: usize,
+}
+
+/// What a test hook does to the settings.
+type SettingsHook = Box<dyn FnOnce(&mut BTreeMap<String, String>) + Send>;
+
+/// A one-shot test hook on the settings, taken when it runs.
+#[derive(Default)]
+struct ReadHook(Option<SettingsHook>);
+
+impl std::fmt::Debug for ReadHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReadHook")
+    }
 }
 
 /// The state store held in memory. Calls apply when made, under one lock.
@@ -89,6 +105,16 @@ impl MemoryStateStore {
     /// stops waiting for it.
     pub fn set_put_setting_delay(&self, delay: std::time::Duration) {
         self.lock().put_setting_delay = delay;
+    }
+
+    /// Makes `hook` run once, right after the next `setting` read took its
+    /// value and before it returns it: a write by someone else between a
+    /// caller's read and its write.
+    pub fn after_next_setting_read(
+        &self,
+        hook: impl FnOnce(&mut BTreeMap<String, String>) + Send + 'static,
+    ) {
+        self.lock().after_setting_read = ReadHook(Some(Box::new(hook)));
     }
 
     /// How many times `save_workspace` wrote, to test how often a caller
@@ -429,10 +455,32 @@ impl StateStore for MemoryStateStore {
         })
     }
 
+    fn swap_setting(
+        &self,
+        id: String,
+        expected: Option<String>,
+        value: String,
+    ) -> BoxFuture<'_, Result<bool, StateError>> {
+        self.run(|s| {
+            check_setting(&id, &value)?;
+            if s.settings.get(&id) != expected.as_ref() {
+                return Ok(false);
+            }
+            full(&s.settings, &id, MAX_SETTINGS, "settings")?;
+            s.settings.insert(id, value);
+            Ok(true)
+        })
+    }
+
     fn setting(&self, id: String) -> BoxFuture<'_, Result<Option<String>, StateError>> {
         self.run(|s| {
             check_lookup("key", &id)?;
-            Ok(s.settings.get(&id).cloned())
+            let value = s.settings.get(&id).cloned();
+            // A test makes a writer act right after this read.
+            if let Some(hook) = s.after_setting_read.0.take() {
+                hook(&mut s.settings);
+            }
+            Ok(value)
         })
     }
 

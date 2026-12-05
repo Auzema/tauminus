@@ -61,6 +61,7 @@ function view(scannedMs: number, names: string[] = []): SessionInventoryView {
       runtime: "tmux",
       instance: "tmux:1:2",
       id: `$${i}`,
+      witness: 1_700_000_000 + i,
       name,
       attached: 0,
       windows: [],
@@ -77,7 +78,7 @@ describe("a failed scan keeps the last sessions", () => {
     const client = fake([null, "The host did not answer within 15 s"]);
     const store = new InventoryStore(client);
     await store.scan("web");
-    expect(store.state("web").view?.sessions.map((s) => s.name)).toEqual(["build", "logs"]);
+    expect(store.state("web").view?.sessions.map((s) => s.name)).toEqual(["build", "logs", "ops"]);
     expect(store.discovery("web")).toBeUndefined();
 
     await store.scan("web");
@@ -85,7 +86,7 @@ describe("a failed scan keeps the last sessions", () => {
       kind: "failed",
       message: "The host did not answer within 15 s",
     });
-    expect(store.state("web").view?.sessions.map((s) => s.name)).toEqual(["build", "logs"]);
+    expect(store.state("web").view?.sessions.map((s) => s.name)).toEqual(["build", "logs", "ops"]);
     expect(store.state("web").view?.scannedMs).not.toBeNull();
 
     // Retry runs the same scan and a good answer clears the cause.
@@ -234,7 +235,7 @@ describe("a scan runs after each connect", () => {
     await store.scan("web");
     expect(notes).toEqual([]);
     await store.scan("web", { label: "web-1" });
-    expect(notes).toEqual(["web-1: tmux 3.4, 2 sessions; 0 new, 2 unassigned"]);
+    expect(notes).toEqual(["web-1: tmux 3.4, 3 sessions; 0 new, 3 unassigned"]);
   });
 });
 
@@ -385,6 +386,6 @@ describe("what the tree says", () => {
         unassigned: 0,
       }),
     ).toBe("web-1: tmux 3.4 (no server), 1 session; 0 new, 0 unassigned");
-    expect(FAKE_SESSIONS).toHaveLength(2);
+    expect(FAKE_SESSIONS).toHaveLength(3);
   });
 });
