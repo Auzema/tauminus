@@ -77,6 +77,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         preflight::inventory_get,
         inventory::inventory_scan,
         inventory::inventory_sessions_get,
+        inventory::inventory_set_mapping,
         preflight::host_default_shell_set,
         runtime_install::runtime_install_plan,
         runtime_install::runtime_install,
@@ -525,6 +526,7 @@ fn manage_projects<R: tauri::Runtime>(
             app.manage(runtime_install::InstallState(None));
             app.manage(inventory::InventoryState {
                 inventory: None,
+                assignments: None,
                 access: None,
             });
             app.manage(projects::ProjectsState::Unavailable(format!(
@@ -675,20 +677,27 @@ fn manage_host_discovery<R: tauri::Runtime>(
         preflight,
         Some(Arc::clone(saved)),
     ));
-    let inventory = state_store.map(|state| {
-        Arc::new(tauminus_app::inventory::Inventory::new(
-            Arc::new(tauminus_runtime::TmuxScanner),
-            Arc::new(tauminus_store::sessions::StateSessions::new(Arc::clone(
-                state,
-            ))),
-            Arc::clone(saved) as Arc<dyn tauminus_app::preflight::HostBindings>,
-            Arc::new(inventory::ProjectPlacements(
-                Arc::clone(store) as Arc<dyn tauminus_app::ports::ProjectStore>
-            )),
+    let assignments = state_store.map(|state| {
+        Arc::new(tauminus_app::inventory::SessionAssignments::new(
+            Arc::clone(store) as Arc<dyn tauminus_app::ports::ProjectStore>,
+            Arc::clone(state),
         ))
     });
+    let inventory = state_store
+        .zip(assignments.as_ref())
+        .map(|(state, assignments)| {
+            Arc::new(tauminus_app::inventory::Inventory::new(
+                Arc::new(tauminus_runtime::TmuxScanner),
+                Arc::new(tauminus_store::sessions::StateSessions::new(Arc::clone(
+                    state,
+                ))),
+                Arc::clone(saved) as Arc<dyn tauminus_app::preflight::HostBindings>,
+                Arc::clone(assignments) as Arc<dyn tauminus_app::inventory::PlacementSource>,
+            ))
+        });
     app.manage(inventory::InventoryState {
         inventory,
+        assignments,
         access: Some(Arc::clone(saved)),
     });
 }

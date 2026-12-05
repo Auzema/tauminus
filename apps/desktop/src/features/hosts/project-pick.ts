@@ -336,7 +336,11 @@ export function isCurrent(state: PickState, token: Token): boolean {
  * absolute one.
  */
 export function pathKey(path: string): string {
-  const text = path.trim();
+  return reportedPathKey(path.trim());
+}
+
+/** Compare paths reported by a host without editing literal filename characters. */
+export function reportedPathKey(text: string): string {
   const windows = /^[A-Za-z]:(?:[\\/]|$)/u.test(text) || text.startsWith("\\\\");
   if (windows) {
     const share = text.startsWith("\\\\") ? "\\\\" : "";

@@ -79,7 +79,7 @@ fn record(terminal: HerdrSession) -> SessionRecord {
             id: None,
             name: name.clone(),
             start_dir: terminal.cwd.as_deref().and_then(directory),
-            current_dir: None,
+            current_dir: terminal.current_dir.as_deref().and_then(directory),
         }]
     };
     SessionRecord {
@@ -146,10 +146,10 @@ fn shared_folder(sessions: &[SessionRecord], members: &[usize]) -> Option<String
 pub fn place_spaces(sessions: &[SessionRecord], placements: &mut [Placement]) {
     let mut spaces: BTreeMap<(&RuntimeInstance, &str), Vec<usize>> = BTreeMap::new();
     for (at, record) in sessions.iter().enumerate() {
-        if record.session.key.kind() != RuntimeKind::Herdr || confirmed(&placements[at]) {
+        if record.session.key.kind() != RuntimeKind::Herdr {
             continue;
         }
-        if record.metadata_unavailable {
+        if record.metadata_unavailable && !confirmed(&placements[at]) {
             placements[at] = Placement::Unassigned {
                 reason: UnassignedReason::MetadataUnavailable,
             };
@@ -177,6 +177,9 @@ pub fn place_spaces(sessions: &[SessionRecord], placements: &mut [Placement]) {
     for ((_, space), members) in spaces {
         let Some(folder) = shared_folder(sessions, &members) else {
             for at in members {
+                if confirmed(&placements[at]) {
+                    continue;
+                }
                 placements[at] = Placement::Unassigned {
                     reason: UnassignedReason::SpaceSplit,
                 };

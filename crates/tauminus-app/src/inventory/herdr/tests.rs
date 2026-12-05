@@ -25,6 +25,7 @@ fn terminal(on: &str, address: &str, cwd: &str, space: Option<&str>) -> HerdrSes
         created_ms: Some(1_700_000_000_000),
         name: Some(format!("{address} shell")),
         cwd: Some(cwd.to_owned()),
+        current_dir: None,
         labels: space
             .map(|space| BTreeMap::from([(HERDR_SPACE_LABEL.to_owned(), space.to_owned())]))
             .unwrap_or_default(),
@@ -37,6 +38,7 @@ fn unreadable(on: &str, address: &str) -> HerdrSession {
         created_ms: None,
         name: None,
         cwd: None,
+        current_dir: None,
         labels: BTreeMap::new(),
         metadata_unavailable: true,
         ..terminal(on, address, "/", None)
@@ -215,6 +217,28 @@ fn a_mapping_the_user_confirmed_wins_over_the_space() {
             },
             space("s1", "/srv/train"),
             unassigned(UnassignedReason::MetadataUnavailable),
+        ]
+    );
+}
+
+#[test]
+fn confirming_a_member_of_a_split_space_does_not_place_its_sibling() {
+    let mine = terminal("gpu", "t1", "/one", Some("s1"));
+    let ops = ProjectId::parse("ops").unwrap();
+    let confirmed = BTreeMap::from([(mine.key.clone(), ops.clone())]);
+    let placements = placed(
+        vec![mine, terminal("gpu", "t2", "/two", Some("s1"))],
+        vec![project("ops", "gpu", "/opt")],
+        &confirmed,
+    );
+    assert_eq!(
+        placements,
+        [
+            Placement::Project {
+                id: ops,
+                confirmed: true
+            },
+            unassigned(UnassignedReason::SpaceSplit),
         ]
     );
 }

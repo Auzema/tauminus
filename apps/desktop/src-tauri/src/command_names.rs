@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "inventory_get",
     "inventory_scan",
     "inventory_sessions_get",
+    "inventory_set_mapping",
     "host_default_shell_set",
     "runtime_install_plan",
     "runtime_install",

@@ -47,7 +47,10 @@ pub struct HerdrSession {
     /// `None` when the terminal's metadata could not be read.
     pub created_ms: Option<u64>,
     pub name: Option<String>,
+    /// Directory the terminal started in.
     pub cwd: Option<String>,
+    /// Current working directory reported by the foreground process.
+    pub current_dir: Option<String>,
     pub labels: BTreeMap<String, String>,
     /// The core listed the terminal's address and the rest of its entry could
     /// not be read. The session is still listed, so it can be attached by

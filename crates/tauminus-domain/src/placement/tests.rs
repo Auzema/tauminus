@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::hosts::{HostId, Label};
-use crate::project::ProjectOrigin;
+use crate::project::{HostRef, ProjectOrigin};
 use crate::runtime::{RuntimeId, RuntimeInstance};
 
 fn saved(id: &str) -> HostRef {

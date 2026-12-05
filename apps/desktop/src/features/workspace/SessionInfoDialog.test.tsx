@@ -160,6 +160,7 @@ describe("SessionInfoDialog", () => {
 
     const tab = shell.workspace.activeTab!;
     shell.workspace.renameTab(tab.id, "Custom tab name");
+    await shell.inventory!.setMapping(saved.id, key, api.id);
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
     const dialog = page.getByRole("dialog", { name: "build", exact: true });
     await expect.element(dialog.getByRole("heading", { name: "build", exact: true })).toBeVisible();
@@ -180,6 +181,9 @@ describe("SessionInfoDialog", () => {
     await expect.element(dialog.getByText("Working directory: Not reported")).toBeVisible();
     await expect.element(dialog.getByText("Starting directory: /srv/demo").last()).toBeVisible();
     await expect.element(dialog.getByText("Keeps running").first()).toBeVisible();
+    await expect
+      .element(dialog.getByRole("button", { name: "Remove mapping", exact: true }))
+      .toBeVisible();
   });
 
   it("shows a failed first attach when a scanned session has ended", async () => {

@@ -148,6 +148,7 @@ export interface HostTreeProps {
    * Attaches a session by its verified key: in `project`'s tabs for a proposed
    * row, in the host's own tabs for one that waits. Nothing is stored.
    */
+  onAssignSession?: (session: SessionRef) => void;
   onAttachSession?: (session: SessionRef, project: ProjectView | undefined) => void;
   /** Shows the next page of a host's proposed sessions or of its Unassigned list. */
   onShowMoreSessions?: (host: HostNode, list: SessionList) => void;
@@ -243,6 +244,7 @@ export function HostTree({
   onActivateTab,
   onNewTerminal,
   onAttachSession,
+  onAssignSession,
   onShowMoreSessions,
   onAddProject,
   onRetryScan,
@@ -711,6 +713,7 @@ export function HostTree({
               menu: (props: MenuPresentation) => renderSessionMenu(row.session, project, props),
             })}
             onAttach={() => onAttachSession?.(row.session, project)}
+            onAssign={onAssignSession && (() => onAssignSession(row.session))}
             canAttach={onAttachSession !== undefined}
           />,
         );
@@ -1292,6 +1295,7 @@ function SessionRow({
   description,
   menu,
   onAttach,
+  onAssign,
   canAttach,
   ...rest
 }: RowProps & {
@@ -1301,6 +1305,7 @@ function SessionRow({
   description: string | false | undefined;
   menu?: ItemProps["menu"];
   onAttach: () => void;
+  onAssign: (() => void) | undefined;
   canAttach: boolean;
 }) {
   const waiting = row.kind === "unassignedSession";
@@ -1315,7 +1320,7 @@ function SessionRow({
           : "Attaching is unavailable";
   const label = waiting
     ? `${session.runtime} session ${session.name}, ${detail}, waiting: ${session.reason ?? ""}`
-    : `${session.runtime} session ${session.name}, ${detail}, proposed for ${projectName ?? "this project"}`;
+    : `${session.runtime} session ${session.name}, ${detail}, ${session.confirmed ? "assigned to" : "proposed for"} ${projectName ?? "this project"}`;
   return (
     <Item
       {...rest}
@@ -1333,7 +1338,11 @@ function SessionRow({
         <Layers size={14} className="shrink-0 text-faint" />
       )}
       <span
-        className={cx("truncate italic", waiting ? "max-w-[45%] shrink-0" : "min-w-0")}
+        className={cx(
+          "truncate",
+          !session.confirmed && "italic",
+          waiting ? "max-w-[45%] shrink-0" : "min-w-0",
+        )}
         data-tip={`${session.runtime} session ${session.name}, ${detail}`}
       >
         {session.name}
@@ -1355,8 +1364,9 @@ function SessionRow({
             size="sm"
             variant="ghost"
             tabIndex={-1}
-            disabled
-            reason="Available with Assign session"
+            disabled={!onAssign}
+            onClick={onAssign}
+            {...(!onAssign && { reason: "Session mappings are unavailable" })}
           >
             Assign
           </Button>

@@ -29,6 +29,7 @@
 import {
   type HostLinkClient,
   type LinkView,
+  type SessionKeyView,
   type SessionInventoryClient,
   type SessionInventoryView,
   SessionCommandError,
@@ -327,16 +328,32 @@ export class InventoryStore {
     return count;
   }
 
+  /** Re-place the cached inventory locally, including after an overlapping scan. */
+  async setMapping(host: string, key: SessionKeyView, project: string | null): Promise<void> {
+    if (!this.#client.setMapping) throw new Error("Session mappings are unavailable");
+    const epoch = this.#epoch.get(host) ?? 0;
+    await this.#client.setMapping(host, key, project);
+    await this.#flights.get(host);
+    if ((this.#epoch.get(host) ?? 0) !== epoch) return;
+    this.#bump(host);
+    try {
+      await this.#read(host);
+    } catch (cause) {
+      throw new Error("The mapping changed, but the session inventory could not be refreshed", {
+        cause,
+      });
+    }
+  }
+
   /** Reads what the backend kept, without asking the host. Rule 4 decides if it shows. */
-  async read(host: string): Promise<void> {
+  read(host: string): Promise<void> {
+    return this.#read(host).catch(() => {});
+  }
+
+  async #read(host: string): Promise<void> {
     const epoch = this.#epoch.get(host) ?? 0;
     const activity = this.#activity.get(host) ?? 0;
-    let view: SessionInventoryView;
-    try {
-      view = await this.#client.get(host);
-    } catch {
-      return;
-    }
+    const view = await this.#client.get(host);
     if ((this.#epoch.get(host) ?? 0) !== epoch) return;
     if ((this.#activity.get(host) ?? 0) !== activity) return;
     this.#update(host, { view: { ...view, new: 0 } });

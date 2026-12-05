@@ -433,6 +433,7 @@ struct TerminalMetadata {
     created_ms: u64,
     name: Option<String>,
     cwd: String,
+    foreground: Option<serde_json::Value>,
     labels: BTreeMap<String, String>,
     state: String,
 }
@@ -482,6 +483,12 @@ impl Listing {
                     created_ms: Some(metadata.created_ms),
                     name: metadata.name,
                     cwd: Some(metadata.cwd),
+                    current_dir: metadata
+                        .foreground
+                        .as_ref()
+                        .and_then(|f| f.get("cwd"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
                     labels: metadata.labels,
                     metadata_unavailable: false,
                 },
@@ -490,6 +497,7 @@ impl Listing {
                     created_ms: None,
                     name: None,
                     cwd: None,
+                    current_dir: None,
                     labels: BTreeMap::new(),
                     metadata_unavailable: true,
                 },

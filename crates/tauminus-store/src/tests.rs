@@ -1794,6 +1794,90 @@ mod project_file {
     }
 
     #[tokio::test]
+    async fn confirmed_session_mapping_survives_reopen_and_cd_until_removed() {
+        use std::sync::Arc;
+        use tauminus_app::inventory::{AssignmentError, PlacementSource, SessionAssignments};
+        use tauminus_domain::{
+            DiscoveredSession, Placement, RuntimeId, RuntimeInstance, SessionKey, Window, place,
+        };
+
+        let dir = Dir::new();
+        let path = dir.0.join("projects.json");
+        let store = JsonProjectStore::new(path.clone());
+        store.load().await.unwrap();
+        store.save(&sample()).await.unwrap();
+        let open = || {
+            SessionAssignments::new(
+                Arc::new(JsonProjectStore::new(path.clone())),
+                Arc::new(crate::state::SqliteStateStore::open(&dir.0).unwrap().store),
+            )
+        };
+        let key = SessionKey::new(
+            HostRef::Saved(HostId::parse("web").unwrap()),
+            RuntimeInstance::tmux(10, 20),
+            RuntimeId::parse("$2").unwrap(),
+        );
+        let chosen = ProjectId::parse("c").unwrap();
+        let automatic = ProjectId::parse("b").unwrap();
+        let mut session = DiscoveredSession {
+            key: key.clone(),
+            name: "build".into(),
+            os: OsFamily::Posix,
+            home: None,
+            windows: vec![Window {
+                index: 0,
+                id: Some(0),
+                name: "editor".into(),
+                start_dir: Some("/srv/App".into()),
+                current_dir: Some("/srv/App".into()),
+            }],
+        };
+        {
+            let assignments = open();
+            for foreign in ["a", "d", "home", "missing"] {
+                assert!(matches!(
+                    assignments
+                        .set(&key, Some(&ProjectId::parse(foreign).unwrap()))
+                        .await,
+                    Err(AssignmentError::WrongHost)
+                ));
+            }
+            assert!(assignments.load().await.unwrap().confirmed.is_empty());
+            assignments.set(&key, Some(&chosen)).await.unwrap();
+        }
+
+        let assignments = open();
+        session.windows[0].current_dir = Some("/elsewhere".into());
+        let input = assignments.load().await.unwrap();
+        assert_eq!(
+            place(&session, &input.projects, &input.confirmed),
+            Placement::Project {
+                id: chosen,
+                confirmed: true
+            }
+        );
+        let mut different_server = session.clone();
+        different_server.key.instance = RuntimeInstance::tmux(10, 21);
+        assert_eq!(
+            place(&different_server, &input.projects, &input.confirmed),
+            Placement::Project {
+                id: automatic.clone(),
+                confirmed: false
+            }
+        );
+        assignments.set(&key, None).await.unwrap();
+        drop(assignments);
+        let input = open().load().await.unwrap();
+        assert_eq!(
+            place(&session, &input.projects, &input.confirmed),
+            Placement::Project {
+                id: automatic,
+                confirmed: false
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn a_list_loads_back_as_saved_at_version_1() {
         let dir = Dir::new();
         let path = dir.0.join("projects.json");
