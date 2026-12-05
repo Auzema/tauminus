@@ -226,17 +226,39 @@ test("close dialog focuses Detach for a tmux tab and Cancel for a plain local ta
   await expect(panes(page)).toHaveCount(2);
 
   const tmuxClose = await openCloseDialog(page);
-  await expect(tmuxClose.getByRole("button", { name: "Detach", exact: true })).toBeFocused();
-  await expect(tmuxClose.getByRole("button", { name: "End process", exact: true })).toBeVisible();
-  await expect(tmuxClose.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+  const tmuxFooter = tmuxClose.locator(".tm-dialog-foot");
+  await expect(tmuxFooter.getByRole("button")).toHaveText(["Cancel", "End process", "Detach"]);
+  const detach = tmuxFooter.getByRole("button", { name: "Detach", exact: true });
+  await expect(detach).toHaveClass(/tm-btn-primary/u);
+  await expect(detach).toBeFocused();
+  await expect(tmuxFooter.getByRole("button", { name: "End process" })).toHaveClass(
+    /tm-btn-secondary/u,
+  );
+  await expect(
+    tmuxClose.getByText(
+      "Detach keeps the tmux session running on work box; you can reattach later. End stops the process.",
+      { exact: true },
+    ),
+  ).toBeVisible();
   await tmuxClose.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(tmuxClose).toHaveCount(0);
 
   await frame(page).project("Home").click();
   await expect(tabs(page)).toHaveCount(1);
   const localClose = await openCloseDialog(page);
+  await expect(localClose.locator(".tm-dialog-foot").getByRole("button")).toHaveText([
+    "Cancel",
+    "End process",
+  ]);
   await expect(localClose.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
-  await expect(localClose.getByRole("button", { name: "Detach", exact: true })).toHaveCount(0);
+  await expect(localClose.getByRole("button", { name: "End process" })).toHaveClass(
+    /tm-btn-danger/u,
+  );
+  await expect(
+    localClose.getByText("This is a local shell. Closing the tab ends its process.", {
+      exact: true,
+    }),
+  ).toBeVisible();
   await localClose.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(localClose).toHaveCount(0);
 });
@@ -254,8 +276,12 @@ test("session info from the tab menu shows tmux survival rows and local process 
   await expect(menu).toBeVisible();
   await chooseMenuItemByKeyboard(page, menu, "Session info");
 
-  const info = dialogs(page).named("Session info");
+  const info = page.getByRole("dialog", { name: "build", exact: true });
   await expect(info).toBeVisible();
+  await expect(info.getByRole("heading", { name: "build", exact: true })).toBeVisible();
+  const close = info.locator(".tm-dialog-foot").getByRole("button", { name: "Close", exact: true });
+  await expect(close).toHaveClass(/tm-btn-secondary/u);
+  await expect(close).toBeFocused();
   await expect(info).toContainText(/tmux/iu);
   await expect(info).toContainText(/keeps running/iu);
   const text = await info.evaluate((root) => {
@@ -281,10 +307,10 @@ test("session info from the tab menu shows tmux survival rows and local process 
   await tabButton.press("Shift+F10");
   await expect(menu).toBeVisible();
   await chooseMenuItemByKeyboard(page, menu, "Session info");
-  await expect(info).toBeVisible();
-  await expect(info).toContainText(/ends with its process/iu);
+  const localInfo = page.getByRole("dialog", { name: "Terminal", exact: true });
+  await expect(localInfo).toContainText(/ends with its process/iu);
   await page.keyboard.press("Escape");
-  await expect(info).toHaveCount(0);
+  await expect(localInfo).toHaveCount(0);
 });
 
 test("session info is reachable by keyboard from a tree row and closes on Escape", async ({
@@ -292,29 +318,32 @@ test("session info is reachable by keyboard from a tree row and closes on Escape
 }) => {
   await attach(page, "build");
   await expect(panes(page)).toHaveCount(2);
+  const tmuxTabId = await activeTabWrap(page).getAttribute("data-tab-wrap");
+  expect(tmuxTabId).toBeTruthy();
 
   await frame(page).project("Home").getByRole("button", { name: "Show tabs in Home" }).click();
-  const treeTabs = frame(page).hostTree.locator('[role="treeitem"][aria-level="3"]');
+  const tree = frame(page).hostTree;
   const menu = page.getByRole("menu", { name: /^Actions for /u });
-  const info = dialogs(page).named("Session info");
+  const localInfo = page.getByRole("dialog", { name: "Terminal", exact: true });
 
-  const localRow = treeTabs.first();
+  const localRow = tree.getByRole("treeitem", { name: "Terminal", exact: true });
   await localRow.focus();
   await localRow.press("Shift+F10");
   await expect(menu).toBeVisible();
   await chooseMenuItemByKeyboard(page, menu, "Session info");
-  await expect(info).toBeVisible();
-  await expect(info).toContainText(/This computer/u);
+  await expect(localInfo).toContainText(/This computer/u);
   await page.keyboard.press("Escape");
-  await expect(info).toHaveCount(0);
+  await expect(localInfo).toHaveCount(0);
   await expect(frame(page).inputOf(frame(page).focusedPane)).toBeFocused();
 
-  const tmuxRow = treeTabs.last();
+  const tmuxRow = tree.getByRole("treeitem").filter({
+    has: page.locator(`[data-tab-id="${tmuxTabId}"]`),
+  });
   await tmuxRow.focus();
   await tmuxRow.press("ContextMenu");
   await expect(menu).toBeVisible();
   await chooseMenuItemByKeyboard(page, menu, "Session info");
-  await expect(info).toBeVisible();
+  const info = page.getByRole("dialog", { name: "build", exact: true });
   await expect(info).toContainText(/work box/u);
   await page.keyboard.press("Escape");
   await expect(info).toHaveCount(0);

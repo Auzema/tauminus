@@ -1218,18 +1218,24 @@ export class RuntimeTabs {
       }
     }
     if (!record) return undefined;
-    let attachState: Exclude<AttachState, "Unknown">;
+    const { workspace } = this.#host;
+    const terminal =
+      workspace.terminal(record.reattaching ?? record.primary) ?? workspace.terminal(paneId);
+    const status = terminal?.getStatus().kind;
+    let attachState: AttachState;
     if (record.detached === true) attachState = "Detached";
-    else if (
-      record.reattaching !== undefined &&
-      holds(this.#host.workspace.terminal(record.reattaching))
-    ) {
-      attachState = "Reattaching";
-    } else if (record.ended) attachState = "Ended";
-    else if (record.path !== undefined) attachState = "Attached";
-    else if (this.#host.workspace.terminal(record.primary)?.getStatus().kind === "failed") {
-      attachState = "Failed";
-    } else attachState = "Attaching";
+    else if (record.endedByUs === true) attachState = "Ended";
+    else if (record.reattaching !== undefined && status === "starting") attachState = "Reattaching";
+    else if (record.ended) attachState = "Ended";
+    else if (status === "cached") attachState = "Disconnected";
+    else if (record.control !== undefined || (record.path === "pty" && status === "running")) {
+      attachState = "Attached";
+    } else if (status === "starting") {
+      attachState = record.path === undefined ? "Attaching" : "Reattaching";
+    } else if (status === "failed") attachState = "Failed";
+    else if (record.path === "control") attachState = "Disconnected";
+    else if (status === "exited") attachState = "Ended";
+    else attachState = "Unknown";
 
     return {
       hostId: record.hostId,

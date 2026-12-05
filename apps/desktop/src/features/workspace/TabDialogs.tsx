@@ -16,6 +16,7 @@ import type { TerminalController } from "@/features/terminal/controller.ts";
 import type { AppShell } from "@/app/shell.ts";
 
 import { SessionInfoDialog } from "./SessionInfoDialog.tsx";
+import "./workspace-dialogs.css";
 
 export { statusText } from "./session-info.ts";
 
@@ -41,6 +42,7 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
         ) : (
           <Dialog
             size="sm"
+            className="tm-workspace-dialog"
             destructive={closing.impact.defaultAction !== "detach"}
             title={
               closing.paneId === undefined
@@ -62,7 +64,6 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
                     Cancel
                   </Button>
                   <Button
-                    variant="danger"
                     busy={closing.ending === true}
                     onClick={() => void shell.answerCloseTab("end")}
                   >

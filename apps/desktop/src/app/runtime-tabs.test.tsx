@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page as browserPage, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
@@ -883,6 +883,29 @@ describe("the window list of one tab never acts on another", () => {
 describe("a session whose SSH link was lost", () => {
   const down: LinkView = { kind: "reconnecting", attempt: 1, retryAtMs: Date.now() + 1000 };
   const up: LinkView = { kind: "connected" };
+
+  it("shows Session info as disconnected until the control client reattaches", async () => {
+    const { app, host, link } = await twoWindows();
+    const { id, focused } = app.workspace.activeTab!;
+    expect(app.runtimeTabs.runtimeInfo(focused)).toMatchObject({
+      path: "control",
+      control: expect.any(Number),
+      attachState: "Attached",
+    });
+
+    fakeRuntimeControls.loseLink(host.id);
+    link.publish(down);
+    await waitFor(() => expect(app.workspace.terminal(focused)?.getStatus().kind).toBe("cached"));
+    app.showSessionInfo(id);
+
+    const label = browserPage.getByRole("dialog").getByText("Attach state", { exact: true });
+    await waitFor(() =>
+      expect(label.element().nextElementSibling?.textContent).toBe("Disconnected"),
+    );
+
+    link.publish(up);
+    await waitFor(() => expect(label.element().nextElementSibling?.textContent).toBe("Attached"));
+  });
 
   it("attaches its saved key again when the link returns, and never creates", async () => {
     const link = links();

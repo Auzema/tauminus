@@ -406,16 +406,17 @@ describe("TabStrip", () => {
     await running(app, a!);
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
     await page.getByRole("menuitem", { name: /Session info/u }).click();
-    const dialog = page.getByRole("dialog", { name: "Session info" });
-    await expect.element(dialog.getByText("This computer")).toBeVisible();
+    const dialog = page.getByRole("dialog", { name: "Terminal", exact: true });
+    await expect.element(dialog.getByText("This computer", { exact: true })).toBeVisible();
     await expect.element(dialog.getByText("Home (/home/me)")).toBeVisible();
     await expect.element(dialog.getByText("Added manually")).toBeVisible();
-    await expect.element(dialog.getByText("Plain local terminal")).toBeVisible();
+    await expect.element(dialog.getByText("Plain local terminal", { exact: true })).toBeVisible();
     await expect.element(dialog.getByText("Ends with its process")).toBeVisible();
     await expect.element(dialog.getByText(/: Running$/u)).toBeVisible();
     await expect.element(dialog.getByText("Working directory: Not reported")).toBeVisible();
     await expect.element(dialog.getByText("Unaffected")).toBeVisible();
-    await dialog.getByRole("button", { name: "Done" }).click();
+    const close = dialog.getByRole("button", { name: "Close", exact: true }).last();
+    await close.click();
     await expect.element(dialog).not.toBeInTheDocument();
 
     // Reachable and closable by keyboard from the tab menu, returning focus to the active pane.
@@ -427,7 +428,7 @@ describe("TabStrip", () => {
     await expect.element(infoItem).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await expect.element(dialog).toBeVisible();
-    await expect.element(dialog.getByRole("button", { name: "Done" })).toHaveFocus();
+    await expect.element(close).toHaveFocus();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
     await expect
@@ -446,17 +447,18 @@ describe("TabStrip", () => {
     });
     await strip().getByRole("button", { name: "More actions for jobs" }).click();
     await page.getByRole("menuitem", { name: /Session info/u }).click();
-    await expect.element(dialog.getByText("tmux", { exact: true })).toBeVisible();
-    await expect.element(dialog.getByText("3.4")).toBeVisible();
-    await expect.element(dialog.getByText("$0")).toBeVisible();
-    await expect.element(dialog.getByText("tmux:4242:1700000000")).toBeVisible();
-    await expect.element(dialog.getByText("Attached")).toBeVisible();
-    await expect.element(dialog.getByText("editor (active)")).toBeVisible();
+    const runtimeDialog = page.getByRole("dialog", { name: "build", exact: true });
+    await expect.element(runtimeDialog.getByText("tmux", { exact: true })).toBeVisible();
+    await expect.element(runtimeDialog.getByText("3.4")).toBeVisible();
+    await expect.element(runtimeDialog.getByText("$0")).toBeVisible();
+    await expect.element(runtimeDialog.getByText("tmux:4242:1700000000")).toBeVisible();
+    await expect.element(runtimeDialog.getByText("Attached")).toBeVisible();
+    await expect.element(runtimeDialog.getByText("editor (active)")).toBeVisible();
     await expect
-      .element(dialog.getByText("Working directory: /srv/demo/src").first())
+      .element(runtimeDialog.getByText("Working directory: /srv/demo/src").first())
       .toBeVisible();
-    await dialog.getByRole("button", { name: "Done" }).click();
-    await expect.element(dialog).not.toBeInTheDocument();
+    await runtimeDialog.getByRole("button", { name: "Close", exact: true }).last().click();
+    await expect.element(runtimeDialog).not.toBeInTheDocument();
   });
 
   it("renames by double click and by F2, and Escape keeps the name", async () => {
@@ -540,7 +542,7 @@ describe("TabStrip", () => {
     expect(tabIds(app)).toEqual([router]);
   });
 
-  it("asks Cancel, End process (danger), or Detach (primary, focused) for a tmux tab; Detach keeps it in the scan", async () => {
+  it("offers neutral End process and focused primary Detach; Detach keeps tmux in the scan", async () => {
     const { app, inventory } = await setup();
     const jobsHost = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "jobs")!;
     const jobs = attach(app, "jobs");
@@ -560,7 +562,7 @@ describe("TabStrip", () => {
     const end = dialog.getByRole("button", { name: "End process" });
     const detach = dialog.getByRole("button", { name: "Detach" });
     await expect.element(cancel).toBeVisible();
-    await expect.element(end).toHaveClass(/tm-btn-danger/u);
+    await expect.element(end).toHaveClass(/tm-btn-secondary/u);
     await expect.element(detach).toHaveClass(/tm-btn-primary/u);
     await expect.element(detach).toHaveFocus();
     await detach.click();
@@ -614,7 +616,7 @@ describe("TabStrip", () => {
     await expect.element(dialog.getByRole("button", { name: "Detach" })).toHaveFocus();
     await expect
       .element(dialog.getByRole("button", { name: "End process" }))
-      .toHaveClass(/tm-btn-danger/u);
+      .toHaveClass(/tm-btn-secondary/u);
   });
 
   it("End process ends a multi-pane tmux session once per session key and drops it from the scan", async () => {
@@ -806,6 +808,9 @@ describe("TabStrip", () => {
     await strip().getByRole("button", { name: "Close mix" }).click();
     const dialog = page.getByRole("dialog", { name: "Close mix?" });
     await expect.element(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await expect
+      .element(dialog.getByRole("button", { name: "End process" }))
+      .toHaveClass(/tm-btn-secondary/u);
     await expect
       .element(
         dialog.getByText("Detach keeps the tmux session running on jobs; you can reattach later."),

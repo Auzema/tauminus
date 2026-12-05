@@ -94,6 +94,7 @@ export function projectOriginLabel(origin: ProjectOriginView): string {
 export type AttachState =
   | "Attached"
   | "Detached"
+  | "Disconnected"
   | "Ended"
   | "Reattaching"
   | "Attaching"
@@ -111,7 +112,7 @@ export interface RuntimeSessionState {
   readonly total: number;
   readonly active: number | undefined;
   readonly shownWindows: readonly { readonly window: number; readonly pane: PaneId }[];
-  readonly attachState: Exclude<AttachState, "Unknown">;
+  readonly attachState: AttachState;
 }
 
 export interface SessionPaneInput {

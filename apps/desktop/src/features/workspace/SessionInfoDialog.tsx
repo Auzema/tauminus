@@ -7,6 +7,8 @@
 
 import { Fragment, useCallback, useSyncExternalStore } from "react";
 
+import "./workspace-dialogs.css";
+
 import type { RuntimeBars } from "@/app/runtime-tabs.ts";
 import type { AppShell } from "@/app/shell.ts";
 import { Button } from "@/design/Button.tsx";
@@ -143,16 +145,17 @@ export function SessionInfoDialog({ shell, tab, runtime, onClose }: SessionInfoD
   return (
     <Dialog
       size="sm"
-      title="Session info"
-      description={info.title}
+      className="tm-workspace-dialog"
+      title={info.sessionName ?? info.title}
+      description={`${info.runtime}, ${project ? `${project.name} on ` : ""}${info.host}`}
       onClose={handleClose}
       footer={
-        <Button variant="primary" data-autofocus onClick={handleClose}>
-          Done
+        <Button data-autofocus onClick={handleClose}>
+          Close
         </Button>
       }
     >
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
         <dt className="text-muted">Host</dt>
         <dd className="min-w-0 break-words">{info.host}</dd>
         <dt className="text-muted">Project</dt>
@@ -183,12 +186,6 @@ export function SessionInfoDialog({ shell, tab, runtime, onClose }: SessionInfoD
             <dd className="min-w-0 break-words font-mono">{info.sessionId}</dd>
           </>
         )}
-        {info.sessionName !== undefined && (
-          <>
-            <dt className="text-muted">Session name</dt>
-            <dd className="min-w-0 break-words">{info.sessionName}</dd>
-          </>
-        )}
         {info.runtimeInstance !== undefined && (
           <>
             <dt className="text-muted">Runtime instance</dt>
@@ -216,7 +213,7 @@ export function SessionInfoDialog({ shell, tab, runtime, onClose }: SessionInfoD
           </h3>
           {info.windows.length > 0 ? (
             <>
-              <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
                 {info.windows.map((win) => (
                   <Fragment key={win.id}>
                     <dt className="font-mono text-muted">Window {win.id}</dt>
@@ -247,7 +244,7 @@ export function SessionInfoDialog({ shell, tab, runtime, onClose }: SessionInfoD
       <h3 className="mt-4 mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
         Panes
       </h3>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
         {info.panes.map((pane) => (
           <Fragment key={pane.id}>
             <dt className="text-muted">Pane {pane.number}</dt>
@@ -275,7 +272,7 @@ export function SessionInfoDialog({ shell, tab, runtime, onClose }: SessionInfoD
           <h3 className="mt-4 mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
             Survival
           </h3>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
             {info.survival.map((row) => (
               <Fragment key={row.event}>
                 <dt className="text-muted">{row.event}</dt>

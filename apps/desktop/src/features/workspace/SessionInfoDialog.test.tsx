@@ -76,19 +76,24 @@ async function setupShell({
 }
 
 describe("SessionInfoDialog", () => {
-  it("shows plain local terminal details and closes on Done and Escape", async () => {
+  it("uses the tab name for a plain local terminal and closes via the footer and Escape", async () => {
     const { shell, home } = await setupShell();
     expect(shell.newTerminalIn(home).ok).toBe(true);
     const tab = shell.workspace.activeTab!;
+    shell.workspace.renameTab(tab.id, "Local work");
     const onClose = vi.fn<() => void>();
 
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={onClose} />);
-    const dialog = page.getByRole("dialog", { name: "Session info" });
+    const dialog = page.getByRole("dialog", { name: "Local work", exact: true });
     await expect.element(dialog).toBeVisible();
-    await expect.element(dialog.getByText("This computer")).toBeVisible();
+    await expect.element(dialog.getByRole("heading", { name: "Local work" })).toBeVisible();
+    const close = dialog.getByRole("button", { name: "Close", exact: true }).last();
+    await expect.element(close).toHaveClass(/tm-btn-secondary/u);
+    await expect.element(close).toHaveFocus();
+    await expect.element(dialog.getByText("This computer", { exact: true })).toBeVisible();
     await expect.element(dialog.getByText("Home (/home/me)")).toBeVisible();
     await expect.element(dialog.getByText("Added manually")).toBeVisible();
-    await expect.element(dialog.getByText("Plain local terminal")).toBeVisible();
+    await expect.element(dialog.getByText("Plain local terminal", { exact: true })).toBeVisible();
     await expect.element(dialog.getByText("Ends with its process")).toBeVisible();
     await expect.element(dialog.getByText("Working directory: Not reported")).toBeVisible();
     await expect.element(dialog.getByText("Unaffected")).toBeVisible();
@@ -96,7 +101,7 @@ describe("SessionInfoDialog", () => {
     await userEvent.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    await dialog.getByRole("button", { name: "Done" }).click();
+    await close.click();
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
@@ -106,10 +111,13 @@ describe("SessionInfoDialog", () => {
     const tab = shell.workspace.activeTab!;
 
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
-    const dialog = page.getByRole("dialog", { name: "Session info" });
-    await expect.element(dialog.getByText("web").last()).toBeVisible();
+    const dialog = page.getByRole("dialog", { name: "web", exact: true });
+    await expect.element(dialog.getByRole("heading", { name: "web", exact: true })).toBeVisible();
+    await expect
+      .element(dialog.getByRole("definition").filter({ hasText: /^web$/u }))
+      .toBeVisible();
     await expect.element(dialog.getByText("api (/srv/api)")).toBeVisible();
-    await expect.element(dialog.getByText("Plain SSH")).toBeVisible();
+    await expect.element(dialog.getByText("Plain SSH", { exact: true })).toBeVisible();
     await expect.element(dialog.getByText("Ends with its connection")).toBeVisible();
     await expect
       .element(dialog.getByText("Connection lost; remote process unverified"))
@@ -151,9 +159,11 @@ describe("SessionInfoDialog", () => {
     });
 
     const tab = shell.workspace.activeTab!;
+    shell.workspace.renameTab(tab.id, "Custom tab name");
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
-    const dialog = page.getByRole("dialog", { name: "Session info" });
-    await expect.element(dialog.getByText("web").last()).toBeVisible();
+    const dialog = page.getByRole("dialog", { name: "build", exact: true });
+    await expect.element(dialog.getByRole("heading", { name: "build", exact: true })).toBeVisible();
+    await expect.element(dialog.getByText("web", { exact: true })).toBeVisible();
     await expect.element(dialog.getByText("api (/srv/api)")).toBeVisible();
     await expect.element(dialog.getByText("Created from Assign session")).toBeVisible();
     await expect.element(dialog.getByText("tmux", { exact: true })).toBeVisible();
@@ -188,7 +198,7 @@ describe("SessionInfoDialog", () => {
     const host = document.createElement("div");
     document.body.append(host);
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
-    const dialog = page.getByRole("dialog", { name: "Session info" });
+    const dialog = page.getByRole("dialog", { name: scanned.name, exact: true });
     await expect.element(dialog.getByText("Attaching", { exact: true })).toBeVisible();
     shell.workspace.terminal(tab.focused)!.attach(host);
     await expect.element(dialog.getByText("Failed", { exact: true })).toBeVisible();
@@ -233,7 +243,7 @@ describe("SessionInfoDialog", () => {
     const tab = shell.workspace.activeTab!;
 
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
-    const dialog = page.getByRole("dialog", { name: "Session info" });
+    const dialog = page.getByRole("dialog", { name: "herdr-tab", exact: true });
     await expect.element(dialog.getByText("Herdr", { exact: true })).toBeVisible();
     await expect.element(dialog.getByText("Unknown")).toBeVisible();
     await expect.element(dialog.getByText("Detached")).toBeVisible();
@@ -271,7 +281,7 @@ describe("SessionInfoDialog", () => {
     const view = await render(
       <SessionInfoDialog shell={shell} tab={tab} runtime={base} onClose={() => {}} />,
     );
-    const dialog = page.getByRole("dialog", { name: "Session info" });
+    const dialog = page.getByRole("dialog");
     await expect.element(dialog.getByText("Ended", { exact: true })).toBeVisible();
 
     await view.rerender(
