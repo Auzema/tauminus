@@ -173,8 +173,12 @@ const LOADERS: Readonly<Record<Exclude<LanguageId, "plain">, Loader>> = {
  * The effect that gives a document its language. The first call for a file
  * type loads its package; later ones reuse the loaded module.
  */
+export async function languageExtension(id: LanguageId): Promise<Extension> {
+  return id === "plain" ? plainIndent : LOADERS[id]();
+}
+
 export async function languageEffect(id: LanguageId): Promise<StateEffect<unknown>> {
-  return language.reconfigure(id === "plain" ? plainIndent : await LOADERS[id]());
+  return language.reconfigure(await languageExtension(id));
 }
 
 /**

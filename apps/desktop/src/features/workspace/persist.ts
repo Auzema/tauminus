@@ -110,9 +110,9 @@ export function workspaceSpecOf(
   specOf: (pane: PaneId) => SessionSpec | undefined,
   detachedOf: (pane: PaneId) => boolean = () => false,
 ): WorkspaceSpec {
-  const tabs = snapshot.tabs.filter((tab) => !tab.diff);
+  const tabs = snapshot.tabs;
   const active = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
-  const activeTab = active?.diff ? active.opener : active?.id;
+  const activeTab = active?.id;
   return {
     tabs: tabs.map((tab) => {
       return {
@@ -124,12 +124,24 @@ export function workspaceSpecOf(
         projectId: tab.project,
         kind: tab.kind,
         folder: null,
-        tree: treeOf(
-          tab.root,
-          (pane) => launchOf(specOf(pane), detachedOf(pane)),
-          (pane) => sessionOf(specOf(pane)),
-          new Set(),
-        ) ?? { kind: "pane", launch: { kind: "local" } },
+        tree: tab.diff
+          ? {
+              kind: "pane" as const,
+              launch: {
+                kind: "diff" as const,
+                path: tab.diff.path,
+                root: tab.diff.root,
+                scope: tab.diff.scope,
+                opener: tab.opener ?? null,
+                editorPath: tab.diff.editorPath ?? null,
+              },
+            }
+          : (treeOf(
+              tab.root,
+              (pane) => launchOf(specOf(pane), detachedOf(pane)),
+              (pane) => sessionOf(specOf(pane)),
+              new Set(),
+            ) ?? { kind: "pane", launch: { kind: "local" } }),
       };
     }),
     activeTab: tabs.some((tab) => tab.id === activeTab) ? (activeTab ?? null) : null,

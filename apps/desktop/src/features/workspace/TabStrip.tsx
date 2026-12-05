@@ -158,7 +158,9 @@ export function TabStrip({ shell }: TabStripProps) {
   };
 
   const newTabHint = keymap.chords("tab.new")[0];
-  const splitReason = shell.commands.unavailableReason("pane.splitRight");
+  const splitReason = active?.diff
+    ? "A diff tab cannot be split."
+    : shell.commands.unavailableReason("pane.splitRight");
   const splitChord = keymap.chords("pane.splitRight")[0];
   return (
     <div className="flex h-10 min-w-0 shrink-0 items-stretch border-b border-line bg-background pr-1.5 pl-1.5 text-[13px] select-none">
@@ -206,6 +208,9 @@ export function TabStrip({ shell }: TabStripProps) {
         <IconButton
           size="sm"
           label="New tab"
+          {...(active?.diff
+            ? { disabled: true, reason: "Select a terminal tab to use the launcher." }
+            : {})}
           icon={<Plus />}
           {...(newTabHint
             ? { kbd: `${displayChord(newTabHint, shell.platform)} for a local terminal` }

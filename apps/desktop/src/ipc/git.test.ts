@@ -77,6 +77,9 @@ it("returns only metadata for fake binary and oversized diffs", async () => {
 it("rejects unknown paths and distinguishes clean tracked files from missing paths", async () => {
   const git = new FakeGitClient();
   await expect(git.diff("demo", "missing.txt")).rejects.toMatchObject({
+    code: "git_file_absent",
+  });
+  await expect(git.diff("demo", "../missing.txt")).rejects.toMatchObject({
     code: "invalid_argument",
   });
   await git.stage("demo", ["conflict.txt"]);
@@ -108,7 +111,7 @@ it("unstages both sides of a rename without touching an unrelated staged file", 
 it("reports a conflict for index diffs and conflict markers for the HEAD diff", async () => {
   const git = new FakeGitClient();
   await Promise.all(
-    (["staged", "unstaged"] as const).map((scope) =>
+    (["staged", "unstaged", "tabHead"] as const).map((scope) =>
       expect(git.diff("demo", "conflict.txt", scope)).resolves.toMatchObject({
         content: { kind: "conflicted" },
       }),

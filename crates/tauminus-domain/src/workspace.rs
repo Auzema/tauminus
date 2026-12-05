@@ -85,6 +85,14 @@ pub enum UnavailableReason {
 /// What a pane opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneLaunch {
+    /// A read-only project diff, without a terminal session.
+    Diff {
+        path: String,
+        root: String,
+        scope: Option<String>,
+        opener: Option<String>,
+        editor_path: Option<String>,
+    },
     /// A shell on This computer, in `folder` when one is set.
     Local { folder: Option<String> },
     /// A saved host, by id. Its endpoint is read from `hosts.json`.
@@ -233,6 +241,36 @@ impl PaneLaunch {
     /// An empty id, or a field over its bound.
     pub fn check(&self) -> Result<(), WorkspaceError> {
         match self {
+            Self::Diff {
+                path,
+                root,
+                scope,
+                opener,
+                editor_path,
+            } => {
+                bytes("project folder", root, MAX_FOLDER_BYTES)?;
+                for p in std::iter::once(path).chain(editor_path) {
+                    crate::git_status::validate_repo_path(crate::OsFamily::Posix, p).map_err(
+                        |_| WorkspaceError::Invalid {
+                            what: "diff path",
+                            why: "expected a repository-relative file",
+                        },
+                    )?;
+                }
+                if let Some(opener) = opener {
+                    id("opener", opener)?;
+                }
+                if !matches!(
+                    scope.as_deref(),
+                    None | Some("head" | "staged" | "unstaged")
+                ) {
+                    return Err(WorkspaceError::Invalid {
+                        what: "diff scope",
+                        why: "unknown comparison",
+                    });
+                }
+                Ok(())
+            }
             Self::Local { folder } => folder
                 .as_deref()
                 .map_or(Ok(()), |f| bytes("folder", f, MAX_FOLDER_BYTES)),
@@ -399,7 +437,12 @@ impl WorkspaceDoc {
                 });
             }
             let tree = tab.tree.check()?;
-            panes += tree.panes();
+            // A diff document has no terminal, including at the terminal limit.
+            if !(tab.kind == TabKind::Diff
+                && matches!(&tree, PaneTree::Pane(PaneLaunch::Diff { .. })))
+            {
+                panes += tree.panes();
+            }
             if panes > max_panes {
                 return Err(WorkspaceError::Limit {
                     what: "panes",

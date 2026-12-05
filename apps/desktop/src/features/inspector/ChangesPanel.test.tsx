@@ -49,7 +49,7 @@ it("groups real status entries, identifies conflicts, and moves an unversioned r
     view.getByRole("region", { name: "Unversioned files", exact: true }).elements(),
   ).toHaveLength(0);
   await view.getByTitle("new notes.txt", { exact: true }).click();
-  expect(open).toHaveBeenCalledWith("new notes.txt", "staged");
+  expect(open).toHaveBeenCalledWith("new notes.txt", "staged", "new notes.txt");
   expect(document.querySelector(".changes-panel")?.textContent).not.toMatch(/discard|revert/iu);
 });
 it("requires staged files and a message, then commits with Ctrl+Enter", async () => {

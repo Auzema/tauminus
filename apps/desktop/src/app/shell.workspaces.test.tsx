@@ -4,6 +4,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
+import { FakeGitClient } from "@/ipc/fake-git.ts";
+import { fakeProjects } from "@/ipc/fake-projects.ts";
+import { tauriInspector } from "@/ipc/inspector.ts";
+import { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import { Root } from "@/app/Root.tsx";
 import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
 import { restoreNote, restoreUnavailable } from "@/features/start/start-store.ts";
@@ -28,9 +32,11 @@ function shell(
   hosts = fakeHosts(),
   sessions: SessionClient = fakeSessions,
   runtime?: RuntimeClient,
+  projects?: ReturnType<typeof fakeProjects>,
 ): AppShell {
   const made = new AppShell({
     sessions,
+    ...(projects ? { projects } : {}),
     ...(runtime ? { runtime } : {}),
     hosts,
     vault: fakeVault(),
@@ -701,6 +707,68 @@ describe("AppShell workspaces", () => {
       });
     },
   );
+
+  it("restores one diff per project file and returns to the invoking tab", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.restoreWorkspace(store);
+    app.workspace.newTab(HOME_TERMINAL);
+    const project = { id: HOME_TERMINAL.project, host: null, path: "/demo" };
+    const source = app.workspace.activeTab!.id;
+    app.workspace.openDiff(project, "file.ts", "staged", "file.ts");
+    const original = app.workspace.activeTab!.id;
+    app.workspace.newTab(HOME_TERMINAL);
+    app.workspace.openDiff(project, "file.ts", "unstaged", "file.ts");
+    expect(app.workspace.activeTab?.opener).toBe(source);
+    app.workspace.moveTabTo(original, source);
+    expect(app.workspace.activeTab!.id).toBe(original);
+    expect(app.workspace.getSnapshot().tabs.filter((tab) => tab.diff)).toHaveLength(1);
+    await settle();
+    const projects = fakeProjects({ home: "/demo" });
+    const fresh = shell(undefined, undefined, undefined, projects);
+    await fresh.projects.load();
+    const git = new FakeGitClient();
+    let text = "before restoring";
+    vi.spyOn(git, "diff").mockImplementation(async () => ({
+      path: "file.ts",
+      origPath: null,
+      content: {
+        kind: "patch",
+        stats: { additions: 1, deletions: 0, binary: false },
+        hunks: [
+          {
+            header: "@@ -0,0 +1 @@",
+            oldStart: 0,
+            oldCount: 0,
+            newStart: 1,
+            newCount: 1,
+            lines: [{ kind: "addition", text, newLine: 1, oldLine: null, noNewline: false }],
+          },
+        ],
+      },
+    }));
+    const inspector = new InspectorStore({ ...tauriInspector, context: async () => "test" }, git);
+    const reused = fresh.workspace.openDiff(project, "file.ts", "unstaged", "file.ts")!;
+    const view = await render(<Root shell={fresh} inspector={inspector} />);
+    await expect.element(view.getByText("before restoring", { exact: true })).toBeVisible();
+    text = "changed on disk";
+    await fresh.restoreWorkspace(store);
+    await expect.element(view.getByText("changed on disk", { exact: true })).toBeVisible();
+    expect(fresh.workspace.activeTab).toMatchObject({
+      id: reused,
+      opener: source,
+      diff: { path: "file.ts", scope: "unstaged", root: "/demo", editorPath: "file.ts" },
+    });
+    await expect
+      .element(view.getByRole("button", { name: "Split pane", exact: true }))
+      .toBeDisabled();
+    await expect.element(view.getByRole("button", { name: "New tab", exact: true })).toBeDisabled();
+    const before = fresh.workspace.activeTab!.root;
+    fresh.commands.run("pane.splitRight");
+    expect(fresh.workspace.activeTab!.root).toEqual(before);
+    fresh.workspace.closeTab(reused);
+    expect(fresh.workspace.activeTab!.id).toBe(source);
+  });
 
   it("restores tabs without openers, so closing one shows the last tab", async () => {
     const store = fakeWorkspace();

@@ -116,6 +116,17 @@ pub(crate) enum UnavailableReasonSpec {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum PaneLaunchSpec {
+    #[serde(rename_all = "camelCase")]
+    Diff {
+        path: String,
+        root: String,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        opener: Option<String>,
+        #[serde(default)]
+        editor_path: Option<String>,
+    },
     Local {
         #[serde(default)]
         folder: Option<String>,
@@ -269,6 +280,19 @@ impl From<WorkspacesError> for CommandError {
 
 fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
     Ok(match spec {
+        PaneLaunchSpec::Diff {
+            path,
+            root,
+            scope,
+            opener,
+            editor_path,
+        } => PaneLaunch::Diff {
+            path,
+            root,
+            scope,
+            opener,
+            editor_path,
+        },
         PaneLaunchSpec::Local { folder } => PaneLaunch::Local { folder },
         PaneLaunchSpec::Host { host_id, transport } => PaneLaunch::Host {
             host: host_id,
@@ -366,6 +390,19 @@ fn doc_of(spec: WorkspaceSpec) -> Result<WorkspaceDoc, CommandError> {
 
 fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
     match launch {
+        PaneLaunch::Diff {
+            path,
+            root,
+            scope,
+            opener,
+            editor_path,
+        } => PaneLaunchSpec::Diff {
+            path,
+            root,
+            scope,
+            opener,
+            editor_path,
+        },
         PaneLaunch::Local { folder } => PaneLaunchSpec::Local { folder },
         PaneLaunch::Host { host, transport } => PaneLaunchSpec::Host {
             host_id: host,

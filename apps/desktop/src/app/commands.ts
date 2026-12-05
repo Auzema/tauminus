@@ -242,6 +242,7 @@ export function registerCommands(shell: AppShell): void {
 
   const noSplit = () =>
     needTab() ??
+    (w.activeTab?.diff ? "A diff tab cannot be split." : undefined) ??
     // A session's tab shows its windows itself; a split would attach it twice.
     (w.focusedSpec()?.kind === "runtime" || w.focusedSpec()?.kind === "runtime-new"
       ? "A tmux tab shows its windows itself: open another with New tmux window"

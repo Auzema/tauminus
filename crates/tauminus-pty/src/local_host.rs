@@ -6997,6 +6997,65 @@ exec git "$@"
     }
 
     #[tokio::test]
+    async fn local_diff_classifies_both_snapshot_headers_even_outside_changed_hunks() {
+        use tauminus_domain::git_status::{DiffContent, DiffScope};
+
+        let repo = GitTestRepo::new("diff-header-classification").await;
+        let git = tauminus_app::GitChanges::new(Arc::new(LocalHost::new()));
+        let id = tauminus_domain::ProjectId::home();
+        let scope = repo.scope();
+        let ordinary = format!("notes\n{}old\n", "context\n".repeat(90));
+        let protected = ordinary.replacen("notes", "# fixture\n-----BEGIN PRIVATE KEY-----", 1);
+        for (name, data) in [
+            ("old.txt", &protected),
+            ("work.txt", &protected),
+            ("plain.txt", &ordinary),
+        ] {
+            std::fs::write(repo.0.join(name), data).unwrap();
+        }
+        repo.git(&["add", "--all"]).await;
+        repo.git(&["commit", "-qm", "baseline"]).await;
+        for name in ["old.txt", "work.txt", "plain.txt", "added.txt"] {
+            let body = if name == "plain.txt" {
+                &ordinary
+            } else {
+                &protected
+            };
+            std::fs::write(repo.0.join(name), body.replace("old\n", "new\n")).unwrap();
+        }
+        repo.git(&["add", "--", "old.txt", "added.txt"]).await;
+        for (name, comparison) in [
+            ("old.txt", DiffScope::Staged),
+            ("added.txt", DiffScope::Staged),
+            ("work.txt", DiffScope::Unstaged),
+            ("work.txt", DiffScope::Head),
+        ] {
+            let result = git.diff(&id, &scope, name, comparison).await;
+            assert!(
+                matches!(result, Err(tauminus_app::GitError::Unavailable(ref reason)) if reason == "This file cannot be previewed.")
+            );
+        }
+        let diff = git
+            .diff(&id, &scope, "plain.txt", DiffScope::Unstaged)
+            .await
+            .unwrap();
+        assert!(
+            matches!(diff.content, DiffContent::Patch { ref hunks, .. } if hunks.len() == 1 && hunks[0].old_start > 1)
+        );
+        repo.git(&["rm", "-f", "--", "old.txt"]).await;
+        repo.git(&["commit", "-qm", "remove file"]).await;
+        assert_eq!(
+            git.diff(&id, &scope, "old.txt", DiffScope::Staged).await,
+            Err(tauminus_app::GitError::FileNotFound)
+        );
+        std::fs::create_dir(repo.0.join("old.txt")).unwrap();
+        assert!(matches!(
+            git.diff(&id, &scope, "old.txt", DiffScope::Staged).await,
+            Err(tauminus_app::GitError::InvalidPath(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn local_git_counts_survive_rename_limit_warning() {
         use tauminus_domain::git_status::RefreshTrigger;
         let repo = GitTestRepo::new("counts-rename-limit").await;

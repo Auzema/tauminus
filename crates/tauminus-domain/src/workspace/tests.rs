@@ -317,3 +317,29 @@ fn a_session_pane_with_a_key_nothing_would_write_is_refused() {
     });
     assert!(pane.check().is_err());
 }
+
+#[test]
+fn diff_document_restores_at_the_terminal_pane_limit() {
+    let mut tabs: Vec<_> = (0..MAX_PANES)
+        .map(|i| tab(&format!("t{i}"), "p", local()))
+        .collect();
+    let mut diff = tab(
+        "document",
+        "p",
+        PaneTree::Pane(PaneLaunch::Diff {
+            path: "src/lib.rs".into(),
+            root: "/project".into(),
+            scope: None,
+            opener: Some("t0".into()),
+            editor_path: Some("src/lib.rs".into()),
+        }),
+    );
+    diff.kind = TabKind::Diff;
+    tabs.push(diff);
+    let doc = WorkspaceDoc {
+        tabs,
+        active_tab: Some("document".into()),
+        selections: vec![],
+    };
+    assert!(doc.check(MAX_PANES).is_ok());
+}

@@ -76,6 +76,8 @@ pub enum GitError {
     InvalidCommitMessage,
     #[error(transparent)]
     InvalidPath(#[from] GitPathError),
+    #[error("the Git file is no longer present")]
+    FileNotFound,
     #[error("select between 1 and 20,000 file paths")]
     InvalidSelection,
     #[error("Git did not finish in time")]
@@ -1559,27 +1561,55 @@ impl<'a> GitHost<'a> {
         Ok(filtered)
     }
 
-    async fn diff(&self, path: &str, scope: DiffScope) -> Result<FileDiff, GitError> {
-        // The index can have children below a file that still exists in HEAD.
-        // Its exact staged rename record identifies the old side for a diff.
-        let path_status = self
+    async fn verify_diff_path(&self, path: &str) -> Result<GitStatus, GitError> {
+        match self
             .verify_batch(
                 &[path],
                 |entry, path| entry.path == path || is_staged_rename_source(entry, path),
-                |_| false,
+                |_| GitError::FileNotFound,
             )
-            .await?;
+            .await
+        {
+            Err(GitError::FileNotFound) => {
+                let file = repo_file(&self.repo().identity.toplevel, path)?;
+                if self.runner.exec.path_absent(file.as_str()).await? {
+                    Err(GitError::FileNotFound)
+                } else {
+                    Err(GitPathError.into())
+                }
+            }
+            result => result,
+        }
+    }
+
+    async fn diff(&self, path: &str, scope: DiffScope) -> Result<FileDiff, GitError> {
+        let path_status = self.verify_diff_path(path).await?;
         if scope != DiffScope::Head
             && path_status.entries.iter().any(|entry| {
                 entry.path == path && entry.exact_path && entry.state == GitFileState::Conflicted
             })
         {
             return Ok(FileDiff {
+                metadata: Vec::new(),
                 path: path.to_owned(),
                 orig_path: None,
                 content: DiffContent::Conflicted,
             });
         }
+        let scope = if scope == DiffScope::TabHead {
+            DiffScope::Head
+        } else {
+            scope
+        };
+        self.compare_file(path, scope, path_status).await
+    }
+
+    async fn compare_file(
+        &self,
+        path: &str,
+        scope: DiffScope,
+        path_status: GitStatus,
+    ) -> Result<FileDiff, GitError> {
         let status = self.status_for(&[], true).await?;
         let entries = path_status
             .entries
@@ -1615,10 +1645,9 @@ impl<'a> GitHost<'a> {
         } else {
             status.branch.oid
         };
-        if let Some(head) = head.as_deref()
-            && scope == DiffScope::Head
-            && untracked
-            && removed_from_index
+        if let Some(head) = head
+            .as_deref()
+            .filter(|_| scope == DiffScope::Head && untracked && removed_from_index)
         {
             let policy = self.diff_attribute_policy(path, None).await?;
             return self
@@ -1626,7 +1655,7 @@ impl<'a> GitHost<'a> {
                 .await;
         }
         let policy = self.diff_attribute_policy(path, orig).await?;
-        let request = self.file_diff_request(
+        let mut request = self.file_diff_request(
             scope,
             head.as_deref(),
             path,
@@ -1634,13 +1663,16 @@ impl<'a> GitHost<'a> {
             path_status.entries.iter().chain(&status.entries),
             &policy,
         );
-        let mut out = check(self.runner.read_request(request).await?, false)?;
+        let mut out = check(self.runner.read_request(request.clone()).await?, false)?;
+        let mut no_index = false;
         self.verify_diff_attributes(path, orig, &policy).await?;
         if scope != DiffScope::Staged && untracked && !out.truncated && out.stdout.is_empty() {
             let operand = format!("./{path}");
             let mut args = diff_args();
             args.extend(["--numstat", "--no-index", "--", "/dev/null", &operand]);
-            out = self.read_diff(&args, &policy, true).await?;
+            request = self.diff_request(&args, &policy);
+            no_index = true;
+            out = check(self.runner.read_request(request.clone()).await?, true)?;
             self.verify_diff_attributes(path, orig, &policy).await?;
         }
         let mut diff = match parse_diff_with_numstat(path, &out.stdout, out.truncated) {
@@ -1658,6 +1690,8 @@ impl<'a> GitHost<'a> {
         if !matches!(diff.content, DiffContent::Empty) && diff.orig_path.is_none() {
             diff.orig_path = orig.map(str::to_owned);
         }
+        self.check_diff_content(&diff, &out, request, no_index)
+            .await?;
         Ok(diff)
     }
 
@@ -1673,7 +1707,9 @@ impl<'a> GitHost<'a> {
         let mut args = diff_args();
         args.push("--numstat");
         match scope {
-            DiffScope::Head => args.push(head.unwrap_or(self.repo().empty_tree)),
+            DiffScope::Head | DiffScope::TabHead => {
+                args.push(head.unwrap_or(self.repo().empty_tree));
+            }
             DiffScope::Staged => args.push("--cached"),
             DiffScope::Unstaged => (),
         }
@@ -1709,14 +1745,55 @@ impl<'a> GitHost<'a> {
         request
     }
 
-    async fn read_diff(
+    /// Classify both exact Git inputs before releasing any hunk or function context.
+    async fn check_diff_content(
         &self,
-        args: &[&str],
-        policy: &DiffAttributePolicy,
-        accept_one: bool,
-    ) -> Result<ExecOutput, GitError> {
-        let request = self.diff_request(args, policy);
-        check(self.runner.read_request(request).await?, accept_one)
+        diff: &FileDiff,
+        out: &ExecOutput,
+        mut request: ExecRequest,
+        no_index: bool,
+    ) -> Result<(), GitError> {
+        use tauminus_domain::git_status::{diff_blob_pair, diff_snapshot_headers};
+        use tauminus_domain::project_files::is_private_key;
+        let protected = || GitError::Unavailable("This file cannot be previewed.".into());
+        let names = [Some(diff.path.as_str()), diff.orig_path.as_deref()];
+        if names
+            .into_iter()
+            .flatten()
+            .any(|p| is_private_key(p.rsplit('/').next().unwrap_or(p), &[]))
+        {
+            return Err(protected());
+        }
+        if !matches!(&diff.content, DiffContent::Patch { hunks, .. } if !hunks.is_empty()) {
+            return Ok(());
+        }
+        let headers =
+            if let Some(headers) = diff_snapshot_headers(&out.stdout, false, out.truncated) {
+                headers
+            } else {
+                // The ordinary hunk starts below the header. Read bounded full context with
+                // identical operands and conversion policy. Full blob IDs tie this read to
+                // the patch even if an external process changes the worktree or index.
+                let pair = diff_blob_pair(&out.stdout).ok_or_else(protected)?;
+                // Avoid signed context arithmetic overflow in older Git versions.
+                let context = request
+                    .argv
+                    .iter_mut()
+                    .find(|arg| arg.as_str() == "--unified=3")
+                    .ok_or_else(protected)?;
+                *context = "--unified=1048576".into();
+                let full = check(self.runner.read_request(request).await?, no_index)?;
+                if diff_blob_pair(&full.stdout) != Some(pair) {
+                    return Err(GitError::ScopeChanged(
+                        "Git content changed while reading the diff.".into(),
+                    ));
+                }
+                diff_snapshot_headers(&full.stdout, true, full.truncated).ok_or_else(protected)?
+            };
+        if headers.iter().any(|bytes| is_private_key("", bytes)) {
+            return Err(protected());
+        }
+        Ok(())
     }
 
     fn diff_request(&self, args: &[&str], policy: &DiffAttributePolicy) -> ExecRequest {
@@ -1904,11 +1981,12 @@ impl<'a> GitHost<'a> {
             head_executable,
             worktree_file: worktree_file.as_str().to_owned(),
         });
-        let out = check(self.runner.read_request(request).await?, false)?;
+        let out = check(self.runner.read_request(request.clone()).await?, false)?;
         self.verify_diff_attributes(path, orig_path, policy).await?;
         let mut diff = parse_diff_with_numstat(path, &out.stdout, out.truncated)?;
         policy.classify(&mut diff);
         diff.orig_path = orig_path.map(str::to_owned);
+        self.check_diff_content(&diff, &out, request, false).await?;
         Ok(diff)
     }
 
@@ -2389,7 +2467,7 @@ impl<'a> GitHost<'a> {
         &self,
         batch: &[&str],
         matches_status_file: impl Fn(&GitStatusEntry, &str) -> bool,
-        missing_is_command_failure: impl Fn(&str) -> bool,
+        missing_error: impl Fn(&str) -> GitError,
     ) -> Result<GitStatus, GitError> {
         let status = self.status_for(batch, true).await?;
         if status.truncated {
@@ -2422,12 +2500,7 @@ impl<'a> GitHost<'a> {
             {
                 continue;
             }
-            verify_file(
-                path,
-                &status,
-                &files.stdout,
-                missing_is_command_failure(path),
-            )?;
+            verify_file(path, &status, &files.stdout, || missing_error(path))?;
         }
         Ok(status)
     }
@@ -2444,7 +2517,16 @@ impl<'a> GitHost<'a> {
             self.verify_batch(
                 batch,
                 |entry, path| exact_status_files && entry.path == path,
-                &missing_is_command_failure,
+                |path| {
+                    if missing_is_command_failure(path) {
+                        GitError::CommandFailed {
+                            code: None,
+                            stderr: format!("Git path does not identify a file: {path}"),
+                        }
+                    } else {
+                        GitPathError.into()
+                    }
+                },
             )
             .await?;
         }
@@ -3286,6 +3368,9 @@ fn diff_args() -> Vec<&'static str> {
         "--ignore-submodules=dirty",
         "-M",
         "--patch",
+        "--unified=3",
+        "--inter-hunk-context=0",
+        "--full-index",
         "--output-indicator-new=+",
         "--output-indicator-old=-",
         "--output-indicator-context= ",
@@ -3348,7 +3433,7 @@ fn verify_file(
     path: &str,
     status: &GitStatus,
     files: &[u8],
-    missing_is_command_failure: bool,
+    missing_error: impl FnOnce() -> GitError,
 ) -> Result<(), GitError> {
     let operand = path.as_bytes();
     let descendant = |file: &[u8]| {
@@ -3374,13 +3459,10 @@ fn verify_file(
     }
     if exact {
         Ok(())
-    } else if lossy || !missing_is_command_failure {
+    } else if lossy {
         Err(GitPathError.into())
     } else {
-        Err(GitError::CommandFailed {
-            code: None,
-            stderr: format!("Git path does not identify a file: {path}"),
-        })
+        Err(missing_error())
     }
 }
 

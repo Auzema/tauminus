@@ -295,9 +295,65 @@ output.inspector-note {
 .git-diff-tab {
   height: 100%;
   overflow: auto;
-  padding: 12px;
-}
-.git-diff-tab pre {
-  white-space: pre;
+  min-width: 0;
   user-select: text;
+}
+.git-diff-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.5rem;
+}
+.git-diff-body section > header {
+  font-family: var(--font-mono);
+  padding: 0.25rem 0.5rem;
+}
+.git-diff-body .diff-coordinates {
+  white-space: pre;
+  tab-size: 6;
+}
+
+.diff-exact {
+  font-family: var(--font-mono);
+  white-space: pre;
+}
+.diff-exact.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.diff-record {
+  display: flex;
+  gap: 0.5em;
+  min-height: 1.3em;
+}
+.diff-coordinate {
+  white-space: pre;
+  tab-size: 6;
+}
+.diff-record.addition {
+  background: var(--tm-diff-add-bg);
+}
+.diff-record.deletion {
+  background: var(--tm-diff-del-bg);
+}
+
+.git-diff-body section > div {
+  position: relative;
+}
+.diff-placeholder {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.diff-placeholder.split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.diff-placeholder pre {
+  margin: 0;
+}
+.git-diff-body .cm-content {
+  /* Keep mouse focus on the scroller so the browser owns cross-hunk drags. */
+  pointer-events: none;
 }

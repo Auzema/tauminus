@@ -277,6 +277,21 @@ pub fn is_private_key(name: &str, head: &[u8]) -> bool {
         || first.starts_with("AGE-SECRET-KEY-")
 }
 
+/// Whether a partial snapshot already contains everything the private-key
+/// classifier can use. A partial first substantive line is not conclusive.
+pub(crate) fn key_header_complete(prefix: &[u8]) -> bool {
+    if prefix.len() >= 512 {
+        return true;
+    }
+    let decoded = decode_key_header(prefix);
+    decoded.rfind(['\r', '\n']).is_some_and(|end| {
+        decoded[..end]
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .any(|line| !line.is_empty() && !line.starts_with('#'))
+    })
+}
+
 fn decode_key_header(head: &[u8]) -> std::borrow::Cow<'_, str> {
     if let Some(rest) = head.strip_prefix(&[0xFF, 0xFE]) {
         return decode_utf16_header(rest, u16::from_le_bytes).into();

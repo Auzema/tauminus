@@ -16,6 +16,8 @@ pub const EMPTY_TREE_SHA256: &str =
 pub enum DiffScope {
     #[default]
     Head,
+    /// HEAD comparison for a view that shows an unresolved file as a conflict.
+    TabHead,
     Staged,
     Unstaged,
 }
@@ -270,6 +272,7 @@ pub enum DiffContent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiff {
+    pub metadata: Vec<String>,
     pub path: String,
     pub orig_path: Option<String>,
     pub content: DiffContent,
@@ -281,6 +284,7 @@ impl FileDiff {
         Self {
             path: path.to_owned(),
             orig_path: None,
+            metadata: Vec::new(),
             content: if let Some(stats) = stats.filter(|stats| stats.binary) {
                 DiffContent::Binary { stats }
             } else {
@@ -319,6 +323,21 @@ impl Range {
         })
     }
 
+    // A zero-count range starts just after the named line. Use zero-based
+    // boundaries so inserts and deletes can be compared to nonempty ranges.
+    fn end_after(self, previous: u64) -> Result<u64, GitParseError> {
+        let start = if self.remaining == 0 {
+            self.line
+        } else {
+            self.line.checked_sub(1).ok_or(GitParseError::Hunk)?
+        };
+        let start = u64::from(start);
+        if start < previous {
+            return Err(GitParseError::Hunk);
+        }
+        Ok(start + u64::from(self.remaining))
+    }
+
     fn take(&mut self) -> Result<u32, GitParseError> {
         self.remaining = self.remaining.checked_sub(1).ok_or(GitParseError::Hunk)?;
         let line = self.line;
@@ -348,6 +367,104 @@ fn patch_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
             Some(std::mem::take(&mut rest))
         }
     })
+}
+
+/// The full object names Git computed for the two sides of this patch.
+pub fn diff_blob_pair(output: &[u8]) -> Option<&[u8]> {
+    patch_lines(output)
+        .skip_while(|line| !line.starts_with(b"diff --git "))
+        .take_while(|line| !line.starts_with(b"@@"))
+        .find_map(|line| line.strip_prefix(b"index "))?
+        .split(u8::is_ascii_whitespace)
+        .next()
+        .filter(|pair| {
+            [40, 64].into_iter().any(|width| {
+                pair.len() == 2 * width + 2
+                    && &pair[width..width + 2] == b".."
+                    && pair[..width]
+                        .iter()
+                        .chain(&pair[width + 2..])
+                        .all(u8::is_ascii_hexdigit)
+            })
+        })
+}
+
+/// Recover each snapshot's bounded raw header directly from Git's line records.
+/// A later hunk alone is insufficient when a key header lies outside the patch.
+pub fn diff_snapshot_headers(
+    output: &[u8],
+    all_context: bool,
+    truncated: bool,
+) -> Option<[Vec<u8>; 2]> {
+    // A capped final record may end in the middle of its first substantive line.
+    let complete = if truncated {
+        &output[..=output.iter().rposition(|&b| b == b'\n')?]
+    } else {
+        output
+    };
+    // A bounded context request need not cover both ends of a very large file.
+    // Only a single hunk starting at the beginning can establish a full snapshot.
+    if all_context
+        && patch_lines(complete)
+            .filter_map(hunk_ranges)
+            .nth(1)
+            .is_some()
+    {
+        return None;
+    }
+    let mut lines = patch_lines(complete);
+    let (mut old, mut new) = lines.find_map(hunk_ranges)?;
+    if old.line > 1 || new.line > 1 {
+        return None;
+    }
+    let mut headers = [Vec::new(), Vec::new()];
+    for line in lines {
+        if line == b"\\ No newline at end of file" || (old.remaining == 0 && new.remaining == 0) {
+            if old.remaining == 0 && new.remaining == 0 {
+                break;
+            }
+            continue;
+        }
+        let (prefix, body) = diff_record(line);
+        if !matches!(prefix, b'-' | b'+' | b' ') {
+            return None;
+        }
+        for (include, range, header) in
+            [(prefix != b'+', &mut old, 0), (prefix != b'-', &mut new, 1)]
+        {
+            if include {
+                range.take().ok()?;
+                let head = &mut headers[header];
+                head.extend(
+                    body.iter()
+                        .copied()
+                        .chain(std::iter::once(b'\n'))
+                        .take(512 - head.len()),
+                );
+            }
+        }
+        if headers
+            .iter()
+            .all(|h| crate::project_files::key_header_complete(h))
+        {
+            break;
+        }
+    }
+    let pair = diff_blob_pair(output);
+    for (side, header) in headers.iter().enumerate() {
+        let absent = pair.is_some_and(|ids| {
+            let width = ids.len() / 2 - 1;
+            let start = side * (width + 2);
+            ids[start..start + width].iter().all(|b| *b == b'0')
+        });
+        let complete = absent
+            || (all_context && !truncated && old.remaining == 0 && new.remaining == 0)
+            || crate::project_files::key_header_complete(header);
+        if !complete {
+            return None;
+        }
+    }
+    Some(headers)
 }
 
 fn binary_marker(line: &[u8]) -> bool {
@@ -406,6 +523,7 @@ pub fn parse_unified_diff(path: &str, bytes: &[u8]) -> Result<FileDiff, GitParse
         return Ok(FileDiff {
             path: path.to_owned(),
             orig_path: None,
+            metadata: Vec::new(),
             content: DiffContent::Conflicted,
         });
     }
@@ -425,16 +543,37 @@ pub fn parse_unified_diff(path: &str, bytes: &[u8]) -> Result<FileDiff, GitParse
     let mut diff = FileDiff {
         path: path.to_owned(),
         orig_path: None,
+        metadata: Vec::new(),
         content: DiffContent::Empty,
     };
     if bytes.is_empty() {
         return Ok(diff);
     }
     let mut hunks: Vec<DiffHunk> = Vec::new();
+    let mut previous_end = [0_u64; 2];
     let mut stats = DiffStats::default();
     let (mut old, mut new) = (Range::default(), Range::default());
     for line in patch_lines(bytes) {
         let header_line = line.strip_suffix(b"\r").unwrap_or(line);
+        if old.remaining == 0
+            && new.remaining == 0
+            && [
+                b"old mode ".as_slice(),
+                b"new mode ",
+                b"deleted file mode ",
+                b"new file mode ",
+                b"similarity index ",
+                b"dissimilarity index ",
+                b"rename from ",
+                b"rename to ",
+                b"copy from ",
+                b"copy to ",
+            ]
+            .iter()
+            .any(|prefix| header_line.starts_with(prefix))
+        {
+            diff.metadata.push(text(header_line));
+        }
         if header_line == b"\\ No newline at end of file" {
             if let Some(last) = hunks.last_mut().and_then(|hunk| hunk.lines.last_mut()) {
                 last.no_newline = true;
@@ -461,6 +600,10 @@ pub fn parse_unified_diff(path: &str, bytes: &[u8]) -> Result<FileDiff, GitParse
             diff.orig_path = Some(quoted_path(orig)?);
         } else if header_line.starts_with(b"@@") {
             (old, new) = hunk_ranges(header_line).ok_or(GitParseError::Hunk)?;
+            previous_end = [
+                old.end_after(previous_end[0])?,
+                new.end_after(previous_end[1])?,
+            ];
             hunks.push(DiffHunk {
                 header: text(header_line),
                 old_start: old.line,
@@ -478,13 +621,19 @@ pub fn parse_unified_diff(path: &str, bytes: &[u8]) -> Result<FileDiff, GitParse
     Ok(diff)
 }
 
+// With diff.suppressBlankEmpty, Git omits the indicator on a blank context line.
+fn diff_record(line: &[u8]) -> (u8, &[u8]) {
+    line.split_first()
+        .map_or((b' ', &[][..]), |(prefix, body)| (*prefix, body))
+}
+
 fn parse_diff_line(
     line: &[u8],
     old: &mut Range,
     new: &mut Range,
     stats: &mut DiffStats,
 ) -> Result<DiffLine, GitParseError> {
-    let (prefix, body) = line.split_first().map_or((b' ', &[][..]), |(p, b)| (*p, b));
+    let (prefix, body) = diff_record(line);
     let (kind, old_line, new_line) = match prefix {
         b' ' => (DiffLineKind::Context, Some(old.take()?), Some(new.take()?)),
         b'+' => {

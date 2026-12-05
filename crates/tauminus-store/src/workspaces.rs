@@ -75,6 +75,17 @@ enum ReasonRecord {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Launch {
+    #[serde(rename_all = "camelCase")]
+    Diff {
+        path: String,
+        root: String,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        opener: Option<String>,
+        #[serde(default)]
+        editor_path: Option<String>,
+    },
     Local {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
@@ -153,6 +164,19 @@ fn node_of(tree: &PaneTree) -> Node {
 
 fn launch_of(launch: &PaneLaunch) -> Launch {
     match launch {
+        PaneLaunch::Diff {
+            path,
+            root,
+            scope,
+            opener,
+            editor_path,
+        } => Launch::Diff {
+            path: path.clone(),
+            root: root.clone(),
+            scope: scope.clone(),
+            opener: opener.clone(),
+            editor_path: editor_path.clone(),
+        },
         PaneLaunch::Local { folder } => Launch::Local {
             folder: folder.clone(),
         },
@@ -223,6 +247,19 @@ fn tree_of(node: Node) -> Result<PaneTree, String> {
 
 fn launch_from(launch: Launch) -> Result<PaneLaunch, String> {
     Ok(match launch {
+        Launch::Diff {
+            path,
+            root,
+            scope,
+            opener,
+            editor_path,
+        } => PaneLaunch::Diff {
+            path,
+            root,
+            scope,
+            opener,
+            editor_path,
+        },
         Launch::Local { folder } => PaneLaunch::Local { folder },
         Launch::Host { host, transport } => PaneLaunch::Host {
             host,

@@ -294,3 +294,42 @@ fn truncated_patch_uses_only_complete_numstat_from_the_same_output() {
         Err(GitParseError::MultipleFiles)
     );
 }
+
+#[test]
+fn preserves_metadata_from_a_mode_only_patch() {
+    let diff = parse_diff_with_numstat(
+        "a",
+        b"0\t0\ta\n\ndiff --git a/a b/a\nold mode 100644\nnew mode 100755\n",
+        false,
+    )
+    .unwrap();
+    assert_eq!(diff.metadata, ["old mode 100644", "new mode 100755"]);
+    assert!(matches!(diff.content, DiffContent::Patch { hunks, .. } if hunks.is_empty()));
+}
+
+#[test]
+fn snapshot_headers_accept_suppressed_blank_context_and_reject_split_fallbacks() {
+    let bytes = b"@@ -1,2 +1,2 @@\n\n-old\n+new\n";
+    assert_eq!(
+        diff_snapshot_headers(bytes, true, false),
+        Some([b"\nold\n".to_vec(), b"\nnew\n".to_vec()])
+    );
+    let repeated = [bytes.as_slice(), bytes.as_slice()].concat();
+    assert_eq!(diff_snapshot_headers(&repeated, true, false), None);
+    assert_eq!(
+        diff_snapshot_headers(b"@@ -1,4 +1,4 @@\n # comment\n", true, false),
+        None
+    );
+}
+
+#[test]
+fn reject_overlapping_hunk_coordinates_on_either_side() {
+    let first = "diff --git a/file b/file\n@@ -1,2 +1,2 @@\n first\n-old\n+new\n";
+    for (start, expected) in [("-2 +3", false), ("-3 +2", false), ("-3 +3", true)] {
+        let patch = format!("{first}@@ {start} @@\n-before\n+after\n");
+        assert_eq!(
+            parse_unified_diff("file", patch.as_bytes()).is_ok(),
+            expected
+        );
+    }
+}

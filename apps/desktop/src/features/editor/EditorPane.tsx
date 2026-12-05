@@ -53,28 +53,32 @@ export function EditorPane({
   store,
   projectId,
   shell,
+  suspended = false,
 }: {
   store: EditorStore;
+  suspended?: boolean;
   projectId: string | undefined;
   shell: AppShell;
 }) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const doc = projectId === undefined ? undefined : snapshot.docs.get(projectId);
-  const shown = doc?.projectId;
+  const shown = suspended ? undefined : doc?.projectId;
   useEffect(() => {
     if (shown === undefined) return undefined;
     return shell.coverWorkArea(() => store.focus(shown));
   }, [shell, store, shown]);
   if (!doc) return null;
   return (
-    <DocumentView
-      key={doc.generation}
-      doc={doc}
-      store={store}
-      shell={shell}
-      asking={snapshot.asking?.projectId === doc.projectId ? snapshot.asking : undefined}
-      navigator={snapshot.navigators.get(doc.projectId)}
-    />
+    <div hidden={suspended} inert={suspended}>
+      <DocumentView
+        key={doc.generation}
+        doc={doc}
+        store={store}
+        shell={shell}
+        asking={snapshot.asking?.projectId === doc.projectId ? snapshot.asking : undefined}
+        navigator={snapshot.navigators.get(doc.projectId)}
+      />
+    </div>
   );
 }
 

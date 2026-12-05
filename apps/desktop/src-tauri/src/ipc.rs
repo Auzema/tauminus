@@ -159,6 +159,7 @@ pub(crate) enum ErrorCode {
     Unconfirmed,
     Internal,
     NotARepository,
+    GitFileAbsent,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]

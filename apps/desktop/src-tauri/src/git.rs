@@ -44,6 +44,7 @@ impl From<GitRefreshTriggerSpec> for RefreshTrigger {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum GitDiffScopeSpec {
     Head,
+    TabHead,
     Staged,
     Unstaged,
 }
@@ -52,6 +53,7 @@ impl From<GitDiffScopeSpec> for DiffScope {
     fn from(scope: GitDiffScopeSpec) -> Self {
         match scope {
             GitDiffScopeSpec::Head => Self::Head,
+            GitDiffScopeSpec::TabHead => Self::TabHead,
             GitDiffScopeSpec::Staged => Self::Staged,
             GitDiffScopeSpec::Unstaged => Self::Unstaged,
         }
@@ -276,6 +278,8 @@ impl From<DiffContent> for GitDiffContentView {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GitDiffView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    metadata: Vec<String>,
     path: String,
     orig_path: Option<String>,
     content: GitDiffContentView,
@@ -284,6 +288,7 @@ pub(crate) struct GitDiffView {
 impl From<FileDiff> for GitDiffView {
     fn from(diff: FileDiff) -> Self {
         Self {
+            metadata: diff.metadata,
             path: diff.path,
             orig_path: diff.orig_path,
             content: diff.content.into(),
@@ -407,6 +412,7 @@ impl From<GitError> for CommandError {
     fn from(error: GitError) -> Self {
         let code = match error {
             GitError::NotARepository => ErrorCode::NotARepository,
+            GitError::FileNotFound => ErrorCode::GitFileAbsent,
             GitError::NothingStaged | GitError::OperationInProgress(_) => ErrorCode::NotAllowed,
             GitError::EmptyCommitMessage
             | GitError::InvalidCommitMessage

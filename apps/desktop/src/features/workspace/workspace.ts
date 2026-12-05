@@ -56,7 +56,13 @@ export interface Placement {
 export const HOME_TERMINAL: Placement = { host: null, project: HOME_PROJECT, kind: "terminal" };
 
 export interface Tab extends Placement {
-  readonly diff?: { revision: number; path: string; scope: GitDiffScopeSpec; root: string };
+  readonly diff?: {
+    revision: number;
+    path: string;
+    scope: GitDiffScopeSpec;
+    editorPath?: string;
+    root: string;
+  };
   readonly id: string;
   readonly root: LayoutNode;
   readonly focused: PaneId;
@@ -118,6 +124,7 @@ export interface TabOptions {
    */
   readonly restored?: boolean;
   readonly savedId?: string;
+  readonly opener?: string;
 }
 
 /** Whether a tab or pane opened, and why not when it did not. */
@@ -270,31 +277,51 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   openDiff(
     project: { id: string; host: string | null; path: string },
     path: string,
-    scope: GitDiffScopeSpec,
-  ): void {
-    if (this.#disposed) return;
+    scope: GitDiffScopeSpec = "head",
+    editorPath?: string,
+    options?: TabOptions,
+  ): string | undefined {
+    if (this.#disposed) return undefined;
     const existing = this.#snapshot.tabs.find(
       (tab) =>
         tab.project === project.id &&
         tab.host === project.host &&
         tab.diff?.root === project.path &&
-        tab.diff.path === path &&
-        tab.diff.scope === scope,
+        tab.diff.path === path,
     );
     if (existing) {
       if (existing.diff)
         this.#replaceTab({
           ...existing,
-          diff: { ...existing.diff, revision: existing.diff.revision + 1 },
+          diff: {
+            ...existing.diff,
+            scope,
+            ...(editorPath === undefined ? {} : { editorPath }),
+            revision: existing.diff.revision + 1,
+          },
         });
       this.activateTab(existing.id);
-      return;
+      return existing.id;
     }
     const id = this.#id("diff");
-    this.#add({ host: project.host, project: project.id, kind: "diff" }, pane(id), id, {
+    return this.#add({ host: project.host, project: project.id, kind: "diff" }, pane(id), id, {
       name: path.split("/").at(-1) + " - Diff",
-      diff: { path, scope, root: project.path, revision: 0 },
+      ...options,
+      diff: {
+        path,
+        scope,
+        ...(editorPath === undefined ? {} : { editorPath }),
+        root: project.path,
+        revision: 0,
+      },
     });
+  }
+
+  restoreDiffOpener(id: string, opener?: string) {
+    const tab = this.#byId.get(id);
+    if (!tab?.diff) return;
+    const { opener: previous, ...rest } = tab;
+    if (previous !== opener) this.#replaceTab(opener === undefined ? rest : { ...rest, opener });
   }
 
   newTab(placement: Placement, spec?: S, options?: TabOptions): Opened {
@@ -646,7 +673,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return paneId;
   }
 
-  #add(placement: Placement, root: LayoutNode, focused: PaneId, options?: TabOptions): void {
+  #add(placement: Placement, root: LayoutNode, focused: PaneId, options?: TabOptions): string {
     const name = tabName(options?.name ?? "");
     let existing = this.#snapshot;
     const reserved = options?.savedId;
@@ -666,7 +693,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
       // launch tab is not a structural deletion of the persisted tab.
       this.#snapshot = existing;
     }
-    const opener = options?.restored === true ? undefined : existing.activeTabId;
+    const opener = options?.restored === true ? options.opener : existing.activeTabId;
     const tab: Tab = {
       ...(options?.diff ? { diff: options.diff } : {}),
       id: reserved ?? crypto.randomUUID(),
@@ -679,6 +706,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
       ...(opener === undefined ? {} : { opener }),
     };
     this.#update({ tabs: [...this.#snapshot.tabs, tab], activeTabId: tab.id });
+    return tab.id;
   }
 
   #disposePane(paneId: PaneId): void {

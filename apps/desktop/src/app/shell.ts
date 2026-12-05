@@ -2085,7 +2085,7 @@ export class AppShell {
    */
   #roomForSaved(held: HeldWorkspace, loaded: LoadedWorkspaceView): string | undefined {
     const need = loaded.workspace.tabs
-      .map((tab) => paneCountOf(tab.tree))
+      .map((tab) => (tab.kind === "diff" ? 0 : paneCountOf(tab.tree)))
       .filter((count) => count <= MAX_PANES_PER_TAB)
       .reduce((sum, count) => sum + count, 0);
     const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === held.launched);
@@ -2137,6 +2137,8 @@ export class AppShell {
     const gone = new Set<string>();
     const open = (launch: PaneLaunchSpec, placement: Placement): SessionSpec => {
       switch (launch.kind) {
+        case "diff":
+          return unavailablePane("Diff", "A diff opens in its own tab.", launch);
         case "local":
           return {
             kind: "local",
@@ -2208,6 +2210,8 @@ export class AppShell {
       }
     };
     let active: string | undefined;
+    const restoredIds = new Map<string, string>();
+    const diffOpeners = new Map<string, string | undefined>();
     let skipped = 0;
     const unreadableIds = new Set(loaded?.unreadableTabs ?? []);
     const opened: string[] = [];
@@ -2216,6 +2220,43 @@ export class AppShell {
     this.#openingSaved = true;
     for (const tab of loaded?.workspace.tabs ?? []) {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
+      if (tab.kind === "diff") {
+        if (tab.tree.kind !== "pane" || tab.tree.launch.kind !== "diff") {
+          skipped++;
+          notBack.push(tab.id);
+          continue;
+        }
+        const document = tab.tree.launch;
+        const scope = document.scope ?? "head";
+        if (scope !== "head" && scope !== "staged" && scope !== "unstaged") {
+          skipped++;
+          notBack.push(tab.id);
+          continue;
+        }
+        const id = this.workspace.openDiff(
+          { id: tab.projectId, host: tab.hostId, path: document.root },
+          document.path,
+          scope,
+          document.editorPath ?? undefined,
+          {
+            restored: true,
+            savedId: tab.id,
+            name: tab.title,
+            ...(document.opener ? { opener: document.opener } : {}),
+          },
+        );
+        if (id === undefined) {
+          skipped++;
+          notBack.push(tab.id);
+          continue;
+        }
+        restoredIds.set(tab.id, id);
+        diffOpeners.set(id, document.opener ?? undefined);
+        opened.push(id);
+        usable.push(id);
+        if (tab.id === loaded?.workspace.activeTab) active = id;
+        continue;
+      }
       const template = templateOf(tab.tree, (launch) => open(launch, placement));
       if (
         this.workspace.openTemplate(template, placement, {
@@ -2226,6 +2267,7 @@ export class AppShell {
       ) {
         const id = this.workspace.activeTab?.id;
         if (id !== undefined) {
+          restoredIds.set(tab.id, id);
           opened.push(id);
           if (unreadableIds.has(tab.id)) notBack.push(tab.id);
           else usable.push(id);
@@ -2236,6 +2278,8 @@ export class AppShell {
         notBack.push(tab.id);
       }
     }
+    for (const [id, opener] of diffOpeners)
+      this.workspace.restoreDiffOpener(id, opener ? restoredIds.get(opener) : undefined);
     if (active) this.workspace.activateTab(active);
     this.#openingSaved = false;
     const shown = this.workspace.activeTab;
