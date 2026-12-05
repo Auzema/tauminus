@@ -763,7 +763,11 @@ export class RuntimeTabs {
   async end(paneId: PaneId, onPrompt?: PromptHandler): Promise<EndOutcome> {
     const record = this.#recordOf(paneId);
     const spec = this.#host.workspace.terminal(paneId)?.spec;
-    if (record?.ended || record?.detached) return { kind: "none" };
+    if (record?.detached) return { kind: "none" };
+    // The old client's exit is not proof the current session ended: a reattach
+    // in progress or failed leaves `ended` set from that old client, so End
+    // still goes through the verified client.end path.
+    if (record?.ended && record.reattaching === undefined) return { kind: "none" };
     const target = record
       ? { hostId: record.hostId, label: record.label, key: record.key, witness: record.witness }
       : spec?.kind === "runtime" && spec.detached !== true
@@ -1238,6 +1242,10 @@ export class RuntimeTabs {
     else if (status === "exited") attachState = "Ended";
     else attachState = "Unknown";
 
+    // Control-mode data is control-only: on the PTY path the control client is
+    // gone, so its windows would be stale. Report none, and Session info falls
+    // through to the verified inventory.
+    const pty = record.path === "pty";
     return {
       hostId: record.hostId,
       label: record.label,
@@ -1245,10 +1253,12 @@ export class RuntimeTabs {
       witness: record.witness,
       path: record.path,
       control: record.control,
-      windows: [...record.windows],
-      total: record.total,
-      active: record.active,
-      shownWindows: [...record.shown.entries()].map(([window, pane]) => ({ window, pane })),
+      windows: pty ? [] : [...record.windows],
+      total: pty ? 0 : record.total,
+      active: pty ? undefined : record.active,
+      shownWindows: pty
+        ? []
+        : [...record.shown.entries()].map(([window, pane]) => ({ window, pane })),
       attachState,
     };
   }

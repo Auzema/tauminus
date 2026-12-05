@@ -1535,6 +1535,56 @@ describe("Detach from tmux, chosen by the person", () => {
     // The session is still on the host.
     expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
   });
+
+  it("ends the session through the host when End is chosen while a reattach is still starting", async () => {
+    const { app, host } = await attachedZero();
+    const focused = app.workspace.activeTab!.focused;
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(detaches()).toHaveLength(1));
+    // The old client ended: the tab is detached and holds no control.
+    await waitFor(() =>
+      expect(app.runtimeTabs.runtimeInfo(focused)).toMatchObject({
+        attachState: "Detached",
+        control: undefined,
+      }),
+    );
+    // Attach again, then End before the new client has attached: the old
+    // client's exit must not be taken for the session having ended.
+    app.commands.run("tmux.attachAgain");
+    const outcome = await app.runtimeTabs.end(app.workspace.activeTab!.focused);
+    expect(outcome.kind).not.toBe("none");
+    await waitFor(() => expect(fakeRuntimeControls.commands()).toContain("end $0"));
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).not.toContain("$0");
+    // Let the in-flight reattach settle so it does not leak into the next test.
+    await settle();
+    await settle();
+  });
+
+  it("ends the session through the host when End is chosen after the reattach failed", async () => {
+    const { app, host } = await attachedZero();
+    const focused = app.workspace.activeTab!.focused;
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(detaches()).toHaveLength(1));
+    await waitFor(() =>
+      expect(app.runtimeTabs.runtimeInfo(focused)).toMatchObject({
+        attachState: "Detached",
+        control: undefined,
+      }),
+    );
+    // The reattach fails, but End still reaches the host: the old client's exit
+    // is not proof the current session ended.
+    const before = attaches().length;
+    fakeRuntimeControls.failNextCheck("The host did not answer.");
+    app.commands.run("tmux.attachAgain");
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
+    await waitFor(() => expect(kind()).toBe("failed"));
+    const current = app.workspace.activeTab!.focused;
+    const outcome = await app.runtimeTabs.end(current);
+    expect(outcome.kind).not.toBe("none");
+    await waitFor(() => expect(fakeRuntimeControls.commands()).toContain("end $0"));
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).not.toContain("$0");
+  });
 });
 
 async function twoWindows(link = links()) {
@@ -2152,6 +2202,20 @@ describe("a window another client split", () => {
     await waitFor(() => expect(app.runtimeTabs.focused()).toEqual({ kind: "pty" }), PATIENT);
     expect(bar()).toBeUndefined();
     expect(notice()).toBeNull();
+  });
+
+  it("reports no control windows to Session info after the PTY attaches", async () => {
+    const { app, control } = await attachedWith(8);
+    fakeRuntimeControls.splitWindow(control, 0, 77);
+    await waitFor(() => expect(fullView()).not.toBeNull());
+    fullView()!.click();
+    await waitFor(() => expect(fakeRuntimeControls.commands()).toContain(`detach ${control}`));
+    await waitFor(() => expect(app.runtimeTabs.focused()).toEqual({ kind: "pty" }), PATIENT);
+    // The control client is gone: its old window list must not reach Session
+    // info, which then falls through to the verified inventory.
+    const pane = app.workspace.activeTab!.focused;
+    expect(app.runtimeTabs.runtimeInfo(pane)?.windows).toEqual([]);
+    expect(app.runtimeTabs.runtimeInfo(pane)?.active).toBeUndefined();
   });
 });
 
