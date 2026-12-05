@@ -782,6 +782,22 @@ export class TerminalController {
     return this.#spec;
   }
 
+  /** Waits for the open reply, or yields so the pane can show its SSH prompt. */
+  waitForOpenOrPrompt(): Promise<void> {
+    const opening = this.#inflight;
+    if (!opening || this.getPrompt()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const finish = () => {
+        stop();
+        resolve();
+      };
+      const stop = this.subscribe(() => {
+        if (this.getPrompt()) finish();
+      });
+      void opening.then(finish, finish);
+    });
+  }
+
   /**
    * The backend confirmed the session. A created session becomes an attach
    * of its key, so a reconnect or a retry can never create another.

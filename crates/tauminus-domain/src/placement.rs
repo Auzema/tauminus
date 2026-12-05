@@ -25,6 +25,9 @@ use crate::runtime::SessionKey;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     pub index: u32,
+    /// The runtime's stable window id (tmux `@7` is `7`). `None` when the
+    /// runtime reports none. Never the index.
+    pub id: Option<u32>,
     pub name: String,
     /// The directory the window started in, as the host wrote it. Matching
     /// uses this one (6.1-R3).

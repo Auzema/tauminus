@@ -1,0 +1,35 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+@media (width > 640px) and (height > 560px) {
+  .tm-workspace-dialog {
+    --tm-ctl-h: 30px;
+  }
+
+  .tm-workspace-dialog .tm-dialog-head {
+    gap: 6px;
+    padding: 16px 12px 8px 16px;
+  }
+
+  .tm-workspace-dialog .tm-dialog-head > button {
+    margin-top: -4px;
+  }
+
+  .tm-workspace-dialog .tm-dialog-body {
+    padding: 0 16px 12px;
+  }
+
+  .tm-workspace-dialog .tm-dialog-body > p {
+    margin-bottom: 8px;
+  }
+
+  .tm-workspace-dialog .tm-dialog-foot {
+    gap: 6px;
+    padding: 8px 16px;
+  }
+
+  .tm-workspace-dialog .tm-dialog-foot > .tm-btn {
+    gap: 6px;
+    padding-inline: 12px;
+  }
+}

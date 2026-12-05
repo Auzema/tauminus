@@ -89,6 +89,8 @@ struct Session {
 #[derive(Serialize, Deserialize)]
 struct Win {
     index: u32,
+    #[serde(default)]
+    id: Option<u32>,
     name: String,
     start_dir: Option<String>,
     current_dir: Option<String>,
@@ -175,6 +177,7 @@ fn session(record: &SessionRecord) -> Session {
             .iter()
             .map(|w| Win {
                 index: w.index,
+                id: w.id,
                 name: w.name.clone(),
                 start_dir: w.start_dir.clone(),
                 current_dir: w.current_dir.clone(),
@@ -305,6 +308,7 @@ fn record(host: &HostRef, s: Session) -> Result<SessionRecord, StateError> {
                 .into_iter()
                 .map(|w| Window {
                     index: w.index,
+                    id: w.id,
                     name: w.name,
                     start_dir: w.start_dir,
                     current_dir: w.current_dir,

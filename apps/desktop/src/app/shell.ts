@@ -70,6 +70,7 @@ import type { FiredBatch, TriggerSource } from "@/features/terminal/trigger-watc
 import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { HighlightSource } from "@/features/terminal/highlighter.ts";
 import type {
+  AnswerSpec,
   FilesClient,
   ForwardsClient,
   HistoryClient,
@@ -88,6 +89,7 @@ import type {
   PaneTreeSpec,
   ProjectView,
   ProjectsClient,
+  PromptKind,
   RecentsClient,
   InstallClient,
   PreflightClient,
@@ -167,6 +169,14 @@ const LEGACY_SIDEBAR_KEY = "tauminus.sidebar";
 
 export type PaletteScope = "all" | "projects";
 
+/** Explicit user answer to the close-tab / close-pane dialog. */
+export type CloseChoice = "cancel" | "detach" | "end" | "close";
+
+export interface ClosePrompt {
+  readonly prompt: PromptKind;
+  readonly answer: (answer: AnswerSpec) => void;
+}
+
 interface ShellState {
   paletteOpen: boolean;
   paletteScope: PaletteScope;
@@ -205,7 +215,16 @@ interface ShellState {
    * answer, with what it would end.
    */
   closing:
-    | { readonly tabId: string; readonly paneId?: PaneId; readonly impact: CloseImpact }
+    | {
+        readonly tabId: string;
+        readonly paneId?: PaneId;
+        readonly impact: CloseImpact;
+        readonly endPanes: readonly PaneId[];
+        /** True while End process asks the host to stop the session. */
+        readonly ending?: boolean;
+        /** SSH host-key or authentication prompt raised while ending. */
+        readonly prompt?: ClosePrompt;
+      }
     | undefined;
   /** The tab whose focused pane fills the work area; its layout is kept. */
   maximized: string | undefined;
@@ -325,6 +344,8 @@ export class AppShell {
   #stopSaving: (() => void) | undefined;
   /** Tells the saver that what is kept of a pane changed by itself. */
   #specChanged: (() => void) | undefined;
+  /** Cancels an active SSH prompt raised by End process if the tab closes or disposes. */
+  #cancelClosePrompt: (() => void) | undefined;
   /** The saved workspace held for Restore session, and the tab launch opened instead. */
   #heldWorkspace: HeldWorkspace | undefined;
   /** What launch did with the saved workspace, for Start and the first-launch hint. */
@@ -729,6 +750,7 @@ export class AppShell {
       workspace: this.workspace,
       client: this.runtime,
       notify: (message) => this.hosts.notify(message),
+      toast: (message) => this.#toast(message),
       folderOf: (tab, hostId) =>
         tab.host === hostId
           ? this.projects
@@ -807,6 +829,7 @@ export class AppShell {
         next.maximized !== maximized ||
         next.sessionInfo !== sessionInfo
       ) {
+        if (closing && !next.closing) this.#cancelClosePrompt?.();
         this.#set({ ...this.#state, ...next });
       }
     });
@@ -2441,7 +2464,8 @@ export class AppShell {
       this.focusActivePane();
       return;
     }
-    this.#set({ ...this.#state, closing: { tabId, impact } });
+    const endPanes = this.#runtimeEndPanes(paneIds(tab.root));
+    this.#set({ ...this.#state, closing: { tabId, impact, endPanes } });
   }
 
   /**
@@ -2463,7 +2487,8 @@ export class AppShell {
       this.focusActivePane();
       return;
     }
-    this.#set({ ...this.#state, closing: { tabId: tab.id, paneId, impact } });
+    const endPanes = this.#runtimeEndPanes([paneId]);
+    this.#set({ ...this.#state, closing: { tabId: tab.id, paneId, impact, endPanes } });
   }
 
   tabCloseImpact(tab: Tab): CloseImpact {
@@ -2490,21 +2515,159 @@ export class AppShell {
   #closingPane(paneId: PaneId): ClosingPane {
     const terminal = this.workspace.terminal(paneId);
     const status = terminal?.getStatus();
+    const detached =
+      this.runtimeTabs.isDetached(paneId) ||
+      (terminal?.spec?.kind === "runtime" && terminal.spec.detached === true);
     return {
       spec: terminal?.spec,
       live: isLive(status?.kind),
       cached: status?.kind === "cached" || (status?.kind === "failed" && status.afterLoss === true),
+      ...(detached ? { detached: true } : {}),
     };
   }
 
-  /** Answers the close question: `close` ends the tab or pane, else it stays. */
-  answerCloseTab(close: boolean): void {
+  /**
+   * Answers the close question: `cancel` keeps everything open, `detach` or
+   * `close` closes the tab or pane (detaching persistent sessions), and `end`
+   * ends each distinct live runtime session on the host before closing.
+   */
+  async answerCloseTab(choice: CloseChoice): Promise<void> {
     const closing = this.#state.closing;
-    if (!closing) return;
-    this.#set({ ...this.#state, closing: undefined });
-    if (close && closing.paneId !== undefined) this.workspace.closePane(closing.paneId);
-    else if (close) this.workspace.closeTab(closing.tabId);
-    this.focusActivePane();
+    if (!closing || closing.ending) return;
+    if (choice === "cancel") {
+      this.#set({ ...this.#state, closing: undefined });
+      this.focusActivePane();
+      return;
+    }
+    const finishClose = () => {
+      if (closing.paneId !== undefined) this.workspace.closePane(closing.paneId);
+      else this.workspace.closeTab(closing.tabId);
+      this.focusActivePane();
+    };
+    if (choice === "detach" || choice === "close") {
+      this.#set({ ...this.#state, closing: undefined });
+      finishClose();
+      return;
+    }
+    const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === closing.tabId);
+    const currentPanes =
+      tab === undefined
+        ? []
+        : this.#runtimeEndPanes(
+            closing.paneId === undefined ? paneIds(tab.root) : [closing.paneId],
+          );
+    const targets = new Set([...currentPanes, ...closing.endPanes]);
+    if (targets.size === 0) {
+      this.#set({ ...this.#state, closing: undefined });
+      finishClose();
+      return;
+    }
+    this.#set({ ...this.#state, closing: { ...closing, ending: true } });
+    const stillMine = () => this.#state.closing?.endPanes === closing.endPanes;
+    try {
+      const seen = new Set<string>();
+      for (const paneId of targets) {
+        if (!stillMine()) return;
+        const terminal = this.workspace.terminal(paneId);
+        if (terminal?.spec.kind === "runtime-new") {
+          const { label } = terminal.spec;
+          // oxlint-disable-next-line no-await-in-loop -- a create may already own a host session
+          await terminal.waitForOpenOrPrompt();
+          if (!stillMine()) return;
+          if (terminal.spec.kind === "runtime-new") {
+            this.#toast(`${label}: could not confirm the session ended; the next scan decides`);
+            this.#set({ ...this.#state, closing: undefined });
+            this.focusActivePane();
+            return;
+          }
+        }
+        const key = this.runtimeTabs.sessionKeyOf(paneId);
+        if (key === undefined || seen.has(key)) continue;
+        seen.add(key);
+        // oxlint-disable-next-line no-await-in-loop -- end sessions sequentially so SSH prompts never overlap
+        const outcome = await this.runtimeTabs.end(paneId, (prompt, withdrawn) =>
+          this.#askClosePrompt(closing, prompt, withdrawn),
+        );
+        if (outcome.kind === "cancelled" || outcome.kind === "failed") {
+          if (stillMine()) {
+            this.#set({ ...this.#state, closing: undefined });
+            this.focusActivePane();
+          }
+          return;
+        }
+      }
+      if (!stillMine()) return;
+      this.#set({ ...this.#state, closing: undefined });
+      finishClose();
+    } finally {
+      if (stillMine() && this.#state.closing?.ending) {
+        this.#cancelClosePrompt?.();
+        this.#set({ ...this.#state, closing: undefined });
+      }
+    }
+  }
+
+  /**
+   * Live runtime panes, including creates whose verified key has yet to arrive. O(p).
+   */
+  #runtimeEndPanes(candidates: readonly PaneId[]): PaneId[] {
+    const targets: PaneId[] = [];
+    for (const paneId of candidates) {
+      const terminal = this.workspace.terminal(paneId);
+      const spec = terminal?.spec;
+      if (!terminal || !isLive(terminal.getStatus().kind)) continue;
+      if (spec?.kind !== "runtime" && spec?.kind !== "runtime-new") continue;
+      if (
+        this.runtimeTabs.isDetached(paneId) ||
+        (spec.kind === "runtime" && spec.detached === true)
+      ) {
+        continue;
+      }
+      targets.push(paneId);
+    }
+    return targets;
+  }
+
+  #askClosePrompt(
+    token: { readonly tabId: string; readonly paneId?: PaneId },
+    prompt: PromptKind,
+    withdrawn?: AbortSignal,
+  ): Promise<AnswerSpec> {
+    const current = this.#state.closing;
+    if (
+      withdrawn?.aborted ||
+      !current ||
+      current.tabId !== token.tabId ||
+      current.paneId !== token.paneId
+    ) {
+      return Promise.resolve({ kind: "cancel" });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const respond = (answer: AnswerSpec) => {
+        if (settled) return;
+        settled = true;
+        if (this.#cancelClosePrompt === cancel) this.#cancelClosePrompt = undefined;
+        const state = this.#state.closing;
+        if (
+          state &&
+          state.tabId === token.tabId &&
+          state.paneId === token.paneId &&
+          state.prompt?.answer === respond
+        ) {
+          const { prompt: _cleared, ...rest } = state;
+          this.#set({ ...this.#state, closing: rest });
+        }
+        resolve(answer);
+      };
+      const cancel = () => respond({ kind: "cancel" });
+      this.#cancelClosePrompt = cancel;
+      withdrawn?.addEventListener("abort", cancel, { once: true });
+      this.#set({
+        ...this.#state,
+        closing: { ...current, prompt: { prompt, answer: respond } },
+      });
+    });
   }
 
   /**
@@ -3106,6 +3269,7 @@ export class AppShell {
 
   dispose(): void {
     // Closing the tabs below is not a change to keep.
+    this.#cancelClosePrompt?.();
     this.#stopSaving?.();
     clearInterval(this.#recordingWatch);
     this.#stopQuitRefresh();

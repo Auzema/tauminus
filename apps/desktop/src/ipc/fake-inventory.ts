@@ -10,6 +10,20 @@ import type { SessionInventoryView, SessionKeyView } from "./bindings.ts";
 import type { SessionInventoryClient } from "./inventory.ts";
 import { SessionCommandError } from "./sessions.ts";
 
+export interface LiveRuntimeInventory {
+  readonly running: boolean;
+  readonly sessions: SessionInventoryView["sessions"];
+}
+
+let liveInventory: ((hostId: string) => LiveRuntimeInventory) | undefined;
+
+/** Connects `fake-runtime.ts` so fake scans reflect live ended/detached sessions without an import cycle. */
+export function registerFakeRuntimeInventory(
+  provider: (hostId: string) => LiveRuntimeInventory,
+): void {
+  liveInventory = provider;
+}
+
 /** What an e2e test sets on `window.tauminusInventory` before the page loads. */
 export interface FakeInventoryScript {
   /** Milliseconds a scan takes; the tree shows Scanning sessions meanwhile. */
@@ -24,7 +38,7 @@ declare global {
 }
 
 /** Where the fake puts each session: no project takes it, as with a host that has none. */
-const OUTSIDE: SessionInventoryView["sessions"][number]["placement"] = {
+export const OUTSIDE: SessionInventoryView["sessions"][number]["placement"] = {
   kind: "unassigned",
   reason: "Window 0 is outside every project",
 };
@@ -37,9 +51,20 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     witness: 1_700_000_100,
     name: "build",
     attached: 0,
+    paneDirectories: [
+      { id: "%1", startDir: "/srv/demo", currentDir: "/srv/demo/src" },
+      { id: "%2", startDir: "/srv/demo", currentDir: "/srv/demo" },
+    ],
     windows: [
-      { index: 0, name: "editor", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo/src" },
-      { index: 1, name: "shell", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo" },
+      {
+        index: 0,
+        id: 0,
+        name: "editor",
+        panes: 1,
+        startDir: "/srv/demo",
+        currentDir: "/srv/demo/src",
+      },
+      { index: 1, id: 1, name: "shell", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo" },
     ],
     placement: OUTSIDE,
     space: null,
@@ -52,7 +77,10 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     witness: 1_700_000_101,
     name: "logs",
     attached: 1,
-    windows: [{ index: 0, name: "tail", panes: 2, startDir: "/var/log", currentDir: "/var/log" }],
+    paneDirectories: [],
+    windows: [
+      { index: 0, id: 0, name: "tail", panes: 2, startDir: "/var/log", currentDir: "/var/log" },
+    ],
     placement: OUTSIDE,
     space: null,
     metadataUnavailable: false,
@@ -64,9 +92,11 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     witness: 1_700_000_102,
     name: "ops",
     attached: 0,
+    paneDirectories: [],
     // Six windows: more than fit as panes, so the tab shows a window bar.
     windows: ["editor", "shell", "logs", "build", "db", "notes"].map((name, index) => ({
       index,
+      id: index,
       name,
       panes: 1,
       startDir: "/srv/ops",
@@ -170,18 +200,37 @@ export class FakeSessionInventory implements SessionInventoryClient {
         this.now += 1000;
         const before = this.#views.get(hostId) ?? empty();
         const message = script?.fail?.[attempt] ?? null;
-        const next: SessionInventoryView =
-          message === null
-            ? {
-                ...before,
-                scannedMs: this.now,
-                runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
-                sessions: FAKE_SESSIONS.map((s) => ({ ...s, windows: [...s.windows] })),
-                new: before.sessions.length === 0 ? FAKE_SESSIONS.length : 0,
-                unassigned: FAKE_SESSIONS.length,
-                failure: null,
-              }
-            : { ...before, new: 0, failure: { message, atMs: this.now } };
+        let next: SessionInventoryView;
+        if (message === null) {
+          const { running, sessions } = liveInventory
+            ? liveInventory(hostId)
+            : {
+                running: true,
+                sessions: structuredClone(FAKE_SESSIONS),
+              };
+          const beforeIds = new Set(before.sessions.map((s) => s.id));
+          next = {
+            ...before,
+            scannedMs: this.now,
+            runtimes: [
+              {
+                kind: "tmux",
+                state: running ? "running" : "notRunning",
+                version: "3.4",
+                reason: null,
+              },
+            ],
+            sessions,
+            new:
+              before.scannedMs === null
+                ? sessions.length
+                : sessions.filter((s) => !beforeIds.has(s.id)).length,
+            unassigned: sessions.length,
+            failure: null,
+          };
+        } else {
+          next = { ...before, new: 0, failure: { message, atMs: this.now } };
+        }
         this.#views.set(hostId, next);
         resolve(this.#mappings.place(hostId, { ...next, scanning: false }));
       }, script?.delayMs ?? 0);

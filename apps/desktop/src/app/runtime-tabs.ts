@@ -23,8 +23,10 @@ import type { TerminalController } from "@/features/terminal/controller.ts";
 import { visibleText } from "@/features/terminal/visible-text.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { shownWindows, windowLayout } from "@/features/workspace/runtime-layout.ts";
+import type { AttachState, RuntimeSessionState } from "@/features/workspace/session-info.ts";
 import type { Opened, Placement, Tab, Workspace } from "@/features/workspace/workspace.ts";
 import type {
+  PromptHandler,
   RuntimeAttached,
   RuntimeClient,
   RuntimeEvents,
@@ -55,11 +57,21 @@ export interface RuntimeBar {
 
 export type RuntimeBars = ReadonlyMap<string, RuntimeBar>;
 
+/** What ending a runtime session reported. */
+export type EndOutcome =
+  | { readonly kind: "requested" }
+  | { readonly kind: "alreadyGone" }
+  | { readonly kind: "none" }
+  | { readonly kind: "cancelled" }
+  | { readonly kind: "failed"; readonly message: string };
+
 /** What the tabs ask of the app around them. */
 export interface RuntimeTabsHost {
   readonly workspace: Workspace_;
   readonly client: RuntimeClient | undefined;
   notify(message: string): void;
+  /** App-wide toast shown regardless of sidebar state; falls back to `notify` if absent. */
+  toast?(message: string): void;
   /** The folder of the project a tab is placed in on its host, if it has one. */
   folderOf(tab: Tab, hostId: string): string | undefined;
 }
@@ -94,6 +106,8 @@ interface Record {
   splits?: Map<number, { dismissed: boolean }> | undefined;
   /** What waits for the control client to end: the full tmux view attaches after it. */
   endWaiters?: (() => void)[] | undefined;
+  /** The person ended the session via End process: never reattach when `%exit` arrives. */
+  endedByUs?: boolean;
   /** The pane that is attaching the key again after its link returned. */
   reattaching?: PaneId | undefined;
   /**
@@ -163,6 +177,7 @@ function settled(terminal: TerminalController): Promise<void> {
 export class RuntimeTabs {
   readonly #host: RuntimeTabsHost;
   readonly #byKey = new Map<string, Record>();
+  readonly #ending = new Map<string, Promise<EndOutcome>>();
   readonly #listeners = new Set<() => void>();
   #bars: RuntimeBars = new Map();
   #splits: ReadonlyMap<string, readonly number[]> = new Map();
@@ -369,6 +384,7 @@ export class RuntimeTabs {
     record.witness = info.witness;
     record.primary = paneId;
     record.ended = false;
+    record.endedByUs = false;
     if (record.detached === true) this.onKeptChange?.();
     record.detached = false;
     record.path = info.path;
@@ -450,6 +466,8 @@ export class RuntimeTabs {
     } else {
       // A lost link leaves the tab in place: it attaches the key again when
       // the link returns (`reattach`).
+      const byUs =
+        record.endedByUs === true || this.#ending.has(keyText(record.hostId, record.key));
       record.ended = !event.lost;
       record.control = undefined;
       for (const wake of record.endWaiters?.splice(0) ?? []) wake();
@@ -458,6 +476,8 @@ export class RuntimeTabs {
       } else if (record.detached === true) {
         // Asked for by the person: the tab stays as it is, detached.
         this.#host.notify(`${record.label}: detached, the session keeps running on the host`);
+      } else if (byUs) {
+        // Ended by the person via End process: leave ended without reattaching.
       } else if (this.#reattachEnded(record)) {
         // The control client ended while the tab is open, as after the
         // backend's grace with nothing shown: the tab attaches its key and
@@ -720,6 +740,81 @@ export class RuntimeTabs {
   }
 
   /**
+   * The canonical key string (`hostId\0instance\0runtimeId`) of `paneId`'s
+   * runtime session, so a multi-pane tab can deduplicate End calls. O(K).
+   */
+  sessionKeyOf(paneId: PaneId): string | undefined {
+    const record = this.#recordOf(paneId);
+    if (record) return keyText(record.hostId, record.key);
+    const spec = this.#host.workspace.terminal(paneId)?.spec;
+    return spec?.kind === "runtime" ? keyText(spec.hostId, spec.key) : undefined;
+  }
+
+  #report(message: string): void {
+    if (this.#host.toast) this.#host.toast(message);
+    else this.#host.notify(message);
+  }
+
+  /**
+   * Ends the runtime session belonging to `paneId` using its verified key and
+   * witness, guarding against duplicate ends of the same key. Never claims
+   * success on `alreadyGone` or failed/unconfirmed outcomes. O(K).
+   */
+  async end(paneId: PaneId, onPrompt?: PromptHandler): Promise<EndOutcome> {
+    const record = this.#recordOf(paneId);
+    const spec = this.#host.workspace.terminal(paneId)?.spec;
+    if (record?.detached) return { kind: "none" };
+    // The old client's exit is not proof the current session ended: a reattach
+    // in progress or failed leaves `ended` set from that old client, so End
+    // still goes through the verified client.end path.
+    if (record?.ended && record.reattaching === undefined) return { kind: "none" };
+    const target = record
+      ? { hostId: record.hostId, label: record.label, key: record.key, witness: record.witness }
+      : spec?.kind === "runtime" && spec.detached !== true
+        ? { hostId: spec.hostId, label: spec.label, key: spec.key, witness: spec.witness }
+        : undefined;
+    if (!target) return { kind: "none" };
+    const id = keyText(target.hostId, target.key);
+    const inflight = this.#ending.get(id);
+    if (inflight) return inflight;
+    const client = this.#host.client;
+    if (!client) {
+      const message = `${target.label}: could not confirm the session ended; the next scan decides`;
+      this.#report(message);
+      return { kind: "failed", message };
+    }
+    const run = (async (): Promise<EndOutcome> => {
+      try {
+        const view = await client.end(target.hostId, target.key, target.witness, onPrompt);
+        if (view === "alreadyGone") {
+          if (record) {
+            record.ended = true;
+            record.endedByUs = true;
+          }
+          this.#report(`${target.label}: the session had already ended on the host`);
+          return { kind: "alreadyGone" };
+        }
+        if (record) {
+          record.ended = true;
+          record.endedByUs = true;
+        }
+        return { kind: "requested" };
+      } catch (error: unknown) {
+        if (error instanceof SessionCommandError && error.code === "cancelled") {
+          return { kind: "cancelled" };
+        }
+        const message = `${target.label}: could not confirm the session ended; the next scan decides`;
+        this.#report(message);
+        return { kind: "failed", message };
+      } finally {
+        this.#ending.delete(id);
+      }
+    })();
+    this.#ending.set(id, run);
+    return run;
+  }
+
+  /**
    * The one question every way of attaching a session again asks first:
    * whether the person detached it on purpose. The intent lives on the tab's
    * record, and only the explicit Attach, or Try again, clears it. A pane's
@@ -727,7 +822,8 @@ export class RuntimeTabs {
    * return of a link all go through here. O(P).
    */
   mayReattach(paneId: PaneId): boolean {
-    return this.#recordOf(paneId)?.detached !== true;
+    const record = this.#recordOf(paneId);
+    return record?.detached !== true && record?.endedByUs !== true;
   }
 
   /** The pane of the focused tab that belongs to a detached session. */
@@ -1107,5 +1203,63 @@ export class RuntimeTabs {
     if (same && splitsSame && keysSame && tabsSame) return;
     this.#bars = same ? this.#bars : next;
     for (const listener of this.#listeners) listener();
+  }
+
+  /**
+   * Read-only snapshot of `paneId`'s runtime session record for Session info.
+   * O(K + P + W) for K records, P panes and W windows.
+   */
+  runtimeInfo(paneId: PaneId): RuntimeSessionState | undefined {
+    let record: Record | undefined;
+    for (const candidate of this.#byKey.values()) {
+      if (
+        candidate.primary === paneId ||
+        candidate.reattaching === paneId ||
+        [...candidate.shown.values()].includes(paneId)
+      ) {
+        record = candidate;
+        break;
+      }
+    }
+    if (!record) return undefined;
+    const { workspace } = this.#host;
+    const terminal =
+      workspace.terminal(record.reattaching ?? record.primary) ?? workspace.terminal(paneId);
+    const status = terminal?.getStatus().kind;
+    let attachState: AttachState;
+    if (record.detached === true) attachState = "Detached";
+    else if (record.endedByUs === true) attachState = "Ended";
+    else if (record.reattaching !== undefined && status === "starting") attachState = "Reattaching";
+    else if (record.reattaching !== undefined && status === "failed") attachState = "Failed";
+    else if (record.ended) attachState = "Ended";
+    else if (status === "cached") attachState = "Disconnected";
+    else if (record.control !== undefined || (record.path === "pty" && status === "running")) {
+      attachState = "Attached";
+    } else if (status === "starting") {
+      attachState = record.path === undefined ? "Attaching" : "Reattaching";
+    } else if (status === "failed") attachState = "Failed";
+    else if (record.path === "control") attachState = "Disconnected";
+    else if (status === "exited") attachState = "Ended";
+    else attachState = "Unknown";
+
+    // Control-mode data is control-only: on the PTY path the control client is
+    // gone, so its windows would be stale. Report none, and Session info falls
+    // through to the verified inventory.
+    const pty = record.path === "pty";
+    return {
+      hostId: record.hostId,
+      label: record.label,
+      key: record.key,
+      witness: record.witness,
+      path: record.path,
+      control: record.control,
+      windows: pty ? [] : [...record.windows],
+      total: pty ? 0 : record.total,
+      active: pty ? undefined : record.active,
+      shownWindows: pty
+        ? []
+        : [...record.shown.entries()].map(([window, pane]) => ({ window, pane })),
+      attachState,
+    };
   }
 }

@@ -62,6 +62,7 @@ function listed(id: string): Listed {
     space: null,
     metadataUnavailable: false,
     windows: [],
+    paneDirectories: [],
     // `$0` is in a project; `$1` and `$2` wait.
     placement:
       id === "$0"

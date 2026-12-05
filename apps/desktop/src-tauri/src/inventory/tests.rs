@@ -25,6 +25,7 @@ fn record(id: &str, name: &str) -> SessionRecord {
             home: None,
             windows: vec![Window {
                 index: 0,
+                id: Some(0),
                 name: "sh".into(),
                 start_dir: Some("/srv/api".into()),
                 current_dir: Some("/srv/api/src".into()),
@@ -38,15 +39,15 @@ fn record(id: &str, name: &str) -> SessionRecord {
                 id: "%0".into(),
                 pid: 1,
                 dead: false,
-                start_dir: None,
-                current_dir: None,
+                start_dir: Some("/srv/api".into()),
+                current_dir: Some("/srv/api/src".into()),
             },
             PaneRecord {
                 window: 0,
                 id: "%1".into(),
                 pid: 2,
                 dead: false,
-                start_dir: None,
+                start_dir: Some("/srv/api".into()),
                 current_dir: None,
             },
         ],
@@ -106,11 +107,16 @@ fn the_view_carries_the_inventory_as_the_ui_reads_it() {
                 "attached": 2,
                 "windows": [{
                     "index": 0,
+                    "id": 0,
                     "name": "sh",
                     "panes": 2,
                     "startDir": "/srv/api",
                     "currentDir": "/srv/api/src"
                 }],
+                "paneDirectories": [
+                    {"id": "%0", "startDir": "/srv/api", "currentDir": "/srv/api/src"},
+                    {"id": "%1", "startDir": "/srv/api", "currentDir": null}
+                ],
                 "placement": {"kind": "project", "projectId": "api", "confirmed": false},
                 "space": null,
                 "metadataUnavailable": false
@@ -282,6 +288,7 @@ fn a_linked_window_shows_under_each_of_its_indices_with_its_pane_once_in_each() 
     let mut linked = record("$0", "build");
     linked.session.windows.push(Window {
         index: 7,
+        id: Some(7),
         name: "sh".into(),
         start_dir: None,
         current_dir: None,

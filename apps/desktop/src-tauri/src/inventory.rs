@@ -114,6 +114,7 @@ struct SessionView {
     name: String,
     attached: u32,
     windows: Vec<WindowView>,
+    pane_directories: Vec<PaneDirectoryView>,
     /// Where the project list puts the session (spec 6.2, 6.3).
     placement: PlacementView,
     /// The Herdr space of a Herdr terminal.
@@ -214,8 +215,18 @@ fn spaces_of(sessions: &[SessionRecord], placements: Option<&Vec<Placement>>) ->
 
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+struct PaneDirectoryView {
+    id: String,
+    start_dir: Option<String>,
+    current_dir: Option<String>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 struct WindowView {
     index: u32,
+    /// The runtime's stable window id. Null when unknown. Never the index.
+    id: Option<u32>,
     name: String,
     panes: u32,
     start_dir: Option<String>,
@@ -301,6 +312,7 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
                     .iter()
                     .map(|w| WindowView {
                         index: w.index,
+                        id: w.id,
                         name: w.name.clone(),
                         panes: u32::try_from(
                             record.panes.iter().filter(|p| p.window == w.index).count(),
@@ -308,6 +320,15 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
                         .unwrap_or(u32::MAX),
                         start_dir: w.start_dir.clone(),
                         current_dir: w.current_dir.clone(),
+                    })
+                    .collect(),
+                pane_directories: record
+                    .panes
+                    .iter()
+                    .map(|pane| PaneDirectoryView {
+                        id: pane.id.clone(),
+                        start_dir: pane.start_dir.clone(),
+                        current_dir: pane.current_dir.clone(),
                     })
                     .collect(),
                 placement: placement_view(record, placements.as_ref().and_then(|all| all.get(at))),

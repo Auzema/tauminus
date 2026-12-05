@@ -75,6 +75,8 @@ fn record(terminal: HerdrSession) -> SessionRecord {
     } else {
         vec![Window {
             index: 0,
+            // A Herdr terminal has no runtime window id.
+            id: None,
             name: name.clone(),
             start_dir: terminal.cwd.as_deref().and_then(directory),
             current_dir: terminal.current_dir.as_deref().and_then(directory),

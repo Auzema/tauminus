@@ -10,9 +10,13 @@
 // can assert that nothing but an explicit create ever creates.
 
 import type { MigrationNoticeClient } from "./migration-notice.ts";
-import { FAKE_SESSIONS } from "./fake-inventory.ts";
+import { fakeHostAddress } from "./fake-hosts.ts";
+import { FAKE_SESSIONS, OUTSIDE, registerFakeRuntimeInventory } from "./fake-inventory.ts";
+import { fakeHostAuth } from "./fake.ts";
 import {
+  type EndView,
   type GridSize,
+  type PromptHandler,
   type RuntimeClient,
   SessionCommandError,
   type SessionEvents,
@@ -21,7 +25,7 @@ import {
   type TerminalSession,
   type TopologyView,
 } from "./sessions.ts";
-import type { CommandError } from "./bindings.ts";
+import type { CommandError, SessionInventoryView } from "./bindings.ts";
 
 export interface FakeWindow {
   index: number;
@@ -29,6 +33,8 @@ export interface FakeWindow {
   panes: number;
   /** The pane the window shows, when another client replaced the first one. */
   pane?: number;
+  startDir?: string | null;
+  currentDir?: string | null;
 }
 
 /** The pane a window shows now: its first, or the one that replaced it. */
@@ -38,6 +44,7 @@ export interface FakeSession {
   id: string;
   name: string;
   witness: number;
+  attached?: number;
   windows: FakeWindow[];
 }
 
@@ -108,6 +115,7 @@ let holdingPages = false;
 const pageWaiters: (() => void)[] = [];
 /** The next create makes its session, and its reply is lost. */
 let loseCreateReply = false;
+let createReplyGate: Promise<void> | undefined;
 /** The next detach request is sent, and its end never arrives. */
 let loseDetach = false;
 /** Detach ends are held, as tmux's `%exit` that comes late, until released. */
@@ -115,6 +123,8 @@ let holdingEnds = false;
 const heldEnds: (() => void)[] = [];
 /** The next create's first pane fails to attach, after its reply came. */
 let failFirstPaneAttach = false;
+/** One-shot override for the next `end` call: `alreadyGone` or a command error. */
+let endOverride: "alreadyGone" | { code: CommandError["code"]; message: string } | null = null;
 
 function fail(code: CommandError["code"], message: string): SessionCommandError {
   return new SessionCommandError({ code, message });
@@ -125,7 +135,14 @@ function seeded(): FakeSession[] {
     id: s.id,
     name: s.name,
     witness: s.witness ?? 0,
-    windows: s.windows.map((w) => ({ index: w.index, name: w.name, panes: w.panes })),
+    attached: s.attached,
+    windows: s.windows.map((w) => ({
+      index: w.index,
+      name: w.name,
+      panes: w.panes,
+      startDir: w.startDir,
+      currentDir: w.currentDir,
+    })),
   }));
 }
 
@@ -192,6 +209,7 @@ export const fakeRuntimeControls = {
     log.length = 0;
     checkFailure = null;
     loseCreateReply = false;
+    createReplyGate = undefined;
     loseDetach = false;
     holdingEnds = false;
     heldEnds.length = 0;
@@ -201,6 +219,7 @@ export const fakeRuntimeControls = {
     holdingResolves = false;
     beforeAttach = undefined;
     resolveWaiters.length = 0;
+    endOverride = null;
     nextControl = 1;
   },
   /** The server restarts: another instance, no sessions, ids from `$0` again. */
@@ -394,6 +413,10 @@ export const fakeRuntimeControls = {
   releaseEnds() {
     for (const end of heldEnds.splice(0)) end();
   },
+  /** Holds the next new session's reply after the session already exists. */
+  holdNextCreateReply(until: Promise<void>) {
+    createReplyGate = until;
+  },
   /** The next Detach is sent, then the link drops: its end never arrives. */
   loseNextDetach() {
     loseDetach = true;
@@ -406,12 +429,52 @@ export const fakeRuntimeControls = {
   failNextCheck(message: string | null) {
     checkFailure = message;
   },
+  /** The next `end` answers with `alreadyGone` or fails with `outcome`, once. */
+  failNextEnd(outcome: "alreadyGone" | { code: CommandError["code"]; message: string } | null) {
+    endOverride = outcome;
+  },
   instance: (hostId: string) => host(hostId).instance,
   sessions: (hostId: string) => host(hostId).sessions.map((s) => Object.assign({}, s)),
   /** The host's server ends a session: its key no longer attaches. */
   endSession(hostId: string, sessionId: string) {
     const state = host(hostId);
     state.sessions = state.sessions.filter((s) => s.id !== sessionId);
+  },
+  /** The live inventory of `hostId` as a scan sees it. */
+  inventory(hostId: string): {
+    running: boolean;
+    sessions: SessionInventoryView["sessions"];
+  } {
+    const state = host(hostId);
+    return {
+      running: state.running,
+      sessions: state.sessions.map((s) => ({
+        runtime: "tmux",
+        instance: state.instance,
+        id: s.id,
+        witness: s.witness,
+        name: s.name,
+        attached: held.has(keyOf(hostId, state.instance, s.id)) ? 1 : (s.attached ?? 0),
+        windows: s.windows.map((w) => ({
+          index: w.index,
+          id: w.index,
+          name: w.name,
+          panes: w.panes,
+          startDir: w.startDir === undefined ? "/home/me" : w.startDir,
+          currentDir: w.currentDir === undefined ? "/home/me" : w.currentDir,
+        })),
+        placement: OUTSIDE,
+        space: null,
+        metadataUnavailable: false,
+        paneDirectories: s.windows
+          .filter((w) => w.panes === 1)
+          .map((w) => ({
+            id: `%${paneOf(w)}`,
+            startDir: w.startDir === undefined ? "/home/me" : w.startDir,
+            currentDir: w.currentDir === undefined ? "/home/me" : w.currentDir,
+          })),
+      })),
+    };
   },
   /** The fake client of a control, to end the session from the host's side. */
   hostEnds(control: number) {
@@ -421,6 +484,7 @@ export const fakeRuntimeControls = {
 };
 
 if (import.meta.env.MODE === "e2e") globalThis.tauminusFakeRuntime = fakeRuntimeControls;
+registerFakeRuntimeInventory((hostId) => fakeRuntimeControls.inventory(hostId));
 
 function release(client: Client, key: string) {
   client.alive = false;
@@ -585,6 +649,10 @@ export const fakeRuntime = {
     }
     // The backend answers after a round trip.
     await new Promise((resolve) => setTimeout(resolve, 5));
+    const address = fakeHostAddress(spec.hostId);
+    if (address !== undefined) {
+      await fakeHostAuth({ user: "me", host: address, port: 22 }, events.onPrompt, true);
+    }
     let session: FakeSession;
     let instance = state.instance;
     if (spec.kind === "runtime-new") {
@@ -623,6 +691,9 @@ export const fakeRuntime = {
         state.sessions.push(session);
         instance = state.instance;
         if (spec.token !== undefined) state.tokens.set(spec.token, session.id);
+        const gate = createReplyGate;
+        createReplyGate = undefined;
+        if (gate) await gate;
         if (loseCreateReply) {
           loseCreateReply = false;
           throw fail("check_failed", "The host did not answer.");
@@ -800,6 +871,47 @@ export const fakeRuntimeClient: RuntimeClient = {
       release(client, keyOf(client.host, state.instance, client.session));
     }
     announceEnd(client, { kind: "ended", reason: "detached", lost: false });
+  },
+  async end(hostId, key, witness, onPrompt?: PromptHandler): Promise<EndView> {
+    log.push(`end ${key.runtimeId}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    if (endOverride !== null) {
+      const next = endOverride;
+      endOverride = null;
+      if (next === "alreadyGone") return "alreadyGone";
+      throw fail(next.code, next.message);
+    }
+    const address = fakeHostAddress(hostId);
+    if (address !== undefined) {
+      await fakeHostAuth({ user: "me", host: address, port: 22 }, onPrompt, true);
+    }
+    const state = host(hostId);
+    if (!state.running) return "alreadyGone";
+    if (key.instance !== state.instance) {
+      throw fail(
+        "session_changed",
+        "This session changed on the host since it was checked. Nothing was done.",
+      );
+    }
+    const found = state.sessions.find((s) => s.id === key.runtimeId);
+    if (!found || found.witness !== witness) {
+      throw fail(
+        "session_changed",
+        "This session changed on the host since it was checked. Nothing was done.",
+      );
+    }
+    state.sessions = state.sessions.filter((s) => s.id !== key.runtimeId);
+    if (state.sessions.length === 0) state.running = false;
+    const fullKey = keyOf(hostId, state.instance, key.runtimeId);
+    for (const client of controls.values()) {
+      if (client.host === hostId && client.session === key.runtimeId && client.alive) {
+        release(client, fullKey);
+        announceEnd(client, { kind: "ended", reason: null, lost: false });
+      }
+    }
+    held.get(fullKey)?.();
+    held.delete(fullKey);
+    return "requested";
   },
 };
 

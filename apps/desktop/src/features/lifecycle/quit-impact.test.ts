@@ -37,6 +37,7 @@ const terminal = (id: string): SessionInventoryView["sessions"][number] => ({
   metadataUnavailable: false,
   windows: [],
   placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+  paneDirectories: [],
 });
 
 type HerdrFact = SessionInventoryView["runtimes"][number];

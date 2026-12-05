@@ -91,11 +91,13 @@ function listed(hostId: string, id: string, placement: Listed["placement"]): Lis
     metadataUnavailable: false,
     windows: found.windows.map((w) => ({
       index: w.index,
+      id: w.index,
       name: w.name,
       panes: w.panes,
       startDir: null,
       currentDir: null,
     })),
+    paneDirectories: [],
     placement,
   };
 }
@@ -421,8 +423,8 @@ async function openAssignment(currentDir = "/srv/other") {
   const { app, host, inventory, ops } = await setup();
   const session = inventory.sessions.find((s) => s.id === "$0")!;
   session.windows = [
-    { index: 2, name: "editor", panes: 1, startDir: "/srv/work", currentDir: null },
-    { index: 9, name: "build", panes: 2, startDir: null, currentDir },
+    { index: 2, id: 2, name: "editor", panes: 1, startDir: "/srv/work", currentDir: null },
+    { index: 9, id: 9, name: "build", panes: 2, startDir: null, currentDir },
   ];
   const writes = vi.spyOn(inventory, "setMapping");
   await show(app, host);
@@ -490,7 +492,7 @@ describe("Assign session", () => {
     const info = page.getByRole("dialog", { name: "Session info" });
     await info.getByRole("button", { name: "Remove mapping" }).click();
     await expect.element(info.getByText("Unassigned", { exact: true })).toBeInTheDocument();
-    await info.getByRole("button", { name: "Done" }).click();
+    await info.getByRole("button", { name: "Close" }).click();
     await expect.element(item(/tmux session build,.*waiting/u)).toBeInTheDocument();
     expect(writes.mock.calls).toEqual([
       [host.id, key, ops.id],
@@ -512,7 +514,7 @@ describe("Assign session", () => {
     const tab = app.workspace.activeTab;
     if (!tab) throw new Error("the attached session has no tab");
     app.showSessionInfo(tab.id);
-    const info = page.getByRole("dialog", { name: "Session info" });
+    const info = page.getByRole("dialog", { name: "build", exact: true });
     await info.getByRole("button", { name: "Remove mapping" }).click();
     await expect
       .element(info.getByRole("button", { name: "Remove mapping" }))
@@ -566,7 +568,7 @@ describe("Assign session", () => {
     expect(tab.host).toBeNull();
     await app.inventory!.setMapping(host.id, key, ops.id);
     app.showSessionInfo(tab.id);
-    const info = page.getByRole("dialog", { name: "Session info" });
+    const info = page.getByRole("dialog", { name: "build", exact: true });
     await info.getByRole("button", { name: "Remove mapping" }).click();
     await expect
       .element(info.getByRole("button", { name: "Remove mapping" }))
@@ -707,8 +709,9 @@ describe("a Herdr space", () => {
     attached: 0,
     space,
     metadataUnavailable: false,
-    windows: [{ index: 0, name: id, panes: 1, startDir: "/srv/train", currentDir: null }],
+    windows: [{ index: 0, id: null, name: id, panes: 1, startDir: "/srv/train", currentDir: null }],
     placement,
+    paneDirectories: [],
   });
   const inSpace: Listed["placement"] = { kind: "space", spaceId: SPACE_ID };
 

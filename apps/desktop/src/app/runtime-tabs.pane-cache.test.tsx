@@ -31,6 +31,7 @@ function hostOf() {
   const client: RuntimeClient = {
     newWindow: async () => undefined,
     detach: async () => undefined,
+    end: async () => "requested",
     windowsPage: async () => ({
       total: panes.size,
       matched: panes.size,

@@ -6,16 +6,19 @@
 // menu, the strip's buttons and a middle click open the same ones.
 
 import { useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
-import type { TerminalController, TerminalStatus } from "@/features/terminal/controller.ts";
+import { LAYER_ATTR } from "@/design/focus.ts";
+import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
+import type { TerminalController } from "@/features/terminal/controller.ts";
 import type { AppShell } from "@/app/shell.ts";
 
-import { RemoveSessionMapping } from "@/features/hosts/AssignSessionDialog.tsx";
-import { sessionKey, type InventoryStore } from "@/features/hosts/inventory-store.ts";
+import { SessionInfoDialog } from "./SessionInfoDialog.tsx";
+import "./workspace-dialogs.css";
 
-import { paneIds } from "./layout.ts";
+export { statusText } from "./session-info.ts";
 
 export function TabDialogs({ shell }: { shell: AppShell }) {
   const { closing, sessionInfo } = useSyncExternalStore(shell.subscribe, shell.getState);
@@ -27,107 +30,83 @@ export function TabDialogs({ shell }: { shell: AppShell }) {
   const infoTab = sessionInfo === undefined ? undefined : tabs.find((t) => t.id === sessionInfo);
   return (
     <>
-      {closing && closingTab && (
-        <Dialog
-          size="sm"
-          destructive
-          title={
-            closing.paneId === undefined
-              ? `Close ${names.get(closingTab.id) || "Terminal"}?`
-              : `Close the ${paneLabel(closingPane)} pane?`
-          }
-          description={shell.placeLabel(closingTab)}
-          onClose={() => shell.answerCloseTab(false)}
-          footer={
-            <>
-              <Button onClick={() => shell.answerCloseTab(false)}>Cancel</Button>
-              <Button
-                variant={closing.impact.ends || closing.impact.closesPort ? "danger" : "primary"}
-                onClick={() => shell.answerCloseTab(true)}
-              >
-                {closing.impact.ends
-                  ? "End process"
-                  : closing.impact.closesPort
-                    ? "Close port"
-                    : closing.paneId === undefined
-                      ? "Close tab"
-                      : "Close pane"}
-              </Button>
-            </>
-          }
-        >
-          {closing.impact.lines.map((line) => (
-            <p key={line}>{line}</p>
-          ))}
-        </Dialog>
-      )}
-      {infoTab && (
-        <Dialog
-          size="sm"
-          title="Session info"
-          description={names.get(infoTab.id) || "Terminal"}
-          onClose={() => shell.showSessionInfo(undefined)}
-          footer={
-            <Button variant="primary" onClick={() => shell.showSessionInfo(undefined)}>
-              Done
-            </Button>
-          }
-        >
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[13px]">
-            <dt className="text-muted">Runs on</dt>
-            <dd className="min-w-0 break-words">{shell.placeLabel(infoTab)}</dd>
-            {paneIds(infoTab.root).map((id, index) => {
-              const terminal = shell.workspace.terminal(id);
-              return <PaneInfo key={id} terminal={terminal} number={index + 1} />;
-            })}
-          </dl>
-          {shell.inventory && (
-            <TabMapping shell={shell} tabId={infoTab.id} inventory={shell.inventory} />
-          )}
-        </Dialog>
-      )}
-    </>
-  );
-}
-
-function TabMapping({
-  shell,
-  tabId,
-  inventory,
-}: {
-  shell: AppShell;
-  tabId: string;
-  inventory: InventoryStore;
-}) {
-  const keys = useSyncExternalStore(shell.runtimeTabs.subscribe, shell.runtimeTabs.getTabSessions);
-  const views = useSyncExternalStore(inventory.subscribe, inventory.getSnapshot);
-  const key = keys.get(tabId);
-  if (!key) return null;
-  const host = key.slice(0, key.indexOf("\u0000"));
-  const session = views
-    .get(host)
-    ?.view?.sessions.find((s) => sessionKey(host, s.instance, s.id) === key);
-  return <RemoveSessionMapping inventory={inventory} host={host} session={session} />;
-}
-
-function PaneInfo({
-  terminal,
-  number,
-}: {
-  terminal: TerminalController | undefined;
-  number: number;
-}) {
-  const status = useSyncExternalStore(
-    (listener) => terminal?.subscribe(listener) ?? (() => {}),
-    () => terminal?.getStatus(),
-  );
-  const label = paneLabel(terminal);
-  return (
-    <>
-      <dt className="text-muted">Pane {number}</dt>
-      <dd className="min-w-0 break-words">
-        {label}: {status ? statusText(status) : "Closed"}
-      </dd>
+      {closing &&
+        closingTab &&
+        (closing.prompt ? (
+          createPortal(
+            <div className="fixed inset-0 z-50" {...{ [LAYER_ATTR]: "" }}>
+              <PromptDialog prompt={closing.prompt.prompt} onAnswer={closing.prompt.answer} />
+            </div>,
+            document.body,
+          )
+        ) : (
+          <Dialog
+            size="sm"
+            className="tm-workspace-dialog"
+            destructive={closing.impact.defaultAction !== "detach"}
+            title={
+              closing.paneId === undefined
+                ? `Close ${names.get(closingTab.id) || "Terminal"}?`
+                : `Close the ${paneLabel(closingPane)} pane?`
+            }
+            description={shell.placeLabel(closingTab)}
+            onClose={() => {
+              if (!closing.ending) void shell.answerCloseTab("cancel");
+            }}
+            footer={
+              closing.impact.detaches ? (
+                <>
+                  <Button
+                    disabled={closing.ending === true}
+                    data-autofocus={closing.impact.defaultAction === "cancel" ? true : undefined}
+                    onClick={() => void shell.answerCloseTab("cancel")}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    busy={closing.ending === true}
+                    onClick={() => void shell.answerCloseTab("end")}
+                  >
+                    End process
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={closing.ending === true}
+                    data-autofocus={closing.impact.defaultAction === "detach" ? true : undefined}
+                    onClick={() => void shell.answerCloseTab("detach")}
+                  >
+                    Detach
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button data-autofocus onClick={() => void shell.answerCloseTab("cancel")}>
+                    Cancel
+                  </Button>
+                  <Button
+                    variant={
+                      closing.impact.ends || closing.impact.closesPort ? "danger" : "primary"
+                    }
+                    onClick={() => void shell.answerCloseTab(closing.impact.ends ? "end" : "close")}
+                  >
+                    {closing.impact.ends
+                      ? "End process"
+                      : closing.impact.closesPort
+                        ? "Close port"
+                        : closing.paneId === undefined
+                          ? "Close tab"
+                          : "Close pane"}
+                  </Button>
+                </>
+              )
+            }
+          >
+            {closing.impact.lines.map((line) => (
+              <p key={line}>{line}</p>
+            ))}
+          </Dialog>
+        ))}
+      {infoTab && <SessionInfoDialog shell={shell} tab={infoTab} />}
     </>
   );
 }
@@ -135,21 +114,4 @@ function PaneInfo({
 /** What a pane is called: its title, else what runs in it. O(1). */
 function paneLabel(terminal: TerminalController | undefined): string {
   return terminal ? terminal.title || terminal.defaultTitle : "Terminal";
-}
-
-/** A pane's state in words. O(1). */
-export function statusText(status: TerminalStatus): string {
-  switch (status.kind) {
-    case "starting":
-      return "Starting";
-    case "running":
-      return "Running";
-    case "exited":
-      return status.code === null ? "Ended" : `Ended with code ${status.code}`;
-    case "cached":
-      return "Cached";
-    case "failed":
-    default:
-      return `Failed: ${status.message}`;
-  }
 }

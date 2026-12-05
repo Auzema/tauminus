@@ -9,8 +9,10 @@ import type { FakeProjects } from "./fake-projects.ts";
 import { FAKE_LOCAL_SHELLS, fakeInventory } from "./fake-preflight.ts";
 import type { ZmodemClient } from "./zmodem.ts";
 import {
+  type EndpointSpec,
   type GridSize,
   type LocalShellView,
+  type PromptHandler,
   type SessionClient,
   SessionCommandError,
   type SessionEvents,
@@ -346,22 +348,19 @@ function fail(code: CommandError["code"], message: string): SessionCommandError 
  * has a changed host key; `vault.test` signs in with an identity, so it
  * needs the vault unlocked; anything else cannot be reached.
  */
-async function fakeSsh(
-  spec: Exclude<
-    SessionSpec,
-    | { kind: "local" }
-    | { kind: "telnet" }
-    | { kind: "mosh" }
-    | { kind: "serial" }
-    | { kind: "runtime" }
-    | { kind: "runtime-new" }
-    | { kind: "unavailable" }
-  >,
-  events: SessionEvents,
+/**
+ * Runs fake SSH host-key and authentication prompts for the named test hosts.
+ * When `allowUnknown` is true (used by saved-host runtime commands), unknown
+ * hostnames pass without prompts rather than failing DNS resolution.
+ */
+export async function fakeHostAuth(
+  destination: EndpointSpec,
+  onPrompt: PromptHandler | undefined,
+  allowUnknown = false,
 ): Promise<string> {
-  const ask = events.onPrompt ?? (async () => ({ kind: "cancel" }) as const);
-  const { host, port } = spec.target.destination;
-  const endpoint = `${spec.target.destination.user || "me"}@${host}`;
+  const ask = onPrompt ?? (async () => ({ kind: "cancel" }) as const);
+  const { host, port } = destination;
+  const endpoint = `${destination.user || "me"}@${host}`;
   if (host === "reconnect.test") return `Welcome to ${host}\r\n`;
   if (host === "changed.test") {
     throw fail(
@@ -381,6 +380,7 @@ async function fakeSsh(
     return `Welcome to ${host}, signed in from the vault\r\n`;
   }
   if (host !== "prompt.test" && host !== "kbd.test") {
+    if (allowUnknown) return "";
     throw fail("connect_failed", `could not resolve ${host}`);
   }
   const trust = await ask({
@@ -416,6 +416,22 @@ async function fakeSsh(
     if (answer.value === FAKE_PASSWORD) return `Welcome to ${host}\r\n`;
   }
   throw fail("auth_failed", `authentication to ${endpoint} failed after trying password`);
+}
+
+async function fakeSsh(
+  spec: Exclude<
+    SessionSpec,
+    | { kind: "local" }
+    | { kind: "telnet" }
+    | { kind: "mosh" }
+    | { kind: "serial" }
+    | { kind: "runtime" }
+    | { kind: "runtime-new" }
+    | { kind: "unavailable" }
+  >,
+  events: SessionEvents,
+): Promise<string> {
+  return fakeHostAuth(spec.target.destination, events.onPrompt);
 }
 
 /** Fake sessions that open a local shell in any project. */

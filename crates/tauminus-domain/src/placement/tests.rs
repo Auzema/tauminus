@@ -40,6 +40,7 @@ fn key(host: &HostRef, instance: u64, id: &str) -> SessionKey {
 fn window(index: u32, start: Option<&str>) -> Window {
     Window {
         index,
+        id: Some(index),
         name: format!("w{index}"),
         start_dir: start.map(str::to_owned),
         current_dir: None,

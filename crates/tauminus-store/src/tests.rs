@@ -1826,6 +1826,7 @@ mod project_file {
             home: None,
             windows: vec![Window {
                 index: 0,
+                id: Some(0),
                 name: "editor".into(),
                 start_dir: Some("/srv/App".into()),
                 current_dir: Some("/srv/App".into()),

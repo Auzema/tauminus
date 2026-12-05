@@ -617,6 +617,7 @@ fn record(key: SessionKey, family: OsFamily, s: Sess<'_>) -> SessionRecord {
             }));
             Window {
                 index: w.index,
+                id: w.id.strip_prefix('@').and_then(|id| id.parse().ok()),
                 name: if w.name.is_empty() {
                     w.index.to_string()
                 } else {

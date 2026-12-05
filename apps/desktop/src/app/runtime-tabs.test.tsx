@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page as browserPage, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
@@ -884,6 +884,29 @@ describe("a session whose SSH link was lost", () => {
   const down: LinkView = { kind: "reconnecting", attempt: 1, retryAtMs: Date.now() + 1000 };
   const up: LinkView = { kind: "connected" };
 
+  it("shows Session info as disconnected until the control client reattaches", async () => {
+    const { app, host, link } = await twoWindows();
+    const { id, focused } = app.workspace.activeTab!;
+    expect(app.runtimeTabs.runtimeInfo(focused)).toMatchObject({
+      path: "control",
+      control: expect.any(Number),
+      attachState: "Attached",
+    });
+
+    fakeRuntimeControls.loseLink(host.id);
+    link.publish(down);
+    await waitFor(() => expect(app.workspace.terminal(focused)?.getStatus().kind).toBe("cached"));
+    app.showSessionInfo(id);
+
+    const label = browserPage.getByRole("dialog").getByText("Attach state", { exact: true });
+    await waitFor(() =>
+      expect(label.element().nextElementSibling?.textContent).toBe("Disconnected"),
+    );
+
+    link.publish(up);
+    await waitFor(() => expect(label.element().nextElementSibling?.textContent).toBe("Attached"));
+  });
+
   it("attaches its saved key again when the link returns, and never creates", async () => {
     const link = links();
     const { app, host } = await setup({ hostLinks: link.client });
@@ -1485,6 +1508,83 @@ describe("Detach from tmux, chosen by the person", () => {
       expect(attaches(), `step ${step}`).toHaveLength(expected);
     }
   });
+
+  it("reports Failed, not Ended, when the reattach after a detach fails", async () => {
+    const { app, host } = await attachedZero();
+    const focused = app.workspace.activeTab!.focused;
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(detaches()).toHaveLength(1));
+    // The old client ended: the tab is detached and holds no control.
+    await waitFor(() =>
+      expect(app.runtimeTabs.runtimeInfo(focused)).toMatchObject({
+        attachState: "Detached",
+        control: undefined,
+      }),
+    );
+    // The host is unreachable for the next attach, so the fresh pane fails.
+    const before = attaches().length;
+    fakeRuntimeControls.failNextCheck("The host did not answer.");
+    app.commands.run("tmux.attachAgain");
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    // The reattach replaces the pane, so re-read the focused pane.
+    const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
+    await waitFor(() => expect(kind()).toBe("failed"));
+    const current = app.workspace.activeTab!.focused;
+    // The current attach's failure wins over the old client's exit.
+    expect(app.runtimeTabs.runtimeInfo(current)?.attachState).toBe("Failed");
+    // The session is still on the host.
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
+  });
+
+  it("ends the session through the host when End is chosen while a reattach is still starting", async () => {
+    const { app, host } = await attachedZero();
+    const focused = app.workspace.activeTab!.focused;
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(detaches()).toHaveLength(1));
+    // The old client ended: the tab is detached and holds no control.
+    await waitFor(() =>
+      expect(app.runtimeTabs.runtimeInfo(focused)).toMatchObject({
+        attachState: "Detached",
+        control: undefined,
+      }),
+    );
+    // Attach again, then End before the new client has attached: the old
+    // client's exit must not be taken for the session having ended.
+    app.commands.run("tmux.attachAgain");
+    const outcome = await app.runtimeTabs.end(app.workspace.activeTab!.focused);
+    expect(outcome.kind).not.toBe("none");
+    await waitFor(() => expect(fakeRuntimeControls.commands()).toContain("end $0"));
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).not.toContain("$0");
+    // Let the in-flight reattach settle so it does not leak into the next test.
+    await settle();
+    await settle();
+  });
+
+  it("ends the session through the host when End is chosen after the reattach failed", async () => {
+    const { app, host } = await attachedZero();
+    const focused = app.workspace.activeTab!.focused;
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(detaches()).toHaveLength(1));
+    await waitFor(() =>
+      expect(app.runtimeTabs.runtimeInfo(focused)).toMatchObject({
+        attachState: "Detached",
+        control: undefined,
+      }),
+    );
+    // The reattach fails, but End still reaches the host: the old client's exit
+    // is not proof the current session ended.
+    const before = attaches().length;
+    fakeRuntimeControls.failNextCheck("The host did not answer.");
+    app.commands.run("tmux.attachAgain");
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
+    await waitFor(() => expect(kind()).toBe("failed"));
+    const current = app.workspace.activeTab!.focused;
+    const outcome = await app.runtimeTabs.end(current);
+    expect(outcome.kind).not.toBe("none");
+    await waitFor(() => expect(fakeRuntimeControls.commands()).toContain("end $0"));
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).not.toContain("$0");
+  });
 });
 
 async function twoWindows(link = links()) {
@@ -1681,6 +1781,57 @@ describe("closing a tab of a session", () => {
     await settle();
     expect(app.runtimeTabs.openTab(host.id, keyOf(host.id, "$1"))).toBeUndefined();
     expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$1");
+  });
+});
+
+describe("ending a runtime session via RuntimeTabs.end", () => {
+  it("ends the session once for a multi-pane tab and never detaches or reattaches", async () => {
+    const { app, host } = await setup();
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    await waitFor(() => expect(paneIds(app.workspace.activeTab!.root)).toHaveLength(2));
+    const panes = paneIds(app.workspace.activeTab!.root);
+    const [first, second] = await Promise.all([
+      app.runtimeTabs.end(panes[0]!),
+      app.runtimeTabs.end(panes[1]!),
+    ]);
+    expect(first).toEqual({ kind: "requested" });
+    expect(second).toEqual({ kind: "requested" });
+    // Calling end on the second pane afterwards does not send a second end command.
+    expect(await app.runtimeTabs.end(panes[1]!)).toEqual({ kind: "none" });
+    expect(fakeRuntimeControls.commands().filter((c) => c === "end $0")).toHaveLength(1);
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).not.toContain("$0");
+
+    // Closing the tab now sends no detach, and the session never reattaches on %exit.
+    app.workspace.closeTab(app.workspace.activeTab!.id);
+    await settle();
+    expect(detaches()).toEqual([]);
+    expect(attaches()).toHaveLength(1);
+  });
+
+  it("reports alreadyGone, failed/unconfirmed, and cancelled outcomes honestly", async () => {
+    const { app, host } = await setup();
+    const toasts: string[] = [];
+    app.onToast((message) => toasts.push(message));
+    app.attachRuntimeSession(host.id, keyOf(host.id, "$0"), witness("$0"));
+    await waitFor(() => expect(app.runtimeTabs.focused()).toMatchObject({ kind: "control" }));
+    const pane = app.workspace.activeTab!.focused;
+
+    fakeRuntimeControls.failNextEnd({ code: "cancelled", message: "cancelled" });
+    expect(await app.runtimeTabs.end(pane)).toEqual({ kind: "cancelled" });
+    expect(toasts).toEqual([]);
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
+
+    fakeRuntimeControls.failNextEnd({ code: "unconfirmed", message: "unconfirmed" });
+    expect(await app.runtimeTabs.end(pane)).toEqual({
+      kind: "failed",
+      message: "work: could not confirm the session ended; the next scan decides",
+    });
+    expect(toasts.at(-1)).toBe("work: could not confirm the session ended; the next scan decides");
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
+
+    fakeRuntimeControls.failNextEnd("alreadyGone");
+    expect(await app.runtimeTabs.end(pane)).toEqual({ kind: "alreadyGone" });
+    expect(toasts.at(-1)).toBe("work: the session had already ended on the host");
   });
 });
 
@@ -2051,6 +2202,20 @@ describe("a window another client split", () => {
     await waitFor(() => expect(app.runtimeTabs.focused()).toEqual({ kind: "pty" }), PATIENT);
     expect(bar()).toBeUndefined();
     expect(notice()).toBeNull();
+  });
+
+  it("reports no control windows to Session info after the PTY attaches", async () => {
+    const { app, control } = await attachedWith(8);
+    fakeRuntimeControls.splitWindow(control, 0, 77);
+    await waitFor(() => expect(fullView()).not.toBeNull());
+    fullView()!.click();
+    await waitFor(() => expect(fakeRuntimeControls.commands()).toContain(`detach ${control}`));
+    await waitFor(() => expect(app.runtimeTabs.focused()).toEqual({ kind: "pty" }), PATIENT);
+    // The control client is gone: its old window list must not reach Session
+    // info, which then falls through to the verified inventory.
+    const pane = app.workspace.activeTab!.focused;
+    expect(app.runtimeTabs.runtimeInfo(pane)?.windows).toEqual([]);
+    expect(app.runtimeTabs.runtimeInfo(pane)?.active).toBeUndefined();
   });
 });
 

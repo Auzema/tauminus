@@ -23,6 +23,7 @@ fn session(n: u32, name: &str, dir: &str, panes: usize) -> SessionRecord {
             home: None,
             windows: vec![Window {
                 index: 0,
+                id: Some(0),
                 name: "editor".to_owned(),
                 start_dir: Some(dir.to_owned()),
                 current_dir: Some(dir.to_owned()),
@@ -234,6 +235,25 @@ async fn every_limit_round_trips_or_is_refused_at_write_time() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn the_window_id_round_trips_beside_the_index() {
+    let (_, sessions) = store();
+    let mut value = row(vec![session(0, "build", "/srv/api", 1)]);
+    value.sessions[0].session.windows[0].id = Some(7);
+    sessions.put(&saved(), &value, 1).await.unwrap();
+    let read = sessions.get(&saved()).await.unwrap();
+    assert_eq!(read.sessions[0].session.windows[0].index, 0);
+    assert_eq!(read.sessions[0].session.windows[0].id, Some(7));
+    assert_eq!(read, value);
+}
+
+#[tokio::test]
+async fn a_row_without_a_window_id_reads_it_as_none() {
+    let payload = r#"{"version":1,"binding":null,"scanned_ms":null,"runtimes":[],"sessions":[{"instance":"tmux:4242:1700000000","id":"$0","name":"build","os":"posix","witness":1,"attached":0,"windows":[{"index":0,"name":"editor","start_dir":null,"current_dir":null}],"panes":[]}],"skipped":0,"failure":null}"#;
+    let read = decode(&saved(), payload).unwrap();
+    assert_eq!(read.sessions[0].session.windows[0].id, None);
 }
 
 #[tokio::test]

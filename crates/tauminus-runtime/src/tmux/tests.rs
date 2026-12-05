@@ -55,6 +55,22 @@ fn named(name: &str) -> String {
 }
 
 #[test]
+fn a_window_keeps_its_stable_id_apart_from_its_index() {
+    let facts = ok(&listing(&[
+        "S 10 20 $0 30 1 0 build",
+        "D $0 /srv",
+        "=W=",
+        "W $0 @7 0 1 sh",
+        "=P=",
+        "P $0 @7 0 0 %0 40 0 /srv",
+        "Q %0 /srv",
+    ]));
+    let window = &facts.sessions[0].session.windows[0];
+    assert_eq!(window.index, 0);
+    assert_eq!(window.id, Some(7));
+}
+
+#[test]
 fn listings_of_tmux_3_2_3_4_and_3_5_parse_into_the_same_records() {
     let (a, b, c) = (ok(TMUX_32), ok(TMUX_34), ok(TMUX_35));
     assert_eq!(a.sessions.len(), 2);
