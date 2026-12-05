@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { playwright } from "@vitest/browser-playwright";
-import { defineConfig, mergeConfig } from "vitest/config";
+import { configDefaults, defineConfig, mergeConfig } from "vitest/config";
 
 import viteConfig from "./vite.config.ts";
+
+/** Builds the app; run alone, so its build takes no time from tests that time themselves. */
+const BUILD_TESTS = ["src/features/editor/bundle.test.ts"];
 
 export default mergeConfig(
   viteConfig,
@@ -17,6 +20,17 @@ export default mergeConfig(
             name: "unit",
             environment: "node",
             include: ["src/**/*.test.ts"],
+            exclude: [...configDefaults.exclude, ...BUILD_TESTS],
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: "build",
+            environment: "node",
+            include: BUILD_TESTS,
+            // After unit and browser, which share the default group 0.
+            sequence: { groupOrder: 1 },
           },
         },
         {

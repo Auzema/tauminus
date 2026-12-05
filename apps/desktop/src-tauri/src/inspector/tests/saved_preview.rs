@@ -133,6 +133,9 @@ fn saved_preview_commands_share_files_single_subsystem() {
             .into(),
         context: context.as_str().unwrap().into(),
     };
+    let scope_json = serde_json::to_value(&scope).unwrap();
+    // The saved host's files are this machine's, through the one subsystem.
+    let root = PathBuf::from(&scope.root);
     tauri::async_runtime::block_on(async {
         reject_stale_mutations(app.handle(), &scope).await;
         let (channel, bytes) = preview_bytes();
@@ -175,6 +178,16 @@ fn saved_preview_commands_share_files_single_subsystem() {
         .unwrap();
         assert_eq!(*bytes.lock().unwrap(), b"zzz");
     });
+    // A save from the editor goes over the same file subsystem the reads used.
+    let saved = crate::ipc_tests::call_raw_write(
+        &app,
+        "inspector_write",
+        &json!({ "projectId": "work", "scope": scope_json, "path": "small" }),
+        tauri::ipc::InvokeBody::Raw(b"edited".to_vec()),
+    )
+    .unwrap();
+    assert_eq!(saved["bytesWritten"], json!(6.0));
+    assert_eq!(std::fs::read(root.join("small")).unwrap(), b"edited");
     assert_eq!(connector.opens.load(Ordering::SeqCst), 1);
     assert_eq!(connector.logins.load(Ordering::SeqCst), 1);
 }

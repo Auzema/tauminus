@@ -10,9 +10,12 @@ import {
 export type { BranchSnapshot, InspectorReadScope } from "./bindings.ts";
 import {
   createByteCollector,
+  rawWrite,
   type FsReadResult,
   type FsRangeResult,
   type FsListingView,
+  type FsWriteView,
+  type LineEndingSpec,
 } from "./project-files.ts";
 import { SessionCommandError } from "./sessions.ts";
 
@@ -20,6 +23,13 @@ export interface Change {
   readonly path: string;
   readonly status: string;
 }
+/** How a save encodes text: as the file was read, its encoding, byte order mark and line endings. */
+export interface InspectorWriteOptions {
+  readonly encoding: string | null;
+  readonly bom: boolean;
+  readonly lineEnding: LineEndingSpec | null;
+}
+
 export interface InspectorClient {
   mutate(
     this: void,
@@ -38,6 +48,15 @@ export interface InspectorClient {
     length: number,
     scope: InspectorReadScope,
   ): Promise<FsRangeResult>;
+  /** Saves text in the scope the file was read in; refused once that scope changed. */
+  write(
+    this: void,
+    project: string,
+    scope: InspectorReadScope,
+    path: string,
+    text: string,
+    options: InspectorWriteOptions,
+  ): Promise<FsWriteView>;
   status(
     this: void,
     project: string,
@@ -100,6 +119,8 @@ export const tauriInspector: InspectorClient = {
       collector.dispose();
     }
   },
+  write: (project, scope, path, text, options) =>
+    rawWrite("inspector_write", { projectId: project, scope, path, ...options }, text),
   status: (project) => unwrap(commands.inspectorGitStatus(project)),
   diff: async (project, path, staged) => {
     const collector = createByteCollector();

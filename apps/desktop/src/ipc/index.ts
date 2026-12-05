@@ -568,6 +568,8 @@ export async function inspectorClient(): Promise<InspectorClient> {
     list: (project, path) => files.list(project, path),
     read: (project, path) => files.read(project, path),
     readRange: (project, path, offset, length) => files.readRange(project, path, offset, length),
+    // The fake keeps text as UTF-8 and ignores the encoding and line endings.
+    write: (project, _scope, path, text) => files.write(project, path, text),
     status: async () => {
       throw new Error("This folder has no verified Git repository.");
     },

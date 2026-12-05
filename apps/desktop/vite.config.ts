@@ -12,10 +12,34 @@ export default defineConfig({
   plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss()],
   resolve: { tsconfigPaths: true },
   clearScreen: false,
-  // The player worker's packages, bundled when the dev server starts: found
-  // later, when a worker first loads, they make Vite reload the page.
+  // The player worker's packages, and the editor's, which load on first use,
+  // bundled when the dev server starts: found later, when a worker first loads
+  // or a file first opens, they make Vite reload the page. Development only;
+  // the build still splits them into chunks loaded on demand.
   optimizeDeps: {
-    include: ["@xterm/headless", "@xterm/addon-serialize", "@xterm/addon-unicode11"],
+    include: [
+      "@xterm/headless",
+      "@xterm/addon-serialize",
+      "@xterm/addon-unicode11",
+      "@codemirror/commands",
+      "@codemirror/language",
+      "@codemirror/search",
+      "@codemirror/state",
+      "@codemirror/view",
+      "@lezer/highlight",
+      "@codemirror/lang-css",
+      "@codemirror/lang-go",
+      "@codemirror/lang-html",
+      "@codemirror/lang-javascript",
+      "@codemirror/lang-json",
+      "@codemirror/lang-markdown",
+      "@codemirror/lang-python",
+      "@codemirror/lang-rust",
+      "@codemirror/lang-sql",
+      "@codemirror/lang-yaml",
+      "@codemirror/legacy-modes/mode/shell",
+      "@codemirror/legacy-modes/mode/toml",
+    ],
   },
   server: {
     port: 1420,

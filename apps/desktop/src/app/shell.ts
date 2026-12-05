@@ -2801,7 +2801,24 @@ export class AppShell {
 
   focusActivePane(): void {
     // Wait a frame: a split or new tab mounts its view first.
-    requestAnimationFrame(() => this.activeController()?.focus());
+    requestAnimationFrame(() => {
+      if (this.#cover?.()) return;
+      this.activeController()?.focus();
+    });
+  }
+
+  #cover: (() => boolean) | undefined;
+
+  /**
+   * A view over the work area, such as the editor, takes the focus meant for
+   * the terminal it covers: `focus` moves focus into it and says whether it
+   * did. Returns the call that ends the cover.
+   */
+  coverWorkArea(focus: () => boolean): () => void {
+    this.#cover = focus;
+    return () => {
+      if (this.#cover === focus) this.#cover = undefined;
+    };
   }
 
   /** Where one terminal's commands go: the saved host's id, or none. */

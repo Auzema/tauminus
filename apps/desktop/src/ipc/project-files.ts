@@ -210,6 +210,28 @@ export function createByteCollector(): {
 
 const textEncoder = new TextEncoder();
 
+/**
+ * Sends text as a raw request body with its metadata in the
+ * `x-tauminus-fs-write` header: `fs_write`'s form, which `inspector_write`
+ * shares.
+ */
+export async function rawWrite(
+  command: "fs_write" | "inspector_write",
+  meta: unknown,
+  text: string,
+): Promise<FsWriteView> {
+  try {
+    return await invoke<FsWriteView>(command, textEncoder.encode(text), {
+      headers: { "x-tauminus-fs-write": asciiJsonHeader(meta) },
+    });
+  } catch (error) {
+    if (isCommandError(error)) {
+      throw new SessionCommandError(error);
+    }
+    throw error;
+  }
+}
+
 export const tauriProjectFiles: ProjectFilesClient = {
   list: (projectId, path) => unwrap(commands.fsList(projectId, path, null)),
   stat: (projectId, path) => unwrap(commands.fsStat(projectId, path, null)),
@@ -240,27 +262,19 @@ export const tauriProjectFiles: ProjectFilesClient = {
       collector.dispose();
     }
   },
-  write: async (projectId, path, text, options) => {
-    const bytes = textEncoder.encode(text);
-    const meta = asciiJsonHeader({
-      projectId,
-      path,
-      encoding: options?.encoding ?? null,
-      bom: options?.bom ?? false,
-      lineEnding: options?.lineEnding ?? null,
-      replace: options?.replace ?? true,
-    });
-    try {
-      return await invoke<FsWriteView>("fs_write", bytes, {
-        headers: { "x-tauminus-fs-write": meta },
-      });
-    } catch (error) {
-      if (isCommandError(error)) {
-        throw new SessionCommandError(error);
-      }
-      throw error;
-    }
-  },
+  write: (projectId, path, text, options) =>
+    rawWrite(
+      "fs_write",
+      {
+        projectId,
+        path,
+        encoding: options?.encoding ?? null,
+        bom: options?.bom ?? false,
+        lineEnding: options?.lineEnding ?? null,
+        replace: options?.replace ?? true,
+      },
+      text,
+    ),
   create: (projectId, path, kind) => unwrap(commands.fsCreate(projectId, path, kind)),
   rename: (projectId, from, to, replace) => unwrap(commands.fsRename(projectId, from, to, replace)),
   copy: (projectId, from, to, replace) => unwrap(commands.fsCopy(projectId, from, to, replace)),

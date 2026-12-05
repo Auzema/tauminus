@@ -418,6 +418,26 @@ pub(crate) async fn fs_write(
     files: State<'_, Arc<ProjectFiles>>,
     request: Request<'_>,
 ) -> Result<FsWriteView, CommandError> {
+    let (meta, text) = write_request::<FsWriteMeta>(&request)?;
+    let scope = resolve_scope(&projects, &meta.project_id)?;
+    let options = write_options(
+        meta.encoding.as_deref(),
+        meta.bom,
+        meta.line_ending,
+        meta.replace,
+    )?;
+    let outcome = files
+        .write(&scope, &meta.path, text, options)
+        .await
+        .map_err(fs_error)?;
+    Ok(outcome.into())
+}
+
+/// Reads a raw write request: its JSON metadata from the
+/// `x-tauminus-fs-write` header and its UTF-8 text from the raw body.
+pub(crate) fn write_request<'a, M: serde::de::DeserializeOwned>(
+    request: &'a Request<'_>,
+) -> Result<(M, &'a str), CommandError> {
     let raw_meta = request
         .headers()
         .get(FS_WRITE_META_HEADER)
@@ -434,7 +454,7 @@ pub(crate) async fn fs_write(
             format!("{FS_WRITE_META_HEADER} header exceeds {MAX_WRITE_META_BYTES} bytes"),
         ));
     }
-    let meta: FsWriteMeta = serde_json::from_str(raw_meta).map_err(|e| {
+    let meta: M = serde_json::from_str(raw_meta).map_err(|e| {
         CommandError::new(
             ErrorCode::InvalidArgument,
             format!("invalid {FS_WRITE_META_HEADER} header: {e}"),
@@ -461,19 +481,23 @@ pub(crate) async fn fs_write(
             "fs_write body must be valid UTF-8 text",
         )
     })?;
-    let scope = resolve_scope(&projects, &meta.project_id)?;
-    let encoding = parse_encoding(meta.encoding.as_deref())?.unwrap_or(FileEncoding::Utf8);
-    let options = WriteOptions {
-        encoding,
-        bom: meta.bom,
-        line_ending: meta.line_ending.map_or(LineEnding::Lf, Into::into),
-        replace: meta.replace,
-    };
-    let outcome = files
-        .write(&scope, &meta.path, text, options)
-        .await
-        .map_err(fs_error)?;
-    Ok(outcome.into())
+    Ok((meta, text))
+}
+
+/// The write options a request names. Without an encoding the text is
+/// written as UTF-8, and without a line ending as LF.
+pub(crate) fn write_options(
+    encoding: Option<&str>,
+    bom: bool,
+    line_ending: Option<LineEndingSpec>,
+    replace: bool,
+) -> Result<WriteOptions, CommandError> {
+    Ok(WriteOptions {
+        encoding: parse_encoding(encoding)?.unwrap_or(FileEncoding::Utf8),
+        bom,
+        line_ending: line_ending.map_or(LineEnding::Lf, Into::into),
+        replace,
+    })
 }
 
 /// Creates a new empty file or directory inside a project root.

@@ -4,6 +4,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
+import { EditorStore } from "@/features/editor/editor-store.ts";
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import { inspectorClient } from "@/ipc/index.ts";
 
@@ -65,6 +66,8 @@ const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.
 const inspector = new InspectorStore(await inspectorClient());
+// Holds the open files; CodeMirror itself loads on the first one.
+const editor = new EditorStore();
 const shell = new AppShell({
   sessions: await sessionClient(),
   preflight: await preflightClient(),
@@ -131,7 +134,7 @@ if (import.meta.env.VITE_TAUMINUS_BENCH === "1") {
 
 createRoot(root).render(
   <StrictMode>
-    <Root shell={shell} inspector={inspector} />
+    <Root shell={shell} inspector={inspector} editor={editor} />
   </StrictMode>,
 );
 

@@ -15,6 +15,7 @@ import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
 import type { InspectorClient, BranchSnapshot } from "@/ipc/inspector.ts";
+import { EditorStore } from "@/features/editor/editor-store.ts";
 import { InspectorStore } from "./inspector-store.ts";
 import { Inspector } from "./Inspector.tsx";
 
@@ -52,6 +53,7 @@ async function fixture() {
     read: vi.fn<InspectorClient["read"]>((p, path) => files.read(p, path)),
     mutate: (p, scope, action) => files.mutate(p, scope, action),
     readRange: (p, path, offset, length) => files.readRange(p, path, offset, length),
+    write: vi.fn<InspectorClient["write"]>((p, _scope, path, text) => files.write(p, path, text)),
     status: vi.fn<InspectorClient["status"]>(async () => ({
       branch: "main",
       skipped: 0,
@@ -1664,4 +1666,53 @@ it("drops a numbered destination when the project host changes before confirmati
     .element(view.getByRole("button", { name: "Confirm", exact: true }))
     .not.toBeInTheDocument();
   expect(mutate).not.toHaveBeenCalled();
+});
+
+it("opens a file in the editor, and answers the editor's Reveal in tree and View diff", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const inspector = (visible: boolean) => (
+    <div style={{ height: 600, width: 340 }}>
+      <Inspector {...f} project={project} visible={visible} editor={editor} />
+    </div>
+  );
+  const view = await render(inspector(true));
+  await vi.waitFor(() => expect(row("src")).not.toBeNull());
+  row("src").focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await vi.waitFor(() => expect(row("src/a.txt")).not.toBeNull());
+  row("src/a.txt").focus();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(editor.getSnapshot().docs.get("p")?.body.kind).toBe("text"));
+  expect(editor.getSnapshot().docs.get("p")).toMatchObject({
+    path: "src/a.txt",
+    projectName: "Work",
+    host: "This computer",
+  });
+  expect(f.client.read).toHaveBeenCalledWith("p", "src/a.txt", {
+    host: null,
+    root: "/work",
+    context: "test",
+  });
+  expect(document.querySelector('textarea[aria-label="Read-only file contents"]')).toBeNull();
+
+  // View diff offers only tracked changes, once Git status is read.
+  const navigator = () => editor.getSnapshot().navigators.get("p");
+  expect(navigator()?.changed.size).toBe(0);
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  await vi.waitFor(() => expect([...(navigator()?.changed ?? [])]).toEqual(["src/a.txt"]));
+  navigator()?.diff("src/a.txt");
+  await expect.element(view.getByRole("region", { name: "Diff src/a.txt" })).toBeVisible();
+  await view.getByRole("button", { name: "Close preview" }).click();
+
+  row("src").focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await vi.waitFor(() => expect(row("src/a.txt")).toBeNull());
+  navigator()?.reveal("src/a.txt");
+  await vi.waitFor(() => expect(document.activeElement).toBe(row("src/a.txt")));
+
+  // A hidden Inspector reveals nothing: the editor says so on its button.
+  await view.rerender(inspector(false));
+  expect(navigator()).toBeUndefined();
+  await view.unmount();
 });

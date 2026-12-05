@@ -19,6 +19,7 @@ import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { PromptKind, AnswerSpec } from "@/ipc/index.ts";
 import type { AppShell } from "@/app/shell.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
+import type { EditorStore } from "@/features/editor/editor-store.ts";
 import type { InspectorStore, ProjectTree } from "./inspector-store.ts";
 import {
   CANDIDATE_LIMIT,
@@ -36,11 +37,14 @@ export function Inspector({
   project,
   shell,
   visible,
+  editor,
 }: {
   store: InspectorStore;
   project: ProjectView | undefined;
   shell: AppShell;
   visible: boolean;
+  /** Where a file opens. Without one, a file opens in the read-only preview. */
+  editor?: EditorStore;
 }) {
   const frame = useFrame();
   const active = visible && (frame.inspectorVisible ?? true);
@@ -110,6 +114,7 @@ export function Inspector({
           shell={shell}
           visible={active}
           refreshContext={() => setContextTick((t) => t + 1)}
+          {...(editor ? { editor } : {})}
         />
       )}
       {adding && (
@@ -128,12 +133,15 @@ function TreePane({
   shell,
   visible,
   refreshContext,
+  editor,
 }: {
   refreshContext: () => void;
   tree: ProjectTree;
   shell: AppShell;
   visible: boolean;
+  editor?: EditorStore;
 }) {
+  const frame = useFrame();
   const [tab, setTab] = useState<"files" | "changes" | "ports">("files");
   const state = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const panelId = useId();
@@ -196,6 +204,24 @@ function TreePane({
     if (visible && tab === "ports") void shell.forwards?.refresh();
   }, [visible, tab, shell]);
   const fileActions = useFileActions(tree, host, (text) => shell.toast(text));
+  // A file opens over the work area in the editor; a narrow window's sheet
+  // goes away so it shows. Without an editor it opens in the preview.
+  const openFile = (file: string) => {
+    if (!editor) {
+      setPreview({ path: file, diff: false });
+      return;
+    }
+    setPreview(undefined);
+    editor.open({
+      projectId: tree.project.id,
+      projectName: tree.project.name,
+      host,
+      scope: { host: tree.project.host, root: tree.project.path, context: tree.context },
+      files: tree.client,
+      path: file,
+    });
+    frame.dismiss();
+  };
   const metadata = rows.find((row) => row.path === selected)?.entry;
   // Filtering/collapse may remove the focused row. Keep roving focus on a visible ancestor.
   const focusPath = rows.some((r) => r.path === selected)
@@ -247,7 +273,7 @@ function TreePane({
               return;
             }
             if (await tree.openDirectory(target.path, current)) showRevealed(target.path);
-          } else setPreview({ path: row.path, diff: false });
+          } else openFile(row.path);
         })
         .catch((error: unknown) =>
           shell.toast(
@@ -256,7 +282,7 @@ function TreePane({
         );
     } else if (row.entry.kind === "dir") {
       if (canToggle(row)) void tree.toggle(row.path);
-    } else setPreview({ path: row.path, diff: false });
+    } else openFile(row.path);
   };
   const key = (event: KeyboardEvent<HTMLElement>, index: number) => {
     const row = rows[index];
@@ -356,6 +382,34 @@ function TreePane({
       notify(error);
     }
   };
+  // While this tree shows, the editor's Reveal in tree and View diff come here.
+  const changed = useMemo(
+    () =>
+      new Set(
+        state.git === "ready"
+          ? state.changes.filter((c) => c.status !== "??").map((c) => c.path)
+          : [],
+      ),
+    [state.git, state.changes],
+  );
+  const navigate = useRef({ reveal: revealTree, diff: (_file: string) => {} });
+  useEffect(() => {
+    navigate.current = {
+      reveal: revealTree,
+      diff: (file) => setPreview({ path: file, diff: true }),
+    };
+  });
+  const projectId = tree.project.id;
+  useEffect(() => {
+    if (!editor || !visible) return undefined;
+    const id = projectId;
+    editor.setNavigator(id, {
+      reveal: (file) => void navigate.current.reveal(file),
+      diff: (file) => navigate.current.diff(file),
+      changed,
+    });
+    return () => editor.setNavigator(id, undefined);
+  }, [editor, projectId, visible, changed, navigate]);
   const actions = (row: Row): MenuEntry[] => [
     // oxlint-disable-next-line react-hooks-js/refs -- Menu invokes this event callback only after a user action; refs are never read while building entries.
     { label: "Open", run: () => open(row) },
@@ -490,7 +544,13 @@ function TreePane({
               <ul>
                 {state.changes.map((c) => (
                   <li key={c.path}>
-                    <button onClick={() => setPreview({ path: c.path, diff: c.status !== "??" })}>
+                    <button
+                      onClick={() =>
+                        c.status === "??"
+                          ? openFile(c.path)
+                          : setPreview({ path: c.path, diff: true })
+                      }
+                    >
                       {c.status} {display(c.path)}
                     </button>
                     <button onClick={() => void revealTree(c.path)}>Reveal in tree</button>
@@ -550,7 +610,7 @@ function TreePane({
               className="inspector-path"
               onSubmit={(e) => {
                 e.preventDefault();
-                setPreview({ path, diff: false });
+                openFile(path);
               }}
             >
               <input

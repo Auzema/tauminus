@@ -2355,6 +2355,17 @@ fn call_fs_write(
     meta: &Value,
     body: InvokeBody,
 ) -> Result<Value, Value> {
+    call_raw_write(app, "fs_write", meta, body)
+}
+
+/// Sends a raw write request, `fs_write`'s or `inspector_write`'s: the
+/// metadata in the header and the text as the raw body.
+pub(crate) fn call_raw_write(
+    app: &App<tauri::test::MockRuntime>,
+    cmd: &str,
+    meta: &Value,
+    body: InvokeBody,
+) -> Result<Value, Value> {
     let webview = tauri::Manager::get_webview_window(app, "main").unwrap();
     let mut headers = tauri::http::HeaderMap::new();
     headers.insert(
@@ -2364,7 +2375,7 @@ fn call_fs_write(
     get_ipc_response(
         &webview,
         InvokeRequest {
-            cmd: "fs_write".into(),
+            cmd: cmd.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: if cfg!(windows) {
@@ -2533,4 +2544,88 @@ fn fs_commands_list_read_write_and_confine_paths_over_raw_ipc() {
     )
     .unwrap_err();
     assert_eq!(escape["code"], "invalid_argument");
+}
+
+#[test]
+fn inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one() {
+    let (app, dir) = app_with_builder("inspector-write", |_| {}, mock_builder());
+    let root = dir.0.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("notes.txt"), b"one\r\ntwo\r\n").unwrap();
+    let added = call(
+        &app,
+        "project_add",
+        json!({
+            "input": {
+                "host": null,
+                "path": root.to_string_lossy(),
+                "name": "notes",
+                "origin": "manual"
+            }
+        }),
+    )
+    .unwrap();
+    let project_id = added["added"]["id"].as_str().unwrap().to_owned();
+    let context = call(
+        &app,
+        "inspector_context",
+        json!({ "projectId": project_id }),
+    )
+    .unwrap();
+    let resolved =
+        crate::fs::resolve_scope(&app.state::<crate::projects::ProjectsState>(), &project_id)
+            .unwrap()
+            .root;
+    let scope = json!({ "host": null, "root": resolved.as_str(), "context": context });
+    let meta = |scope: &Value| {
+        json!({
+            "projectId": project_id,
+            "scope": scope,
+            "path": "notes.txt",
+            "encoding": "UTF-8",
+            "bom": false,
+            "lineEnding": "crlf"
+        })
+    };
+
+    for stale in [
+        json!({ "host": null, "root": "/changed", "context": context }),
+        json!({ "host": "saved", "root": resolved.as_str(), "context": context }),
+        json!({ "host": null, "root": resolved.as_str(), "context": "obsolete" }),
+    ] {
+        let error = call_raw_write(
+            &app,
+            "inspector_write",
+            &meta(&stale),
+            InvokeBody::Raw(b"lost".to_vec()),
+        )
+        .unwrap_err();
+        assert_eq!(error["code"], "unavailable");
+        assert!(error["message"].as_str().unwrap().contains("scope changed"));
+        assert_eq!(
+            std::fs::read(root.join("notes.txt")).unwrap(),
+            b"one\r\ntwo\r\n"
+        );
+    }
+
+    let written = call_raw_write(
+        &app,
+        "inspector_write",
+        &meta(&scope),
+        InvokeBody::Raw(b"one\ntwo\nthree\n".to_vec()),
+    )
+    .unwrap();
+    assert_eq!(written["bytesWritten"], json!(17.0));
+    assert_eq!(
+        std::fs::read(root.join("notes.txt")).unwrap(),
+        b"one\r\ntwo\r\nthree\r\n"
+    );
+    let json_body = call_raw_write(
+        &app,
+        "inspector_write",
+        &meta(&scope),
+        InvokeBody::Json(json!({ "text": "bad" })),
+    )
+    .unwrap_err();
+    assert_eq!(json_body["code"], "invalid_argument");
 }

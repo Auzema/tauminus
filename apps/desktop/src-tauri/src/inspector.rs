@@ -164,9 +164,12 @@ struct ResolvedPreview {
     files: Arc<ProjectFiles>,
 }
 
+const RECONNECT_TO_PREVIEW: &str = "Reconnect before opening the preview.";
+
 async fn resolve_preview<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     project_id: &str,
+    reconnect: &'static str,
 ) -> Result<ResolvedPreview, CommandError> {
     let projects = app.state::<ProjectsState>();
     let scope = fs::resolve_scope(&projects, project_id)?;
@@ -188,12 +191,9 @@ async fn resolve_preview<R: tauri::Runtime>(
     let files = match &scope.host {
         tauminus_domain::HostRef::Local => Arc::clone(&app.state::<Arc<ProjectFiles>>()),
         tauminus_domain::HostRef::Saved(_) => {
-            let lease = snapshot.lease.ok_or_else(|| {
-                CommandError::new(
-                    ErrorCode::ConnectFailed,
-                    "Reconnect before opening the preview.",
-                )
-            })?;
+            let lease = snapshot
+                .lease
+                .ok_or_else(|| CommandError::new(ErrorCode::ConnectFailed, reconnect))?;
             let shared = app.state::<Arc<tauminus_ssh::SshHostFs>>();
             Arc::new(ProjectFiles::new(
                 shared.captured(lease.key, lease.epoch, lease.connection),
@@ -235,7 +235,7 @@ pub(crate) async fn inspector_mutate<R: tauri::Runtime>(
     action: InspectorAction,
     app: tauri::AppHandle<R>,
 ) -> Result<u32, CommandError> {
-    let current = resolve_preview(&app, &project_id).await?;
+    let current = resolve_preview(&app, &project_id, RECONNECT_TO_PREVIEW).await?;
     scope.check(&current.scope, &current.context)?;
     let files = current.files;
     let scope = current.scope;
@@ -266,6 +266,45 @@ pub(crate) async fn inspector_mutate<R: tauri::Runtime>(
     .map_err(fs::fs_error)
 }
 
+/// What a save from the editor names: the file, the scope it was read in,
+/// and how to encode the text.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectorWriteMeta {
+    project_id: String,
+    scope: InspectorReadScope,
+    path: String,
+    #[serde(default)]
+    encoding: Option<String>,
+    #[serde(default)]
+    bom: bool,
+    #[serde(default)]
+    line_ending: Option<fs::LineEndingSpec>,
+}
+
+/// Saves editor text over the connection and root the file was read from,
+/// with the staged replace of `fs_write`. A scope that changed since the read
+/// is refused before any I/O, as for a read or a mutation. The text and its
+/// metadata arrive as `fs_write`'s do: a raw body and the
+/// `x-tauminus-fs-write` header.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn inspector_write<R: tauri::Runtime>(
+    request: tauri::ipc::Request<'_>,
+    app: tauri::AppHandle<R>,
+) -> Result<fs::FsWriteView, CommandError> {
+    let (meta, text) = fs::write_request::<InspectorWriteMeta>(&request)?;
+    let current = resolve_preview(&app, &meta.project_id, "Reconnect before saving.").await?;
+    meta.scope.check(&current.scope, &current.context)?;
+    let options = fs::write_options(meta.encoding.as_deref(), meta.bom, meta.line_ending, true)?;
+    let outcome = current
+        .files
+        .write(&current.scope, &meta.path, text, options)
+        .await
+        .map_err(fs::fs_error)?;
+    Ok(outcome.into())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn inspector_read<R: tauri::Runtime>(
@@ -275,7 +314,7 @@ pub(crate) async fn inspector_read<R: tauri::Runtime>(
     on_data: Channel<OutputChunk>,
     app: tauri::AppHandle<R>,
 ) -> Result<fs::FsReadView, CommandError> {
-    let current = resolve_preview(&app, &project_id).await?;
+    let current = resolve_preview(&app, &project_id, RECONNECT_TO_PREVIEW).await?;
     scope
         .read(
             &current.scope,
@@ -304,7 +343,7 @@ pub(crate) async fn inspector_read_range<R: tauri::Runtime>(
     on_data: Channel<OutputChunk>,
     app: tauri::AppHandle<R>,
 ) -> Result<fs::FsRangeView, CommandError> {
-    let current = resolve_preview(&app, &project_id).await?;
+    let current = resolve_preview(&app, &project_id, RECONNECT_TO_PREVIEW).await?;
     scope
         .range(
             &current.scope,

@@ -69,6 +69,9 @@ export function fixture() {
       reason: "binary" as const,
     })),
     mutate: async () => 0,
+    write: async () => {
+      throw new Error("The tree never saves a file.");
+    },
     readRange: async () => ({
       entry: entry("large"),
       offset: 0,
