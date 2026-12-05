@@ -38,7 +38,7 @@ declare global {
 }
 
 /** Where the fake puts each session: no project takes it, as with a host that has none. */
-const OUTSIDE: SessionInventoryView["sessions"][number]["placement"] = {
+export const OUTSIDE: SessionInventoryView["sessions"][number]["placement"] = {
   kind: "unassigned",
   reason: "Window 0 is outside every project",
 };
@@ -51,6 +51,10 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     witness: 1_700_000_100,
     name: "build",
     attached: 0,
+    paneDirectories: [
+      { id: "%1", startDir: "/srv/demo", currentDir: "/srv/demo/src" },
+      { id: "%2", startDir: "/srv/demo", currentDir: "/srv/demo" },
+    ],
     windows: [
       { index: 0, name: "editor", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo/src" },
       { index: 1, name: "shell", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo" },
@@ -64,6 +68,7 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     witness: 1_700_000_101,
     name: "logs",
     attached: 1,
+    paneDirectories: [],
     windows: [{ index: 0, name: "tail", panes: 2, startDir: "/var/log", currentDir: "/var/log" }],
     placement: OUTSIDE,
   },
@@ -74,6 +79,7 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     witness: 1_700_000_102,
     name: "ops",
     attached: 0,
+    paneDirectories: [],
     // Six windows: more than fit as panes, so the tab shows a window bar.
     windows: ["editor", "shell", "logs", "build", "db", "notes"].map((name, index) => ({
       index,

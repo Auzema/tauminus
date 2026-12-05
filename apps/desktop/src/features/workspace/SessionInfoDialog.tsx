@@ -262,6 +262,9 @@ export function SessionInfoDialog({ shell, tab, runtime, onClose }: SessionInfoD
                 </div>
               )}
               <div className="text-muted">Working directory: {pane.cwd}</div>
+              {pane.startDir !== undefined && (
+                <div className="text-muted">Starting directory: {pane.startDir}</div>
+              )}
             </dd>
           </Fragment>
         ))}

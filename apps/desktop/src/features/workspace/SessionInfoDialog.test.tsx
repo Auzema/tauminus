@@ -122,6 +122,15 @@ describe("SessionInfoDialog", () => {
   it("shows tmux version, session/window ids, attach state, pane cwd, and survival rows", async () => {
     const inv = new FakeSessionInventory();
     const { shell, saved, api } = await setupShell({ inventory: inv, herdr: true });
+    fakeRuntimeControls.add(saved.id, {
+      id: "$0",
+      name: "build",
+      witness: 1_700_000_100,
+      windows: [
+        { index: 0, name: "editor", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo/src" },
+        { index: 1, name: "shell", panes: 1, startDir: "/srv/demo", currentDir: null },
+      ],
+    });
     await shell.inventory!.scan(saved.id);
 
     const key = { instance: "tmux:4242:1700000000", runtimeId: "$0" };
@@ -132,15 +141,16 @@ describe("SessionInfoDialog", () => {
         kind: "terminal",
       }).ok,
     ).toBe(true);
-    const tab = shell.workspace.activeTab!;
+    const starting = shell.workspace.activeTab!;
     // The session opens when its terminal is first shown.
     const host = document.createElement("div");
     document.body.append(host);
-    shell.workspace.terminal(tab.focused)!.attach(host);
+    shell.workspace.terminal(starting.focused)!.attach(host);
     await vi.waitFor(() => {
-      expect(shell.runtimeTabs.runtimeInfo(tab.focused)?.attachState).toBe("Attached");
+      expect(shell.runtimeTabs.runtimeInfo(starting.focused)?.attachState).toBe("Attached");
     });
 
+    const tab = shell.workspace.activeTab!;
     await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
     const dialog = page.getByRole("dialog", { name: "Session info" });
     await expect.element(dialog.getByText("web").last()).toBeVisible();
@@ -157,8 +167,32 @@ describe("SessionInfoDialog", () => {
     await expect
       .element(dialog.getByText("Working directory: /srv/demo/src").first())
       .toBeVisible();
-    await expect.element(dialog.getByText("Working directory: /srv/demo").first()).toBeVisible();
+    await expect.element(dialog.getByText("Working directory: Not reported")).toBeVisible();
+    await expect.element(dialog.getByText("Starting directory: /srv/demo").last()).toBeVisible();
     await expect.element(dialog.getByText("Keeps running").first()).toBeVisible();
+  });
+
+  it("shows a failed first attach when a scanned session has ended", async () => {
+    const { shell, saved } = await setupShell({ inventory: new FakeSessionInventory() });
+    await shell.inventory!.scan(saved.id);
+    const scanned = shell.inventory!.getSnapshot().get(saved.id)!.view!.sessions[0]!;
+    fakeRuntimeControls.end(saved.id, scanned.id);
+    expect(
+      shell.attachRuntimeSession(
+        saved.id,
+        { instance: scanned.instance, runtimeId: scanned.id },
+        scanned.witness!,
+      ).ok,
+    ).toBe(true);
+    const tab = shell.workspace.activeTab!;
+    const host = document.createElement("div");
+    document.body.append(host);
+    await render(<SessionInfoDialog shell={shell} tab={tab} onClose={() => {}} />);
+    const dialog = page.getByRole("dialog", { name: "Session info" });
+    await expect.element(dialog.getByText("Attaching", { exact: true })).toBeVisible();
+    shell.workspace.terminal(tab.focused)!.attach(host);
+    await expect.element(dialog.getByText("Failed", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByText(/Failed: Session ended on host/u)).toBeVisible();
   });
 
   it("shows Unknown when runtime version is unreported and Herdr survival text", async () => {
@@ -175,6 +209,8 @@ describe("SessionInfoDialog", () => {
           name: "herdr-tab",
           attached: 0,
           windows: [{ index: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
+          placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+          paneDirectories: [],
         },
       ],
       skipped: 0,

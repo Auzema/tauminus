@@ -60,6 +60,7 @@ function listed(id: string): Listed {
     name: `session ${id}`,
     attached: 0,
     windows: [],
+    paneDirectories: [],
     // `$0` is in a project; `$1` and `$2` wait.
     placement:
       id === "$0"

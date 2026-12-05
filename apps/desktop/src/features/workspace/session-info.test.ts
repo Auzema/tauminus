@@ -195,14 +195,14 @@ describe("buildSessionInfo", () => {
       path: "control",
       control: 1,
       windows: [
-        { window: 0, pane: 1, name: "editor" },
-        { window: 1, pane: 2, name: "shell" },
+        { window: 1, pane: 10, name: "editor" },
+        { window: 8, pane: 20, name: "shell" },
       ],
       total: 2,
-      active: 0,
+      active: 1,
       shownWindows: [
-        { window: 0, pane: "p1" },
-        { window: 1, pane: "p2" },
+        { window: 1, pane: "p1" },
+        { window: 8, pane: "p2" },
       ],
       attachState: "Attached",
     };
@@ -218,6 +218,11 @@ describe("buildSessionInfo", () => {
           witness: 100,
           name: "build",
           attached: 1,
+          placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+          paneDirectories: [
+            { id: "%10", startDir: "/srv/jobs", currentDir: "/srv/jobs/src" },
+            { id: "%20", startDir: "/srv/jobs", currentDir: null },
+          ],
           windows: [
             {
               index: 0,
@@ -261,8 +266,8 @@ describe("buildSessionInfo", () => {
             key,
             witness: 100,
             control: 1,
-            window: 1,
-            pane: 2,
+            window: 8,
+            pane: 20,
           },
           status: { kind: "running" },
         },
@@ -278,11 +283,11 @@ describe("buildSessionInfo", () => {
     expect(info.runtimeInstance).toBe("tmux:4242:1700000000");
     expect(info.attachState).toBe("Attached");
     expect(info.windows).toEqual([
-      { id: 0, name: "editor", active: false, cwd: "/srv/jobs/src" },
-      { id: 1, name: "shell", active: true, cwd: "/srv/jobs" },
+      { id: 1, name: "editor", active: false, cwd: "/srv/jobs/src" },
+      { id: 8, name: "shell", active: true, cwd: undefined },
     ]);
     expect(info.panes[0]?.cwd).toBe("/srv/jobs/src");
-    expect(info.panes[1]?.cwd).toBe("/srv/jobs");
+    expect(info.panes[1]).toMatchObject({ cwd: "Not reported", startDir: "/srv/jobs" });
     expect(info.survival).toEqual(survivalRows("tmux"));
   });
 
@@ -301,6 +306,8 @@ describe("buildSessionInfo", () => {
           name: "agent",
           attached: 0,
           windows: [{ index: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
+          placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+          paneDirectories: [],
         },
       ],
       skipped: 0,

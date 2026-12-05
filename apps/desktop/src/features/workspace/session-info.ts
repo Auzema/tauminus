@@ -97,6 +97,7 @@ export type AttachState =
   | "Ended"
   | "Reattaching"
   | "Attaching"
+  | "Failed"
   | "Unknown";
 
 export interface RuntimeSessionState {
@@ -148,6 +149,7 @@ export interface SessionPaneInfo {
   readonly windowId: number | undefined;
   readonly windowName: string | undefined;
   readonly cwd: string;
+  readonly startDir: string | undefined;
 }
 
 export interface SessionInfoModel {
@@ -223,6 +225,7 @@ function fallbackAttachState(
   if (panes.some((p) => p.status?.kind === "running")) return "Attached";
   if (panes.some((p) => p.status?.kind === "exited")) return "Ended";
   if (panes.some((p) => p.status?.kind === "starting")) return "Attaching";
+  if (panes.some((p) => p.status?.kind === "failed")) return "Failed";
   return "Unknown";
 }
 
@@ -261,10 +264,15 @@ export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
 
   const sessionKey =
     input.runtime?.key ?? (primarySpec?.kind === "runtime" ? primarySpec.key : undefined);
+  const witness =
+    input.runtime?.witness ?? (primarySpec?.kind === "runtime" ? primarySpec.witness : undefined);
   const invSession =
     sessionKey && input.inventory
       ? input.inventory.sessions.find(
-          (s) => s.instance === sessionKey.instance && s.id === sessionKey.runtimeId,
+          (s) =>
+            s.instance === sessionKey.instance &&
+            s.id === sessionKey.runtimeId &&
+            s.witness === witness,
         )
       : undefined;
 
@@ -297,18 +305,22 @@ export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
     (input.focusedPaneId === undefined ? undefined : shownWindowByPane.get(input.focusedPaneId)) ??
     input.runtime?.active;
 
-  const invWindowsByIndex = new Map((invSession?.windows ?? []).map((w) => [w.index, w]));
+  const runtimeWindowsById = new Map((input.runtime?.windows ?? []).map((w) => [w.window, w]));
+  const inventoryPanes = invSession?.paneDirectories ?? [];
+  // The scan uses %<pane id>. A window ID and its inventory index can differ.
+  const directoriesByPaneId = new Map(inventoryPanes.map((pane) => [pane.id, pane]));
+  const onlyInventoryPane = inventoryPanes.length === 1 ? inventoryPanes[0] : undefined;
   let windows: SessionWindowInfo[] = [];
   let totalWindows = 0;
   if (isPersistent) {
     if (input.runtime && input.runtime.windows.length > 0) {
       windows = input.runtime.windows.map((w) => {
-        const inv = invWindowsByIndex.get(w.window);
+        const inv = directoriesByPaneId.get(`%${w.pane}`);
         return {
           id: w.window,
           name: w.name,
           active: w.window === activeWindowId,
-          cwd: nonEmpty(inv?.currentDir) ?? nonEmpty(inv?.startDir),
+          cwd: nonEmpty(inv?.currentDir),
         };
       });
       totalWindows = Math.max(input.runtime.total, windows.length);
@@ -317,7 +329,7 @@ export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
         id: w.index,
         name: w.name,
         active: w.index === activeWindowId,
-        cwd: nonEmpty(w.currentDir) ?? nonEmpty(w.startDir),
+        cwd: nonEmpty(w.currentDir),
       }));
       totalWindows = windows.length;
     }
@@ -325,14 +337,26 @@ export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
 
   const windowById = new Map(windows.map((w) => [w.id, w]));
   const panes: SessionPaneInfo[] = input.panes.map((pane, index) => {
+    const spec = pane.spec;
+    const sameSession =
+      spec?.kind === "runtime" &&
+      spec.hostId === input.hostId &&
+      spec.key.instance === invSession?.instance &&
+      spec.key.runtimeId === invSession.id &&
+      spec.witness === invSession.witness;
     const windowId =
       shownWindowByPane.get(pane.id) ??
-      (pane.spec?.kind === "runtime" ? pane.spec.window : undefined) ??
-      (isPersistent && windows.length === 1 ? windows[0]?.id : undefined);
-    const inv = windowId === undefined ? undefined : invWindowsByIndex.get(windowId);
+      (spec?.kind === "runtime" ? spec.window : undefined) ??
+      (sameSession && windows.length === 1 ? windows[0]?.id : undefined);
     const windowInfo = windowId === undefined ? undefined : windowById.get(windowId);
-    const cwd =
-      nonEmpty(pane.cwd) ?? nonEmpty(inv?.currentDir) ?? nonEmpty(inv?.startDir) ?? "Not reported";
+    const runtimePaneId =
+      (windowId === undefined ? undefined : runtimeWindowsById.get(windowId)?.pane) ??
+      (spec?.kind === "runtime" ? spec.pane : undefined);
+    const directory = sameSession
+      ? runtimePaneId === undefined
+        ? onlyInventoryPane
+        : directoriesByPaneId.get(`%${runtimePaneId}`)
+      : undefined;
     return {
       id: pane.id,
       number: index + 1,
@@ -340,7 +364,8 @@ export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
       status: pane.status ? statusText(pane.status) : "Closed",
       windowId,
       windowName: windowInfo?.name,
-      cwd,
+      cwd: nonEmpty(pane.cwd) ?? nonEmpty(directory?.currentDir) ?? "Not reported",
+      startDir: nonEmpty(spec?.kind === "runtime-new" ? spec.folder : directory?.startDir),
     };
   });
 

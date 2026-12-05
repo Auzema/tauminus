@@ -32,6 +32,7 @@ function session(id: string, name: string, placement: Session["placement"], wind
       startDir: "/srv/api",
       currentDir: "/srv/api",
     })),
+    paneDirectories: [],
     placement,
   };
 }

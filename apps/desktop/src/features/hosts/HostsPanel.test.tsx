@@ -178,6 +178,7 @@ function inventoryAnswer(sessionNames: string[], failure?: string): SessionInven
       name,
       attached: 0,
       windows: [],
+      paneDirectories: [],
       placement: { kind: "unassigned", reason: "Window 0 has no working directory" },
     })),
     skipped: 0,

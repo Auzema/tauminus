@@ -11,7 +11,7 @@
 
 import type { MigrationNoticeClient } from "./migration-notice.ts";
 import { fakeHostAddress } from "./fake-hosts.ts";
-import { FAKE_SESSIONS, registerFakeRuntimeInventory } from "./fake-inventory.ts";
+import { FAKE_SESSIONS, OUTSIDE, registerFakeRuntimeInventory } from "./fake-inventory.ts";
 import { fakeHostAuth } from "./fake.ts";
 import {
   type EndView,
@@ -115,6 +115,7 @@ let holdingPages = false;
 const pageWaiters: (() => void)[] = [];
 /** The next create makes its session, and its reply is lost. */
 let loseCreateReply = false;
+let createReplyGate: Promise<void> | undefined;
 /** The next detach request is sent, and its end never arrives. */
 let loseDetach = false;
 /** Detach ends are held, as tmux's `%exit` that comes late, until released. */
@@ -208,6 +209,7 @@ export const fakeRuntimeControls = {
     log.length = 0;
     checkFailure = null;
     loseCreateReply = false;
+    createReplyGate = undefined;
     loseDetach = false;
     holdingEnds = false;
     heldEnds.length = 0;
@@ -411,6 +413,10 @@ export const fakeRuntimeControls = {
   releaseEnds() {
     for (const end of heldEnds.splice(0)) end();
   },
+  /** Holds the next new session's reply after the session already exists. */
+  holdNextCreateReply(until: Promise<void>) {
+    createReplyGate = until;
+  },
   /** The next Detach is sent, then the link drops: its end never arrives. */
   loseNextDetach() {
     loseDetach = true;
@@ -453,9 +459,17 @@ export const fakeRuntimeControls = {
           index: w.index,
           name: w.name,
           panes: w.panes,
-          startDir: w.startDir ?? "/home/me",
-          currentDir: w.currentDir ?? "/home/me",
+          startDir: w.startDir === undefined ? "/home/me" : w.startDir,
+          currentDir: w.currentDir === undefined ? "/home/me" : w.currentDir,
         })),
+        placement: OUTSIDE,
+        paneDirectories: s.windows
+          .filter((w) => w.panes === 1)
+          .map((w) => ({
+            id: `%${paneOf(w)}`,
+            startDir: w.startDir === undefined ? "/home/me" : w.startDir,
+            currentDir: w.currentDir === undefined ? "/home/me" : w.currentDir,
+          })),
       })),
     };
   },
@@ -674,6 +688,9 @@ export const fakeRuntime = {
         state.sessions.push(session);
         instance = state.instance;
         if (spec.token !== undefined) state.tokens.set(spec.token, session.id);
+        const gate = createReplyGate;
+        createReplyGate = undefined;
+        if (gate) await gate;
         if (loseCreateReply) {
           loseCreateReply = false;
           throw fail("check_failed", "The host did not answer.");

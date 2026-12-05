@@ -203,6 +203,7 @@ interface ShellState {
         readonly tabId: string;
         readonly paneId?: PaneId;
         readonly impact: CloseImpact;
+        readonly endPanes: readonly PaneId[];
         /** True while End process asks the host to stop the session. */
         readonly ending?: boolean;
         /** SSH host-key or authentication prompt raised while ending. */
@@ -2379,7 +2380,8 @@ export class AppShell {
       this.focusActivePane();
       return;
     }
-    this.#set({ ...this.#state, closing: { tabId, impact } });
+    const endPanes = this.#runtimeEndPanes(paneIds(tab.root));
+    this.#set({ ...this.#state, closing: { tabId, impact, endPanes } });
   }
 
   /**
@@ -2401,7 +2403,8 @@ export class AppShell {
       this.focusActivePane();
       return;
     }
-    this.#set({ ...this.#state, closing: { tabId: tab.id, paneId, impact } });
+    const endPanes = this.#runtimeEndPanes([paneId]);
+    this.#set({ ...this.#state, closing: { tabId: tab.id, paneId, impact, endPanes } });
   }
 
   tabCloseImpact(tab: Tab): CloseImpact {
@@ -2462,19 +2465,41 @@ export class AppShell {
       finishClose();
       return;
     }
-    const panes = this.#runtimeEndPanes(closing);
-    if (panes.length === 0) {
+    const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === closing.tabId);
+    const currentPanes =
+      tab === undefined
+        ? []
+        : this.#runtimeEndPanes(
+            closing.paneId === undefined ? paneIds(tab.root) : [closing.paneId],
+          );
+    const targets = new Set([...currentPanes, ...closing.endPanes]);
+    if (targets.size === 0) {
       this.#set({ ...this.#state, closing: undefined });
       finishClose();
       return;
     }
     this.#set({ ...this.#state, closing: { ...closing, ending: true } });
-    const stillMine = () =>
-      this.#state.closing?.tabId === closing.tabId &&
-      this.#state.closing?.paneId === closing.paneId;
+    const stillMine = () => this.#state.closing?.endPanes === closing.endPanes;
     try {
-      for (const paneId of panes) {
+      const seen = new Set<string>();
+      for (const paneId of targets) {
         if (!stillMine()) return;
+        const terminal = this.workspace.terminal(paneId);
+        if (terminal?.spec.kind === "runtime-new") {
+          const { label } = terminal.spec;
+          // oxlint-disable-next-line no-await-in-loop -- a create may already own a host session
+          await terminal.waitForOpenOrPrompt();
+          if (!stillMine()) return;
+          if (terminal.spec.kind === "runtime-new") {
+            this.#toast(`${label}: could not confirm the session ended; the next scan decides`);
+            this.#set({ ...this.#state, closing: undefined });
+            this.focusActivePane();
+            return;
+          }
+        }
+        const key = this.runtimeTabs.sessionKeyOf(paneId);
+        if (key === undefined || seen.has(key)) continue;
+        seen.add(key);
         // oxlint-disable-next-line no-await-in-loop -- end sessions sequentially so SSH prompts never overlap
         const outcome = await this.runtimeTabs.end(paneId, (prompt, withdrawn) =>
           this.#askClosePrompt(closing, prompt, withdrawn),
@@ -2491,22 +2516,17 @@ export class AppShell {
       this.#set({ ...this.#state, closing: undefined });
       finishClose();
     } finally {
-      this.#cancelClosePrompt?.();
       if (stillMine() && this.#state.closing?.ending) {
+        this.#cancelClosePrompt?.();
         this.#set({ ...this.#state, closing: undefined });
       }
     }
   }
 
   /**
-   * One pane per distinct live, non-detached runtime session key in `closing`,
-   * so multi-pane tabs of the same key call `runtimeEnd` at most once. O(p).
+   * Live runtime panes, including creates whose verified key has yet to arrive. O(p).
    */
-  #runtimeEndPanes(closing: { readonly tabId: string; readonly paneId?: PaneId }): PaneId[] {
-    const tab = this.workspace.getSnapshot().tabs.find((t) => t.id === closing.tabId);
-    if (!tab) return [];
-    const candidates = closing.paneId !== undefined ? [closing.paneId] : paneIds(tab.root);
-    const seen = new Set<string>();
+  #runtimeEndPanes(candidates: readonly PaneId[]): PaneId[] {
     const targets: PaneId[] = [];
     for (const paneId of candidates) {
       const terminal = this.workspace.terminal(paneId);
@@ -2519,9 +2539,6 @@ export class AppShell {
       ) {
         continue;
       }
-      const key = this.runtimeTabs.sessionKeyOf(paneId);
-      if (key === undefined || seen.has(key)) continue;
-      seen.add(key);
       targets.push(paneId);
     }
     return targets;

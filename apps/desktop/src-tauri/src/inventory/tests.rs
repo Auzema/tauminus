@@ -38,15 +38,15 @@ fn record(id: &str, name: &str) -> SessionRecord {
                 id: "%0".into(),
                 pid: 1,
                 dead: false,
-                start_dir: None,
-                current_dir: None,
+                start_dir: Some("/srv/api".into()),
+                current_dir: Some("/srv/api/src".into()),
             },
             PaneRecord {
                 window: 0,
                 id: "%1".into(),
                 pid: 2,
                 dead: false,
-                start_dir: None,
+                start_dir: Some("/srv/api".into()),
                 current_dir: None,
             },
         ],
@@ -102,6 +102,10 @@ fn the_view_carries_the_inventory_as_the_ui_reads_it() {
                     "startDir": "/srv/api",
                     "currentDir": "/srv/api/src"
                 }],
+                "paneDirectories": [
+                    {"id": "%0", "startDir": "/srv/api", "currentDir": "/srv/api/src"},
+                    {"id": "%1", "startDir": "/srv/api", "currentDir": null}
+                ],
                 "placement": {"kind": "project", "projectId": "api", "confirmed": false}
             }],
             "skipped": 4,

@@ -82,6 +82,7 @@ function listed(hostId: string, id: string, placement: Listed["placement"]): Lis
       startDir: null,
       currentDir: null,
     })),
+    paneDirectories: [],
     placement,
   };
 }

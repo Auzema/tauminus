@@ -640,6 +640,72 @@ describe("TabStrip", () => {
     expect(scan.sessions.map((s) => s.id)).toEqual(["$1", "$2"]);
   });
 
+  it.each(["verified", "attach failed", "unconfirmed"] as const)(
+    "waits for a pending create before ending it (%s)",
+    async (outcome) => {
+      const { app, home, inventory } = await setup();
+      const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "jobs")!;
+      const split = outcome === "attach failed";
+      let reply: (() => void) | undefined;
+      fakeRuntimeControls.holdNextCreateReply(
+        new Promise<void>((resolve) => {
+          reply = resolve;
+        }),
+      );
+      if (outcome === "unconfirmed") fakeRuntimeControls.loseNextCreateReply();
+      if (split) fakeRuntimeControls.failNextFirstPaneAttach();
+      if (split) open(app, home, 1);
+      const opened = split
+        ? app.workspace.split("row", {
+            kind: "runtime-new",
+            hostId: host.id,
+            label: host.label,
+            name: "pending",
+          })
+        : app.newRuntimeSession(host.id, { name: "pending" });
+      expect(opened.ok).toBe(true);
+      const tabId = app.workspace.activeTab!.id;
+      await show(app, WIDE);
+      try {
+        await expect
+          .poll(() => fakeRuntimeControls.sessions(host.id).some((s) => s.id === "$10"))
+          .toBe(true);
+        app.commands.run(split ? "pane.close" : "tab.close");
+        const dialog = page.getByRole("dialog");
+        await dialog.getByRole("button", { name: "End process" }).click();
+        expect(tabIds(app)).toEqual([tabId]);
+        expect(fakeRuntimeControls.commands()).not.toContain("end $10");
+        reply?.();
+
+        await expect.element(dialog).not.toBeInTheDocument();
+        const scan = await inventory.scan(host.id);
+        const unconfirmed = outcome === "unconfirmed";
+        expect(tabIds(app)).toEqual(unconfirmed || split ? [tabId] : []);
+        const remaining = app.workspace.activeTab;
+        expect(remaining && app.workspace.terminal(remaining.focused)?.spec.kind).toBe(
+          split ? "local" : unconfirmed ? "runtime-new" : undefined,
+        );
+        expect(fakeRuntimeControls.commands().filter((c) => c === "end $10")).toHaveLength(
+          unconfirmed ? 0 : 1,
+        );
+        expect(scan.sessions.some((s) => s.id === "$10")).toBe(unconfirmed);
+        await expect
+          .poll(
+            () =>
+              page
+                .getByRole("status")
+                .filter({
+                  hasText: "jobs: could not confirm the session ended; the next scan decides",
+                })
+                .elements().length,
+          )
+          .toBe(unconfirmed ? 1 : 0);
+      } finally {
+        reply?.();
+      }
+    },
+  );
+
   it("reports alreadyGone honestly while closing the tab, and keeps the tab open on failed/unconfirmed", async () => {
     const { app } = await setup();
     const jobs = attach(app, "jobs", "$0");

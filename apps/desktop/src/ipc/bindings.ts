@@ -1869,6 +1869,12 @@ export type OverrideView = {
 	value: SettingValueSpec,
 };
 
+export type PaneDirectoryView = {
+	id: string,
+	startDir: string | null,
+	currentDir: string | null,
+};
+
 /**
  *  What a pane opens when the workspace is restored. Never a command line,
  *  an endpoint, a jump host, or a proxy command.
@@ -2384,6 +2390,7 @@ export type SessionView = {
 	name: string,
 	attached: number,
 	windows: WindowView[],
+	paneDirectories: PaneDirectoryView[],
 	/**  Where the project list puts the session (spec 6.2, 6.3). */
 	placement: PlacementView,
 };
