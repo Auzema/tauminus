@@ -2736,6 +2736,8 @@ export type WindowPageView = {
 
 export type WindowView = {
 	index: number,
+	/**  The runtime's stable window id. Null when unknown. Never the index. */
+	id: number | null,
 	name: string,
 	panes: number,
 	startDir: string | null,

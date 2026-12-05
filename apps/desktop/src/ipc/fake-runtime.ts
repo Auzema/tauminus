@@ -457,6 +457,7 @@ export const fakeRuntimeControls = {
         attached: held.has(keyOf(hostId, state.instance, s.id)) ? 1 : (s.attached ?? 0),
         windows: s.windows.map((w) => ({
           index: w.index,
+          id: w.index,
           name: w.name,
           panes: w.panes,
           startDir: w.startDir === undefined ? "/home/me" : w.startDir,

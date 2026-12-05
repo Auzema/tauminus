@@ -326,13 +326,20 @@ export function buildSessionInfo(input: SessionInfoInput): SessionInfoModel {
       });
       totalWindows = Math.max(input.runtime.total, windows.length);
     } else if (invSession) {
-      windows = invSession.windows.map((w) => ({
-        id: w.index,
-        name: w.name,
-        active: w.index === activeWindowId,
-        cwd: nonEmpty(w.currentDir),
-      }));
-      totalWindows = windows.length;
+      windows = invSession.windows.flatMap((w) => {
+        if (w.id === null) {
+          return [];
+        }
+        return [
+          {
+            id: w.id,
+            name: w.name,
+            active: w.id === activeWindowId,
+            cwd: nonEmpty(w.currentDir),
+          },
+        ];
+      });
+      totalWindows = invSession.windows.length;
     }
   }
 

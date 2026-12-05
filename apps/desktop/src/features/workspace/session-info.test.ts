@@ -226,12 +226,13 @@ describe("buildSessionInfo", () => {
           windows: [
             {
               index: 0,
+              id: 0,
               name: "editor",
               panes: 1,
               startDir: "/srv/jobs",
               currentDir: "/srv/jobs/src",
             },
-            { index: 1, name: "shell", panes: 1, startDir: "/srv/jobs", currentDir: null },
+            { index: 1, id: 1, name: "shell", panes: 1, startDir: "/srv/jobs", currentDir: null },
           ],
         },
       ],
@@ -305,7 +306,7 @@ describe("buildSessionInfo", () => {
           witness: 500,
           name: "agent",
           attached: 0,
-          windows: [{ index: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
+          windows: [{ index: 0, id: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
           placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
           paneDirectories: [],
         },
@@ -351,5 +352,88 @@ describe("buildSessionInfo", () => {
     expect(info.windows).toEqual([{ id: 0, name: "main", active: false, cwd: undefined }]);
     expect(info.panes[0]?.cwd).toBe("Not reported");
     expect(info.survival).toEqual(survivalRows("herdr"));
+  });
+
+  it("uses the inventory window id, never its index, for a PTY-attached tmux session", () => {
+    const key = { instance: "tmux:4242:1700000000", runtimeId: "$0" };
+    const inventory: SessionInventoryView = {
+      scanning: false,
+      scannedMs: 1_700_000_000_000,
+      runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+      sessions: [
+        {
+          runtime: "tmux",
+          instance: key.instance,
+          id: "$0",
+          witness: 100,
+          name: "build",
+          attached: 1,
+          windows: [
+            {
+              index: 0,
+              id: 7,
+              name: "editor",
+              panes: 1,
+              startDir: "/srv/jobs",
+              currentDir: "/srv/jobs/src",
+            },
+            {
+              index: 1,
+              id: null,
+              name: "ghost",
+              panes: 1,
+              startDir: "/srv/jobs",
+              currentDir: null,
+            },
+          ],
+          placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+          paneDirectories: [],
+        },
+      ],
+      skipped: 0,
+      unassigned: 0,
+      new: 0,
+      failure: null,
+    };
+    const info = buildSessionInfo({
+      tabName: "build",
+      hostId: "h1",
+      hostLabel: "web",
+      project: assignedProject,
+      projectId: assignedProject.id,
+      inventory,
+      runtime: {
+        hostId: "h1",
+        label: "web",
+        key,
+        witness: 100,
+        path: "pty",
+        control: undefined,
+        windows: [],
+        total: 0,
+        active: undefined,
+        shownWindows: [],
+        attachState: "Attached",
+      },
+      panes: [
+        {
+          id: "p1",
+          label: "web",
+          spec: {
+            kind: "runtime",
+            hostId: "h1",
+            label: "web",
+            key,
+            witness: 100,
+            window: 7,
+          },
+          status: { kind: "running" },
+        },
+      ],
+    });
+    expect(info.windows).toEqual([{ id: 7, name: "editor", active: false, cwd: "/srv/jobs/src" }]);
+    expect(info.totalWindows).toBe(2);
+    expect(info.panes[0]?.windowId).toBe(7);
+    expect(info.panes[0]?.windowName).toBe("editor");
   });
 });

@@ -153,6 +153,8 @@ struct PaneDirectoryView {
 #[serde(rename_all = "camelCase")]
 struct WindowView {
     index: u32,
+    /// The runtime's stable window id. Null when unknown. Never the index.
+    id: Option<u32>,
     name: String,
     panes: u32,
     start_dir: Option<String>,
@@ -225,6 +227,7 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
                     .iter()
                     .map(|w| WindowView {
                         index: w.index,
+                        id: w.id,
                         name: w.name.clone(),
                         panes: u32::try_from(
                             record.panes.iter().filter(|p| p.window == w.index).count(),

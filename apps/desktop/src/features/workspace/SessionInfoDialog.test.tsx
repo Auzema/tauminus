@@ -218,7 +218,7 @@ describe("SessionInfoDialog", () => {
           witness: 999,
           name: "herdr-tab",
           attached: 0,
-          windows: [{ index: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
+          windows: [{ index: 0, id: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
           placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
           paneDirectories: [],
         },

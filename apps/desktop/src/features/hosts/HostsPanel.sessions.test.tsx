@@ -77,6 +77,7 @@ function listed(hostId: string, id: string, placement: Listed["placement"]): Lis
     attached: 0,
     windows: found.windows.map((w) => ({
       index: w.index,
+      id: w.index,
       name: w.name,
       panes: w.panes,
       startDir: null,

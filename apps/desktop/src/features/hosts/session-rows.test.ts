@@ -27,6 +27,7 @@ function session(id: string, name: string, placement: Session["placement"], wind
     attached: 0,
     windows: Array.from({ length: windows }, (_, index) => ({
       index,
+      id: index,
       name: "sh",
       panes: 1,
       startDir: "/srv/api",

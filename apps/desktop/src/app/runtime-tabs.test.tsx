@@ -1508,6 +1508,33 @@ describe("Detach from tmux, chosen by the person", () => {
       expect(attaches(), `step ${step}`).toHaveLength(expected);
     }
   });
+
+  it("reports Failed, not Ended, when the reattach after a detach fails", async () => {
+    const { app, host } = await attachedZero();
+    const focused = app.workspace.activeTab!.focused;
+    app.commands.run("tmux.detach");
+    await waitFor(() => expect(detaches()).toHaveLength(1));
+    // The old client ended: the tab is detached and holds no control.
+    await waitFor(() =>
+      expect(app.runtimeTabs.runtimeInfo(focused)).toMatchObject({
+        attachState: "Detached",
+        control: undefined,
+      }),
+    );
+    // The host is unreachable for the next attach, so the fresh pane fails.
+    const before = attaches().length;
+    fakeRuntimeControls.failNextCheck("The host did not answer.");
+    app.commands.run("tmux.attachAgain");
+    await waitFor(() => expect(attaches()).toHaveLength(before + 1));
+    // The reattach replaces the pane, so re-read the focused pane.
+    const kind = () => app.workspace.terminal(app.workspace.activeTab!.focused)?.getStatus().kind;
+    await waitFor(() => expect(kind()).toBe("failed"));
+    const current = app.workspace.activeTab!.focused;
+    // The current attach's failure wins over the old client's exit.
+    expect(app.runtimeTabs.runtimeInfo(current)?.attachState).toBe("Failed");
+    // The session is still on the host.
+    expect(fakeRuntimeControls.sessions(host.id).map((s) => s.id)).toContain("$0");
+  });
 });
 
 async function twoWindows(link = links()) {

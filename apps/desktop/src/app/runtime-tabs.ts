@@ -1226,6 +1226,7 @@ export class RuntimeTabs {
     if (record.detached === true) attachState = "Detached";
     else if (record.endedByUs === true) attachState = "Ended";
     else if (record.reattaching !== undefined && status === "starting") attachState = "Reattaching";
+    else if (record.reattaching !== undefined && status === "failed") attachState = "Failed";
     else if (record.ended) attachState = "Ended";
     else if (status === "cached") attachState = "Disconnected";
     else if (record.control !== undefined || (record.path === "pty" && status === "running")) {
