@@ -408,6 +408,11 @@ export const fakeRuntimeControls = {
   },
   instance: (hostId: string) => host(hostId).instance,
   sessions: (hostId: string) => host(hostId).sessions.map((s) => Object.assign({}, s)),
+  /** The host's server ends a session: its key no longer attaches. */
+  endSession(hostId: string, sessionId: string) {
+    const state = host(hostId);
+    state.sessions = state.sessions.filter((s) => s.id !== sessionId);
+  },
   /** The fake client of a control, to end the session from the host's side. */
   hostEnds(control: number) {
     const client = controls.get(control);

@@ -40,9 +40,89 @@ export interface HostInventory {
   readonly view: SessionInventoryView | undefined;
   /** Why a scan call did not answer at all; a failed scan is in `view.failure`. */
   readonly error: string | undefined;
+  /**
+   * The keys of the sessions a good scan has listed: the ones it listed last,
+   * the ones an open tab holds (`pin`) and the newest of the ones that left
+   * since, so at most [`SEEN_MAX`] plus the keys of the last scan and the
+   * pinned ones. A session that was listed once and is not in the last good
+   * scan is lost (rule 6).
+   */
+  readonly seen: ReadonlySet<string>;
 }
 
-const NONE: HostInventory = { scanning: false, view: undefined, error: undefined };
+const NONE: HostInventory = {
+  scanning: false,
+  view: undefined,
+  error: undefined,
+  seen: new Set(),
+};
+
+/**
+ * Most session keys a host remembers having seen, not counting the keys of its
+ * last good scan and the keys an open tab holds: those are never forgotten.
+ */
+export const SEEN_MAX = 1024;
+
+/**
+ * The key of a session on a host: the host, the server instance and the
+ * session's id, never its name. It is the key the runtime tabs use for the
+ * same session, so a tab and a row tell their session apart the same way.
+ */
+export function sessionKey(host: string, instance: string, id: string): string {
+  return `${host}\u0000${instance}\u0000${id}`;
+}
+
+/**
+ * What `seen` holds after `view`: only a scan that read the host teaches it.
+ * The history is cut at `max` by dropping the oldest keys, but never a key
+ * the scan just listed or one a tab holds (`pinned`): a tab's session that
+ * left the host stays lost however many scans follow. O(seen).
+ */
+function seenAfter(
+  before: ReadonlySet<string>,
+  host: string,
+  view: SessionInventoryView,
+  pinned: ReadonlySet<string>,
+  max: number,
+): ReadonlySet<string> {
+  if (view.failure !== null || view.scannedMs === null) return before;
+  const next = new Set(before);
+  const live = new Set<string>();
+  for (const session of view.sessions) {
+    const key = sessionKey(host, session.instance, session.id);
+    live.add(key);
+    // Listed again: it moves to the newest end.
+    next.delete(key);
+    next.add(key);
+  }
+  for (const oldest of next) {
+    if (next.size <= max) break;
+    if (!live.has(oldest) && !pinned.has(oldest)) next.delete(oldest);
+  }
+  return next;
+}
+
+/**
+ * The sessions of `state` that a good scan listed and the last good scan no
+ * longer does. Empty while a scan runs or when the last one failed: the
+ * sessions shown are then the last known, and none is called lost on a scan
+ * that did not read the host. O(seen).
+ */
+export function lostSessions(state: HostInventory): ReadonlySet<string> {
+  const view = state.view;
+  if (!view || state.scanning || view.failure !== null || view.scannedMs === null) return new Set();
+  return lostIn(state.seen, view);
+}
+
+const lostIn = (seen: ReadonlySet<string>, view: SessionInventoryView): ReadonlySet<string> => {
+  const present = new Set(view.sessions.map((s) => `${s.instance}\u0000${s.id}`));
+  const lost = new Set<string>();
+  for (const key of seen) {
+    const [, instance = "", id = ""] = key.split("\u0000");
+    if (!present.has(`${instance}\u0000${id}`)) lost.add(key);
+  }
+  return lost;
+};
 
 /** What the host row says about its discovery, if anything. */
 export type Discovery =
@@ -116,15 +196,31 @@ export class InventoryStore {
   /** Counts the times a host left the tree: rule 5. */
   readonly #epoch = new Map<string, number>();
   readonly #watch = new Map<string, Watch>();
+  readonly #seenMax: number;
+  /** The keys of the sessions open as tabs: never dropped from `seen`. */
+  #pinned: ReadonlySet<string> = new Set();
 
   constructor(
     client: SessionInventoryClient,
     links?: HostLinkClient,
     notify?: (message: string) => void,
+    options: { readonly seenMax?: number } = {},
   ) {
     this.#client = client;
     this.#links = links;
     this.#notify = notify;
+    this.#seenMax = options.seenMax ?? SEEN_MAX;
+  }
+
+  /**
+   * Tells the store which sessions are open as tabs, by key (`sessionKey`):
+   * the history never forgets them, so a tab whose session left the host
+   * stays lost through any number of later scans. The owner calls it whenever
+   * its open keys change; the set replaces the last one, so a key whose tab
+   * closed can be forgotten again at the next scan. O(1).
+   */
+  pin(keys: ReadonlySet<string>): void {
+    this.#pinned = keys;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -199,9 +295,13 @@ export class InventoryStore {
     for (const listener of this.#listeners) listener();
   }
 
-  #update(host: string, change: Partial<HostInventory>): void {
+  #update(host: string, change: Partial<Omit<HostInventory, "seen">>): void {
     const next = new Map(this.#state);
-    next.set(host, { ...this.state(host), ...change });
+    const before = this.state(host);
+    const seen = change.view
+      ? seenAfter(before.seen, host, change.view, this.#pinned, this.#seenMax)
+      : before.seen;
+    next.set(host, { ...before, ...change, seen });
     this.#set(next);
   }
 

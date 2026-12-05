@@ -23,6 +23,12 @@ declare global {
   var tauminusInventory: FakeInventoryScript | undefined;
 }
 
+/** Where the fake puts each session: no project takes it, as with a host that has none. */
+const OUTSIDE: SessionInventoryView["sessions"][number]["placement"] = {
+  kind: "unassigned",
+  reason: "Window 0 is outside every project",
+};
+
 export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
   {
     runtime: "tmux",
@@ -35,6 +41,7 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
       { index: 0, name: "editor", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo/src" },
       { index: 1, name: "shell", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo" },
     ],
+    placement: OUTSIDE,
   },
   {
     runtime: "tmux",
@@ -44,6 +51,7 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     name: "logs",
     attached: 1,
     windows: [{ index: 0, name: "tail", panes: 2, startDir: "/var/log", currentDir: "/var/log" }],
+    placement: OUTSIDE,
   },
   {
     runtime: "tmux",
@@ -60,6 +68,7 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
       startDir: "/srv/ops",
       currentDir: "/srv/ops",
     })),
+    placement: OUTSIDE,
   },
 ];
 

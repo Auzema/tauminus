@@ -16,6 +16,7 @@
 import type { HostView, ProjectView } from "@/ipc/index.ts";
 
 import type { Discovery } from "./inventory-store.ts";
+import type { SessionIndex, SessionList, SessionRef } from "./session-rows.ts";
 import { type NodeKey, hostKey, projectKey } from "./tree-state.ts";
 
 /**
@@ -91,6 +92,36 @@ export type Row =
       readonly kind: "note";
       readonly host: HostNode;
       readonly discovery: Discovery;
+    })
+  /** A session a project takes, offered under that project (spec 6.3, 6.4). */
+  | (RowBase & {
+      readonly kind: "session";
+      readonly host: HostNode;
+      readonly project: ProjectView;
+      readonly session: SessionRef;
+    })
+  /** The host's list of sessions no project takes; it is no project and never selected. */
+  | (RowBase & {
+      readonly kind: "unassigned";
+      readonly host: HostNode;
+      readonly open: true;
+      readonly count: number;
+    })
+  | (RowBase & {
+      readonly kind: "unassignedSession";
+      readonly host: HostNode;
+      readonly session: SessionRef;
+    })
+  /**
+   * The end of a list that has more sessions than its pages show: acting on it
+   * shows the next page. `proposed` is under the host, `unassigned` the last
+   * row of the Unassigned list.
+   */
+  | (RowBase & {
+      readonly kind: "moreSessions";
+      readonly host: HostNode;
+      readonly list: SessionList;
+      readonly count: number;
     })
   | (RowBase & { readonly kind: "addProject"; readonly host: HostNode })
   | (RowBase & {
@@ -196,8 +227,20 @@ export interface TreeOptions {
    * projects are not in, since a host's projects are then unknown.
    */
   readonly addProject?: boolean;
+  /** The discovered sessions of each host, as rows. */
+  readonly sessions?: SessionIndex;
 }
 
+const NO_SESSIONS: SessionIndex = new Map();
+
+/**
+ * The row key of a session: its identity with the characters an element id
+ * and a selector would trip on percent-encoded, so a row's id and description
+ * ids stay one token each. O(length).
+ */
+export function sessionRowKey(session: SessionRef): string {
+  return `s:${encodeURIComponent(session.key)}`;
+}
 const NONE: ReadonlySet<string> = new Set();
 const PLACES: readonly PlaceKind[] = ["none", "missing"];
 
@@ -210,7 +253,7 @@ export function treeRows(
   hosts: readonly HostNode[],
   index: TreeIndex,
   isOpen: (key: NodeKey) => boolean,
-  { sessionTabs = NONE, addProject = true }: TreeOptions = {},
+  { sessionTabs = NONE, addProject = true, sessions = NO_SESSIONS }: TreeOptions = {},
 ): Row[] {
   const rows: Row[] = [];
   hosts.forEach((host, h) => {
@@ -234,16 +277,25 @@ export function treeRows(
     });
     const adds = projects.length === 0 && addProject && host.gone === undefined ? 1 : 0;
     const notes = host.discovery ? 1 : 0;
-    const size = notes + projects.length + adds + places.length;
+    const found = sessions.get(host.id ?? "");
+    const waiting = found?.unassigned ?? [];
+    const groups = waiting.length > 0 ? 1 : 0;
+    const extra = found && found.moreProposed > 0 ? 1 : 0;
+    const size = notes + projects.length + adds + places.length + groups + extra;
     let pos = 0;
-    const pushTabs = (tabs: readonly TabRef[], parent: number, project?: ProjectView) => {
+    const pushTabs = (
+      tabs: readonly TabRef[],
+      parent: number,
+      project?: ProjectView,
+      siblings = tabs.length,
+    ) => {
       tabs.forEach((tab, t) => {
         rows.push({
           kind: "tab",
           key: `t:${tab.id}`,
           level: 3,
           pos: t + 1,
-          size: tabs.length,
+          size: siblings,
           parent,
           host,
           project,
@@ -277,6 +329,7 @@ export function treeRows(
     for (const project of projects) {
       const projectAt = rows.length;
       const tabs = tabsOf(index, project);
+      const proposed = found?.proposed.get(project.id) ?? [];
       const projectOpen = isOpen(projectKey(project.id));
       rows.push({
         kind: "project",
@@ -291,18 +344,33 @@ export function treeRows(
         tmux: tabs.some((tab) => sessionTabs.has(tab.id)),
       });
       if (!projectOpen) continue;
+      // Its tabs, or New terminal when it has none, then the sessions it takes.
+      const children = Math.max(tabs.length, 1) + proposed.length;
       if (tabs.length === 0) {
         rows.push({
           kind: "newTerminal",
           key: `n:${project.id}`,
           level: 3,
           pos: 1,
-          size: 1,
+          size: children,
           parent: projectAt,
           host,
           project,
         });
-      } else pushTabs(tabs, projectAt, project);
+      } else pushTabs(tabs, projectAt, project, children);
+      proposed.forEach((session, i) => {
+        rows.push({
+          kind: "session",
+          key: sessionRowKey(session),
+          level: 3,
+          pos: Math.max(tabs.length, 1) + i + 1,
+          size: children,
+          parent: projectAt,
+          host,
+          project,
+          session,
+        });
+      });
     }
     for (const { place, tabs } of places) {
       const placeAt = rows.length;
@@ -318,6 +386,60 @@ export function treeRows(
         open: true,
       });
       pushTabs(tabs, placeAt);
+    }
+    if (groups === 1) {
+      const groupAt = rows.length;
+      rows.push({
+        kind: "unassigned",
+        key: `u:${host.id ?? ""}`,
+        level: 2,
+        pos: ++pos,
+        size,
+        parent: hostAt,
+        host,
+        open: true,
+        count: found?.waiting ?? waiting.length,
+      });
+      const rest = found?.moreUnassigned ?? 0;
+      const children = waiting.length + (rest > 0 ? 1 : 0);
+      waiting.forEach((session, i) => {
+        rows.push({
+          kind: "unassignedSession",
+          key: sessionRowKey(session),
+          level: 3,
+          pos: i + 1,
+          size: children,
+          parent: groupAt,
+          host,
+          session,
+        });
+      });
+      if (rest > 0) {
+        rows.push({
+          kind: "moreSessions",
+          key: `o:${host.id ?? ""}:unassigned`,
+          level: 3,
+          pos: children,
+          size: children,
+          parent: groupAt,
+          host,
+          list: "unassigned",
+          count: rest,
+        });
+      }
+    }
+    if (found && found.moreProposed > 0) {
+      rows.push({
+        kind: "moreSessions",
+        key: `o:${host.id ?? ""}:proposed`,
+        level: 2,
+        pos: ++pos,
+        size,
+        parent: hostAt,
+        host,
+        list: "proposed",
+        count: found.moreProposed,
+      });
     }
   });
   return rows;
@@ -340,9 +462,9 @@ export function keyAction(rows: readonly Row[], index: number, key: string): Key
   const row = rows[index];
   if (!row) return undefined;
   const last = rows.length - 1;
-  // A place is always open: it has children but does not close.
+  // A place and the Unassigned list are always open: they have children but do not close.
   const toggles = row.kind === "host" || row.kind === "project";
-  const branch = toggles || row.kind === "place";
+  const branch = toggles || row.kind === "place" || row.kind === "unassigned";
   switch (key) {
     case "ArrowDown":
       return { kind: "focus", index: Math.min(index + 1, last) };

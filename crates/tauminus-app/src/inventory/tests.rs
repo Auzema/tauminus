@@ -995,3 +995,143 @@ async fn a_host_that_never_answers_ends_as_timed_out_and_frees_the_host() {
     );
     assert!(!snapshot.scanning);
 }
+
+// ---- placement of each session ----
+
+fn project_named(id: &str, path: &str) -> Project {
+    Project {
+        id: ProjectId::parse(id).unwrap(),
+        name: tauminus_domain::Label::parse(id).unwrap(),
+        host: saved(),
+        path: HostPath::parse(OsFamily::Posix, path).unwrap(),
+        origin: ProjectOrigin::Manual,
+        order: 0,
+    }
+}
+
+fn two_windows(id: &str, first: Option<&str>, second: Option<&str>) -> SessionRecord {
+    let mut one = record(1, id, id, "/unused");
+    let window = |index: u32, dir: Option<&str>| Window {
+        index,
+        name: "sh".to_owned(),
+        start_dir: dir.map(str::to_owned),
+        current_dir: None,
+    };
+    one.session.windows = vec![window(0, first), window(1, second)];
+    one
+}
+
+fn input(projects: Vec<Project>) -> PlacementInput {
+    PlacementInput {
+        projects: ProjectList::new(projects).unwrap(),
+        confirmed: std::collections::BTreeMap::new(),
+    }
+}
+
+fn held(records: Vec<SessionRecord>) -> HostSessions {
+    let mut sessions = HostSessions::default();
+    sessions.apply_success(facts(records), 1);
+    sessions
+}
+
+#[test]
+fn every_session_is_placed_in_a_project_or_left_unassigned_with_its_reason() {
+    let sessions = held(vec![
+        record(1, "$0", "inside", "/srv/api/src"),
+        record(1, "$1", "outside", "/home/me"),
+        two_windows("$2", Some("/srv/api"), Some("/srv/web")),
+        two_windows("$3", Some("/srv/api"), None),
+        two_windows("$4", Some("/srv/api"), Some("/srv/api/docs")),
+    ]);
+    let input = input(vec![
+        project_named("api", "/srv/api"),
+        project_named("web", "/srv/web"),
+    ]);
+    let placed = place_all(&sessions, &input);
+    let api = ProjectId::parse("api").unwrap();
+    assert_eq!(
+        placed,
+        vec![
+            Placement::Project {
+                id: api.clone(),
+                confirmed: false
+            },
+            Placement::Unassigned {
+                reason: tauminus_domain::UnassignedReason::Outside { window: 0 }
+            },
+            Placement::Unassigned {
+                reason: tauminus_domain::UnassignedReason::Span { projects: 2 }
+            },
+            Placement::Unassigned {
+                reason: tauminus_domain::UnassignedReason::NoDirectory { window: 1 }
+            },
+            Placement::Project {
+                id: api,
+                confirmed: false
+            },
+        ]
+    );
+    assert_eq!(unassigned_in(&placed), 3);
+}
+
+#[test]
+fn a_mapping_the_user_confirmed_wins_and_a_scan_never_adds_one() {
+    let sessions = held(vec![record(1, "$0", "build", "/home/me")]);
+    let mut mapped = input(vec![project_named("api", "/srv/api")]);
+    let key = sessions.sessions[0].session.key.clone();
+    mapped
+        .confirmed
+        .insert(key, ProjectId::parse("api").unwrap());
+    assert_eq!(
+        place_all(&sessions, &mapped),
+        vec![Placement::Project {
+            id: ProjectId::parse("api").unwrap(),
+            confirmed: true
+        }]
+    );
+    // Without the mapping the same session is outside every project.
+    let none = place_all(&sessions, &input(vec![project_named("api", "/srv/api")]));
+    assert!(matches!(none[0], Placement::Unassigned { .. }));
+}
+
+/// Projects that cannot be read.
+struct Unreadable;
+impl PlacementSource for Unreadable {
+    fn load(&self) -> BoxFuture<'_, Result<PlacementInput, String>> {
+        Box::pin(async { Err("the project list is unavailable".to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_places_each_session_in_scan_order_and_places_none_when_projects_are_unreadable()
+{
+    let rig = rig(vec![project("/srv/api")]);
+    let answer = rig.arm();
+    let task = rig.start();
+    answer
+        .send(Ok(facts(vec![
+            record(1, "$0", "inside", "/srv/api/src"),
+            record(1, "$1", "outside", "/home/me"),
+        ])))
+        .unwrap();
+    task.await.unwrap().unwrap();
+    let snapshot = rig.inventory.get(&saved()).await.unwrap();
+    let placements = snapshot.placements.expect("placed");
+    assert_eq!(placements.len(), snapshot.sessions.sessions.len());
+    assert!(matches!(placements[0], Placement::Project { .. }));
+    assert!(matches!(placements[1], Placement::Unassigned { .. }));
+    assert_eq!(snapshot.unassigned, Some(1));
+
+    // The same inventory over projects that cannot be read: nothing is placed,
+    // and nothing is guessed.
+    let blind = Inventory::new(
+        Arc::clone(&rig.scanner) as Arc<dyn SessionScanner>,
+        Arc::clone(&rig.store) as Arc<dyn SessionStore>,
+        Arc::clone(&rig.bindings) as Arc<dyn HostBindings>,
+        Arc::new(Unreadable),
+    );
+    let snapshot = blind.get(&saved()).await.unwrap();
+    assert_eq!(snapshot.placements, None);
+    assert_eq!(snapshot.unassigned, None);
+    assert_eq!(snapshot.sessions.sessions.len(), 2);
+}

@@ -81,6 +81,7 @@ import {
 import { type MoveOutcome, reorderAnnouncement } from "./reorder.ts";
 import type { AvatarStore } from "./avatar-store.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
+import type { SessionIndex, SessionList, SessionRef } from "./session-rows.ts";
 import type { TreeState } from "./tree-state.ts";
 import { useTreeReorder } from "./use-tree-reorder.ts";
 
@@ -122,6 +123,10 @@ export interface HostTreeProps {
   tree: TreeState;
   /** Tabs that hold a tmux pane. */
   sessionTabs?: ReadonlySet<string>;
+  /** The discovered sessions of each host: proposed under their project, or waiting. */
+  sessions?: SessionIndex;
+  /** Tabs whose session the last scan no longer lists: they stay, marked lost. */
+  lostTabs?: ReadonlySet<string>;
   /** Whether a host with no project shows Add project; off while the projects are not in. */
   addProject?: boolean;
   /** Why tabs sit in Missing project: the project was removed, or the list is not in. */
@@ -133,6 +138,13 @@ export interface HostTreeProps {
   onSelectProject: (project: ProjectView) => void;
   onActivateTab: (tabId: string) => void;
   onNewTerminal: (project: ProjectView) => void;
+  /**
+   * Attaches a session by its verified key: in `project`'s tabs for a proposed
+   * row, in the host's own tabs for one that waits. Nothing is stored.
+   */
+  onAttachSession?: (session: SessionRef, project: ProjectView | undefined) => void;
+  /** Shows the next page of a host's proposed sessions or of its Unassigned list. */
+  onShowMoreSessions?: (host: HostNode, list: SessionList) => void;
   /** Opens Add project with the host chosen. */
   onAddProject: (host: HostNode) => void;
   /** Scans the host's sessions again, from the note a failed scan leaves. */
@@ -145,6 +157,11 @@ export interface HostTreeProps {
   renderHostStatus?: (host: HostNode, descriptionId: string) => ReactNode;
   renderProjectMenu?: (project: ProjectView, host: HostNode, menu: MenuPresentation) => ReactNode;
   renderTabMenu?: (tabId: string, menu: MenuPresentation, rename: () => void) => ReactNode;
+  renderSessionMenu?: (
+    session: SessionRef,
+    project: ProjectView | undefined,
+    menu: MenuPresentation,
+  ) => ReactNode;
   onRenameTab?: (id: string, name: string, unchanged: boolean) => void;
   /** Moves a saved host relative to another host (or after This computer). Absent disables host reorder. */
   onMoveHost?:
@@ -174,6 +191,7 @@ export interface HostTreeProps {
 }
 
 const NO_TMUX: ReadonlySet<string> = new Set();
+const NO_SESSIONS: SessionIndex = new Map();
 const noop = () => {};
 
 /** The event started in the row's own DOM, not in a portal it renders. */
@@ -207,6 +225,8 @@ export function HostTree({
   tabs,
   tree,
   sessionTabs = NO_TMUX,
+  sessions = NO_SESSIONS,
+  lostTabs = NO_TMUX,
   addProject = true,
   missingReason = "The project of these tabs is not in the list",
   activeTab,
@@ -216,6 +236,8 @@ export function HostTree({
   onSelectProject,
   onActivateTab,
   onNewTerminal,
+  onAttachSession,
+  onShowMoreSessions,
   onAddProject,
   onRetryScan,
   onRevealStart = noop,
@@ -224,6 +246,7 @@ export function HostTree({
   renderHostStatus,
   renderProjectMenu,
   renderTabMenu,
+  renderSessionMenu,
   onRenameTab,
   onMoveHost,
   onStepHost,
@@ -234,8 +257,8 @@ export function HostTree({
   const open = useSyncExternalStore(tree.subscribe, tree.getSnapshot);
   const index = useMemo(() => indexTree(projects, tabs), [projects, tabs]);
   const rows = useMemo(
-    () => treeRows(hosts, index, (key) => open.isOpen(key), { sessionTabs, addProject }),
-    [hosts, index, open, sessionTabs, addProject],
+    () => treeRows(hosts, index, (key) => open.isOpen(key), { sessionTabs, addProject, sessions }),
+    [hosts, index, open, sessionTabs, addProject, sessions],
   );
   // Row index and lookup by key, for the tab stop, keys and drag hit-testing. O(V) per change.
   const at = useMemo(() => new Map(rows.map((row, i) => [row.key, i])), [rows]);
@@ -434,6 +457,18 @@ export function HostTree({
         // Enter on a failed scan's note is its Retry.
         if (row.discovery.kind === "failed") onRetryScan?.(row.host);
         return;
+      case "session":
+        onAttachSession?.(row.session, row.project);
+        return;
+      case "unassignedSession":
+        onAttachSession?.(row.session, undefined);
+        return;
+      case "moreSessions":
+        onShowMoreSessions?.(row.host, row.list);
+        return;
+      // The Unassigned list is no project: it is never selected, and Enter on
+      // it does nothing.
+      case "unassigned":
       case "place":
         return;
     }
@@ -640,6 +675,7 @@ export function HostTree({
             {...common}
             row={row}
             active={row.tab.id === activeTab}
+            lost={lostTabs.has(row.tab.id)}
             source={titleOf(row.tab.id)}
             {...(renderTabMenu && {
               menu: (props: MenuPresentation, rename: () => void) =>
@@ -653,6 +689,67 @@ export function HostTree({
           />,
         );
         break;
+      case "session":
+      case "unassignedSession": {
+        const project = row.kind === "session" ? row.project : undefined;
+        const why = row.session.reason;
+        items.push(
+          <SessionRow
+            key={row.key}
+            {...common}
+            row={row}
+            session={row.session}
+            projectName={project?.name}
+            description={why && note(`${noteId}-why`, why)}
+            {...(renderSessionMenu && {
+              menu: (props: MenuPresentation) => renderSessionMenu(row.session, project, props),
+            })}
+            onAttach={() => onAttachSession?.(row.session, project)}
+            canAttach={onAttachSession !== undefined}
+          />,
+        );
+        break;
+      }
+      case "unassigned": {
+        const why = `Sessions on ${row.host.label} that wait for a project. This list is not a project`;
+        items.push(
+          <Item
+            key={row.key}
+            {...common}
+            label={`Unassigned, ${row.count} ${row.count === 1 ? "session" : "sessions"}`}
+            expanded
+            description={note(`${noteId}-why`, why)}
+            className="text-muted"
+          >
+            <span className="w-3.5 shrink-0" />
+            <Layers className="shrink-0 text-faint" size={14} />
+            <span className="min-w-0 truncate" data-tip={why}>
+              Unassigned
+            </span>
+            <span className="shrink-0 text-xs text-faint">{row.count}</span>
+          </Item>,
+        );
+        break;
+      }
+      case "moreSessions": {
+        const text = `Show ${row.count} more ${row.list === "unassigned" ? "unassigned" : "proposed"} ${
+          row.count === 1 ? "session" : "sessions"
+        }`;
+        items.push(
+          <Item
+            key={row.key}
+            {...common}
+            label={text}
+            onActivate={() => activate(row)}
+            className="text-muted"
+          >
+            <span className="w-3.5 shrink-0" />
+            <Plus className="shrink-0 text-faint" size={14} />
+            <span className="min-w-0 truncate">{text}</span>
+          </Item>,
+        );
+        break;
+      }
       case "note": {
         const failed = row.discovery.kind === "failed";
         const text = failed ? row.discovery.message : "Scanning sessions\u2026";
@@ -756,7 +853,7 @@ interface ItemProps extends RowProps {
   label: string;
   /** Ids of the elements that describe the row. */
   description?: string | false | undefined;
-  onActivate?: () => void;
+  onActivate?: (() => void) | undefined;
   disabledReason?: string;
   expanded?: boolean;
   /** The tree's one selection: the selected project. */
@@ -1104,6 +1201,7 @@ function Marker({ kind, text, children }: { kind: string; text: string; children
 function TabRow({
   row,
   active,
+  lost,
   source,
   menu,
   onRename,
@@ -1113,6 +1211,8 @@ function TabRow({
 }: RowProps & {
   row: Extract<Row, { kind: "tab" }>;
   active: boolean;
+  /** The host no longer lists this tab's session: the tab stays and says so. */
+  lost: boolean;
   source: TitleSource | undefined;
   menu?: (props: MenuPresentation, rename: () => void) => ReactNode;
   onRename?: (name: string, unchanged: boolean) => void;
@@ -1130,7 +1230,7 @@ function TabRow({
     <Item
       {...rest}
       row={row}
-      label={label}
+      label={lost ? `${label}, session lost` : label}
       current={active}
       onActivate={onActivate}
       onKeyDown={(event) => {
@@ -1164,6 +1264,107 @@ function TabRow({
           {label}
         </span>
       )}
+      {lost && (
+        <Pill tone="warn" className="ml-auto shrink-0" icon={<Warning size={11} />}>
+          lost
+        </Pill>
+      )}
+    </Item>
+  );
+}
+
+/**
+ * A discovered session: a proposed row under its project, or a row of the
+ * host's Unassigned list with its reason. Its Attach opens the session by its
+ * verified key, so a session that changed or ended since the scan fails the
+ * way a stale attach does and attaches nothing else.
+ */
+function SessionRow({
+  row,
+  session,
+  projectName,
+  description,
+  menu,
+  onAttach,
+  canAttach,
+  ...rest
+}: RowProps & {
+  row: Extract<Row, { kind: "session" | "unassignedSession" }>;
+  session: SessionRef;
+  projectName: string | undefined;
+  description: string | false | undefined;
+  menu?: ItemProps["menu"];
+  onAttach: () => void;
+  canAttach: boolean;
+}) {
+  const waiting = row.kind === "unassignedSession";
+  const detail = `${session.windows} ${session.windows === 1 ? "window" : "windows"}`;
+  const attachReason =
+    session.witness === null
+      ? "This session has no creation time to check before it attaches"
+      : canAttach
+        ? undefined
+        : "Attaching is unavailable";
+  const label = waiting
+    ? `${session.runtime} session ${session.name}, ${detail}, waiting: ${session.reason ?? ""}`
+    : `${session.runtime} session ${session.name}, ${detail}, proposed for ${projectName ?? "this project"}`;
+  return (
+    <Item
+      {...rest}
+      row={row}
+      label={label}
+      description={description}
+      onActivate={attachReason === undefined ? onAttach : undefined}
+      menu={menu}
+      className="text-[13px] text-muted"
+    >
+      <span className="w-3.5 shrink-0" />
+      {session.runtime === "herdr" ? (
+        <HerdrMark size={14} className="shrink-0 text-faint" />
+      ) : (
+        <Layers size={14} className="shrink-0 text-faint" />
+      )}
+      <span
+        className={cx("truncate italic", waiting ? "max-w-[45%] shrink-0" : "min-w-0")}
+        data-tip={`${session.runtime} session ${session.name}, ${detail}`}
+      >
+        {session.name}
+      </span>
+      {waiting ? (
+        <span
+          data-testid="session-reason"
+          className="min-w-0 flex-1 truncate text-xs text-faint"
+          data-tip={session.reason}
+        >
+          {session.reason}
+        </span>
+      ) : (
+        <span className="shrink-0 text-xs text-faint">{detail}</span>
+      )}
+      <span className="ml-auto flex shrink-0 items-center gap-0.5">
+        {waiting && (
+          <Button
+            size="sm"
+            variant="ghost"
+            tabIndex={-1}
+            disabled
+            reason="Available with Assign session"
+          >
+            Assign
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          tabIndex={-1}
+          disabled={attachReason !== undefined}
+          {...(attachReason !== undefined && { reason: attachReason })}
+          aria-label={`Attach ${session.runtime} session ${session.name}`}
+          onClick={onAttach}
+        >
+          Attach
+        </Button>
+      </span>
     </Item>
   );
 }

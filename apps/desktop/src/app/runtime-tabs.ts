@@ -166,6 +166,8 @@ export class RuntimeTabs {
   readonly #listeners = new Set<() => void>();
   #bars: RuntimeBars = new Map();
   #splits: ReadonlyMap<string, readonly number[]> = new Map();
+  #keys: ReadonlySet<string> = new Set();
+  #tabSessions: ReadonlyMap<string, string> = new Map();
   #reconciling = false;
   /** The record whose pane is being replaced by one that attaches its key. */
   #adopting: Record | undefined;
@@ -196,6 +198,17 @@ export class RuntimeTabs {
    * on the tab, with or without a window bar. For `useSyncExternalStore`.
    */
   readonly getSplits = (): ReadonlyMap<string, readonly number[]> => this.#splits;
+
+  /**
+   * The sessions open here: each session's key (`keyText`), whether or not a
+   * client holds it now. The tree leaves these out of the sessions that wait
+   * and marks a tab whose session the host no longer lists. For
+   * `useSyncExternalStore`.
+   */
+  readonly getKeys = (): ReadonlySet<string> => this.#keys;
+
+  /** The key of the session each tab shows, by tab id. For `useSyncExternalStore`. */
+  readonly getTabSessions = (): ReadonlyMap<string, string> => this.#tabSessions;
 
   /** Whether a pane of `record` holds a client, or is getting one. O(P). */
   #holdsClient(record: Record): boolean {
@@ -265,6 +278,7 @@ export class RuntimeTabs {
       ended: false,
       ...(spec.detached === true ? { detached: true } : {}),
     });
+    this.#publish();
   }
 
   /** Whether the person detached the session this pane belongs to. O(K). */
@@ -1050,6 +1064,22 @@ export class RuntimeTabs {
         .tabs.find((t) => paneIds(t.root).some((pane) => panes.has(pane)));
       if (tab) splits.set(tab.id, open);
     }
+    const keys = new Set(this.#byKey.keys());
+    const keysSame = keys.size === this.#keys.size && [...keys].every((k) => this.#keys.has(k));
+    if (!keysSame) this.#keys = keys;
+    const tabSessions = new Map<string, string>();
+    {
+      const tabs = workspace.getSnapshot().tabs;
+      for (const [text, record] of this.#byKey) {
+        const panes = new Set([record.primary, ...record.shown.values()]);
+        const tab = tabs.find((t) => paneIds(t.root).some((pane) => panes.has(pane)));
+        if (tab && !tabSessions.has(tab.id)) tabSessions.set(tab.id, text);
+      }
+    }
+    const tabsSame =
+      tabSessions.size === this.#tabSessions.size &&
+      [...tabSessions].every(([id, text]) => this.#tabSessions.get(id) === text);
+    if (!tabsSame) this.#tabSessions = tabSessions;
     const splitsSame =
       this.#splits.size === splits.size &&
       [...splits].every(([id, windows]) => {
@@ -1074,7 +1104,7 @@ export class RuntimeTabs {
           )
         );
       });
-    if (same && splitsSame) return;
+    if (same && splitsSame && keysSame && tabsSame) return;
     this.#bars = same ? this.#bars : next;
     for (const listener of this.#listeners) listener();
   }

@@ -137,6 +137,8 @@ async function show(app: AppShell, connected: HostView[] = []) {
   );
 }
 
+const isWaiting = (name: string | null) =>
+  name?.startsWith("Unassigned") === true || name?.startsWith("tmux session ") === true;
 const item = (name: string) => page.getByRole("treeitem", { name, exact: true });
 const names = () =>
   page
@@ -176,6 +178,7 @@ function inventoryAnswer(sessionNames: string[], failure?: string): SessionInven
       name,
       attached: 0,
       windows: [],
+      placement: { kind: "unassigned", reason: "Window 0 has no working directory" },
     })),
     skipped: 0,
     unassigned: sessionNames.length,
@@ -758,7 +761,10 @@ describe("HostsPanel", () => {
       links.emit({ kind: "stateUnavailable", reason: "x" });
       held.end(inventoryAnswer(["build", "logs", "notes"]));
       await expect.element(scanning()).not.toBeInTheDocument();
-      expect(names()).toEqual(before);
+      // The sessions wait in the host's Unassigned list, which is no project:
+      // apart from it and its rows the tree is as it was.
+      await expect.element(item("Unassigned, 3 sessions")).toBeInTheDocument();
+      expect(names().filter((name) => !isWaiting(name))).toEqual(before);
       expect(app.projects.getSnapshot().projects).toEqual(projectsBefore);
     });
   });

@@ -1910,6 +1910,19 @@ export type PathCheckView =
 
 export type PathReason = "empty" | "notAbsolute" | "other";
 
+/**
+ *  A project that takes the session, or why none does. The tree shows the
+ *  first as a proposed row under the project and the second in the host's
+ *  Unassigned group.
+ */
+export type PlacementView = { kind: "project"; 
+/**  The project's id on the session's host. */
+projectId: string; 
+/**  A mapping the user confirmed, or a match the app suggests. */
+confirmed: boolean } | { kind: "unassigned"; 
+/**  The words the group shows: from a fixed set, with a window number. */
+reason: string };
+
 export type PlanReply = { kind: "offered"; plan: InstallPlanView } | { kind: "refused"; refusal: RefusalView };
 
 export type PreparedView = {
@@ -2371,6 +2384,8 @@ export type SessionView = {
 	name: string,
 	attached: number,
 	windows: WindowView[],
+	/**  Where the project list puts the session (spec 6.2, 6.3). */
+	placement: PlacementView,
 };
 
 /**  What a setting accepts. */

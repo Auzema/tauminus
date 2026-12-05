@@ -76,6 +76,10 @@ fn the_view_carries_the_inventory_as_the_ui_reads_it() {
         scanning: true,
         sessions: facts(),
         unassigned: Some(1),
+        placements: Some(vec![Placement::Project {
+            id: tauminus_domain::ProjectId::parse("api").unwrap(),
+            confirmed: false,
+        }]),
     };
     let json = serde_json::to_value(view(snapshot, 1)).unwrap();
     assert_eq!(
@@ -97,7 +101,8 @@ fn the_view_carries_the_inventory_as_the_ui_reads_it() {
                     "panes": 2,
                     "startDir": "/srv/api",
                     "currentDir": "/srv/api/src"
-                }]
+                }],
+                "placement": {"kind": "project", "projectId": "api", "confirmed": false}
             }],
             "skipped": 4,
             "unassigned": 1,
@@ -116,6 +121,7 @@ fn a_failure_reaches_the_ui_as_the_fixed_message_beside_the_last_sessions() {
             scanning: false,
             sessions,
             unassigned: None,
+            placements: None,
         },
         0,
     ))
@@ -203,6 +209,7 @@ fn a_linked_window_shows_under_each_of_its_indices_with_its_pane_once_in_each() 
             scanning: false,
             sessions,
             unassigned: None,
+            placements: None,
         },
         0,
     ))
@@ -213,4 +220,55 @@ fn a_linked_window_shows_under_each_of_its_indices_with_its_pane_once_in_each() 
         .map(|w| (w["index"].as_i64().unwrap(), w["panes"].as_i64().unwrap()))
         .collect();
     assert_eq!(shape, [(0, 1), (7, 1)]);
+}
+
+#[test]
+fn a_placement_reaches_the_ui_as_a_project_or_the_reason_it_is_unassigned() {
+    use tauminus_domain::{ProjectId, UnassignedReason};
+    let mut sessions = facts();
+    sessions.sessions.push(record("$1", "scratch"));
+    sessions.sessions.push(record("$2", "unplaced"));
+    let placed = |placements| {
+        let json = serde_json::to_value(view(
+            Snapshot {
+                scanning: false,
+                sessions: sessions.clone(),
+                unassigned: None,
+                placements,
+            },
+            0,
+        ))
+        .unwrap();
+        json["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["placement"].clone())
+            .collect::<Vec<_>>()
+    };
+    let known = placed(Some(vec![
+        Placement::Project {
+            id: ProjectId::parse("api").unwrap(),
+            confirmed: true,
+        },
+        Placement::Unassigned {
+            reason: UnassignedReason::Outside { window: 0 },
+        },
+        Placement::Unassigned {
+            reason: UnassignedReason::Span { projects: 2 },
+        },
+    ]));
+    assert_eq!(
+        known,
+        [
+            json!({"kind": "project", "projectId": "api", "confirmed": true}),
+            json!({"kind": "unassigned", "reason": "Window 0 is outside every project"}),
+            json!({"kind": "unassigned", "reason": "Windows span 2 projects"}),
+        ]
+    );
+    // Projects that could not be read place nothing: every session says so.
+    for placement in placed(None) {
+        assert_eq!(placement["kind"], "unassigned");
+        assert_eq!(placement["reason"], PROJECTS_UNREADABLE);
+    }
 }

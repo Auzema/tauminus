@@ -18,7 +18,7 @@ use tauminus_app::inventory::{
 };
 use tauminus_app::ports::{BoxFuture, ProjectStore};
 use tauminus_app::preflight::Reason as LeaseReason;
-use tauminus_domain::{HostId, HostRef, RuntimeKind};
+use tauminus_domain::{HostId, HostRef, Placement, RuntimeKind};
 use tauri::State;
 
 use crate::ipc::{CommandError, ErrorCode};
@@ -98,6 +98,46 @@ struct SessionView {
     name: String,
     attached: u32,
     windows: Vec<WindowView>,
+    /// Where the project list puts the session (spec 6.2, 6.3).
+    placement: PlacementView,
+}
+
+/// A project that takes the session, or why none does. The tree shows the
+/// first as a proposed row under the project and the second in the host's
+/// Unassigned group.
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum PlacementView {
+    #[serde(rename_all = "camelCase")]
+    Project {
+        /// The project's id on the session's host.
+        project_id: String,
+        /// A mapping the user confirmed, or a match the app suggests.
+        confirmed: bool,
+    },
+    Unassigned {
+        /// The words the group shows: from a fixed set, with a window number.
+        reason: String,
+    },
+}
+
+/// What a session with no placement says: the projects could not be read, so
+/// no project is guessed.
+const PROJECTS_UNREADABLE: &str = "The projects could not be read, so the session is not placed";
+
+fn placement_view(placement: Option<&Placement>) -> PlacementView {
+    match placement {
+        Some(Placement::Project { id, confirmed }) => PlacementView::Project {
+            project_id: id.as_str().to_owned(),
+            confirmed: *confirmed,
+        },
+        Some(Placement::Unassigned { reason }) => PlacementView::Unassigned {
+            reason: reason.to_string(),
+        },
+        None => PlacementView::Unassigned {
+            reason: PROJECTS_UNREADABLE.to_owned(),
+        },
+    }
 }
 
 #[derive(Serialize, Type)]
@@ -131,6 +171,7 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
         scanning,
         sessions,
         unassigned,
+        placements,
     } = snapshot;
     SessionInventoryView {
         scanning,
@@ -157,7 +198,8 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
         sessions: sessions
             .sessions
             .iter()
-            .map(|record| SessionView {
+            .enumerate()
+            .map(|(at, record)| SessionView {
                 runtime: match record.session.key.kind() {
                     RuntimeKind::Herdr => "herdr",
                     _ => "tmux",
@@ -183,6 +225,7 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
                         current_dir: w.current_dir.clone(),
                     })
                     .collect(),
+                placement: placement_view(placements.as_ref().and_then(|all| all.get(at))),
             })
             .collect(),
         skipped: sessions.skipped,

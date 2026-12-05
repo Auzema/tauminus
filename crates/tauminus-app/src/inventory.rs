@@ -142,6 +142,10 @@ pub struct Snapshot {
     /// Sessions placement leaves Unassigned. `None` when projects could not
     /// be read.
     pub unassigned: Option<u32>,
+    /// Where placement puts each session of `sessions`, in the same order.
+    /// `None` when projects could not be read: no session is placed then, and
+    /// none is guessed at.
+    pub placements: Option<Vec<Placement>>,
 }
 
 pub struct Inventory {
@@ -152,6 +156,29 @@ pub struct Inventory {
     running: Mutex<HashSet<HostRef>>,
     /// Serializes reads that precede a write, and the writes.
     writer: tokio::sync::Mutex<()>,
+}
+
+/// Where each session of `sessions` goes, in its order: a project or
+/// Unassigned with the reason. Pure: nothing is stored, and a session the
+/// projects do not clearly take is never placed. O(S x W x P) in the worst
+/// case, see `tauminus_domain::place`.
+#[must_use]
+pub fn place_all(sessions: &HostSessions, input: &PlacementInput) -> Vec<Placement> {
+    sessions
+        .sessions
+        .iter()
+        .map(|record| place_session(&record.session, &input.projects, &input.confirmed))
+        .collect()
+}
+
+/// How many of `placements` are Unassigned. O(n).
+#[must_use]
+pub fn unassigned_in(placements: &[Placement]) -> u32 {
+    let count = placements
+        .iter()
+        .filter(|p| matches!(p, Placement::Unassigned { .. }))
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// The right to scan one host. Dropping it ends the scan's claim.
@@ -225,29 +252,16 @@ impl Inventory {
     }
 
     async fn snapshot(&self, host: &HostRef, sessions: HostSessions) -> Snapshot {
-        let unassigned = self.unassigned(&sessions).await;
+        let placements = match self.placement.load().await {
+            Ok(input) => Some(place_all(&sessions, &input)),
+            Err(_) => None,
+        };
         Snapshot {
             scanning: self.scanning(host),
+            unassigned: placements.as_deref().map(unassigned_in),
+            placements,
             sessions,
-            unassigned,
         }
-    }
-
-    /// Sessions that no project takes. O(S x W x P) in the worst case, see
-    /// `tauminus_domain::place`.
-    async fn unassigned(&self, sessions: &HostSessions) -> Option<u32> {
-        let input = self.placement.load().await.ok()?;
-        let count = sessions
-            .sessions
-            .iter()
-            .filter(|record| {
-                matches!(
-                    place_session(&record.session, &input.projects, &input.confirmed),
-                    Placement::Unassigned { .. }
-                )
-            })
-            .count();
-        Some(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     async fn still_current(

@@ -25,6 +25,7 @@ import {
   Copy,
   ExpandAll,
   FolderPlus,
+  Info,
   More,
   Plus,
   Power,
@@ -57,7 +58,19 @@ import { THIS_COMPUTER, hostNodes, useTabRefs } from "./host-nodes.ts";
 import type { HostNode } from "./host-tree.ts";
 import { HostTree } from "./HostTree.tsx";
 import { HostLinkStatus, useHostLink } from "./HostLinkStatus.tsx";
-import { type InventorySnapshot, discoveryOf, rescanReason } from "./inventory-store.ts";
+import {
+  type InventorySnapshot,
+  discoveryOf,
+  lostSessions,
+  rescanReason,
+} from "./inventory-store.ts";
+import {
+  FIRST_PAGE,
+  type PageState,
+  type SessionList,
+  type SessionRef,
+  indexSessions,
+} from "./session-rows.ts";
 import { messageOf } from "./hosts-store.ts";
 import { ImportMenu } from "./ImportMenu.tsx";
 import { ProjectDialog, type ProjectDialogMode } from "./ProjectDialog.tsx";
@@ -80,6 +93,12 @@ const noop = () => {};
 const NO_INVENTORY: InventorySnapshot = new Map();
 const noSubscribe = () => noop;
 const noSnapshot = () => NO_INVENTORY;
+const NO_KEYS: ReadonlySet<string> = new Set();
+const NO_TAB_SESSIONS: ReadonlyMap<string, string> = new Map();
+/** Why Assign is off until the Assign session dialog exists. */
+export const ASSIGN_LATER = "Available with Assign session";
+/** Why Session info and End session are off for a row, which is no tab. */
+export const SESSION_ACTIONS_LATER = "Available with Session info and End session";
 
 interface HostsPanelProps {
   shell: AppShell;
@@ -127,6 +146,13 @@ export function HostsPanel({
   const inventory = useSyncExternalStore(
     shell.inventory?.subscribe ?? noSubscribe,
     shell.inventory?.getSnapshot ?? noSnapshot,
+  );
+  // The sessions open as tabs, and which tab shows which: a session that is
+  // open is its tab's, and a tab whose session the host stopped listing is lost.
+  const openKeys = useSyncExternalStore(shell.runtimeTabs.subscribe, shell.runtimeTabs.getKeys);
+  const tabSessions = useSyncExternalStore(
+    shell.runtimeTabs.subscribe,
+    shell.runtimeTabs.getTabSessions,
   );
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<Editing | undefined>();
@@ -250,6 +276,76 @@ export function HostsPanel({
       ),
     [tabs, shell],
   );
+
+  // A tab's session is remembered as long as the tab is open, so it stays lost
+  // however many scans follow.
+  useEffect(() => {
+    shell.inventory?.pin(openKeys ?? NO_KEYS);
+  }, [shell, openKeys]);
+  // Each discovered session, placed by the backend: proposed under its project,
+  // or in the host's Unassigned list. Nothing shows before the projects are read.
+  // The pages of each list each host shows: view state, never stored. A page
+  // is 256 rows, and Show more rows ask for the next.
+  const [pages, setPages] = useState<PageState>(new Map());
+  const showMoreSessions = (host: HostNode, list: SessionList) => {
+    const id = host.id;
+    if (id === null) return;
+    setPages((before) => {
+      const now = before.get(id) ?? FIRST_PAGE;
+      return new Map(before).set(id, { ...now, [list]: now[list] + 1 });
+    });
+  };
+  const sessionRows = useMemo(
+    () => indexSessions(inventory, projects.projects, openKeys ?? NO_KEYS, projectsReady, pages),
+    [inventory, projects.projects, openKeys, projectsReady, pages],
+  );
+  const lostTabs = useMemo(() => {
+    const lost = new Set<string>();
+    const byHost = new Map<string, ReadonlySet<string>>();
+    for (const [tabId, key] of tabSessions ?? NO_TAB_SESSIONS) {
+      const host = key.split("\u0000")[0] ?? "";
+      let gone = byHost.get(host);
+      if (!gone) {
+        const hostState = inventory.get(host);
+        gone = hostState ? lostSessions(hostState) : NO_KEYS;
+        byHost.set(host, gone);
+      }
+      if (gone.has(key)) lost.add(tabId);
+    }
+    return lost;
+  }, [tabSessions, inventory]);
+
+  /**
+   * Attaches a discovered session by the key and creation time the scan read:
+   * the host's server checks both before anything attaches, so a session that
+   * ended, was renamed over or came back under another server attaches nothing
+   * else. An open key selects its tab. A proposed row opens in its project's
+   * tabs, a waiting one in the host's own; no mapping is stored for either.
+   */
+  const attachSession = (session: SessionRef, project: ProjectView | undefined) => {
+    if (session.witness === null) return;
+    const result = shell.attachRuntimeSession(
+      session.host,
+      { instance: session.instance, runtimeId: session.id },
+      session.witness,
+      project && { host: project.host, project: project.id, kind: "terminal" },
+    );
+    if (result.ok) onDone();
+  };
+
+  const sessionEntries = (session: SessionRef, project: ProjectView | undefined): MenuEntry[] => [
+    session.witness === null
+      ? {
+          label: "Attach",
+          icon: <TerminalMark />,
+          reason: "This session has no creation time to check before it attaches",
+        }
+      : { label: "Attach", icon: <TerminalMark />, run: () => attachSession(session, project) },
+    { label: "Assign\u2026", icon: <FolderPlus />, reason: ASSIGN_LATER },
+    "sep",
+    { label: "Session info", icon: <Info />, reason: SESSION_ACTIONS_LATER },
+    { label: "End session", icon: <Power />, danger: true, reason: SESSION_ACTIONS_LATER },
+  ];
 
   const home = projects.projects.find((p) => p.host === null && p.id === HOME_PROJECT);
   const newTerminal = (project: ProjectView) => {
@@ -489,6 +585,10 @@ export function HostsPanel({
         tree={shell.tree}
         avatars={shell.avatars}
         sessionTabs={sessionTabs}
+        sessions={sessionRows}
+        lostTabs={lostTabs}
+        onAttachSession={attachSession}
+        onShowMoreSessions={showMoreSessions}
         addProject={projectsReady}
         missingReason={
           projects.status === "ready"
@@ -546,6 +646,9 @@ export function HostsPanel({
             onChangePath={() => setProjectDialog({ kind: "path", project })}
             onRemove={() => setRemoving({ project, host: host.label })}
           />
+        )}
+        renderSessionMenu={(session, project, props) => (
+          <Menu {...props} items={sessionEntries(session, project)} />
         )}
         renderTabMenu={(id, props, rename) => {
           const tab = tabs.find((entry) => entry.id === id);
