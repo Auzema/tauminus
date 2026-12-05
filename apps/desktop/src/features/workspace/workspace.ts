@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { GitDiffScopeSpec } from "@/ipc/git.ts";
 import { PaneRatios } from "./pane-ratios.ts";
 import type { LayoutClass, LayoutClient } from "@/ipc/layout.ts";
 
@@ -55,6 +56,7 @@ export interface Placement {
 export const HOME_TERMINAL: Placement = { host: null, project: HOME_PROJECT, kind: "terminal" };
 
 export interface Tab extends Placement {
+  readonly diff?: { revision: number; path: string; scope: GitDiffScopeSpec; root: string };
   readonly id: string;
   readonly root: LayoutNode;
   readonly focused: PaneId;
@@ -93,6 +95,7 @@ export function tabName(name: string): string {
 /** `tab` with `name`, or with none when it is blank. O(1). */
 function withName(tab: Tab, name: string): Tab {
   const next: Tab = {
+    ...(tab.diff ? { diff: tab.diff } : {}),
     id: tab.id,
     host: tab.host,
     project: tab.project,
@@ -106,6 +109,7 @@ function withName(tab: Tab, name: string): Tab {
 
 /** What a new tab starts with besides its placement. */
 export interface TabOptions {
+  readonly diff?: Tab["diff"];
   /** A name the user gave it, such as one kept in `state.db`. */
   readonly name?: string | undefined;
   /**
@@ -263,6 +267,36 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
    * Opens a tab placed at `placement` with one pane and makes it active.
    * At the pane limit it opens nothing and says why.
    */
+  openDiff(
+    project: { id: string; host: string | null; path: string },
+    path: string,
+    scope: GitDiffScopeSpec,
+  ): void {
+    if (this.#disposed) return;
+    const existing = this.#snapshot.tabs.find(
+      (tab) =>
+        tab.project === project.id &&
+        tab.host === project.host &&
+        tab.diff?.root === project.path &&
+        tab.diff.path === path &&
+        tab.diff.scope === scope,
+    );
+    if (existing) {
+      if (existing.diff)
+        this.#replaceTab({
+          ...existing,
+          diff: { ...existing.diff, revision: existing.diff.revision + 1 },
+        });
+      this.activateTab(existing.id);
+      return;
+    }
+    const id = this.#id("diff");
+    this.#add({ host: project.host, project: project.id, kind: "diff" }, pane(id), id, {
+      name: path.split("/").at(-1) + " - Diff",
+      diff: { path, scope, root: project.path, revision: 0 },
+    });
+  }
+
   newTab(placement: Placement, spec?: S, options?: TabOptions): Opened {
     if (this.#disposed) return CLOSED;
     if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
@@ -407,6 +441,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   split(direction: Direction, spec?: S): Opened {
     const tab = this.#byId.get(this.#snapshot.activeTabId ?? "");
     if (!tab) return NO_TAB;
+    if (tab.diff) return { ok: false, reason: "A diff tab cannot be split." };
     if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
     if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec ?? this.#terminals.get(tab.focused)?.spec);
@@ -633,6 +668,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     }
     const opener = options?.restored === true ? undefined : existing.activeTabId;
     const tab: Tab = {
+      ...(options?.diff ? { diff: options.diff } : {}),
       id: reserved ?? crypto.randomUUID(),
       host: placement.host,
       project: placement.project,

@@ -648,8 +648,10 @@ export async function inspectorClient(): Promise<InspectorClient> {
     readRange: (project, path, offset, length) => files.readRange(project, path, offset, length),
     // The fake keeps text as UTF-8 and ignores the encoding and line endings.
     write: (project, _scope, path, text) => files.write(project, path, text),
-    status: async () => {
-      throw new Error("This folder has no verified Git repository.");
+    status: async (project) => {
+      const { sharedFakeGit } = await import("./fake-git.ts");
+      const snapshot = await sharedFakeGit().status(project, "manual");
+      return { branch: snapshot.branch.name, changes: [], skipped: 0 };
     },
     diff: async () => {
       throw new Error("No tracked diff is available.");

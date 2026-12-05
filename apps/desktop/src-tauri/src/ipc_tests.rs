@@ -2569,6 +2569,54 @@ fn git_ipc_reports_non_repository() {
 }
 
 #[test]
+fn git_commit_receipt_uses_published_objects_after_external_staging() {
+    let (app, scratch) = app("git-commit-receipt");
+    let root = scratch.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    for args in [
+        &["init", "--quiet", "-b", "initial"][..],
+        &["config", "user.name", "Test"],
+        &["config", "user.email", "test@example.test"],
+        &["config", "commit.gpgSign", "false"],
+    ] {
+        run_test_git(&root, args);
+    }
+    let project = git_test_project(&app, &root);
+    let commit = || {
+        call(
+            &app,
+            "git_commit",
+            json!({"projectId":project,"message":"receipt"}),
+        )
+        .unwrap()
+    };
+    std::fs::write(root.join("first"), "first").unwrap();
+    run_test_git(&root, &["add", "first"]);
+    let shown = call(
+        &app,
+        "git_status",
+        json!({"projectId":project,"trigger":"manual"}),
+    )
+    .unwrap();
+    assert_eq!(shown["branch"]["name"], "initial");
+    assert_eq!(shown["entries"].as_array().unwrap().len(), 1);
+    run_test_git(&root, &["symbolic-ref", "HEAD", "refs/heads/published"]);
+    std::fs::write(root.join("second"), "second").unwrap();
+    run_test_git(&root, &["add", "second"]);
+    assert_eq!(
+        commit(),
+        json!({"summary":"receipt","branch":"published","fileCount":2})
+    );
+    run_test_git(&root, &["checkout", "--detach", "--quiet"]);
+    std::fs::write(root.join("first"), "different").unwrap();
+    run_test_git(&root, &["add", "first"]);
+    assert_eq!(
+        commit(),
+        json!({"summary":"receipt","branch":null,"fileCount":1})
+    );
+}
+
+#[test]
 fn git_ipc_round_trips_unborn_index_diffs_and_commit() {
     let (app, scratch) = app("git-round-trip");
     let root = scratch.0.join("repo");

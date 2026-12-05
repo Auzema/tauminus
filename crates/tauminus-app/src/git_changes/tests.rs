@@ -1807,6 +1807,7 @@ fn cache_evicts_lru_snapshots_by_entry_byte_and_project_budgets_and_forgets_stat
                         orig_path: None,
                         state: GitFileState::Modified,
                         staged: false,
+                        stats: None,
                         exact_path: true,
                     };
                     items
@@ -2135,10 +2136,10 @@ async fn disconnected_commit_survives_status_refresh_and_confirms_once_by_oid() 
             .entries,
         [],
     );
-    assert_eq!(
-        git.commit(&id, &scope, "change").await.unwrap().summary,
-        "change"
-    );
+    let receipt = git.commit(&id, &scope, "change").await.unwrap();
+    assert_eq!(receipt.summary, "change");
+    assert_eq!(receipt.branch.as_deref(), Some("main"));
+    assert_eq!(receipt.file_count, None);
     assert_eq!(
         git.commit(&id, &scope, "change").await,
         Err(GitError::NothingStaged)
@@ -2482,5 +2483,103 @@ async fn synced_scope_changes_retire_paused_writes_and_reject_delayed_requests()
             Err(GitError::Unavailable(_))
         ));
         assert_eq!(exec.0.calls.lock().unwrap().len(), calls);
+    }
+}
+
+#[tokio::test]
+async fn status_counts_read_one_linear_numstat_stream_for_one_33_and_1000_paths() {
+    let mut command_count = None;
+    for n in [1, 33, 1000] {
+        let mut status = String::new();
+        let mut counts = String::new();
+        for i in 0..n {
+            use std::fmt::Write as _;
+            write!(
+                status,
+                "1 .M N... 100644 100644 100644 {OLD_HEAD} {OLD_HEAD} file-{i}\0"
+            )
+            .unwrap();
+            write!(counts, "3\t1\tfile-{i}\0").unwrap();
+        }
+        let bytes = status.len() + counts.len();
+        let (exec, git, id, scope) = setup([
+            ("status", ok(status.as_bytes())),
+            ("diff", ok(counts.as_bytes())),
+        ]);
+        let result = git
+            .status_with_counts(&id, &scope, RefreshTrigger::OpenChanges, true)
+            .await
+            .unwrap();
+        assert_eq!(result.status.entries.len(), n);
+        assert!(result.status.entries.iter().all(|e| e.stats
+            == Some(DiffStats {
+                additions: 3,
+                deletions: 1,
+                binary: false
+            })));
+        let calls = exec.calls.lock().unwrap();
+        assert_eq!(calls.len(), *command_count.get_or_insert(calls.len()));
+        assert_eq!(calls.iter().filter(|r| command(r).1 == "status").count(), 1);
+        assert_eq!(calls.iter().filter(|r| command(r).1 == "diff").count(), 1);
+        assert!(!calls.iter().any(|r| r.argv.iter().any(|a| a == "--patch")));
+        assert!(bytes <= 160 * n);
+    }
+}
+
+#[tokio::test]
+async fn status_counts_reject_a_changed_host_scope_during_optional_reads() {
+    let record = format!("1 .M N... 100644 100644 100644 {OLD_HEAD} {OLD_HEAD} f\0");
+    let (exec, git, id, scope) = setup([("status", ok(record.as_bytes()))]);
+    exec.replies.lock().unwrap().push_back((
+        "diff",
+        Err(ExecError::ScopeChanged("repository moved".into())),
+    ));
+    assert!(
+        matches!(git.status_with_counts(&id, &scope, RefreshTrigger::Manual, true).await,
+        Err(GitError::Unavailable(message)) if message == "repository moved")
+    );
+}
+
+#[tokio::test]
+async fn status_counts_accept_only_complete_rename_limit_diagnostics() {
+    let warning = "warning: exhaustive rename detection was skipped due to too many files.";
+    let hint = "warning: you may want to set your diff.renameLimit variable to at least 2 and retry the command.";
+    let record = format!("1 M. N... 100644 100644 100644 {OLD_HEAD} {OLD_HEAD} notes.txt\0");
+    for (diagnostics, code, truncated, known) in [
+        (format!("{warning}\n"), 0, false, true),
+        (format!("{warning}\n{hint}\n"), 0, false, true),
+        (format!("{warning}\r\n{hint}\r\n"), 0, false, true),
+        (format!("{hint}\n"), 0, false, false),
+        (
+            format!("{warning}\nwarning: something else\n"),
+            0,
+            false,
+            false,
+        ),
+        (format!("unexpected\n{warning}\n"), 0, false, false),
+        (
+            format!("{warning}\n{}\n", hint.replace("2 and", "2x and")),
+            0,
+            false,
+            false,
+        ),
+        (format!("{warning}\n{hint}\nextra\n"), 0, false, false),
+        (format!("{warning}\n"), 1, false, false),
+        (format!("{warning}\n"), 0, true, false),
+    ] {
+        let mut numstat = output(code, b"1\t0\tnotes.txt\0", diagnostics.as_bytes());
+        numstat.truncated = truncated;
+        let (_, git, id, scope) = setup([("status", ok(record.as_bytes())), ("diff", numstat)]);
+        let snapshot = git
+            .status_with_counts(&id, &scope, RefreshTrigger::Manual, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            snapshot.status.entries[0]
+                .stats
+                .map(|s| (s.additions, s.deletions)),
+            known.then_some((1, 0)),
+            "{diagnostics:?} code={code} truncated={truncated}"
+        );
     }
 }

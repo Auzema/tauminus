@@ -3502,6 +3502,48 @@ impl Drop for SavedGitFixture {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn saved_git_counts_new_files_in_private_batches() {
+    use tauminus_domain::{ProjectId, git_status::RefreshTrigger};
+    let repo = SavedGitFixture::new("counts").await;
+    std::fs::write(repo.root.join(".gitattributes"), "*.asset -diff\n").unwrap();
+    repo.git(&["add", ".gitattributes"]).await;
+    repo.git(&["commit", "-qm", "attributes"]).await;
+    for i in 0..140 {
+        std::fs::write(repo.root.join(format!("-new [ {i}")), "one\ntwo\n").unwrap();
+    }
+    std::fs::write(repo.root.join("new.asset"), "not lines").unwrap();
+    let before = std::fs::read(repo.root.join(".git/index")).unwrap();
+    let status = repo
+        .git
+        .status_with_counts(
+            &ProjectId::home(),
+            &repo.scope,
+            RefreshTrigger::OpenChanges,
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.status.entries.len(), 141);
+    for entry in &status.status.entries {
+        let counts = entry
+            .stats
+            .unwrap_or_else(|| panic!("missing stats for {}", entry.path));
+        assert_eq!(counts.binary, entry.path == "new.asset");
+        if !counts.binary {
+            assert_eq!((counts.additions, counts.deletions), (2, 0));
+        }
+    }
+    assert_eq!(std::fs::read(repo.root.join(".git/index")).unwrap(), before);
+    assert!(
+        !repo
+            .root
+            .join(".git/objects/e6/9de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+            .exists()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn saved_git_honors_configured_and_xdg_default_ignore() {
     use tauminus_domain::{ProjectId, git_status::RefreshTrigger};
     let repo = SavedGitFixture::new("ignore").await;
@@ -5810,6 +5852,7 @@ fn frozen_git_snapshot_request(
         },
         excludes_file: None,
         attributes_file: None,
+        untracked_comparison: false,
         blob_comparison: None,
     });
     request
@@ -5884,6 +5927,7 @@ async fn round16_remote_blob_comparison_handles_both_snapshot_policies() {
             info_attributes: absent("info/attributes"),
             excludes_file: ignore.then(|| pin(&repo.home.join("ignore"))),
             attributes_file: attributes.then(|| pin(&repo.home.join("attributes"))),
+            untracked_comparison: false,
             blob_comparison: Some(crate::ports::GitBlobComparison {
                 head_object: std::str::from_utf8(&oid).unwrap().trim().into(),
                 head_executable: false,

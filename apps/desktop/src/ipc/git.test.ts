@@ -12,18 +12,25 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("preserves the non-repository error returned by git_status", async () => {
-  vi.stubGlobal("window", { crypto: globalThis.crypto });
-  mockIPC((command, args) => {
-    expect(command).toBe("git_status");
-    expect(args).toEqual({ projectId: "plain", trigger: "manual" });
-    return Promise.reject({ code: "not_a_repository", message: "No Git repository" });
-  });
-  await expect(tauriGit.status("plain", "manual")).rejects.toMatchObject({
-    code: "not_a_repository",
-    message: "No Git repository",
-  });
-});
+it.each([undefined, true])(
+  "forwards the count request (%s) and preserves git_status errors",
+  async (withCounts) => {
+    vi.stubGlobal("window", { crypto: globalThis.crypto });
+    mockIPC((command, args) => {
+      expect(command).toBe("git_status");
+      expect(args).toEqual({
+        projectId: "plain",
+        trigger: "manual",
+        withCounts: withCounts ?? false,
+      });
+      return Promise.reject({ code: "not_a_repository", message: "No Git repository" });
+    });
+    await expect(tauriGit.status("plain", "manual", withCounts)).rejects.toMatchObject({
+      code: "not_a_repository",
+      message: "No Git repository",
+    });
+  },
+);
 
 it("stages, unstages, and commits files in the fake project", async () => {
   const git = new FakeGitClient();

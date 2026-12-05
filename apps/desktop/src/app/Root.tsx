@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
+import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
 import { Inspector } from "@/features/inspector/Inspector.tsx";
 import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
 
@@ -108,6 +109,9 @@ export function Root({
     editor?.subscribe ?? noSubscribe,
     () => project !== undefined && editor?.getSnapshot().docs.has(project.id) === true,
   );
+  const diffProject = active?.diff
+    ? projects.projects.find((p) => p.id === active.project)
+    : undefined;
   // Typing and clicking keep an open vault from locking. Capture phase: the
   // terminal handles its keys before they would bubble here.
   useEffect(() => {
@@ -297,7 +301,19 @@ export function Root({
           <div data-work-area className="relative min-h-0 min-w-0 flex-1 overflow-hidden p-2">
             {/* Under an open file the sessions keep running, out of reach of focus. */}
             <div className="contents" inert={editing}>
-              {active ? (
+              {active?.diff && inspector?.git ? (
+                diffProject?.path === active.diff.root && diffProject.host === active.host ? (
+                  <GitDiffTab
+                    key={JSON.stringify([active.id, active.diff.revision])}
+                    git={inspector.git}
+                    project={active.project}
+                    path={active.diff.path}
+                    scope={active.diff.scope}
+                  />
+                ) : (
+                  <p>The project folder changed. Reopen the diff from Changes.</p>
+                )
+              ) : active ? (
                 <div className="flex h-full min-h-0 flex-col">
                   <SplitBanner shell={shell} tabId={active.id} />
                   <WindowBar shell={shell} tabId={active.id} />

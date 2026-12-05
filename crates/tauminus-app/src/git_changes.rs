@@ -115,6 +115,8 @@ impl From<ExecError> for GitError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitResult {
     pub summary: String,
+    pub branch: Option<String>,
+    pub file_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +139,7 @@ struct Cache {
     refresh: RefreshSchedule,
     pending: Option<watch::Sender<Option<StatusResult>>>,
     worker_active: bool,
+    counts_pending: bool,
     offline_epoch: u64,
     retired: bool,
 }
@@ -455,6 +458,20 @@ impl GitChanges {
         scope: &ProjectScope,
         trigger: RefreshTrigger,
     ) -> StatusResult {
+        self.status_with_counts(id, scope, trigger, false).await
+    }
+
+    /// Coalesces a Changes-panel count request with the same repository status read.
+    ///
+    /// # Errors
+    /// Returns the status error. Optional counts can be unavailable independently.
+    pub async fn status_with_counts(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        trigger: RefreshTrigger,
+        with_counts: bool,
+    ) -> StatusResult {
         let state = self.project(id, scope)?;
         if scope.host != HostRef::Local {
             let live = tokio::time::timeout(
@@ -478,6 +495,7 @@ impl GitChanges {
                     snapshot.value.stale = true;
                 }
                 cache.refresh.clear_pending();
+                cache.counts_pending = false;
                 cache.offline_epoch = cache.offline_epoch.wrapping_add(1);
                 let result = cache
                     .last_status
@@ -495,6 +513,7 @@ impl GitChanges {
             if cache.retired {
                 return Err(GitError::Unavailable("project scope changed".into()));
             }
+            cache.counts_pending |= with_counts;
             let done = cache
                 .pending
                 .get_or_insert_with(|| watch::channel(None).0)
@@ -757,7 +776,7 @@ async fn refresh_worker(
     let mut changes = state.queued.subscribe();
     loop {
         changes.borrow_and_update();
-        let (directive, pending, manual, admitted_epoch) = {
+        let (directive, pending, manual, counts, admitted_epoch) = {
             let mut cache = state.cache();
             let manual = cache.refresh.manual_pending();
             let directive = cache.refresh.poll(state.elapsed_ms());
@@ -769,7 +788,9 @@ async fn refresh_worker(
                 RefreshDirective::WaitUntil(_) => (None, false),
                 RefreshDirective::RunNow => (cache.pending.take(), manual),
             };
-            (directive, pending, manual, cache.offline_epoch)
+            let counts =
+                directive == RefreshDirective::RunNow && std::mem::take(&mut cache.counts_pending);
+            (directive, pending, manual, counts, cache.offline_epoch)
         };
         match directive {
             RefreshDirective::WaitUntil(deadline) => {
@@ -792,7 +813,9 @@ async fn refresh_worker(
                 };
                 let result = match discarded {
                     Some(result) => result,
-                    None => refresh(&*exec, &projects, &state, !manual, admitted_epoch).await,
+                    None => {
+                        refresh(&*exec, &projects, &state, !manual, counts, admitted_epoch).await
+                    }
                 };
                 if let Some(pending) = pending {
                     pending.send_replace(Some(result));
@@ -816,14 +839,30 @@ async fn refresh(
     projects: &Mutex<ProjectRegistry>,
     state: &ProjectGitState,
     passive: bool,
+    with_counts: bool,
     admitted_epoch: u64,
 ) -> StatusResult {
     let result = async {
         state.check_scope()?;
-        GitHost::inspect(exec, state, passive)
-            .await?
-            .read_status()
+        let git = GitHost::inspect(exec, state, passive).await?;
+        let mut status = git.read_status().await?;
+        if with_counts {
+            // Keep partial results if an optional count reaches the refresh budget.
+            if let Ok(Err(
+                error @ (GitError::ScopeChanged(_)
+                | GitError::NotARepository
+                | GitError::Unreachable(_)
+                | GitError::TimedOut),
+            )) = tokio::time::timeout(
+                Duration::from_millis(GIT_TIMEOUT_MS),
+                git.populate_counts(&mut status),
+            )
             .await
+            {
+                return Err(error);
+            }
+        }
+        Ok(status)
     }
     .await;
     match result {
@@ -1339,7 +1378,7 @@ impl<'a> GitHost<'a> {
 
     async fn check_status_clean_filters(&self, status: &GitStatus) -> Result<(), GitError> {
         let active = &self.repo().active_clean_filters;
-        self.check_status_attributes(status).await?;
+        self.check_status_attributes(status, true).await?;
         if status.truncated && !active.is_disjoint(&self.repo().tracked_filter_names) {
             return Err(clean_filter_status_error());
         }
@@ -1381,7 +1420,11 @@ impl<'a> GitHost<'a> {
         Ok(())
     }
 
-    async fn check_status_attributes(&self, status: &GitStatus) -> Result<(), GitError> {
+    async fn check_status_attributes(
+        &self,
+        status: &GitStatus,
+        ignore_comments: bool,
+    ) -> Result<(), GitError> {
         let unsafe_change = || {
             GitError::Unavailable(
                 "uncommitted or ignored .gitattributes changes Git content conversion".into(),
@@ -1452,7 +1495,7 @@ impl<'a> GitHost<'a> {
                 &status.entries
             };
             for path in batch {
-                self.check_attribute_file(path, entries, true)
+                self.check_attribute_file(path, entries, ignore_comments)
                     .await
                     .map_err(|_| unsafe_change())?;
             }
@@ -1461,47 +1504,59 @@ impl<'a> GitHost<'a> {
     }
 
     async fn uses_active_clean_filter(&self, mut paths: &[&str]) -> Result<bool, GitError> {
-        let active = &self.repo().active_clean_filters;
-        if active.is_empty() || paths.is_empty() {
+        if self.repo().active_clean_filters.is_empty() {
             return Ok(false);
         }
         while !paths.is_empty() {
             let (batch, remaining) = next_batch(paths);
             paths = remaining;
-            let mut input = Vec::new();
-            for path in batch {
-                input.extend_from_slice(path.as_bytes());
-                input.push(0);
-            }
-            let out = self
-                .runner
-                .read_attribute_policy_input(
-                    &["check-attr", "-z", "--stdin", "filter"],
-                    MAX_PINNED_FILE_BYTES,
-                    Some(input),
-                )
-                .await?;
-            if out.code != Some(0) || !out.stderr.is_empty() {
-                return Err(invalid_attributes());
-            }
-            let mut fields = nul_records(&out).ok_or_else(invalid_attributes)?;
-            let mut filtered = false;
-            for path in batch {
-                if fields.next() != Some(path.as_bytes()) || fields.next() != Some(b"filter") {
-                    return Err(invalid_attributes());
-                }
-                let value = std::str::from_utf8(fields.next().ok_or_else(invalid_attributes)?)
-                    .map_err(|_| invalid_attributes())?;
-                filtered |= active.contains(value);
-            }
-            if fields.next().is_some() {
-                return Err(invalid_attributes());
-            }
-            if filtered {
+            if !self.active_clean_filter_batch(batch).await?.is_empty() {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    async fn active_clean_filter_batch<'p>(
+        &self,
+        batch: &[&'p str],
+    ) -> Result<BTreeSet<&'p str>, GitError> {
+        let active = &self.repo().active_clean_filters;
+        if active.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut input = Vec::new();
+        for path in batch {
+            input.extend_from_slice(path.as_bytes());
+            input.push(0);
+        }
+        let out = self
+            .runner
+            .read_attribute_policy_input(
+                &["check-attr", "-z", "--stdin", "filter"],
+                MAX_PINNED_FILE_BYTES,
+                Some(input),
+            )
+            .await?;
+        if out.code != Some(0) || !out.stderr.is_empty() {
+            return Err(invalid_attributes());
+        }
+        let mut fields = nul_records(&out).ok_or_else(invalid_attributes)?;
+        let mut filtered = BTreeSet::new();
+        for path in batch {
+            if fields.next() != Some(path.as_bytes()) || fields.next() != Some(b"filter") {
+                return Err(invalid_attributes());
+            }
+            let value = std::str::from_utf8(fields.next().ok_or_else(invalid_attributes)?)
+                .map_err(|_| invalid_attributes())?;
+            if active.contains(value) {
+                filtered.insert(*path);
+            }
+        }
+        if fields.next().is_some() {
+            return Err(invalid_attributes());
+        }
+        Ok(filtered)
     }
 
     async fn diff(&self, path: &str, scope: DiffScope) -> Result<FileDiff, GitError> {
@@ -2428,7 +2483,7 @@ impl<'a> GitHost<'a> {
         if !staged {
             return Err(GitError::NothingStaged);
         }
-        let (cleaned, result) = self.clean_commit_message(message).await?;
+        let (cleaned, mut result) = self.clean_commit_message(message).await?;
         let sign = self.commit_signing().await?;
         self.check_message_hooks().await?;
         self.project.mark_stale();
@@ -2453,6 +2508,16 @@ impl<'a> GitHost<'a> {
         let expected_oid = self
             .create_commit(before_head.as_deref(), cleaned, sign, &cancel)
             .await?;
+        result.branch = match &target {
+            CommitTarget::Symbolic(reference) => Some(
+                reference
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(reference)
+                    .to_owned(),
+            ),
+            CommitTarget::Detached => None,
+        };
+        result.file_count = self.commit_file_count(&expected_oid).await;
         let attempt = UncertainCommit {
             repo: self.repo().identity.clone(),
             target,
@@ -2461,6 +2526,36 @@ impl<'a> GitHost<'a> {
             result,
         };
         self.publish_commit(attempt, before_head, cancel).await
+    }
+
+    async fn commit_file_count(&self, expected_oid: &str) -> Option<u32> {
+        // Count the immutable commit produced after pre-commit, including an
+        // initial commit. A bounded or unavailable summary cannot undo publication.
+        self.runner
+            .read(
+                &[
+                    "diff-tree",
+                    "--root",
+                    "--no-commit-id",
+                    "-r",
+                    "--name-only",
+                    "-z",
+                    "--find-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    expected_oid,
+                    "--",
+                ],
+                1024 * 1024,
+            )
+            .await
+            .ok()
+            .and_then(|out| {
+                if out.code != Some(0) || out.truncated || !out.stdout.ends_with(&[0]) {
+                    return None;
+                }
+                u32::try_from(nul_records(&out)?.count()).ok()
+            })
     }
 
     async fn clean_commit_message(
@@ -3349,6 +3444,8 @@ fn commit_comment_cutoff(message: &[u8], prefix: &[u8]) -> usize {
 
 fn commit_result(message: &str) -> CommitResult {
     CommitResult {
+        branch: None,
+        file_count: None,
         summary: message
             .trim()
             .lines()
@@ -3863,6 +3960,7 @@ impl GitRunner<'_> {
             info_attributes: policy_pin(&*self.exec, attributes, validate_info_attributes).await?,
             excludes_file: None,
             attributes_file: None,
+            untracked_comparison: false,
             blob_comparison: None,
         };
         self.pins.extend([
@@ -4627,5 +4725,6 @@ fn check_write(output: &ExecOutput) -> Result<(), GitError> {
     Ok(())
 }
 
+mod counts;
 #[cfg(test)]
 mod tests;

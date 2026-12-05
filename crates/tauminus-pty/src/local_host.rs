@@ -457,9 +457,17 @@ async fn run_local(
         && request
             .git_snapshot
             .as_ref()
-            .is_some_and(|policy| policy.blob_comparison.is_some())
+            .is_some_and(|policy| policy.blob_comparison.is_some() || policy.untracked_comparison)
     {
-        let setup = snapshot.comparison_index_request(&mut request)?;
+        let untracked = request
+            .git_snapshot
+            .as_ref()
+            .is_some_and(|s| s.untracked_comparison);
+        let setup = if untracked {
+            snapshot.untracked_index_request(&mut request)?
+        } else {
+            snapshot.comparison_index_request(&mut request)?
+        };
         let output = Box::pin(run_local_process(
             setup,
             deadline,
@@ -476,7 +484,9 @@ async fn run_local(
                 String::from_utf8_lossy(&output.stderr),
             )));
         }
-        git_snapshot::verify_comparison_file(&request)?;
+        if !untracked {
+            git_snapshot::verify_comparison_file(&request)?;
+        }
     }
     let output = run_local_process(request, deadline, cancellation, transaction.as_ref()).await;
     drop(snapshot);
@@ -5190,6 +5200,7 @@ exec git "$@"
             },
             excludes_file: None,
             attributes_file: None,
+            untracked_comparison: false,
             blob_comparison: None,
         }
     }
@@ -6882,6 +6893,151 @@ exec git "$@"
             git.commit(&id, &repo.scope(), "should refuse").await,
             Err(tauminus_app::GitError::OperationInProgress("bisect"))
         );
+    }
+
+    #[tokio::test]
+    async fn local_git_counts_survive_rename_limit_warning() {
+        use tauminus_domain::git_status::RefreshTrigger;
+        let repo = GitTestRepo::new("counts-rename-limit").await;
+        for (path, content) in [
+            ("old-a", "alpha\n"),
+            ("old-b", "beta\n"),
+            ("notes.txt", "notes\n"),
+        ] {
+            std::fs::write(repo.0.join(path), content).unwrap();
+        }
+        repo.git(&["add", "--all"]).await;
+        repo.git(&["commit", "-qm", "baseline"]).await;
+        repo.git(&["rm", "old-a", "old-b"]).await;
+        for (path, content) in [
+            ("new-c", "gamma\n"),
+            ("new-d", "delta\n"),
+            ("notes.txt", "notes\nextra\n"),
+        ] {
+            std::fs::write(repo.0.join(path), content).unwrap();
+        }
+        repo.git(&["add", "--all"]).await;
+        repo.git(&["config", "status.renameLimit", "1"]).await;
+        let git = tauminus_app::GitChanges::new(Arc::new(LocalHost::new()));
+        let snapshot = git
+            .status_with_counts(
+                &tauminus_domain::ProjectId::home(),
+                &repo.scope(),
+                RefreshTrigger::Manual,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot.status.entries.len(), 5);
+        for entry in &snapshot.status.entries {
+            let expected = if entry.path.starts_with("old-") {
+                (0, 1)
+            } else {
+                (1, 0)
+            };
+            assert_eq!(
+                entry.stats.map(|s| (s.additions, s.deletions)),
+                Some(expected),
+                "{}",
+                entry.path
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn local_git_counts_follow_status_rename_policy() {
+        use tauminus_domain::git_status::{GitFileState, RefreshTrigger};
+        let repo = GitTestRepo::new("counts-status-renames").await;
+        let git = tauminus_app::GitChanges::new(Arc::new(LocalHost::new()));
+        let id = tauminus_domain::ProjectId::home();
+        let scope = repo.scope();
+        std::fs::write(repo.0.join("old [one]"), "alpha\nbeta\n").unwrap();
+        std::fs::write(repo.0.join("working source"), "working\n").unwrap();
+        repo.git(&["add", "--all"]).await;
+        repo.git(&["commit", "-qm", "baseline"]).await;
+        repo.git(&["mv", "--", "old [one]", "-new [one]"]).await;
+        std::fs::write(repo.0.join("-new [one]"), "alpha\nbeta\nextra\n").unwrap();
+        std::fs::rename(
+            repo.0.join("working source"),
+            repo.0.join("working [target]"),
+        )
+        .unwrap();
+        repo.git(&["add", "-N", "--", "working [target]"]).await;
+        for (enabled, diff) in [(false, "true"), (true, "false")] {
+            repo.git(&["config", "diff.renames", diff]).await;
+            repo.git(&[
+                "config",
+                "status.renames",
+                if enabled { "true" } else { "false" },
+            ])
+            .await;
+            let snapshot = git
+                .status_with_counts(&id, &scope, RefreshTrigger::Manual, true)
+                .await
+                .unwrap();
+            let row = |path: &str, staged| {
+                snapshot
+                    .status
+                    .entries
+                    .iter()
+                    .find(|e| e.path == path && e.staged == staged)
+                    .unwrap()
+            };
+            let counts = |path, staged| {
+                let stats = row(path, staged).stats.unwrap_or_else(|| {
+                    panic!("missing counts for {path} (staged={staged}, renames={enabled})")
+                });
+                (stats.additions, stats.deletions)
+            };
+            assert_eq!(counts("-new [one]", false), (1, 0));
+            for (old, new, staged, lines) in [
+                ("old [one]", "-new [one]", true, 2),
+                ("working source", "working [target]", false, 1),
+            ] {
+                if enabled {
+                    assert_eq!(row(new, staged).state, GitFileState::Renamed);
+                    assert_eq!(counts(new, staged), (0, 0));
+                } else {
+                    assert_eq!(counts(old, staged), (0, lines));
+                    assert_eq!(counts(new, staged), (lines, 0));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn local_git_counts_keep_safe_neighbors_of_untracked_clean_filters() {
+        use tauminus_domain::git_status::RefreshTrigger;
+        let repo = GitTestRepo::new("counts-filter-neighbors").await;
+        std::fs::write(repo.0.join(".gitattributes"), "*.special filter=blocked\n").unwrap();
+        repo.git(&["add", ".gitattributes"]).await;
+        repo.git(&["commit", "-qm", "attributes"]).await;
+        repo.git(&["config", "filter.blocked.clean", "touch helper-ran; cat"])
+            .await;
+        for path in ["-safe [notes]", "sample.special", "z safe"] {
+            std::fs::write(repo.0.join(path), "one\ntwo\n").unwrap();
+        }
+        let git = tauminus_app::GitChanges::new(Arc::new(LocalHost::new()));
+        let status = git
+            .status_with_counts(
+                &tauminus_domain::ProjectId::home(),
+                &repo.scope(),
+                RefreshTrigger::Manual,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.status.entries.len(), 3);
+        assert!(!repo.0.join("helper-ran").exists());
+        for e in &status.status.entries {
+            let expected = (e.path != "sample.special").then_some((2, 0));
+            assert_eq!(
+                e.stats.map(|s| (s.additions, s.deletions)),
+                expected,
+                "{}",
+                e.path
+            );
+        }
     }
 
     #[tokio::test]

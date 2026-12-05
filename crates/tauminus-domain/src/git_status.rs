@@ -56,6 +56,8 @@ pub struct GitStatusEntry {
     pub state: GitFileState,
     pub staged: bool,
     pub exact_path: bool,
+    /// Verified line counts for this side of the status entry, when requested.
+    pub stats: Option<DiffStats>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -208,6 +210,7 @@ fn push_status(
             orig_path: orig.map(text),
             state,
             staged,
+            stats: None,
             exact_path: std::str::from_utf8(path).is_ok()
                 && orig.is_none_or(|source| std::str::from_utf8(source).is_ok()),
         });
@@ -530,6 +533,34 @@ fn numstat(line: &[u8]) -> Option<(DiffStats, &[u8])> {
         }
     };
     Some((stats, path))
+}
+
+/// Reads a NUL-delimited numstat stream without decoding or quoting filenames.
+/// A rename includes both the old and the new path.
+///
+/// # Errors
+/// Returns an error for an incomplete record or an invalid count.
+pub fn visit_numstat_z(
+    mut bytes: &[u8],
+    mut visit: impl FnMut(&[u8], Option<&[u8]>, DiffStats),
+) -> Result<(), GitParseError> {
+    while !bytes.is_empty() {
+        let (stats, path) = token(&mut bytes)
+            .and_then(numstat)
+            .ok_or(GitParseError::Numstat)?;
+        if path.is_empty() {
+            let mut next_path = || {
+                token(&mut bytes)
+                    .filter(|p| !p.is_empty())
+                    .ok_or(GitParseError::Numstat)
+            };
+            let old = next_path()?;
+            visit(next_path()?, Some(old), stats);
+        } else {
+            visit(path, None, stats);
+        }
+    }
+    Ok(())
 }
 
 /// Parses at most one NUL-terminated numstat record, including a rename pair.

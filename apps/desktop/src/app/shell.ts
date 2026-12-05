@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { filePagerCommand } from "./file-pager.ts";
+import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
 import { loadKeymap } from "@/features/keymap/editing.ts";
@@ -601,6 +602,12 @@ export class AppShell {
         let created: TerminalController | undefined;
         const controller = new TerminalController(options.sessions, {
           suggestions: this.#suggestionsFor(paneId, spec),
+          onCommandEnded: () => {
+            const owner = this.workspace
+              .getSnapshot()
+              .tabs.find((tab) => paneIds(tab.root).includes(paneId));
+            if (owner) notifyGitRefresh(owner.project, "commandEnded");
+          },
           ...(this.hostLinks ? { hostLinks: this.hostLinks } : {}),
           ...(saved && {
             openFresh: () => {

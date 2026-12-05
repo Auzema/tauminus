@@ -1679,6 +1679,8 @@ pub struct GitReadSnapshot {
     pub attributes_file: Option<PathPin>,
     /// Compare one HEAD blob against the worktree using a private index.
     pub blob_comparison: Option<GitBlobComparison>,
+    /// Seed a private index with intent-to-add entries for a bounded numstat comparison.
+    pub untracked_comparison: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1696,6 +1698,19 @@ pub struct GitIndexTransaction {
 }
 
 impl GitReadSnapshot {
+    #[must_use]
+    pub fn untracked_setup(argv: &[String]) -> Option<(usize, usize)> {
+        let command = argv.iter().position(|arg| arg == "-C")? + 2;
+        let separator = argv[command..].iter().position(|arg| arg == "--")? + command;
+        if argv.get(command)? != "diff"
+            || !argv[command..separator].iter().any(|a| a == "--numstat")
+            || separator + 1 == argv.len()
+        {
+            return None;
+        }
+        Some((command, separator))
+    }
+
     /// The argument to replace when the private Git directory is ready.
     #[must_use]
     pub fn git_dir_argument(&self, argv: &[String]) -> Option<usize> {

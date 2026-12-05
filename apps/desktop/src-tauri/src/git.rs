@@ -114,6 +114,8 @@ pub(crate) struct GitStatusEntryView {
     state: GitFileStateSpec,
     staged: bool,
     exact_path: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stats: Option<GitDiffStatsView>,
 }
 
 impl From<GitStatusEntry> for GitStatusEntryView {
@@ -124,6 +126,7 @@ impl From<GitStatusEntry> for GitStatusEntryView {
             state: entry.state.into(),
             staged: entry.staged,
             exact_path: entry.exact_path,
+            stats: entry.stats.map(Into::into),
         }
     }
 }
@@ -292,6 +295,8 @@ impl From<FileDiff> for GitDiffView {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GitCommitView {
     summary: String,
+    branch: Option<String>,
+    file_count: Option<u32>,
 }
 
 #[tauri::command]
@@ -301,9 +306,10 @@ pub(crate) async fn git_status(
     git: State<'_, Arc<GitChanges>>,
     project_id: String,
     trigger: GitRefreshTriggerSpec,
+    with_counts: Option<bool>,
 ) -> Result<GitStatusView, CommandError> {
     let (id, scope) = resolve_project(&projects, &project_id)?;
-    git.status(&id, &scope, trigger.into())
+    git.status_with_counts(&id, &scope, trigger.into(), with_counts.unwrap_or(false))
         .await
         .map(Into::into)
         .map_err(CommandError::from)
@@ -373,6 +379,8 @@ pub(crate) async fn git_commit(
         .map_err(CommandError::from)?;
     Ok(GitCommitView {
         summary: result.summary,
+        branch: result.branch,
+        file_count: result.file_count,
     })
 }
 

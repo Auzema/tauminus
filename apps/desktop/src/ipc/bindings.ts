@@ -782,7 +782,7 @@ export const commands = {
 	fsRename: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_rename", { projectId, from, to, replace })),
 	/**  Copies a regular file inside a project root via staged atomic rename. */
 	fsCopy: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_copy", { projectId, from, to, replace })),
-	gitStatus: (projectId: string, trigger: GitRefreshTriggerSpec) => typedError<GitStatusView, CommandError>(__TAURI_INVOKE("git_status", { projectId, trigger })),
+	gitStatus: (projectId: string, trigger: GitRefreshTriggerSpec, withCounts: boolean | null) => typedError<GitStatusView_Serialize, CommandError>(__TAURI_INVOKE("git_status", { projectId, trigger, withCounts })),
 	gitDiff: (projectId: string, path: string, scope: "head" | "staged" | "unstaged" | null) => typedError<GitDiffView, CommandError>(__TAURI_INVOKE("git_diff", { projectId, path, scope })),
 	gitStage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_stage", { projectId, paths })),
 	gitUnstage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths })),
@@ -1406,6 +1406,8 @@ export type GitBranchView = {
 
 export type GitCommitView = {
 	summary: string,
+	branch: string | null,
+	fileCount: number | null,
 };
 
 export type GitDiffContentView = { kind: "empty" } | { kind: "conflicted" } | { kind: "patch"; hunks: GitDiffHunkView[]; stats: GitDiffStatsView } | { kind: "binary"; stats: GitDiffStatsView } | { kind: "tooLarge"; limitBytes: number; stats: GitDiffStatsView | null };
@@ -1447,18 +1449,40 @@ export type GitFileStateSpec = "modified" | "added" | "deleted" | "renamed" | "u
 
 export type GitRefreshTriggerSpec = "openChanges" | "editorSaved" | "commandEnded" | "agentTurnEnded" | "manual";
 
-export type GitStatusEntryView = {
+export type GitStatusEntryView = GitStatusEntryView_Serialize | GitStatusEntryView_Deserialize;
+
+export type GitStatusEntryView_Deserialize = {
 	path: string,
 	origPath: string | null,
 	state: GitFileStateSpec,
 	staged: boolean,
 	exactPath: boolean,
+	stats: GitDiffStatsView | null,
 };
 
-export type GitStatusView = {
+export type GitStatusEntryView_Serialize = {
+	path: string,
+	origPath: string | null,
+	state: GitFileStateSpec,
+	staged: boolean,
+	exactPath: boolean,
+	stats?: GitDiffStatsView | null,
+};
+
+export type GitStatusView = GitStatusView_Serialize | GitStatusView_Deserialize;
+
+export type GitStatusView_Deserialize = {
 	repoRoot: string,
 	branch: GitBranchView,
-	entries: GitStatusEntryView[],
+	entries: GitStatusEntryView_Deserialize[],
+	truncated: boolean,
+	stale: boolean,
+};
+
+export type GitStatusView_Serialize = {
+	repoRoot: string,
+	branch: GitBranchView,
+	entries: GitStatusEntryView_Serialize[],
 	truncated: boolean,
 	stale: boolean,
 };

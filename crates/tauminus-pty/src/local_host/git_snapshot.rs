@@ -124,7 +124,7 @@ impl GitSnapshotDir {
                 .map_err(setup_failed)?;
             }
         }
-        if policy.blob_comparison.is_none() {
+        if policy.blob_comparison.is_none() && !policy.untracked_comparison {
             copy_index_snapshot(source, &git, remaining).map_err(setup_failed)?;
         }
         git.to_str()
@@ -161,6 +161,39 @@ impl GitSnapshotDir {
 
     pub(super) fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub(super) fn untracked_index_request(
+        &self,
+        request: &mut ExecRequest,
+    ) -> Result<ExecRequest, ExecError> {
+        let (command, separator) =
+            GitReadSnapshot::untracked_setup(&request.argv).ok_or_else(changed)?;
+        // add -N writes the empty blob. Both the object and index must stay private.
+        let objects = self.0.join("count-objects");
+        fs::create_dir(&objects).map_err(setup_failed)?;
+        fs::create_dir(objects.join("info")).map_err(setup_failed)?;
+        write_readonly(&objects.join("info/alternates"), b"../common/objects\n")?;
+        for (name, value) in [
+            ("GIT_INDEX_FILE", self.0.join("count-index")),
+            ("GIT_OBJECT_DIRECTORY", objects),
+        ] {
+            request.env_remove.retain(|var| var != name);
+            request.env.retain(|(var, _)| var != name);
+            request
+                .env
+                .push((name.into(), value.to_str().ok_or_else(changed)?.into()));
+        }
+        let mut setup = ExecRequest::new(request.argv[..command].to_vec());
+        setup
+            .argv
+            .extend(["add", "-N", "-f", "--"].map(str::to_owned));
+        setup.argv.extend_from_slice(&request.argv[separator + 1..]);
+        setup.env.clone_from(&request.env);
+        setup.env_remove.clone_from(&request.env_remove);
+        setup.pins.clone_from(&request.pins);
+        setup.max_stderr = request.max_stderr;
+        Ok(setup)
     }
 
     pub(super) fn comparison_index_request(

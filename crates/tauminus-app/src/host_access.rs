@@ -2065,8 +2065,13 @@ pub(crate) fn remote_command(request: &ExecRequest) -> Result<String, ExecError>
         .git_snapshot
         .as_ref()
         .is_some_and(|policy| policy.blob_comparison.is_some());
+    let untracked = request
+        .git_snapshot
+        .as_ref()
+        .is_some_and(|policy| policy.untracked_comparison);
     for name in &request.env_remove {
-        if (scrub_git_config && name == "GIT_CONFIG*")
+        if (untracked && matches!(name.as_str(), "GIT_INDEX_FILE" | "GIT_OBJECT_DIRECTORY"))
+            || (scrub_git_config && name == "GIT_CONFIG*")
             || ((request.git_index_transaction.is_some() || comparison) && name == "GIT_INDEX_FILE")
         {
             continue;
@@ -2075,7 +2080,9 @@ pub(crate) fn remote_command(request: &ExecRequest) -> Result<String, ExecError>
         words.push(name.trim_end_matches('*').to_owned());
     }
     for (name, value) in &request.env {
-        if !comparison || name != "GIT_INDEX_FILE" {
+        if !(comparison && name == "GIT_INDEX_FILE"
+            || untracked && matches!(name.as_str(), "GIT_INDEX_FILE" | "GIT_OBJECT_DIRECTORY"))
+        {
             words.push(format!("{name}={value}"));
         }
     }
@@ -2461,7 +2468,7 @@ fn append_remote_snapshot(
         r#"for name in packed-refs shallow info/exclude; do snapshot_file "$cdpath/$name" "$sc/$name"; done; "#,
         r#"for name in gitdir MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD BISECT_LOG; do snapshot_file "$gd/$name" "$sg/$name"; done; "#,
     ));
-    if policy.blob_comparison.is_none() {
+    if policy.blob_comparison.is_none() && !policy.untracked_comparison {
         script.push_str(concat!(
             r#"snapshot_file "$gd/index" "$sg/index"; "#,
             r#"for entry in "$gd"/sharedindex.*; do snapshot_file "$entry" "$sg/${entry##*/}"; done; "#,
@@ -2486,26 +2493,58 @@ fn append_remote_snapshot(
         script,
         r#"index=0; for word do if test "$index" = "{replacement_index}"; then word=$sg; fi; {replacements}shift; set -- "$@" "$word"; index=$((index + 1)); done; "#
     );
+    if policy.untracked_comparison {
+        append_untracked_comparison(script, request, env_count)?;
+    }
     if let Some(command) = comparison {
-        let prefix = env_count + command;
-        let _ = write!(
-            script,
-            concat!(
-                r#"export GIT_INDEX_FILE="$sn/cmp-idx"; "#,
-                r#"seed_index() {{ n={prefix}; for arg do if test "$n" = 0; then break; fi; "#,
-                r#"shift; set -- "$@" "$arg"; n=$((n - 1)); done; shift "$(($# - {prefix}))"; "#,
-                r#"printf '%s\000' "$record" | "$@" update-index -z --index-info >/dev/null; }}; "#,
-                r#"seed_index "$@" || exit 125; "#,
-                r#"p=$operand; parent=${{p%/*}}; test -n "$parent" || parent=/; "#,
-                r#"while test ! -e "$parent" && ! test -L "$parent"; do parent=${{parent%/*}}; test -n "$parent" || parent=/; done; "#,
-                r#"(cd -P -- "$parent" && test "$(pwd -P)" = "$parent") && "#,
-                r#"{{ {{ {absent}; }} || {{ test -f "$p" && ! test -L "$p"; }}; }} || scope_changed; "#,
-            ),
-            prefix = prefix,
-            absent = REMOTE_PATH_ABSENT,
-        );
+        append_blob_comparison(script, env_count, command);
     }
     Ok(())
+}
+
+fn append_untracked_comparison(
+    script: &mut String,
+    request: &ExecRequest,
+    env_count: usize,
+) -> Result<(), ExecError> {
+    use std::fmt::Write as _;
+    let (command, separator) =
+        crate::ports::GitReadSnapshot::untracked_setup(&request.argv).ok_or_else(pin_changed)?;
+    let prefix = env_count + command;
+    let operands = env_count + separator + 1;
+    let _ = write!(
+        script,
+        concat!(
+            r#"export GIT_INDEX_FILE="$sn/count-index" GIT_OBJECT_DIRECTORY="$sn/count-objects"; "#,
+            r#"mkdir -p "$GIT_OBJECT_DIRECTORY/info" && printf '%s\n' '../common/objects' >"$GIT_OBJECT_DIRECTORY/info/alternates" || exit 125; "#,
+            r#"seed_untracked() {{ i=0; for arg do shift; if test "$i" -lt {prefix} || test "$i" -ge {operands}; then set -- "$@" "$arg"; fi; "#,
+            r#"i=$((i+1)); if test "$i" = {prefix}; then set -- "$@" add -N -f --; fi; done; "$@" 3<&-; }}; seed_untracked "$@" || exit 125; "#
+        ),
+        prefix = prefix,
+        operands = operands
+    );
+    Ok(())
+}
+
+fn append_blob_comparison(script: &mut String, env_count: usize, command: usize) {
+    use std::fmt::Write as _;
+    let prefix = env_count + command;
+    let _ = write!(
+        script,
+        concat!(
+            r#"export GIT_INDEX_FILE="$sn/cmp-idx"; "#,
+            r#"seed_index() {{ n={prefix}; for arg do if test "$n" = 0; then break; fi; "#,
+            r#"shift; set -- "$@" "$arg"; n=$((n - 1)); done; shift "$(($# - {prefix}))"; "#,
+            r#"printf '%s\000' "$record" | "$@" update-index -z --index-info >/dev/null; }}; "#,
+            r#"seed_index "$@" || exit 125; "#,
+            r#"p=$operand; parent=${{p%/*}}; test -n "$parent" || parent=/; "#,
+            r#"while test ! -e "$parent" && ! test -L "$parent"; do parent=${{parent%/*}}; test -n "$parent" || parent=/; done; "#,
+            r#"(cd -P -- "$parent" && test "$(pwd -P)" = "$parent") && "#,
+            r#"{{ {{ {absent}; }} || {{ test -f "$p" && ! test -L "$p"; }}; }} || scope_changed; "#,
+        ),
+        prefix = prefix,
+        absent = REMOTE_PATH_ABSENT,
+    );
 }
 
 fn append_git_file_copy(script: &mut String) {
