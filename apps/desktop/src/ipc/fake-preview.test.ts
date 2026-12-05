@@ -119,7 +119,11 @@ describe("the fake preview", () => {
     }
     expect(client.views()[0]?.path).toBe("/c");
     expect(events).toHaveLength(outside.length);
-    expect(events[0]).toEqual({ kind: "blocked", url: "http://internal.example/" });
+    expect(events[0]).toEqual({
+      kind: "blocked",
+      url: "http://internal.example/",
+      suppressed: 0,
+    });
   });
 
   it("reports each failure class to its tab", async () => {
@@ -216,5 +220,177 @@ describe("reportUrl", () => {
     expect(new TextEncoder().encode(shown).length).toBeLessThanOrEqual(200);
     expect(shown.includes(rlo)).toBe(false);
     expect(shown.includes(nul)).toBe(false);
+  });
+
+  it("is reported without an @, a query or a fragment, or not at all", () => {
+    const table: [string, string][] = [
+      ["  https://u:p@h/", "[omitted]"],
+      ["\u0009https://u:p@h/", "[omitted]"],
+      ["\u000ahttps://u:p@h/", "[omitted]"],
+      ["\u0000https://u:p@h/", "[omitted]"],
+      ["\u0001\u001f https://u:p@h/", "[omitted]"],
+      ["\u000d\u000a\u0009 https://u:p@h/", "[omitted]"],
+      ["https://u:p@h/  \u000a", "[omitted]"],
+      ["https://u:p@h/\u0009", "[omitted]"],
+      ["ht\u0009tps://u:p@h/", "[omitted]"],
+      ["https://us\u000aer:pw@h/", "[omitted]"],
+      ["https://u:p\u000d@h/", "[omitted]"],
+      ["https://u:p@h\u0009/x?t=1#f", "[omitted]"],
+      ["ht\u0000tps://u:p@h/", "[omitted]"],
+      ["ht tps://u:p@h/", "[omitted]"],
+      ["(https://u:p@h/", "[omitted]"],
+      ["1http://u:p@h/", "[omitted]"],
+      ["foo@bar", "[omitted]"],
+      ["/a@b", "[omitted]"],
+      ["user:pw@host/x", "[omitted]"],
+      [" user:pw@host/x", "[omitted]"],
+      ["https:u:p@h/x", "[omitted]"],
+      ["https:/u:p@h/x", "[omitted]"],
+      ["https:\\\\u:p@h/x", "[omitted]"],
+      ["https:////u:p@h/x", "[omitted]"],
+      ["https:/ /u:p@h", "[omitted]"],
+      ["\\\\u:p@h/x", "[omitted]"],
+      ["/\\u:p@h/x", "[omitted]"],
+      ["//u:p@h/x", "[omitted]"],
+      ["x-app://user:some\\password@outside.test/x", "[omitted]"],
+      ["x-app://user:some\\password@outside.test/x?t=1", "[omitted]"],
+      ["x-app:\\\\user:pw@outside.test/x", "[omitted]"],
+      ["http://host/p@q", "[omitted]"],
+      ["http://host?u=a@b", "[omitted]"],
+      ["http://host#a@b", "[omitted]"],
+      ["http://a@b@c@host/p", "[omitted]"],
+      ["https://u@h", "[omitted]"],
+      [" http://h:80/p?q ", "http://h:80/p"],
+      [" http://h:80/p?q#f", "http://h:80/p"],
+      ["https://evil.test/x?token=s3cret#f", "https://evil.test/x"],
+      ["http://localhost:3000/a/b?token=s3cret#frag", "http://localhost:3000/a/b"],
+      ["http://x/?a=1", "http://x/"],
+      ["http://x#frag", "http://x"],
+      ["about:blank", "about:blank"],
+      ["data:text/html,hello", "data:text/html,hello"],
+      ["file:///etc/passwd", "file:///etc/passwd"],
+      ["tauri://localhost/", "tauri://localhost/"],
+      ["http://[::1]:3000/x", "http://[::1]:3000/x"],
+      ["http://a%40b/p", "http://a%40b/p"],
+      ["https://user:pw%40host/", "https://user:pw%40host/"],
+      ["http://a\uff20b/p", "http://a\uff20b/p"],
+      [
+        "x-app://user:some\\password\uff20outside.test/x",
+        "x-app://user:some\\password\uff20outside.test/x",
+      ],
+      ["just/a/path?q=1", "just/a/path"],
+      ["host.test:80/x", "host.test:80/x"],
+      ["/just/a/path?q=1", "/just/a/path"],
+      ["   ", ""],
+      ["", ""],
+      ["http://good\\evil/p", "http://good\\evil/p"],
+    ];
+    for (const [url, shown] of table) expect(reportUrl(url)).toBe(shown);
+  });
+
+  it("hides nothing because of a backslash before the @", () => {
+    for (const url of [
+      "x-app://user:some\\password@outside.test/x",
+      "x-app://user:some\\\\password@outside.test/x?t=1#f",
+      "https://good\\@evil/p",
+      "a:\\b\\c\\@d",
+    ]) {
+      expect(reportUrl(url)).toBe("[omitted]");
+    }
+  });
+
+  it("omits the whole text for a userinfo of any length", () => {
+    for (const len of [1, 150, 198, 199, 200, 201, 202, 250, 1000, 8000, 8189, 8190, 9000]) {
+      const secret = "Q9".repeat(len).slice(0, len);
+      for (const url of [
+        `http://${secret}@host.test:8080/p/a-t-h?x=1#f`,
+        `${secret}@host`,
+        `http://host/${secret}@`,
+      ]) {
+        expect(reportUrl(url)).toBe("[omitted]");
+      }
+    }
+  });
+
+  it("cuts a long URL without an @ at the limit and omits a huge one", () => {
+    const url = `http://h/${"p".repeat(8192 - "http://h/".length)}`;
+    expect(url.length).toBe(8192);
+    expect(reportUrl(url)).toBe(url.slice(0, 200));
+    expect(reportUrl(`${url}p`)).toBe("[omitted]");
+    const blob = "a".repeat(1 << 20);
+    for (const huge of [
+      `http://${blob}`,
+      `http://u:p@${blob}`,
+      `${" ".repeat(1 << 20)}http://h/`,
+      blob,
+    ]) {
+      expect(reportUrl(huge)).toBe("[omitted]");
+    }
+    for (const ch of ["é", "€", "😀"]) {
+      for (let pad = 0; pad < 4; pad++) {
+        const shown = reportUrl(`http://h/${"p".repeat(190 + pad)}${ch.repeat(40)}`);
+        expect(new TextEncoder().encode(shown).length).toBeLessThanOrEqual(200);
+        expect(shown).not.toContain("\uFFFD");
+        expect(shown.startsWith("http://h/ppp")).toBe(true);
+      }
+    }
+    expect(reportUrl(`http://x/${"p".repeat(300)}?secret=1`)).toBe(`http://x/${"p".repeat(191)}`);
+  });
+
+  it("never lets a piece of a secret before an @ through", () => {
+    let seed = 0x2545f491;
+    const below = (n: number) => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) % n;
+    };
+    const alphabet = "QXZ0189WKJV";
+    const leads = [
+      "",
+      " ",
+      "\t",
+      "\n",
+      "\r\n",
+      "\u0000",
+      "\u0001\u001f ",
+      "  \t\n ",
+      "\u000b\u000c",
+    ];
+    const schemes = ["http", "https", "x-app", "a", "custom+scheme.v1", "file", ""];
+    const glues = ["://", ":", ":/", ":\\", ":\\\\", ":////", "//", "\\\\", ""];
+    const sprinkle = (text: string) => {
+      let out = "";
+      for (const ch of text) {
+        if (below(7) === 0) out += ["\t", "\n", "\r"][below(3)] ?? "";
+        out += ch;
+      }
+      return out;
+    };
+    for (let i = 0; i < 1500; i++) {
+      const len = [1, 4, 5, 50, 195, 199, 200, 201, 300][below(9)] ?? 1;
+      let secret = "";
+      for (let k = 0; k < len; k++) secret += alphabet[below(alphabet.length)];
+      const inner = sprinkle(secret);
+      const lead = leads[below(leads.length)] ?? "";
+      const scheme = sprinkle(schemes[below(schemes.length)] ?? "");
+      const glue = glues[below(glues.length)] ?? "";
+      const trail = ["", " ", "\n", "\t \r", "/x", "/x?q=1#f"][below(6)] ?? "";
+      const host = "h".repeat([1, 20, 190][below(3)] ?? 1);
+      const urls = [
+        `${lead}${scheme}${glue}${inner}@${host}${trail}`,
+        `${lead}${scheme}${glue}${inner}:${inner}@${host}${trail}`,
+        `${lead}${scheme}${glue}u\\${inner}@${host}${trail}`,
+        `${lead}${scheme}${glue}${host}/${inner}@${host}${trail}`,
+        `${lead}${scheme}${glue}${host}?${inner}@${host}${trail}`,
+      ];
+      const shown = reportUrl(urls[below(urls.length)] ?? "");
+      expect(new TextEncoder().encode(shown).length).toBeLessThanOrEqual(200);
+      let leaked = "";
+      for (let at = 0; at + 4 <= secret.length && !leaked; at++) {
+        if (shown.includes(secret.slice(at, at + 4))) leaked = secret.slice(at, at + 4);
+      }
+      expect(leaked).toBe("");
+    }
   });
 });

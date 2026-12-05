@@ -83,6 +83,142 @@ fn another_host_is_421_and_the_refused_value_is_kept_clean() {
 }
 
 #[test]
+fn a_host_that_only_looks_like_the_previews_is_421() {
+    // The match is exact apart from case and optional whitespace. An
+    // address that resolves to 127.0.0.1 some other way is another Host.
+    for host in [
+        "127.0.0.1.:41000",
+        "127.0.0.1:041000",
+        "127.0.0.1:41000:1",
+        "127.0.0.1:41000,evil.test",
+        "127.0.0.1:41000 evil.test",
+        "127.0.0.1:",
+        "127.1:41000",
+        "0x7f.0.0.1:41000",
+        "0177.0.0.1:41000",
+        "2130706433:41000",
+        "[::ffff:127.0.0.1]:41000",
+        "[::1]:41000",
+        "[0:0:0:0:0:0:0:1]:41000",
+        "localhost.:41000",
+        "LOCALHOST:41000",
+        "a@127.0.0.1:41000",
+        "127.0.0.1:41000/",
+        "",
+    ] {
+        let r = refusal(&get(host), policy());
+        assert_eq!(
+            (r.class, r.status),
+            (RefusalClass::Host, Some(421)),
+            "{host:?}"
+        );
+    }
+    // The header name matches in any case, and a repeat is 400 whatever
+    // the second value names.
+    let lower = format!("GET / HTTP/1.1\r\nhOsT: 127.0.0.1:{PORT}\r\n\r\n");
+    passes(lower.as_bytes(), policy());
+    let mixed =
+        format!("GET / HTTP/1.1\r\nhost: 127.0.0.1:{PORT}\r\nHOST: 127.0.0.1:{PORT}\r\n\r\n");
+    assert_eq!(status(mixed.as_bytes()), Some(400));
+    let split = format!("GET / HTTP/1.1\r\nHost: evil.test\r\nHost: 127.0.0.1:{PORT}\r\n\r\n");
+    assert_eq!(status(split.as_bytes()), Some(400));
+}
+
+/// Every spelling of `folded` with each `-` kept or turned into `_`, in
+/// lower, upper and title case.
+fn spellings(folded: &str) -> Vec<String> {
+    let dashes: Vec<usize> = folded.match_indices('-').map(|(i, _)| i).collect();
+    let mut out = Vec::new();
+    for mask in 0..(1_u32 << dashes.len()) {
+        let mut name: Vec<char> = folded.chars().collect();
+        for (bit, at) in dashes.iter().enumerate() {
+            if mask >> bit & 1 == 1 {
+                name[*at] = '_';
+            }
+        }
+        let lower: String = name.iter().collect();
+        let mut titled = String::new();
+        for c in lower.chars() {
+            if titled.is_empty() || titled.ends_with(['-', '_']) {
+                titled.push(c.to_ascii_uppercase());
+            } else {
+                titled.push(c);
+            }
+        }
+        out.extend([lower.clone(), lower.to_ascii_uppercase(), titled]);
+    }
+    out
+}
+
+#[test]
+fn every_spelling_of_an_override_header_is_one_header() {
+    for want in OVERRIDE_HEADERS {
+        let want = std::str::from_utf8(want).unwrap();
+        let all = spellings(want);
+        assert!(all.len() >= 3, "{want}");
+        for name in &all {
+            // A prod host refuses the read that carries it, with writes
+            // allowed it passes, and the fold names it an override.
+            let head = request("GET", &format!("{name}: DELETE\r\n"));
+            let r = refusal(&head, prod());
+            assert_eq!(
+                (r.class, r.status),
+                (RefusalClass::ReadOnly, Some(405)),
+                "{name}"
+            );
+            passes(&head, policy());
+            assert_eq!(classify(name.as_bytes()), Some(Known::Override), "{name}");
+        }
+    }
+    // The framing names fold the same way: the hyphen spelling is read, and
+    // every underscore spelling is refused.
+    for (want, known) in KNOWN {
+        let want = std::str::from_utf8(want).unwrap();
+        for name in spellings(want) {
+            assert_eq!(classify(name.as_bytes()), Some(known), "{name}");
+            let head = request("GET", &format!("{name}: 1\r\n"));
+            if name.contains('_') {
+                let r = refusal(&head, policy());
+                assert_eq!(
+                    (r.class, r.status),
+                    (RefusalClass::Syntax, Some(400)),
+                    "{name}"
+                );
+            }
+        }
+    }
+    assert_eq!(classify(b"x-http-methods"), None);
+    assert_eq!(classify(b"X_Request_Id"), None);
+}
+
+#[test]
+fn an_underscore_spelling_of_a_watched_header_is_refused() {
+    // CGI and Rack style parsers read `Content_Length` as `Content-Length`.
+    // This check does not, so the head would be framed two ways.
+    for name in [
+        "Content_Length",
+        "content_length",
+        "Transfer_Encoding",
+        "TRANSFER_ENCODING",
+        "Sec_Fetch_Site",
+    ] {
+        let head = request("POST", &format!("{name}: 4\r\n"));
+        let r = refusal(&head, policy());
+        assert_eq!(
+            (r.class, r.status),
+            (RefusalClass::Syntax, Some(400)),
+            "{name}"
+        );
+    }
+    let smuggle = format!(
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nContent_Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n"
+    );
+    assert_eq!(status(smuggle.as_bytes()), Some(400));
+    // Other names with an underscore are the page's own business.
+    passes(&request("GET", "X_Request_Id: 7\r\n"), policy());
+}
+
+#[test]
 fn a_missing_or_repeated_host_is_400() {
     assert_eq!(status(b"GET / HTTP/1.1\r\nAccept: */*\r\n\r\n"), Some(400));
     let two = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nHost: 127.0.0.1:{PORT}\r\n\r\n");
@@ -666,6 +802,249 @@ fn a_reported_url_is_clean_and_short() {
     assert!(!shown.contains('\u{202e}') && !shown.contains('\0'));
 }
 
+/// The one rule: no `@` and the text up to its first `?` or `#`, cut; any
+/// `@` and nothing. The same table runs against the fake client.
+#[test]
+fn a_url_is_reported_without_an_at_sign_or_query_or_fragment_or_not_at_all() {
+    for (url, shown) in [
+        ("  https://u:p@h/", "[omitted]"),
+        ("\u{9}https://u:p@h/", "[omitted]"),
+        ("\u{a}https://u:p@h/", "[omitted]"),
+        ("\u{0}https://u:p@h/", "[omitted]"),
+        ("\u{1}\u{1f} https://u:p@h/", "[omitted]"),
+        ("\u{d}\u{a}\u{9} https://u:p@h/", "[omitted]"),
+        ("https://u:p@h/  \u{a}", "[omitted]"),
+        ("https://u:p@h/\u{9}", "[omitted]"),
+        ("ht\u{9}tps://u:p@h/", "[omitted]"),
+        ("https://us\u{a}er:pw@h/", "[omitted]"),
+        ("https://u:p\u{d}@h/", "[omitted]"),
+        ("https://u:p@h\u{9}/x?t=1#f", "[omitted]"),
+        ("ht\u{0}tps://u:p@h/", "[omitted]"),
+        ("ht tps://u:p@h/", "[omitted]"),
+        ("(https://u:p@h/", "[omitted]"),
+        ("1http://u:p@h/", "[omitted]"),
+        ("foo@bar", "[omitted]"),
+        ("/a@b", "[omitted]"),
+        ("user:pw@host/x", "[omitted]"),
+        (" user:pw@host/x", "[omitted]"),
+        ("https:u:p@h/x", "[omitted]"),
+        ("https:/u:p@h/x", "[omitted]"),
+        ("https:\\\\u:p@h/x", "[omitted]"),
+        ("https:////u:p@h/x", "[omitted]"),
+        ("https:/ /u:p@h", "[omitted]"),
+        ("\\\\u:p@h/x", "[omitted]"),
+        ("/\\u:p@h/x", "[omitted]"),
+        ("//u:p@h/x", "[omitted]"),
+        ("x-app://user:some\\password@outside.test/x", "[omitted]"),
+        (
+            "x-app://user:some\\password@outside.test/x?t=1",
+            "[omitted]",
+        ),
+        ("x-app:\\\\user:pw@outside.test/x", "[omitted]"),
+        ("http://host/p@q", "[omitted]"),
+        ("http://host?u=a@b", "[omitted]"),
+        ("http://host#a@b", "[omitted]"),
+        ("http://a@b@c@host/p", "[omitted]"),
+        ("https://u@h", "[omitted]"),
+        (" http://h:80/p?q ", "http://h:80/p"),
+        (" http://h:80/p?q#f", "http://h:80/p"),
+        ("https://evil.test/x?token=s3cret#f", "https://evil.test/x"),
+        (
+            "http://localhost:3000/a/b?token=s3cret#frag",
+            "http://localhost:3000/a/b",
+        ),
+        ("http://x/?a=1", "http://x/"),
+        ("http://x#frag", "http://x"),
+        ("about:blank", "about:blank"),
+        ("data:text/html,hello", "data:text/html,hello"),
+        ("file:///etc/passwd", "file:///etc/passwd"),
+        ("tauri://localhost/", "tauri://localhost/"),
+        ("http://[::1]:3000/x", "http://[::1]:3000/x"),
+        ("http://a%40b/p", "http://a%40b/p"),
+        ("https://user:pw%40host/", "https://user:pw%40host/"),
+        ("http://a\u{ff20}b/p", "http://a\u{ff20}b/p"),
+        (
+            "x-app://user:some\\password\u{ff20}outside.test/x",
+            "x-app://user:some\\password\u{ff20}outside.test/x",
+        ),
+        ("just/a/path?q=1", "just/a/path"),
+        ("host.test:80/x", "host.test:80/x"),
+        ("/just/a/path?q=1", "/just/a/path"),
+        ("   ", ""),
+        ("", ""),
+        ("http://good\\evil/p", "http://good\\evil/p"),
+    ] {
+        assert_eq!(report_url(url), shown, "{url:?}");
+    }
+}
+
+#[test]
+fn a_backslash_before_an_at_sign_hides_nothing() {
+    // A non-special scheme can hold a backslash in its userinfo, so the
+    // rule cannot stop at one: any `@` omits the whole text.
+    for url in [
+        r"x-app://user:some\password@outside.test/x",
+        r"x-app://user:some\\password@outside.test/x?t=1#f",
+        r"https://good\@evil/p",
+        r"a:\b\c\@d",
+    ] {
+        assert_eq!(report_url(url), "[omitted]", "{url}");
+    }
+}
+
+#[test]
+fn a_userinfo_of_any_length_omits_the_whole_text() {
+    for len in [
+        1, 150, 198, 199, 200, 201, 202, 250, 1000, 8000, 8189, 8190, 9000,
+    ] {
+        let secret = "Q9".repeat(len).chars().take(len).collect::<String>();
+        for url in [
+            format!("http://{secret}@host.test:8080/p/a-t-h?x=1#f"),
+            format!("{secret}@host"),
+            format!("http://host/{secret}@"),
+        ] {
+            assert_eq!(report_url(&url), "[omitted]", "{len}");
+        }
+    }
+}
+
+#[test]
+fn a_long_url_without_an_at_sign_is_cut_at_the_limit_and_a_huge_one_is_omitted() {
+    let started = std::time::Instant::now();
+    // Exactly the budget is looked at and cut; one byte more is omitted.
+    let url = format!("http://h/{}", "p".repeat(MAX_SCAN - "http://h/".len()));
+    assert_eq!(url.len(), MAX_SCAN);
+    assert_eq!(report_url(&url), cut(&url, MAX_REPORTED));
+    assert_eq!(report_url(&format!("{url}p")), "[omitted]");
+    // 1 MiB, with and without an `@`, and a short text behind blanks.
+    let blob = "a".repeat(1 << 20);
+    for huge in [
+        format!("http://{blob}"),
+        format!("http://u:p@{blob}"),
+        " ".repeat(1 << 20) + "http://h/",
+        blob,
+    ] {
+        assert_eq!(report_url(&huge), "[omitted]");
+    }
+    // The 200 byte mark falls inside a 2, 3 and 4 byte char.
+    for ch in ["é", "€", "😀"] {
+        for pad in 0..4 {
+            let url = format!("http://h/{}{}", "p".repeat(190 + pad), ch.repeat(40));
+            let shown = report_url(&url);
+            assert!(
+                shown.len() <= MAX_REPORTED && url.starts_with(&shown),
+                "{ch} {pad}"
+            );
+            assert!(shown.starts_with("http://h/ppp"));
+        }
+    }
+    // A query that starts after the cut is never shown either.
+    let late = format!("http://x/{}?secret=1", "p".repeat(300));
+    assert_eq!(report_url(&late), format!("http://x/{}", "p".repeat(191)));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+/// xorshift64 for the generated inputs, so a failure replays from its seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % u64::try_from(n).unwrap()).unwrap()
+    }
+}
+
+/// `text` with a tab, newline or carriage return put in front of some of its
+/// characters: the whitespace the engine's parser removes.
+fn sprinkle(text: &str, dice: &mut Dice) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if dice.below(7) == 0 {
+            out.push(['\t', '\n', '\r'][dice.below(3)]);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[test]
+fn no_four_character_piece_of_a_secret_before_an_at_sign_reaches_the_report() {
+    // The secret is drawn from an alphabet nothing else in the URL uses and
+    // sits anywhere before an `@`: after any scheme, slash run or backslash
+    // run, inside a path, with blanks and controls before it and tabs,
+    // newlines and carriage returns inside it.
+    const SECRET: &[u8] = b"QXZ0189WKJV";
+    const LEADS: [&str; 9] = [
+        "",
+        " ",
+        "\t",
+        "\n",
+        "\r\n",
+        "\u{0}",
+        "\u{1}\u{1f} ",
+        "  \t\n ",
+        "\u{b}\u{c}",
+    ];
+    const SCHEMES: [&str; 7] = [
+        "http",
+        "https",
+        "x-app",
+        "a",
+        "custom+scheme.v1",
+        "file",
+        "",
+    ];
+    const GLUE: [&str; 9] = ["://", ":", ":/", ":\\", ":\\\\", ":////", "//", "\\\\", ""];
+    let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+    for case in 0..6000 {
+        let len = [1, 4, 5, 50, 195, 199, 200, 201, 300][dice.below(9)];
+        let secret: String = (0..len)
+            .map(|_| char::from(SECRET[dice.below(SECRET.len())]))
+            .collect();
+        let inner = sprinkle(&secret, &mut dice);
+        let (lead, scheme, glue) = (
+            LEADS[dice.below(LEADS.len())],
+            sprinkle(SCHEMES[dice.below(SCHEMES.len())], &mut dice),
+            GLUE[dice.below(GLUE.len())],
+        );
+        let trail = ["", " ", "\n", "\t \r", "/x", "/x?q=1#f"][dice.below(6)];
+        let host = "h".repeat([1, 20, 190][dice.below(3)]);
+        let url = match dice.below(5) {
+            0 => format!("{lead}{scheme}{glue}{inner}@{host}{trail}"),
+            1 => format!("{lead}{scheme}{glue}{inner}:{inner}@{host}{trail}"),
+            2 => format!("{lead}{scheme}{glue}u\\{inner}@{host}{trail}"),
+            3 => format!("{lead}{scheme}{glue}{host}/{inner}@{host}{trail}"),
+            _ => format!("{lead}{scheme}{glue}{host}?{inner}@{host}{trail}"),
+        };
+        let shown = report_url(&url);
+        assert!(shown.len() <= MAX_REPORTED, "case {case}");
+        for at in 0..secret.len().saturating_sub(3) {
+            assert!(
+                !shown.contains(&secret[at..at + 4]),
+                "case {case}: {url:?} gave {shown:?}"
+            );
+        }
+        // And with no `@`, the output is the normalized text before its
+        // first `?` or `#`, cut.
+        let plain = format!("{lead}{scheme}{glue}{host}{trail}");
+        let normalized: String = plain
+            .trim_matches(|c: char| c <= ' ')
+            .chars()
+            .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+            .collect();
+        let before = normalized
+            .find(['?', '#'])
+            .map_or(&normalized[..], |i| &normalized[..i]);
+        let expected: String = cut(before, MAX_REPORTED)
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        assert_eq!(report_url(&plain), expected, "case {case}: {plain:?}");
+    }
+}
+
 #[test]
 fn only_this_origins_own_requests_and_address_bar_loads_pass() {
     for site in ["same-site", "cross-site", "Same-Site"] {
@@ -716,6 +1095,8 @@ fn a_prod_host_refuses_a_read_that_carries_a_write() {
         "X-HTTP-Method-Override",
         "x-method-override",
         "X-Http-Method",
+        "X_HTTP_Method_Override",
+        "x_method_override",
     ] {
         refused(request("GET", &format!("{name}: DELETE\r\n")));
     }
@@ -780,4 +1161,117 @@ fn a_prod_host_reads_query_keys_as_a_framework_would_and_fails_closed() {
     }
     // With writes allowed none of it is refused.
     passes(&read("%5Fmethod=DELETE"), policy());
+}
+
+/// A chunked request with `trailers` after the last chunk, then a second
+/// request that must still be judged.
+fn with_trailers(trailers: &[u8]) -> Vec<u8> {
+    let mut all = request("POST", "Transfer-Encoding: chunked\r\n");
+    all.extend_from_slice(b"3\r\nabc\r\n0\r\n");
+    all.extend_from_slice(trailers);
+    all.extend(get(&format!("127.0.0.1:{PORT}")));
+    all
+}
+
+/// Whether a gate is still open after some input, or why it closed.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    Open,
+    Closed(Option<RefusalClass>),
+}
+
+/// What a gate did with `pieces`: the bytes it sent and whether it closed.
+fn outcome(pieces: &[&[u8]]) -> (Vec<u8>, Ended) {
+    let mut gate = HeadGate::new(policy());
+    let mut out = Vec::new();
+    for piece in pieces {
+        let fed = gate.feed(piece);
+        out.extend(sent(piece, &fed));
+        if let Some(stop) = fed.stop {
+            return (out, Ended::Closed(stop.class));
+        }
+    }
+    (out, Ended::Open)
+}
+
+#[test]
+fn trailers_split_at_every_byte_give_the_outcome_of_one_feed() {
+    let streams: Vec<Vec<u8>> = vec![
+        with_trailers(b"\r\n"),
+        with_trailers(b"X-Sum: abc\r\n\r\n"),
+        with_trailers(b"X-A: 1\r\nX-B: 2\r\n\r\n"),
+        // Refused ones: a bare LF, a control byte, a lone CR, a framing name.
+        with_trailers(b"X-A: 1\nX-B: 2\r\n\r\n"),
+        with_trailers(b"X-A: a\x01b\r\n\r\n"),
+        with_trailers(b"X-A: a\rb\r\n\r\n"),
+        with_trailers(b"Host: evil.test\r\n\r\n"),
+        with_trailers(b"X-A: 1\r\nContent_Length: 5\r\n\r\n"),
+    ];
+    for stream in &streams {
+        let whole = outcome(&[stream]);
+        for at in 0..=stream.len() {
+            let (a, b) = stream.split_at(at);
+            assert_eq!(outcome(&[a, b]), whole, "split at {at}");
+        }
+        let bytes: Vec<&[u8]> = stream.chunks(1).collect();
+        assert_eq!(outcome(&bytes), whole, "one byte at a time");
+    }
+    // The good ones go through whole and the refused ones stop.
+    assert_eq!(outcome(&[&streams[1]]).1, Ended::Open);
+    assert_eq!(outcome(&[&streams[3]]).1, Ended::Closed(None));
+}
+
+#[test]
+fn a_trailer_that_frames_or_routes_a_request_closes_the_connection() {
+    for name in [
+        "Host",
+        "host",
+        "Content-Length",
+        "content_length",
+        "Transfer-Encoding",
+        "TRANSFER_ENCODING",
+        "Upgrade",
+        "UPGRADE",
+        "Host ",
+    ] {
+        let trailers = format!("X-Ok: 1\r\n{name}: 1\r\n\r\n");
+        let stream = with_trailers(trailers.as_bytes());
+        let (out, stop) = outcome(&[&stream]);
+        assert_eq!(stop, Ended::Closed(None), "{name}");
+        // The head and the chunks went on. The trailer lines did not.
+        assert!(!String::from_utf8_lossy(&out).contains("X-Ok"), "{name}");
+    }
+    // A trailer that only looks like one of them is the page's own.
+    let stream = with_trailers(b"X-Host: a\r\nContent-Type: x\r\nHosts: b\r\n\r\n");
+    assert_eq!(outcome(&[&stream]).1, Ended::Open);
+}
+
+#[test]
+fn the_trailer_scan_reads_each_byte_once() {
+    // A trailer that never ends, fed one byte at a time up to the cap.
+    let mut gate = HeadGate::new(policy());
+    let head = request("POST", "Transfer-Encoding: chunked\r\n");
+    assert!(gate.feed(&head).stop.is_none());
+    assert!(gate.feed(b"0\r\n").stop.is_none());
+    SCANNED.with(|n| n.set(0));
+    let mut fed = 0_usize;
+    let line: Vec<u8> = b"X-A: "
+        .iter()
+        .copied()
+        .chain(std::iter::repeat_n(b'a', MAX_HEAD))
+        .collect();
+    for byte in line.chunks(1) {
+        let step = gate.feed(byte);
+        fed += 1;
+        if step.stop.is_some() {
+            break;
+        }
+    }
+    assert!(
+        fed > MAX_HEAD - 10,
+        "the cap ended it, not an early refusal: {fed}"
+    );
+    let scanned = SCANNED.with(std::cell::Cell::get);
+    // Each call looks at its new byte and the one before it.
+    assert!(scanned <= 2 * fed, "{scanned} bytes scanned for {fed} fed");
 }

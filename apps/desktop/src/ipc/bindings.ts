@@ -2137,10 +2137,11 @@ export type PreviewBounds = {
 /**  What the tab hears from the view. */
 export type PreviewEventSpec = 
 /**
- *  A navigation, popup or download the view refused. `url` is cleaned
- *  and cut to 200 bytes.
+ *  A navigation, popup or download the view refused. `url` is cleaned,
+ *  has no query, fragment or user part, and is cut to 200 bytes.
+ *  `suppressed` counts the reports dropped since the last one sent.
  */
-{ kind: "blocked"; url: string } | 
+{ kind: "blocked"; url: string; suppressed: number } | 
 /**  A load failed, by class. */
 { kind: "failed"; class: PreviewFailureClass; message: string };
 

@@ -154,8 +154,11 @@ pub struct Bounds {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewEvent {
     /// A navigation the view refused: a link, a script, a redirect, a
-    /// popup or a download. The URL is cleaned and cut to 200 bytes.
-    Blocked { url: String },
+    /// popup or a download. The URL is cleaned, has no query, fragment or
+    /// user part, and is cut to 200 bytes. `suppressed` counts the reports
+    /// of this view that were dropped since the last one that was sent, so
+    /// a page that navigates in a loop cannot flood the tab.
+    Blocked { url: String, suppressed: u32 },
     /// A load failed, by class.
     Failed(PreviewFailure),
 }
@@ -603,6 +606,7 @@ impl Previews {
                 Err(error) => {
                     (view.events)(PreviewEvent::Blocked {
                         url: report_url(text),
+                        suppressed: 0,
                     });
                     Err(error.into())
                 }

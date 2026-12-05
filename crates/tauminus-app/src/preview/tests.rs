@@ -416,7 +416,8 @@ async fn navigation_stays_inside_the_preview_and_the_rest_is_reported() {
     assert_eq!(
         events[0],
         PreviewEvent::Blocked {
-            url: "http://internal.example/".into()
+            url: "http://internal.example/".into(),
+            suppressed: 0
         }
     );
 }
@@ -1108,4 +1109,318 @@ async fn a_start_against_an_instance_that_already_stopped_is_refused() {
     let error = source.starter.start(false).await.unwrap_err();
     assert!(matches!(error, TunnelError::Closed), "{error}");
     assert!(rig.connection().previews.lock().unwrap().is_empty());
+}
+
+/// A host that knows which views are alive and records every call that
+/// breaks the lifecycle: a use of a view that is not alive, a second view
+/// on a live label, a close of a view that is not alive.
+#[derive(Default)]
+struct ModelHost {
+    live: Mutex<std::collections::BTreeSet<String>>,
+    calls: Mutex<u64>,
+    violations: Mutex<Vec<String>>,
+}
+
+impl ModelHost {
+    fn used(&self, what: &str, label: &str) {
+        *self.calls.lock().unwrap() += 1;
+        if !self.live.lock().unwrap().contains(label) {
+            self.violations
+                .lock()
+                .unwrap()
+                .push(format!("{what} of {label}, which is not alive"));
+        }
+    }
+}
+
+impl PreviewHost for ModelHost {
+    fn create(
+        &self,
+        label: &str,
+        _port: u16,
+        _bounds: Bounds,
+        _events: PreviewEvents,
+    ) -> Result<(), PreviewHostError> {
+        *self.calls.lock().unwrap() += 1;
+        if !self.live.lock().unwrap().insert(label.to_owned()) {
+            self.violations
+                .lock()
+                .unwrap()
+                .push(format!("create on {label}, which is alive"));
+        }
+        Ok(())
+    }
+
+    fn navigate(&self, label: &str, _url: &str) -> Result<(), PreviewHostError> {
+        self.used("navigate", label);
+        Ok(())
+    }
+
+    fn reload(&self, label: &str) -> Result<(), PreviewHostError> {
+        self.used("reload", label);
+        Ok(())
+    }
+
+    fn place(&self, label: &str, _bounds: Bounds) -> Result<(), PreviewHostError> {
+        self.used("place", label);
+        Ok(())
+    }
+
+    fn close(&self, label: &str) -> Result<(), PreviewHostError> {
+        *self.calls.lock().unwrap() += 1;
+        if !self.live.lock().unwrap().remove(label) {
+            self.violations
+                .lock()
+                .unwrap()
+                .push(format!("close of {label}, which is not alive"));
+        }
+        Ok(())
+    }
+}
+
+/// xorshift64, so a failing sequence replays from its seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    /// An index into a slice of `len` items.
+    fn index(&mut self, len: usize) -> usize {
+        let drawn = self.below(u64::try_from(len).unwrap());
+        usize::try_from(drawn).unwrap()
+    }
+}
+
+/// Waits until the listeners and views of a retirement that runs on its
+/// own task are gone, or fails.
+async fn settled(previews: &Previews, host: &ModelHost, rig: &Rig, want: usize) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let live = host.live.lock().unwrap().len();
+            if previews.list().len() == want && live == want && live_listeners(rig) == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "no settling to {want}: table {}, webviews {}, listeners {}",
+            previews.list().len(),
+            host.live.lock().unwrap().len(),
+            live_listeners(rig)
+        )
+    });
+}
+
+/// Preview listeners that have not ended, over every connection made.
+fn live_listeners(rig: &Rig) -> usize {
+    rig.connector
+        .made
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|c| {
+            c.previews
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|p| p.stopped.has_changed().is_ok())
+                .collect::<Vec<_>>()
+        })
+        .filter(|alive| *alive)
+        .count()
+}
+
+/// Every order of open, navigate, reload, place, close (twice too),
+/// window close (`close_all`), a reload of the main page, a stop of the
+/// rule and its start again, drawn from a seed. After each event, once
+/// the retirements that run on their own tasks have finished, the table,
+/// the webviews and the listeners are the same set: no webview leaks, none
+/// is used after its close, close is idempotent, and an id that was closed
+/// never reaches the view that took its label.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one walk over every event, kept in one place"
+)]
+async fn any_order_of_the_lifecycle_events_leaks_no_view_and_uses_none_after_close() {
+    for seed in [1_u64, 7, 42, 2026, 0x9e37_79b9_7f4a_7c15] {
+        let rig = rig();
+        let host = Arc::new(ModelHost::default());
+        let previews = Previews::new(
+            Arc::clone(&rig.forwards),
+            Arc::clone(&host) as Arc<dyn PreviewHost>,
+        );
+        let rule = local("web");
+        rig.start(&rule).await;
+        let mut running = true;
+        let mut dice = Dice(seed);
+        // Every id ever issued, and whether it is still open.
+        let mut issued: Vec<(PreviewId, bool)> = Vec::new();
+        let mut trace = Vec::new();
+        let (mut opened_n, mut stale_n, mut closed_n) = (0, 0, 0);
+        for step in 0..200 {
+            // Weighted: closing the world (7, 8, 9) is rare, as it is in use.
+            const EVENTS: [u64; 24] = [
+                0, 0, 0, 0, 0, 0, 3, 3, 3, 4, 4, 5, 5, 6, 6, 6, 6, 7, 8, 9, 0, 0, 3, 6,
+            ];
+            let event = EVENTS[dice.index(EVENTS.len())];
+            trace.push(event);
+            // Half the time an id that is open, so the events act on
+            // views and not only on stale ids.
+            let pick = |dice: &mut Dice, issued: &[(PreviewId, bool)]| {
+                let open: Vec<_> = issued.iter().filter(|(_, open)| *open).collect();
+                if !open.is_empty() && dice.below(2) == 0 {
+                    return Some(*open[dice.index(open.len())]);
+                }
+                (!issued.is_empty()).then(|| issued[dice.index(issued.len())])
+            };
+            match event {
+                0..=2 => {
+                    let project = format!("p{}", dice.below(10));
+                    let request = OpenPreview {
+                        epoch: previews.page_epoch(),
+                        ..rig.request(&project, "web")
+                    };
+                    match previews.open(request).await {
+                        Ok(opened) => {
+                            assert!(running, "seed {seed} step {step}: opened with no rule");
+                            assert!(issued.iter().all(|(id, _)| *id < opened.id));
+                            opened_n += 1;
+                            issued.push((opened.id, true));
+                        }
+                        Err(error) => assert!(
+                            matches!(
+                                error,
+                                PreviewError::ProjectHasOne
+                                    | PreviewError::TooMany
+                                    | PreviewError::TunnelNotRunning
+                            ),
+                            "seed {seed} step {step}: {error}"
+                        ),
+                    }
+                }
+                3..=5 => {
+                    if let Some((id, open)) = pick(&mut dice, &issued) {
+                        let before = *host.calls.lock().unwrap();
+                        let result = match event {
+                            3 => previews.navigate(id, "/x"),
+                            4 => previews.reload(id),
+                            _ => previews.place(id, BOUNDS),
+                        };
+                        let now_open = previews.list().iter().any(|v| v.0 == id);
+                        assert_eq!(result.is_ok(), now_open, "seed {seed} step {step}");
+                        if !now_open {
+                            stale_n += 1;
+                            assert!(!open || !running || result.is_err());
+                            assert_eq!(
+                                *host.calls.lock().unwrap(),
+                                before,
+                                "seed {seed} step {step}: a stale id reached the host"
+                            );
+                        }
+                    }
+                }
+                6 => {
+                    if let Some((id, _)) = pick(&mut dice, &issued) {
+                        let was_open = previews.list().iter().any(|v| v.0 == id);
+                        assert_eq!(
+                            previews.close(id).await,
+                            was_open,
+                            "seed {seed} step {step}"
+                        );
+                        closed_n += u32::from(was_open);
+                        // Idempotent: the second close finds nothing.
+                        let calls = *host.calls.lock().unwrap();
+                        assert!(!previews.close(id).await, "seed {seed} step {step}");
+                        assert_eq!(*host.calls.lock().unwrap(), calls);
+                    }
+                }
+                7 => previews.close_all().await,
+                8 => {
+                    previews.page_reloaded();
+                    previews.close_retired().await;
+                }
+                _ => {
+                    if running {
+                        rig.forwards.stop(&rig.login.host, &rule.id);
+                    } else {
+                        rig.start(&rule).await;
+                    }
+                    running = !running;
+                }
+            }
+            // A stop leaves views only for a moment: wait for the
+            // retirements that run on their own task.
+            let want = if running { previews.list().len() } else { 0 };
+            settled(&previews, &host, &rig, want).await;
+            assert!(
+                host.violations.lock().unwrap().is_empty(),
+                "seed {seed} step {step}, events {trace:?}: {:?}",
+                host.violations.lock().unwrap()
+            );
+            let projects: std::collections::BTreeSet<_> =
+                previews.list().into_iter().map(|v| v.1).collect();
+            assert_eq!(projects.len(), previews.list().len(), "one per project");
+            assert!(previews.list().len() <= MAX_PREVIEWS);
+            for (id, open) in &mut issued {
+                *open = previews.list().iter().any(|v| v.0 == *id);
+            }
+        }
+        // The sequence did exercise the lifecycle, not only refusals.
+        assert!(
+            opened_n >= 10 && stale_n >= 10 && closed_n >= 3,
+            "seed {seed}: {opened_n} opens, {stale_n} stale uses, {closed_n} closes"
+        );
+        // The end of the app: nothing is left.
+        previews.close_all().await;
+        settled(&previews, &host, &rig, 0).await;
+        assert!(host.violations.lock().unwrap().is_empty());
+    }
+}
+
+/// An address typed or pasted in the tab is raw text, not the engine's
+/// parsed URL, so the refusal reports it through the same rule: any `@`
+/// omits the whole text, whatever surrounds it, and a query or fragment is
+/// never shown.
+#[tokio::test]
+async fn a_refused_address_is_reported_omitted_or_without_its_query() {
+    let rig = rig();
+    rig.start(&local("web")).await;
+    rig.previews.open(rig.request("p1", "web")).await.unwrap();
+    let long_scheme = "a".repeat(64);
+    let pasted = [
+        "  https://user:pw@evil.test/x?token=s3cret#f".to_owned(),
+        "	https://us
+er:pw@evil.test/x?token=s3cret"
+            .to_owned(),
+        format!(" {long_scheme}://user:pw@evil.test/x?token=s3cret"),
+        "user:pw@evil.test/x".to_owned(),
+        "(https://user:pw@evil.test/x".to_owned(),
+        r"x-app://user:some\password@outside.test/x".to_owned(),
+        "  https://evil.test/x?token=s3cret#f  ".to_owned(),
+    ];
+    for text in &pasted {
+        assert!(rig.previews.navigate(1, text).is_err(), "{text:?}");
+    }
+    let reported: Vec<String> = rig
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            PreviewEvent::Blocked { url, .. } => Some(url.clone()),
+            PreviewEvent::Failed(_) => None,
+        })
+        .collect();
+    let mut expected = vec!["[omitted]".to_owned(); 6];
+    expected.push("https://evil.test/x".to_owned());
+    assert_eq!(reported, expected);
 }

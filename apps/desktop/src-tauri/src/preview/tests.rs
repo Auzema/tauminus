@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tauminus_app::{Bounds, PreviewEvent, PreviewHost};
@@ -612,5 +613,372 @@ fn the_tab_hears_dns_for_a_local_name_and_unknown_cause_over_ssh() {
     assert_eq!(
         message,
         "The remote host did not answer; the cause is not known over SSH, so a DNS failure cannot be told from a stopped service."
+    );
+}
+
+/// A guard for port 41000 that records what it reports.
+fn guard() -> (Guard, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let guard = Guard::new(41_000, move |url| sink.lock().unwrap().push(url.to_owned()));
+    (guard, seen)
+}
+
+fn url(text: &str) -> tauri::Url {
+    text.parse().unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+#[test]
+fn a_navigation_to_the_preview_origin_passes_unreported() {
+    let (guard, seen) = guard();
+    for text in [
+        "about:blank",
+        "http://127.0.0.1:41000",
+        "http://127.0.0.1:41000/a/b?c=d#e",
+        // The engine's parser reads these as the same address and port,
+        // which is the listener of this preview.
+        "http://2130706433:41000/",
+        "http://0x7f000001:41000/",
+        "http://0177.0.0.1:41000/",
+        "http://127.1:41000/",
+        "http://127.0.0.1.:41000/",
+        // A backslash is a slash for an http URL, so this is a path.
+        "http://127.0.0.1:41000\\@evil.test/",
+    ] {
+        assert!(guard.navigation(&url(text)), "{text}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_navigation_off_the_preview_origin_is_blocked_and_reported() {
+    let (guard, seen) = guard();
+    let blocked = [
+        // Other hosts, a redirect target, other ports.
+        "http://internal.example/",
+        "http://127.0.0.1:41001/",
+        "http://127.0.0.1/",
+        "http://127.0.0.1:410/",
+        // Names and literals of the same machine.
+        "http://localhost:41000/",
+        "http://localhost.:41000/",
+        "http://[::1]:41000/",
+        "http://[::ffff:127.0.0.1]:41000/",
+        "http://[::ffff:7f00:1]:41000/",
+        "http://0.0.0.0:41000/",
+        "http://127.0.0.2:41000/",
+        // A user part, in front of the right host or the wrong one.
+        "http://127.0.0.1:41000@evil.test/",
+        "http://127.0.0.1@evil.test:41000/",
+        "http://user:pw@127.0.0.1:41000/",
+        "http://user@127.0.0.1:41000/",
+        // Other schemes.
+        "https://127.0.0.1:41000/",
+        "file:///etc/passwd",
+        "data:text/html,x",
+        "blob:http://127.0.0.1:41000/x",
+        "javascript:alert(1)",
+        "ipc://localhost/session_open",
+        "asset://localhost/x",
+        "tauri://localhost/",
+        "http://tauri.localhost/",
+        "http://localhost:1420/",
+        "about:srcdoc",
+    ];
+    for text in blocked {
+        assert!(!guard.navigation(&url(text)), "{text}");
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), blocked.len(), "every refusal is reported");
+    assert!(seen.iter().all(|u| u.len() <= 200 + 4));
+}
+
+#[test]
+fn a_popup_and_a_download_are_always_refused_and_reported() {
+    use tauri::Wry;
+    let (guard, seen) = guard();
+    // Even the preview's own origin: a popup is never opened.
+    for text in ["http://127.0.0.1:41000/", "https://example.test/"] {
+        assert!(matches!(
+            guard.new_window::<Wry>(&url(text)),
+            NewWindowResponse::Deny
+        ));
+    }
+    let mut destination = PathBuf::from("/tmp/x");
+    let file = url("http://127.0.0.1:41000/report.pdf");
+    let requested = DownloadEvent::Requested {
+        url: file.clone(),
+        destination: &mut destination,
+    };
+    assert!(!guard.download(&requested));
+    assert!(!guard.download(&DownloadEvent::Finished {
+        url: file,
+        path: None,
+        success: false,
+    }));
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        [
+            "http://127.0.0.1:41000/",
+            "https://example.test/",
+            "http://127.0.0.1:41000/report.pdf"
+        ]
+    );
+}
+
+#[test]
+fn a_flood_of_blocked_reports_is_one_per_interval_with_the_count() {
+    let start = Instant::now();
+    let coalescer = Coalescer::new(Duration::from_secs(1));
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let url = "http://evil.test/a?token=s3cret";
+    let blocked = |event: Option<PreviewEvent>| match event {
+        Some(PreviewEvent::Blocked { url, suppressed }) => Some((url, suppressed)),
+        other => {
+            assert!(other.is_none(), "{other:?}");
+            None
+        }
+    };
+    // The first report passes at once, with the query left out.
+    assert_eq!(
+        blocked(coalescer.report(url, at(0))),
+        Some(("http://evil.test/a".to_owned(), 0))
+    );
+    // 1000 more inside the interval send nothing.
+    for i in 1..=1000 {
+        assert_eq!(blocked(coalescer.report(url, at(i % 999))), None, "{i}");
+    }
+    // The next one after the interval carries the count, then it restarts.
+    assert_eq!(
+        blocked(coalescer.report(url, at(1000))),
+        Some(("http://evil.test/a".to_owned(), 1000))
+    );
+    assert_eq!(blocked(coalescer.report(url, at(1500))), None);
+    assert_eq!(
+        blocked(coalescer.report(url, at(2000))),
+        Some(("http://evil.test/a".to_owned(), 1))
+    );
+    // A clock that steps back drops the report and does not panic.
+    assert_eq!(blocked(coalescer.report(url, start)), None);
+}
+
+#[test]
+fn the_view_hears_one_blocked_report_per_second_however_often_the_page_navigates() {
+    // Through the guard, as the view wires it.
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&sent);
+    let coalescer = Coalescer::new(REPORT_EVERY);
+    let guard = Guard::new(41_000, move |url| {
+        if let Some(event) = coalescer.report(url, Instant::now()) {
+            sink.lock().unwrap().push(event);
+        }
+    });
+    for i in 0..500 {
+        assert!(!guard.navigation(&url(&format!("http://evil.test/{i}"))));
+    }
+    let sent = sent.lock().unwrap();
+    // The test runs well inside one second.
+    assert_eq!(sent.len(), 1, "{sent:?}");
+}
+
+/// `Builder::any_thread` is not exposed on macOS, and `#[ignore]` skips a
+/// test's execution, not its compilation. So the native harness that calls it
+/// is declared for Linux test targets alone, and nothing else may call it.
+#[test]
+fn the_native_harness_is_built_for_linux_test_targets_only() {
+    fn scan(dir: &Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                scan(&path, hits);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.ends_with("native.rs")
+                && !path.ends_with("tests.rs")
+                && std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("any_thread")
+            {
+                hits.push(path.display().to_string());
+            }
+        }
+    }
+    let source = include_str!("../preview.rs");
+    let at = source.find("mod native;").expect("the module is declared");
+    // The attributes and doc comments right above the declaration.
+    let above: Vec<&str> = source[..at]
+        .lines()
+        .rev()
+        .take_while(|l| l.trim_start().starts_with("#[") || l.trim_start().starts_with("///"))
+        .collect();
+    assert!(
+        above
+            .iter()
+            .any(|l| l.contains("cfg(all(test, target_os = \"linux\"))")),
+        "mod native is not gated to Linux test targets: {above:?}"
+    );
+    // The one helper only it uses is gated the same way.
+    let helper = source.find("fn reporting_every").unwrap();
+    assert!(
+        source[..helper]
+            .lines()
+            .rev()
+            .nth(1)
+            .is_some_and(|l| l.contains("cfg(all(test, target_os = \"linux\"))"))
+    );
+
+    let mut hits = Vec::new();
+    scan(&manifest_dir().join("src"), &mut hits);
+    assert_eq!(
+        hits,
+        Vec::<String>::new(),
+        "any_thread outside the Linux harness"
+    );
+}
+
+#[test]
+fn the_engines_canonical_url_is_reported_omitted_or_without_its_query() {
+    // What the guard hands the coalescer is `Url::as_str`, which keeps the
+    // credentials of the URL it parsed. Any `@` omits the whole text.
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&sent);
+    let coalescer = Coalescer::new(Duration::ZERO);
+    let guard = Guard::new(41_000, move |url| {
+        if let Some(event) = coalescer.report(url, Instant::now()) {
+            sink.lock().unwrap().push(event);
+        }
+    });
+    for text in [
+        "https://user:pw@evil.test/x?token=s3cret#f",
+        "http://user@evil.test:8080/",
+        "https://evil.test/p@q",
+        r"x-app://user:some\password@outside.test/x",
+        "https://evil.test/x?token=s3cret#f",
+        "x-app://outside.test/y",
+    ] {
+        assert!(!guard.navigation(&url(text)));
+    }
+    let urls: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            PreviewEvent::Blocked { url, .. } => Some(url.clone()),
+            PreviewEvent::Failed(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "[omitted]",
+            "[omitted]",
+            "[omitted]",
+            "[omitted]",
+            "https://evil.test/x",
+            "x-app://outside.test/y"
+        ]
+    );
+}
+
+/// xorshift64 for the generated corpus, so a failure replays from its seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % u64::try_from(n).unwrap()).unwrap()
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+/// The invariant `report_url` rests on, checked against the engine's own
+/// parser (`tauri::Url` is the `url` crate's type, the one that parses what
+/// the engine navigates to): a URL has a username or a password only if its
+/// text holds a literal `@`. Percent-encoded and Unicode spellings of `@`
+/// (`%40`, `%2540`, U+FF20, U+FE6B), backslashes, colons and slash runs
+/// after special and non-special schemes create no userinfo, and parsing
+/// never adds an `@` to a text that had none. So a text with no `@` has no
+/// credentials, and `report_url` can omit every text that has one.
+#[test]
+fn a_url_has_credentials_only_if_its_text_holds_a_literal_at_sign() {
+    const SCHEMES: [&str; 12] = [
+        "http",
+        "https",
+        "ws",
+        "wss",
+        "ftp",
+        "file",
+        "x-app",
+        "custom+scheme.v1",
+        "a",
+        "mailto",
+        "data",
+        "javascript",
+    ];
+    const GLUE: [&str; 8] = ["://", ":/", ":\\", ":\\\\", ":////", ":", "//", ":\\/\\"];
+    const USER: [&str; 12] = [
+        "user",
+        "user:pw",
+        "user:some\\password",
+        "us\\er",
+        "user%40",
+        "user%2540x",
+        "user:pw%40",
+        "user\u{ff20}",
+        "user:pw\u{fe6b}",
+        "user\u{ff20}x:p\u{ff20}w",
+        "u:p:q",
+        "%75ser",
+    ];
+    const HOST: [&str; 6] = [
+        "outside.test",
+        "outside.test:8080",
+        "[::1]",
+        "[::1]:80",
+        "xn--nxasmq6b",
+        "\u{ff4f}utside.test",
+    ];
+    const TAIL: [&str; 6] = ["", "/", "/x", "/x?q=1", "/x#f", "\\x"];
+    let mut dice = Dice(0x0123_4567_89ab_cdef);
+    let (mut parsed_plain, mut with_credentials) = (0, 0);
+    for case in 0..20_000 {
+        let (scheme, glue) = (dice.pick(&SCHEMES), dice.pick(&GLUE));
+        let (user, host, tail) = (dice.pick(&USER), dice.pick(&HOST), dice.pick(&TAIL));
+        // The user part and the host, joined by `@` or by one of its
+        // lookalikes or by nothing.
+        let joiner = dice.pick(&["", "%40", "\u{ff20}", "\u{fe6b}", "\\", ":", "@"]);
+        let text = format!("{scheme}{glue}{user}{joiner}{host}{tail}");
+        let Ok(parsed) = tauri::Url::parse(&text) else {
+            continue;
+        };
+        if text.contains('@') {
+            with_credentials +=
+                i32::from(!parsed.username().is_empty() || parsed.password().is_some());
+            assert_eq!(report_url(&text), "[omitted]", "case {case}: {text:?}");
+        } else {
+            parsed_plain += 1;
+            assert_eq!(parsed.username(), "", "case {case}: {text:?}");
+            assert_eq!(parsed.password(), None, "case {case}: {text:?}");
+            // What the guard hands over: parsing added no `@`.
+            assert!(!parsed.as_str().contains('@'), "case {case}: {text:?}");
+        }
+        // The canonical text is judged by the same rule.
+        if !parsed.as_str().contains('@') {
+            let shown = report_url(parsed.as_str());
+            assert!(
+                shown.len() <= 200 && !shown.contains(['?', '#']),
+                "{shown:?}"
+            );
+        }
+    }
+    // The corpus reached both sides of the invariant.
+    assert!(parsed_plain > 1000, "{parsed_plain} plain texts parsed");
+    assert!(
+        with_credentials > 100,
+        "{with_credentials} texts with credentials"
     );
 }

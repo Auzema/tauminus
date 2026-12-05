@@ -68,17 +68,54 @@ const message: Record<PreviewFailureClass, string> = {
 const fail = (code: SessionCommandError["code"], text: string) =>
   Promise.reject(new SessionCommandError({ code, message: text }));
 
-/** `text` cut to `limit` bytes of UTF-8, without control or invisible characters. */
-export function reportUrl(text: string, limit = 200): string {
-  // eslint-disable-next-line no-control-regex
-  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "");
-  const encoder = new TextEncoder();
+/** The most code units of a URL looked at. A longer one is not shown at all. */
+const MAX_SCAN = 8 * 1024;
+/** Shown instead of a URL that cannot be shown without risking credentials. */
+const OMITTED = "[omitted]";
+
+const encoder = new TextEncoder();
+
+/** The first `limit` UTF-8 bytes of `text`, cut at a character. */
+function cutBytes(text: string, limit: number): string {
   let out = "";
-  for (const ch of clean) {
-    if (encoder.encode(out + ch).length > limit) break;
+  let bytes = 0;
+  for (const ch of text) {
+    bytes += encoder.encode(ch).length;
+    if (bytes > limit) break;
     out += ch;
   }
   return out;
+}
+
+/**
+ * What the backend shows of a blocked URL, by the same rule as `report_url`
+ * in the domain crate: `[omitted]`, or the text up to its first `?` or `#`,
+ * cut to `limit` bytes of UTF-8, without control or invisible characters.
+ *
+ * The invariant, and the whole of the rule: a URL cannot carry userinfo
+ * without an `@`, so a text with no `@` has no credentials in its
+ * authority; a text with one is not shown at all; the query and the
+ * fragment, which can carry tokens, are never shown. Nothing here parses a
+ * scheme, an authority, a backslash or a host.
+ *
+ * The text is prepared as the engine's URL parser prepares it: leading and
+ * trailing C0 control characters and spaces go, and every tab, carriage
+ * return and newline is removed. A text longer than `MAX_SCAN` code units
+ * is omitted without a look at the rest.
+ */
+export function reportUrl(raw: string, limit = 200): string {
+  if (raw.length > MAX_SCAN) return OMITTED;
+  // eslint-disable-next-line no-control-regex
+  const text = raw.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
+  if (text.includes("@")) return OMITTED;
+  const query = text.search(/[?#]/);
+  return clean(cutBytes(query >= 0 ? text.slice(0, query) : text, limit), limit);
+}
+
+function clean(text: string, limit: number): string {
+  // eslint-disable-next-line no-control-regex
+  const kept = text.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, "");
+  return cutBytes(kept, limit);
 }
 
 /**
@@ -177,7 +214,7 @@ export function fakePreview(
       const found = view(id);
       const path = addressPath(found.origin, found.destination, address);
       if (path === null) {
-        sinks.get(id)?.({ kind: "blocked", url: reportUrl(address) });
+        sinks.get(id)?.({ kind: "blocked", url: reportUrl(address), suppressed: 0 });
         return fail("invalid_argument", "outside this preview");
       }
       found.path = path;

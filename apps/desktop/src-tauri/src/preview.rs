@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -157,7 +158,7 @@ pub(crate) fn remove_data_dir(path: &Path) {
     }
     let path = path.to_owned();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
         if let Err(error) = std::fs::remove_dir_all(&path)
             && !missing(&error)
         {
@@ -176,6 +177,104 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// At most one blocked report per view in this long.
+pub(crate) const REPORT_EVERY: Duration = Duration::from_secs(1);
+
+/// Lets one `Blocked` report of a view through per interval and counts the
+/// rest, so a page that navigates, opens popups or starts downloads in a
+/// loop cannot flood the tab with events. The count of dropped reports
+/// goes out with the next one that passes. A flood that stops leaves its
+/// last count unsent until the next report: no timer runs. The state is one
+/// instant and one counter, and a report costs O(200) for its URL.
+pub(crate) struct Coalescer {
+    every: Duration,
+    state: Mutex<CoalescerState>,
+}
+
+struct CoalescerState {
+    last: Option<Instant>,
+    suppressed: u32,
+}
+
+impl Coalescer {
+    pub(crate) fn new(every: Duration) -> Self {
+        Self {
+            every,
+            state: Mutex::new(CoalescerState {
+                last: None,
+                suppressed: 0,
+            }),
+        }
+    }
+
+    /// The event to send for a blocked `url` at `now`, or `None` when this
+    /// report is dropped and counted. `url` is whatever the caller has: the
+    /// engine's `Url::as_str` (canonical, and it keeps the credentials it
+    /// parsed) from the guard. `report_url` normalizes and redacts it
+    /// itself, so no caller prepares it, and the one other caller, the
+    /// refusal of a typed address in the app crate, passes raw text.
+    pub(crate) fn report(&self, url: &str, now: Instant) -> Option<PreviewEvent> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = state
+            .last
+            .is_none_or(|last| now.saturating_duration_since(last) >= self.every);
+        if !due {
+            state.suppressed = state.suppressed.saturating_add(1);
+            return None;
+        }
+        state.last = Some(now);
+        Some(PreviewEvent::Blocked {
+            url: report_url(url),
+            suppressed: std::mem::take(&mut state.suppressed),
+        })
+    }
+}
+
+/// What the engine asks of a preview view, decided without the engine so
+/// a test can ask it the same questions. Every answer fails closed: a URL
+/// that is not exactly the preview's origin is refused and reported, a
+/// popup and a download are always refused. The engine hands over a parsed
+/// and normalised URL, so a decimal, hex or short spelling of 127.0.0.1
+/// arrives as `127.0.0.1` and a `user@` part arrives as a user. O(URL
+/// length) per question.
+pub(crate) struct Guard {
+    port: u16,
+    blocked: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+impl Guard {
+    pub(crate) fn new(port: u16, blocked: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self {
+            port,
+            blocked: Box::new(blocked),
+        }
+    }
+
+    /// A top-level navigation, a redirect or a frame the engine reports.
+    /// Allowed only for `about:blank` and this preview's own origin.
+    pub(crate) fn navigation(&self, url: &tauri::Url) -> bool {
+        if allow_navigation(self.port, url.as_str()) {
+            return true;
+        }
+        (self.blocked)(url.as_str());
+        false
+    }
+
+    /// `window.open` and `target=_blank`: always refused, reported.
+    pub(crate) fn new_window<R: Runtime>(&self, url: &tauri::Url) -> NewWindowResponse<R> {
+        (self.blocked)(url.as_str());
+        NewWindowResponse::Deny
+    }
+
+    /// A download: never saved, reported when requested.
+    pub(crate) fn download(&self, event: &DownloadEvent<'_>) -> bool {
+        if let DownloadEvent::Requested { url, .. } = event {
+            (self.blocked)(url.as_str());
+        }
+        false
+    }
+}
+
 struct View {
     port: u16,
     data: PathBuf,
@@ -186,6 +285,8 @@ struct View {
 pub(crate) struct TauriPreviewHost<R: Runtime> {
     app: AppHandle<R>,
     root: PathBuf,
+    /// The interval of [`Coalescer`] for each view.
+    report_every: Duration,
     views: Mutex<HashMap<String, View>>,
 }
 
@@ -194,8 +295,17 @@ impl<R: Runtime> TauriPreviewHost<R> {
         Self {
             app,
             root,
+            report_every: REPORT_EVERY,
             views: Mutex::default(),
         }
+    }
+
+    /// A host whose views report every blocked navigation, for a test that
+    /// counts them.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn reporting_every(mut self, every: Duration) -> Self {
+        self.report_every = every;
+        self
     }
 
     fn views(&self) -> std::sync::MutexGuard<'_, HashMap<String, View>> {
@@ -243,15 +353,17 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
         // The root too, so the leaf's name is not listable by others.
         create_private_dir(&self.root).map_err(host_error)?;
         create_private_dir(&config.data_directory).map_err(host_error)?;
-        let blocked = {
+        let guard = Arc::new(Guard::new(port, {
             let events = Arc::clone(&events);
-            move |url: &str| {
-                events(PreviewEvent::Blocked {
-                    url: report_url(url),
-                });
+            let coalescer = Coalescer::new(self.report_every);
+            move |url| {
+                if let Some(event) = coalescer.report(url, Instant::now()) {
+                    events(event);
+                }
             }
-        };
-        let (on_navigation, on_window, on_download) = (blocked.clone(), blocked.clone(), blocked);
+        }));
+        let (on_navigation, on_window, on_download) =
+            (Arc::clone(&guard), Arc::clone(&guard), guard);
         let builder = WebviewBuilder::new(
             &config.label,
             WebviewUrl::External("about:blank".parse().map_err(host_error)?),
@@ -260,24 +372,9 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
         .data_directory(config.data_directory.clone())
         .devtools(config.devtools)
         .disable_drag_drop_handler()
-        .on_navigation(move |url| {
-            if allow_navigation(port, url.as_str()) {
-                true
-            } else {
-                on_navigation(url.as_str());
-                false
-            }
-        })
-        .on_new_window(move |url, _| {
-            on_window(url.as_str());
-            NewWindowResponse::Deny
-        })
-        .on_download(move |_, event| {
-            if let DownloadEvent::Requested { url, .. } = event {
-                on_download(url.as_str());
-            }
-            false
-        })
+        .on_navigation(move |url| on_navigation.navigation(url))
+        .on_new_window(move |url, _| on_window.new_window(&url))
+        .on_download(move |_, event| on_download.download(&event))
         .on_permission_request(|_, _| PermissionResponse::Deny);
         let scale = window.scale_factor().map_err(host_error)?;
         let size = window.inner_size().map_err(host_error)?;
@@ -391,9 +488,10 @@ pub(crate) enum PreviewFailureClass {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum PreviewEventSpec {
-    /// A navigation, popup or download the view refused. `url` is cleaned
-    /// and cut to 200 bytes.
-    Blocked { url: String },
+    /// A navigation, popup or download the view refused. `url` is cleaned,
+    /// has no query, fragment or user part, and is cut to 200 bytes.
+    /// `suppressed` counts the reports dropped since the last one sent.
+    Blocked { url: String, suppressed: u32 },
     /// A load failed, by class.
     Failed {
         class: PreviewFailureClass,
@@ -404,7 +502,7 @@ pub(crate) enum PreviewEventSpec {
 impl From<PreviewEvent> for PreviewEventSpec {
     fn from(event: PreviewEvent) -> Self {
         match event {
-            PreviewEvent::Blocked { url } => Self::Blocked { url },
+            PreviewEvent::Blocked { url, suppressed } => Self::Blocked { url, suppressed },
             PreviewEvent::Failed(failure) => {
                 let (class, message) = match failure {
                     PreviewFailure::TunnelNotRunning => (
@@ -642,5 +740,11 @@ pub(crate) async fn preview_close(
     Ok(previews.close(parse_id(&id)?).await)
 }
 
+/// The native engine checks drive a real WebKitGTK webview from a test
+/// thread, with a Tauri builder call that macOS does not expose. The module
+/// is built for Linux test targets alone until a harness for another engine
+/// exists.
+#[cfg(all(test, target_os = "linux"))]
+mod native;
 #[cfg(test)]
 mod tests;
