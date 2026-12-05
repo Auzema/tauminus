@@ -1,10 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button, Select } from "@/design/index.ts";
-import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+import type {
+  InstallClient,
+  InstallRuntime,
+  InterruptedView,
+  InventoryView,
+  PreflightClient,
+} from "@/ipc/index.ts";
+
+import { InstallDialog } from "./InstallDialog.tsx";
 
 const GROUP_LABEL: Record<string, string> = {
   os: "System",
@@ -30,6 +38,13 @@ const SIGNED_IN: Record<string, string> = {
   unknown: "Sign-in unknown",
 };
 
+/** A check that read the runtimes. A failed check says nothing either way. */
+const read = (probe: InventoryView["probes"][number]): boolean =>
+  probe.status === "notFound" || probe.status === "found";
+
+/** tmux is offered when a check found none. */
+const offersTmux = (probe: InventoryView["probes"][number]): boolean =>
+  read(probe) && !probe.data.some((d) => d.name === "tmux");
 /**
  * The shell's name for a toast. A host reports it, so only a plain name is
  * shown: anything else (control characters, bidi marks, a long string) reads
@@ -49,11 +64,14 @@ const message = (error: unknown): string =>
  */
 export function EnvironmentPanel({
   client,
+  installs,
   host,
   label,
   notify,
 }: {
   client: PreflightClient;
+  /** Installs a runtime on the host, on the user's click. Absent, no install is offered. */
+  installs?: InstallClient | undefined;
   /** A saved host id, or `null` for This computer. */
   host: string | null;
   label: string;
@@ -67,6 +85,13 @@ export function EnvironmentPanel({
     error?: string;
   }>();
   const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState<InstallRuntime>();
+  // An install that was interrupted, as the backend remembers it, also across a restart.
+  const [interrupted, setInterrupted] = useState<{
+    host: string | null;
+    since: number | null;
+    elsewhere: InterruptedView[];
+  }>();
   const newest = useRef<object>(undefined);
   const inventory = loaded?.host === host ? loaded.inventory : undefined;
   const error = loaded?.host === host ? loaded.error : undefined;
@@ -88,6 +113,34 @@ export function EnvironmentPanel({
       newest.current = undefined;
     };
   }, [client, host]);
+
+  // The warning comes from the backend's pending-check state, not from a result being shown: it
+  // stays while the host is unknown and goes when a check has read it.
+  const reads = useRef(0);
+  const readInterrupted = useCallback(() => {
+    if (!installs) return;
+    // Only the newest read applies, whichever host it was for and whenever it answers: a slow
+    // read of another host, or one that began before a check, must not bring a warning back.
+    const mine = ++reads.current;
+    installs.status(host).then(
+      (status) => {
+        if (mine !== reads.current) return;
+        // An interruption on another endpoint is named with that endpoint and does not make this
+        // host's own result unknown.
+        const elsewhere = status.interrupted.filter((i) => !i.current);
+        setInterrupted(
+          status.unknownSinceMs !== null || elsewhere.length > 0
+            ? { host, since: status.unknownSinceMs, elsewhere }
+            : undefined,
+        );
+      },
+      () => undefined,
+    );
+  }, [installs, host]);
+
+  useEffect(() => {
+    readInterrupted();
+  }, [readInterrupted]);
 
   const take = (job: Promise<InventoryView>, failure: string, saved?: () => void) => {
     const mine = newest.current;
@@ -111,7 +164,8 @@ export function EnvironmentPanel({
 
   const check = () => {
     setChecking(true);
-    void take(client.run(host), "Check failed.").finally(() => setChecking(false));
+    // A check that stores an inventory may have ended an unknown state: ask again.
+    void take(client.run(host), "Check failed.", readInterrupted).finally(() => setChecking(false));
   };
 
   const shells = inventory?.probes.find((p) => p.group === "shells");
@@ -172,6 +226,25 @@ export function EnvironmentPanel({
           {error}
         </p>
       ) : null}
+      {interrupted?.host === host
+        ? interrupted.elsewhere.map((other) => (
+            <output key={`${other.endpoint}-${other.sinceMs}`} className="tm-set-desc">
+              An interrupted install on {other.endpoint}
+              {other.sinceMs !== null
+                ? ` (it started at ${new Date(other.sinceMs).toLocaleTimeString()})`
+                : ""}{" "}
+              still waits for a check of that endpoint. The check shown for {label} is not affected.
+            </output>
+          ))
+        : null}
+      {interrupted?.host === host && interrupted.since !== null ? (
+        <p className="tm-set-error" role="alert">
+          An install on {label} was interrupted
+          {` (it started at ${new Date(interrupted.since).toLocaleTimeString()})`}. What is
+          installed there is unknown until the installer is confirmed gone and the environment is
+          checked.
+        </p>
+      ) : null}
       {inventory && inventory.probes.length > 0 ? (
         <ul className="tm-set-facts" aria-label={`Environment of ${label}`}>
           {inventory.probes.map((p) => (
@@ -182,6 +255,20 @@ export function EnvironmentPanel({
               {p.observedMs !== null ? (
                 <span className="tm-set-desc">
                   Last seen {new Date(p.observedMs).toLocaleString()}
+                </span>
+              ) : null}
+              {installs && p.group === "runtimes" && read(p) ? (
+                <span className="tm-set-actions">
+                  {offersTmux(p) ? (
+                    <Button size="sm" onClick={() => setInstalling("tmux")}>
+                      Install tmux
+                    </Button>
+                  ) : null}
+                  {/* Herdr Core has no source to install from. Its entry stays, with the manual
+                      way, whatever else the host has. */}
+                  <Button size="sm" onClick={() => setInstalling("herdr-core")}>
+                    Install Herdr Core
+                  </Button>
                 </span>
               ) : null}
               {p.data.length > 0 ? (
@@ -203,6 +290,20 @@ export function EnvironmentPanel({
             </li>
           ))}
         </ul>
+      ) : null}
+      {installs && installing ? (
+        <InstallDialog
+          key={`${host ?? "local"}:${installing}`}
+          client={installs}
+          host={host}
+          label={label}
+          runtime={installing}
+          onClose={() => setInstalling(undefined)}
+          onEnded={() => {
+            void take(client.get(host), "Could not read the saved check.");
+            readInterrupted();
+          }}
+        />
       ) : null}
       {inventory && !inventory.tmuxControl.enabled ? (
         <p className="tm-set-desc">

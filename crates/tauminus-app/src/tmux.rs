@@ -1764,7 +1764,7 @@ impl Reader {
                             break 'run (Some(why.to_owned()), false);
                         }
                     }
-                    Some(TerminalEvent::Exited { .. }) | None => break (None, false),
+                    Some(TerminalEvent::Exited { .. } | TerminalEvent::Closed) | None => break (None, false),
                     Some(TerminalEvent::Lost) => break (None, true),
                 },
                 request = requests.recv() => match request {

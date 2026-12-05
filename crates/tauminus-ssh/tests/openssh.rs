@@ -598,6 +598,57 @@ async fn terminate_ends_a_running_session() {
     assert_eq!(code, None);
 }
 
+/// A close made on this side is not an exit report from the server: the program may still run
+/// there, so the stream says it was closed and never that it exited.
+#[tokio::test]
+async fn a_local_close_with_no_remote_exit_reports_closed_never_exited() {
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let client = Client::new("");
+    let key = client.user_key("id", "");
+    let sshd = Sshd::start(
+        &sshd_bin,
+        &[&client.scratch.path("id.pub")],
+        None,
+        SshdOptions::default(),
+    );
+    let target = target(sshd.endpoint(), vec![], Route::Direct, key_auth(&[key]));
+    let mut stream = client
+        .connector
+        .connect(&target, SIZE(), prompter(&ScriptedPrompter::trust()))
+        .await
+        .unwrap();
+    stream
+        .input
+        .send(TerminalInput::Data(b"sleep 60\n".to_vec()))
+        .await
+        .unwrap();
+    stream.terminator.terminate();
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match stream.events.recv().await {
+                Some(TerminalEvent::Output(_)) => {}
+                other => return other,
+            }
+        }
+    })
+    .await
+    .expect("the close ends the stream");
+    assert_eq!(ended, Some(TerminalEvent::Closed));
+}
+
+/// A program that ends on its own is a remote exit with its status.
+#[tokio::test]
+async fn a_remote_exit_reports_its_status() {
+    let Some(sshd_bin) = sshd_binary() else {
+        return;
+    };
+    let (_client, _sshd, mut stream) = session(&sshd_bin).await;
+    let (_, code) = run_shell(&mut stream, "exit 7\n").await;
+    assert_eq!(code, Some(7));
+}
+
 /// A connected shell with the client's key authorized, for tests that need
 /// a session and nothing special.
 async fn session(
@@ -1727,7 +1778,7 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
         loop {
             match first.events.recv().await {
                 Some(TerminalEvent::Lost) => return true,
-                Some(TerminalEvent::Exited { .. }) | None => return false,
+                Some(TerminalEvent::Exited { .. } | TerminalEvent::Closed) | None => return false,
                 Some(TerminalEvent::Output(_)) => {}
             }
         }
@@ -2731,7 +2782,10 @@ async fn a_stale_or_missing_unix_socket_never_delivers_bytes() {
         let ended = tokio::time::timeout(Duration::from_secs(10), async {
             match stream.events.recv().await {
                 Some(TerminalEvent::Output(chunk)) => panic!("a dead socket sent {chunk:?}"),
-                Some(TerminalEvent::Exited { .. } | TerminalEvent::Lost) | None => {}
+                Some(
+                    TerminalEvent::Exited { .. } | TerminalEvent::Closed | TerminalEvent::Lost,
+                )
+                | None => {}
             }
         })
         .await;

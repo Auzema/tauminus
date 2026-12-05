@@ -192,6 +192,30 @@ enum Reply {
     Out(&'static str, u32),
     Lost,
     Hang,
+    /// Runs until the channel is asked to end, then reports an exit status.
+    EndsOnTerminate,
+    /// Runs until the channel is asked to end, then the channel closes with no exit report.
+    ClosesOnTerminate,
+    /// The channel closes at once with no exit report from the server.
+    ClosesAtOnce,
+}
+
+/// A terminator that makes the command exit, as a remote program that handles the request does.
+struct EndsOnTerminate {
+    events: mpsc::Sender<TerminalEvent>,
+    /// What the channel reports when asked to end.
+    event: TerminalEvent,
+    kills: Arc<AtomicUsize>,
+}
+
+impl Terminator for EndsOnTerminate {
+    fn terminate(&self) {
+        let _ = self.events.try_send(self.event.clone());
+    }
+
+    fn kill(&self) {
+        self.kills.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// How a channel open goes.
@@ -228,6 +252,9 @@ struct FakeConn {
     mode: StdMutex<Option<OpenMode>>,
     /// Queueing a command on a new channel never finishes.
     dispatch_pending: AtomicBool,
+    /// While set, queueing a command waits for this gate, as a full send queue waits for room.
+    /// The command is recorded when the room comes, not before.
+    send_gate: StdMutex<Option<Arc<tokio::sync::Notify>>>,
     /// False once the connection has ended: the pool logs in again.
     ended: AtomicBool,
     /// What a Unix socket opened on the server answers, request by request.
@@ -254,6 +281,7 @@ struct FakeChannel {
     closed_channels: Arc<AtomicUsize>,
     /// Queueing the command never finishes, as a full send queue would.
     dispatch_pending: bool,
+    send_gate: Option<Arc<tokio::sync::Notify>>,
     sent: StdMutex<Option<String>>,
 }
 
@@ -262,6 +290,9 @@ impl ControlChannel for FakeChannel {
         Box::pin(async move {
             if self.dispatch_pending {
                 std::future::pending::<()>().await;
+            }
+            if let Some(gate) = &self.send_gate {
+                gate.notified().await;
             }
             // Recorded when the queueing completes, not when it starts.
             self.commands.lock().unwrap().push(command.clone());
@@ -296,6 +327,25 @@ impl ControlChannel for FakeChannel {
             Some(Reply::Hang) => {
                 // Keep the sender alive so the stream never ends.
                 std::mem::forget(events_tx);
+            }
+            Some(Reply::ClosesAtOnce) => {
+                events_tx.try_send(TerminalEvent::Closed).unwrap();
+            }
+            Some(reply @ (Reply::EndsOnTerminate | Reply::ClosesOnTerminate)) => {
+                let event = if matches!(reply, Reply::EndsOnTerminate) {
+                    TerminalEvent::Exited { code: Some(143) }
+                } else {
+                    TerminalEvent::Closed
+                };
+                return TerminalStream {
+                    input,
+                    events,
+                    terminator: Box::new(EndsOnTerminate {
+                        event,
+                        events: events_tx,
+                        kills: Arc::clone(&self.kills),
+                    }),
+                };
             }
         }
         TerminalStream {
@@ -349,6 +399,7 @@ impl SshConnection for FakeConn {
             kills: Arc::clone(&self.kills),
             closed_channels: Arc::clone(&self.closed_channels),
             dispatch_pending: self.dispatch_pending.load(Ordering::SeqCst),
+            send_gate: self.send_gate.lock().unwrap().clone(),
             sent: StdMutex::new(None),
         };
         Box::pin(async move {
@@ -2934,6 +2985,8 @@ async fn every_probe_group_of_both_families_passes_every_layer_to_the_wire() {
     assert!(w.conn.commands.lock().unwrap().is_empty());
 }
 
+mod install;
+
 /// The tmux scan script of `tauminus-runtime`, the file the adapter compiles in.
 const TMUX_SCAN_SCRIPT: &str = include_str!("../../../tauminus-runtime/src/tmux/scan.sh");
 
@@ -3030,4 +3083,53 @@ async fn the_tmux_scan_script_passes_every_layer_to_the_wire() {
     let windows = w.hosts.preflight_lease(&w.web).await.unwrap();
     assert!(windows.run(&w.web, ExecRequest::new(argv)).await.is_err());
     assert!(w.conn.commands.lock().unwrap().is_empty());
+}
+
+/// Only the install path (the facts read, the steps and the stop check) gets the absolute
+/// launchers. Every other remote command, a git command, a preflight read and a tmux scan, keeps
+/// the wrapper it always had (`sh` and `env` as the login shell finds them), so a host that finds
+/// them through `PATH` and has no `/usr/bin/env` is served as before. The install path asks for
+/// the absolute ones, and on such a host its read fails closed (see the install tests).
+#[test]
+fn only_the_install_path_gets_the_absolute_launchers() {
+    let main_wrapper = "sh -c 'exec \"$@\" 2>/dev/null' sh 'env' ";
+    // A git command.
+    let mut git = ExecRequest::new(
+        ["git", "-C", "/srv/it's", "rev-parse"]
+            .map(str::to_owned)
+            .to_vec(),
+    );
+    git.env_remove = vec!["GIT_DIR".to_owned()];
+    git.env = vec![("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned())];
+    // A preflight read, as the lease sends it (the script as one plain word).
+    let mut argv = crate::preflight::probe_argv(OsFamily::Posix, "os", None);
+    argv = crate::preflight::wire_argv(&argv);
+    let preflight = ExecRequest::new(argv);
+    // A tmux scan.
+    let tmux = tmux_scan::tmux_command(tmux_scan::Wire::Listing, ["list-sessions"]).unwrap();
+    for (name, command) in [
+        ("git", remote_command(&git).unwrap()),
+        ("preflight", remote_command(&preflight).unwrap()),
+        ("tmux scan", tmux),
+    ] {
+        assert!(command.starts_with(main_wrapper), "{name}: {command}");
+        for absolute in ["/usr/bin/env", "/bin/sh"] {
+            assert!(
+                !command.contains(absolute),
+                "{name} names {absolute}: {command}"
+            );
+        }
+    }
+    // The install path asks for the absolute launchers, and gets only them.
+    let mut install = ExecRequest::new(["/usr/bin/true".to_owned()].to_vec());
+    install.trusted_launch = true;
+    let command = remote_command(&install).unwrap();
+    assert!(
+        command.starts_with("/bin/sh -c 'exec \"$@\" 2>/dev/null' sh '/usr/bin/env' "),
+        "{command}"
+    );
+    assert!(
+        !command.contains(" 'env' ") && !command.contains(" sh 'sh'"),
+        "{command}"
+    );
 }

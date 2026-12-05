@@ -55,11 +55,16 @@ impl fmt::Debug for TerminalInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
     Output(Vec<u8>),
-    /// The remote side ended. `code` is `None` when the platform reports no
-    /// exit status, for example after a signal.
+    /// The remote side reported that the program ended. `code` is `None` when the platform
+    /// reports no exit status, for example after a signal. A stream that carries a remote
+    /// exit report (an SSH channel) sends this only for a report the server made.
     Exited {
         code: Option<u32>,
     },
+    /// The stream ended with no exit report from the remote side: this side closed the
+    /// channel, or the server closed it without an exit status or signal. The program may
+    /// still be running there, so this never confirms that anything stopped.
+    Closed,
     /// The connection was lost before the remote side ended: the shell
     /// may still be running there, and a new connection can reach it.
     Lost,
@@ -1508,6 +1513,24 @@ pub struct ExecRequest {
     /// For lookups nobody asked for, such as a tree row's avatar, so nothing
     /// happens on a host by itself.
     pub live_only: bool,
+    /// The install path's launchers: a remote command goes through the absolute `/bin/sh` and
+    /// `/usr/bin/env`, not the names an account's `PATH` resolves. Every other request keeps the
+    /// wrapper it always had, so a host that finds them through `PATH` is served as before.
+    pub trusted_launch: bool,
+    /// The account's own `PATH` is handed to the command as the plain data word
+    /// [`FORWARD_PATH_WORD`] stands for, never as the command's `PATH`.
+    pub forward_path: bool,
+}
+
+/// The argv word of a request with `forward_path`: the adapter replaces it with
+/// `TAUMINUS_OLDPATH=<the account's PATH>`, one word, quoted so that spaces and glob characters
+/// survive.
+pub const FORWARD_PATH_WORD: &str = "TAUMINUS_OLDPATH=<the account's PATH>";
+
+/// The word [`FORWARD_PATH_WORD`] stands for, with `path` as the account's `PATH`.
+#[must_use]
+pub fn forwarded_path_word(path: &std::ffi::OsStr) -> String {
+    format!("TAUMINUS_OLDPATH={}", path.to_string_lossy())
 }
 
 impl ExecRequest {
@@ -1521,6 +1544,8 @@ impl ExecRequest {
             env: Vec::new(),
             env_remove: Vec::new(),
             live_only: false,
+            trusted_launch: false,
+            forward_path: false,
         }
     }
 
@@ -1555,12 +1580,99 @@ pub enum ExecError {
 /// Runs an argv on a host with bounded output: a local process for This
 /// computer, an SSH exec channel for a saved host (ADR 0043). This is the
 /// narrow form the Projects use case needs; later users extend it.
+/// Where a streaming call hands its output.
+pub type ExecSink<'a> = &'a (dyn Fn(&[u8]) + Send + Sync);
+
+/// Asks a running call to stop: the value turns `true` once. A dropped sender never stops it.
+pub type StopSignal = watch::Receiver<bool>;
+
+/// The caller's last word before a command is sent. The adapter awaits it once the program can
+/// start (an SSH channel is open, a local permit is held) and sends the command in the very next
+/// statement, with nothing awaited in between. `false` means send nothing and release the
+/// channel or permit: the call ends as [`Run::NotSent`]. Whatever the caller decided on is read
+/// inside this future, so a stop or a policy change that came while the adapter waited for a
+/// channel or a permit is seen here.
+pub type Dispatch = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// A [`Dispatch`] that always allows the send, for a caller that has nothing to re-check.
+#[must_use]
+pub fn dispatch_always() -> Dispatch {
+    Arc::new(|| Box::pin(async { true }))
+}
+
+/// How a stoppable call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Run {
+    Finished(ExecOutput),
+    /// The [`Dispatch`] check said no at the last moment. Nothing was sent or started.
+    NotSent,
+    /// The call was stopped on request. `confirmed` is true only when the adapter knows the
+    /// program and everything it started are gone. A caller that needs certainty checks again.
+    Stopped {
+        confirmed: bool,
+    },
+}
+
 pub trait HostExec: Send + Sync + 'static {
     fn run<'a>(
         &'a self,
         host: &'a HostRef,
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>>;
+
+    /// As [`HostExec::run_streaming`], and it ends early when `stop` turns `true`. The adapter
+    /// then asks the program to end gracefully (the signal a terminal sends, so a `sudo` in front
+    /// forwards it), waits a bound for it, and escalates to a kill only when `escalate` is set,
+    /// which a caller never sets for a program started through `sudo`. An adapter that cannot
+    /// do that drops the call and reports the stop unconfirmed. `dispatch` is awaited at the
+    /// last moment before the command is sent (see [`Dispatch`]).
+    fn run_stoppable<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: ExecSink<'a>,
+        stop: StopSignal,
+        escalate: bool,
+        dispatch: Dispatch,
+    ) -> BoxFuture<'a, Result<Run, ExecError>> {
+        let _ = escalate;
+        Box::pin(async move {
+            // This default cannot split the open from the send, so it checks once before the call.
+            if !dispatch().await {
+                return Ok(Run::NotSent);
+            }
+            let mut stop = stop;
+            let stopped = async {
+                if stop.wait_for(|asked| *asked).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                () = stopped => Ok(Run::Stopped { confirmed: false }),
+                done = self.run_streaming(host, request, sink) => done.map(Run::Finished),
+            }
+        })
+    }
+
+    /// As [`HostExec::run`], handing the output to `sink` as it arrives. The sink gets every
+    /// byte and the result keeps none (`stdout` is empty): `max_output` does not apply, so
+    /// the sink bounds what it holds, and the deadline still ends the call. An adapter that
+    /// cannot stream runs the call whole, with the cap it has, and gives the sink its output
+    /// once at the end.
+    fn run_streaming<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: ExecRequest,
+        sink: ExecSink<'a>,
+    ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            let mut output = self.run(host, request).await?;
+            sink(&output.stdout);
+            output.stdout.clear();
+            Ok(output)
+        })
+    }
 }
 
 /// Why a folder cannot be used as a project, with the cause the view shows.

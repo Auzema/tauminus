@@ -93,7 +93,10 @@ async fn run(
         Transcoder::new(encoding),
     ));
     let mut code: Option<u32> = None;
-    // The remote side said the shell ended, or this side closed: anything
+    // The server reported the exit status or a signal. Only this is a confirmed
+    // remote exit; the close or end-of-file that follows one keeps it.
+    let mut remote_exit = false;
+    // The channel ended by a close, from this side or the server's: anything
     // else that ends the channel is the connection going away.
     let mut ended = false;
     // Output goes out in the order it arrived; while the pump has no room,
@@ -126,10 +129,12 @@ async fn run(
             }
             Some(ChannelMsg::ExitStatus { exit_status }) => {
                 code = Some(exit_status);
+                remote_exit = true;
                 ended = true;
             }
             Some(ChannelMsg::ExitSignal { .. }) => {
                 code = None;
+                remote_exit = true;
                 ended = true;
             }
             Some(ChannelMsg::Close) => {
@@ -150,8 +155,11 @@ async fn run(
     if !rest.is_empty() {
         let _ = events.send(TerminalEvent::Output(rest)).await;
     }
-    let last = if ended {
+    let last = if remote_exit {
         TerminalEvent::Exited { code }
+    } else if ended {
+        // A local close or a close with no report: the program may still run.
+        TerminalEvent::Closed
     } else {
         debug!("ssh connection lost");
         TerminalEvent::Lost

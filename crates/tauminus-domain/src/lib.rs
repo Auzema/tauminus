@@ -16,6 +16,7 @@ pub mod forge;
 mod forward;
 mod guard;
 mod history;
+pub mod host_install;
 mod hosts;
 pub mod inspector;
 mod keys;

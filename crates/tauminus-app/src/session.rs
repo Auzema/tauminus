@@ -833,7 +833,9 @@ impl<S: OutputSink> Pump<S> {
                     self.sink.send_lost();
                     Step::Stop
                 }
-                None => {
+                // No exit report (a close, or the stream is gone): the pane shows the session
+                // as closed, as it did for an exit without a status.
+                Some(TerminalEvent::Closed) | None => {
                     self.finish(None);
                     Step::Stop
                 }

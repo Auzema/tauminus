@@ -23,16 +23,35 @@ pub(super) fn argv(family: OsFamily, group: &str) -> Vec<String> {
 /// host-derived argument with a control character is still refused by the command layer.
 pub(crate) fn wire_argv(argv: &[String]) -> Vec<String> {
     let mut wire = argv.to_vec();
-    if let [shell, flag, script, ..] = argv
-        && shell == "sh"
-        && flag == "-c"
+    // The script follows `sh -c`, and for the facts read (`/usr/bin/env -i ... /bin/sh -c`, the
+    // launchers of the install path) `/bin/sh -c` behind the env words. Nothing else is touched.
+    let at = if argv.first().is_some_and(|w| w == "sh") {
+        Some(0)
+    } else if argv
+        .first()
+        .is_some_and(|w| w == crate::host_access::ENV_LAUNCHER)
     {
-        wire[2] = wire_script(script);
+        argv.windows(2)
+            .position(|w| w[0] == crate::host_access::SH_LAUNCHER && w[1] == "-c")
+    } else {
+        None
+    };
+    if let Some(at) = at
+        && argv.get(at + 1).is_some_and(|flag| flag == "-c")
+        && let Some(script) = argv.get(at + 2)
+    {
+        wire[at + 2] = wire_script(script);
     }
     wire
 }
 
 fn wire_script(script: &str) -> String {
+    format!("eval \"$(printf %b '{}')\"", payload(script))
+}
+
+/// The text that `printf %b` turns back into `script`: backslash, quote and every control
+/// character as escapes, so the text has no newline and no quote of its own.
+pub(crate) fn payload(script: &str) -> String {
     let mut payload = String::with_capacity(script.len() * 2);
     for c in script.chars() {
         match c {
@@ -44,7 +63,7 @@ fn wire_script(script: &str) -> String {
             c => payload.push(c),
         }
     }
-    format!("eval \"$(printf %b '{payload}')\"")
+    payload
 }
 
 /// The argv of a group. A cached login shell path, when there is one, is a separate argument

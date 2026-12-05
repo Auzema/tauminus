@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
 import {
+  type InstallClient,
   type PreflightClient,
   type SettingValue,
   type SettingView,
@@ -57,6 +58,8 @@ export interface SettingsDialogProps {
   shortcuts?: ShortcutsSetup | undefined;
   /** Reads and changes the per-host inventory; without it the Terminal group has no shell choice. */
   preflight?: PreflightClient | undefined;
+  /** Installs a runtime on the host shown in the Terminal group. */
+  installs?: InstallClient | undefined;
   /** Open in Host tools, for the host in Host scope; without it the button says why it waits. */
   onOpenHostTools?: ((host: string) => void) | undefined;
   /** Tells the person what a saved choice did, as a toast. */
@@ -137,6 +140,7 @@ export function SettingsDialog({
   root,
   shortcuts,
   preflight,
+  installs,
   onOpenHostTools,
   notify,
 }: SettingsDialogProps) {
@@ -693,6 +697,7 @@ export function SettingsDialog({
           ) : (
             <EnvironmentPanel
               client={preflight}
+              installs={installs}
               host={hostScope ? hostScope.id : null}
               label={hostScope ? hostScope.name : "This computer"}
               notify={notify}

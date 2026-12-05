@@ -7,7 +7,8 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// One entry per schema version. `user_version` holds how many have run.
 /// Migrations only append: an entry is never edited once shipped.
-pub(super) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+pub(super) const MIGRATIONS: &[&str] =
+    &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14];
 
 const V1: &str = "
 CREATE TABLE workspaces (
@@ -110,6 +111,97 @@ UPDATE tabs SET kind = 'terminal' WHERE kind IS NULL;
 /// label would pin the tab's name and hide the titles its programs set.
 const V4: &str = "
 UPDATE tabs SET title = '';
+";
+
+/// The installs the user confirmed on a host (ADR 0042 amendment, ADR 0043): a row is written
+/// before the first command and updated when the run is held or ends. No log text.
+const V5: &str = "
+CREATE TABLE install_runs (
+    id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL,
+    runtime TEXT NOT NULL,
+    account TEXT NOT NULL,
+    argv TEXT NOT NULL,
+    argv_digest TEXT NOT NULL,
+    binding TEXT,
+    root INTEGER NOT NULL,
+    started_ms INTEGER NOT NULL,
+    ended_ms INTEGER,
+    phase TEXT NOT NULL CHECK (phase IN ('running', 'held', 'ended')),
+    outcome TEXT CHECK (outcome IN ('succeeded', 'failed', 'interrupted'))
+) WITHOUT ROWID;
+CREATE INDEX install_runs_by_host ON install_runs (host_id);
+CREATE INDEX install_runs_by_phase ON install_runs (phase, started_ms);
+";
+
+/// Why a run was interrupted. A run that is held with an outcome has a gone installer and waits
+/// for a check of its host: the reason is what the host shows until then.
+const V6: &str = "
+ALTER TABLE install_runs ADD COLUMN why TEXT;
+";
+
+/// The start of the interruption a run inherited: a retry that begins while its host still awaits
+/// a check carries the original time, so the host stays unknown since then, whatever the retry
+/// does next.
+const V7: &str = "
+ALTER TABLE install_runs ADD COLUMN inherits_since_ms INTEGER;
+";
+
+/// The order a run was first written in. Open runs are read back in this order, because a clock
+/// that moved backward between two runs must not reorder them. Rows from an earlier file take the
+/// order of their start time, the best that was known.
+const V8: &str = "
+ALTER TABLE install_runs ADD COLUMN seq INTEGER;
+UPDATE install_runs SET seq = (
+    SELECT COUNT(*) FROM install_runs AS o
+    WHERE (o.started_ms, o.id) < (install_runs.started_ms, install_runs.id)
+) + 1;
+";
+
+/// The endpoint (`user@host:port`) a run was claimed under, so a host that was edited to point
+/// elsewhere can still say which endpoint an interrupted install was on.
+const V9: &str = "
+ALTER TABLE install_runs ADD COLUMN endpoint TEXT NOT NULL DEFAULT '';
+";
+
+/// What the stop check matches a process against after a restart: the names and the canonical path
+/// of the manager a run was planned with. Rows from an earlier file read empty, which falls back to
+/// the fixed names.
+const V10: &str = "
+ALTER TABLE install_runs ADD COLUMN programs TEXT NOT NULL DEFAULT '';
+";
+
+/// Whether the last command of a run was sent and never said which process it is, so that a restart
+/// in that window holds the slot instead of reading a stale pid or an empty listing as idle.
+const V11: &str = "
+ALTER TABLE install_runs ADD COLUMN unmarked INTEGER NOT NULL DEFAULT 0;
+";
+
+/// The step a run has recorded as possibly running: its token (carried in the step's command line,
+/// so a restart can look for it in the process list), when the record of it was acknowledged, and
+/// when the step was seen to start. This replaces the flag of V11, which could only hold a slot.
+const V12: &str = "
+ALTER TABLE install_runs DROP COLUMN unmarked;
+ALTER TABLE install_runs ADD COLUMN step_token TEXT NOT NULL DEFAULT '';
+ALTER TABLE install_runs ADD COLUMN step_sent_ms INTEGER;
+ALTER TABLE install_runs ADD COLUMN dispatched_ms INTEGER;
+";
+
+/// The programs a run went through `sudo` by (`sudo|env`, canonical paths), so that after a restart
+/// the stop check looks at the host through the same ones and sees root's processes. Rows from an
+/// earlier file read empty: the check then goes unelevated and, for a root installer, holds the
+/// slot unless the view shows a root-owned process.
+const V13: &str = "
+ALTER TABLE install_runs ADD COLUMN elevate TEXT NOT NULL DEFAULT '';
+";
+
+/// What the stop check of a run goes by: `sudo` when the run used it, and the absolute path of each
+/// program the check runs (`sh`, `ps`, `awk`, `id`, `sleep`), each found with a checked chain. It
+/// replaces the `elevate` of V13, which held two paths and left the check to find the rest through
+/// `PATH`. A row from before reads empty, and its check cannot run: the slot stays held.
+const V14: &str = "
+ALTER TABLE install_runs DROP COLUMN elevate;
+ALTER TABLE install_runs ADD COLUMN recovery TEXT NOT NULL DEFAULT '';
 ";
 
 /// The largest file the store lets SQLite grow to. The bounds of ADR 0042 and

@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import type { PreflightClient, SettingsClient, SettingView } from "@/ipc/index.ts";
+import type { InstallClient, PreflightClient, SettingsClient, SettingView } from "@/ipc/index.ts";
 
 import type { GroupId } from "./catalog.ts";
 import { type HostChoice, SettingsDialog } from "./SettingsDialog.tsx";
@@ -58,6 +58,8 @@ export interface SettingsMountProps {
   shortcuts?: ShortcutsSetup;
   /** The inventory client for the Terminal group. */
   preflight?: PreflightClient | undefined;
+  /** Installs a runtime on a host, from the Terminal group. */
+  installs?: InstallClient | undefined;
   /** Open in Host tools in Host scope. */
   onOpenHostTools?: ((host: string) => void) | undefined;
   /** Shows a toast. */
@@ -72,6 +74,7 @@ export function SettingsMount({
   onChange,
   shortcuts,
   preflight,
+  installs,
   onOpenHostTools,
   notify,
 }: SettingsMountProps) {
@@ -86,6 +89,7 @@ export function SettingsMount({
       onClose={() => controller.close()}
       shortcuts={shortcuts}
       preflight={preflight}
+      installs={installs}
       onOpenHostTools={onOpenHostTools}
       notify={notify}
       {...(onChange ? { onChange } : {})}

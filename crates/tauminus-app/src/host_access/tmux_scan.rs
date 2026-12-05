@@ -396,7 +396,7 @@ fn exec_failure(error: &ExecError) -> TmuxError {
 
 /// How a command finds the server and prints.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Wire {
+pub(super) enum Wire {
     /// `-S` on the default socket: never creates a socket directory. The
     /// locale is C, so tmux's own messages read as documented.
     Listing,
@@ -419,7 +419,7 @@ const GUARD: &str = r#"d="${TMUX_TMPDIR:-/tmp}/tmux-$uid"; if [ -e "$d" ] || [ -
 /// The status the guard exits with for a socket folder that is not safe.
 const UNSAFE_SOCKET_FOLDER: i32 = 126;
 
-fn tmux_command<'a>(
+pub(super) fn tmux_command<'a>(
     wire: Wire,
     args: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, ExecError> {

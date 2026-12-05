@@ -646,7 +646,7 @@ pub(super) async fn confirm_client(
                 ));
             }
             // Ended before it said so: a diagnostic is not an attach.
-            Some(TerminalEvent::Exited { .. }) | None => {
+            Some(TerminalEvent::Exited { .. } | TerminalEvent::Closed) | None => {
                 return Err(TmuxError::AttachUnavailable(
                     "tmux ended before it attached.".into(),
                 ));

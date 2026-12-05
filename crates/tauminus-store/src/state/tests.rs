@@ -2439,7 +2439,7 @@ fn a_version_1_file_moves_to_version_2_with_its_workspaces() {
     drop(store);
     let conn = Connection::open(dir.db()).unwrap();
     assert_eq!(schema::version(&conn).unwrap(), schema::latest());
-    assert_eq!(schema::latest(), 4);
+    assert_eq!(schema::latest(), 14);
 }
 
 #[test]
@@ -2609,4 +2609,279 @@ fn recents_past_the_cap_or_their_bounds_still_read_and_a_note_trims_them() {
         .query_row("SELECT COUNT(*) FROM recents", [], |r| r.get(0))
         .unwrap();
     assert_eq!(usize::try_from(rows).unwrap(), MAX_RECENTS_PER_KIND);
+}
+
+fn run_row(id: &str, phase: &str) -> tauminus_app::state::InstallRunRecord {
+    let ended = phase == "ended";
+    tauminus_app::state::InstallRunRecord {
+        id: id.into(),
+        host_id: "h1".into(),
+        runtime: "tmux".into(),
+        account: "deploy (uid 1000)".into(),
+        argv: "[\"sudo\",\"-n\",\"true\"]".into(),
+        argv_digest: "d".repeat(64),
+        binding: Some("b1".into()),
+        root: true,
+        started_ms: 1_700_000_000_000,
+        ended_ms: ended.then_some(1_700_000_000_500),
+        phase: phase.into(),
+        outcome: ended.then(|| "failed".to_owned()),
+        why: None,
+        inherits_since_ms: None,
+        endpoint: "ops@web.example:22".into(),
+        programs: "apt|apt-get|dpkg|/usr/bin/apt-get".into(),
+        recovery: String::new(),
+        step_token: String::new(),
+        step_sent_ms: None,
+        dispatched_ms: None,
+    }
+}
+
+#[test]
+fn a_version_4_file_gains_the_install_runs_table_and_keeps_its_data() {
+    let dir = Dir::new("v4-to-v5");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..4]).unwrap();
+        conn.execute_batch("INSERT INTO workspaces (id, name, position) VALUES ('w1', 'Main', 0);")
+            .unwrap();
+    }
+    let opened = open(&dir);
+    let store = opened.store;
+    assert_eq!(futures_block(store.workspaces()).unwrap().len(), 1);
+    assert_eq!(futures_block(store.open_install_runs()).unwrap().len(), 0);
+}
+
+#[test]
+fn an_install_run_written_before_a_stop_is_there_when_the_file_is_opened_again() {
+    let dir = Dir::new("install-run-reopen");
+    {
+        let opened = open(&dir);
+        futures_block(opened.store.put_install_run(run_row("run-1", "running"))).unwrap();
+        futures_block(opened.store.put_install_run(run_row("run-2", "ended"))).unwrap();
+    }
+    let opened = open(&dir);
+    let open_runs = futures_block(opened.store.open_install_runs()).unwrap();
+    assert_eq!(open_runs, vec![run_row("run-1", "running")]);
+}
+
+#[test]
+fn a_row_with_a_phase_the_table_does_not_allow_is_never_written() {
+    let dir = Dir::new("install-run-check");
+    let opened = open(&dir);
+    let mut bad = run_row("run-1", "running");
+    bad.phase = "paused".into();
+    assert!(futures_block(opened.store.put_install_run(bad)).is_err());
+    assert_eq!(
+        futures_block(opened.store.open_install_runs())
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn a_version_6_file_gains_inherits_since_ms_and_keeps_its_install_runs() {
+    let dir = Dir::new("v6-to-v7");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..6]).unwrap();
+        assert_eq!(schema::version(&conn).unwrap(), 6);
+        // A row as version 6 wrote it: no column for the inherited time yet.
+        conn.execute_batch(
+            "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
+                root, started_ms, ended_ms, phase, outcome, why)
+             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+                1700000000500, 'held', 'interrupted', 'cancelled');",
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let store = opened.store;
+    let rows = futures_block(store.open_install_runs()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "old");
+    assert_eq!(rows[0].why.as_deref(), Some("cancelled"));
+    // The old row reads as having inherited nothing, and a new row can carry a time.
+    assert_eq!(rows[0].inherits_since_ms, None);
+    let mut retry = run_row("retry", "running");
+    retry.inherits_since_ms = Some(1_699_999_000_000);
+    futures_block(store.put_install_run(retry.clone())).unwrap();
+    let rows = futures_block(store.open_install_runs()).unwrap();
+    assert!(rows.contains(&retry));
+    drop(store);
+    let conn = Connection::open(dir.db()).unwrap();
+    assert_eq!(schema::version(&conn).unwrap(), 14);
+}
+
+#[test]
+fn a_version_7_file_orders_its_open_runs_by_start_and_new_runs_after_them() {
+    let dir = Dir::new("v7-to-v8");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..7]).unwrap();
+        for (id, started) in [("late", 2_000), ("early", 1_000)] {
+            conn.execute(
+                "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest,
+                    binding, root, started_ms, phase)
+                 VALUES (?1, 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, ?2, 'held')",
+                rusqlite::params![id, started],
+            )
+            .unwrap();
+        }
+    }
+    let opened = open(&dir);
+    let store = opened.store;
+    // A new run started with an earlier clock still comes after what the file held.
+    let mut new = run_row("new", "running");
+    new.started_ms = 500;
+    futures_block(store.put_install_run(new)).unwrap();
+    let ids: Vec<String> = futures_block(store.open_install_runs())
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, ["early", "late", "new"]);
+}
+
+#[test]
+fn a_version_8_file_gains_the_endpoint_column_and_old_rows_read_it_empty() {
+    let dir = Dir::new("v8-to-v9");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..8]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
+                root, started_ms, phase, seq)
+             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+                'running', 1);",
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let rows = futures_block(opened.store.open_install_runs()).unwrap();
+    assert_eq!(rows[0].endpoint, "");
+    let new = run_row("new", "running");
+    futures_block(opened.store.put_install_run(new.clone())).unwrap();
+    let rows = futures_block(opened.store.open_install_runs()).unwrap();
+    assert_eq!(rows[1], new);
+}
+
+#[test]
+fn a_version_9_file_gains_programs_and_old_rows_read_it_empty() {
+    let dir = Dir::new("v9-to-v10");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..9]).unwrap();
+        // A row as version 9 wrote it: no column for the programs yet.
+        conn.execute_batch(
+            "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
+                root, started_ms, phase, seq, endpoint)
+             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+                'held', 1, 'ops@web.example:22');",
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let rows = futures_block(opened.store.open_install_runs()).unwrap();
+    assert_eq!(rows[0].programs, "");
+    // A new row keeps the names and the canonical path it was planned with, across a reopen.
+    let mut new = run_row("new", "running");
+    new.programs = "dnf|dnf5|rpm|yum|/usr/bin/dnf5".into();
+    futures_block(opened.store.put_install_run(new.clone())).unwrap();
+    drop(opened);
+    let again = open(&dir);
+    let rows = futures_block(again.store.open_install_runs()).unwrap();
+    assert!(rows.contains(&new));
+}
+
+#[test]
+fn a_version_10_file_reads_programs_and_gains_no_step() {
+    let dir = Dir::new("v10-to-v12");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..10]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
+                root, started_ms, phase, seq, endpoint, programs)
+             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+                'held', 1, 'ops@web.example:22', 'dnf|dnf5');",
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let rows = futures_block(opened.store.open_install_runs()).unwrap();
+    assert_eq!(rows[0].step_token, "");
+    assert_eq!(rows[0].step_sent_ms, None);
+    assert_eq!(rows[0].dispatched_ms, None);
+    let mut new = run_row("new", "held");
+    new.step_token = "0123456789abcdef0123456789abcdef".into();
+    new.step_sent_ms = Some(1_700_000_000_500);
+    new.dispatched_ms = Some(1_700_000_000_900);
+    futures_block(opened.store.put_install_run(new.clone())).unwrap();
+    drop(opened);
+    let again = open(&dir);
+    let rows = futures_block(again.store.open_install_runs()).unwrap();
+    assert!(rows.contains(&new));
+}
+
+#[test]
+fn a_version_11_file_drops_the_unmarked_flag_and_keeps_its_rows() {
+    let dir = Dir::new("v11-to-v12");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..11]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
+                root, started_ms, phase, seq, endpoint, programs, unmarked)
+             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+                'held', 1, 'ops@web.example:22', 'dnf|dnf5', 1);",
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let rows = futures_block(opened.store.open_install_runs()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].programs, "dnf|dnf5");
+    assert_eq!(rows[0].step_token, "");
+    // A token that is not 32 lowercase hex digits is damage, not a step to search for.
+    let mut bad = run_row("bad", "held");
+    bad.step_token = "XYZ".into();
+    assert!(futures_block(opened.store.put_install_run(bad)).is_err());
+}
+
+#[test]
+fn a_version_13_file_swaps_elevate_for_recovery_and_old_rows_read_it_empty() {
+    let dir = Dir::new("v13-to-v14");
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let mut conn = Connection::open(dir.db()).unwrap();
+        schema::migrate(&mut conn, &schema::MIGRATIONS[..13]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO install_runs (id, host_id, runtime, account, argv, argv_digest, binding,
+                root, started_ms, phase, seq, endpoint, programs, step_token, elevate)
+             VALUES ('old', 'h1', 'tmux', 'deploy (uid 1000)', '[]', 'd', 'b1', 1, 1700000000000,
+                'held', 1, 'ops@web.example:22', 'dnf|dnf5', '0123456789abcdef0123456789abcdef',
+                '/usr/bin/sudo|/usr/bin/env');",
+        )
+        .unwrap();
+    }
+    let opened = open(&dir);
+    let rows = futures_block(opened.store.open_install_runs()).unwrap();
+    assert_eq!(rows[0].recovery, "");
+    assert_eq!(rows[0].step_token, "0123456789abcdef0123456789abcdef");
+    let mut new = run_row("new", "held");
+    new.recovery = "sudo=/usr/bin/sudo|sh=/bin/bash|ps=/usr/bin/ps|awk=/usr/bin/awk|id=/usr/bin/id|sleep=/bin/sleep".into();
+    futures_block(opened.store.put_install_run(new.clone())).unwrap();
+    drop(opened);
+    let again = open(&dir);
+    let rows = futures_block(again.store.open_install_runs()).unwrap();
+    assert!(rows.contains(&new));
 }

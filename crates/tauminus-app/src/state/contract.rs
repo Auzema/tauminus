@@ -15,9 +15,10 @@
 use std::sync::Arc;
 
 use super::{
-    DeviceClass, InventoryCacheRecord, MAX_LAYOUT_BYTES, MAX_PANE_TREE_BYTES, MAX_RECENT_KINDS,
-    MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES, ProjectSelectionRecord, RecentRecord,
-    SessionRecord, StateError, StateStore, TabRecord, WorkspaceRecord, WorkspaceSet,
+    DeviceClass, InstallRunRecord, InventoryCacheRecord, MAX_INSTALL_RUNS, MAX_LAYOUT_BYTES,
+    MAX_PANE_TREE_BYTES, MAX_RECENT_KINDS, MAX_RECENTS_PER_KIND, MAX_TABS, MAX_WORKSPACES,
+    ProjectSelectionRecord, RecentRecord, SessionRecord, StateError, StateStore, TabRecord,
+    WorkspaceRecord, WorkspaceSet,
 };
 
 /// A store and whatever must outlive it (a temporary folder).
@@ -46,6 +47,7 @@ macro_rules! state_store_contract_tests {
             mappings_round_trip,
             inventory_round_trip,
             session_rows_have_their_own_size_limit,
+            install_runs_round_trip_and_keep_open_rows,
             recents_move_to_front_and_keep_the_newest,
             a_fresh_store_has_no_notice,
             writes_over_a_bound_are_refused,
@@ -1162,4 +1164,158 @@ pub async fn make_durable_returns_after_earlier_writes(store: Arc<dyn StateStore
     );
     // A second barrier with nothing new to cover is fine.
     store.make_durable().await.unwrap();
+}
+
+fn install_run(id: &str, host: &str, phase: &str, started_ms: i64) -> InstallRunRecord {
+    let ended = phase == "ended";
+    InstallRunRecord {
+        id: id.into(),
+        host_id: host.into(),
+        runtime: "tmux".into(),
+        account: "deploy (uid 1000)".into(),
+        argv: "[\"sudo\",\"-n\",\"true\"]".into(),
+        argv_digest: "d".repeat(64),
+        binding: Some("b1".into()),
+        root: true,
+        started_ms,
+        ended_ms: ended.then_some(started_ms + 5),
+        phase: phase.into(),
+        outcome: ended.then(|| "interrupted".to_owned()),
+        why: None,
+        inherits_since_ms: None,
+        endpoint: "ops@web.example:22".into(),
+        programs: "apt|apt-get|dpkg|/usr/bin/apt-get".into(),
+        recovery: "sudo=/usr/bin/sudo|sh=/usr/bin/dash|ps=/usr/bin/ps|awk=/usr/bin/mawk|id=/usr/bin/id|sleep=/usr/bin/sleep".into(),
+        step_token: String::new(),
+        step_sent_ms: None,
+        dispatched_ms: None,
+    }
+}
+
+/// # Panics
+/// When the store breaks the contract.
+async fn install_run_rewrite_keeps_place(store: &Arc<dyn StateStore>) {
+    // A rewrite of a row keeps its place.
+    store
+        .put_install_run(install_run("b", "h1", "held", 20))
+        .await
+        .unwrap();
+    let open = store.open_install_runs().await.unwrap();
+    assert_eq!(
+        open.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        ["b", "a"]
+    );
+    store
+        .put_install_run(install_run("b", "h1", "running", 20))
+        .await
+        .unwrap();
+}
+
+/// # Panics
+/// When the store breaks the contract.
+pub async fn install_runs_round_trip_and_keep_open_rows(store: Arc<dyn StateStore>) {
+    // Only runs that are not ended are read back, with every field, in the order they were first
+    // written: never the order of their clocks, which can move backward between runs.
+    store
+        .put_install_run(install_run("b", "h1", "running", 20))
+        .await
+        .unwrap();
+    store
+        .put_install_run(install_run("a", "h2", "held", 10))
+        .await
+        .unwrap();
+    store
+        .put_install_run(install_run("c", "h1", "ended", 5))
+        .await
+        .unwrap();
+    let open = store.open_install_runs().await.unwrap();
+    assert_eq!(
+        open,
+        vec![
+            install_run("b", "h1", "running", 20),
+            install_run("a", "h2", "held", 10)
+        ]
+    );
+    install_run_rewrite_keeps_place(&store).await;
+    // A run moves from running to ended by the same id, and then is no longer open.
+    store
+        .put_install_run(install_run("b", "h1", "ended", 20))
+        .await
+        .unwrap();
+    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    // A row that breaks the rules is refused and changes nothing.
+    let mut bad = install_run("z", "h1", "running", 30);
+    bad.outcome = Some("failed".into());
+    assert!(store.put_install_run(bad).await.is_err());
+    let mut bad = install_run("z", "h1", "weird", 30);
+    bad.phase = "weird".into();
+    assert!(store.put_install_run(bad).await.is_err());
+    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    // A held run whose installer is gone carries its outcome and reason and stays open; the
+    // outcome without the reason, or the reason without the outcome, is refused.
+    let mut waiting = install_run("w", "h2", "held", 15);
+    waiting.outcome = Some("interrupted".into());
+    waiting.ended_ms = Some(16);
+    waiting.why = Some("cancelled".into());
+    store.put_install_run(waiting.clone()).await.unwrap();
+    assert!(store.open_install_runs().await.unwrap().contains(&waiting));
+    let mut no_reason = waiting.clone();
+    no_reason.id = "w2".into();
+    no_reason.why = None;
+    assert!(store.put_install_run(no_reason).await.is_err());
+    let mut reason_only = install_run("w3", "h2", "held", 15);
+    reason_only.why = Some("cancelled".into());
+    assert!(store.put_install_run(reason_only).await.is_err());
+    store
+        .put_install_run(install_run("w", "h2", "ended", 15))
+        .await
+        .unwrap();
+    // Several runs are written together or not at all.
+    let both = vec![
+        install_run("p1", "h9", "running", 40),
+        install_run("p2", "h9", "ended", 30),
+    ];
+    store.put_install_runs(both).await.unwrap();
+    assert!(
+        store
+            .open_install_runs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "p1")
+    );
+    let mut bad = install_run("p4", "h9", "running", 50);
+    bad.phase = "weird".into();
+    let refused = vec![install_run("p3", "h9", "running", 45), bad];
+    assert!(store.put_install_runs(refused).await.is_err());
+    assert!(
+        !store
+            .open_install_runs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "p3")
+    );
+    store.delete_install_runs("h9".into()).await.unwrap();
+    // Deleting a host removes its rows, and only its rows.
+    assert_eq!(store.delete_install_runs("h1".into()).await.unwrap(), 2);
+    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    // Over the cap the oldest ended rows go, and an open row stays.
+    for n in 0..=MAX_INSTALL_RUNS {
+        let id = format!("e{n:04}");
+        store
+            .put_install_run(install_run(
+                &id,
+                "h3",
+                "ended",
+                100 + i64::try_from(n).unwrap(),
+            ))
+            .await
+            .unwrap();
+    }
+    assert_eq!(store.open_install_runs().await.unwrap().len(), 1);
+    assert_eq!(
+        store.delete_install_runs("h3".into()).await.unwrap(),
+        MAX_INSTALL_RUNS - 1
+    );
 }

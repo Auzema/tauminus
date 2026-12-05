@@ -15,7 +15,7 @@ mod scripts;
 
 pub use outcome::Reason;
 use outcome::{Parsed, merge_probe};
-pub(crate) use scripts::wire_argv;
+pub(crate) use scripts::{payload, wire_argv};
 
 /// The groups and argv of the probe, for the tests of the layers between the script generator
 /// and the wire.
@@ -55,7 +55,23 @@ pub trait HostBindings: Send + Sync + 'static {
     fn current<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<Option<String>, String>>;
 }
 
+/// Told when a check of a host stored an inventory.
+pub trait CheckObserver: Send + Sync + 'static {
+    /// `started` is the sequence number the check took when it began to sample the host. A
+    /// later `Preflight::sampled` read is never smaller, so "sampled after this moment" is
+    /// `started` greater than a `sampled` read taken at that moment.
+    fn checked<'a>(
+        &'a self,
+        host: &'a HostRef,
+        inventory: &'a HostInventory,
+        started: u64,
+    ) -> BoxFuture<'a, ()>;
+}
+
 pub struct Preflight {
+    /// Counts the checks that began to sample a host, in the order they began.
+    sampling: std::sync::atomic::AtomicU64,
+    observer: std::sync::Mutex<Option<std::sync::Weak<dyn CheckObserver>>>,
     exec: Arc<dyn HostExec>,
     store: Arc<dyn InventoryStore>,
     bindings: Arc<dyn HostBindings>,
@@ -70,11 +86,28 @@ impl Preflight {
         bindings: Arc<dyn HostBindings>,
     ) -> Self {
         Self {
+            sampling: std::sync::atomic::AtomicU64::new(0),
+            observer: std::sync::Mutex::new(None),
             exec,
             store,
             bindings,
             writer: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// The sequence number the latest check to begin sampling took. A check that begins after
+    /// this call returns takes a larger one; a check that began before has taken a number no
+    /// larger. A monotonic order, not a clock.
+    pub fn sampled(&self) -> u64 {
+        self.sampling.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Sets the one observer of stored checks. A later call replaces it; it is held weakly.
+    pub fn observe(&self, observer: std::sync::Weak<dyn CheckObserver>) {
+        *self
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
     }
 
     /// Facts recorded for another endpoint or account are never returned.
@@ -119,6 +152,16 @@ impl Preflight {
         }
     }
 
+    /// The binding the host resolves to now. `None` when it cannot be resolved.
+    pub async fn current_binding(&self, host: &HostRef) -> Option<Option<String>> {
+        self.bindings.current(host).await.ok()
+    }
+
+    /// Whether the host still resolves to `binding`. An unresolvable host is not current.
+    pub async fn binding_is_current(&self, host: &HostRef, binding: Option<&str>) -> bool {
+        self.still_current(host, binding).await.is_ok()
+    }
+
     /// Caller supplies the transport's known family, never a shell name guessed from PATH.
     pub async fn preflight_run(
         &self,
@@ -148,7 +191,30 @@ impl Preflight {
         binding: Option<String>,
         exec: &dyn HostExec,
     ) -> Result<HostInventory, StateError> {
+        self.run_gated(host, family, checked_ms, binding, exec, &|_| true)
+            .await
+            .map(|(inventory, _)| inventory)
+    }
+
+    /// As [`Self::run_with`], but the inventory is stored only when `publish` says so. The
+    /// decision runs under the writer lock after the probe and before the write, so nothing
+    /// else writes in between, and the same function that decides is the one that stores. The
+    /// probed inventory is returned either way, with whether it was stored.
+    pub async fn run_gated(
+        &self,
+        host: &HostRef,
+        family: OsFamily,
+        checked_ms: i64,
+        binding: Option<String>,
+        exec: &dyn HostExec,
+        publish: &(dyn Fn(&HostInventory) -> bool + Sync),
+    ) -> Result<(HostInventory, bool), StateError> {
         let _guard = self.writer.lock().await;
+        // The check begins to sample the host here: nothing it reads came before this number.
+        let started = self
+            .sampling
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
         // A lease taken for an endpoint that was edited since never writes.
         self.still_current(host, binding.as_deref()).await?;
         // A row that is corrupt or from a newer version counts as no previous inventory and
@@ -232,8 +298,20 @@ impl Preflight {
         }
         self.still_current(host, inventory.host_binding.as_deref())
             .await?;
+        if !publish(&inventory) {
+            return Ok((inventory, false));
+        }
         self.store.put(host, &inventory, checked_ms).await?;
-        Ok(inventory)
+        let observer = self
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        if let Some(observer) = observer {
+            observer.checked(host, &inventory, started).await;
+        }
+        Ok((inventory, true))
     }
 
     /// Records transport/family-discovery failure through the same inventory path.

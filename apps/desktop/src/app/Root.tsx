@@ -321,6 +321,7 @@ export function Root({
           client={shell.settings.client}
           hosts={settingsHosts}
           preflight={shell.preflight}
+          installs={shell.installs}
           onOpenHostTools={(id) => shell.openHostTools(id)}
           notify={(text) => shell.toast(text)}
           onChange={(views, host) => shell.settings.take(views, host)}

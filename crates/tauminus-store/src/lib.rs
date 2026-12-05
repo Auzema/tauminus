@@ -18,6 +18,7 @@
 mod format;
 pub mod history;
 mod history_backend;
+pub mod install_runs;
 pub mod interchange;
 mod keychain;
 mod layout;
