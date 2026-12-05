@@ -37,6 +37,101 @@ mod platform;
 
 use platform::{Located, Root};
 
+#[cfg(windows)]
+pub(crate) use platform::create_private_directory;
+#[cfg(all(windows, test))]
+pub(crate) use platform::tests::{git_test_dacl, git_test_link_count, set_test_dacl};
+
+/// Own Git lockfiles and newly created ref directories. Locate each entry
+/// relative to the pinned repository directory, without following components.
+pub(crate) struct GitLocks {
+    root: Root,
+    path: PathBuf,
+    entries: Vec<(PathBuf, EntryKind)>,
+}
+
+impl GitLocks {
+    pub(crate) fn open(path: &Path) -> Result<Self, FsError> {
+        Ok(Self {
+            root: Root::open(path.to_owned())?,
+            path: path.to_owned(),
+            entries: Vec::new(),
+        })
+    }
+
+    pub(crate) fn lock(&mut self, name: &Path) -> Result<(), FsError> {
+        let path = self.path.join(name);
+        self.root.locate(&path)?.create(false)?;
+        self.entries.push((path, EntryKind::File));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn protect_git_index(&self, temporary: &Path) -> Result<(), FsError> {
+        self.root.locate(temporary)?.protect_git_index()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn publish_git_index(
+        &self,
+        temporary: &Path,
+        had_index: bool,
+    ) -> Result<(), FsError> {
+        self.publish_git_index_with(temporary, had_index, || Ok(()))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn publish_git_index_with(
+        &self,
+        temporary: &Path,
+        had_index: bool,
+        before_publish: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), FsError> {
+        let source = self.root.locate(temporary)?;
+        let destination = self.root.locate(&self.path.join("index"))?;
+        // Our empty index.lock was created normally inside .git, just as
+        // Git would create a new index. It carries the resulting inherited ACL.
+        let policy = if had_index {
+            self.root.locate(&self.path.join("index"))?
+        } else {
+            self.root.locate(&self.path.join("index.lock"))?
+        };
+        source.publish_git_index(&destination, &policy, had_index, before_publish)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn publish_git_index(&self, temporary: &Path) -> std::io::Result<()> {
+        std::fs::rename(temporary, self.path.join("index"))
+    }
+
+    pub(crate) fn create_ref_parents(&mut self, parent: &Path) -> Result<(), FsError> {
+        let mut path = self.path.clone();
+        for component in parent.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(FsError::EscapesRoot);
+            };
+            path.push(name);
+            let entry = self.root.locate(&path)?;
+            match entry.mkdir() {
+                Ok(()) => self.entries.push((path.clone(), EntryKind::Dir)),
+                Err(FsError::AlreadyExists(_)) if entry.lstat()?.entry.kind == EntryKind::Dir => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for GitLocks {
+    fn drop(&mut self) {
+        for (path, kind) in self.entries.iter().rev() {
+            if let Ok(entry) = self.root.locate(path) {
+                let _ = entry.remove_git_entry(*kind);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum RenameMode {
     NoReplace,

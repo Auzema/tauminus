@@ -502,7 +502,8 @@ pub(crate) async fn project_set_path(
     path: String,
 ) -> Result<Vec<ProjectView>, CommandError> {
     let projects = state.projects()?;
-    projects.set_path(&project_id(&id)?, &path).await?;
+    let id = project_id(&id)?;
+    projects.set_path(&id, &path).await?;
     Ok(views(projects).await)
 }
 
@@ -515,7 +516,8 @@ pub(crate) async fn project_remove(
     id: String,
 ) -> Result<Vec<ProjectView>, CommandError> {
     let projects = state.projects()?;
-    projects.remove(&project_id(&id)?).await?;
+    let id = project_id(&id)?;
+    projects.remove(&id).await?;
     Ok(views(projects).await)
 }
 

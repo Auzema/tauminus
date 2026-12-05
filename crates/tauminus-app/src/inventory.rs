@@ -292,9 +292,11 @@ impl Inventory {
         .await
         .map_err(|_| Reason::TimedOut)?
         .map_err(|error| match error {
-            ExecError::TimedOut => Reason::TimedOut,
+            ExecError::TimedOut | ExecError::Unresolved(_) => Reason::TimedOut,
             ExecError::Unreachable(_) => Reason::Unreachable,
-            ExecError::Spawn(_) => Reason::NotStarted,
+            ExecError::Spawn(_) | ExecError::ScopeChanged(_) | ExecError::Cancelled => {
+                Reason::NotStarted
+            }
         })?;
         if output.truncated || output.stdout.len() > MAX_OUTPUT || lines(&output.stdout) > MAX_LINES
         {

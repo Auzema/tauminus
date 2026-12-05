@@ -137,8 +137,11 @@ fn output(sections: &[Vec<String>; 3]) -> ExecOutput {
     }
     text.push_str("#end\t0\tok\n");
     ExecOutput {
+        post_pin_error: None,
         code: Some(0),
         stdout: text.into_bytes(),
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     }
 }

@@ -7,6 +7,7 @@ import type { InspectorClient } from "./inspector.ts";
 import type { HostLinkClient } from "./host-links.ts";
 import type { ClipboardGateClient, TextClipboard } from "./clipboard.ts";
 import type { FilesClient } from "./files.ts";
+import type { GitClient } from "./git.ts";
 import type { ProjectFilesClient } from "./project-files.ts";
 import type { FakeRules, ForwardsClient } from "./forwards.ts";
 import type { PreviewClient } from "./preview.ts";
@@ -80,6 +81,23 @@ export {
   toSpec as settingToSpec,
 } from "./settings.ts";
 export type { UpdatesClient, UpdateView } from "./updates.ts";
+export {
+  type GitBranchView,
+  type GitClient,
+  type GitCommitView,
+  type GitDiffContentView,
+  type GitDiffHunkView,
+  type GitDiffLineKindSpec,
+  type GitDiffLineView,
+  type GitDiffScopeSpec,
+  type GitDiffStatsView,
+  type GitDiffView,
+  type GitFileStateSpec,
+  type GitRefreshTriggerSpec,
+  type GitStatusEntryView,
+  type GitStatusView,
+  tauriGit,
+} from "./git.ts";
 export {
   type CreateKindSpec,
   type FsEntryView,
@@ -492,6 +510,15 @@ export async function projectFilesClient(): Promise<ProjectFilesClient> {
     return new FakeProjectFilesClient();
   }
   return (await import("./project-files.ts")).tauriProjectFiles;
+}
+
+/** Project repository operations. */
+export async function gitClient(): Promise<GitClient> {
+  if (import.meta.env.MODE === "e2e") {
+    const { sharedFakeGit } = await import("./fake-git.ts");
+    return sharedFakeGit();
+  }
+  return (await import("./git.ts")).tauriGit;
 }
 
 /**

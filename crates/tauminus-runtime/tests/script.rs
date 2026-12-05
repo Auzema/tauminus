@@ -66,8 +66,11 @@ async fn run_script(path: &str, tmpdir: &Path) -> ExecOutput {
         .await
         .unwrap();
     ExecOutput {
+        post_pin_error: None,
         code: out.status.code(),
         stdout: out.stdout,
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     }
 }

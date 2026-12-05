@@ -40,8 +40,11 @@ impl HostExec for FakeExec {
         let code = self.code;
         Box::pin(async move {
             Ok(ExecOutput {
+                post_pin_error: None,
                 code,
                 stdout: Vec::new(),
+                stderr: Vec::new(),
+                stopped_at_cap: false,
                 truncated: false,
             })
         })

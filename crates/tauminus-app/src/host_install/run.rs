@@ -683,6 +683,9 @@ fn after_call(
     match called {
         Err(_) | Ok(Err(ExecError::TimedOut)) => stopped(Some(Interruption::Deadline), false),
         Ok(Err(ExecError::Unreachable(_))) => stopped(Some(Interruption::LinkLost), false),
+        Ok(Err(ExecError::Cancelled)) => stopped(Some(Interruption::Cancelled), false),
+        Ok(Err(ExecError::ScopeChanged(_))) => stopped(Some(Interruption::HostChanged), false),
+        Ok(Err(ExecError::Unresolved(_))) => stopped(None, false),
         Ok(Ok(Run::Stopped { confirmed })) => stopped(None, confirmed),
         // `execute` ends the run on `NotSent` before it gets here; nothing was sent, so it fails.
         Ok(Err(ExecError::Spawn(_)) | Ok(Run::NotSent)) => {

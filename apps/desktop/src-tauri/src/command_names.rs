@@ -223,4 +223,9 @@ const COMMANDS: &[&str] = &[
     "fs_create",
     "fs_rename",
     "fs_copy",
+    "git_status",
+    "git_diff",
+    "git_stage",
+    "git_unstage",
+    "git_commit",
 ];

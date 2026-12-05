@@ -17,6 +17,7 @@ use crate::ports::{
 use crate::projects::Projects;
 
 use super::*;
+use crate::ports::TerminalEvent;
 
 /// What the fake server answers when asked for a path's raw attributes.
 #[derive(Clone, Copy)]
@@ -192,6 +193,7 @@ enum Reply {
     Out(&'static str, u32),
     Lost,
     Hang,
+    WithholdClose(Duration),
     /// Runs until the channel is asked to end, then reports an exit status.
     EndsOnTerminate,
     /// Runs until the channel is asked to end, then the channel closes with no exit report.
@@ -202,7 +204,7 @@ enum Reply {
 
 /// A terminator that makes the command exit, as a remote program that handles the request does.
 struct EndsOnTerminate {
-    events: mpsc::Sender<TerminalEvent>,
+    events: StdMutex<Option<mpsc::Sender<TerminalEvent>>>,
     /// What the channel reports when asked to end.
     event: TerminalEvent,
     kills: Arc<AtomicUsize>,
@@ -210,7 +212,9 @@ struct EndsOnTerminate {
 
 impl Terminator for EndsOnTerminate {
     fn terminate(&self) {
-        let _ = self.events.try_send(self.event.clone());
+        if let Some(events) = self.events.lock().unwrap().take() {
+            let _ = events.try_send(self.event.clone());
+        }
     }
 
     fn kill(&self) {
@@ -236,8 +240,20 @@ impl Terminator for Killer {
     }
 }
 
+struct ExecKiller(Killer, Arc<tokio::sync::Notify>);
+
+impl Terminator for ExecKiller {
+    fn terminate(&self) {
+        self.0.terminate();
+        self.1.notify_one();
+    }
+}
+
 #[derive(Default)]
 struct FakeConn {
+    #[cfg(unix)]
+    shell_home: StdMutex<Option<std::path::PathBuf>>,
+    transport_closed: tokio::sync::Notify,
     sftp: Arc<FakeSftp>,
     /// Commands sent on a channel (not merely opened).
     commands: Arc<StdMutex<Vec<String>>>,
@@ -275,6 +291,8 @@ impl FakeConn {
 }
 
 struct FakeChannel {
+    #[cfg(unix)]
+    shell_home: Option<std::path::PathBuf>,
     commands: Arc<StdMutex<Vec<String>>>,
     replies: Arc<StdMutex<Vec<(&'static str, Reply)>>>,
     kills: Arc<AtomicUsize>,
@@ -312,6 +330,7 @@ impl ControlChannel for FakeChannel {
             .map(|(_, r)| r.clone());
         let (events_tx, events) = mpsc::channel(8);
         let (input, _unused) = mpsc::channel::<TerminalInput>(1);
+        let close = Arc::new(tokio::sync::Notify::new());
         match reply {
             None | Some(Reply::Lost) => {
                 events_tx.try_send(TerminalEvent::Lost).unwrap();
@@ -324,9 +343,15 @@ impl ControlChannel for FakeChannel {
                     .try_send(TerminalEvent::Exited { code: Some(code) })
                     .unwrap();
             }
-            Some(Reply::Hang) => {
-                // Keep the sender alive so the stream never ends.
-                std::mem::forget(events_tx);
+            Some(reply @ (Reply::Hang | Reply::WithholdClose(_))) => {
+                let close = Arc::clone(&close);
+                tokio::spawn(async move {
+                    close.notified().await;
+                    if let Reply::WithholdClose(delay) = reply {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let _ = events_tx.send(TerminalEvent::Lost).await;
+                });
             }
             Some(Reply::ClosesAtOnce) => {
                 events_tx.try_send(TerminalEvent::Closed).unwrap();
@@ -342,7 +367,7 @@ impl ControlChannel for FakeChannel {
                     events,
                     terminator: Box::new(EndsOnTerminate {
                         event,
-                        events: events_tx,
+                        events: StdMutex::new(Some(events_tx)),
                         kills: Arc::clone(&self.kills),
                     }),
                 };
@@ -351,8 +376,21 @@ impl ControlChannel for FakeChannel {
         TerminalStream {
             input,
             events,
-            terminator: Box::new(Killer(Arc::clone(&self.kills))),
+            terminator: Box::new(ExecKiller(Killer(Arc::clone(&self.kills)), close)),
         }
+    }
+
+    #[cfg(unix)]
+    fn exec_stream(
+        self: Box<Self>,
+        stdin: Option<Vec<u8>>,
+        atomic_stdin: bool,
+    ) -> ExecChannelStream {
+        if let Some(home) = &self.shell_home {
+            let command = self.sent.lock().unwrap().take().unwrap();
+            return posix_exec_fixture(command, home.clone(), stdin, atomic_stdin);
+        }
+        ExecChannelStream::from_terminal(self.stream(), stdin)
     }
 
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -394,6 +432,8 @@ impl SshConnection for FakeConn {
             self.mode.lock().unwrap().unwrap_or(OpenMode::Normal)
         };
         let channel = FakeChannel {
+            #[cfg(unix)]
+            shell_home: self.shell_home.lock().unwrap().clone(),
             commands: Arc::clone(&self.commands),
             replies: Arc::clone(&self.replies),
             kills: Arc::clone(&self.kills),
@@ -449,7 +489,14 @@ impl SshConnection for FakeConn {
         !self.ended.load(Ordering::SeqCst)
     }
     fn closed(&self) -> BoxFuture<'_, ()> {
-        Box::pin(std::future::pending())
+        Box::pin(async move {
+            let closed = self.transport_closed.notified();
+            tokio::pin!(closed);
+            closed.as_mut().enable();
+            if self.is_open() {
+                closed.await;
+            }
+        })
     }
 }
 
@@ -1022,6 +1069,91 @@ async fn a_command_runs_as_one_quoted_line_without_stderr() {
 }
 
 #[tokio::test]
+async fn pinned_ssh_exec_preserves_exit_and_rechecks_with_other_exec_slots_occupied() {
+    for (reply, expected) in [
+        (Reply::Out("", 0), None),
+        (Reply::Out(PIN_FAILURE, 124), Some(pin_changed())),
+        (
+            Reply::Lost,
+            Some(ExecError::Unreachable("the connection was lost".into())),
+        ),
+    ] {
+        let conn = Arc::new(FakeConn::default());
+        conn.reply_with(r"\0163\0164\0141\0147\0145", Reply::Out("written", 0));
+        conn.reply_with(r"\0164\0162\0165\0145", reply);
+        let channels = ExecChannels::new();
+        let _other_first = channels.admit(OpenClass::Regular).unwrap();
+        let _other_second = channels.admit(OpenClass::Regular).unwrap();
+        let remote = SshBoundExec {
+            connection: Arc::clone(&conn) as Arc<dyn SshConnection>,
+            channels: channels.clone(),
+            pending: Mutex::default(),
+        };
+        let mut request = ExecRequest::new(vec!["stage".into()]);
+        request.pins.push(PathPin::Absent {
+            path: "/attributes".into(),
+        });
+        let mut exec = remote.run(request);
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(exec.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        // A queued caller receives the slot as soon as the command releases
+        // it. This catches releasing and re-acquiring instead of reusing it.
+        let waiting = channels.active.acquire();
+        tokio::pin!(waiting);
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        let output = exec.await.unwrap();
+        assert_eq!(output.code, Some(0));
+        assert_eq!(output.stdout, b"written");
+        assert_eq!(output.post_pin_error, expected);
+        assert_eq!(conn.sessions.load(Ordering::SeqCst), 2);
+        assert!(waiting.await.is_ok());
+    }
+}
+
+#[test]
+fn a_closed_atomic_write_with_uncertain_admission_never_returns_clean_cancel() {
+    let conn: Arc<dyn SshConnection> = Arc::new(FakeConn::default());
+    let request = ExecRequest::new(vec!["write".into()]).drain_stdout();
+    let pending = Mutex::default();
+    for (state, uncertain) in [
+        (ExecCloseState::PeerClosed, false),
+        (ExecCloseState::PeerClosedAfterInput, true),
+    ] {
+        let run = ExecRun {
+            stream: ExecChannelStream {
+                events: mpsc::channel(1).1,
+                closed: watch::channel(state).1,
+                terminator: Box::new(Killer(Arc::default())),
+            },
+            permits: None,
+            connection: Arc::clone(&conn),
+        };
+        let result = finish_admitted_exec(
+            run,
+            &request,
+            Err(ExecError::Cancelled),
+            state,
+            true,
+            Some(&pending),
+        );
+        if uncertain {
+            assert!(matches!(result, Err(ExecError::Unresolved(_))));
+            assert!(*pending.lock().unwrap().take().unwrap().borrow());
+        } else {
+            assert_eq!(result, Err(ExecError::Cancelled));
+            assert!(pending.lock().unwrap().is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn tmux_state_uses_the_exact_lease_and_its_existing_open_slots() {
     use crate::host_links::TmuxSessionScan;
 
@@ -1276,7 +1408,9 @@ async fn output_is_capped_a_lost_link_reported_and_a_hang_times_out() {
     let out = r.hosts.run(&r.web, request).await.unwrap();
     assert!(out.truncated);
     assert_eq!(out.stdout, b"0123");
-    assert_eq!(r.conn.kills.load(Ordering::SeqCst), 1);
+    assert_eq!(out.code, Some(0));
+    assert!(!out.stopped_at_cap);
+    assert_eq!(r.conn.kills.load(Ordering::SeqCst), 0);
     r.reply("lost", Reply::Lost);
     let lost = r
         .hosts
@@ -1288,7 +1422,7 @@ async fn output_is_capped_a_lost_link_reported_and_a_hang_times_out() {
     assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
     assert_eq!(
         r.conn.kills.load(Ordering::SeqCst),
-        2,
+        1,
         "the channel is ended"
     );
 }
@@ -1316,8 +1450,11 @@ impl HostExec for Tag {
         let tag = self.0;
         Box::pin(async move {
             Ok(ExecOutput {
+                post_pin_error: None,
                 code: Some(0),
                 stdout: tag.as_bytes().to_vec(),
+                stderr: Vec::new(),
+                stopped_at_cap: false,
                 truncated: false,
             })
         })
@@ -1752,12 +1889,17 @@ async fn a_channel_confirmed_after_the_ceiling_is_closed_without_a_command() {
     r.conn.set_mode(OpenMode::Late(Duration::from_secs(90)));
     let request = ExecRequest::new(vec!["late".into()]).limited(10, Duration::from_secs(3));
     assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
-    let slots = r.slots();
+    let channels = r
+        .hosts
+        .exec_channels(&HostId::parse("web").unwrap(), &r.dyn_conn());
+    let slots = &channels.opens;
     // The caller is gone and the open is outstanding, holding its slot.
     assert_eq!(slots.available_permits(), OPENS_PER_HOST - 1);
+    assert_eq!(channels.active.available_permits(), 2);
     // Well past a minute: the open is not dropped and the slot not recycled.
     tokio::time::sleep(Duration::from_secs(70)).await;
     assert_eq!(slots.available_permits(), OPENS_PER_HOST - 1);
+    assert_eq!(channels.active.available_permits(), 2);
     assert_eq!(r.conn.closed_channels.load(Ordering::SeqCst), 0);
     tokio::time::sleep(Duration::from_secs(25)).await;
     // The channel arrived at 90 s: closed, no command ever sent, slot freed.
@@ -1768,6 +1910,7 @@ async fn a_channel_confirmed_after_the_ceiling_is_closed_without_a_command() {
     );
     assert_eq!(r.conn.kills.load(Ordering::SeqCst), 0);
     assert_eq!(slots.available_permits(), OPENS_PER_HOST);
+    assert_eq!(channels.active.available_permits(), 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1787,23 +1930,23 @@ async fn a_dead_peer_cannot_grow_the_open_tasks_past_the_cap() {
     let r = connected().await;
     r.conn.set_mode(OpenMode::Stall);
     let slots = r.slots();
-    for _ in 0..OPENS_PER_HOST {
+    for _ in 0..3 {
         let request = ExecRequest::new(vec!["dead".into()]).limited(10, Duration::from_secs(1));
         assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
     }
-    assert_eq!(slots.available_permits(), 0);
-    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), OPENS_PER_HOST);
-    // A fifth fails at once: no waiting, no new open.
+    assert_eq!(slots.available_permits(), OPENS_PER_HOST - 3);
+    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), 3);
+    // A fourth fails at once: no waiting, no new open.
     let started = Instant::now();
     let request = ExecRequest::new(vec!["dead".into()]).limited(10, Duration::from_secs(1));
     let out = r.hosts.run(&r.web, request).await;
     assert!(matches!(out, Err(ExecError::Unreachable(m)) if m.contains("too many")));
     assert_eq!(started.elapsed(), Duration::ZERO);
-    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), OPENS_PER_HOST);
-    // Minutes later the tasks are still the same four: nothing recycles them.
+    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), 3);
+    // Minutes later the tasks are still the same three: nothing recycles them.
     tokio::time::sleep(Duration::from_secs(600)).await;
-    assert_eq!(slots.available_permits(), 0);
-    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), OPENS_PER_HOST);
+    assert_eq!(slots.available_permits(), OPENS_PER_HOST - 3);
+    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), 3);
     // Another host has slots of its own.
     assert_eq!(
         r.hosts
@@ -1819,14 +1962,14 @@ async fn passive_forge_opens_leave_room_for_the_supervisor_scan() {
     let id = HostId::parse("web").unwrap();
     let (_, lease) = r.hosts.connection_with(&r.web, false).await.unwrap();
     r.conn.set_mode(OpenMode::Stall);
-    for _ in 1..OPENS_PER_HOST {
+    for _ in 0..2 {
         let request = live_only("remote").limited(10, Duration::from_secs(1));
         assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
     }
 
     let out = r.hosts.run(&r.web, live_only("remote")).await;
     assert!(matches!(out, Err(ExecError::Unreachable(message)) if message.contains("too many")));
-    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), OPENS_PER_HOST - 1);
+    assert_eq!(r.conn.sessions.load(Ordering::SeqCst), 2);
 
     r.conn.normal_opens.store(1, Ordering::SeqCst);
     r.reply("list-sessions", Reply::Out("7 100 $2 101\n", 0));
@@ -1864,11 +2007,11 @@ async fn a_new_connection_for_the_host_gets_fresh_open_slots() {
     let r = connected().await;
     r.conn.set_mode(OpenMode::Stall);
     let old = r.slots();
-    for _ in 0..OPENS_PER_HOST {
+    for _ in 0..3 {
         let request = ExecRequest::new(vec!["dead".into()]).limited(10, Duration::from_secs(1));
         assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
     }
-    assert_eq!(old.available_permits(), 0);
+    assert_eq!(old.available_permits(), OPENS_PER_HOST - 3);
     // The host is repointed: the old connection ends, the pool logs in again
     // and hands out a different one.
     let fresh = Arc::new(FakeConn::default());
@@ -1880,8 +2023,8 @@ async fn a_new_connection_for_the_host_gets_fresh_open_slots() {
     let out = r.hosts.run(&r.web, request).await.unwrap();
     assert_eq!(out.stdout, b"hi\n");
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 2);
-    // The old set stays exhausted by its own pending opens; the new one is whole.
-    assert_eq!(old.available_permits(), 0);
+    // The old set retains its three permits in use by its own pending opens; the new one is whole.
+    assert_eq!(old.available_permits(), OPENS_PER_HOST - 3);
     let new = r.hosts.slots(
         &HostId::parse("web").unwrap(),
         &(Arc::clone(&fresh) as Arc<dyn SshConnection>),
@@ -1895,11 +2038,11 @@ async fn the_old_connection_keeps_its_exhausted_set_after_a_new_one_appears() {
     let r = connected().await;
     r.conn.set_mode(OpenMode::Stall);
     let a = r.slots();
-    for _ in 0..OPENS_PER_HOST {
+    for _ in 0..3 {
         let request = ExecRequest::new(vec!["dead".into()]).limited(10, Duration::from_secs(1));
         assert_eq!(r.hosts.run(&r.web, request).await, Err(ExecError::TimedOut));
     }
-    assert_eq!(a.available_permits(), 0);
+    assert_eq!(a.available_permits(), OPENS_PER_HOST - 3);
     // A second connection for the same host id appears and is used.
     let fresh = Arc::new(FakeConn::default());
     let id = HostId::parse("web").unwrap();
@@ -1908,10 +2051,10 @@ async fn the_old_connection_keeps_its_exhausted_set_after_a_new_one_appears() {
         .slots(&id, &(Arc::clone(&fresh) as Arc<dyn SshConnection>));
     assert_eq!(b.available_permits(), OPENS_PER_HOST);
     // A request still on the first one looks its set up again: the same
-    // semaphore, still exhausted, not four fresh permits.
+    // semaphore, with three permits still in use.
     let again = r.slots();
     assert!(Arc::ptr_eq(&a, &again));
-    assert_eq!(again.available_permits(), 0);
+    assert_eq!(again.available_permits(), OPENS_PER_HOST - 3);
     assert!(!Arc::ptr_eq(&a, &b));
     // And B's set is still B's.
     let b_again = r
@@ -2764,12 +2907,11 @@ async fn explicit_preflight_pins_all_commands_to_one_lease_and_does_not_re_resol
     r.conn.reply_with("probe", Reply::Out("old host", 0));
     let replacement = Arc::new(FakeConn::default());
     let replacement_dyn = replacement.clone() as Arc<dyn SshConnection>;
-    r.conn.ended.store(true, Ordering::SeqCst);
     *r.connector.conn.lock().unwrap() = Arc::clone(&replacement);
     let _new_lease = r
         .hosts
         .connections
-        .acquire_background(&login("web", "web.internal"))
+        .acquire_background(&login("web", "new.internal"))
         .await
         .unwrap();
     drop(replacement_dyn);
@@ -3085,6 +3227,3038 @@ async fn the_tmux_scan_script_passes_every_layer_to_the_wire() {
     assert!(w.conn.commands.lock().unwrap().is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_pins_are_checked_before_exec_even_with_shell_special_paths() {
+    use std::os::unix::fs::MetadataExt as _;
+    let root = std::env::temp_dir().join(format!("tauminus-pin-{}", std::process::id()));
+    let first = root.join("first");
+    let second = root.join("second");
+    let link = root.join("repo ! \" ' \n");
+    let attributes = root.join("attributes");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let mut request = ExecRequest::new(vec!["printf".into(), "%s".into(), "started".into()]);
+    let meta = std::fs::metadata(&first).unwrap();
+    request.pins.extend([
+        PathPin::Dir {
+            path: link.to_string_lossy().into_owned(),
+            id: DirIdentity {
+                device: meta.dev(),
+                inode: meta.ino(),
+            },
+        },
+        PathPin::Absent {
+            path: attributes.to_string_lossy().into_owned(),
+        },
+    ]);
+    let command = remote_command(&request).unwrap();
+    assert!(!command.contains(['\n', '\r']));
+    let run = || async {
+        tokio::process::Command::new("sh")
+            .args(["-c", &command])
+            .output()
+            .await
+            .unwrap()
+    };
+    assert_eq!(run().await.stdout, b"started");
+    std::fs::write(&attributes, "# even inert data appeared").unwrap();
+    let out = run().await;
+    assert_eq!(out.status.code(), Some(124));
+    assert_eq!(out.stdout, PIN_FAILURE.as_bytes());
+    let inert_bytes = b"# comment only\n   \n";
+    std::fs::write(&attributes, inert_bytes).unwrap();
+    let mut inert_request = ExecRequest::new(vec!["printf".into(), "%s".into(), "started".into()]);
+    let meta = std::fs::metadata(&attributes).unwrap();
+    inert_request.pins.push(PathPin::FileSnapshot {
+        path: attributes.to_string_lossy().into_owned(),
+        id: DirIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        },
+        sha256: crate::ports::sha256_hex(&std::fs::read(&attributes).unwrap()),
+    });
+    let inert_command = remote_command(&inert_request).unwrap();
+    assert!(!inert_command.contains(['\n', '\r']));
+    let run_inert = || async {
+        tokio::process::Command::new("sh")
+            .args(["-c", &inert_command])
+            .output()
+            .await
+            .unwrap()
+    };
+    assert_eq!(run_inert().await.stdout, b"started");
+    for shell in ["sh", "bash", "fish", "zsh", "tcsh"] {
+        if shell_output(shell, "printf ok").await != b"ok" {
+            continue;
+        }
+        assert_eq!(
+            shell_output(shell, &inert_command).await,
+            b"started",
+            "under {shell}: file snapshot pin command failed"
+        );
+    }
+    let inert_target = root.join("attributes-target");
+    std::fs::write(&inert_target, inert_bytes).unwrap();
+    std::fs::remove_file(&attributes).unwrap();
+    std::os::unix::fs::symlink(&inert_target, &attributes).unwrap();
+    let out = run_inert().await;
+    assert_eq!(out.status.code(), Some(124));
+    assert_eq!(out.stdout, PIN_FAILURE.as_bytes());
+    std::fs::remove_file(&attributes).unwrap();
+    std::fs::write(&attributes, b"\0*.txt filter=evil\n").unwrap();
+    let out = run_inert().await;
+    assert_eq!(out.status.code(), Some(124));
+    assert_eq!(out.stdout, PIN_FAILURE.as_bytes());
+    std::fs::remove_file(attributes).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&second, link).unwrap();
+    let out = run().await;
+    assert_eq!(out.status.code(), Some(124));
+    assert_eq!(out.stdout, PIN_FAILURE.as_bytes());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_file_pin_hashes_at_most_one_byte_over_the_limit() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let root = std::env::temp_dir().join(format!("tauminus-pin-cap-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let attributes = root.join("attributes");
+    let tools = root.join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    let hash = tools.join("sha256sum");
+    std::fs::write(
+        &hash,
+        "#!/bin/sh\nwc -c > \"$HASH_COUNT\"; printf incorrect\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hash, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let hash_count = root.join("hash-count");
+    std::fs::write(&attributes, vec![b'x'; 200 * 1024]).unwrap();
+    let meta = std::fs::metadata(&attributes).unwrap();
+    let mut request = ExecRequest::new(vec!["true".into()]);
+    request.pins.push(PathPin::FileSnapshot {
+        path: attributes.to_string_lossy().into_owned(),
+        id: DirIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        },
+        sha256: crate::ports::sha256_hex(b"# originally small\n"),
+    });
+    let command = remote_command(&request).unwrap();
+    assert!(!command.contains(['\n', '\r']));
+    let out = tokio::process::Command::new("sh")
+        .args(["-c", &command])
+        .env(
+            "PATH",
+            std::env::join_paths([tools, "/usr/bin".into(), "/bin".into()]).unwrap(),
+        )
+        .env("HASH_COUNT", &hash_count)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(124));
+    assert_eq!(out.stdout, PIN_FAILURE.as_bytes());
+    assert_eq!(std::fs::read_to_string(hash_count).unwrap().trim(), "65537");
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+async fn test_git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
+    let out = tokio::process::Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .await
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    out.stdout
+}
+
+#[cfg(unix)]
+fn posix_exec_fixture(
+    command: String,
+    home: std::path::PathBuf,
+    stdin: Option<Vec<u8>>,
+    atomic_stdin: bool,
+) -> ExecChannelStream {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt as _;
+
+    let (events_tx, events) = mpsc::channel(4);
+    let (closed_tx, closed) = watch::channel(ExecCloseState::Open);
+    let cancellation = Arc::new(tokio::sync::Notify::new());
+    let cancelled = Arc::clone(&cancellation);
+    tokio::spawn(async move {
+        let work = async {
+            let mut child = tokio::process::Command::new("sh")
+                .args(["-c", &command])
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", home.join("xdg"))
+                .env("TMPDIR", home.join("tmp"))
+                .env(
+                    "PATH",
+                    std::env::join_paths(
+                        std::iter::once(home.join("bin"))
+                            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+                    )
+                    .unwrap(),
+                )
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut pipe = child.stdin.take().unwrap();
+            let write = async move {
+                if let Some(mut bytes) = stdin {
+                    if atomic_stdin {
+                        bytes.push(b'1');
+                    }
+                    let _ = pipe.write_all(&bytes).await;
+                }
+            };
+            let (output, ()) = tokio::join!(child.wait_with_output(), write);
+            let output = output.unwrap();
+            for event in [
+                ExecEvent::Stdout(output.stdout),
+                ExecEvent::Stderr(output.stderr),
+                ExecEvent::Exited {
+                    code: output.status.code().and_then(|code| code.try_into().ok()),
+                },
+            ] {
+                let _ = events_tx.send(event).await;
+            }
+        };
+        tokio::select! {
+            () = cancelled.notified() => (),
+            () = work => (),
+        }
+        closed_tx.send_replace(ExecCloseState::PeerClosed);
+    });
+    ExecChannelStream {
+        events,
+        closed,
+        terminator: Box::new(ExecKiller(Killer(Arc::default()), cancellation)),
+    }
+}
+
+#[cfg(unix)]
+struct SavedGitFixture {
+    root: std::path::PathBuf,
+    home: std::path::PathBuf,
+    git: crate::GitChanges,
+    scope: crate::ProjectScope,
+}
+
+#[cfg(unix)]
+impl SavedGitFixture {
+    async fn new(tag: &str) -> Self {
+        let base =
+            std::env::temp_dir().join(format!("tauminus-saved-git-{tag}-{}", std::process::id()));
+        let root = base.join("checkout");
+        let home = base.join("home");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(home.join("tmp")).unwrap();
+        let rig = connected().await;
+        *rig.conn.shell_home.lock().unwrap() = Some(home.clone());
+        let scope = crate::ProjectScope {
+            root: path(OsFamily::Posix, root.to_str().unwrap()),
+            host: rig.web,
+        };
+        let git = crate::GitChanges::new(Arc::new(rig.hosts));
+        test_git(&root, &["init", "-q"]).await;
+        for (key, value) in [
+            ("user.name", "Test"),
+            ("user.email", "test@example.test"),
+            ("commit.gpgSign", "false"),
+        ] {
+            test_git(&root, &["config", key, value]).await;
+        }
+        Self {
+            root,
+            home,
+            git,
+            scope,
+        }
+    }
+
+    async fn git(&self, args: &[&str]) -> Vec<u8> {
+        test_git(&self.root, args).await
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SavedGitFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.root.parent().unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_git_honors_configured_and_xdg_default_ignore() {
+    use tauminus_domain::{ProjectId, git_status::RefreshTrigger};
+    let repo = SavedGitFixture::new("ignore").await;
+    let home = &repo.home;
+    let id = ProjectId::home();
+    std::fs::write(home.join("ignore"), "/ignored\n").unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[core]\n excludesFile = ~/ignore\n",
+    )
+    .unwrap();
+    std::fs::write(repo.root.join("ignored"), "ignored\n").unwrap();
+    for explicit in [true, false] {
+        if !explicit {
+            std::fs::remove_file(home.join(".gitconfig")).unwrap();
+            std::fs::create_dir_all(home.join("xdg/git")).unwrap();
+            std::fs::write(home.join("xdg/git/ignore"), "/ignored\n").unwrap();
+        }
+        let status = repo
+            .git
+            .status(&id, &repo.scope, RefreshTrigger::Manual)
+            .await
+            .unwrap();
+        assert!(
+            !status
+                .status
+                .entries
+                .iter()
+                .any(|entry| entry.path == "ignored")
+        );
+        assert!(
+            repo.git
+                .stage(&id, &repo.scope, &["ignored".into()])
+                .await
+                .is_err()
+        );
+        assert_eq!(repo.git(&["ls-files", "--", "ignored"]).await, b"");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_git_legacy_ignore_lookup_uses_the_remote_environment() {
+    let repo = SavedGitFixture::new("legacy-ignore").await;
+    let rig = connected().await;
+    *rig.conn.shell_home.lock().unwrap() = Some(repo.home.clone());
+    let bound = rig.hosts.bind(&rig.web, true).await.unwrap();
+    assert_eq!(
+        bound.default_git_ignore().await.unwrap(),
+        Some(
+            repo.home
+                .join("xdg/git/ignore")
+                .to_str()
+                .unwrap()
+                .to_owned()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_git_refuses_reftable_and_preserves_split_index_metadata() {
+    use std::os::unix::fs::MetadataExt as _;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffScope, RefreshTrigger},
+    };
+    let id = ProjectId::home();
+    let repo = SavedGitFixture::new("snapshot").await;
+    std::fs::write(repo.root.join("tracked"), "before\n").unwrap();
+    repo.git(&["add", "tracked"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["update-index", "--split-index"]).await;
+    let dir = repo.root.join(".git");
+    let shared = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("sharedindex.")
+        })
+        .unwrap()
+        .path();
+    std::fs::File::open(&shared)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(20))
+        .unwrap();
+    let state = |path: &std::path::Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        (
+            std::fs::read(path).unwrap(),
+            meta.modified().unwrap(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            meta.mode(),
+        )
+    };
+    let index = dir.join("index");
+    let before = (state(&index), state(&shared));
+    std::fs::write(repo.root.join("tracked"), "after\n").unwrap();
+    let status = || repo.git.status(&id, &repo.scope, RefreshTrigger::Manual);
+    let diff = || repo.git.diff(&id, &repo.scope, "tracked", DiffScope::Head);
+    status().await.unwrap();
+    diff().await.unwrap();
+    assert_eq!((state(&index), state(&shared)), before);
+    repo.git(&["refs", "migrate", "--ref-format=reftable"])
+        .await;
+    assert!(
+        matches!(status().await, Err(crate::GitError::Unavailable(message)) if message.contains("ref storage"))
+    );
+    assert!(
+        matches!(diff().await, Err(crate::GitError::Unavailable(message)) if message.contains("ref storage"))
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_git_unstage_publishes_an_index_for_unborn_and_linked_split_checkouts() {
+    use tauminus_domain::ProjectId;
+    let mut repo = SavedGitFixture::new("index-transaction").await;
+    let id = ProjectId::home();
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/nested/unborn"])
+        .await;
+    std::fs::write(repo.root.join("file"), "base\n").unwrap();
+    repo.git
+        .unstage(&id, &repo.scope, &["file".into()])
+        .await
+        .unwrap();
+    assert!(!repo.root.join(".git/index").exists());
+    assert!(!repo.root.join(".git/HEAD.lock").exists());
+    assert!(!repo.root.join(".git/refs/heads/nested").exists());
+    repo.git(&["add", "file"]).await;
+    repo.git
+        .unstage(&id, &repo.scope, &["file".into()])
+        .await
+        .unwrap();
+    assert_eq!(repo.git(&["ls-files"]).await, b"");
+
+    repo.git(&["add", "file"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["worktree", "add", "-qb", "linked", "linked"])
+        .await;
+    let linked = repo.root.join("linked");
+    repo.scope.root = path(OsFamily::Posix, linked.to_str().unwrap());
+    std::fs::write(linked.join("file"), "staged\n").unwrap();
+    test_git(&linked, &["add", "file"]).await;
+    test_git(&linked, &["update-index", "--split-index"]).await;
+    repo.git
+        .unstage(&id, &repo.scope, &["file".into()])
+        .await
+        .unwrap();
+    assert_eq!(test_git(&linked, &["diff", "--cached"]).await, b"");
+    assert_ne!(test_git(&linked, &["diff"]).await, b"");
+    let git_dir = test_git(&linked, &["rev-parse", "--absolute-git-dir"]).await;
+    let git_dir = std::path::Path::new(std::str::from_utf8(&git_dir).unwrap().trim());
+    assert!(!git_dir.join("index.lock").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_index_transaction_rechecks_the_ref_after_git_exits() {
+    use std::os::unix::fs::MetadataExt as _;
+    let repo = SavedGitFixture::new("index-race").await;
+    std::fs::write(repo.root.join("file"), "base\n").unwrap();
+    repo.git(&["add", "file"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["worktree", "add", "-qb", "linked", "linked"])
+        .await;
+    let linked = repo.root.join("linked");
+    let dir = test_git(&linked, &["rev-parse", "--absolute-git-dir"]).await;
+    let dir = std::path::Path::new(std::str::from_utf8(&dir).unwrap().trim());
+    let lock = dir.join("index.lock");
+    let reference = repo.root.join(".git/refs/heads/linked");
+    let metadata = std::fs::metadata(&reference).unwrap();
+    let baseline = std::fs::read(&reference).unwrap();
+    let blob = test_git(&linked, &["rev-parse", "HEAD:file"]).await;
+    let input = format!(
+        "100644 {}\tfile\0",
+        std::str::from_utf8(&blob).unwrap().trim()
+    );
+    std::fs::write(linked.join("file"), "staged\n").unwrap();
+    test_git(&linked, &["add", "file"]).await;
+    let cached = test_git(&linked, &["diff", "--cached"]).await;
+    let mut request = ExecRequest::new([
+        "sh", "-c",
+        concat!(
+            r#"wt=$1; lock=$2; ref=$3; shift 3; test -f "$lock" || exit 90; "#,
+            r#"cd "$wt" || exit 91; if env -u GIT_INDEX_FILE git commit -qm concurrent; then exit 92; fi; "#,
+            r#""$@" || exit $?; "#,
+            r#"new=$(git rev-parse HEAD^{tree} | xargs -I % git commit-tree % -m independent) || exit 93; "#,
+            r#"printf '%s\n' "$new" >"$ref""#,
+        ),
+        "sh", linked.to_str().unwrap(), lock.to_str().unwrap(), reference.to_str().unwrap(),
+        "git", "-C", linked.to_str().unwrap(), "update-index", "-z", "--index-info",
+    ].map(str::to_owned).to_vec())
+        .with_stdin(input.into_bytes())
+        .with_stderr(4096);
+    request.atomic_stdin = true;
+    request.git_index_transaction = Some(crate::ports::GitIndexTransaction {
+        git_dir: dir.to_str().unwrap().to_owned(),
+        common_dir: repo.root.join(".git").to_str().unwrap().to_owned(),
+        symbolic_ref: Some("refs/heads/linked".into()),
+    });
+    request.env_remove.push("GIT_INDEX_FILE".into());
+    request.dispatch_pins.push(PathPin::FileSnapshot {
+        path: reference.to_str().unwrap().to_owned(),
+        id: DirIdentity {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        },
+        sha256: crate::ports::sha256_hex(&baseline),
+    });
+    let mut stream = posix_exec_fixture(
+        remote_command(&request).unwrap(),
+        repo.home.clone(),
+        request.stdin.clone(),
+        true,
+    );
+    let output = read_exec(&mut stream.events, &stream.closed, &request)
+        .await
+        .unwrap();
+    assert_eq!(output.code, Some(124), "{:?}", output.stderr);
+    assert_eq!(output.stdout, PIN_FAILURE.as_bytes());
+    assert_eq!(test_git(&linked, &["diff", "--cached"]).await, cached);
+    assert!(!lock.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round12_passive_reads_refuse_global_clean_filter() {
+    use crate::GitError;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffScope, RefreshTrigger},
+    };
+
+    let repo = SavedGitFixture::new("global-clean-filter").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    std::fs::write(root.join(".gitattributes"), "norm.txt filter=norm\n").unwrap();
+    std::fs::write(root.join("norm.txt"), "HELLO\n").unwrap();
+    repo.git(&["add", ".gitattributes", "norm.txt"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[filter \"norm\"]\n clean = touch helper-ran; exit 1\n required = true\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("norm.txt"), "hello\n").unwrap();
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    let status = git.status(&id, scope, RefreshTrigger::Manual).await;
+    assert!(!root.join("helper-ran").exists());
+    assert!(
+        matches!(status, Err(GitError::Unavailable(message)) if message.contains("clean filters"))
+    );
+    for diff_scope in [DiffScope::Unstaged, DiffScope::Head] {
+        let diff = git.diff(&id, scope, "norm.txt", diff_scope).await;
+        assert!(!root.join("helper-ran").exists());
+        assert!(
+            matches!(diff, Err(GitError::Unavailable(message)) if message.contains("clean filters"))
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round16_global_attributes_preserve_builtin_conversion() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats, GitFileState, RefreshTrigger},
+    };
+
+    let repo = SavedGitFixture::new("external-conversion").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    repo.git(&["config", "core.autocrlf", "false"]).await;
+    std::fs::write(root.join("norm.txt"), b"before\r\n").unwrap();
+    std::fs::write(root.join("plain.txt"), "before\n").unwrap();
+    repo.git(&["add", "norm.txt", "plain.txt"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    for (key, value) in [
+        ("diff.opaque.command", "touch helper-ran"),
+        ("diff.opaque.textconv", "touch helper-ran"),
+        ("filter.opaque.clean", "touch helper-ran"),
+        ("diff.external", "touch helper-ran"),
+    ] {
+        repo.git(&["config", key, value]).await;
+    }
+    std::fs::write(root.join("norm.txt"), b"before\r\n").unwrap();
+    std::fs::File::open(root.join("norm.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    let status = git
+        .status(&id, scope, RefreshTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(
+        status
+            .status
+            .entries
+            .iter()
+            .all(|entry| entry.path != "norm.txt")
+    );
+
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[core]\n attributesFile = ~/attributes\n excludesFile = ~/ignore\n",
+    )
+    .unwrap();
+    std::fs::write(home.join("ignore"), "/ignored\n").unwrap();
+    std::fs::write(root.join("ignored"), "ignored\n").unwrap();
+    std::fs::write(
+        home.join("attributes"),
+        "norm.txt text\n*.txt diff=opaque\n",
+    )
+    .unwrap();
+    let status = git
+        .status(&id, scope, RefreshTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(status.status.entries.iter().any(|entry| {
+        entry.path == "norm.txt" && !entry.staged && entry.state == GitFileState::Modified
+    }));
+    assert!(
+        status
+            .status
+            .entries
+            .iter()
+            .all(|entry| entry.path != "ignored")
+    );
+    for diff_scope in [DiffScope::Head, DiffScope::Unstaged] {
+        let diff = git.diff(&id, scope, "norm.txt", diff_scope).await.unwrap();
+        assert!(
+            matches!(
+                diff.content,
+                DiffContent::Patch { ref hunks, stats: DiffStats { additions: 1, deletions: 1, binary: false } }
+                    if !hunks.is_empty()
+            ),
+            "{diff_scope:?}: {diff:?}"
+        );
+    }
+    repo.git(&["rm", "--cached", "-f", "plain.txt"]).await;
+    std::fs::write(root.join("plain.txt"), "after\n").unwrap();
+    let diff = git
+        .diff(&id, scope, "plain.txt", DiffScope::Head)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            diff.content,
+            DiffContent::Patch {
+                stats: DiffStats {
+                    additions: 1,
+                    deletions: 1,
+                    binary: false
+                },
+                ..
+            }
+        ),
+        "{diff:?}"
+    );
+    assert!(!root.join("helper-ran").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round18_required_filter_without_clean_or_process_helper() {
+    use crate::GitError;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, RefreshTrigger},
+    };
+
+    let repo = SavedGitFixture::new("r18-required").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    let global = home.join(".gitconfig");
+    let file = root.join("norm.txt");
+    std::fs::write(root.join(".gitattributes"), "norm.txt filter=missing\n").unwrap();
+    std::fs::write(&file, "before\n").unwrap();
+    repo.git(&["add", ".gitattributes", "norm.txt"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["config", "filter.missing.smudge", "touch helper-ran"])
+        .await;
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+
+    for (required, available) in [("true", false), ("maybe", false), ("true", true)] {
+        if available {
+            repo.git(&["config", "--local", "filter.missing.required", "false"])
+                .await;
+        }
+        std::fs::write(
+            &global,
+            format!("[filter \"missing\"]\n required = {required}\n"),
+        )
+        .unwrap();
+        std::fs::File::open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        let native_status = tokio::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(root)
+            .args(["--no-optional-locks", "status", "--porcelain"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            native_status.status.code(),
+            Some(if available { 0 } else { 128 })
+        );
+        assert!(native_status.stdout.is_empty(), "{native_status:?}");
+
+        let status = git.status(&id, scope, RefreshTrigger::Manual).await;
+        if available {
+            assert_eq!(status.unwrap().status.entries.as_slice(), []);
+        } else {
+            assert!(
+                matches!(status, Err(GitError::Unavailable(_))),
+                "{status:?}"
+            );
+        }
+        for diff_scope in [DiffScope::Unstaged, DiffScope::Head] {
+            let diff = git.diff(&id, scope, "norm.txt", diff_scope).await;
+            if available {
+                assert!(matches!(diff.unwrap().content, DiffContent::Empty));
+            } else {
+                assert!(matches!(diff, Err(GitError::Unavailable(_))), "{diff:?}");
+            }
+        }
+        assert!(!root.join("helper-ran").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round18_conversion_config_matches_native_git() {
+    use crate::GitError;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, RefreshTrigger},
+    };
+
+    let repo = SavedGitFixture::new("r18-conversion").await;
+    let root = &repo.root;
+    repo.git(&["config", "core.autocrlf", "true"]).await;
+    let config_path = root.join(".git/config");
+    let original_config = std::fs::read_to_string(&config_path).unwrap();
+    let file = root.join("norm.txt");
+    std::fs::write(&file, b"before\r\n").unwrap();
+    repo.git(&["add", "norm.txt"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    assert_eq!(repo.git(&["show", "HEAD:norm.txt"]).await, b"before\n");
+    std::fs::File::open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    for (autocrlf, encodings, clean) in [
+        ("", " = \"\"", Some(false)),
+        ("2", r#" = "UTF-8\tSHIFT-JIS""#, Some(true)),
+        ("maybe", " = \"\"", None),
+        ("false", "", None),
+    ] {
+        std::fs::write(
+            &config_path,
+            format!("{original_config}\n[core]\n autocrlf = {autocrlf}\n checkRoundtripEncoding{encodings}\n"),
+        )
+        .unwrap();
+        let native_status = tokio::process::Command::new("git")
+            .current_dir(root)
+            .args(["--no-optional-locks", "status", "--porcelain"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            native_status.status.code(),
+            Some(if clean.is_some() { 0 } else { 128 })
+        );
+
+        let status = git.status(&id, scope, RefreshTrigger::Manual).await;
+        if let Some(clean) = clean {
+            assert_eq!(native_status.stdout.is_empty(), clean, "{native_status:?}");
+            assert_eq!(status.unwrap().status.entries.is_empty(), clean);
+        } else {
+            assert!(
+                matches!(status, Err(GitError::Unavailable(_))),
+                "{status:?}"
+            );
+        }
+        for diff_scope in [DiffScope::Unstaged, DiffScope::Head] {
+            let diff = git.diff(&id, scope, "norm.txt", diff_scope).await;
+            if let Some(clean) = clean {
+                assert_eq!(matches!(diff.unwrap().content, DiffContent::Empty), clean);
+            } else {
+                assert!(matches!(diff, Err(GitError::Unavailable(_))), "{diff:?}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round17_global_autocrlf_and_repo_override_preserve_clean_reads() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, RefreshTrigger},
+    };
+
+    let repo = SavedGitFixture::new("r17-autocrlf").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    let global = home.join(".gitconfig");
+    std::fs::write(&global, "[core]\n autocrlf = true\n").unwrap();
+    let file = root.join("norm.txt");
+    std::fs::write(&file, b"before\r\n").unwrap();
+    for args in [&["add", "norm.txt"][..], &["commit", "-qm", "normalized"]] {
+        let out = tokio::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .current_dir(root)
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert_eq!(repo.git(&["show", "HEAD:norm.txt"]).await, b"before\n");
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+
+    for override_global in [false, true] {
+        if override_global {
+            repo.git(&["config", "--local", "core.autocrlf", "false"])
+                .await;
+        }
+        std::fs::File::open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        let status = git
+            .status(&id, scope, RefreshTrigger::Manual)
+            .await
+            .unwrap();
+        if override_global {
+            let [entry] = status.status.entries.as_slice() else {
+                panic!("expected one modified path: {status:?}");
+            };
+            assert_eq!(entry.path, "norm.txt");
+            assert!(!entry.staged);
+            assert_eq!(
+                entry.state,
+                tauminus_domain::git_status::GitFileState::Modified
+            );
+        } else {
+            assert!(status.status.entries.is_empty(), "{status:?}");
+        }
+        for diff_scope in [DiffScope::Head, DiffScope::Unstaged] {
+            let diff = git.diff(&id, scope, "norm.txt", diff_scope).await.unwrap();
+            assert_eq!(
+                matches!(diff.content, DiffContent::Empty),
+                !override_global,
+                "{diff:?}"
+            );
+        }
+
+        // Staged removal with the file still present exercises the private comparison index.
+        repo.git(&["rm", "--cached", "-f", "norm.txt"]).await;
+        let diff = git
+            .diff(&id, scope, "norm.txt", DiffScope::Head)
+            .await
+            .unwrap();
+        assert_eq!(
+            matches!(diff.content, DiffContent::Empty),
+            !override_global,
+            "{diff:?}"
+        );
+        repo.git(&["reset", "-q", "HEAD", "--", "norm.txt"]).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round17_status_refuses_a_clean_filter_on_byte_identical_tracked_content() {
+    use crate::GitError;
+    use tauminus_domain::{ProjectId, git_status::RefreshTrigger};
+
+    let repo = SavedGitFixture::new("r17-clean-filter").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    repo.git(&["config", "core.autocrlf", "false"]).await;
+    let file = root.join("norm.txt");
+    std::fs::write(&file, b"lowercase\n").unwrap();
+    repo.git(&["add", "norm.txt"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::write(
+        root.join(".git/external-attributes"),
+        "norm.txt filter=upper\n",
+    )
+    .unwrap();
+    let config = home.join(".gitconfig");
+    std::fs::write(
+        &config,
+        "[core]\n attributesFile = .git/external-attributes\n[filter \"upper\"]\n clean = touch helper-ran && tr '[:lower:]' '[:upper:]'\n",
+    )
+    .unwrap();
+    std::fs::File::open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    for (clean, expected) in [
+        (
+            "filter.upper.clean=tr '[:lower:]' '[:upper:]'",
+            b" M norm.txt\n".as_slice(),
+        ),
+        ("filter.upper.clean=", b"".as_slice()),
+    ] {
+        let out = tokio::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .current_dir(root)
+            .args([
+                "-c",
+                clean,
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--",
+                "norm.txt",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(out.stdout, expected);
+    }
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let result = git
+        .status(&ProjectId::home(), scope, RefreshTrigger::Manual)
+        .await;
+    assert!(!root.join("helper-ran").exists());
+    assert!(
+        matches!(result, Err(GitError::Unavailable(message)) if message.contains("clean filters"))
+    );
+}
+
+#[cfg(unix)]
+fn git_241_wrapper(home: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let wrapper = home.join("bin/git");
+    std::fs::create_dir(home.join("bin")).unwrap();
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+PATH=${PATH#*:}; export PATH
+attributes="$HOME/system-gitattributes"
+if test -d "$HOME/prefix"; then
+    attributes="$HOME/prefix/etc/gitattributes"
+fi
+case "$*" in
+    *" --exec-path")
+        printf "%s/libexec/git-core\n" "$HOME/prefix"
+        exit 0 ;;
+    *" var GIT_ATTR_SYSTEM"|*" var GIT_CONFIG_GLOBAL")
+        printf 'usage: git var (-l | <variable>)\n' >&2
+        exit 129 ;;
+    *" --version")
+        printf 'git version 2.41.0\n'
+        exit 0 ;;
+esac
+if test "$GIT_ATTR_NOSYSTEM" != 1 && test -f "$attributes"; then
+    export GIT_ATTR_SYSTEM="$attributes"
+    # Git var reports the path but Git does not use it as an override.
+    # The fixture has no user attributes, so use their slot for system rules.
+    for arg do
+        shift
+        case "$arg" in
+            core.attributesFile=*) arg="core.attributesFile=$GIT_ATTR_SYSTEM" ;;
+        esac
+        set -- "$@" "$arg"
+    done
+fi
+case "$*" in
+    *" check-attr -z diff text crlf ident eol working-tree-encoding -- x.dat")
+        if test -f "$HOME/comparison-gitattributes"; then
+            phase=before
+            if test -f "$HOME/comparison-index"; then phase=after; fi
+            git "$@" > "$HOME/attributes-$phase" || exit $?
+            exec cat "$HOME/attributes-$phase"
+        fi
+        git "$@" || exit $?
+        printf "x.dat diff=opaque\n" > "$attributes"
+        exit $? ;;
+    *" diff "*" --numstat"*" -- x.dat")
+        if test -f "$HOME/comparison-gitattributes"; then
+            printf '%s\n' "${GIT_INDEX_FILE##*/}" > "$HOME/comparison-index" || exit $?
+            cp "$attributes" "$attributes.original" || exit $?
+            cp "$HOME/comparison-gitattributes" "$attributes" || exit $?
+            git "$@"
+            status=$?
+            mv "$attributes.original" "$attributes" || exit $?
+            exit "$status"
+        fi ;;
+esac
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round20_git_241_rejects_a_mid_diff_system_attributes_change() {
+    use crate::GitError;
+    use tauminus_domain::{ProjectId, git_status::DiffScope};
+
+    for (pinned, compare_blob) in [(false, false), (true, false), (false, true)] {
+        let repo = SavedGitFixture::new(&format!("r20-git241-{pinned}-{compare_blob}")).await;
+        let root = &repo.root;
+        let home = &repo.home;
+        let attributes = if pinned {
+            std::fs::create_dir_all(home.join("prefix/etc")).unwrap();
+            home.join("prefix/etc/gitattributes")
+        } else {
+            home.join("system-gitattributes")
+        };
+        let file = root.join("x.dat");
+        std::fs::write(&file, "before\n").unwrap();
+        repo.git(&["add", "x.dat"]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        if compare_blob {
+            repo.git(&["rm", "--cached", "x.dat"]).await;
+        }
+        std::fs::write(&file, "after\n").unwrap();
+        repo.git(&["config", "diff.original.binary", "true"]).await;
+        repo.git(&["config", "diff.opaque.binary", "true"]).await;
+        std::fs::write(&attributes, "x.dat diff=original\n").unwrap();
+        git_241_wrapper(home);
+        let git = &repo.git;
+        let scope = &repo.scope;
+        let result = git
+            .diff(&ProjectId::home(), scope, "x.dat", DiffScope::Head)
+            .await;
+        assert_eq!(
+            std::fs::read_to_string(&attributes).unwrap(),
+            "x.dat diff=opaque\n"
+        );
+        let expected = if pinned {
+            "remote repository directory or attribute policy changed during operation"
+        } else {
+            "Git system attributes changed during comparison"
+        };
+        assert!(
+            matches!(&result, Err(GitError::Unavailable(message)) if message == expected),
+            "pinned={pinned}, compare_blob={compare_blob}: {result:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_241_rejects_a_transient_set_rule() {
+    assert_git_241_sentinel_comparison("diff=set", "diff", "diff.set.binary", "true").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_241_rejects_a_transient_unset_rule() {
+    assert_git_241_sentinel_comparison("-diff", "diff=unset", "diff.unset.binary", "false").await;
+}
+
+#[cfg(unix)]
+async fn assert_git_241_sentinel_comparison(
+    original: &str,
+    temporary: &str,
+    config: &str,
+    binary: &str,
+) {
+    use crate::GitError;
+    use tauminus_domain::{ProjectId, git_status::DiffScope};
+
+    for compare_blob in [false, true] {
+        let repo = SavedGitFixture::new(&format!("r21-git241-{original}-{compare_blob}")).await;
+        let root = &repo.root;
+        let home = &repo.home;
+        let attributes = home.join("system-gitattributes");
+        let alternate = home.join("comparison-gitattributes");
+        let file = root.join("x.dat");
+        std::fs::write(&file, "before\n").unwrap();
+        repo.git(&["add", "x.dat"]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        if compare_blob {
+            repo.git(&["rm", "--cached", "x.dat"]).await;
+        }
+        std::fs::write(&file, "after\n").unwrap();
+        repo.git(&["config", config, binary]).await;
+
+        let original_rule = format!("x.dat {original}\n");
+        std::fs::write(&attributes, &original_rule).unwrap();
+        std::fs::write(&alternate, format!("x.dat {temporary}\n")).unwrap();
+        let repo_ref = &repo;
+        let check_attrs = |file: &std::path::Path| {
+            let config = format!("core.attributesFile={}", file.display());
+            async move {
+                repo_ref
+                    .git(&[
+                        "-c",
+                        &config,
+                        "check-attr",
+                        "-z",
+                        "diff",
+                        "text",
+                        "crlf",
+                        "ident",
+                        "eol",
+                        "working-tree-encoding",
+                        "--",
+                        "x.dat",
+                    ])
+                    .await
+            }
+        };
+        let expected = check_attrs(&attributes).await;
+        assert_eq!(expected, check_attrs(&alternate).await);
+
+        git_241_wrapper(home);
+        let git = &repo.git;
+        let scope = &repo.scope;
+        let result = git
+            .diff(&ProjectId::home(), scope, "x.dat", DiffScope::Head)
+            .await;
+        assert_eq!(std::fs::read_to_string(&attributes).unwrap(), original_rule);
+        assert_eq!(
+            std::fs::read(home.join("attributes-before")).unwrap(),
+            expected
+        );
+        assert!(
+            matches!(result, Err(GitError::Unavailable(_))),
+            "compare_blob={compare_blob}: {result:?}"
+        );
+        assert!(!home.join("comparison-index").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round17_git_241_supports_git_changes_with_system_attributes() {
+    use crate::GitError;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats, GitFileState, RefreshTrigger},
+    };
+
+    let repo = SavedGitFixture::new("r17-git241").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    repo.git(&["config", "core.autocrlf", "false"]).await;
+    let norm = root.join("norm.txt");
+    std::fs::write(&norm, b"before\r\n").unwrap();
+    std::fs::write(root.join("clean.txt"), b"lowercase\n").unwrap();
+    repo.git(&["add", "norm.txt", "clean.txt"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::write(&norm, b"after\r\n").unwrap();
+
+    git_241_wrapper(home);
+
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    let paths = ["norm.txt".into()];
+    let status = git
+        .status(&id, scope, RefreshTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(status.status.entries.iter().any(|entry| {
+        entry.path == "norm.txt" && !entry.staged && entry.state == GitFileState::Modified
+    }));
+    let diff = git
+        .diff(&id, scope, "norm.txt", DiffScope::Head)
+        .await
+        .unwrap();
+    assert!(
+        matches!(diff.content, DiffContent::Patch { .. }),
+        "{diff:?}"
+    );
+
+    git.stage(&id, scope, &paths).await.unwrap();
+    assert_eq!(repo.git(&["show", ":norm.txt"]).await, b"after\r\n");
+    git.unstage(&id, scope, &paths).await.unwrap();
+    assert_eq!(repo.git(&["show", ":norm.txt"]).await, b"before\r\n");
+    git.stage(&id, scope, &paths).await.unwrap();
+    let commit = git.commit(&id, scope, "ordinary change").await.unwrap();
+    assert_eq!(commit.summary, "ordinary change");
+    assert_eq!(repo.git(&["show", "HEAD:norm.txt"]).await, b"after\r\n");
+
+    // Changing only the system policy makes the existing CRLF blob differ.
+    let attributes = home.join("system-gitattributes");
+    std::fs::write(&attributes, "norm.txt text\n").unwrap();
+    std::fs::File::open(&norm)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    let status = git
+        .status(&id, scope, RefreshTrigger::Manual)
+        .await
+        .unwrap();
+    assert!(status.status.entries.iter().any(|entry| {
+        entry.path == "norm.txt" && !entry.staged && entry.state == GitFileState::Modified
+    }));
+    for comparison in [DiffScope::Head, DiffScope::Unstaged] {
+        let diff = git.diff(&id, scope, "norm.txt", comparison).await.unwrap();
+        assert!(
+            matches!(
+                diff.content,
+                DiffContent::Patch {
+                    stats: DiffStats {
+                        additions: 1,
+                        deletions: 1,
+                        binary: false,
+                    },
+                    ..
+                }
+            ),
+            "{comparison:?}: {diff:?}"
+        );
+    }
+
+    std::fs::write(&attributes, "clean.txt filter=normalize\n").unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[filter \"normalize\"]\n clean = touch helper-ran && tr '[:lower:]' '[:upper:]'\n",
+    )
+    .unwrap();
+    let status = git.status(&id, scope, RefreshTrigger::Manual).await;
+    assert!(
+        matches!(status, Err(GitError::Unavailable(ref message)) if message.contains("clean filters")),
+        "{status:?}"
+    );
+    for comparison in [DiffScope::Head, DiffScope::Unstaged] {
+        let diff = git.diff(&id, scope, "clean.txt", comparison).await;
+        assert!(
+            matches!(diff, Err(GitError::Unavailable(ref message)) if message.contains("clean filters")),
+            "{comparison:?}: {diff:?}"
+        );
+    }
+    assert!(!root.join("helper-ran").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round15_external_attributes_require_active_clean_filters() {
+    use crate::GitError;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffScope, RefreshTrigger},
+    };
+
+    let repo = SavedGitFixture::new("external-clean-filter").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    let attributes = root.join(".git/external-attributes");
+    std::fs::write(root.join("norm.txt"), "HELLO\n").unwrap();
+    repo.git(&["add", "norm.txt"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::write(&attributes, "norm.txt filter=normalize\n").unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[core]\n attributesFile = .git/external-attributes\n[filter \"normalize\"]\n clean = touch helper-ran && tr '[:lower:]' '[:upper:]'\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("norm.txt"), "hello\n").unwrap();
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    let native = tokio::process::Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", home.join(".gitconfig"))
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "filter.normalize.clean=tr '[:lower:]' '[:upper:]'"])
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--",
+            "norm.txt",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(native.status.success(), "{native:?}");
+    assert!(native.stdout.is_empty(), "{native:?}");
+    for symlink in [false, true] {
+        if symlink {
+            let target = attributes.with_extension("real");
+            std::fs::rename(&attributes, &target).unwrap();
+            std::os::unix::fs::symlink(target, &attributes).unwrap();
+        }
+        let status = git.status(&id, scope, RefreshTrigger::Manual).await;
+        let unstaged = git.diff(&id, scope, "norm.txt", DiffScope::Unstaged).await;
+        let head = git.diff(&id, scope, "norm.txt", DiffScope::Head).await;
+        assert!(!root.join("helper-ran").exists());
+        assert!(
+            matches!(status, Err(GitError::Unavailable(_))),
+            "{status:?}"
+        );
+        assert!(
+            matches!(unstaged, Err(GitError::Unavailable(_))),
+            "{unstaged:?}"
+        );
+        assert!(matches!(head, Err(GitError::Unavailable(_))), "{head:?}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round15_explicit_null_attributes_keeps_text_diffs() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope},
+    };
+
+    let repo = SavedGitFixture::new("null-attributes").await;
+    let root = &repo.root;
+    let null = "/dev/null";
+    repo.git(&["config", "core.attributesFile", null]).await;
+    std::fs::write(root.join("file.txt"), "before\n").unwrap();
+    repo.git(&["add", "file.txt"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::write(root.join("file.txt"), "after\n").unwrap();
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let diff = git
+        .diff(&ProjectId::home(), scope, "file.txt", DiffScope::Head)
+        .await
+        .unwrap();
+    assert!(matches!(diff.content, DiffContent::Patch { ref hunks, .. } if !hunks.is_empty()));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_241_refuses_ambiguous_system_unset_but_accepts_a_binary_driver() {
+    use crate::GitError;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope},
+    };
+
+    let repo = SavedGitFixture::new("git241-system-unset").await;
+    let paths = ["literal.dat", "negative.dat"];
+    for path in paths {
+        std::fs::write(repo.root.join(path), "before\n").unwrap();
+    }
+    repo.git(&["add", "."]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    for path in paths {
+        std::fs::write(repo.root.join(path), "after\n").unwrap();
+    }
+    let system = repo.home.join("system-gitattributes");
+    std::fs::write(&system, "literal.dat diff=unset\nnegative.dat -diff\n").unwrap();
+    let attributes = format!("core.attributesFile={}", system.display());
+    assert_eq!(
+        repo.git(&[
+            "-c",
+            &attributes,
+            "check-attr",
+            "diff",
+            "--",
+            paths[0],
+            paths[1]
+        ])
+        .await,
+        b"literal.dat: diff: unset\nnegative.dat: diff: unset\n"
+    );
+    repo.git(&["config", "diff.unset.binary", "false"]).await;
+    assert_eq!(
+        repo.git(&["-c", &attributes, "diff", "--numstat", "HEAD"])
+            .await,
+        b"1\t1\tliteral.dat\n-\t-\tnegative.dat\n"
+    );
+    git_241_wrapper(&repo.home);
+    for recreated in [false, true] {
+        if recreated {
+            repo.git(&["rm", "--cached", "--", paths[0], paths[1]])
+                .await;
+        }
+        for policy in ["false", "auto", "true"] {
+            repo.git(&["config", "diff.unset.binary", policy]).await;
+            for path in paths {
+                let result = repo
+                    .git
+                    .diff(&ProjectId::home(), &repo.scope, path, DiffScope::Head)
+                    .await;
+                if policy == "true" {
+                    assert!(
+                        matches!(&result, Ok(diff) if matches!(diff.content, DiffContent::Binary { .. })),
+                        "{path}, recreated={recreated}, policy={policy}: {result:?}"
+                    );
+                } else {
+                    assert!(
+                        matches!(result, Err(GitError::Unavailable(_))),
+                        "{path}, recreated={recreated}, policy={policy}: {result:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_241_preserves_committed_named_unset_and_negative_diff() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+
+    let repo = SavedGitFixture::new("git241-committed-unset").await;
+    std::fs::write(
+        repo.root.join(".gitattributes"),
+        "literal.dat diff=unset\nnegative.dat -diff\n",
+    )
+    .unwrap();
+    for path in ["literal.dat", "negative.dat"] {
+        std::fs::write(repo.root.join(path), "before\n").unwrap();
+    }
+    repo.git(&["add", "."]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["config", "diff.unset.binary", "false"]).await;
+    for path in ["literal.dat", "negative.dat"] {
+        std::fs::write(repo.root.join(path), "after\n").unwrap();
+    }
+    assert_eq!(
+        repo.git(&["diff", "--numstat", "HEAD"]).await,
+        b"1\t1\tliteral.dat\n-\t-\tnegative.dat\n"
+    );
+    // Even an opposite lower-precedence rule must leave Git's repository
+    // interpretation intact when both effective attributes print "unset".
+    std::fs::write(
+        repo.home.join("system-gitattributes"),
+        "literal.dat -diff\nnegative.dat diff=unset\n",
+    )
+    .unwrap();
+    git_241_wrapper(&repo.home);
+    for recreated in [false, true] {
+        if recreated {
+            repo.git(&["rm", "--cached", "--", "literal.dat", "negative.dat"])
+                .await;
+        }
+        for (path, binary) in [("literal.dat", false), ("negative.dat", true)] {
+            let diff = repo
+                .git
+                .diff(&ProjectId::home(), &repo.scope, path, DiffScope::Head)
+                .await
+                .unwrap();
+            match &diff.content {
+                DiffContent::Binary { .. } if binary => (),
+                DiffContent::Patch {
+                    hunks,
+                    stats:
+                        DiffStats {
+                            additions: 1,
+                            deletions: 1,
+                            binary: false,
+                        },
+                } if !binary && !hunks.is_empty() => (),
+                other => panic!("{path}, recreated={recreated}: {other:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn git_241_handles_auto_drivers_and_config_precedence() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope},
+    };
+
+    let repo = SavedGitFixture::new("git241-auto").await;
+    std::fs::write(repo.root.join(".gitattributes"), "*.dat diff=chosen\n").unwrap();
+    for path in ["ordinary.txt", "text.dat", "data.dat"] {
+        std::fs::write(repo.root.join(path), b"before\n").unwrap();
+    }
+    repo.git(&["add", "."]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    for path in ["ordinary.txt", "text.dat"] {
+        std::fs::write(repo.root.join(path), b"after\n").unwrap();
+    }
+    std::fs::write(repo.root.join("data.dat"), b"after\0\n").unwrap();
+    repo.git(&["config", "diff.unused.binary", "auto"]).await;
+    repo.git(&["config", "diff.chosen.binary", "true"]).await;
+    repo.git(&["config", "--add", "diff.chosen.binary", "AUTO"])
+        .await;
+    git_241_wrapper(&repo.home);
+    for (path, binary) in [
+        ("ordinary.txt", false),
+        ("text.dat", false),
+        ("data.dat", true),
+    ] {
+        let stats = repo.git(&["diff", "--numstat", "HEAD", "--", path]).await;
+        assert_eq!(stats.starts_with(b"-\t-\t"), binary);
+        let diff = repo
+            .git
+            .diff(&ProjectId::home(), &repo.scope, path, DiffScope::Head)
+            .await
+            .unwrap();
+        if binary {
+            assert!(
+                matches!(diff.content, DiffContent::Binary { .. }),
+                "{diff:?}"
+            );
+        } else {
+            assert!(
+                matches!(diff.content, DiffContent::Patch { ref hunks, .. } if !hunks.is_empty()),
+                "{diff:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round15_unset_driver_and_negative_diff_keep_distinct_meanings() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+
+    let repo = SavedGitFixture::new("unset-driver").await;
+    let root = &repo.root;
+    std::fs::write(
+        root.join(".git/external-attributes"),
+        "literal.dat diff=unset\nnegative.dat -diff\n",
+    )
+    .unwrap();
+    let paths = ["literal.dat", "negative.dat"];
+    for path in paths {
+        std::fs::write(root.join(path), "before\n").unwrap();
+    }
+    repo.git(&["add", "."]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["config", "diff.unset.binary", "false"]).await;
+    repo.git(&["config", "core.attributesFile", ".git/external-attributes"])
+        .await;
+    for path in paths {
+        std::fs::write(root.join(path), "after\n").unwrap();
+    }
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    for recreated in [false, true] {
+        if recreated {
+            repo.git(&["rm", "--cached", "-f", "--", "literal.dat", "negative.dat"])
+                .await;
+        }
+        let literal = git
+            .diff(&id, scope, "literal.dat", DiffScope::Head)
+            .await
+            .unwrap();
+        assert!(
+            matches!(literal.content, DiffContent::Patch { ref hunks, stats: DiffStats { additions: 1, deletions: 1, binary: false } } if !hunks.is_empty()),
+            "recreated={recreated}: {literal:?}"
+        );
+        let negative = git
+            .diff(&id, scope, "negative.dat", DiffScope::Head)
+            .await
+            .unwrap();
+        assert!(
+            matches!(negative.content, DiffContent::Binary { .. }),
+            "recreated={recreated}: {negative:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round14_external_attributes_keep_binary_diffs_and_disable_helpers() {
+    use crate::GitError;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+
+    let repo = SavedGitFixture::new("external-binary").await;
+    let root = &repo.root;
+    let attributes = root.join(".git/external-attributes");
+    std::fs::write(root.join("data.dat"), "plain text before\n").unwrap();
+    repo.git(&["add", "data.dat"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::write(root.join("data.dat"), "plain text staged\n").unwrap();
+    repo.git(&["add", "data.dat"]).await;
+    std::fs::write(root.join("data.dat"), "plain text after\n").unwrap();
+    let git_dir = repo.git(&["rev-parse", "--absolute-git-dir"]).await;
+    let git_dir = std::str::from_utf8(&git_dir).unwrap().trim();
+    std::fs::write(
+        repo.home.join(".gitconfig"),
+        format!("[includeIf \"gitdir:{git_dir}\"]\n path = external.gitconfig\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.home.join("external.gitconfig"),
+        "[core]\n attributesFile = .git/external-attributes\n",
+    )
+    .unwrap();
+    for (key, value) in [
+        ("diff.opaque.binary", "true"),
+        ("diff.opaque.command", "touch helper-ran"),
+        ("diff.opaque.textconv", "touch helper-ran"),
+        ("filter.opaque.clean", "touch helper-ran"),
+        ("diff.external", "touch helper-ran"),
+    ] {
+        repo.git(&["config", key, value]).await;
+    }
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    for rule in ["*.dat -diff\n", "*.dat diff=opaque\n"] {
+        std::fs::write(&attributes, rule).unwrap();
+        for diff_scope in [DiffScope::Head, DiffScope::Staged, DiffScope::Unstaged] {
+            let diff = git.diff(&id, scope, "data.dat", diff_scope).await.unwrap();
+            assert_eq!(
+                diff.content,
+                DiffContent::Binary {
+                    stats: DiffStats {
+                        additions: 0,
+                        deletions: 0,
+                        binary: true
+                    }
+                },
+                "{rule} {diff_scope:?}"
+            );
+            assert!(!root.join("helper-ran").exists());
+        }
+    }
+    std::fs::remove_file(&attributes).unwrap();
+    {
+        std::os::unix::fs::symlink(root.join("data.dat"), &attributes).unwrap();
+        assert!(matches!(
+            git.diff(&id, scope, "data.dat", DiffScope::Unstaged).await,
+            Err(GitError::Unavailable(_))
+        ));
+        std::fs::remove_file(&attributes).unwrap();
+    }
+    std::fs::create_dir(&attributes).unwrap();
+    assert!(matches!(
+        git.diff(&id, scope, "data.dat", DiffScope::Unstaged).await,
+        Err(GitError::Unavailable(_))
+    ));
+    std::fs::remove_dir(&attributes).unwrap();
+    std::fs::remove_file(repo.home.join(".gitconfig")).unwrap();
+    let xdg = repo.home.join("xdg/git");
+    std::fs::create_dir_all(&xdg).unwrap();
+    std::fs::write(xdg.join("attributes"), "*.dat -diff\n").unwrap();
+    repo.git(&["rm", "--cached", "-f", "data.dat"]).await;
+    let diff = git
+        .diff(&id, scope, "data.dat", DiffScope::Head)
+        .await
+        .unwrap();
+    assert_eq!(
+        diff.content,
+        DiffContent::Binary {
+            stats: DiffStats {
+                additions: 0,
+                deletions: 0,
+                binary: true
+            }
+        }
+    );
+    assert!(!root.join("helper-ran").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round14_literal_driver_names_preserve_ordinary_patches() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+
+    let repo = SavedGitFixture::new("literal-driver").await;
+    let root = &repo.root;
+    let attributes = root.join(".git/external-attributes");
+    std::fs::write(
+        root.join(".gitattributes"),
+        "*.one diff=unspecified\n*.two diff=set\nforced.txt diff\n",
+    )
+    .unwrap();
+    let paths = ["file.one", "file.two", "plain.txt", "forced.txt"];
+    for path in paths {
+        std::fs::write(root.join(path), "plain text before\n").unwrap();
+    }
+    repo.git(&["add", "."]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["config", "core.attributesFile", ".git/external-attributes"])
+        .await;
+    for path in paths {
+        std::fs::write(root.join(path), "plain text staged\n").unwrap();
+    }
+    repo.git(&["add", "file.one", "file.two", "plain.txt", "forced.txt"])
+        .await;
+    for path in paths {
+        std::fs::write(root.join(path), "plain text after\n").unwrap();
+    }
+    let untracked = ["new.one", "new.two", "new.txt"];
+    for path in untracked {
+        std::fs::write(root.join(path), "plain untracked text\n").unwrap();
+    }
+    std::fs::write(
+        repo.home.join(".gitconfig"),
+        "[diff \"unspecified\"]\n binary = true\n[diff \"set\"]\n binary = true\n",
+    )
+    .unwrap();
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    for diff_scope in [DiffScope::Staged, DiffScope::Unstaged, DiffScope::Head] {
+        let extra: &[&str] = if diff_scope == DiffScope::Staged {
+            &[]
+        } else {
+            &untracked
+        };
+        for path in paths.into_iter().chain(extra.iter().copied()) {
+            let diff = git.diff(&id, scope, path, diff_scope).await.unwrap();
+            if matches!(path, "plain.txt" | "forced.txt" | "new.txt") {
+                assert!(
+                    matches!(diff.content, DiffContent::Patch { ref hunks, .. } if !hunks.is_empty()),
+                    "{path}: {diff:?}"
+                );
+            } else {
+                assert_eq!(
+                    diff.content,
+                    DiffContent::Binary {
+                        stats: DiffStats {
+                            additions: 0,
+                            deletions: 0,
+                            binary: true
+                        }
+                    },
+                    "{path} {diff_scope:?}"
+                );
+            }
+        }
+        if diff_scope == DiffScope::Unstaged {
+            let mut remove = vec!["rm", "--cached", "-f", "--"];
+            remove.extend(paths);
+            repo.git(&remove).await;
+        }
+    }
+    for driver in ["unspecified", "set"] {
+        std::fs::write(&attributes, format!("plain.txt diff={driver}\n")).unwrap();
+        let diff = git
+            .diff(&id, scope, "plain.txt", DiffScope::Head)
+            .await
+            .unwrap();
+        assert!(
+            matches!(diff.content, DiffContent::Binary { .. }),
+            "{diff:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round12_recreated_text_uses_named_binary_diff_driver() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+
+    let repo = SavedGitFixture::new("binary-driver").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    std::fs::write(root.join(".gitattributes"), "*.dat diff=opaque\n").unwrap();
+    std::fs::write(root.join("data.dat"), "plain text before\n").unwrap();
+    repo.git(&["add", ".gitattributes", "data.dat"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["rm", "--cached", "data.dat"]).await;
+    std::fs::write(root.join("data.dat"), "plain text after\n").unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[diff \"opaque\"]\n binary = true\n",
+    )
+    .unwrap();
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let diff = git
+        .diff(&ProjectId::home(), scope, "data.dat", DiffScope::Head)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            diff.content,
+            DiffContent::Binary {
+                stats: DiffStats {
+                    additions: 0,
+                    deletions: 0,
+                    binary: true
+                }
+            }
+        ),
+        "{diff:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round13_binary_driver_applies_to_all_diff_scopes() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+
+    let repo = SavedGitFixture::new("binary-all-scopes").await;
+    let root = &repo.root;
+    let home = &repo.home;
+    std::fs::write(
+        root.join(".gitattributes"),
+        "*.dat diff=opaque\n*.raw -diff\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("data.dat"), "plain text before\n").unwrap();
+    repo.git(&["add", ".gitattributes", "data.dat"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::write(root.join("data.dat"), "plain text staged\n").unwrap();
+    repo.git(&["add", "data.dat"]).await;
+    std::fs::write(root.join("data.dat"), "plain text unstaged\n").unwrap();
+    std::fs::write(root.join("new.dat"), "untracked text\n").unwrap();
+    std::fs::write(root.join("new.raw"), "untracked text\n").unwrap();
+
+    let helper = root.join(".git/diff-helper");
+    let marker = root.join("helper-ran");
+    std::fs::write(&helper, "#!/bin/sh\ntouch helper-ran\n").unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        home.join(".gitconfig"),
+        "[diff \"opaque\"]\n binary = true\n command = ./.git/diff-helper\n textconv = ./.git/diff-helper\n",
+    )
+    .unwrap();
+    let git = &repo.git;
+    let scope = &repo.scope;
+    let id = ProjectId::home();
+    let mut failures = Vec::new();
+    for (path, diff_scope) in [
+        ("data.dat", DiffScope::Head),
+        ("data.dat", DiffScope::Staged),
+        ("data.dat", DiffScope::Unstaged),
+        ("new.dat", DiffScope::Head),
+        ("new.dat", DiffScope::Unstaged),
+        ("new.raw", DiffScope::Head),
+        ("new.raw", DiffScope::Unstaged),
+    ] {
+        let diff = git.diff(&id, scope, path, diff_scope).await.unwrap();
+        if diff.content
+            != (DiffContent::Binary {
+                stats: DiffStats {
+                    binary: true,
+                    ..DiffStats::default()
+                },
+            })
+        {
+            failures.push((diff_scope, diff));
+        }
+    }
+    assert!(!marker.exists());
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert_eq!(
+        git.diff(&id, scope, "new.dat", DiffScope::Staged)
+            .await
+            .unwrap()
+            .content,
+        DiffContent::Empty
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round7_saved_git_large_recreated_file_uses_the_private_comparison() {
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+    let repo = SavedGitFixture::new("blob").await;
+    let id = ProjectId::home();
+    let path = "nested/file with spaces";
+    std::fs::create_dir(repo.root.join("nested")).unwrap();
+    let old = "a".repeat(1023) + "\n";
+    let new = "b".repeat(1023) + "\n";
+    let body = old.repeat(130 * 1024);
+    let file = repo.root.join(path);
+    std::fs::write(&file, body).unwrap();
+    repo.git(&["add", path]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    repo.git(&["rm", "--cached", path]).await;
+    let index = repo.root.join(".git/index");
+    let index_before = std::fs::read(&index).unwrap();
+    let diff = || repo.git.diff(&id, &repo.scope, path, DiffScope::Head);
+    assert!(matches!(diff().await.unwrap().content, DiffContent::Empty));
+    let mut edited = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    std::io::Write::write_all(&mut edited, new.as_bytes()).unwrap();
+    assert!(matches!(
+        diff().await.unwrap().content,
+        DiffContent::Patch {
+            stats: DiffStats {
+                additions: 1,
+                deletions: 1,
+                binary: false
+            },
+            ..
+        }
+    ));
+    edited.set_len(127 * 1024 * 1024).unwrap();
+    assert!(matches!(
+        diff().await.unwrap().content,
+        DiffContent::TooLarge {
+            stats: Some(DiffStats {
+                additions: 1,
+                deletions: 3073,
+                binary: false
+            }),
+            ..
+        }
+    ));
+    assert_eq!(std::fs::read(index).unwrap(), index_before);
+    assert!(!repo.root.join(".git/index.lock").exists());
+    assert_eq!(std::fs::read_dir(repo.home.join("tmp")).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round8_saved_git_head_comparison_matches_git_file_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+
+    for (before, after, file_mode, changed) in [
+        (0o644, 0o454, true, false),
+        (0o644, 0o445, true, false),
+        (0o755, 0o644, true, true),
+        (0o644, 0o755, true, true),
+        (0o755, 0o644, false, false),
+        (0o644, 0o755, false, false),
+    ] {
+        let repo =
+            SavedGitFixture::new(&format!("round8-executable-{before}-{after}-{file_mode}")).await;
+        let file = repo.root.join("file");
+        std::fs::write(&file, b"same bytes\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(before)).unwrap();
+        repo.git(&["add", "file"]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        repo.git(&[
+            "config",
+            "core.fileMode",
+            if file_mode { "true" } else { "false" },
+        ])
+        .await;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(after)).unwrap();
+        assert_eq!(!repo.git(&["diff", "--", "file"]).await.is_empty(), changed);
+        repo.git(&["rm", "--cached", "file"]).await;
+        let diff = repo
+            .git
+            .diff(&ProjectId::home(), &repo.scope, "file", DiffScope::Head)
+            .await
+            .unwrap();
+        if !changed {
+            assert!(
+                matches!(diff.content, DiffContent::Empty),
+                "{before:o} -> {after:o}, fileMode={file_mode}: {diff:?}"
+            );
+            continue;
+        }
+        assert!(
+            matches!(
+                diff.content,
+                DiffContent::Patch {
+                    stats: DiffStats {
+                        additions: 0,
+                        deletions: 0,
+                        binary: false
+                    },
+                    ..
+                }
+            ),
+            "{diff:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round9_saved_git_head_comparison_matches_git_file_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tauminus_domain::{
+        ProjectId,
+        git_status::{DiffContent, DiffScope, DiffStats},
+    };
+
+    for changed in [false, true] {
+        let repo = SavedGitFixture::new(&format!("round9-global-filemode-{changed}")).await;
+        let file = repo.root.join("file");
+        std::fs::write(&file, b"same bytes\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        repo.git(&["add", "file"]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        let home = &repo.home;
+        std::fs::write(home.join(".gitconfig"), "[core]\n fileMode = false\n").unwrap();
+        repo.git(&["config", "--local", "--unset", "core.fileMode"])
+            .await;
+        if changed {
+            repo.git(&["config", "--local", "core.fileMode", "true"])
+                .await;
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let native = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo.root)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("xdg"))
+            .args(["diff", "--", "file"])
+            .output()
+            .await
+            .unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(!native.stdout.is_empty(), changed);
+        repo.git(&["rm", "--cached", "file"]).await;
+        let diff = repo
+            .git
+            .diff(&ProjectId::home(), &repo.scope, "file", DiffScope::Head)
+            .await
+            .unwrap();
+        if !changed {
+            assert!(matches!(diff.content, DiffContent::Empty), "{diff:?}");
+            continue;
+        }
+        assert!(
+            matches!(
+                diff.content,
+                DiffContent::Patch {
+                    stats: DiffStats {
+                        additions: 0,
+                        deletions: 0,
+                        binary: false
+                    },
+                    ..
+                }
+            ),
+            "{diff:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_unstage_rename_with_a_separate_deletion_at_its_destination() {
+    for (destination, deleted) in [("target", "target/child"), ("target/child", "target")] {
+        let tag = format!("rename-destination-{}", destination.replace('/', "-"));
+        let repo = SavedGitFixture::new(&tag).await;
+        let root = &repo.root;
+        let git = &repo.git;
+        let scope = &repo.scope;
+        if deleted == "target/child" {
+            std::fs::create_dir(root.join("target")).unwrap();
+            std::fs::write(root.join("target/sibling"), b"independent sibling").unwrap();
+        }
+        std::fs::write(root.join("old.txt"), b"rename source").unwrap();
+        std::fs::write(root.join(deleted), b"separate deletion").unwrap();
+        repo.git(&["add", "."]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        std::fs::write(root.join("keep"), b"unrelated staging").unwrap();
+        repo.git(&["add", "keep"]).await;
+        if deleted == "target/child" {
+            repo.git(&["rm", "--", "target/sibling"]).await;
+        }
+        let with_deletion_restored = repo.git(&["ls-files", "-s", "-z"]).await;
+        repo.git(&["rm", "--", deleted]).await;
+        let with_deletion_staged = repo.git(&["ls-files", "-s", "-z"]).await;
+        if destination == "target/child" {
+            std::fs::create_dir(root.join("target")).unwrap();
+        }
+        std::fs::rename(root.join("old.txt"), root.join(destination)).unwrap();
+        let id = tauminus_domain::ProjectId::home();
+        for (endpoint, together) in [(destination, false), ("old.txt", true)] {
+            std::fs::write(root.join(destination), b"rename source").unwrap();
+            repo.git(&["add", "-A"]).await;
+            let staged = repo.git(&["diff", "--cached", "--name-status", "-M"]).await;
+            assert!(
+                std::str::from_utf8(&staged)
+                    .unwrap()
+                    .lines()
+                    .any(|line| line == format!("R100\told.txt\t{destination}"))
+            );
+            std::fs::write(root.join(destination), b"newer worktree bytes").unwrap();
+            let mut selection = vec![endpoint.to_owned()];
+            if together {
+                selection.push(deleted.to_owned());
+            }
+            git.unstage(&id, scope, &selection).await.unwrap();
+            let expected = if together {
+                &with_deletion_restored
+            } else {
+                &with_deletion_staged
+            };
+            assert_eq!(&repo.git(&["ls-files", "-s", "-z"]).await, expected);
+            assert_eq!(
+                std::fs::read(root.join(destination)).unwrap(),
+                b"newer worktree bytes"
+            );
+            assert!(!root.join("old.txt").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_stage_exact_file_directory_replacements() {
+    use tauminus_domain::git_status::{DiffContent, DiffScope};
+
+    for (removed, added) in [
+        ("target[ab]", "target[ab]/child"),
+        ("target[ab]/child", "target[ab]"),
+    ] {
+        let tag = format!("stage-df-{}", removed.replace('/', "-"));
+        let repo = SavedGitFixture::new(&tag).await;
+        let root = &repo.root;
+        let git = &repo.git;
+        let scope = &repo.scope;
+        if removed == "target[ab]/child" {
+            std::fs::create_dir(root.join("target[ab]")).unwrap();
+        }
+        std::fs::write(root.join(removed), b"removed blob\n").unwrap();
+        repo.git(&["add", "."]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        std::fs::remove_file(root.join(removed)).unwrap();
+        if removed == "target[ab]" {
+            std::fs::create_dir(root.join("target[ab]")).unwrap();
+        } else {
+            std::fs::remove_dir(root.join("target[ab]")).unwrap();
+        }
+        std::fs::write(root.join(added), b"replacement blob\n").unwrap();
+        std::fs::create_dir(root.join("plain")).unwrap();
+        std::fs::write(root.join("plain/nested"), b"unselected").unwrap();
+        std::fs::write(root.join("extra"), b"another selected file").unwrap();
+        std::fs::write(root.join("keep"), b"preexisting staged blob").unwrap();
+        repo.git(&["add", "keep"]).await;
+        let initial = repo.git(&["write-tree"]).await;
+        let initial = std::str::from_utf8(&initial).unwrap().trim();
+        std::fs::write(root.join("keep"), b"newer worktree bytes").unwrap();
+        let id = tauminus_domain::ProjectId::home();
+        assert!(git.stage(&id, scope, &["plain".into()]).await.is_err());
+        for scope_kind in [DiffScope::Unstaged, DiffScope::Head, DiffScope::Staged] {
+            if scope_kind == DiffScope::Staged {
+                repo.git(&["--literal-pathspecs", "add", "-A", "--", "target[ab]"])
+                    .await;
+            }
+            for (name, text, additions, deletions) in [
+                (removed, "removed blob", 0, 1),
+                (added, "replacement blob", 1, 0),
+            ] {
+                let diff = git.diff(&id, scope, name, scope_kind).await.unwrap();
+                let DiffContent::Patch { hunks, stats } = diff.content else {
+                    panic!("expected patch for {name} in {scope_kind:?}");
+                };
+                assert_eq!((stats.additions, stats.deletions), (additions, deletions));
+                let lines: Vec<_> = hunks
+                    .iter()
+                    .flat_map(|h| h.lines.iter().map(|l| l.text.as_str()))
+                    .collect();
+                assert_eq!(lines, [text], "{name} in {scope_kind:?}");
+            }
+            assert!(git.diff(&id, scope, "plain", scope_kind).await.is_err());
+        }
+        for selected in [
+            vec![removed],
+            vec![added],
+            vec![removed, added],
+            vec![added, removed],
+            vec!["extra", added, removed],
+        ] {
+            repo.git(&["read-tree", initial]).await;
+            let request = selected.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+            let result = git.stage(&id, scope, &request).await;
+            let actual = repo.git(&["write-tree"]).await;
+            repo.git(&["read-tree", initial]).await;
+            if selected.contains(&removed) {
+                result.unwrap();
+                repo.git(&["update-index", "--force-remove", "--", removed])
+                    .await;
+                for path in selected.iter().filter(|p| **p != removed) {
+                    repo.git(&["update-index", "--add", "--", path]).await;
+                }
+            } else {
+                assert!(result.is_err(), "{selected:?}");
+            }
+            assert_eq!(actual, repo.git(&["write-tree"]).await, "{selected:?}");
+            assert_eq!(
+                std::fs::read(root.join(added)).unwrap(),
+                b"replacement blob\n"
+            );
+            assert_eq!(
+                std::fs::read(root.join("keep")).unwrap(),
+                b"newer worktree bytes"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_unstage_rename_with_a_separate_child_at_its_source() {
+    assert_unstage_rename_with_replaced_source("target", "target/child").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_unstage_rename_with_a_separate_parent_at_its_source() {
+    assert_unstage_rename_with_replaced_source("target/child", "target").await;
+}
+
+#[cfg(unix)]
+async fn assert_unstage_rename_with_replaced_source(source: &str, replacement: &str) {
+    let tag = format!("rename-source-{}", source.replace('/', "-"));
+    let repo = SavedGitFixture::new(&tag).await;
+    let root = &repo.root;
+    if source == "target/child" {
+        std::fs::create_dir(root.join("target")).unwrap();
+        std::fs::write(root.join("target/sibling"), b"sibling bytes").unwrap();
+    }
+    std::fs::write(root.join(source), b"original blob").unwrap();
+    repo.git(&["add", "target"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::write(root.join("keep"), b"independent staged change").unwrap();
+    repo.git(&["add", "keep"]).await;
+    if source == "target/child" {
+        repo.git(&["rm", "--", "target/sibling"]).await;
+    }
+    let expected_tree = repo.git(&["write-tree"]).await;
+    std::fs::rename(root.join(source), root.join("moved")).unwrap();
+    if source == "target" {
+        std::fs::create_dir(root.join("target")).unwrap();
+    } else {
+        std::fs::remove_dir(root.join("target")).unwrap();
+    }
+    let id = tauminus_domain::ProjectId::home();
+    let scope = &repo.scope;
+    for together in [true, false] {
+        std::fs::write(root.join("moved"), b"original blob").unwrap();
+        std::fs::write(root.join(replacement), b"independently staged bytes").unwrap();
+        repo.git(&["add", "-A", "--", "target", "moved"]).await;
+        let staged = repo.git(&["diff", "--cached", "--name-status", "-M"]).await;
+        assert!(
+            String::from_utf8(staged)
+                .unwrap()
+                .lines()
+                .any(|line| line == format!("R100\t{source}\tmoved"))
+        );
+        let before = repo.git(&["write-tree"]).await;
+        std::fs::write(root.join("moved"), b"newer destination").unwrap();
+        std::fs::write(root.join(replacement), b"newer replacement").unwrap();
+        assert!(
+            repo.git
+                .unstage(&id, scope, &["moved".into()])
+                .await
+                .is_err()
+        );
+        assert_eq!(repo.git(&["write-tree"]).await, before);
+        assert_eq!(
+            repo.git(&["show", &format!(":{replacement}")]).await,
+            b"independently staged bytes"
+        );
+        if together {
+            repo.git
+                .unstage(&id, scope, &["moved".into(), replacement.into()])
+                .await
+                .unwrap();
+        } else {
+            repo.git
+                .unstage(&id, scope, &[replacement.into()])
+                .await
+                .unwrap();
+            repo.git
+                .unstage(&id, scope, &[source.into()])
+                .await
+                .unwrap();
+        }
+        assert_eq!(repo.git(&["write-tree"]).await, expected_tree);
+        assert_eq!(
+            std::fs::read(root.join("moved")).unwrap(),
+            b"newer destination"
+        );
+        assert_eq!(
+            std::fs::read(root.join(replacement)).unwrap(),
+            b"newer replacement"
+        );
+        assert!(!root.join(".git/index.lock").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_unstage_nested_rename_from_parent_to_child() {
+    assert_nested_rename_unstages("target", "target/child").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_unstage_nested_rename_from_child_to_parent() {
+    assert_nested_rename_unstages("target/child", "target").await;
+}
+
+#[cfg(unix)]
+async fn assert_nested_rename_unstages(source: &str, dest: &str) {
+    let repo = SavedGitFixture::new(&format!("unstage-rename-{}", source.replace('/', "-"))).await;
+    let root = &repo.root;
+    if source.contains('/') {
+        std::fs::create_dir(root.join("target")).unwrap();
+    }
+    std::fs::write(root.join(source), b"committed bytes").unwrap();
+    repo.git(&["add", "--", source]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    std::fs::create_dir(root.join("other")).unwrap();
+    std::fs::write(root.join("other/keep"), b"independent staged bytes").unwrap();
+    repo.git(&["add", "--", "other/keep"]).await;
+    let expected_tree = repo.git(&["write-tree"]).await;
+    std::fs::remove_file(root.join(source)).unwrap();
+    if dest.contains('/') {
+        std::fs::create_dir(root.join("target")).unwrap();
+    } else {
+        std::fs::remove_dir(root.join("target")).unwrap();
+    }
+
+    for selected in [dest, source] {
+        std::fs::write(root.join(dest), b"committed bytes").unwrap();
+        repo.git(&["add", "-A", "--", "target"]).await;
+        let staged = repo.git(&["diff", "--cached", "--name-status", "-M"]).await;
+        assert!(
+            String::from_utf8(staged)
+                .unwrap()
+                .lines()
+                .any(|line| line == format!("R100\t{source}\t{dest}"))
+        );
+        std::fs::write(root.join(dest), b"newer working copy").unwrap();
+        let before = repo.git(&["write-tree"]).await;
+        let id = tauminus_domain::ProjectId::home();
+        assert!(
+            repo.git
+                .unstage(&id, &repo.scope, &["other".into()])
+                .await
+                .is_err()
+        );
+        assert_eq!(repo.git(&["write-tree"]).await, before);
+        if dest.contains('/') {
+            let sibling = "target/sibling";
+            std::fs::write(root.join(sibling), b"separately staged sibling").unwrap();
+            repo.git(&["add", "--", sibling]).await;
+            let with_sibling = repo.git(&["write-tree"]).await;
+            std::fs::write(root.join(sibling), b"newer sibling edit").unwrap();
+            assert!(
+                repo.git
+                    .unstage(&id, &repo.scope, &[selected.into()])
+                    .await
+                    .is_err()
+            );
+            assert_eq!(repo.git(&["write-tree"]).await, with_sibling);
+            assert_eq!(
+                std::fs::read(root.join(sibling)).unwrap(),
+                b"newer sibling edit"
+            );
+            repo.git(&["restore", "--staged", "--", sibling]).await;
+            std::fs::remove_file(root.join(sibling)).unwrap();
+        }
+        repo.git
+            .unstage(&id, &repo.scope, &[selected.into()])
+            .await
+            .unwrap();
+        assert_eq!(repo.git(&["write-tree"]).await, expected_tree, "{selected}");
+        assert_eq!(
+            std::fs::read(root.join(dest)).unwrap(),
+            b"newer working copy"
+        );
+        assert!(!root.join(".git/index.lock").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_unstage_preserves_unselected_index_entries_on_file_directory_conflicts() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tauminus_domain::ProjectId;
+
+    for restore_child in [false, true] {
+        let repo = SavedGitFixture::new(&format!("unstage-conflict-{restore_child}")).await;
+        let (selected, concurrent) = if restore_child {
+            std::fs::create_dir(repo.root.join("target")).unwrap();
+            ("target/child", "target")
+        } else {
+            ("target", "target/child")
+        };
+        std::fs::write(repo.root.join(selected), "base\n").unwrap();
+        std::fs::write(repo.root.join("also"), "base\n").unwrap();
+        repo.git(&["add", "--", "also", selected]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        std::fs::write(repo.root.join(selected), "first staged change\n").unwrap();
+        std::fs::write(repo.root.join("also"), "keep this staged\n").unwrap();
+        repo.git(&["add", "--", "also", selected]).await;
+
+        // ls-tree reads the entry to restore after selection validation. Let a
+        // second Git client stage the conflicting entry before the transaction.
+        let bin = repo.home.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let wrapper = bin.join("git");
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+set -eu
+PATH=${PATH#*:}; export PATH
+case " $* " in
+    *" ls-tree -z "*" -- also target "|*" ls-tree -z "*" -- also target/child ")
+        git "$@"
+        test ! -e "$HOME/writer-done" || exit 0
+        cd "$HOME/../checkout"
+        unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE
+        if test -d target; then
+            rm target/child && rmdir target
+            file=target
+        else
+            rm target && mkdir target
+            file=target/child
+        fi
+        printf 'independently staged\n' > "$file"
+        git add -A
+        printf 'newer worktree edit\n' > "$file"
+        touch "$HOME/writer-done"
+        ;;
+    *) exec git "$@" ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let result = repo
+            .git
+            .unstage(
+                &ProjectId::home(),
+                &repo.scope,
+                &["also".into(), selected.into()],
+            )
+            .await;
+        assert!(
+            repo.home.join("writer-done").exists(),
+            "{selected}: {result:?}"
+        );
+        assert_eq!(
+            std::fs::read(repo.root.join(concurrent)).unwrap(),
+            b"newer worktree edit\n"
+        );
+        assert_eq!(
+            repo.git(&["ls-files", "-z"]).await,
+            format!("also\0{concurrent}\0").as_bytes(),
+            "{selected}: {result:?}"
+        );
+        assert_eq!(
+            repo.git(&["show", &format!(":{concurrent}")]).await,
+            b"independently staged\n"
+        );
+        assert!(result.is_err(), "{selected}: {result:?}");
+        assert_eq!(repo.git(&["show", ":also"]).await, b"keep this staged\n");
+        assert!(!repo.root.join(".git/index.lock").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round7_saved_git_unstage_holds_ref_locks_after_update_index() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use tauminus_domain::ProjectId;
+
+    for (linked, packed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut repo = SavedGitFixture::new(&format!("ref-lock-{linked}-{packed}")).await;
+        std::fs::write(repo.root.join("file"), "base\n").unwrap();
+        repo.git(&["add", "file"]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        let root = if linked {
+            repo.git(&["worktree", "add", "-qb", "nested/linked", "linked"])
+                .await;
+            repo.root.join("linked")
+        } else {
+            repo.root.clone()
+        };
+        repo.scope.root = path(OsFamily::Posix, root.to_str().unwrap());
+        if packed {
+            repo.git(&["pack-refs", "--all"]).await;
+        }
+        let head = test_git(&root, &["rev-parse", "HEAD"]).await;
+        std::fs::write(root.join("file"), "staged\n").unwrap();
+        test_git(&root, &["add", "file"]).await;
+        let tree = test_git(&root, &["write-tree"]).await;
+        let candidate = test_git(
+            &root,
+            &[
+                "commit-tree",
+                std::str::from_utf8(&tree).unwrap().trim(),
+                "-p",
+                std::str::from_utf8(&head).unwrap().trim(),
+                "-m",
+                "concurrent",
+            ],
+        )
+        .await;
+        std::fs::write(root.join("writer-candidate"), candidate).unwrap();
+        std::fs::create_dir(repo.home.join("bin")).unwrap();
+        let wrapper = repo.home.join("bin/git");
+        std::fs::write(
+            &wrapper,
+            concat!(
+                "#!/bin/sh\n",
+                r#"PATH=${PATH#*:}; export PATH; for arg do case "$arg" in --index-info) "#,
+                r#"git "$@" || exit $?; unset GIT_INDEX_FILE; cd "$HOME/../checkout"#,
+                r#"" || exit 90; if test -d linked; then cd linked || exit 90; fi; "#,
+                r#"old=$(git rev-parse HEAD) && new=$(cat writer-candidate) || exit 91; "#,
+                r#"if git update-ref HEAD "$new" "$old"; then exit 92; fi; "#,
+                r#"if git update-ref --no-deref HEAD "$new" "$old"; then exit 93; fi; "#,
+                r#"if git pack-refs --all; then exit 94; fi; "#,
+                r#"if git commit -qm concurrent; then exit 95; fi; "#,
+                r#"touch writer-checked; exit $?;; esac; done; exec git "$@""#,
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let result = repo
+            .git
+            .unstage(&ProjectId::home(), &repo.scope, &["file".into()])
+            .await;
+        assert_eq!(test_git(&root, &["rev-parse", "HEAD"]).await, head);
+        result.unwrap();
+        assert!(root.join("writer-checked").is_file());
+        assert_eq!(test_git(&root, &["diff", "--cached"]).await, b"");
+        assert_ne!(test_git(&root, &["diff", "--", "file"]).await, b"");
+        if linked && packed {
+            assert!(!repo.root.join(".git/refs/heads/nested").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn frozen_git_snapshot_request(
+    root: &std::path::Path,
+    git_dir: &std::path::Path,
+    config: &std::path::Path,
+    baseline: &[u8],
+    subcommand: &[&str],
+) -> ExecRequest {
+    use std::os::unix::fs::MetadataExt as _;
+    let attrs = git_dir.join("info/attributes");
+    let mut argv = vec![
+        "sh",
+        "-c",
+        r#"p=$1; shift; printf '\n[core]\n abbrev = 8\n[filter "late"]\n process = touch helper-started; exit 1\n required = true\n' >> "$p/config" && printf '*.dat filter=late -diff\n' > "$p/info/attributes" && exec "$@""#,
+        "sh",
+        git_dir.to_str().unwrap(),
+        "git",
+        "--no-optional-locks",
+        "--git-dir",
+        git_dir.to_str().unwrap(),
+        "--work-tree",
+        root.to_str().unwrap(),
+    ];
+    argv.extend(subcommand);
+    let mut request =
+        ExecRequest::new(argv.into_iter().map(str::to_owned).collect()).with_stderr(2048);
+    let metadata = std::fs::metadata(config).unwrap();
+    request.git_snapshot = Some(crate::ports::GitReadSnapshot {
+        git_dir: git_dir.to_str().unwrap().into(),
+        common_dir: git_dir.to_str().unwrap().into(),
+        config: PathPin::FileSnapshot {
+            path: config.to_str().unwrap().into(),
+            id: DirIdentity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+            sha256: crate::ports::sha256_hex(baseline),
+        },
+        worktree_config: PathPin::Absent {
+            path: git_dir.join("config.worktree").to_str().unwrap().into(),
+        },
+        info_attributes: PathPin::Absent {
+            path: attrs.to_str().unwrap().into(),
+        },
+        excludes_file: None,
+        attributes_file: None,
+        blob_comparison: None,
+    });
+    request
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn round16_remote_blob_comparison_handles_both_snapshot_policies() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let repo = SavedGitFixture::new("blob-policies").await;
+    let root = &repo.root;
+    let git = root.join(".git");
+    std::fs::write(root.join("file"), "before\n").unwrap();
+    repo.git(&["add", "file"]).await;
+    repo.git(&["commit", "-qm", "base"]).await;
+    let oid = repo.git(&["rev-parse", "HEAD:file"]).await;
+    std::fs::write(root.join("file"), "after\n").unwrap();
+    std::fs::write(repo.home.join("ignore"), "/ignored\n").unwrap();
+    std::fs::write(repo.home.join("attributes"), "file -diff\n").unwrap();
+    let pin = |file: &std::path::Path| {
+        let metadata = std::fs::metadata(file).unwrap();
+        PathPin::FileSnapshot {
+            path: file.to_str().unwrap().into(),
+            id: DirIdentity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            },
+            sha256: crate::ports::sha256_hex(&std::fs::read(file).unwrap()),
+        }
+    };
+    let absent = |name| PathPin::Absent {
+        path: git.join(name).to_str().unwrap().into(),
+    };
+    let git_dir = git.to_str().unwrap();
+    let worktree = root.to_str().unwrap();
+    for (ignore, attributes) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut request = ExecRequest::new(
+            [
+                "git",
+                "-c",
+                "core.excludesFile=",
+                "-c",
+                if attributes {
+                    "core.attributesFile="
+                } else {
+                    "core.attributesFile=/dev/null"
+                },
+                "--git-dir",
+                git_dir,
+                "--work-tree",
+                worktree,
+                "-C",
+                worktree,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--numstat",
+                "--",
+                "file",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        )
+        .with_stderr(2048);
+        request.env.push(("GIT_ATTR_NOSYSTEM".into(), "1".into()));
+        request.git_snapshot = Some(crate::ports::GitReadSnapshot {
+            git_dir: git_dir.into(),
+            common_dir: git_dir.into(),
+            config: pin(&git.join("config")),
+            worktree_config: absent("config.worktree"),
+            info_attributes: absent("info/attributes"),
+            excludes_file: ignore.then(|| pin(&repo.home.join("ignore"))),
+            attributes_file: attributes.then(|| pin(&repo.home.join("attributes"))),
+            blob_comparison: Some(crate::ports::GitBlobComparison {
+                head_object: std::str::from_utf8(&oid).unwrap().trim().into(),
+                head_executable: false,
+                worktree_file: root.join("file").to_str().unwrap().into(),
+            }),
+        });
+        let command = remote_command(&request).unwrap();
+        let output = tokio::process::Command::new("sh")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(["-c", &command])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{ignore} {attributes}: {output:?}");
+        let expected = if attributes {
+            b"-\t-\tfile\n"
+        } else {
+            b"1\t1\tfile\n"
+        };
+        assert_eq!(output.stdout, expected);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_git_reads_use_frozen_policy_across_login_shells() {
+    let root = std::env::temp_dir().join(format!("tauminus-git-policy-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    test_git(&root, &["init", "-q"]).await;
+    test_git(&root, &["config", "core.abbrev", "12"]).await;
+    std::fs::write(root.join("tracked.dat"), "before\n").unwrap();
+    test_git(&root, &["add", "tracked.dat"]).await;
+    test_git(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    )
+    .await;
+    std::fs::write(root.join("tracked.dat"), "after\n").unwrap();
+    let git_dir = root.join(".git");
+    let config = git_dir.join("config");
+    let attrs = git_dir.join("info/attributes");
+    let baseline = std::fs::read(&config).unwrap();
+    for shell in ["sh", "bash", "fish", "zsh", "tcsh"] {
+        if shell_output(shell, "printf ok").await != b"ok" {
+            continue;
+        }
+        for (args, expected) in [
+            (&["config", "--local", "--get", "core.abbrev"][..], "12\n"),
+            (
+                &["status", "--porcelain=v2", "--branch"][..],
+                "# branch.oid ",
+            ),
+            (
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "HEAD",
+                    "--",
+                    "tracked.dat",
+                ][..],
+                "+after\n",
+            ),
+        ] {
+            std::fs::write(&config, &baseline).unwrap();
+            if attrs.exists() {
+                std::fs::remove_file(&attrs).unwrap();
+            }
+            let request = frozen_git_snapshot_request(&root, &git_dir, &config, &baseline, args);
+            let command = remote_command(&request).unwrap();
+            assert!(!command.contains(['\n', '\r']));
+            let out = tokio::process::Command::new(shell)
+                .current_dir(&root)
+                .env("TMPDIR", &root)
+                .args(["-c", &command])
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success(), "{shell} {args:?}: {:?}", out.stderr);
+            assert!(
+                String::from_utf8(out.stdout).unwrap().contains(expected),
+                "{shell} {args:?}"
+            );
+            assert!(!root.join("helper-started").exists());
+            assert!(std::fs::read_dir(&root).unwrap().all(|entry| {
+                !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("tm-git.")
+            }));
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_index_batches_reject_a_truncated_complete_first_record() {
+    use tokio::io::AsyncWriteExt as _;
+    let root = std::env::temp_dir().join(format!("tauminus-atomic-input-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    test_git(&root, &["init", "-q"]).await;
+    std::fs::write(root.join("old"), "base\n").unwrap();
+    test_git(&root, &["add", "old"]).await;
+    test_git(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    )
+    .await;
+    std::fs::rename(root.join("old"), root.join("new")).unwrap();
+    for (unstage, complete) in [(false, false), (true, false), (false, true)] {
+        let (args, first, rest) = if unstage {
+            test_git(&root, &["add", "-A"]).await;
+            let oid = test_git(&root, &["rev-parse", "HEAD:old"]).await;
+            let oid = std::str::from_utf8(&oid).unwrap().trim();
+            (
+                vec!["update-index", "-z", "--index-info"],
+                format!("0 {}\tnew\0", "0".repeat(oid.len())),
+                format!("100644 {oid}\told\0"),
+            )
+        } else {
+            (
+                vec!["update-index", "--add", "--remove", "-z", "--stdin"],
+                "old\0".into(),
+                "new\0".into(),
+            )
+        };
+        let cached = test_git(&root, &["diff", "--cached"]).await;
+        let index = test_git(&root, &["ls-files", "--stage", "-z"]).await;
+        let mut request = ExecRequest::new(
+            std::iter::once("git")
+                .chain(args)
+                .map(str::to_owned)
+                .collect(),
+        )
+        .with_stdin(format!("{first}{rest}").into_bytes());
+        request.atomic_stdin = true;
+        let command = remote_command(&request).unwrap();
+        assert!(!command.contains(['\n', '\r']));
+        let mut child = tokio::process::Command::new("sh")
+            .current_dir(&root)
+            .env("TMPDIR", &root)
+            .args(["-c", &command])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(first.as_bytes()).await.unwrap();
+        if complete {
+            // An interrupted sender may already have queued every payload byte.
+            pipe.write_all(rest.as_bytes()).await.unwrap();
+        }
+        drop(pipe);
+        let status = child.wait().await.unwrap();
+        assert_eq!(test_git(&root, &["ls-files", "--stage", "-z"]).await, index);
+        assert_eq!(test_git(&root, &["diff", "--cached"]).await, cached);
+        assert!(!status.success());
+        assert!(std::fs::read_dir(&root).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("tm-in.")
+        }));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_extended_exec_preserves_newlines_and_keeps_stderr_separate() {
+    let argument = "literal '\" $(printf changed)\n\n";
+    let request = ExecRequest::new(vec![
+        "sh".into(),
+        "-c".into(),
+        "printf %s \"$1\"; printf 'error' >&2".into(),
+        "sh".into(),
+        argument.into(),
+    ])
+    .with_stderr(4096);
+    let output = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(remote_command(&request).unwrap())
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, argument.as_bytes());
+    assert_eq!(output.stderr, b"error");
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_exec_keeps_permits_until_a_delayed_peer_close() {
+    let r = connected().await;
+    r.reply("hold-write", Reply::WithholdClose(Duration::from_secs(5)));
+    let connection: Arc<dyn SshConnection> = r.conn.clone();
+    let channels = ExecChannels::new();
+    let pending = Mutex::default();
+    let request = ExecRequest::new(vec!["hold-write".into()])
+        .with_stderr(128)
+        .drain_stdout()
+        .limited(128, Duration::from_millis(50));
+    let result = run_exec_command(
+        &channels,
+        OpenClass::Regular,
+        &connection,
+        "hold-write",
+        &request,
+        None,
+        Some(&pending),
+    )
+    .await;
+    assert!(matches!(result, Err(ExecError::Unresolved(_))));
+    let mut resolution = pending.into_inner().unwrap().unwrap();
+    assert!(!*resolution.borrow());
+    assert_eq!(channels.active.available_permits(), 2);
+    resolution.wait_for(|resolved| *resolved).await.unwrap();
+    assert_eq!(channels.active.available_permits(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_open_releases_permits_only_when_the_connection_ends() {
+    let r = connected().await;
+    r.conn.set_mode(OpenMode::Stall);
+    let connection: Arc<dyn SshConnection> = r.conn.clone();
+    let channels = ExecChannels::new();
+    let request =
+        ExecRequest::new(vec!["hold-open".into()]).limited(128, Duration::from_millis(50));
+    assert_eq!(
+        run_exec_command(
+            &channels,
+            OpenClass::Regular,
+            &connection,
+            "hold-open",
+            &request,
+            None,
+            None
+        )
+        .await,
+        Err(ExecError::TimedOut)
+    );
+    assert_eq!(channels.opens.available_permits(), OPENS_PER_HOST - 1);
+    assert_eq!(channels.active.available_permits(), 2);
+    r.conn.ended.store(true, Ordering::SeqCst);
+    r.conn.transport_closed.notify_waiters();
+    tokio::task::yield_now().await;
+    assert_eq!(channels.opens.available_permits(), OPENS_PER_HOST);
+    assert_eq!(channels.active.available_permits(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bound_passive_execs_reserve_one_regular_channel_and_close_before_releasing_slots() {
+    let r = connected().await;
+    r.reply("hold", Reply::Hang);
+    r.reply("regular", Reply::Out("ok", 0));
+    let lease = r.hosts.bind(&r.web, true).await.unwrap();
+    let (cancel, receiver) = watch::channel(false);
+    let start = |receiver| {
+        let lease = Arc::clone(&lease);
+        tokio::spawn(async move {
+            lease
+                .run_cancellable(live_only("hold"), Some(receiver))
+                .await
+        })
+    };
+    let first = start(receiver.clone());
+    let second = start(receiver);
+    while r.conn.commands.lock().unwrap().len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..4 {
+        assert!(matches!(
+            lease.run(live_only("hold")).await,
+            Err(ExecError::Unreachable(_))
+        ));
+    }
+    assert_eq!(
+        lease
+            .run(ExecRequest::new(vec!["regular".into()]))
+            .await
+            .unwrap()
+            .stdout,
+        b"ok"
+    );
+    cancel.send_replace(true);
+    assert_eq!(first.await.unwrap(), Err(ExecError::Cancelled));
+    assert_eq!(second.await.unwrap(), Err(ExecError::Cancelled));
+    assert_eq!(r.conn.kills.load(Ordering::SeqCst), 2);
+    r.reply("next", Reply::Out("free", 0));
+    assert_eq!(lease.run(live_only("next")).await.unwrap().stdout, b"free");
+}
+
+#[tokio::test]
+async fn bound_saved_host_keeps_its_connection_after_the_route_changes() {
+    let r = book_rig().await;
+    let id = HostId::parse("web").unwrap();
+    let user = UserName::parse("me").unwrap();
+    let login = Login::resolve_transport(&r.book, &r.vault, &id, &user)
+        .await
+        .unwrap();
+    let _connection = r
+        .hosts
+        .connections
+        .acquire_background(&login)
+        .await
+        .unwrap();
+    let bound = r.hosts.bind(&r.web, true).await.unwrap();
+    r.conn.reply_with("probe", Reply::Out("original", 0));
+    r.book
+        .edit(|inventory| {
+            let mut host = inventory.host(&id).unwrap().clone();
+            host.address = HostName::parse("new.internal").unwrap();
+            inventory.put_host(host)
+        })
+        .await
+        .unwrap();
+    assert!(!r.hosts.is_live(&r.web).await.unwrap());
+    assert_eq!(
+        bound.run(live_only("probe")).await.unwrap().stdout,
+        b"original"
+    );
+    assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_write_dispatch_timeout_retains_its_slot_until_transport_ends() {
+    let r = connected().await;
+    r.conn.dispatch_pending.store(true, Ordering::SeqCst);
+    let connection: Arc<dyn SshConnection> = r.conn.clone();
+    let channels = ExecChannels::new();
+    let pending = Mutex::default();
+    let request = ExecRequest::new(vec!["write".into()])
+        .drain_stdout()
+        .limited(128, Duration::from_millis(50));
+    let result = run_exec_command(
+        &channels,
+        OpenClass::Regular,
+        &connection,
+        "write",
+        &request,
+        None,
+        Some(&pending),
+    )
+    .await;
+    assert!(matches!(result, Err(ExecError::Unresolved(_))));
+    let mut resolution = pending.into_inner().unwrap().unwrap();
+    assert!(!*resolution.borrow());
+    assert_eq!(channels.active.available_permits(), 2);
+    r.conn.ended.store(true, Ordering::SeqCst);
+    r.conn.transport_closed.notify_waiters();
+    resolution.wait_for(|resolved| *resolved).await.unwrap();
+    assert_eq!(channels.active.available_permits(), 3);
+}
+
 /// Only the install path (the facts read, the steps and the stop check) gets the absolute
 /// launchers. Every other remote command, a git command, a preflight read and a tmux scan, keeps
 /// the wrapper it always had (`sh` and `env` as the login shell finds them), so a host that finds
@@ -3132,4 +6306,28 @@ fn only_the_install_path_gets_the_absolute_launchers() {
         !command.contains(" 'env' ") && !command.contains(" sh 'sh'"),
         "{command}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn extended_install_command_forwards_the_account_path_as_literal_data() {
+    let mut request = ExecRequest::new(vec![
+        "/usr/bin/printf".into(),
+        "%s".into(),
+        crate::ports::FORWARD_PATH_WORD.into(),
+    ]);
+    request.trusted_launch = true;
+    request.forward_path = true;
+    request.max_stderr = 128;
+    let command = remote_command(&request).unwrap();
+    assert!(command.starts_with("/bin/sh -c "));
+    let path = "/bogus/dir with space:\\012:$(false):*:\n";
+    let result = tokio::process::Command::new("/bin/sh")
+        .args(["-c", &command])
+        .env("PATH", path)
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    assert_eq!(result.stdout, format!("TAUMINUS_OLDPATH={path}").as_bytes());
 }

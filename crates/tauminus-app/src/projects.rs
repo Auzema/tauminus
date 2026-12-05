@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use tauminus_domain::forge::Forge;
@@ -12,6 +12,7 @@ use tauminus_domain::{
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
 
+use crate::git_changes::{ProjectScopeFence, ScopeFenceGuard};
 use crate::hosts::HostBook;
 use crate::ports::{
     ExecError, FolderProblem, FolderScan, HostExec, HostFolders, ProjectStore, StoreError,
@@ -181,6 +182,7 @@ pub struct Projects {
     /// save in flight.
     published: RwLock<Arc<ProjectList>>,
     revision: watch::Sender<u64>,
+    scope_fence: OnceLock<Arc<dyn ProjectScopeFence>>,
 }
 
 impl std::fmt::Debug for Projects {
@@ -219,6 +221,7 @@ impl Projects {
             published: RwLock::new(Arc::new(list.clone())),
             list: Mutex::new(list),
             revision: watch::Sender::new(0),
+            scope_fence: OnceLock::new(),
         })
     }
 
@@ -705,16 +708,47 @@ impl Projects {
         Ok(next)
     }
 
+    pub fn attach_scope_fence(&self, fence: Arc<dyn ProjectScopeFence>) {
+        let _ = self.scope_fence.set(fence);
+    }
+
+    async fn fence_scopes(
+        &self,
+        current: &ProjectList,
+        next: &ProjectList,
+    ) -> Option<ScopeFenceGuard> {
+        let fence = self.scope_fence.get()?;
+        let mut ids = current
+            .iter()
+            .filter(|project| {
+                next.get(&project.id).is_none_or(|updated| {
+                    updated.host != project.host || updated.path != project.path
+                })
+            })
+            .map(|project| project.id.clone())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        if ids.is_empty() {
+            None
+        } else {
+            Some(fence.fence(&ids).await)
+        }
+    }
+
     async fn save(
         &self,
         current: &mut ProjectList,
         next: &ProjectList,
     ) -> Result<(), ProjectsError> {
+        let fence = self.fence_scopes(current, next).await;
         match self.store.save(next).await {
             Ok(()) => {}
             Err(StoreError::Conflict) => {
                 // Take the other window's list, so the next try builds on it.
-                *current = self.store.load().await?;
+                drop(fence);
+                let reloaded = self.store.load().await?;
+                let _reloaded_fence = self.fence_scopes(current, &reloaded).await;
+                *current = reloaded;
                 self.publish(current);
                 self.revision.send_modify(|r| *r += 1);
                 return Err(StoreError::Conflict.into());
@@ -849,4 +883,4 @@ fn parse_root(family: OsFamily, text: &str) -> Option<HostPath> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

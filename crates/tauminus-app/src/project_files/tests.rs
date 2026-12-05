@@ -669,9 +669,12 @@ impl crate::ports::HostExec for GitMetadata {
                 panic!("unexpected Git metadata request")
             };
             Ok(crate::ports::ExecOutput {
+                post_pin_error: None,
                 code: Some(0),
                 stdout,
+                stderr: Vec::new(),
                 truncated: false,
+                stopped_at_cap: false,
             })
         })
     }

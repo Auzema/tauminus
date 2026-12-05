@@ -262,9 +262,13 @@ impl Preflight {
             let parsed = match checked {
                 Err(_) => Err(Reason::Timeout),
                 Ok(Err(e)) => Err(match e {
-                    crate::ports::ExecError::TimedOut => Reason::Timeout,
+                    crate::ports::ExecError::TimedOut | crate::ports::ExecError::Unresolved(_) => {
+                        Reason::Timeout
+                    }
                     crate::ports::ExecError::Unreachable(_) => Reason::Unreachable,
-                    crate::ports::ExecError::Spawn(_) => Reason::NotStarted,
+                    crate::ports::ExecError::Spawn(_)
+                    | crate::ports::ExecError::ScopeChanged(_)
+                    | crate::ports::ExecError::Cancelled => Reason::NotStarted,
                 }),
                 Ok(Ok(output)) if output.truncated || output.stdout.len() > EXEC_OUTPUT => {
                     Err(Reason::Overflow)

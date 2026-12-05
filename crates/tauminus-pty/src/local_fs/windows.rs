@@ -9,16 +9,19 @@ use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, RawHandle};
 use std::path::{Component, Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tauminus_app::ports::{EntryKind, FsError, FsStat, PublishTarget, RemoteEntry};
 
 use super::{RenameMode, map_io, meta_to_stat, read_listing, relative_path};
 
+const FILE_ATTRIBUTE_READONLY: u32 = 1;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_READ_ATTRIBUTES: u32 = 0x80;
 const FILE_TRAVERSE: u32 = 0x20;
+const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_READ_WRITE: u32 = 3;
 const FILE_SHARE_ALL: u32 = 7;
 const FILE_LIST_DIRECTORY: u32 = 1;
@@ -59,6 +62,7 @@ const UNPROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x2000_0000;
 const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
 const SE_DACL_PROTECTED: u16 = 0x1000;
 const SDDL_REVISION_1: u32 = 1;
+static GIT_INDEX_STAGE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]
 struct UnicodeString {
@@ -246,6 +250,20 @@ pub(super) struct Located<'a> {
     _parents: Vec<File>,
 }
 
+struct GitIndexStage {
+    path: PathBuf,
+    file: File,
+    published: bool,
+}
+
+impl Drop for GitIndexStage {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = discard_stage(&self.file, &self.path);
+        }
+    }
+}
+
 impl Root {
     pub(super) fn open(original: PathBuf) -> Result<Self, FsError> {
         let canonical = fs::canonicalize(&original).map_err(|error| map_io(error, &original))?;
@@ -337,6 +355,126 @@ impl Root {
 }
 
 impl Located<'_> {
+    pub(super) fn protect_git_index(&self) -> Result<(), FsError> {
+        let file = self.open(
+            READ_CONTROL | WRITE_DAC,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+            FILE_SHARE_ALL,
+        )?;
+        self.verify_git_index_file(&file)?;
+        let mut dacl = Dacl::read(&file).map_err(|error| map_io(error, &self.path))?;
+        if dacl.acl.is_null() {
+            return Err(cannot_replace(
+                &self.path,
+                "the temporary Git index has no DACL",
+            ));
+        }
+        if !dacl.protected {
+            dacl.protected = true;
+            dacl.apply(&file)
+                .map_err(|error| map_io(error, &self.path))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish_git_index(
+        &self,
+        destination: &Self,
+        policy: &Self,
+        had_index: bool,
+        before_publish: impl FnOnce() -> io::Result<()>,
+    ) -> Result<(), FsError> {
+        let mut source = self.open(
+            GENERIC_READ,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+            FILE_SHARE_READ,
+        )?;
+        self.verify_git_index_file(&source)?;
+
+        let original = policy.open_publish_target()?;
+        policy.verify_git_index_file(&original)?;
+        let original_info =
+            handle_information(&original).map_err(|error| map_io(error, &policy.path))?;
+        if had_index && original_info.attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            return Err(cannot_replace(
+                &destination.path,
+                "the Git index is read-only",
+            ));
+        }
+        let dacl = Dacl::read(&original).map_err(|error| map_io(error, &policy.path))?;
+        if dacl.acl.is_null() {
+            return Err(cannot_replace(
+                &policy.path,
+                "the Git index policy has no DACL",
+            ));
+        }
+
+        // Matching the destination parent preserves inherited ACEs. The held
+        // handle denies other data opens through the DACL change and rename.
+        let mut stage = destination.create_git_index_stage()?;
+        io::copy(&mut source, &mut stage.file)
+            .and_then(|_| stage.file.sync_all())
+            .map_err(|error| map_io(error, &stage.path))?;
+        let current = policy.open_publish_target()?;
+        policy.verify_git_index_file(&current)?;
+        let current_info =
+            handle_information(&current).map_err(|error| map_io(error, &policy.path))?;
+        let current_dacl = Dacl::read(&current).map_err(|error| map_io(error, &policy.path))?;
+        if current_info.identity() != original_info.identity()
+            || current_dacl.protected != dacl.protected
+            || current_dacl.bytes() != dacl.bytes()
+        {
+            return Err(cannot_replace(&policy.path, "the Git index policy changed"));
+        }
+
+        destination.apply_stage_dacl(&stage.file, &dacl)?;
+        before_publish().map_err(|error| cannot_replace(&destination.path, error.to_string()))?;
+        let flags = if had_index {
+            FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+        } else {
+            0
+        };
+        destination.rename_handle(&stage.file, FILE_RENAME_INFORMATION_EX, flags)?;
+        stage.published = true;
+        Ok(())
+    }
+
+    fn create_git_index_stage(&self) -> Result<GitIndexStage, FsError> {
+        for _ in 0..128 {
+            let sequence = GIT_INDEX_STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = self
+                .path
+                .with_file_name(format!("tm-stage.{}.{sequence}", std::process::id()));
+            let stage = self.root.locate(&path)?;
+            match stage.create_with_sharing(true, 0) {
+                Ok(file) => {
+                    return Ok(GitIndexStage {
+                        path,
+                        file,
+                        published: false,
+                    });
+                }
+                Err(FsError::AlreadyExists(_)) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(cannot_replace(
+            &self.path,
+            "Git index stage names are occupied",
+        ))
+    }
+
+    fn verify_git_index_file(&self, file: &File) -> Result<(), FsError> {
+        let kind = file_stat(file, &self.path)?.entry.kind;
+        if kind != EntryKind::File {
+            return Err(FsError::NotAFile(self.path.display().to_string()));
+        }
+        self.root.verified_path(file, &self.path)?;
+        check_links(file, kind, &self.path)
+    }
+
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
@@ -380,6 +518,10 @@ impl Located<'_> {
     }
 
     pub(super) fn create(&self, staged: bool) -> Result<File, FsError> {
+        self.create_with_sharing(staged, FILE_SHARE_ALL)
+    }
+
+    fn create_with_sharing(&self, staged: bool, share: u32) -> Result<File, FsError> {
         let sd = if staged {
             Some(restrictive_security_descriptor(&self.path)?)
         } else {
@@ -396,7 +538,7 @@ impl Located<'_> {
             },
             FILE_CREATE,
             FILE_NON_DIRECTORY_FILE,
-            FILE_SHARE_ALL,
+            share,
             sd.as_ref().map_or(ptr::null_mut(), |guard| guard.0),
             &self.path,
         )
@@ -405,6 +547,14 @@ impl Located<'_> {
     pub(super) fn mkdir(&self) -> Result<(), FsError> {
         self.open(0, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_SHARE_ALL)
             .map(drop)
+    }
+
+    pub(super) fn remove_git_entry(&self, kind: EntryKind) -> Result<(), FsError> {
+        let file = self.open(DELETE, FILE_OPEN, 0, FILE_SHARE_ALL)?;
+        if file_stat(&file, &self.path)?.entry.kind != kind {
+            return Err(FsError::EscapesRoot);
+        }
+        discard_stage(&file, &self.path)
     }
 
     pub(super) fn discard_stage(&self, file: &File) -> Result<(), FsError> {
@@ -930,6 +1080,50 @@ fn restrictive_security_descriptor(path: &Path) -> Result<LocalMem, FsError> {
     security_descriptor(&format!("D:P(A;;FA;;;{sid})"), path)
 }
 
+/// Protect the directory at creation and pass its DACL to every private copy inside it.
+pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        descriptor: *mut std::ffi::c_void,
+        inherit_handle: i32,
+    }
+    #[link(name = "kernel32")]
+    #[allow(unsafe_code, reason = "create a directory with an explicit Win32 DACL")]
+    unsafe extern "system" {
+        fn CreateDirectoryW(name: *const u16, security: *const SecurityAttributes) -> i32;
+    }
+
+    let sid = current_user_sid(path).map_err(io::Error::other)?;
+    let descriptor = security_descriptor(
+        &format!("D:P(A;OICI;GA;;;{sid})(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)"),
+        path,
+    )
+    .map_err(io::Error::other)?;
+    let attributes = SecurityAttributes {
+        length: u32::try_from(size_of::<SecurityAttributes>()).expect("Win32 struct size"),
+        descriptor: descriptor.0,
+        inherit_handle: 0,
+    };
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let path = fs::canonicalize(parent)?.join(name);
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    if wide[..wide.len() - 1].contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[allow(
+        unsafe_code,
+        reason = "create the directory with the protected descriptor"
+    )]
+    // SAFETY: wide is NUL-terminated and attributes borrows the live descriptor for the call.
+    let ok = unsafe { CreateDirectoryW(wide.as_ptr(), &raw const attributes) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn security_descriptor(sddl: &str, path: &Path) -> Result<LocalMem, FsError> {
     let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut sd: *mut std::ffi::c_void = ptr::null_mut();
@@ -1357,7 +1551,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write as _;
 
     const PUBLISH_FILE: RenameMode = RenameMode::PublishReplace(PublishTarget {
@@ -1366,6 +1560,12 @@ mod tests {
     });
 
     use super::*;
+
+    pub(crate) fn git_test_link_count(path: &Path) -> u32 {
+        handle_information(&File::open(path).unwrap())
+            .unwrap()
+            .number_of_links
+    }
 
     #[test]
     fn normal_path_strips_verbatim_prefixes() {
@@ -1436,7 +1636,7 @@ mod tests {
         unsafe_code,
         reason = "Windows ACL test fixtures use security descriptors"
     )]
-    fn set_test_dacl(path: &Path, sddl: &str) {
+    pub(crate) fn set_test_dacl(path: &Path, sddl: &str) {
         #[link(name = "advapi32")]
         unsafe extern "system" {
             fn GetSecurityDescriptorDacl(
@@ -1480,6 +1680,58 @@ mod tests {
             "SetSecurityInfo failed for {}: {code}",
             path.display()
         );
+    }
+
+    #[allow(unsafe_code, reason = "read a Windows ACL as SDDL for assertions")]
+    pub(crate) fn git_test_dacl(path: &Path) -> String {
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd: *const std::ffi::c_void,
+                revision: u32,
+                information: u32,
+                sddl: *mut *mut u16,
+                length: *mut u32,
+            ) -> i32;
+        }
+        let file = OpenOptions::new()
+            .access_mode(READ_CONTROL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .unwrap();
+        let mut sd = ptr::null_mut();
+        // SAFETY: the handle has READ_CONTROL and the descriptor out-parameter is writable.
+        let code = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &raw mut sd,
+            )
+        };
+        assert_eq!(code, 0);
+        let _descriptor = LocalMem(sd);
+        let mut sddl = ptr::null_mut();
+        let mut length = 0;
+        // SAFETY: sd is live and both out-parameters are writable.
+        let ok = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &raw mut sddl,
+                &raw mut length,
+            )
+        };
+        assert_ne!(ok, 0);
+        let _sddl = LocalMem(sddl.cast());
+        // SAFETY: the API allocates length UTF-16 units including the terminator.
+        String::from_utf16(unsafe { std::slice::from_raw_parts(sddl, length as usize - 1) })
+            .unwrap()
     }
 
     #[test]

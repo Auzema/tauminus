@@ -332,10 +332,26 @@ impl ControlChannel for Session {
         bridge::spawn(self.channel, self.connection, Encoding::Utf8, true)
     }
 
+    fn exec_stream(
+        self: Box<Self>,
+        stdin: Option<Vec<u8>>,
+        atomic_stdin: bool,
+    ) -> tauminus_app::ports::ExecChannelStream {
+        bridge::spawn_exec(self.channel, self.connection, stdin, atomic_stdin)
+    }
+
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move {
-            // Nothing was sent, or the send was given up: end the channel.
-            let _ = self.channel.close().await;
+            // A reply to the ordered ping confirms the peer handled the
+            // preceding CLOSE. An unresponsive transport retains the slot.
+            let sent = tokio::time::timeout(LATE_CLOSE_GRACE, self.channel.close()).await;
+            if !matches!(sent, Ok(Ok(())))
+                || !tokio::time::timeout(LATE_CLOSE_GRACE, self.connection.ping())
+                    .await
+                    .unwrap_or(false)
+            {
+                self.connection.closed().await;
+            }
         })
     }
 }

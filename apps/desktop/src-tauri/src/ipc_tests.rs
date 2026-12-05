@@ -2557,6 +2557,1058 @@ fn fs_commands_list_read_write_and_confine_paths_over_raw_ipc() {
 }
 
 #[test]
+fn git_ipc_reports_non_repository() {
+    let (app, scratch) = app("git-non-repo");
+    let project = git_test_project(&app, &scratch.0.join("plain"));
+    let result = call(
+        &app,
+        "git_status",
+        json!({ "projectId": project, "trigger": "manual" }),
+    );
+    assert_eq!(result.unwrap_err()["code"], "not_a_repository");
+}
+
+#[test]
+fn git_ipc_round_trips_unborn_index_diffs_and_commit() {
+    let (app, scratch) = app("git-round-trip");
+    let root = scratch.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    for args in [
+        &["init", "--quiet"][..],
+        &["config", "user.name", "Tauminus test"],
+        &["config", "user.email", "tauminus@example.test"],
+        &["config", "commit.gpgSign", "false"],
+    ] {
+        run_test_git(&root, args);
+    }
+    let project = git_test_project(&app, &root);
+    let run = |command, args| {
+        let mut args: Value = args;
+        args["projectId"] = json!(project);
+        call(&app, command, args)
+    };
+    // A wildcard path must stage only the file whose name is passed.
+    #[cfg(not(windows))]
+    let path = "- literal *\nfile";
+    #[cfg(windows)]
+    let path = "- literal file";
+    std::fs::write(root.join(path), "one\n").unwrap();
+    std::fs::write(root.join("onefile"), "stay untracked\n").unwrap();
+    std::fs::write(root.join("binary"), [0, 1, 2, 255]).unwrap();
+    std::fs::write(root.join("large"), "line of text\n".repeat(200_000)).unwrap();
+
+    let status = run("git_status", json!({"trigger": "manual"})).unwrap();
+    assert!(
+        status["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == path && entry["state"] == "untracked")
+    );
+    let binary = run("git_diff", json!({"path": "binary"})).unwrap();
+    assert_eq!(
+        binary["content"],
+        json!({"kind": "binary", "stats": {"additions": 0, "deletions": 0, "binary": true}})
+    );
+    let large = run("git_diff", json!({"path": "large"})).unwrap();
+    assert_eq!(
+        large["content"],
+        json!({"kind": "tooLarge", "limitBytes": 2_097_152, "stats": {"additions": 200_000, "deletions": 0, "binary": false}})
+    );
+    let changed = run("git_diff", json!({"path": path})).unwrap();
+    assert_eq!(changed["content"]["hunks"][0]["lines"][0]["text"], "one");
+    assert_eq!(changed["content"]["hunks"][0]["lines"][0]["newLine"], 1);
+
+    let blank = run("git_commit", json!({"message": "  \n"})).unwrap_err();
+    assert_eq!(blank["code"], "invalid_argument");
+    let empty = run("git_commit", json!({"message": "first"})).unwrap_err();
+    assert_eq!(empty["code"], "not_allowed");
+
+    run("git_stage", json!({"paths": [path]})).unwrap();
+    let staged = run("git_status", json!({"trigger": "manual"})).unwrap();
+    let staged_paths: Vec<_> = staged["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["staged"] == true)
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(staged_paths, [path]);
+    run("git_unstage", json!({"paths": [path]})).unwrap();
+    let unstaged = run("git_status", json!({"trigger": "manual"})).unwrap();
+    assert!(
+        unstaged["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["staged"] == false)
+    );
+    run("git_stage", json!({"paths": [path]})).unwrap();
+    assert!(
+        run("git_commit", json!({"message": "first\n\nmultiline body"})).unwrap()["summary"]
+            .as_str()
+            .unwrap()
+            .contains("first")
+    );
+    let log = run_test_git(&root, &["log", "-1", "--format=%B"]);
+    assert!(
+        String::from_utf8(log)
+            .unwrap()
+            .contains("first\n\nmultiline body")
+    );
+    assert_eq!(
+        run("git_diff", json!({"path": path})).unwrap()["content"]["kind"],
+        "empty"
+    );
+}
+
+fn run_test_git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
+    let result = tauri::async_runtime::block_on(async {
+        tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .await
+            .unwrap()
+    });
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    result.stdout
+}
+
+fn git_test_project(app: &App<tauri::test::MockRuntime>, root: &std::path::Path) -> String {
+    std::fs::create_dir_all(root).unwrap();
+    call(
+        app,
+        "project_add",
+        json!({ "input": {
+            "host": null, "path": root.to_string_lossy(), "name": "demo", "origin": "manual"
+        }}),
+    )
+    .unwrap()["added"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn init_test_git(root: &std::path::Path) {
+    std::fs::create_dir_all(root).unwrap();
+    for args in [
+        &["init", "--quiet", "-b", "main"][..],
+        &["config", "user.name", "Tauminus test"],
+        &["config", "user.email", "tauminus@example.test"],
+        &["config", "commit.gpgSign", "false"],
+    ] {
+        run_test_git(root, args);
+    }
+}
+
+#[test]
+fn git_ipc_compares_worktree_index_and_head_in_born_and_unborn_repos() {
+    let (app, scratch) = app("git-diff-scopes");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let id = git_test_project(&app, &root);
+    let write = |text| std::fs::write(root.join("file"), text).unwrap();
+    let compare = |scope, expected: &[(&str, &str)]| {
+        let value = call(
+            &app,
+            "git_diff",
+            json!({ "projectId": id, "path": "file", "scope": scope }),
+        )
+        .unwrap();
+        if expected.is_empty() {
+            assert_eq!(value["content"]["kind"], "empty", "{scope}");
+            return;
+        }
+        let lines: Vec<_> = value["content"]["hunks"][0]["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| {
+                (
+                    line["kind"].as_str().unwrap(),
+                    line["text"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(lines, expected, "{scope}");
+    };
+
+    write("staged\n");
+    run_test_git(&root, &["add", "file"]);
+    write("worktree\n");
+    compare("head", &[("addition", "worktree")]);
+    compare("staged", &[("addition", "staged")]);
+    compare(
+        "unstaged",
+        &[("deletion", "staged"), ("addition", "worktree")],
+    );
+
+    std::fs::remove_file(root.join("file")).unwrap();
+    compare("head", &[]);
+    compare("staged", &[("addition", "staged")]);
+    compare("unstaged", &[("deletion", "staged")]);
+    write("staged\n");
+    run_test_git(&root, &["commit", "-qm", "initial"]);
+
+    run_test_git(&root, &["rm", "--cached", "file"]);
+    write("recreated\n");
+    compare("head", &[("deletion", "staged"), ("addition", "recreated")]);
+    compare("staged", &[("deletion", "staged")]);
+    compare("unstaged", &[("addition", "recreated")]);
+
+    run_test_git(&root, &["add", "file"]);
+    write("staged\n");
+    compare("head", &[]);
+    compare(
+        "staged",
+        &[("deletion", "staged"), ("addition", "recreated")],
+    );
+    compare(
+        "unstaged",
+        &[("deletion", "recreated"), ("addition", "staged")],
+    );
+}
+
+#[test]
+fn git_ipc_conflict_diff_depends_on_scope() {
+    let (app, scratch) = app("git-conflict-diff");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let file = root.join("c.txt");
+    std::fs::write(&file, "base\n").unwrap();
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "base"]);
+    run_test_git(&root, &["branch", "main-side"]);
+    run_test_git(&root, &["checkout", "-qb", "other-side"]);
+    std::fs::write(&file, "other\n").unwrap();
+    run_test_git(&root, &["commit", "-qam", "other"]);
+    run_test_git(&root, &["checkout", "-q", "main-side"]);
+    std::fs::write(&file, "main\n").unwrap();
+    run_test_git(&root, &["commit", "-qam", "main"]);
+    let merge = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["merge", "other-side"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(merge.code(), Some(1));
+    let id = git_test_project(&app, &root);
+    for (scope, kind) in [
+        ("head", "patch"),
+        ("staged", "conflicted"),
+        ("unstaged", "conflicted"),
+    ] {
+        let diff = call(
+            &app,
+            "git_diff",
+            json!({ "projectId": id, "path": "c.txt", "scope": scope }),
+        )
+        .unwrap();
+        assert_eq!(diff["content"]["kind"], kind);
+        if scope == "head" {
+            assert!(diff["content"].to_string().contains("<<<<<<< HEAD"));
+        }
+    }
+}
+
+#[test]
+fn git_ipc_diffs_rewritten_rename_and_recreated_source() {
+    let (app, scratch) = app("git-renamed-diffs");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    std::fs::write(root.join("r1.txt"), "original\n".repeat(30)).unwrap();
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "base"]);
+    run_test_git(&root, &["mv", "r1.txt", "r2.txt"]);
+    std::fs::write(root.join("r2.txt"), "different\n").unwrap();
+    let id = git_test_project(&app, &root);
+    let diff = |path, scope| {
+        call(
+            &app,
+            "git_diff",
+            json!({ "projectId": id, "path": path, "scope": scope }),
+        )
+        .unwrap()
+    };
+    let head = diff("r2.txt", "head");
+    assert_eq!(head["content"]["kind"], "patch");
+    assert_eq!(head["origPath"], "r1.txt");
+    assert_eq!(head["content"]["stats"]["deletions"], 30);
+    assert_eq!(head["content"]["stats"]["additions"], 1);
+    let lines = head["content"]["hunks"][0]["lines"].as_array().unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["kind"] == "deletion" && line["text"] == "original")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["kind"] == "addition" && line["text"] == "different")
+    );
+    assert_eq!(diff("r2.txt", "staged")["origPath"], "r1.txt");
+    assert_eq!(
+        diff("r2.txt", "unstaged")["content"]["stats"]["deletions"],
+        30
+    );
+    std::fs::write(root.join("r2.txt"), "original\n".repeat(30)).unwrap();
+    std::fs::write(root.join("r1.txt"), "recreated\n").unwrap();
+    let head = diff("r1.txt", "head");
+    assert_eq!(head["content"]["stats"]["deletions"], 30);
+    assert_eq!(head["content"]["stats"]["additions"], 1);
+    assert_eq!(
+        diff("r1.txt", "staged")["content"]["stats"]["deletions"],
+        30
+    );
+    assert_eq!(
+        diff("r1.txt", "unstaged")["content"]["stats"]["additions"],
+        1
+    );
+    let policy = root.join(".git/info/attributes");
+    std::fs::write(policy, "r1.txt eol=lf\n").unwrap();
+    let error = call(
+        &app,
+        "git_diff",
+        json!({ "projectId": id, "path": "r1.txt", "scope": "head" }),
+    )
+    .unwrap_err();
+    assert_eq!(error["code"], "unavailable");
+}
+
+#[test]
+fn git_ipc_rejects_directory_operands_and_stages_a_large_selection_atomically() {
+    let (app, scratch) = app("git-atomic-index");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let id = git_test_project(&app, &root);
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::create_dir(root.join("empty")).unwrap();
+    for path in ["sub/a.txt", "sub/b.txt", "unrelated"] {
+        std::fs::write(root.join(path), "baseline\n").unwrap();
+    }
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "baseline"]);
+    for path in ["sub/a.txt", "sub/b.txt", "unrelated"] {
+        std::fs::write(root.join(path), "modified\n").unwrap();
+    }
+    run_test_git(&root, &["add", "unrelated"]);
+    let before = run_test_git(&root, &["ls-files", "--stage"]);
+    for command in ["git_stage", "git_unstage", "git_diff"] {
+        let error = call(
+            &app,
+            command,
+            json!({ "projectId": id, "paths": ["sub"], "path": "sub" }),
+        )
+        .unwrap_err();
+        assert_eq!(error["code"], "invalid_argument", "{command}");
+    }
+    let empty = call(
+        &app,
+        "git_stage",
+        json!({ "projectId": id, "paths": ["empty"] }),
+    )
+    .unwrap_err();
+    assert_eq!(empty["code"], "invalid_argument");
+    assert_eq!(run_test_git(&root, &["ls-files", "--stage"]), before);
+
+    let paths: Vec<_> = (0..150).map(|n| format!("file-{n:03}")).collect();
+    for path in &paths[..149] {
+        std::fs::write(root.join(path), "new\n").unwrap();
+    }
+    assert!(
+        call(
+            &app,
+            "git_stage",
+            json!({ "projectId": id, "paths": paths })
+        )
+        .is_err()
+    );
+    assert_eq!(run_test_git(&root, &["ls-files", "--stage"]), before);
+    std::fs::write(root.join(&paths[149]), "new\n").unwrap();
+    call(
+        &app,
+        "git_stage",
+        json!({ "projectId": id, "paths": paths }),
+    )
+    .unwrap();
+    let staged = run_test_git(&root, &["diff", "--cached", "--name-only", "-z"]);
+    assert_eq!(
+        staged
+            .split(|&byte| byte == 0)
+            .filter(|path| !path.is_empty())
+            .count(),
+        151
+    );
+}
+
+#[test]
+fn git_ipc_worktree_rename_after_refresh_stages_and_unstages_both_sides() {
+    let (app, scratch) = app("git-worktree-rename");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let id = git_test_project(&app, &root);
+    for path in ["original.txt", "unrelated"] {
+        std::fs::write(root.join(path), "baseline contents\n").unwrap();
+    }
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "baseline"]);
+    call(
+        &app,
+        "git_status",
+        json!({ "projectId": id, "trigger": "manual" }),
+    )
+    .unwrap();
+    std::fs::rename(root.join("original.txt"), root.join("renamed.txt")).unwrap();
+    run_test_git(&root, &["add", "-N", "renamed.txt"]);
+    std::fs::write(root.join("unrelated"), "changed\n").unwrap();
+    run_test_git(&root, &["add", "unrelated"]);
+
+    let result = call(
+        &app,
+        "git_diff",
+        json!({ "projectId": id, "path": "renamed.txt" }),
+    )
+    .unwrap();
+    assert_eq!(result["origPath"], "original.txt");
+    let status = call(
+        &app,
+        "git_status",
+        json!({ "projectId": id, "trigger": "manual" }),
+    )
+    .unwrap();
+    assert!(status["entries"].as_array().unwrap().iter().any(|entry| {
+        entry["path"] == "renamed.txt"
+            && entry["origPath"] == "original.txt"
+            && entry["staged"] == false
+            && entry["exactPath"] == true
+    }));
+    call(
+        &app,
+        "git_stage",
+        json!({ "projectId": id, "paths": ["renamed.txt"] }),
+    )
+    .unwrap();
+    assert_eq!(
+        run_test_git(&root, &["diff", "--cached", "--name-status", "-M"]),
+        b"R100\toriginal.txt\trenamed.txt\nM\tunrelated\n",
+    );
+    call(
+        &app,
+        "git_unstage",
+        json!({ "projectId": id, "paths": ["renamed.txt"] }),
+    )
+    .unwrap();
+    assert_eq!(
+        run_test_git(&root, &["diff", "--cached", "--name-status"]),
+        b"M\tunrelated\n"
+    );
+}
+
+#[test]
+fn git_ipc_linked_worktree_refuses_pending_merge_and_resumes_normal_commands_after_abort() {
+    let (app, scratch) = app("git-linked-merge");
+    let root = scratch.0.join("repo");
+    let linked = scratch.0.join("linked");
+    init_test_git(&root);
+    std::fs::write(root.join("base"), "baseline\n").unwrap();
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "baseline"]);
+    run_test_git(
+        &root,
+        &["worktree", "add", "-qb", "linked", linked.to_str().unwrap()],
+    );
+    run_test_git(&root, &["switch", "-qc", "side"]);
+    std::fs::write(root.join("side"), "side\n").unwrap();
+    run_test_git(&root, &["add", "side"]);
+    run_test_git(&root, &["commit", "-qm", "side"]);
+    for root in [&root, &linked] {
+        if *root != linked {
+            run_test_git(root, &["switch", "main"]);
+        }
+        let id = git_test_project(&app, root);
+        run_test_git(root, &["merge", "--no-commit", "--no-ff", "side"]);
+        let head = run_test_git(root, &["rev-parse", "HEAD", "MERGE_HEAD"]);
+        let index = run_test_git(root, &["ls-files", "--stage"]);
+        let error = call(
+            &app,
+            "git_commit",
+            json!({ "projectId": id, "message": "ordinary" }),
+        )
+        .unwrap_err();
+        assert_eq!(error["code"], "not_allowed");
+        assert_eq!(error["message"], "Git merge is in progress");
+        assert_eq!(
+            run_test_git(root, &["rev-parse", "HEAD", "MERGE_HEAD"]),
+            head
+        );
+        assert_eq!(run_test_git(root, &["ls-files", "--stage"]), index);
+        run_test_git(root, &["merge", "--abort"]);
+        std::fs::write(root.join("base"), "updated\n").unwrap();
+        let status = call(
+            &app,
+            "git_status",
+            json!({ "projectId": id, "trigger": "manual" }),
+        )
+        .unwrap();
+        assert!(
+            status["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["path"] == "base")
+        );
+        assert_eq!(
+            call(&app, "git_diff", json!({ "projectId": id, "path": "base" })).unwrap()["content"]
+                ["kind"],
+            "patch"
+        );
+        call(
+            &app,
+            "git_stage",
+            json!({ "projectId": id, "paths": ["base"] }),
+        )
+        .unwrap();
+        call(
+            &app,
+            "git_unstage",
+            json!({ "projectId": id, "paths": ["base"] }),
+        )
+        .unwrap();
+        call(
+            &app,
+            "git_stage",
+            json!({ "projectId": id, "paths": ["base"] }),
+        )
+        .unwrap();
+        call(
+            &app,
+            "git_commit",
+            json!({ "projectId": id, "message": "ordinary" }),
+        )
+        .unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn git_ipc_retargets_a_symlink_without_reusing_a_cached_checkout() {
+    let (app, scratch) = app("git-retarget");
+    let first = scratch.0.join("first");
+    let second = scratch.0.join("second");
+    let alias = scratch.0.join("alias");
+    for root in [&first, &second] {
+        init_test_git(root);
+        std::fs::write(
+            root.join("file"),
+            root.file_name().unwrap().as_encoded_bytes(),
+        )
+        .unwrap();
+    }
+    std::os::unix::fs::symlink(&first, &alias).unwrap();
+    let id = git_test_project(&app, &alias);
+    let refresh = || {
+        call(
+            &app,
+            "git_status",
+            json!({ "projectId": id, "trigger": "manual" }),
+        )
+        .unwrap()
+    };
+    assert!(refresh()["repoRoot"].as_str().unwrap().ends_with("/first"));
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&second, &alias).unwrap();
+    call(
+        &app,
+        "git_stage",
+        json!({ "projectId": id, "paths": ["file"] }),
+    )
+    .unwrap();
+    assert!(refresh()["repoRoot"].as_str().unwrap().ends_with("/second"));
+    assert_eq!(run_test_git(&first, &["ls-files"]), b"");
+    assert_eq!(run_test_git(&second, &["ls-files"]), b"file\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn git_ipc_distinguishes_lossy_names_and_stages_only_the_exact_literal_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let (app, scratch) = app("git-path-exactness");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let id = git_test_project(&app, &root);
+    let lossy = "bad\u{fffd}.txt";
+    std::fs::write(root.join(OsStr::from_bytes(b"bad\xff.txt")), "lossy\n").unwrap();
+    for path in [
+        lossy,
+        ":(top)a*.txt",
+        "a1.txt",
+        "C:notes.txt",
+        "dir\\file.txt",
+        "\\lead.txt",
+    ] {
+        std::fs::write(root.join(path), "valid\n").unwrap();
+    }
+    let status = call(
+        &app,
+        "git_status",
+        json!({ "projectId": id, "trigger": "manual" }),
+    )
+    .unwrap();
+    let mut flags: Vec<_> = status["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["path"] == lossy)
+        .map(|entry| entry["exactPath"].as_bool().unwrap())
+        .collect();
+    flags.sort_unstable();
+    assert_eq!(flags, [false, true]);
+    std::fs::write(
+        root.join(OsStr::from_bytes(b"only\xff.txt")),
+        "lossy only\n",
+    )
+    .unwrap();
+    let invalid = call(
+        &app,
+        "git_stage",
+        json!({ "projectId": id, "paths": ["only\u{fffd}.txt"] }),
+    )
+    .unwrap_err();
+    assert_eq!(invalid["code"], "invalid_argument");
+    call(&app, "git_stage", json!({ "projectId": id, "paths": [lossy, ":(top)a*.txt", "C:notes.txt", "dir\\file.txt", "\\lead.txt"] })).unwrap();
+    assert_eq!(
+        run_test_git(&root, &["ls-files", "-z"]),
+        format!(":(top)a*.txt\0C:notes.txt\0\\lead.txt\0{lossy}\0dir\\file.txt\0").as_bytes(),
+    );
+}
+
+#[test]
+fn git_ipc_passive_reads_neutralize_filters_and_reject_unsafe_config_names() {
+    let (app, scratch) = app("git-filter");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    for path in ["test.txt", "test.md", "plain.rs"] {
+        std::fs::write(root.join(path), "baseline\n").unwrap();
+    }
+    std::fs::write(
+        root.join(".gitattributes"),
+        "*.txt filter=probe\n*.md filter=My.Filter\n",
+    )
+    .unwrap();
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "baseline"]);
+    for (key, value) in [
+        ("filter.probe.clean", "echo ran > clean-marker; cat"),
+        ("filter.probe.process", "echo ran > process-marker; exit 1"),
+        ("filter.probe.required", "true"),
+        ("filter.My.Filter.process", "false"),
+        ("filter.My.Filter.required", "true"),
+    ] {
+        run_test_git(&root, &["config", key, value]);
+    }
+    std::fs::write(root.join("test.txt"), "modified\n").unwrap();
+    std::fs::write(root.join("plain.rs"), "unfiltered\n").unwrap();
+    std::fs::write(
+        root.join("test.md"),
+        "long line of new text\n".repeat(100_000),
+    )
+    .unwrap();
+    let id = git_test_project(&app, &root);
+    let refresh = || {
+        call(
+            &app,
+            "git_status",
+            json!({ "projectId": id, "trigger": "manual" }),
+        )
+    };
+    let error = refresh().unwrap_err();
+    assert_eq!(error["code"], "unavailable");
+    assert!(error["message"].as_str().unwrap().contains("clean filters"));
+    let diff = |path| call(&app, "git_diff", json!({ "projectId": id, "path": path }));
+    for path in ["test.txt", "test.md"] {
+        assert_eq!(diff(path).unwrap_err()["code"], "unavailable");
+    }
+    assert_eq!(
+        diff("plain.rs").unwrap()["content"]["hunks"][0]["lines"][1]["text"],
+        "unfiltered"
+    );
+    let staged = call(
+        &app,
+        "git_diff",
+        json!({ "projectId": id, "path": "test.txt", "scope": "staged" }),
+    )
+    .unwrap();
+    assert_eq!(staged["content"]["kind"], "empty");
+    assert!(!root.join("clean-marker").exists());
+    assert!(!root.join("process-marker").exists());
+
+    for name in ["probe", "My.Filter"] {
+        run_test_git(
+            &root,
+            &["config", "--remove-section", &format!("filter.{name}")],
+        );
+    }
+    assert_eq!(diff("test.md").unwrap()["content"]["kind"], "tooLarge");
+
+    let attributes = root.join(".git/info/attributes");
+    std::fs::create_dir_all(attributes.parent().unwrap()).unwrap();
+    std::fs::write(&attributes, "*.txt filter=probe\n").unwrap();
+    assert_eq!(refresh().unwrap_err()["code"], "unavailable");
+    std::fs::write(&attributes, "# no active rules\n").unwrap();
+    assert!(refresh().is_ok());
+    std::fs::remove_file(attributes).unwrap();
+
+    run_test_git(&root, &["config", "filter.invalid=name.clean", "false"]);
+    assert_eq!(refresh().unwrap_err()["code"], "unavailable");
+    run_test_git(
+        &root,
+        &["config", "--remove-section", "filter.invalid=name"],
+    );
+    run_test_git(&root, &["config", "core.worktree", root.to_str().unwrap()]);
+    assert_eq!(refresh().unwrap_err()["code"], "unavailable");
+}
+
+#[test]
+fn git_ipc_preserves_binary_attributes_from_head_and_info() {
+    let (app, scratch) = app("git-binary-attributes");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    std::fs::write(root.join(".gitattributes"), "tracked.dat -diff\n").unwrap();
+    for path in ["tracked.dat", "local.dat", "other.dat"] {
+        std::fs::write(root.join(path), "before\n").unwrap();
+    }
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "base"]);
+    for path in ["tracked.dat", "local.dat", "other.dat"] {
+        std::fs::write(root.join(path), "after\n").unwrap();
+    }
+    let project = git_test_project(&app, &root);
+    let diff = |path| {
+        call(
+            &app,
+            "git_diff",
+            json!({ "projectId": project, "path": path }),
+        )
+    };
+    std::fs::write(root.join(".git/info/attributes"), "local.dat -diff\n").unwrap();
+    for path in ["tracked.dat", "local.dat"] {
+        let diff = diff(path).unwrap();
+        assert_eq!(diff["content"]["kind"], "binary");
+        assert_eq!(diff["content"]["stats"]["binary"], true);
+    }
+    assert_eq!(diff("other.dat").unwrap()["content"]["kind"], "patch");
+    std::fs::write(root.join(".gitattributes"), "*.dat -diff\n").unwrap();
+    assert_eq!(diff("other.dat").unwrap_err()["code"], "unavailable");
+    assert_eq!(diff(".gitattributes").unwrap()["content"]["kind"], "patch");
+}
+
+#[test]
+fn git_ipc_refuses_diff_masked_by_ignored_root_or_nested_gitattributes() {
+    let (app, scratch) = app("git-ignored-attributes");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(
+        root.join(".gitignore"),
+        "/.gitattributes\n/sub/.gitattributes\n",
+    )
+    .unwrap();
+    let paths = ["root.dat", "sub/nested.dat", "plain.txt"];
+    for path in paths {
+        std::fs::write(root.join(path), "before\n").unwrap();
+    }
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "base"]);
+    std::fs::write(root.join(".gitattributes"), "*.dat binary\n").unwrap();
+    std::fs::write(root.join("sub/.gitattributes"), "nested.dat -diff\n").unwrap();
+    for path in paths {
+        std::fs::write(root.join(path), "after\n").unwrap();
+    }
+    let status = run_test_git(&root, &["status", "--porcelain=v2"]);
+    assert!(
+        !String::from_utf8(status)
+            .unwrap()
+            .contains(".gitattributes")
+    );
+    let project = git_test_project(&app, &root);
+    let diff = |path| {
+        call(
+            &app,
+            "git_diff",
+            json!({ "projectId": project, "path": path }),
+        )
+    };
+    assert_eq!(diff("root.dat").unwrap_err()["code"], "unavailable");
+    std::fs::write(root.join(".gitattributes"), "# comment only\n").unwrap();
+    assert_eq!(diff("sub/nested.dat").unwrap_err()["code"], "unavailable");
+    assert_eq!(diff("plain.txt").unwrap()["content"]["kind"], "patch");
+}
+
+#[test]
+fn git_ipc_reports_git_without_the_required_safe_attribute_option() {
+    use tauminus_app::ports::{
+        BoundHostExec, BoxFuture, ExecError, ExecOutput, ExecRequest, HostExec,
+    };
+    use tauminus_domain::HostRef;
+    struct OldGit;
+    impl HostExec for OldGit {
+        fn run<'a>(
+            &'a self,
+            _: &'a HostRef,
+            _: ExecRequest,
+        ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
+            unreachable!("Git uses the bound adapter")
+        }
+        fn bind<'a>(
+            &'a self,
+            _: &'a HostRef,
+            _: bool,
+        ) -> BoxFuture<'a, Result<Arc<dyn BoundHostExec>, ExecError>> {
+            Box::pin(async { Ok(Arc::new(OldGit) as Arc<dyn BoundHostExec>) })
+        }
+    }
+    impl BoundHostExec for OldGit {
+        fn run_cancellable(
+            &self,
+            request: ExecRequest,
+            _: Option<tokio::sync::watch::Receiver<bool>>,
+        ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+            Box::pin(async move {
+                let (code, stdout) = match request.argv.last().map(String::as_str) {
+                    Some("config.worktree") => {
+                        let root = request
+                            .argv
+                            .windows(2)
+                            .find(|pair| pair[0] == "-C")
+                            .unwrap()[1]
+                            .replace('\\', "/");
+                        (
+                            0,
+                            format!(
+                                "{root}\n{root}/.git\nsha1\ntrue\n{root}/.git/info/attributes\n{root}/.git/config\n{root}/.git/config.worktree\n"
+                            ),
+                        )
+                    }
+                    Some("--is-inside-work-tree") => (129, String::new()),
+                    Some("--version") => (0, "git version 2.39.5\n".into()),
+                    _ => panic!("unexpected Git command: {:?}", request.argv),
+                };
+                Ok(ExecOutput {
+                    post_pin_error: None,
+                    code: Some(code),
+                    stdout: stdout.into_bytes(),
+                    stderr: Vec::new(),
+                    truncated: false,
+                    stopped_at_cap: false,
+                })
+            })
+        }
+    }
+
+    let builder = mock_builder().manage(Arc::new(tauminus_app::GitChanges::new(Arc::new(OldGit))));
+    let (app, scratch) = app_with_builder("git-old-version", |_| {}, builder);
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let project = git_test_project(&app, &root);
+    let failure = call(
+        &app,
+        "git_status",
+        json!({ "projectId": project, "trigger": "manual" }),
+    )
+    .unwrap_err();
+    assert_eq!(failure["code"], "unavailable");
+    assert!(failure.to_string().contains("Git 2.41"));
+    assert!(failure.to_string().contains("2.39.5"));
+}
+
+#[test]
+fn git_ipc_partial_clone_reads_do_not_fetch_missing_objects() {
+    let (app, scratch) = app("git-partial-clone");
+    let source = scratch.0.join("source");
+    let clone = scratch.0.join("clone");
+    init_test_git(&source);
+    std::fs::write(source.join("file"), "stored only in the source\n").unwrap();
+    run_test_git(&source, &["add", "."]);
+    run_test_git(&source, &["commit", "-qm", "baseline"]);
+    run_test_git(&source, &["config", "uploadpack.allowFilter", "true"]);
+    let url = tauri::Url::from_file_path(&source).unwrap();
+    run_test_git(
+        &scratch.0,
+        &[
+            "clone",
+            "--filter=blob:none",
+            "--no-checkout",
+            url.as_str(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let before = run_test_git(&clone, &["count-objects", "-v"]);
+    assert!(String::from_utf8_lossy(&before).contains("in-pack: 2\n"));
+    let id = git_test_project(&app, &clone);
+    call(
+        &app,
+        "git_status",
+        json!({ "projectId": id, "trigger": "manual" }),
+    )
+    .unwrap();
+    let _diff = call(&app, "git_diff", json!({ "projectId": id, "path": "file" }));
+    assert_eq!(run_test_git(&clone, &["count-objects", "-v"]), before);
+}
+
+#[test]
+fn git_ipc_truncated_tracked_patch_includes_stats_for_all_hunks() {
+    let (app, scratch) = app("git-diff-all-stats");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let id = git_test_project(&app, &root);
+    let write = |line: &str| {
+        let line = format!("{}\n", line.repeat(100));
+        let text = line.repeat(12_000) + &"unchanged anchor\n".repeat(20) + &line.repeat(12_000);
+        std::fs::write(root.join("file"), text).unwrap();
+    };
+    write("old");
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "baseline"]);
+    write("new");
+    let diff = call(&app, "git_diff", json!({ "projectId": id, "path": "file" })).unwrap();
+    assert_eq!(
+        diff["content"],
+        json!({
+            "kind": "tooLarge", "limitBytes": 2_097_152,
+            "stats": {"additions": 24_000, "deletions": 24_000, "binary": false}
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn git_ipc_commit_drains_a_verbose_hook_before_observing_its_exit() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (app, scratch) = app("git-verbose-hook");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let id = git_test_project(&app, &root);
+    let hook = root.join(".git/hooks/pre-commit");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nhead -c 65536 /dev/zero\nhead -c 32768 /dev/zero >&2\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(root.join("file"), "contents\n").unwrap();
+    run_test_git(&root, &["add", "."]);
+    let commit = call(
+        &app,
+        "git_commit",
+        json!({ "projectId": id, "message": "verbose hook" }),
+    )
+    .unwrap();
+    assert_eq!(commit["summary"], "verbose hook");
+    assert_eq!(
+        run_test_git(&root, &["log", "-1", "--format=%s"]),
+        b"verbose hook\n"
+    );
+}
+
+#[test]
+fn git_ipc_project_path_change_and_removal_forget_the_old_snapshot() {
+    let (app, scratch) = app("git-forget");
+    let first = scratch.0.join("first");
+    let second = scratch.0.join("second");
+    for root in [&first, &second] {
+        init_test_git(root);
+        std::fs::write(root.join(root.file_name().unwrap()), "contents\n").unwrap();
+    }
+    let id = git_test_project(&app, &first);
+    let refresh = |id| {
+        call(
+            &app,
+            "git_status",
+            json!({ "projectId": id, "trigger": "manual" }),
+        )
+    };
+    assert_eq!(refresh(&id).unwrap()["entries"][0]["path"], "first");
+    call(
+        &app,
+        "project_set_path",
+        json!({ "id": id, "path": second.to_str().unwrap() }),
+    )
+    .unwrap();
+    assert_eq!(refresh(&id).unwrap()["entries"][0]["path"], "second");
+    call(&app, "project_remove", json!({ "id": id })).unwrap();
+    assert_eq!(refresh(&id).unwrap_err()["code"], "not_found");
+}
+
+#[test]
+fn git_ipc_refuses_resolved_conflicts_until_their_operation_finishes() {
+    let (app, scratch) = app("git-resolved-conflicts");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let id = git_test_project(&app, &root);
+    let write = |line| std::fs::write(root.join("file"), line).unwrap();
+    write("common\n");
+    run_test_git(&root, &["add", "."]);
+    run_test_git(&root, &["commit", "-qm", "baseline"]);
+    run_test_git(&root, &["switch", "-qc", "side"]);
+    write("side\n");
+    run_test_git(&root, &["commit", "-qam", "side"]);
+    run_test_git(&root, &["switch", "main"]);
+    write("main\n");
+    run_test_git(&root, &["commit", "-qam", "main"]);
+    let commit = || {
+        call(
+            &app,
+            "git_commit",
+            json!({ "projectId": id, "message": "ordinary" }),
+        )
+        .unwrap_err()
+    };
+
+    for (op, reference) in [
+        ("merge", "MERGE_HEAD"),
+        ("cherry-pick", "CHERRY_PICK_HEAD"),
+        ("revert", "REVERT_HEAD"),
+        ("rebase", "REBASE_HEAD"),
+    ] {
+        let result = tauri::async_runtime::block_on(async {
+            tokio::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args([op, "side"])
+                .output()
+                .await
+                .unwrap()
+        });
+        assert!(!result.status.success(), "{op}");
+        let unresolved = commit();
+        assert_eq!(
+            unresolved["message"],
+            "Git conflict resolution is in progress"
+        );
+        write("resolved\n");
+        run_test_git(&root, &["add", "file"]);
+        let head = run_test_git(&root, &["rev-parse", "HEAD", reference]);
+        let index = run_test_git(&root, &["ls-files", "--stage"]);
+        let error = commit();
+        assert_eq!(error["code"], "not_allowed");
+        assert_eq!(error["message"], format!("Git {op} is in progress"));
+        assert_eq!(run_test_git(&root, &["rev-parse", "HEAD", reference]), head);
+        assert_eq!(run_test_git(&root, &["ls-files", "--stage"]), index);
+        run_test_git(&root, &[op, "--abort"]);
+    }
+}
+
+#[test]
 fn inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one() {
     let (app, dir) = app_with_builder("inspector-write", |_| {}, mock_builder());
     let root = dir.0.join("project");

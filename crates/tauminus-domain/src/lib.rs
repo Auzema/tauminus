@@ -14,6 +14,7 @@ pub mod clipboard;
 mod flow;
 pub mod forge;
 mod forward;
+pub mod git_status;
 mod guard;
 mod history;
 pub mod host_install;

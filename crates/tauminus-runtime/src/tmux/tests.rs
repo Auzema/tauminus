@@ -16,8 +16,11 @@ fn host() -> HostRef {
 
 fn run(text: &str, code: Option<i32>) -> Result<ScanFacts, Reason> {
     let output = ExecOutput {
+        post_pin_error: None,
         code,
         stdout: text.as_bytes().to_vec(),
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     };
     TmuxScanner.parse(&host(), OsFamily::Posix, &output)
@@ -257,8 +260,11 @@ fn an_invalid_utf8_line_is_skipped_and_the_rest_is_read() {
     let mut bytes = b"#version\ttmux 3.4\nS 10 20 $0 30 1 0 ok\n".to_vec();
     bytes.extend_from_slice(b"S 10 20 $1 30 1 0 \xff\xfe\n=W=\n=P=\n#end\t0\tok\n");
     let output = ExecOutput {
+        post_pin_error: None,
         code: Some(0),
         stdout: bytes,
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     };
     let facts = TmuxScanner
@@ -431,8 +437,11 @@ fn output_over_8_mib_or_20_000_lines_or_truncated_ends_the_scan_as_failed() {
     for code in [Some(0), Some(1), Some(2), None] {
         for (label, stdout, truncated) in &cases {
             let output = ExecOutput {
+                post_pin_error: None,
                 code,
                 stdout: stdout.clone(),
+                stderr: Vec::new(),
+                stopped_at_cap: false,
                 truncated: *truncated,
             };
             assert_eq!(

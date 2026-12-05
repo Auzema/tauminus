@@ -81,8 +81,8 @@ impl SshHosts {
         host: &HostId,
         connection: &Arc<dyn SshConnection>,
     ) -> Result<TmuxSessionScan, ExecError> {
-        let slots = self.slots(host, connection);
-        let sftp = open_sftp(&slots, OpenClass::Regular, connection)
+        let channels = self.exec_channels(host, connection);
+        let sftp = open_sftp(&channels.opens, OpenClass::Regular, connection)
             .await
             .map_err(ExecError::Unreachable)?;
         let home = sftp
@@ -96,7 +96,7 @@ impl SshHosts {
         }
         let command = default_tmux_command(["list-sessions", "-F", IDENTITY_FORMAT])?;
         let output = run_command(
-            &slots,
+            &channels,
             OpenClass::Regular,
             connection,
             &command,
@@ -327,11 +327,11 @@ impl SshHosts {
         command: &str,
         sent: &Arc<AtomicBool>,
     ) -> Result<ExecOutput, TmuxError> {
-        let slots = self.slots(host, connection);
+        let channels = self.exec_channels(host, connection);
         let outcome = tokio::time::timeout(
             SCAN_TIMEOUT,
             run_command_noting(
-                &slots,
+                &channels,
                 OpenClass::Regular,
                 connection,
                 command,
@@ -357,11 +357,11 @@ impl SshHosts {
         connection: &Arc<dyn SshConnection>,
         command: &str,
     ) -> Result<ExecOutput, TmuxError> {
-        let slots = self.slots(host, connection);
+        let channels = self.exec_channels(host, connection);
         tokio::time::timeout(
             SCAN_TIMEOUT,
             run_command(
-                &slots,
+                &channels,
                 OpenClass::Regular,
                 connection,
                 command,
@@ -391,6 +391,9 @@ fn exec_failure(error: &ExecError) -> TmuxError {
         ExecError::Unreachable(_) => "The host could not be reached.".to_owned(),
         ExecError::TimedOut => "The host did not answer within 15 s.".to_owned(),
         ExecError::Spawn(_) => "The command could not start on the host.".to_owned(),
+        ExecError::ScopeChanged(_) => "The host changed during the check.".to_owned(),
+        ExecError::Cancelled => "The check was cancelled.".to_owned(),
+        ExecError::Unresolved(_) => "The check did not receive a final result.".to_owned(),
     })
 }
 
@@ -660,8 +663,11 @@ mod tests {
 
     fn reply(text: &str, code: Option<i32>) -> ExecOutput {
         ExecOutput {
+            post_pin_error: None,
             code,
             stdout: text.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            stopped_at_cap: false,
             truncated: false,
         }
     }

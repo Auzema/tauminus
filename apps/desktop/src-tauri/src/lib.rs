@@ -13,6 +13,7 @@ mod files;
 mod fill;
 mod forwards;
 mod fs;
+mod git;
 mod history;
 mod host_links;
 mod host_opens;
@@ -285,6 +286,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         fs::fs_create,
         fs::fs_rename,
         fs::fs_copy,
+        git::git_status,
+        git::git_diff,
+        git::git_stage,
+        git::git_unstage,
+        git::git_commit,
     ])
 }
 
@@ -519,6 +525,9 @@ fn manage_projects<R: tauri::Runtime>(
                 Arc::new(LocalOnlyHostFs(Arc::new(LocalProjectFs::new()))),
                 Arc::new(fs::CharsetFileCodec),
             )));
+            app.manage(Arc::new(tauminus_app::GitChanges::new(Arc::new(
+                LocalHost::new(),
+            ))));
             return None;
         }
     };
@@ -563,6 +572,9 @@ fn manage_projects<R: tauri::Runtime>(
         local: Arc::new(LocalHost::new()),
         saved: Arc::clone(&saved),
     });
+    let git = Arc::new(tauminus_app::GitChanges::new(
+        Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>
+    ));
     app.manage(inspector::GitState(Some(Arc::new(
         tauminus_app::project_git::ProjectGit::new(
             Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>,
@@ -578,13 +590,27 @@ fn manage_projects<R: tauri::Runtime>(
         home,
     ));
     app.manage(match opened {
-        Ok(projects) => projects::ProjectsState::Ready(Arc::new(projects)),
+        Ok(projects) => {
+            let projects = Arc::new(projects);
+            projects
+                .attach_scope_fence(Arc::clone(&git) as Arc<dyn tauminus_app::ProjectScopeFence>);
+            let current = Arc::downgrade(&projects);
+            git.attach_scope_lookup(Arc::new(move |id| {
+                let project = current.upgrade()?.find(id).ok()?;
+                Some(tauminus_app::ProjectScope {
+                    host: project.host,
+                    root: project.path,
+                })
+            }));
+            projects::ProjectsState::Ready(projects)
+        }
         Err(e) => {
             // Keep the file as it is; saving now would destroy it.
             tracing::error!(error = %e, "saved projects unavailable");
             projects::ProjectsState::Unavailable(e.to_string())
         }
     });
+    app.manage(git);
     Some(saved)
 }
 

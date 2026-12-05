@@ -63,16 +63,13 @@ async fn scan(
     let mut stream = open_owned(
         slots,
         OpenClass::Regular,
+        Arc::clone(&connection),
         async move { connection.open_streamlocal(&socket).await },
-        |stream, _cancelled| {
-            Box::pin(async move {
-                Ok(ExecStream {
-                    stream,
-                    complete: false,
-                })
-            })
+        |stream| ExecStream {
+            stream,
+            complete: false,
         },
-        drop,
+        |late| async move { drop(late) },
     )
     .await
     .map_err(|_| unavailable(STALE))?;

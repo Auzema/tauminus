@@ -284,8 +284,11 @@ impl Gate {
 
 fn out(text: &str) -> ExecOutput {
     ExecOutput {
+        post_pin_error: None,
         code: Some(0),
         stdout: text.as_bytes().to_vec(),
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     }
 }
@@ -884,8 +887,11 @@ async fn scan_answer(answer: Result<ExecOutput, ExecError>) -> (Option<Reason>, 
 #[expect(clippy::unnecessary_wraps, reason = "the host answers with a Result")]
 fn bytes(stdout: Vec<u8>, code: Option<i32>, truncated: bool) -> Result<ExecOutput, ExecError> {
     Ok(ExecOutput {
+        post_pin_error: None,
         code,
         stdout,
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated,
     })
 }

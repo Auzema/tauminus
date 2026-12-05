@@ -207,8 +207,11 @@ impl FakeExec {
 
 fn ok(code: i32, out: &str) -> ExecOutput {
     ExecOutput {
+        post_pin_error: None,
         code: Some(code),
         stdout: out.as_bytes().to_vec(),
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     }
 }
@@ -300,6 +303,12 @@ async fn add(rig: &Rig, host: &HostRef, path: &str) -> Result<AddedProject, Proj
     rig.projects
         .add(host.clone(), path, None, ProjectOrigin::Manual)
         .await
+}
+
+pub(crate) async fn saved_project_fixture() -> (Projects, Project) {
+    let r = rig().await;
+    let project = add(&r, &r.web, "/srv/api").await.unwrap().project;
+    (r.projects, project)
 }
 
 #[tokio::test]
@@ -552,8 +561,11 @@ async fn a_folder_without_git_still_adds_and_works() {
         Err(ExecError::TimedOut),
         Err(ExecError::Unreachable("link down".into())),
         Ok(ExecOutput {
+            post_pin_error: None,
             code: Some(0),
             stdout: b"/srv/api\n".to_vec(),
+            stderr: Vec::new(),
+            stopped_at_cap: false,
             truncated: true,
         }),
         Ok(ok(0, "")),

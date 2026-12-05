@@ -95,6 +95,7 @@ function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
 const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "invalid_argument",
   "not_found",
+  "not_a_repository",
   "limit_reached",
   "launch_failed",
   "connect_failed",

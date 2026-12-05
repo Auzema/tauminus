@@ -220,6 +220,11 @@
     "allow-fs-write",
     "allow-fs-create",
     "allow-fs-rename",
-    "allow-fs-copy"
+    "allow-fs-copy",
+    "allow-git-status",
+    "allow-git-diff",
+    "allow-git-stage",
+    "allow-git-unstage",
+    "allow-git-commit"
   ]
 }
