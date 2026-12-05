@@ -119,7 +119,7 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     id: "workspace.closeButton",
     group: "workspace",
     kind: { type: "choice", options: ["quit", "tray"] },
-    default: "quit",
+    default: "tray",
     apply: "now",
     host: false,
     device: true,

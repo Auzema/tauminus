@@ -26,10 +26,13 @@ import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { SplitBanner, WindowBar } from "@/features/workspace/WindowBar.tsx";
 import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
 import { TabStrip } from "@/features/workspace/TabStrip.tsx";
+import { QuitDialog } from "@/features/lifecycle/QuitDialog.tsx";
+import { computeQuitImpact } from "@/features/lifecycle/quit-impact.ts";
 import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
 import type { HostView } from "@/ipc/index.ts";
 
 import { Palette } from "./Palette.tsx";
+import { WindowControls } from "./WindowControls.tsx";
 import { useKeymap } from "./use-keymap.ts";
 import { Frame, useFrame } from "./Frame.tsx";
 import { statusHostOf } from "./frame.ts";
@@ -67,8 +70,30 @@ export function Root({
   );
   // The compiler caches a call on `workspace` that no hook reads, so the focused pane is read through the store.
   const focusedSpec = useSyncExternalStore(workspace.subscribe, () => workspace.focusedSpec());
-  const { sidebar, inspectorWidth, addingHost, navSheet, maximized, pickedProject, pickedHost } =
-    useSyncExternalStore(shell.subscribe, shell.getState);
+  const {
+    sidebar,
+    inspectorWidth,
+    addingHost,
+    navSheet,
+    maximized,
+    pickedProject,
+    pickedHost,
+    quitDialogOpen,
+    quitTransfers,
+    hostLinks,
+    lastConfirmedRuntimes,
+    windowMaximized,
+    lifecycleStatus,
+    closeBehavior,
+    minimizeBehavior,
+  } = useSyncExternalStore(shell.subscribe, shell.getState);
+  // Subscribe to forwards & inventory while the Quit dialog is open so counts stay live.
+  const forwardsSnapshot = useSyncExternalStore(shell.forwards?.subscribe ?? noSubscribe, () =>
+    quitDialogOpen ? shell.forwards?.getSnapshot() : undefined,
+  );
+  const inventorySnapshot = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
+    quitDialogOpen ? shell.inventory?.getSnapshot() : undefined,
+  );
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const startOpen = useSyncExternalStore(
     shell.start.subscribe,
@@ -228,6 +253,16 @@ export function Root({
           sidebar: chord("hosts.toggle"),
           palette: chord("palette.open"),
         }}
+        windowControls={
+          <WindowControls
+            minimizeBehavior={minimizeBehavior}
+            closeBehavior={closeBehavior}
+            maximized={windowMaximized}
+            onMinimize={() => shell.minimizeWindow()}
+            onToggleMaximize={() => shell.toggleWindowMaximize()}
+            onClose={() => shell.requestCloseWindow()}
+          />
+        }
         banner={
           <>
             {shell.migration && <MigrationBanner store={shell.migration} />}
@@ -324,6 +359,7 @@ export function Root({
           installs={shell.installs}
           onOpenHostTools={(id) => shell.openHostTools(id)}
           notify={(text) => shell.toast(text)}
+          trayAvailable={lifecycleStatus.trayAvailable}
           onChange={(views, host) => shell.settings.take(views, host)}
           shortcuts={{
             platform: shell.platform,
@@ -331,6 +367,24 @@ export function Root({
           }}
         />
       ) : null}
+      {quitDialogOpen && (
+        <QuitDialog
+          impact={computeQuitImpact({
+            tabs,
+            specOf: (paneId) => workspace.terminal(paneId)?.spec,
+            hosts: hostSnapshot.view.hosts,
+            links: hostLinks,
+            inventory: inventorySnapshot ?? new Map(),
+            lastConfirmed: lastConfirmedRuntimes,
+            activeForwards: forwardsSnapshot
+              ? Array.from(forwardsSnapshot.running.values()).filter((f) => f.port !== null).length
+              : 0,
+            transfers: quitTransfers,
+          })}
+          onKeepRunning={() => shell.closeQuitDialog()}
+          onConfirmQuit={() => shell.confirmQuit()}
+        />
+      )}
       <TabDialogs shell={shell} />
       <Palette shell={shell} />
       <LegacyDialogs shell={shell} />

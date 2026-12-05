@@ -523,7 +523,7 @@ pub const BUILTIN: &[Definition] = &[
         id: "workspace.closeButton",
         group: "workspace",
         kind: Kind::Choice(&["quit", "tray"]),
-        default: DefaultValue::Text("quit"),
+        default: DefaultValue::Text("tray"),
         apply: ApplyMode::Now,
         host: false,
         device: true,
@@ -911,9 +911,9 @@ mod tests {
             assert!(!(def.host && def.device), "{id}");
             assert!(def.kind.check(id, &def.default.value()).is_ok(), "{id}");
         }
-        // The tray does not exist yet, so the defaults match what the window does today.
+        // Close goes to the tray by default; Minimize goes to the taskbar (spec 10-R11).
         let close = r.get("workspace.closeButton").unwrap();
-        assert_eq!(close.default.value(), Value::Text("quit".into()));
+        assert_eq!(close.default.value(), Value::Text("tray".into()));
         let minimize = r.get("workspace.minimizeButton").unwrap();
         assert_eq!(minimize.default.value(), Value::Text("taskbar".into()));
     }

@@ -225,6 +225,14 @@
     "allow-git-diff",
     "allow-git-stage",
     "allow-git-unstage",
-    "allow-git-commit"
+    "allow-git-commit",
+    "allow-app-lifecycle-status",
+    "allow-app-lifecycle-watch",
+    "allow-app-window-minimize",
+    "allow-app-window-toggle-maximize",
+    "allow-app-window-close-request",
+    "allow-app-window-restore",
+    "allow-app-quit-request",
+    "allow-app-quit-confirm"
   ]
 }

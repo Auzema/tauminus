@@ -228,4 +228,12 @@ const COMMANDS: &[&str] = &[
     "git_stage",
     "git_unstage",
     "git_commit",
+    "app_lifecycle_status",
+    "app_lifecycle_watch",
+    "app_window_minimize",
+    "app_window_toggle_maximize",
+    "app_window_close_request",
+    "app_window_restore",
+    "app_quit_request",
+    "app_quit_confirm",
 ];

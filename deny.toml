@@ -87,6 +87,7 @@ deny = [
   { crate = "tauri", wrappers = ["tauminus-desktop", "tauri-specta", "tauri-plugin-notification", "tauri-plugin-dialog", "tauri-plugin-fs", "tauri-plugin-updater"], reason = "Tauri belongs to the desktop shell; add each tauri-plugin-* crate here by name" },
   { crate = "rfd", wrappers = ["tauri-plugin-dialog"], reason = "file dialogs go through the plugin, opened from the desktop shell's Rust only (ADR 0026)" },
   { crate = "notify-rust", wrappers = ["tauri-plugin-notification"], reason = "OS notifications go through the plugin, called from the desktop shell's Rust only" },
+  { crate = "tray-icon", wrappers = ["tauri"], reason = "the OS system tray belongs to Tauri in the desktop shell (spec 10-R11)" },
   { crate = "specta", wrappers = ["tauminus-desktop", "tauri", "tauri-specta", "specta-typescript", "specta-serde", "specta-util"], reason = "IPC types live in the desktop shell" },
 ]
 

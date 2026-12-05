@@ -77,7 +77,10 @@ import type {
   SessionInventoryClient,
   HostsClient,
   LayoutClient,
+  LifecycleClient,
+  LifecycleStatus,
   LinkOpener,
+  LinkView,
   LoadedWorkspaceView,
   LocalShellView,
   PaneLaunchSpec,
@@ -115,6 +118,18 @@ import { LegacyBridge } from "./legacy-bridge.ts";
 import { MigrationNoticeStore } from "./migration-notice-store.ts";
 import { RuntimeTabs } from "./runtime-tabs.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
+import {
+  type EffectiveCloseBehavior,
+  type MinimizeBehavior,
+  effectiveCloseBehavior,
+  effectiveMinimizeBehavior,
+} from "@/features/settings-dialog/readers.ts";
+import {
+  type LastConfirmedRuntime,
+  type QuitImpact,
+  type QuitTransfersState,
+  computeQuitImpact,
+} from "@/features/lifecycle/quit-impact.ts";
 import { StartStore } from "@/features/start/start-store.ts";
 
 /** How long keys typed after a line wait for a prompt to show. */
@@ -201,6 +216,22 @@ interface ShellState {
    * shows a key reads it again.
    */
   keymap: Keymap;
+  /** Whether the Quit confirmation overlay is open. */
+  quitDialogOpen: boolean;
+  /** Whether the OS window is maximized. */
+  windowMaximized: boolean;
+  /** System tray availability reported by the backend. */
+  lifecycleStatus: LifecycleStatus;
+  /** Effective Close button behaviour in effect right now. */
+  closeBehavior: EffectiveCloseBehavior;
+  /** Effective Minimize button behaviour in effect right now. */
+  minimizeBehavior: MinimizeBehavior;
+  /** Latest host link statuses by host id, for the Quit impact list. */
+  hostLinks: ReadonlyMap<string, LinkView>;
+  /** Last confirmed persistent runtime per host, kept so offline Herdr/tmux hosts show last seen. */
+  lastConfirmedRuntimes: ReadonlyMap<string, LastConfirmedRuntime>;
+  /** Current transfer lookup state while the Quit dialog is open. */
+  quitTransfers: QuitTransfersState;
 }
 
 /**
@@ -251,6 +282,7 @@ export class AppShell {
   readonly tabNames: TabNames<TerminalController, SessionSpec>;
   readonly hosts: HostsStore;
   readonly hostLinks: HostLinkClient | undefined;
+  readonly lifecycle: LifecycleClient | undefined;
   /** The tmux sessions of each saved host, and the scans that read them. */
   readonly inventory: InventoryStore | undefined;
   /** The projects the host tree shows. */
@@ -379,6 +411,8 @@ export class AppShell {
     projects?: ProjectsClient;
     /** The device layout; without it the host tree's open branches are not kept. */
     layout?: LayoutClient;
+    /** Window lifecycle and system tray; without it Close/Quit run in-page only. */
+    lifecycle?: LifecycleClient;
     forwards?: ForwardsClient;
     files?: FilesClient;
     snippets?: SnippetsClient;
@@ -411,6 +445,7 @@ export class AppShell {
     this.installs = options.installs;
     this.hosts = new HostsStore(options.hosts);
     this.hostLinks = options.hostLinks;
+    this.lifecycle = options.lifecycle;
     this.inventory = options.inventory
       ? new InventoryStore(options.inventory, options.hostLinks, (message) =>
           this.hosts.notify(message),
@@ -476,6 +511,14 @@ export class AppShell {
       sessionInfo: undefined,
       // The defaults until the settings store is read.
       keymap: loadKeymap(undefined, this.platform).keymap,
+      quitDialogOpen: false,
+      windowMaximized: false,
+      lifecycleStatus: { trayAvailable: true, linuxTrayFallback: false, maximized: false },
+      closeBehavior: "tray",
+      minimizeBehavior: "taskbar",
+      hostLinks: new Map(),
+      lastConfirmedRuntimes: new Map(),
+      quitTransfers: { kind: "ready", transfers: [] },
     };
     this.settings = new SettingsHub(
       options.settings,
@@ -483,9 +526,38 @@ export class AppShell {
       () => {
         this.workspace.forEachTerminal((terminal) => terminal.refreshTheme());
         this.avatars.setEnabled(this.settings.showAvatars);
+        this.#syncWindowBehaviors();
       },
       (text) => this.#takeKeymap(text),
     );
+    if (options.lifecycle) {
+      this.#stopLifecycle = options.lifecycle.watch((event) => {
+        if (event.kind === "quitRequested") {
+          this.openQuitDialog();
+        } else if (event.kind === "maximizedChanged") {
+          if (this.#state.windowMaximized !== event.maximized) {
+            this.#set({
+              ...this.#state,
+              windowMaximized: event.maximized,
+              lifecycleStatus: {
+                ...this.#state.lifecycleStatus,
+                maximized: event.maximized,
+              },
+            });
+          }
+        } else if (event.kind === "trayAvailabilityChanged") {
+          this.#applyTrayAvailability(event.trayAvailable, event.linuxTrayFallback);
+        }
+      });
+      void options.lifecycle.status().then(
+        (status) => this.#applyLifecycleStatus(status),
+        (error: unknown) => console.warn("lifecycle status failed", error),
+      );
+    }
+    this.#syncHostLinks();
+    this.hosts.subscribe(() => {
+      this.#syncHostLinks();
+    });
     this.legacy = new LegacyBridge(() => this.focusActivePane());
     this.legacy.whenClosed("sync", () => {
       this.#afterReview = undefined;
@@ -843,6 +915,11 @@ export class AppShell {
   /** The room the panes of the shown tab have, once a tab has been drawn. */
   #workArea: { width: number; height: number } | undefined;
   #stopScheme: (() => void) | undefined;
+  #stopLifecycle: (() => void) | undefined;
+  #quitRefreshTimer: ReturnType<typeof setInterval> | undefined;
+  #quitDialogEpoch = 0;
+  #quitTransferInFlight = false;
+  readonly #linkUnsubs = new Map<string, () => void>();
   readonly #clipboard: TextClipboard | undefined;
   readonly #history: HistoryClient | undefined;
 
@@ -3024,11 +3101,247 @@ export class AppShell {
     // Closing the tabs below is not a change to keep.
     this.#stopSaving?.();
     clearInterval(this.#recordingWatch);
+    this.#stopQuitRefresh();
     this.#stopScheme?.();
+    this.#stopLifecycle?.();
+    for (const unsub of this.#linkUnsubs.values()) unsub();
+    this.#linkUnsubs.clear();
     this.inventory?.dispose();
     this.tabNames.dispose();
     this.workspace.dispose();
     this.#listeners.clear();
+  }
+
+  #applyLifecycleStatus(status: LifecycleStatus): void {
+    const closeBehavior = effectiveCloseBehavior(this.settings.views, status.trayAvailable);
+    const minimizeBehavior = effectiveMinimizeBehavior(this.settings.views, status.trayAvailable);
+    this.#set({
+      ...this.#state,
+      lifecycleStatus: status,
+      windowMaximized: status.maximized,
+      closeBehavior,
+      minimizeBehavior,
+    });
+  }
+
+  /** Updates tray availability without overwriting live window maximize state. */
+  #applyTrayAvailability(trayAvailable: boolean, linuxTrayFallback: boolean): void {
+    const closeBehavior = effectiveCloseBehavior(this.settings.views, trayAvailable);
+    const minimizeBehavior = effectiveMinimizeBehavior(this.settings.views, trayAvailable);
+    this.#set({
+      ...this.#state,
+      lifecycleStatus: {
+        ...this.#state.lifecycleStatus,
+        trayAvailable,
+        linuxTrayFallback,
+        maximized: this.#state.windowMaximized,
+      },
+      closeBehavior,
+      minimizeBehavior,
+    });
+  }
+
+  #syncWindowBehaviors(): void {
+    const trayAvailable = this.#state.lifecycleStatus.trayAvailable;
+    const closeBehavior = effectiveCloseBehavior(this.settings.views, trayAvailable);
+    const minimizeBehavior = effectiveMinimizeBehavior(this.settings.views, trayAvailable);
+    if (
+      closeBehavior !== this.#state.closeBehavior ||
+      minimizeBehavior !== this.#state.minimizeBehavior
+    ) {
+      this.#set({ ...this.#state, closeBehavior, minimizeBehavior });
+    }
+  }
+
+  #syncHostLinks(): void {
+    if (!this.hostLinks) return;
+    const hosts = this.hosts.getSnapshot().view.hosts;
+    const activeIds = new Set(hosts.filter((h) => h.protocol === "ssh").map((h) => h.id));
+    for (const [id, unsub] of this.#linkUnsubs) {
+      if (!activeIds.has(id)) {
+        unsub();
+        this.#linkUnsubs.delete(id);
+        if (this.#state.hostLinks.has(id)) {
+          const next = new Map(this.#state.hostLinks);
+          next.delete(id);
+          this.#set({ ...this.#state, hostLinks: next });
+        }
+      }
+    }
+    for (const id of activeIds) {
+      if (this.#linkUnsubs.has(id)) continue;
+      const unsub = this.hostLinks.subscribe(
+        id,
+        (link) => {
+          const next = new Map(this.#state.hostLinks);
+          next.set(id, link);
+          let lastConfirmedRuntimes = this.#state.lastConfirmedRuntimes;
+          if (link.kind === "connected" && link.runtimes && link.runtimes.length > 0) {
+            const runtime = link.runtimes.includes("herdr")
+              ? "herdr"
+              : link.runtimes.includes("tmux")
+                ? "tmux"
+                : undefined;
+            if (runtime) {
+              const updated = new Map(lastConfirmedRuntimes);
+              updated.set(id, { runtime, observedMs: link.observedMs ?? Date.now() });
+              lastConfirmedRuntimes = updated;
+            }
+          }
+          this.#set({ ...this.#state, hostLinks: next, lastConfirmedRuntimes });
+        },
+        () => {},
+      );
+      this.#linkUnsubs.set(id, unsub);
+    }
+  }
+
+  #stopQuitRefresh(): void {
+    this.#quitDialogEpoch += 1;
+    this.#quitTransferInFlight = false;
+    if (this.#quitRefreshTimer !== undefined) {
+      clearInterval(this.#quitRefreshTimer);
+      this.#quitRefreshTimer = undefined;
+    }
+  }
+
+  #refreshQuitTransfers(): void {
+    if (!this.files || this.#quitTransferInFlight) return;
+    const epoch = this.#quitDialogEpoch;
+    this.#quitTransferInFlight = true;
+    void this.files
+      .transfers()
+      .then(
+        (transfers) => {
+          if (epoch !== this.#quitDialogEpoch || !this.#state.quitDialogOpen) return;
+          this.#set({ ...this.#state, quitTransfers: { kind: "ready", transfers } });
+        },
+        (error: unknown) => {
+          if (epoch !== this.#quitDialogEpoch || !this.#state.quitDialogOpen) return;
+          this.#set({
+            ...this.#state,
+            quitTransfers: { kind: "error", message: messageOf(error) },
+          });
+        },
+      )
+      .finally(() => {
+        if (epoch === this.#quitDialogEpoch) this.#quitTransferInFlight = false;
+      });
+  }
+
+  /**
+   * Requests Quit through the native lifecycle cancellation path (same as tray
+   * Quit) so any pending Close probe is invalidated before opening the Quit
+   * confirmation dialog.
+   */
+  requestQuit(): void {
+    if (this.lifecycle) {
+      void this.lifecycle.requestQuit().catch(() => {
+        this.openQuitDialog();
+      });
+      return;
+    }
+    this.openQuitDialog();
+  }
+
+  /** Opens the Quit impact confirmation dialog and refreshes active forwards and transfers. */
+  openQuitDialog(): void {
+    this.#stopQuitRefresh();
+    const quitTransfers: QuitTransfersState = this.files
+      ? { kind: "loading" }
+      : { kind: "ready", transfers: [] };
+    this.#set({ ...this.#state, quitDialogOpen: true, quitTransfers });
+    this.#syncHostLinks();
+    void this.forwards?.refresh();
+    this.#refreshQuitTransfers();
+    if (this.files || this.forwards) {
+      this.#quitRefreshTimer = setInterval(() => {
+        if (!this.#state.quitDialogOpen) {
+          this.#stopQuitRefresh();
+          return;
+        }
+        void this.forwards?.refresh();
+        this.#refreshQuitTransfers();
+      }, 1000);
+    }
+  }
+
+  closeQuitDialog(): void {
+    if (!this.#state.quitDialogOpen) return;
+    this.#stopQuitRefresh();
+    this.#set({
+      ...this.#state,
+      quitDialogOpen: false,
+      quitTransfers: { kind: "ready", transfers: [] },
+    });
+    this.focusActivePane();
+  }
+
+  confirmQuit(): void {
+    this.#stopQuitRefresh();
+    this.#set({
+      ...this.#state,
+      quitDialogOpen: false,
+      quitTransfers: { kind: "ready", transfers: [] },
+    });
+    void this.lifecycle?.confirmQuit().catch((error: unknown) => {
+      console.warn("quit confirm failed", error);
+    });
+  }
+
+  minimizeWindow(): void {
+    void this.lifecycle?.minimize().catch((error: unknown) => {
+      console.warn("window minimize failed", error);
+    });
+  }
+
+  toggleWindowMaximize(): void {
+    if (!this.lifecycle) return;
+    void this.lifecycle.toggleMaximize().then(
+      (windowMaximized) =>
+        this.#set({
+          ...this.#state,
+          windowMaximized,
+          lifecycleStatus: {
+            ...this.#state.lifecycleStatus,
+            maximized: windowMaximized,
+          },
+        }),
+      (error: unknown) => console.warn("window maximize failed", error),
+    );
+  }
+
+  requestCloseWindow(): void {
+    if (this.lifecycle) {
+      void this.lifecycle.requestClose().catch((error: unknown) => {
+        console.warn("window close request failed", error);
+      });
+      return;
+    }
+    if (this.#state.closeBehavior === "quit") {
+      this.openQuitDialog();
+    }
+  }
+
+  /** Computes the current Quit impact summary for the Quit dialog. */
+  quitImpact(formatTime?: (ms: number) => string): QuitImpact {
+    let activeForwards = 0;
+    if (this.forwards) {
+      for (const forward of this.forwards.getSnapshot().running.values()) {
+        if (forward.port !== null) activeForwards += 1;
+      }
+    }
+    return computeQuitImpact({
+      tabs: this.workspace.getSnapshot().tabs,
+      specOf: (paneId) => this.workspace.terminal(paneId)?.spec,
+      hosts: this.hosts.getSnapshot().view.hosts,
+      links: this.#state.hostLinks,
+      inventory: this.inventory?.getSnapshot() ?? new Map(),
+      lastConfirmed: this.#state.lastConfirmedRuntimes,
+      activeForwards,
+      transfers: this.#state.quitTransfers,
+      ...(formatTime ? { formatTime } : {}),
+    });
   }
 
   activeController(): TerminalController | undefined {

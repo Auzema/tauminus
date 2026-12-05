@@ -47,11 +47,12 @@ export function readAgentsRegion(views: readonly SettingView[]): boolean {
 }
 
 export type CloseBehavior = "quit" | "tray";
+export type EffectiveCloseBehavior = "quit" | "tray" | "minimize";
 export type MinimizeBehavior = "taskbar" | "tray";
 
-/** The chosen Close button behaviour (`workspace.closeButton`). */
+/** The chosen Close button behaviour (`workspace.closeButton`). Defaults to `"tray"` (spec 10-R11). */
 export function readCloseBehavior(views: readonly SettingView[]): CloseBehavior {
-  return valueOf(views, "workspace.closeButton") === "tray" ? "tray" : "quit";
+  return valueOf(views, "workspace.closeButton") === "quit" ? "quit" : "tray";
 }
 
 /** The chosen Minimize button behaviour (`workspace.minimizeButton`). */
@@ -60,15 +61,27 @@ export function readMinimizeBehavior(views: readonly SettingView[]): MinimizeBeh
 }
 
 /**
- * What Close does today. The tray arrives with M4-10, which reads the chosen
- * value above; until then the window quits whatever is chosen, and the dialog
- * offers no other choice.
+ * What Close does in effect: honors `workspace.closeButton`, falling back to
+ * `"minimize"` when `"tray"` is chosen on a desktop without a system tray
+ * (such as Linux without a StatusNotifier host).
  */
-export function effectiveCloseBehavior(_views: readonly SettingView[]): CloseBehavior {
-  return "quit";
+export function effectiveCloseBehavior(
+  views: readonly SettingView[],
+  trayAvailable = true,
+): EffectiveCloseBehavior {
+  const chosen = readCloseBehavior(views);
+  if (chosen === "quit") return "quit";
+  return trayAvailable ? "tray" : "minimize";
 }
 
-/** What Minimize does today; see `effectiveCloseBehavior`. */
-export function effectiveMinimizeBehavior(_views: readonly SettingView[]): MinimizeBehavior {
-  return "taskbar";
+/**
+ * What Minimize does in effect: falls back to `"taskbar"` when no system tray
+ * is available.
+ */
+export function effectiveMinimizeBehavior(
+  views: readonly SettingView[],
+  trayAvailable = true,
+): MinimizeBehavior {
+  const chosen = readMinimizeBehavior(views);
+  return chosen === "tray" && trayAvailable ? "tray" : "taskbar";
 }
