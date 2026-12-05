@@ -129,8 +129,8 @@ export class EditorStore {
   readonly #focus = new Set<string>();
   /** The write in flight for a project, until it settles. */
   readonly #writing = new Map<string, Promise<boolean>>();
-  /** A file asked to open while a write was in flight: the latest ask. */
-  readonly #waiting = new Map<string, OpenRequest>();
+  /** Only the most recent navigation may resume after a project write. */
+  readonly #waiting = new Map<string, symbol>();
   #generation = 0;
 
   /** `load` brings in the editor chunk; tests may pass it in directly. */
@@ -167,15 +167,26 @@ export class EditorStore {
     return this.#editor;
   }
 
+  /** Claim the pending navigation after a write, unless a later request replaced it. */
+  #deferNavigation(projectId: string): () => boolean {
+    const intent = Symbol();
+    this.#waiting.set(projectId, intent);
+    return () => {
+      if (this.#waiting.get(projectId) !== intent) return false;
+      this.#waiting.delete(projectId);
+      return true;
+    };
+  }
+
   /**
    * Opens a file over its project's work area. The same file again only shows
    * it. Another file in place of one with unsaved text asks first.
    */
   open(request: OpenRequest): void {
     const current = this.#snapshot.docs.get(request.projectId);
+    this.#waiting.delete(request.projectId);
     this.#focus.add(request.projectId);
     if (current?.path === request.path) {
-      this.#waiting.delete(request.projectId);
       this.#views.get(request.projectId)?.focus();
       return;
     }
@@ -183,11 +194,9 @@ export class EditorStore {
     // waits for it, then the unsaved question applies to what the host holds.
     const writing = this.#writing.get(request.projectId);
     if (writing) {
-      this.#waiting.set(request.projectId, request);
+      const latest = this.#deferNavigation(request.projectId);
       void writing.then(() => {
-        if (this.#waiting.get(request.projectId) !== request) return;
-        this.#waiting.delete(request.projectId);
-        this.open(request);
+        if (latest()) this.open(request);
       });
       return;
     }
@@ -284,9 +293,8 @@ export class EditorStore {
   }
 
   /**
-   * Loads the language package and applies it. The text is editable meanwhile,
-   * so a package that fails to load leaves the document as plain text, still
-   * shown and savable, and says why.
+   * Loads the language package and applies it. The file remains visible with its original
+   * permissions if the language package cannot load.
    */
   async #highlight(
     projectId: string,
@@ -304,7 +312,7 @@ export class EditorStore {
           projectId,
           {
             language: PLAIN,
-            plainBecause: `${language.label} highlighting could not load. The file shows as plain text; editing and saving still work.`,
+            plainBecause: `${language.label} highlighting could not load. The file is shown as plain text.`,
           },
           generation,
         );
@@ -431,10 +439,12 @@ export class EditorStore {
    * True once closed; false while it asks.
    */
   async close(projectId: string): Promise<boolean> {
+    this.#waiting.delete(projectId);
     const writing = this.#writing.get(projectId);
     if (writing) {
-      this.#waiting.delete(projectId);
+      const latest = this.#deferNavigation(projectId);
       await writing;
+      if (!latest()) return false;
       return this.close(projectId);
     }
     const doc = this.#snapshot.docs.get(projectId);
@@ -464,7 +474,9 @@ export class EditorStore {
     if (choice === "keep") return "kept";
     if (choice === "save") {
       const generation = this.#snapshot.docs.get(projectId)?.generation;
-      if (!(await this.save(projectId))) return "kept";
+      const latest = this.#deferNavigation(projectId);
+      const saved = await this.save(projectId);
+      if (!latest() || !saved) return "kept";
       // Text typed while the write ran is not in the file: it stays, with the editor.
       const doc = this.#snapshot.docs.get(projectId);
       if (!doc || doc.generation !== generation || doc.dirty) return "kept";

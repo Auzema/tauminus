@@ -365,6 +365,105 @@ it("an Undo during a slow save: Close and another open wait for the write, then 
   expect((await viewOf("src/app.ts")).state.doc.toString()).toBe(SOURCE);
 });
 
+it.each(["clean", "edited", "failed"] as const)(
+  "honors a file selection after Close during a %s deferred save",
+  async (outcome) => {
+    const f = await fixture();
+    await render(<Mounted f={f} />);
+    f.store.open(f.request("notes.txt"));
+    const view = await toEnd("notes.txt");
+    await userEvent.keyboard("A");
+    let finish!: () => void;
+    vi.mocked(f.client.write).mockImplementationOnce(
+      (project, _scope, path, text) =>
+        new Promise((resolve, reject) => {
+          finish = () =>
+            outcome === "failed"
+              ? reject(new Error("Write failed"))
+              : resolve(f.files.write(project, path, text));
+        }),
+    );
+    const saving = f.store.save("p");
+    const closing = f.store.close("p");
+    f.store.open(f.request("src/app.ts"));
+    if (outcome === "edited") await userEvent.keyboard("B");
+    finish();
+    expect(await saving).toBe(outcome !== "failed");
+    expect(await closing).toBe(false);
+    const dialog = page.getByRole("dialog", { name: "Unsaved changes in notes.txt" });
+    await expect.element(outcome === "clean" ? textbox("src/app.ts") : dialog).toBeVisible();
+    if (outcome === "clean") return;
+    await expect
+      .element(dialog)
+      .toMatchTextContent("Opening app.ts without saving drops your edits.");
+    await dialog.getByRole("button", { name: "Keep editing" }).click();
+    expect(view.state.doc.toString()).toBe(outcome === "edited" ? "list (AB" : "list (A");
+    expect(await f.text("notes.txt")).toBe(outcome === "edited" ? "list (A" : "list (");
+  },
+);
+
+it("a later selection supersedes Save and close, including selection of the current file", async () => {
+  const f = await fixture();
+  await render(<Mounted f={f} />);
+  f.store.open(f.request("notes.txt"));
+  await toEnd("notes.txt");
+  await userEvent.keyboard("A");
+  f.store.open(f.request("src/app.ts"));
+  let finish!: () => void;
+  vi.mocked(f.client.write).mockImplementationOnce(
+    (project, _scope, path, text) =>
+      new Promise((resolve) => {
+        finish = () => resolve(f.files.write(project, path, text));
+      }),
+  );
+  const answer = f.store.answer("save");
+  f.store.open(f.request("src/main.py"));
+  f.store.open(f.request("notes.txt"));
+  finish();
+  expect(await answer).toBe("kept");
+  await expect.element(textbox("notes.txt")).toBeVisible();
+  expect(await f.text("notes.txt")).toBe("list (A");
+});
+
+it("a read-only source keeps its permissions when highlighting cannot load", async () => {
+  const f = await fixture(async () => ({
+    ...(await import("./codemirror.ts")),
+    languageEffect: () => Promise.reject(new Error("Grammar unavailable")),
+  }));
+  const path = "locked.ts";
+  await f.files.write("p", path, "const fixed = true;");
+  const read = f.client.read;
+  const request = f.request(path);
+  f.store.open({
+    ...request,
+    files: {
+      ...request.files,
+      read: async (...args) => {
+        const file = await read(...args);
+        return { ...file, entry: { ...file.entry, mode: 0o444 } };
+      },
+    },
+  });
+  await render(<Mounted f={f} />);
+  const editor = page.getByRole("region", { name: "Editor: locked.ts" });
+  await expect
+    .element(
+      editor.getByText("TypeScript highlighting could not load. The file is shown as plain text.", {
+        exact: true,
+      }),
+    )
+    .toBeVisible();
+  await expect.element(editor.getByText("Read-only", { exact: true })).toBeVisible();
+  await expect
+    .element(
+      editor.getByText("Read-only: the file's permissions allow no writes.", { exact: true }),
+    )
+    .toBeVisible();
+  await expect.element(textbox(path)).toHaveAttribute("aria-readonly", "true");
+  expect(await f.store.save("p")).toBe(false);
+  expect(f.client.write).not.toHaveBeenCalled();
+});
+
 it("a language that fails to load after editing leaves the text shown, editable and savable", async () => {
   let fail!: (error: Error) => void;
   const f = await fixture(async () => ({
