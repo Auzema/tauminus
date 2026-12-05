@@ -10,8 +10,8 @@
 import type { EditorState, StateEffect, Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
-import type { InspectorClient, InspectorReadScope } from "@/ipc/inspector.ts";
-import type { LineEndingSpec, MetadataReasonSpec } from "@/ipc/project-files.ts";
+import type { InspectorClient, InspectorReadScope, RangeVersion } from "@/ipc/inspector.ts";
+import type { FsEntryView, LineEndingSpec, MetadataReasonSpec } from "@/ipc/project-files.ts";
 
 // The editor chunk's shape; its code arrives with `import()` below.
 import type * as Chunk from "./codemirror.ts";
@@ -20,7 +20,7 @@ import { type Indent, type Language, PLAIN, detectIndent, languageOf } from "./l
 type Editor = typeof Chunk;
 
 /** What the editor reads and saves with: the Inspector's scoped commands. */
-export type EditorFiles = Pick<InspectorClient, "read" | "readRange" | "write">;
+export type EditorFiles = Pick<InspectorClient, "read" | "readRange" | "searchRange" | "write">;
 
 /** A file to open over a project's work area. */
 export interface OpenRequest {
@@ -31,15 +31,24 @@ export interface OpenRequest {
   /** The scope the Inspector reads in; a save is refused once it changed. */
   readonly scope: InspectorReadScope;
   readonly files: EditorFiles;
+  readonly download?: () => Promise<void>;
+  readonly openInTerminal?: () => void | Promise<void>;
   readonly path: string;
 }
 
 export type DocBody =
   | { readonly kind: "loading" }
+  | { readonly kind: "image"; readonly blob: Blob }
   | {
       readonly kind: "text";
       /** Why the text cannot be edited; absent when it can. */
       readonly readOnly?: string;
+      readonly rangeSize?: number;
+      readonly rangeOffset?: number;
+      readonly rangeVersion?: RangeVersion;
+      readonly encodingProvisional?: boolean;
+      readonly displayedFrom?: number;
+      readonly displayedTo?: number;
       readonly indent: Indent;
       /** Absent for a large file shown in part, whose bytes are not decoded by the backend. */
       readonly encoding?: string;
@@ -48,7 +57,12 @@ export type DocBody =
       readonly mixed: boolean;
     }
   /** Nothing to show as text: a binary or private key file, or a read that failed. */
-  | { readonly kind: "none"; readonly reason: string };
+  | {
+      readonly kind: "none";
+      readonly reason: string;
+      readonly entry?: FsEntryView;
+      readonly metadata?: MetadataReasonSpec;
+    };
 
 /** One open document as React sees it. */
 export interface EditorDoc {
@@ -95,6 +109,115 @@ export type Answer = "kept" | "closed" | "replaced";
 
 /** The first range of a file over 10 MiB, which opens read-only. */
 const RANGE_BYTES = 1024 * 1024;
+
+/** Advance only when the cut is inside a valid scalar. Malformed source bytes remain visible. */
+function scalarBoundary(bytes: Uint8Array, cut: number, encoding: string, base: number): number {
+  if (cut <= 0 || cut >= bytes.length) return cut;
+  if (encoding === "windows-1252") return cut;
+  if (encoding !== "utf-8") {
+    const aligned = Math.min(bytes.length, cut + ((base + cut) % 2));
+    if (aligned < 2 || aligned + 1 >= bytes.length) return aligned;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const prev = view.getUint16(aligned - 2, encoding === "utf-16le");
+    const next = view.getUint16(aligned, encoding === "utf-16le");
+    return prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+      ? aligned + 2
+      : aligned;
+  }
+  if ((bytes[cut]! & 0xc0) !== 0x80) return cut;
+  let start = cut - 1;
+  while (start > 0 && cut - start <= 3 && (bytes[start]! & 0xc0) === 0x80) start--;
+  const lead = bytes[start]!;
+  const width =
+    lead >= 0xc2 && lead <= 0xdf
+      ? 2
+      : lead >= 0xe0 && lead <= 0xef
+        ? 3
+        : lead >= 0xf0 && lead <= 0xf4
+          ? 4
+          : 0;
+  if (start + width <= cut || start + width > bytes.length) return cut;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(start, start + width));
+    return start + width;
+  } catch {
+    return cut;
+  }
+}
+
+async function readWindow(
+  request: OpenRequest,
+  offset: number,
+  version: RangeVersion,
+  encoding: string,
+) {
+  const read = async (start: number, length: number) => {
+    const range = await request.files.readRange(
+      request.projectId,
+      request.path,
+      start,
+      length,
+      request.scope,
+    );
+    if (
+      range.entry.size !== version.size ||
+      range.entry.modified !== version.modified ||
+      range.bom !== version.bom ||
+      range.offset !== start ||
+      range.bytes.length !== length
+    )
+      throw new Error("The file changed. Reopen it to continue reading.");
+    return range.bytes;
+  };
+  const end = Math.min(version.size, offset + RANGE_BYTES);
+  const main = await read(offset, end - offset);
+  const wide = encoding.startsWith("utf-16");
+  const utf8 = encoding === "utf-8";
+  const left = wide || (utf8 && ((main[0] ?? 0) & 0xc0) === 0x80);
+  const right = wide || (utf8 && (main.at(-1) ?? 0) >= 0x80);
+  const base = left ? Math.max(0, offset - 4) : offset;
+  const stop = right ? Math.min(version.size, end + 4) : end;
+  if (base === offset && stop === end) return { bytes: main, base, offset, end };
+  const bytes = new Uint8Array(stop - base);
+  bytes.set(main, offset - base);
+  if (base < offset) bytes.set(await read(base, offset - base));
+  if (end < stop) bytes.set(await read(end, stop - end), end - base);
+  return { bytes, base, offset, end };
+}
+
+type RangeWindow = Awaited<ReturnType<typeof readWindow>>;
+
+function decodeWindow(
+  { bytes, base, offset, end }: RangeWindow,
+  encoding: string,
+  provisional: boolean,
+): {
+  text: string;
+  from: number;
+  to: number;
+  data: Uint8Array;
+  encoding: string;
+  provisional: boolean;
+} {
+  const from = scalarBoundary(bytes, offset - base, encoding, base);
+  const to = scalarBoundary(bytes, end - base, encoding, base);
+  const data = bytes.subarray(from, to);
+  try {
+    const decoder = new TextDecoder(encoding, { ignoreBOM: base + from !== 0, fatal: provisional });
+    return {
+      text: decoder.decode(data),
+      from: base + from,
+      to: base + to,
+      data,
+      encoding,
+      provisional,
+    };
+  } catch (error) {
+    if (!provisional) throw error;
+    // In a single-byte encoding the page also owns its original boundary bytes.
+    return decodeWindow({ bytes, base, offset, end }, "windows-1252", false);
+  }
+}
 
 /** Why a file shows no text, by the backend's reason, for a project on `host`. */
 const NO_TEXT: Readonly<Record<MetadataReasonSpec, (host: string) => string>> = {
@@ -241,20 +364,48 @@ export class EditorStore {
       let text: string;
       let body: Extract<DocBody, { kind: "text" }>;
       const language = languageOf(path);
+      if (file.kind === "image") {
+        this.#doc(
+          projectId,
+          {
+            body: {
+              kind: "image",
+              blob: new Blob([new Uint8Array(file.bytes)], { type: file.mime }),
+            },
+          },
+          generation,
+        );
+        return;
+      }
       if (file.kind === "metadataOnly") {
         const reason = NO_TEXT[file.reason](request.host);
-        this.#doc(projectId, { body: { kind: "none", reason } }, generation);
+        this.#doc(
+          projectId,
+          { body: { kind: "none", reason, entry: file.entry, metadata: file.reason } },
+          generation,
+        );
         return;
       }
       if (file.kind === "readOnlyRange") {
-        const range = await files.readRange(projectId, path, 0, RANGE_BYTES, scope);
+        const size = file.entry.size;
+        if (size === null) throw new Error("Unknown file size.");
+        const encoding = file.encoding.toLowerCase();
+        const version = { size, modified: file.entry.modified, bom: file.bom };
+        const window = await readWindow(request, 0, version, encoding);
         if (!current()) return;
-        text = new TextDecoder().decode(range.bytes);
+        const range = decodeWindow(window, encoding, file.encodingProvisional);
+        text = range.text;
         body = {
           kind: "text",
-          readOnly: "Read-only: over 10 MiB. The first 1 MiB is shown.",
+          readOnly: "Read-only: over 10 MiB. The file is shown in 1 MiB ranges.",
+          encoding: range.encoding,
+          encodingProvisional: range.provisional,
+          rangeSize: size,
+          rangeVersion: version,
+          displayedFrom: range.from,
+          displayedTo: range.to,
           indent: detectIndent(text, language.id),
-          bom: false,
+          bom: file.bom !== "none",
           mixed: false,
         };
       } else {
@@ -338,26 +489,42 @@ export class EditorStore {
     projectId: string,
     parent: HTMLElement,
     caret: (position: { line: number; column: number }) => void,
+    preview?: HTMLElement,
   ): () => void {
     const state = this.#states.get(projectId);
     const editor = this.#editor;
     if (!state || !editor) return () => {};
     let view: EditorView | undefined;
     let detached = false;
+    let previewTimer: ReturnType<typeof setTimeout> | undefined;
+    const updatePreview = () => {
+      if (!preview) return;
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(() => {
+        void import("./markdown-preview.ts").then(({ renderMarkdown }) => {
+          if (!detached && view) renderMarkdown(preview, view.state.doc.toString());
+        });
+      }, 120);
+    };
     void editor.then((cm) => {
       if (detached || this.#states.get(projectId) !== state) return;
       view = cm.mountView(parent, state, (shown, transactions) => {
         this.#states.set(projectId, shown.state);
-        if (transactions.some((tr) => tr.docChanged)) this.#changed(projectId, cm, shown.state);
+        if (transactions.some((tr) => tr.docChanged)) {
+          this.#changed(projectId, cm, shown.state);
+          updatePreview();
+        }
         if (transactions.some((tr) => tr.docChanged || tr.selection))
           caret(cm.caretOf(shown.state));
       });
       this.#views.set(projectId, view);
       caret(cm.caretOf(state));
+      updatePreview();
       if (this.#focus.delete(projectId)) view.focus();
     });
     return () => {
       detached = true;
+      clearTimeout(previewTimer);
       if (!view) return;
       if (this.#views.get(projectId) === view) {
         this.#states.set(projectId, view.state);
@@ -371,6 +538,176 @@ export class EditorStore {
     const saved = this.#saved.get(projectId);
     const dirty = saved === undefined || !cm.sameText(state.doc, saved);
     if (this.#snapshot.docs.get(projectId)?.dirty !== dirty) this.#doc(projectId, { dirty });
+  }
+
+  metadataActions(doc: EditorDoc): Pick<OpenRequest, "download" | "openInTerminal"> {
+    if (
+      doc.body.kind !== "none" ||
+      (doc.body.metadata !== "binary" && doc.body.metadata !== "tooLarge")
+    )
+      return {};
+    const source = this.#sources.get(doc.projectId);
+    return source ?? {};
+  }
+
+  /** Replace the read-only window without keeping earlier ranges or undo history. */
+  async showRange(
+    projectId: string,
+    offset: number,
+    match?: { from: number; query: string },
+  ): Promise<void> {
+    const doc = this.#snapshot.docs.get(projectId);
+    const source = this.#sources.get(projectId);
+    const view = this.#views.get(projectId);
+    if (!doc || !source || !view || doc.body.kind !== "text" || !doc.body.rangeVersion) return;
+    const window = await readWindow(
+      source,
+      offset,
+      doc.body.rangeVersion,
+      doc.body.rangeVersion.bom === "none" ? "utf-8" : (doc.body.encoding ?? "utf-8"),
+    );
+    const cm = await this.#editorChunk();
+    const current = this.#snapshot.docs.get(projectId);
+    if (
+      current?.generation !== doc.generation ||
+      current.body.kind !== "text" ||
+      this.#views.get(projectId) !== view
+    )
+      return;
+    this.#displayWindow(
+      current,
+      window,
+      current.body.encoding ?? "utf-8",
+      !!current.body.encodingProvisional,
+      cm,
+      match,
+    );
+  }
+
+  #displayWindow(
+    doc: EditorDoc,
+    window: RangeWindow,
+    encoding: string,
+    provisional: boolean,
+    cm: Editor,
+    match?: { from: number; query: string },
+  ) {
+    if (doc.body.kind !== "text") return;
+    const { projectId } = doc;
+    const view = this.#views.get(projectId);
+    const range = decodeWindow(window, encoding, provisional);
+    const text = range.text;
+    const from = match
+      ? new TextDecoder(range.encoding, { ignoreBOM: range.from !== 0 })
+          .decode(range.data.subarray(0, Math.max(0, match.from - range.from)))
+          .replace(/\r\n?/gu, "\n").length
+      : 0;
+    const state = cm.createDocument({
+      text,
+      label: "Edit " + doc.path,
+      readOnly: true,
+      indent: doc.body.indent,
+      save: () => {},
+    });
+    const needle = match?.query.replace(/\r\n?/gu, "\n") ?? "";
+    if (
+      match &&
+      (match.from < range.from || state.doc.sliceString(from, from + needle.length) !== needle)
+    ) {
+      throw new Error("This match has changed. Find again.");
+    }
+    view?.setState(state);
+    this.#states.set(projectId, state);
+    this.#saved.set(projectId, state.doc);
+    this.#doc(
+      projectId,
+      {
+        body: {
+          ...doc.body,
+          rangeOffset: window.offset,
+          encoding: range.encoding,
+          encodingProvisional: range.provisional,
+          displayedFrom: range.from,
+          displayedTo: range.to,
+        },
+      },
+      doc.generation,
+    );
+    if (!view) return;
+    if (match)
+      view.dispatch({
+        selection: { anchor: from, head: from + needle.length },
+        scrollIntoView: true,
+      });
+    else view.scrollDOM.scrollTop = 0;
+  }
+
+  async searchRanges(projectId: string, query: string, signal: AbortSignal): Promise<number[]> {
+    const doc = this.#snapshot.docs.get(projectId);
+    const source = this.#sources.get(projectId);
+    if (!source || doc?.body.kind !== "text" || !doc.body.rangeVersion) return [];
+    if (!source.files.searchRange) throw new Error("File search is unavailable.");
+    const cm = await this.#editorChunk();
+    if (signal.aborted || this.#sources.get(projectId) !== source) return [];
+    const version = doc.body.rangeVersion;
+    let hits: number[] = [];
+    const fallbackHits: number[] = [];
+    let encoding = version.bom === "none" ? "auto" : (doc.body.encoding ?? "utf-8");
+    const refresh = async (detected: string) => {
+      while (!signal.aborted && this.#sources.get(projectId) === source) {
+        const current = this.#snapshot.docs.get(projectId);
+        if (current?.body.kind !== "text" || current.generation !== doc.generation) return;
+        if (current.body.encoding === detected) {
+          if (current.body.encodingProvisional) {
+            this.#doc(
+              projectId,
+              { body: { ...current.body, encodingProvisional: false } },
+              current.generation,
+            );
+          }
+          return;
+        }
+        const offset = current.body.rangeOffset ?? 0;
+        // oxlint-disable-next-line no-await-in-loop -- navigation may change the visible page during this read
+        const window = await readWindow(source, offset, version, detected);
+        if (signal.aborted || this.#sources.get(projectId) !== source) return;
+        const latest = this.#snapshot.docs.get(projectId);
+        if (latest?.body.kind !== "text" || latest.generation !== doc.generation) return;
+        if ((latest.body.rangeOffset ?? 0) !== offset) continue;
+        this.#displayWindow(latest, window, detected, false, cm);
+        return;
+      }
+    };
+    for (let offset = 0; offset < version.size && !signal.aborted; offset += RANGE_BYTES) {
+      // oxlint-disable-next-line no-await-in-loop -- one bounded range in flight; cancellation stops the scan
+      const next = await source.files.searchRange(
+        projectId,
+        source.path,
+        offset,
+        query,
+        source.scope,
+        encoding,
+        version,
+      );
+      if (signal.aborted || this.#sources.get(projectId) !== source) return [];
+      hits.push(...next.matches.slice(0, 1000 - hits.length));
+      if (encoding === "auto") {
+        fallbackHits.push(...next.windows1252Matches.slice(0, 1000 - fallbackHits.length));
+        if (next.invalidUtf8) {
+          encoding = "windows-1252";
+          hits = fallbackHits;
+          // oxlint-disable-next-line no-await-in-loop -- refresh when the scan first rules out UTF-8
+          await refresh(encoding);
+        }
+      }
+      // A later page can still invalidate provisional UTF-8 matches, including
+      // after the result limit is reached.
+      if (encoding !== "auto" && hits.length === 1000) break;
+    }
+    if (signal.aborted || this.#sources.get(projectId) !== source) return [];
+    if (encoding === "auto") await refresh("utf-8");
+    if (signal.aborted || this.#sources.get(projectId) !== source) return [];
+    return hits;
   }
 
   /** Moves focus into the shown document. False when there is none to focus. */

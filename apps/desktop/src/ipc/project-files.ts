@@ -32,7 +32,7 @@ export type {
 };
 
 export type FsReadResult =
-  | (Extract<FsReadView, { kind: "text" }> & { readonly bytes: Uint8Array })
+  | (Extract<FsReadView, { kind: "text" | "image" }> & { readonly bytes: Uint8Array })
   | Extract<FsReadView, { kind: "readOnlyRange" }>
   | Extract<FsReadView, { kind: "metadataOnly" }>;
 
@@ -241,7 +241,7 @@ export const tauriProjectFiles: ProjectFilesClient = {
       const meta = await unwrap(
         commands.fsRead(projectId, path, encoding ?? null, collector.channel, null),
       );
-      if (meta.kind === "text") {
+      if (meta.kind === "text" || meta.kind === "image") {
         const bytes = await collector.collect(meta.byteLength);
         return { ...meta, bytes };
       }

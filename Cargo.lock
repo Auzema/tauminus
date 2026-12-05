@@ -5552,6 +5552,7 @@ dependencies = [
  "sha1",
  "sha2",
  "tauminus-domain",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml",

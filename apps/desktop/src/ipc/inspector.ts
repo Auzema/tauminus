@@ -6,8 +6,11 @@ import {
   type BranchSnapshot,
   type InspectorAction,
   type InspectorReadScope,
+  type SearchPageView,
+  type SearchVersion,
 } from "./bindings.ts";
 export type { BranchSnapshot, InspectorReadScope } from "./bindings.ts";
+export type RangeVersion = Omit<SearchVersion, "encoding">;
 import {
   createByteCollector,
   rawWrite,
@@ -48,6 +51,17 @@ export interface InspectorClient {
     length: number,
     scope: InspectorReadScope,
   ): Promise<FsRangeResult>;
+  preparePager?(project: string, scope: InspectorReadScope): Promise<string | null>;
+  download?(project: string, path: string, scope: InspectorReadScope): Promise<number | null>;
+  searchRange?(
+    project: string,
+    path: string,
+    offset: number,
+    query: string,
+    scope: InspectorReadScope,
+    encoding: string,
+    version: RangeVersion,
+  ): Promise<SearchPageView>;
   /** Saves text in the scope the file was read in; refused once that scope changed. */
   write(
     this: void,
@@ -94,6 +108,7 @@ async function unwrap<T>(
 }
 
 export const tauriInspector: InspectorClient = {
+  preparePager: (project, scope) => unwrap(commands.inspectorPreparePager(project, scope)),
   mutate: (project, scope, action) => unwrap(commands.inspectorMutate(project, scope, action)),
   context: (project) => unwrap(commands.inspectorContext(project)),
   list: (project, path) => unwrap(commands.fsList(project, path, true)),
@@ -101,7 +116,7 @@ export const tauriInspector: InspectorClient = {
     const collector = createByteCollector();
     try {
       const meta = await unwrap(commands.inspectorRead(project, scope, path, collector.channel));
-      return meta.kind === "text"
+      return meta.kind === "text" || meta.kind === "image"
         ? { ...meta, bytes: await collector.collect(meta.byteLength) }
         : meta;
     } finally {
@@ -119,6 +134,11 @@ export const tauriInspector: InspectorClient = {
       collector.dispose();
     }
   },
+  download: (project, path, scope) => unwrap(commands.inspectorDownload(project, scope, path)),
+  searchRange: (project, path, offset, query, scope, encoding, version) =>
+    unwrap(
+      commands.inspectorSearchRange(project, scope, path, offset, query, { ...version, encoding }),
+    ),
   write: (project, scope, path, text, options) =>
     rawWrite("inspector_write", { projectId: project, scope, path, ...options }, text),
   status: (project) => unwrap(commands.inspectorGitStatus(project)),

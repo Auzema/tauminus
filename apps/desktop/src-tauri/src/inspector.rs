@@ -15,6 +15,8 @@ use std::sync::Arc;
 use tauminus_app::{ProjectFiles, project_git::ProjectGit};
 use tauri::{Manager, State, ipc::Channel};
 
+pub(crate) mod pager;
+
 pub(crate) struct GitState(pub Option<Arc<ProjectGit>>);
 
 /// Resolves only effective connection metadata; never reads credentials or opens a link.
@@ -159,6 +161,7 @@ impl InspectorReadScope {
 }
 
 struct ResolvedPreview {
+    connection: Option<Arc<dyn tauminus_app::ports::SshConnection>>,
     scope: tauminus_app::ProjectScope,
     context: String,
     files: Arc<ProjectFiles>,
@@ -188,6 +191,10 @@ async fn resolve_preview<R: tauri::Runtime>(
     if scope.root != current.root || scope.host != current.host {
         return Err(unavailable("The preview scope changed. Reopen the file."));
     }
+    let connection = snapshot
+        .lease
+        .as_ref()
+        .map(|lease| Arc::clone(&lease.connection));
     let files = match &scope.host {
         tauminus_domain::HostRef::Local => Arc::clone(&app.state::<Arc<ProjectFiles>>()),
         tauminus_domain::HostRef::Saved(_) => {
@@ -202,6 +209,7 @@ async fn resolve_preview<R: tauri::Runtime>(
         }
     };
     Ok(ResolvedPreview {
+        connection,
         scope,
         files,
         context: snapshot.context,
@@ -354,6 +362,102 @@ pub(crate) async fn inspector_read_range<R: tauri::Runtime>(
             &on_data,
         )
         .await
+}
+
+#[derive(Deserialize, Type)]
+pub(crate) struct SearchVersion {
+    bom: fs::RangeBom,
+    encoding: String,
+    size: u32,
+    modified: Option<f64>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SearchPageView {
+    matches: Vec<u32>,
+    windows1252_matches: Vec<u32>,
+    invalid_utf8: bool,
+}
+
+/// Scan one bounded range on the backend. The caller can stop between ranges.
+/// A short overlap counts matches starting in this range but ending in the next.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn inspector_search_range<R: tauri::Runtime>(
+    project_id: String,
+    scope: InspectorReadScope,
+    path: String,
+    offset: u32,
+    query: String,
+    version: SearchVersion,
+    app: tauri::AppHandle<R>,
+) -> Result<SearchPageView, CommandError> {
+    let current = resolve_preview(&app, &project_id, RECONNECT_TO_PREVIEW).await?;
+    scope.check(&current.scope, &current.context)?;
+    current
+        .files
+        .search_range(
+            &current.scope,
+            &path,
+            offset,
+            &query,
+            if version.encoding == "auto" {
+                None
+            } else {
+                Some(
+                    tauminus_domain::project_files::FileEncoding::parse(&version.encoding)
+                        .ok_or_else(|| unavailable("Invalid range encoding"))?,
+                )
+            },
+            (
+                u64::from(version.size),
+                version
+                    .modified
+                    .map(|value| fs::parse_u64(value, "modified"))
+                    .transpose()?,
+                version.bom.into(),
+            ),
+        )
+        .await
+        .map(|page| SearchPageView {
+            matches: page.matches,
+            windows1252_matches: page.windows1252_matches,
+            invalid_utf8: page.invalid_utf8,
+        })
+        .map_err(fs::fs_error)
+}
+
+/// Queue a scoped project file into the selected local folder. The target
+/// is never overwritten, including when two jobs select the same name.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn inspector_download<R: tauri::Runtime>(
+    project_id: String,
+    scope: InspectorReadScope,
+    path: String,
+    app: tauri::AppHandle<R>,
+) -> Result<Option<u32>, CommandError> {
+    let picker = app.clone();
+    let into = tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        picker
+            .dialog()
+            .file()
+            .set_title("Download into folder")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| unavailable(e.to_string()))?;
+    let Some(into) = into else { return Ok(None) };
+    let into = into.into_path().map_err(|e| unavailable(e.to_string()))?;
+    let current = resolve_preview(&app, &project_id, RECONNECT_TO_PREVIEW).await?;
+    scope.check(&current.scope, &current.context)?;
+    let queue = app.state::<Arc<tauminus_app::Files>>();
+    let id = queue.download_project(current.files, current.scope, &path, &into)?;
+    u32::try_from(id)
+        .map(Some)
+        .map_err(|_| unavailable("Too many transfers"))
 }
 
 #[derive(Serialize, Type)]

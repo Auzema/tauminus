@@ -60,12 +60,13 @@ describe("project file byte channel", () => {
       expect(command).toBe("inspector_read_range");
       expect(args).toHaveProperty("range", { offset: 1, length: 1 });
       onData.onmessage(chunk(11));
-      return { entry, offset: 1, length: 1, eof: true };
+      return { entry, offset: 1, length: 1, eof: true, bom: "utf16Be" };
     });
     await expect(tauriInspector.read("project", "notes", scope)).resolves.toMatchObject({
       bytes: Uint8Array.of(10, 11),
     });
     await expect(tauriInspector.readRange("project", "notes", 1, 1, scope)).resolves.toMatchObject({
+      bom: "utf16Be",
       bytes: Uint8Array.of(11),
     });
     expect(received).toEqual(["inspector_read", "inspector_read_range"]);

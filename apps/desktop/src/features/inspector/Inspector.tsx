@@ -219,6 +219,38 @@ function TreePane({
       scope: { host: tree.project.host, root: tree.project.path, context: tree.context },
       files: tree.client,
       path: file,
+      openInTerminal: async () => {
+        const { project } = tree;
+        const generation = editor.getSnapshot().docs.get(project.id)?.generation;
+        const pane = shell.workspace.activeTab;
+        const reader = await tree.client.preparePager?.(project.id, {
+          host: project.host,
+          root: project.path,
+          context: tree.context,
+        });
+        const current = editor.getSnapshot().docs.get(project.id);
+        if (
+          !current ||
+          current.generation !== generation ||
+          shell.workspace.activeTab?.id !== pane?.id ||
+          shell.workspace.activeTab?.focused !== pane?.focused
+        )
+          return;
+        const opened = shell.openFileInTerminal(project, file, reader ?? null);
+        if (opened.ok) await editor.close(project.id);
+      },
+      ...(tree.client.download
+        ? {
+            download: async () => {
+              const id = await tree.client.download!(tree.project.id, file, {
+                host: tree.project.host,
+                root: tree.project.path,
+                context: tree.context,
+              });
+              if (id != null) shell.toast("Download queued.");
+            },
+          }
+        : {}),
     });
     frame.dismiss();
   };
@@ -856,6 +888,10 @@ function Preview({
         } else {
           const file = await tree.client.read(tree.project.id, path, scope);
           if (!active) return;
+          if (file.kind === "image") {
+            setStatus("Image file. Open it in the editor to preview.");
+            return;
+          }
           if (file.kind === "metadataOnly") {
             if (active) setStatus(`Metadata only: ${file.reason}.`);
             return;
@@ -863,7 +899,21 @@ function Preview({
           if (file.kind === "readOnlyRange") {
             const range = await tree.client.readRange(tree.project.id, path, 0, 1024 * 1024, scope);
             if (active && document) {
-              document.value = new TextDecoder().decode(range.bytes);
+              if (
+                range.bom !== file.bom ||
+                range.entry.size !== file.entry.size ||
+                range.entry.modified !== file.entry.modified
+              )
+                throw new Error("The file changed. Reopen it to continue reading.");
+              // A range may end midway through a character. Only a malformed
+              // sequence within the range confirms the BOM-less fallback.
+              const decoder = new TextDecoder(file.encoding, { fatal: file.encodingProvisional });
+              try {
+                document.value = decoder.decode(range.bytes, { stream: !range.eof });
+              } catch (error) {
+                if (!file.encodingProvisional) throw error;
+                document.value = new TextDecoder("windows-1252").decode(range.bytes);
+              }
               setStatus(`Read-only first ${range.length ?? 0} bytes of ${file.entry.size ?? 0}.`);
             }
             return;

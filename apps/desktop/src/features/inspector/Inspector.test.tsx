@@ -820,6 +820,9 @@ it.each(["unchanged", "root", "close", "switch", "hide", "unmount"])(
           initial = () =>
             resolve({
               kind: "readOnlyRange",
+              encoding: "utf-8",
+              encodingProvisional: true,
+              bom: "none",
               entry: listed("a.txt", "file"),
               rangeSize: 1024 * 1024,
             });
@@ -829,6 +832,7 @@ it.each(["unchanged", "root", "close", "switch", "hide", "unmount"])(
       entry: listed("a.txt", "file"),
       offset: 0,
       length: 5,
+      bom: "none",
       eof: true,
       bytes: new TextEncoder().encode("scope"),
     }));

@@ -178,6 +178,29 @@ impl Target {
     }
 }
 
+#[derive(Clone)]
+struct ProjectDownload {
+    files: Arc<crate::ProjectFiles>,
+    scope: crate::ProjectScope,
+    path: String,
+    destination: PathBuf,
+}
+
+#[derive(Clone)]
+enum QueuedTarget {
+    Remote(Box<Target>),
+    Project(ProjectDownload),
+}
+
+impl QueuedTarget {
+    fn remote(&self) -> Option<&Target> {
+        match self {
+            Self::Remote(target) => Some(target),
+            Self::Project(_) => None,
+        }
+    }
+}
+
 /// A discard to try again.
 struct Pending {
     id: u64,
@@ -195,7 +218,7 @@ struct Item {
     name: String,
     source: String,
     destination: String,
-    target: Target,
+    target: QueuedTarget,
     progress_tx: watch::Sender<TransferProgress>,
     progress: watch::Receiver<TransferProgress>,
     /// Dropped to stop the running worker.
@@ -401,6 +424,36 @@ impl Files {
         self.inner.lock().sessions.remove(&id);
     }
 
+    /// Queue an editor download using its anchored project reader for local and SFTP files.
+    pub fn download_project(
+        &self,
+        files: Arc<crate::ProjectFiles>,
+        scope: crate::ProjectScope,
+        path: &str,
+        into: &Path,
+    ) -> Result<u64, FilesError> {
+        let base = path.rsplit('/').next().unwrap_or(path);
+        let name = local_name(base, LocalOs::current())
+            .map_err(|e| FilesError::Name(base.to_owned(), e))?
+            .to_owned();
+        let destination = into.join(&name);
+        let label = destination.display().to_string();
+        self.queue(
+            0,
+            Direction::Download,
+            name,
+            format!("{}/{}", scope.root.as_str().trim_end_matches('/'), path),
+            label.clone(),
+            target_key(&label),
+            QueuedTarget::Project(ProjectDownload {
+                files,
+                scope,
+                path: path.to_owned(),
+                destination,
+            }),
+        )
+    }
+
     /// The session's files, for listing and changes.
     pub fn sftp(&self, id: u64) -> Result<Arc<dyn SftpPort>, FilesError> {
         self.inner
@@ -448,13 +501,13 @@ impl Files {
             remote.to_owned(),
             local.display().to_string(),
             key,
-            Target {
+            QueuedTarget::Remote(Box::new(Target {
                 host,
                 login,
                 prompter,
                 job: TransferJob::Download(job),
                 origin: None,
-            },
+            })),
         )
     }
 
@@ -494,13 +547,13 @@ impl Files {
             local.display().to_string(),
             remote,
             key,
-            Target {
+            QueuedTarget::Remote(Box::new(Target {
                 host,
                 login,
                 prompter,
                 job: TransferJob::Upload(job),
                 origin: None,
-            },
+            })),
         )
     }
 
@@ -559,7 +612,7 @@ impl Files {
             format!("{from_host}:{from}"),
             format!("{host}:{to}"),
             key,
-            Target {
+            QueuedTarget::Remote(Box::new(Target {
                 host,
                 login,
                 prompter,
@@ -569,7 +622,7 @@ impl Files {
                     login: from_login,
                     prompter: from_prompter,
                 }),
-            },
+            })),
         )
     }
 
@@ -613,16 +666,13 @@ impl Files {
     ) -> Result<(), FilesError> {
         {
             let mut state = self.inner.lock();
-            let (host, origin) = state
+            let hosts = state
                 .items
                 .get(&transfer)
-                .map(|i| {
-                    (
-                        i.target.host.clone(),
-                        i.target.origin.as_ref().map(|o| o.host.clone()),
-                    )
-                })
-                .ok_or(FilesError::NoTransfer)?;
+                .ok_or(FilesError::NoTransfer)?
+                .target
+                .remote()
+                .map(|t| (t.host.clone(), t.origin.as_ref().map(|o| o.host.clone())));
             let took = claim(&mut state, transfer)?;
             // The target and source of other transfers may have changed
             // hands since this one stopped.
@@ -645,9 +695,10 @@ impl Files {
                 return Err(error.into());
             }
             // A user action clears the verdict of the hosts it reaches.
-            state.refused.retain(|r| r.login.host != host);
-            if let Some(origin) = origin {
-                state.refused.retain(|r| r.login.host != origin);
+            if let Some((host, origin)) = hosts {
+                state
+                    .refused
+                    .retain(|r| r.login.host != host && origin.as_ref() != Some(&r.login.host));
             }
             if let Some(item) = state.items.get_mut(&transfer) {
                 item.note = None;
@@ -780,7 +831,7 @@ impl Files {
         source: String,
         destination: String,
         key: String,
-        target: Target,
+        target: QueuedTarget,
     ) -> Result<u64, FilesError> {
         let (progress_tx, progress) = watch::channel(TransferProgress::default());
         let id = {
@@ -797,10 +848,12 @@ impl Files {
             // older row of the same file leaves it alone.
             let mut target = target;
             let owner = self.owner_token(id);
-            match &mut target.job {
-                TransferJob::Download(job) => job.owner = owner,
-                TransferJob::Upload(job) => job.owner = owner,
-                TransferJob::Copy(job) => job.owner = owner,
+            if let QueuedTarget::Remote(remote) = &mut target {
+                match &mut remote.job {
+                    TransferJob::Download(job) => job.owner = owner,
+                    TransferJob::Upload(job) => job.owner = owner,
+                    TransferJob::Copy(job) => job.owner = owner,
+                }
             }
             // A new transfer of the file resumes or replaces what a
             // cancelled one could not remove.
@@ -847,10 +900,10 @@ fn remote_key(host: &impl std::fmt::Display, path: &str) -> String {
 fn check_source(
     state: &State,
     me: Option<u64>,
-    target: &Target,
+    target: &QueuedTarget,
     key: &str,
 ) -> Result<(), FilesError> {
-    if let TransferJob::Copy(job) = &target.job {
+    if let Some(TransferJob::Copy(job)) = target.remote().map(|t| &t.job) {
         let source = remote_key(&job.from_host, &job.from);
         if state.writing.contains_key(&source) {
             return Err(FilesError::Busy(source));
@@ -861,8 +914,8 @@ fn check_source(
         .values()
         .filter(|holder| Some(**holder) != me)
         .filter_map(|holder| state.items.get(holder))
-        .any(|item| match &item.target.job {
-            TransferJob::Copy(job) => remote_key(&job.from_host, &job.from) == key,
+        .any(|item| match item.target.remote().map(|t| &t.job) {
+            Some(TransferJob::Copy(job)) => remote_key(&job.from_host, &job.from) == key,
             _ => false,
         });
     if reads_it {
@@ -1006,7 +1059,11 @@ fn take_for_discard(state: &mut State, id: u64) -> Option<Discard> {
     let item = state.items.get_mut(&id)?;
     item.note = None;
     let (ran, key) = (item.ran, item.key.clone());
-    let taken = (item.target.clone(), item.last.clone());
+    let Some(remote) = item.target.remote().cloned() else {
+        release_key(state, &key, id);
+        return None;
+    };
+    let taken = (remote, item.last.clone());
     set_leftover(state, id, None);
     let held = state.writing.get(&key) == Some(&id);
     let mine = state.items.get(&id).map_or(0, |i| i.taken);
@@ -1246,6 +1303,7 @@ fn refusal_for(state: &State, login: &Login) -> Option<String> {
 /// Starts queued items while fewer than the limit run.
 fn pump(inner: &Arc<Inner>) {
     let mut runs = Vec::new();
+    let mut project_runs = Vec::new();
     {
         let mut state = inner.lock();
         loop {
@@ -1258,6 +1316,23 @@ fn pump(inner: &Arc<Inner>) {
                 continue;
             };
             let target = item.target.clone();
+            let target = match target {
+                QueuedTarget::Remote(target) => *target,
+                QueuedTarget::Project(project) => {
+                    let (stop, cancel) = watch::channel(());
+                    let item = state.items.get_mut(&id).expect("queued item");
+                    item.stop = Some(stop);
+                    item.ran = true;
+                    project_runs.push((
+                        id,
+                        project,
+                        item.key.clone(),
+                        item.progress_tx.clone(),
+                        cancel,
+                    ));
+                    continue;
+                }
+            };
             let refusal = refusal_of(&state, &target);
             if let Some(cause) = refusal {
                 let _ = state.machine.finish(id, TransferOutcome::Failed(cause));
@@ -1281,6 +1356,9 @@ fn pump(inner: &Arc<Inner>) {
             });
         }
     }
+    for (id, project, key, progress, cancel) in project_runs {
+        start_project_download(Arc::clone(inner), id, project, key, progress, cancel);
+    }
     for run in runs {
         let inner = Arc::clone(inner);
         let (id, key) = (run.id, run.key.clone());
@@ -1292,6 +1370,50 @@ fn pump(inner: &Arc<Inner>) {
             }
         });
     }
+}
+
+fn start_project_download(
+    inner: Arc<Inner>,
+    id: u64,
+    project: ProjectDownload,
+    key: String,
+    progress: watch::Sender<TransferProgress>,
+    mut cancel: watch::Receiver<()>,
+) {
+    let worker = tokio::spawn(async move {
+        project
+            .files
+            .download_to(
+                &project.scope,
+                &project.path,
+                &project.destination,
+                &progress,
+                &mut cancel,
+            )
+            .await
+    });
+    tokio::spawn(async move {
+        let result = worker.await;
+        {
+            let mut state = inner.lock();
+            let outcome = match result {
+                Ok(Ok(())) => TransferOutcome::Done,
+                _ if state.machine.stop_of(id).is_some() => TransferOutcome::Stopped,
+                Ok(Err(error)) => TransferOutcome::Failed(error),
+                Err(error) => TransferOutcome::Failed(error.to_string()),
+            };
+            let status = state.machine.finish(id, outcome);
+            if let Some(item) = state.items.get_mut(&id) {
+                item.stop = None;
+                item.resume = Some(Start::Fresh);
+            }
+            if status != Ok(TransferStatus::Paused) {
+                release_key(&mut state, &key, id);
+            }
+            prune(&mut state);
+        }
+        pump(&inner);
+    });
 }
 
 struct Run {
@@ -1719,7 +1841,11 @@ fn refuse(inner: &Arc<Inner>, login: &Login, cause: &str) {
     let waiting: Vec<u64> = state
         .items
         .iter()
-        .filter(|(_, item)| item.target.uses(login))
+        .filter(|(_, item)| {
+            item.target
+                .remote()
+                .is_some_and(|target| target.uses(login))
+        })
         .map(|(id, _)| *id)
         .collect();
     for id in waiting {

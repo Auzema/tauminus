@@ -136,6 +136,12 @@ pub enum MetadataReason {
 /// Result of [`ProjectFiles::read`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOutcome {
+    /// A bounded raster image, identified from its signature after the private-key check.
+    Image {
+        entry: FsEntry,
+        mime: &'static str,
+        bytes: Vec<u8>,
+    },
     /// Editable text up to 10 MiB, normalized to LF for the editor.
     Text {
         entry: FsEntry,
@@ -149,7 +155,13 @@ pub enum ReadOutcome {
         sha256: String,
     },
     /// Over 10 MiB and up to 100 MiB: open read-only by 1 MiB ranges.
-    ReadOnlyRange { entry: FsEntry, range_size: u64 },
+    ReadOnlyRange {
+        entry: FsEntry,
+        range_size: u64,
+        encoding: FileEncoding,
+        encoding_provisional: bool,
+        bom: RangeBom,
+    },
     /// Over 100 MiB, binary, private key, or non-regular file: metadata only.
     MetadataOnly {
         entry: FsEntry,
@@ -160,6 +172,7 @@ pub enum ReadOutcome {
 /// Result of [`ProjectFiles::read_range`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RangeOutcome {
+    pub bom: RangeBom,
     pub entry: FsEntry,
     pub offset: u64,
     pub bytes: Vec<u8>,
@@ -468,11 +481,19 @@ impl ProjectFiles {
             OpenContent::Metadata(reason) => {
                 return Ok(ReadOutcome::MetadataOnly { entry, reason });
             }
-            OpenContent::Range => {
+            OpenContent::Range(prefix) => {
+                let (encoding, encoding_provisional) =
+                    range_encoding(&prefix, prefix.len() as u64 == entry.size);
                 return Ok(ReadOutcome::ReadOnlyRange {
+                    bom: RangeBom::detect(&prefix),
+                    encoding,
+                    encoding_provisional,
                     entry,
                     range_size: RANGE_BYTES,
                 });
+            }
+            OpenContent::Image(mime, bytes) => {
+                return Ok(ReadOutcome::Image { entry, mime, bytes });
             }
             OpenContent::Editable(bytes) => bytes,
         };
@@ -524,6 +545,220 @@ impl ProjectFiles {
         .await;
         let closed = handle.close().await;
         result.and_then(|outcome| closed.map(|()| outcome).map_err(Into::into))
+    }
+
+    /// Match byte positions within one page. The overlap belongs to the earlier page.
+    pub async fn search_range(
+        &self,
+        scope: &ProjectScope,
+        path: &str,
+        offset: u32,
+        query: &str,
+        encoding: Option<FileEncoding>,
+        expected: (u64, Option<u64>, RangeBom),
+    ) -> Result<SearchPage, ProjectFilesError> {
+        if query.is_empty() || query.len() > 1024 {
+            return Err(
+                FsError::Unsupported("Use a search term of 1 to 1024 bytes.".into()).into(),
+            );
+        }
+        let range = self
+            .read_range(scope, path, u64::from(offset), RANGE_BYTES)
+            .await?;
+        if (range.entry.size, range.entry.modified, range.bom) != expected {
+            return Err(
+                FsError::Io("The file changed. Reopen it to continue searching.".into()).into(),
+            );
+        }
+        let legacy = if encoding.is_none() || encoding == Some(FileEncoding::Windows1252) {
+            self.codec
+                .encode(query, FileEncoding::Windows1252, false)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let (needle, alignment) = match encoding {
+            None | Some(FileEncoding::Utf8) => (query.as_bytes().to_vec(), 1),
+            Some(FileEncoding::Windows1252) => (legacy.clone(), 1),
+            Some(FileEncoding::Utf16Le) => {
+                (query.encode_utf16().flat_map(u16::to_le_bytes).collect(), 2)
+            }
+            Some(FileEncoding::Utf16Be) => {
+                (query.encode_utf16().flat_map(u16::to_be_bytes).collect(), 2)
+            }
+            _ => return Err(FsError::Unsupported("Unsupported range encoding".into()).into()),
+        };
+        let length = range.bytes.len();
+        let mut bytes = range.bytes;
+        let overlap = needle
+            .len()
+            .max(legacy.len())
+            .saturating_sub(1)
+            .max(if encoding.is_none() { 3 } else { 0 });
+        if !range.eof && overlap > 0 {
+            let tail = self
+                .read_range(
+                    scope,
+                    path,
+                    u64::from(offset) + length as u64,
+                    overlap as u64,
+                )
+                .await?;
+            if tail.entry != range.entry || tail.bom != range.bom {
+                return Err(FsError::Io(
+                    "The file changed. Reopen it to continue searching.".into(),
+                )
+                .into());
+            }
+            bytes.extend(tail.bytes);
+        }
+        let matches = page_hits(&bytes, length, offset, &needle, alignment, range.bom);
+        let (windows1252_matches, invalid_utf8) = if encoding.is_none() {
+            let hits = page_hits(&bytes, length, offset, &legacy, 1, range.bom);
+            let mut start = 0;
+            // A page may begin within a scalar. Verify its leading fragment
+            // using at most three preceding bytes from the same file version.
+            if offset > 0 && bytes.first().is_some_and(|b| b & 0xc0 == 0x80) {
+                let left = offset.min(3);
+                let head = self
+                    .read_range(scope, path, u64::from(offset - left), u64::from(left))
+                    .await?;
+                if head.entry != range.entry || head.bom != range.bom {
+                    return Err(FsError::Io(
+                        "The file changed. Reopen it to continue searching.".into(),
+                    )
+                    .into());
+                }
+                if let Some(lead) = head.bytes.iter().rposition(|b| b & 0xc0 != 0x80) {
+                    let mut scalar = head.bytes[lead..].to_vec();
+                    let trailing = bytes
+                        .iter()
+                        .take(3)
+                        .take_while(|b| **b & 0xc0 == 0x80)
+                        .count();
+                    scalar.extend_from_slice(&bytes[..trailing]);
+                    if std::str::from_utf8(&scalar).is_ok() {
+                        start = trailing;
+                    }
+                }
+            }
+            let invalid = std::str::from_utf8(&bytes[start..])
+                .is_err_and(|e| start + e.valid_up_to() < length);
+            (hits, invalid)
+        } else {
+            (Vec::new(), false)
+        };
+        Ok(SearchPage {
+            matches,
+            windows1252_matches,
+            invalid_utf8,
+        })
+    }
+
+    /// Downloads one confined regular file into a new local destination. Inspect
+    /// the prefix of the bytes being copied, including oversized files whose
+    /// metadata view need not sniff their contents.
+    pub(crate) async fn download_to(
+        &self,
+        scope: &ProjectScope,
+        path: &str,
+        destination: &std::path::Path,
+        progress: &tokio::sync::watch::Sender<crate::ports::TransferProgress>,
+        cancel: &mut tokio::sync::watch::Receiver<()>,
+    ) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let fs = self.open_root(scope).await.map_err(|e| e.to_string())?;
+        let (original, resolved) = confine_existing(fs.as_ref(), &scope.root, path)
+            .await
+            .map_err(|e| e.to_string())?;
+        if [original.file_name(), resolved.file_name()]
+            .into_iter()
+            .flatten()
+            .any(|name| is_private_key(name, &[]))
+        {
+            return Err(ProjectFilesError::PrivateKey.to_string());
+        }
+        let handle = fs
+            .open_read(resolved.as_str())
+            .await
+            .map_err(|e| e.to_string())?;
+        let result = async {
+            let stat = handle.stat().await.map_err(|e| e.to_string())?;
+            if stat.entry.kind != EntryKind::File {
+                return Err("Not a regular file".to_owned());
+            }
+            if is_private_key(&stat.entry.name, &[]) {
+                return Err(ProjectFilesError::PrivateKey.to_string());
+            }
+            let total = stat.known_size.ok_or("Unknown file size")?;
+            let stage = create_download_stage(destination).await?;
+            let (file, stage) = stage.into_parts();
+            let mut output = tokio::fs::File::from_std(file);
+            let header_len = usize::try_from(total.min(512)).expect("bounded header length");
+            let mut header = Vec::with_capacity(header_len);
+            let report = |done| {
+                progress.send_replace(crate::ports::TransferProgress {
+                    done,
+                    total,
+                    resumed_from: 0,
+                })
+            };
+            let mut done = 0;
+            report(done);
+            while done < total {
+                let count = (total - done).min(RANGE_BYTES);
+                let bytes = tokio::select! {
+                    biased;
+                    _=cancel.changed()=> return Err("Transfer stopped".to_owned()),
+                    block=handle.read_at(done,count)=>block.map_err(|e|e.to_string())?,
+                };
+                if bytes.is_empty() || bytes.len() as u64 > count {
+                    return Err("Source size changed".to_owned());
+                }
+                done += bytes.len() as u64;
+                let mut remaining = bytes.as_slice();
+                if header.len() < header_len {
+                    let needed = (header_len - header.len()).min(bytes.len());
+                    header.extend_from_slice(&bytes[..needed]);
+                    if header.len() < header_len {
+                        continue;
+                    }
+                    if is_private_key(resolved.file_name().unwrap_or(""), &header) {
+                        return Err(ProjectFilesError::PrivateKey.to_string());
+                    }
+                    output.write_all(&header).await.map_err(|e| e.to_string())?;
+                    remaining = &bytes[needed..];
+                }
+                output
+                    .write_all(remaining)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                report(done);
+            }
+            let after = handle.stat().await.map_err(|e| e.to_string())?;
+            if after.known_size != Some(total) || after.entry.modified != stat.entry.modified {
+                return Err("Source changed during download".to_owned());
+            }
+            output.flush().await.map_err(|e| e.to_string())?;
+            drop(output);
+            if cancel.has_changed().unwrap_or(true) {
+                return Err("Transfer stopped".to_owned());
+            }
+            Ok(stage)
+        }
+        .await;
+        let closed = handle.close().await;
+        let stage = result?;
+        closed.map_err(|e| e.to_string())?;
+        if cancel.has_changed().unwrap_or(true) {
+            return Err("Transfer stopped".to_owned());
+        }
+        let destination = destination.to_owned();
+        tokio::task::spawn_blocking(move || stage.persist_noclobber(destination))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// Writes text to a file inside the project root via a staged file beside
@@ -901,9 +1136,23 @@ fn publish_target(stat: &FsStat) -> PublishTarget {
     }
 }
 
+async fn create_download_stage(
+    destination: &std::path::Path,
+) -> Result<tempfile::NamedTempFile, String> {
+    let parent = destination
+        .parent()
+        .ok_or("Missing destination directory")?
+        .to_owned();
+    tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(parent))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 enum OpenContent {
+    Image(&'static str, Vec<u8>),
     Metadata(MetadataReason),
-    Range,
+    Range(Vec<u8>),
     Editable(Vec<u8>),
 }
 
@@ -936,8 +1185,10 @@ async fn ensure_editable_target(
     let closed = handle.close().await;
     match classified?.1 {
         OpenContent::Metadata(MetadataReason::PrivateKey) => Err(ProjectFilesError::PrivateKey),
-        OpenContent::Metadata(MetadataReason::Binary) => Err(ProjectFilesError::BinaryFile),
-        OpenContent::Metadata(MetadataReason::TooLarge) | OpenContent::Range => {
+        OpenContent::Image(..) | OpenContent::Metadata(MetadataReason::Binary) => {
+            Err(ProjectFilesError::BinaryFile)
+        }
+        OpenContent::Metadata(MetadataReason::TooLarge) | OpenContent::Range(_) => {
             Err(ProjectFilesError::TooLargeToEdit)
         }
         OpenContent::Metadata(MetadataReason::NotRegularFile) => {
@@ -970,7 +1221,15 @@ async fn classify_open_file(
         return Ok((entry, OpenContent::Metadata(MetadataReason::PrivateKey)));
     }
     if size > MAX_READ_ONLY_BYTES {
-        return Ok((entry, OpenContent::Metadata(MetadataReason::TooLarge)));
+        // Only the private-key header can affect this metadata-only result.
+        let mut prefix = handle.read_at(0, 512).await?;
+        let reason = if is_private_key(&entry.raw_name, &prefix) {
+            MetadataReason::PrivateKey
+        } else {
+            MetadataReason::TooLarge
+        };
+        prefix.zeroize();
+        return Ok((entry, OpenContent::Metadata(reason)));
     }
 
     // One read covers the complete sniff window and, for editable files, the
@@ -990,6 +1249,37 @@ async fn classify_open_file(
     let whole = editable && bytes_read <= MAX_EDIT_BYTES;
     if whole && bytes_read != size {
         return Err(FsError::Io("file size changed during read".into()));
+    }
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    };
+    if let Some(mime) = mime {
+        if !whole {
+            let mut offset = bytes.len() as u64;
+            while offset < size {
+                let next = handle
+                    .read_at(offset, (size - offset).min(RANGE_BYTES))
+                    .await?;
+                if next.is_empty() || next.len() as u64 > size - offset {
+                    return Err(FsError::Io("Image changed during read".into()));
+                }
+                offset += next.len() as u64;
+                bytes.extend(next);
+            }
+            let after = handle.stat().await?;
+            if after.known_size != Some(size) || after.entry.modified != entry.modified {
+                return Err(FsError::Io("Image changed during read".into()));
+            }
+        }
+        return Ok((entry, OpenContent::Image(mime, bytes)));
     }
     if if whole {
         is_binary_whole(&bytes)
@@ -1013,7 +1303,82 @@ async fn classify_open_file(
             return Ok((entry, OpenContent::Metadata(MetadataReason::TooLarge)));
         }
     }
-    Ok((entry, OpenContent::Range))
+    Ok((entry, OpenContent::Range(bytes)))
+}
+
+// A late invalid UTF-8 byte determines the encoding of earlier ASCII pages too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeBom {
+    None,
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl RangeBom {
+    fn detect(bytes: &[u8]) -> Self {
+        match bytes {
+            [0xef, 0xbb, 0xbf, ..] => Self::Utf8,
+            [0xff, 0xfe, ..] => Self::Utf16Le,
+            [0xfe, 0xff, ..] => Self::Utf16Be,
+            _ => Self::None,
+        }
+    }
+}
+
+fn range_encoding(bytes: &[u8], eof: bool) -> (FileEncoding, bool) {
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        return (FileEncoding::Utf16Le, false);
+    }
+    if bytes.starts_with(&[0xfe, 0xff]) {
+        return (FileEncoding::Utf16Be, false);
+    }
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        return (FileEncoding::Utf8, false);
+    }
+    if std::str::from_utf8(bytes).is_err_and(|e| eof || e.error_len().is_some()) {
+        return (FileEncoding::Windows1252, false);
+    }
+    (FileEncoding::Utf8, !eof)
+}
+
+/// Byte offsets whose first byte belongs to this page.
+#[derive(Debug)]
+pub struct SearchPage {
+    pub matches: Vec<u32>,
+    pub windows1252_matches: Vec<u32>,
+    pub invalid_utf8: bool,
+}
+
+fn page_hits(
+    bytes: &[u8],
+    length: usize,
+    offset: u32,
+    needle: &[u8],
+    alignment: usize,
+    bom: RangeBom,
+) -> Vec<u32> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let skip = usize::try_from(offset % 2).unwrap_or(0) % alignment;
+    // Only the opening signature is absent from the editor's decoded text.
+    let signature_len: u32 = match bom {
+        RangeBom::Utf8 => 3,
+        RangeBom::Utf16Le | RangeBom::Utf16Be => 2,
+        RangeBom::None => 0,
+    };
+    let content_start = usize::try_from(signature_len.saturating_sub(offset)).unwrap_or(0);
+    bytes
+        .windows(needle.len())
+        .take(length)
+        .enumerate()
+        .skip(skip)
+        .step_by(alignment)
+        .filter(|(pos, window)| *window == needle && *pos >= content_start)
+        .filter_map(|(pos, _)| offset.checked_add(u32::try_from(pos).ok()?))
+        .take(1000)
+        .collect()
 }
 
 async fn range_open(
@@ -1025,7 +1390,12 @@ async fn range_open(
 ) -> Result<RangeOutcome, ProjectFilesError> {
     let (entry, content) = classify_open_file(handle, original, resolved).await?;
     let count = len.min(RANGE_BYTES).min(entry.size.saturating_sub(offset));
+    let bom = match &content {
+        OpenContent::Editable(data) | OpenContent::Range(data) => RangeBom::detect(data),
+        _ => RangeBom::None,
+    };
     let bytes = match content {
+        OpenContent::Image(..) => return Err(ProjectFilesError::BinaryFile),
         OpenContent::Metadata(reason) => {
             return Err(match reason {
                 MetadataReason::TooLarge => ProjectFilesError::TooLargeToRead,
@@ -1039,14 +1409,29 @@ async fn range_open(
             let count = usize::try_from(count).unwrap_or(0);
             data[start..start + count].to_vec()
         }
-        OpenContent::Range if count == 0 => Vec::new(),
-        OpenContent::Range => {
-            let bytes = handle.read_at(offset, count).await?;
+        OpenContent::Range(_) if count == 0 => Vec::new(),
+        OpenContent::Range(prefix) => {
+            if prefix.len() < 512 {
+                return Err(FsError::Io("incomplete range read".into()).into());
+            }
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(prefix.len());
+            let available =
+                (prefix.len() - start).min(usize::try_from(count).unwrap_or(usize::MAX));
+            let mut bytes = prefix[start..start + available].to_vec();
+            let remaining = count - available as u64;
+            if remaining > 0 {
+                bytes.extend(handle.read_at(offset + available as u64, remaining).await?);
+            }
             let after = handle.stat().await?;
             if after.known_size != Some(entry.size) || after.entry.modified != entry.modified {
                 return Err(FsError::Io("file changed during range read".into()).into());
             }
             let received = bytes.len() as u64;
+            if received > count {
+                return Err(FsError::Io("oversized range read".into()).into());
+            }
             if received < count
                 && after
                     .known_size
@@ -1060,6 +1445,7 @@ async fn range_open(
     let eof =
         offset.saturating_add(bytes.len() as u64) >= entry.size || (bytes.len() as u64) < count;
     Ok(RangeOutcome {
+        bom,
         entry,
         offset,
         bytes,
@@ -1183,7 +1569,8 @@ fn join_child(parent: &HostPath, child: &str) -> String {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+/// SHA-256 as lowercase hexadecimal for file content verification.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
     for byte in digest {

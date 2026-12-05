@@ -107,6 +107,13 @@ impl server::Handler for TestServer {
         if command == b"slow" {
             sleep(Duration::from_millis(600)).await;
         }
+        if command == b"pager" {
+            session.extended_data(channel, 1, b"Starting session\n".as_slice())?;
+            session.data(channel, b"native".as_slice())?;
+            session.exit_status_request(channel, 0)?;
+            session.close(channel)?;
+            return Ok(());
+        }
         session.data(channel, b"abc".as_slice())?;
         session.extended_data(
             channel,
@@ -185,12 +192,7 @@ impl Prompter for TrustTestHost {
     }
 }
 
-#[tokio::test]
-async fn permanently_stalled_opens_are_bounded_and_release_connection_leases() {
-    let fixture = Arc::new(Fixture {
-        never_reply: true,
-        ..Fixture::default()
-    });
+async fn test_connection(fixture: Arc<Fixture>) -> Arc<Connection> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let config = server_config();
@@ -221,10 +223,35 @@ async fn permanently_stalled_opens_are_bounded_and_release_connection_leases() {
         )),
     );
     let connector = RusshConnector::new(keys, None, AgentSource::None);
-    let connection = connector
+    connector
         .connect(&target, Arc::new(TrustTestHost), Arc::default(), false)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn pager_control_reads_stdout_despite_startup_diagnostics() {
+    use tauminus_app::ports::{SshConnection, TerminalEvent};
+    let connection = test_connection(Arc::new(Fixture::default())).await;
+    let mut stream = connection.open_stdout_control("pager").await.unwrap();
+    let mut bytes = Vec::new();
+    loop {
+        match stream.events.recv().await.unwrap() {
+            TerminalEvent::Output(chunk) => bytes.extend(chunk),
+            TerminalEvent::Exited { code: Some(0) } => break,
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert_eq!(bytes, b"native");
+}
+
+#[tokio::test]
+async fn permanently_stalled_opens_are_bounded_and_release_connection_leases() {
+    let fixture = Arc::new(Fixture {
+        never_reply: true,
+        ..Fixture::default()
+    });
+    let connection = test_connection(fixture.clone()).await;
 
     tokio::time::pause();
     let limit = Duration::from_secs(1);

@@ -2249,7 +2249,7 @@ fn pending_for_state(state: &State, id: u64) -> Pending {
     Pending {
         id,
         key: format!("k{id}"),
-        target: item.target.clone(),
+        target: item.target.remote().unwrap().clone(),
         tries: 1,
     }
 }

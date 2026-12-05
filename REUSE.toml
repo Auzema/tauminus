@@ -65,3 +65,16 @@ path = [
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Tauminus contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+
+[[annotations]]
+path = ["apps/desktop/src/app/pager-native/linux-*.bin"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Tauminus contributors", "2005-2020 Rich Felker, et al."]
+SPDX-License-Identifier = "GPL-3.0-or-later AND MIT"
+
+[[annotations]]
+path = ["apps/desktop/src/app/pager-native/MUSL-COPYRIGHT"]
+precedence = "override"
+SPDX-FileCopyrightText = "2005-2020 Rich Felker, et al."
+SPDX-License-Identifier = "MIT"

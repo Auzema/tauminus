@@ -32,6 +32,38 @@ const CHANNEL_CHUNK: usize = 64 * 1024;
 pub(crate) const FS_WRITE_META_HEADER: &str = "x-tauminus-fs-write";
 const MAX_WRITE_META_BYTES: usize = 16 * 1024;
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RangeBom {
+    None,
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl From<tauminus_app::project_files::RangeBom> for RangeBom {
+    fn from(value: tauminus_app::project_files::RangeBom) -> Self {
+        use tauminus_app::project_files::RangeBom as Bom;
+        match value {
+            Bom::None => Self::None,
+            Bom::Utf8 => Self::Utf8,
+            Bom::Utf16Le => Self::Utf16Le,
+            Bom::Utf16Be => Self::Utf16Be,
+        }
+    }
+}
+
+impl From<RangeBom> for tauminus_app::project_files::RangeBom {
+    fn from(value: RangeBom) -> Self {
+        match value {
+            RangeBom::None => Self::None,
+            RangeBom::Utf8 => Self::Utf8,
+            RangeBom::Utf16Le => Self::Utf16Le,
+            RangeBom::Utf16Be => Self::Utf16Be,
+        }
+    }
+}
+
 /// Strict file codec backed by `tauminus-charset`, keeping `encoding_rs`
 /// confined to that adapter crate (`deny.toml`).
 #[derive(Debug, Default, Clone, Copy)]
@@ -191,6 +223,11 @@ pub(crate) struct FsListingView {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum FsReadView {
+    Image {
+        entry: FsEntryView,
+        mime: String,
+        byte_length: f64,
+    },
     /// Editable text streamed over the raw `Channel<OutputChunk>` as UTF-8 LF bytes.
     Text {
         entry: FsEntryView,
@@ -204,7 +241,13 @@ pub(crate) enum FsReadView {
         byte_length: f64,
     },
     /// Over 10 MiB and up to 100 MiB: fetch ranges via `fs_read_range`.
-    ReadOnlyRange { entry: FsEntryView, range_size: f64 },
+    ReadOnlyRange {
+        entry: FsEntryView,
+        range_size: f64,
+        encoding: String,
+        encoding_provisional: bool,
+        bom: RangeBom,
+    },
     /// Over 100 MiB, binary, private key, or non-regular file: metadata only.
     MetadataOnly {
         entry: FsEntryView,
@@ -215,6 +258,7 @@ pub(crate) enum FsReadView {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FsRangeView {
+    pub(crate) bom: RangeBom,
     pub(crate) entry: FsEntryView,
     pub(crate) offset: f64,
     pub(crate) length: f64,
@@ -323,6 +367,14 @@ pub(crate) async fn read_in_scope(
 ) -> Result<FsReadView, CommandError> {
     let forced = parse_encoding(encoding)?;
     match files.read(scope, path, forced).await.map_err(fs_error)? {
+        ReadOutcome::Image { entry, mime, bytes } => {
+            stream_bytes(on_data, &bytes)?;
+            Ok(FsReadView::Image {
+                entry: entry.into(),
+                mime: mime.to_owned(),
+                byte_length: as_number(bytes.len() as u64),
+            })
+        }
         ReadOutcome::Text {
             entry,
             bytes,
@@ -344,7 +396,16 @@ pub(crate) async fn read_in_scope(
                 byte_length,
             })
         }
-        ReadOutcome::ReadOnlyRange { entry, range_size } => Ok(FsReadView::ReadOnlyRange {
+        ReadOutcome::ReadOnlyRange {
+            entry,
+            range_size,
+            encoding,
+            encoding_provisional,
+            bom,
+        } => Ok(FsReadView::ReadOnlyRange {
+            bom: bom.into(),
+            encoding_provisional,
+            encoding: encoding.label().to_owned(),
             entry: entry.into(),
             range_size: as_number(range_size),
         }),
@@ -390,6 +451,7 @@ pub(crate) async fn range_in_scope(
     let offset_u64 = parse_u64(offset, "offset")?;
     let len_u64 = parse_u64(length, "length")?;
     let RangeOutcome {
+        bom,
         entry,
         offset,
         bytes,
@@ -401,6 +463,7 @@ pub(crate) async fn range_in_scope(
     let length = bytes.len() as u64;
     stream_bytes(on_data, &bytes)?;
     Ok(FsRangeView {
+        bom: bom.into(),
         entry: entry.into(),
         offset: as_number(offset),
         length: as_number(length),
@@ -589,7 +652,7 @@ fn parse_encoding(label: Option<&str>) -> Result<Option<FileEncoding>, CommandEr
     clippy::cast_sign_loss,
     reason = "range-checked non-negative finite integer before cast"
 )]
-fn parse_u64(value: f64, field: &str) -> Result<u64, CommandError> {
+pub(crate) fn parse_u64(value: f64, field: &str) -> Result<u64, CommandError> {
     if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > 9_007_199_254_740_991.0
     {
         return Err(CommandError::new(

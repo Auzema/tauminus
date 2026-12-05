@@ -20,6 +20,8 @@ export interface Seed {
   groups: readonly (GroupInput & { id: string })[];
   hosts: readonly (HostInput & { id: string })[];
   projects: readonly SeedProject[];
+  /** Existing file bytes in the root of a project, for Inspector scenarios. */
+  files?: readonly { project: string; name: string; bytes: readonly number[] }[];
   /** Existing folders not already registered as projects; tests still add them through the UI. */
   folders?: readonly { host: string | null; path: string }[];
   /** This computer's home folder; it writes Windows paths. */

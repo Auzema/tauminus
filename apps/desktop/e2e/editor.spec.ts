@@ -95,3 +95,71 @@ test("unsaved text survives Host tools and a switch to another project", async (
   await ask.getByRole("button", { name: "Discard" }).click();
   await expect(editor(page, "draft.txt")).toHaveCount(0);
 });
+
+test("renders edited Markdown beside its source without loading remote images or raw HTML", async ({
+  page,
+}) => {
+  const imageURL = "https://preview.example.invalid/readme.png";
+  let imageRequests = 0;
+  await page.route(imageURL, async (route) => {
+    imageRequests++;
+    await route.abort();
+  });
+  await page.goto("/");
+  await newFile(page, "README.md");
+  await row(page, "README.md").click();
+  const source = text(page, "README.md");
+  await expect(source).toBeFocused();
+  const markdown = [
+    "# Release notes",
+    "",
+    "Review **the draft**.",
+    "",
+    '<script type="text/plain">unused markup</script>',
+    "",
+    `![external diagram](${imageURL})`,
+  ].join("\n");
+  await page.keyboard.insertText(markdown);
+  const preview = editor(page, "README.md").getByLabel("Markdown preview");
+  await expect(preview.getByRole("heading", { name: "Release notes" })).toBeVisible();
+  await expect(preview.locator("strong")).toHaveText("the draft");
+  await expect(source).toContainText(imageURL);
+  await expect(preview.locator("script, img")).toHaveCount(0);
+  await expect(preview).not.toContainText("unused markup");
+  expect(imageRequests).toBe(0);
+});
+
+test("opens a PNG from project bytes without requesting an image over HTTP", async ({ page }) => {
+  const name = "pixel.png";
+  const bytes = Array.from(
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/S64AAAAASUVORK5CYII=",
+      "base64",
+    ),
+  );
+  await page.addInitScript(
+    (seed: Seed) => {
+      window.tauminusSeed = seed;
+    },
+    { groups: [], hosts: [], projects: [], files: [{ project: "home", name, bytes }] },
+  );
+  await page.goto("/");
+  const file = row(page, name);
+  await expect(file).toBeVisible();
+  const imageRequests: string[] = [];
+  page.on("request", (request) => {
+    if (request.resourceType() === "image" && /^https?:/u.test(request.url())) {
+      imageRequests.push(request.url());
+    }
+  });
+  await file.click();
+  const image = editor(page, name).getByRole("img", { name });
+  await expect(image).toHaveAttribute("src", /^blob:/u);
+  expect(
+    await image.evaluate(async (element: HTMLImageElement) => {
+      await element.decode();
+      return [element.naturalWidth, element.naturalHeight];
+    }),
+  ).toEqual([1, 1]);
+  expect(imageRequests).toEqual([]);
+});

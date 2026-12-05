@@ -12,9 +12,11 @@ import { Button, IconButton } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { ArrowLeft, ChevronRight, Close, Reveal, Warning } from "@/design/icons.tsx";
 import { Pill, type PillTone } from "@/design/Pill.tsx";
+import { SessionCommandError } from "@/ipc/sessions.ts";
 import { displayChord } from "@/features/keymap/keymap.ts";
 
 import type { EditorDoc, EditorSnapshot, EditorStore, Navigator } from "./editor-store.ts";
+import { RangeControls } from "./RangeControls.tsx";
 import { indentLabel } from "./languages.ts";
 import "./editor.css";
 
@@ -90,13 +92,14 @@ function DocumentView({
   navigator: Navigator | undefined;
 }) {
   const body = useRef<HTMLDivElement>(null);
+  const preview = useRef<HTMLElement>(null);
   const [caret, setCaret] = useState({ line: 1, column: 1 });
   const ready = doc.body.kind === "text";
   const { projectId, path } = doc;
   useEffect(() => {
     const parent = body.current;
     if (!ready || !parent) return undefined;
-    return store.attach(projectId, parent, setCaret);
+    return store.attach(projectId, parent, setCaret, preview.current ?? undefined);
   }, [store, projectId, ready]);
 
   // Closing returns to the session the user was in.
@@ -120,6 +123,24 @@ function DocumentView({
   const editable = text !== undefined && text.readOnly === undefined;
   const chord = displayChord(shell.platform === "mac" ? "meta+s" : "ctrl+s", shell.platform);
   const next = asking?.next;
+  const actions = store.metadataActions(doc);
+  const [actionError, setActionError] = useState("");
+  const [preparingPager, setPreparingPager] = useState(false);
+  const openInTerminal = async () => {
+    if (preparingPager) return;
+    setPreparingPager(true);
+    setActionError("");
+    try {
+      await actions.openInTerminal?.();
+    } catch (error) {
+      if (!(error instanceof SessionCommandError && error.code === "cancelled"))
+        setActionError(
+          error instanceof Error ? error.message : "Could not open the file in a terminal.",
+        );
+    } finally {
+      setPreparingPager(false);
+    }
+  };
 
   return (
     <section className="tm-editor" aria-label={`Editor: ${plain(path)}`}>
@@ -212,9 +233,65 @@ function DocumentView({
         <div className="tm-editor-empty">
           <strong>{name}</strong>
           <p>{doc.body.reason}</p>
+          {doc.body.entry && (
+            <dl>
+              <dt>Size</dt>
+              <dd>{doc.body.entry.size?.toLocaleString() ?? "Unknown"} bytes</dd>
+              <dt>Type</dt>
+              <dd>{doc.body.metadata === "binary" ? "Binary file" : doc.body.entry.kind}</dd>
+              <dt>Modified</dt>
+              <dd>
+                {doc.body.entry.modified == null
+                  ? "Unknown"
+                  : new Date(doc.body.entry.modified * 1000).toLocaleString()}
+              </dd>
+            </dl>
+          )}
+          {actions.download && (
+            <Button
+              onClick={() =>
+                void actions
+                  .download?.()
+                  .catch((e: unknown) =>
+                    setActionError(e instanceof Error ? e.message : "Download failed."),
+                  )
+              }
+            >
+              Download
+            </Button>
+          )}
+          {actions.openInTerminal && (
+            <Button
+              busy={preparingPager}
+              disabled={preparingPager}
+              onClick={() => void openInTerminal()}
+            >
+              Open in terminal
+            </Button>
+          )}
+          {actionError && <span role="alert">{actionError}</span>}
         </div>
       )}
-      {text && <div ref={body} className="tm-editor-text" />}
+      {doc.body.kind === "image" && <ImagePreview blob={doc.body.blob} name={name} />}
+      {text?.rangeSize && (
+        <RangeControls
+          offset={text.rangeOffset ?? 0}
+          displayedFrom={text.displayedFrom ?? 0}
+          displayedTo={text.displayedTo ?? 0}
+          size={text.rangeSize}
+          source={body}
+          projectId={projectId}
+          store={store}
+        />
+      )}
+      {text && (
+        <div className="tm-editor-columns">
+          <div ref={body} className="tm-editor-text" />
+          {doc.path.match(/\.(md|markdown)$/iu) && !text.rangeSize && (
+            <article className="tm-editor-preview" aria-label="Markdown preview" ref={preview} />
+          )}
+        </div>
+      )}
       {text && (
         <footer className="tm-editor-status" aria-label="Editor status">
           <span>{doc.language.label}</span>
@@ -257,5 +334,19 @@ function DocumentView({
         </Dialog>
       )}
     </section>
+  );
+}
+
+function ImagePreview({ blob, name }: { blob: Blob; name: string }) {
+  const image = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(blob);
+    if (image.current) image.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [blob]);
+  return (
+    <div className="tm-editor-image">
+      <img ref={image} alt={name} />
+    </div>
   );
 }

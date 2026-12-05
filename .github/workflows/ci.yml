@@ -131,6 +131,17 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test -p tauminus-guard --locked --test cross_user -- --ignored
 
+      - name: Page a fixture with BusyBox and the bundled Linux reader
+        if: runner.os == 'Linux'
+        run: |
+          sh ci/busybox-pager.sh
+          sudo sh ci/busybox-pager-symlink.sh
+          sudo unshare --mount --propagation private sh -ec '
+            mount -t tmpfs -o mode=1777 tmpfs /tmp
+            mount -t tmpfs -o mode=1777,noexec tmpfs /var/tmp
+            sudo -u "#$SUDO_UID" sh ci/busybox-pager.sh --noexec-home
+          '
+
       # The helper copied to hosts: static musl binaries on Linux, macOS
       # binaries that load only libSystem, each under 3 MiB (ADR 0045).
       - name: Guard helper binaries

@@ -35,6 +35,7 @@ pub(crate) fn spawn(
     channel: Channel<Msg>,
     connection: Arc<Connection>,
     encoding: Encoding,
+    include_extended_data: bool,
 ) -> TerminalStream {
     let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
     let (input_tx, input_rx) = mpsc::channel(INPUT_QUEUE);
@@ -46,6 +47,7 @@ pub(crate) fn spawn(
         events_tx,
         Arc::clone(&close),
         encoding,
+        include_extended_data,
     ));
     TerminalStream {
         input: input_tx,
@@ -78,6 +80,7 @@ async fn run(
     events: mpsc::Sender<TerminalEvent>,
     close: Arc<Notify>,
     encoding: Encoding,
+    include_extended_data: bool,
 ) {
     let (mut reader, writer) = channel.split();
     let writer = Arc::new(writer);
@@ -106,6 +109,7 @@ async fn run(
             message = reader.wait() => message,
         };
         match message {
+            Some(ChannelMsg::ExtendedData { .. }) if !include_extended_data => {}
             Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                 tokio::select! {
                     biased;

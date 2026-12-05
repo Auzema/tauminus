@@ -74,6 +74,7 @@ export function fixture() {
     },
     readRange: async () => ({
       entry: entry("large"),
+      bom: "none",
       offset: 0,
       length: 0,
       eof: true,

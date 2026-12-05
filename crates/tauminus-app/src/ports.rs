@@ -546,6 +546,19 @@ pub trait SshConnection: Send + Sync + 'static {
         command: &'a str,
     ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>>;
 
+    /// Opens a machine-readable command channel. Drains SSH extended data without
+    /// mixing server diagnostics into stdout.
+    fn open_stdout_control<'a>(
+        &'a self,
+        _command: &'a str,
+    ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+        Box::pin(async {
+            Err(ConnectError::Protocol(
+                "stdout-only SSH channels unavailable".into(),
+            ))
+        })
+    }
+
     /// Opens a session channel and runs nothing on it. The caller then
     /// queues a command with [`ControlChannel::exec`] or ends the channel with [`ControlChannel::close`]: the
     /// split lets a caller that gave up while the server was confirming the

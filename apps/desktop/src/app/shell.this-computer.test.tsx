@@ -14,6 +14,7 @@ import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 
+import { filePagerCommand } from "./file-pager.ts";
 import { AppShell } from "./shell.ts";
 
 /** This computer's home folder, declared to exist. */
@@ -105,6 +106,35 @@ describe("This computer and the Home project", () => {
     await show(app);
     await vi.waitFor(() => expect(local.getStatus().kind).toBe("running"));
   });
+
+  it.each([false, true])(
+    "sends the file pager only while its original project pane remains selected (switch=%s)",
+    async (switched) => {
+      const projects = fakeProjects({
+        home: "/home/me",
+        folders: [HOME_FOLDER, { host: null, path: "/work/api" }],
+      });
+      const { added } = await projects.add({ path: "/work/api", name: "api" });
+      const app = shell(fakeHosts(), projects);
+      await app.projects?.load();
+      expect(app.openFileInTerminal(added, "odd ' name.log").ok).toBe(true);
+      const pane = app.activeController()!;
+      expect(pane.spec).toMatchObject({ kind: "local", project: added.id });
+      const typed = vi.spyOn(pane, "type");
+      const tab = app.workspace.activeTab!;
+      if (switched) app.workspace.newTab(HOME_TERMINAL);
+      await render(
+        <div style={{ width: 1000, height: 600 }}>
+          <PaneTree workspace={app.workspace} tab={tab} broadcast={app.broadcast} />
+        </div>,
+      );
+      await vi.waitFor(() => expect(pane.status.kind).toBe("running"));
+      const pager = (await filePagerCommand(added.path, "odd ' name.log")) + "\r";
+      await vi.waitFor(() =>
+        expect(typed.mock.calls.map(([text]) => text)).toEqual(switched ? [] : [pager]),
+      );
+    },
+  );
 
   it("Ctrl+Shift+T in a local project opens in that folder; in an SSH project it opens in Home", async () => {
     const projects = fakeProjects({

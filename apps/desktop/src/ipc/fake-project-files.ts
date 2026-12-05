@@ -141,6 +141,15 @@ function entryView(path: string, node: FakeNode): FsEntryView {
 export class FakeProjectFilesClient implements ProjectFilesClient {
   private readonly trees = new Map<string, Map<string, FakeNode>>();
 
+  constructor(files: readonly { project: string; name: string; bytes: readonly number[] }[] = []) {
+    for (const file of files) {
+      this.tree(file.project).set(normalize(file.name), {
+        kind: "file",
+        bytes: Uint8Array.from(file.bytes),
+      });
+    }
+  }
+
   private tree(projectId: string): Map<string, FakeNode> {
     let t = this.trees.get(projectId);
     if (!t) {
@@ -182,9 +191,28 @@ export class FakeProjectFilesClient implements ProjectFilesClient {
     if (!node) throw new SessionCommandError({ code: "not_found", message: `not found: ${path}` });
     const entry = entryView(key, node);
     const reason = metadataReason(entry.rawName, node);
+    if (
+      reason === "binary" &&
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, i) => node.bytes[i] === byte)
+    ) {
+      return {
+        kind: "image",
+        entry,
+        mime: "image/png",
+        bytes: node.bytes.slice(),
+        byteLength: node.bytes.length,
+      };
+    }
     if (reason) return { kind: "metadataOnly", entry, reason };
     if (entry.sizeClass === "readOnlyRange") {
-      return { kind: "readOnlyRange", entry, rangeSize: RANGE_BYTES };
+      return {
+        kind: "readOnlyRange",
+        encoding: "utf-8",
+        encodingProvisional: true,
+        bom: "none",
+        entry,
+        rangeSize: RANGE_BYTES,
+      };
     }
     return {
       kind: "text",
@@ -224,6 +252,7 @@ export class FakeProjectFilesClient implements ProjectFilesClient {
       entry,
       offset,
       length: slice.byteLength,
+      bom: "none",
       eof: offset + slice.byteLength >= node.bytes.byteLength,
       bytes: slice,
     };

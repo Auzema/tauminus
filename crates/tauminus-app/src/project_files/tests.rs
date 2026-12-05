@@ -18,6 +18,8 @@ use crate::project_files::{
     ReadOutcome, WriteOptions,
 };
 
+use super::BINARY_WINDOW;
+
 struct TestCodec;
 
 impl FileCodec for TestCodec {
@@ -34,7 +36,13 @@ impl FileCodec for TestCodec {
         })
     }
 
-    fn encode(&self, text: &str, _encoding: FileEncoding, _bom: bool) -> Result<Vec<u8>, String> {
+    fn encode(&self, text: &str, encoding: FileEncoding, _bom: bool) -> Result<Vec<u8>, String> {
+        if encoding == FileEncoding::Windows1252 {
+            return text
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)).map_err(|e| e.to_string()))
+                .collect();
+        }
         Ok(text.as_bytes().to_vec())
     }
 }
@@ -48,6 +56,11 @@ enum ModeOnRead {
 
 #[derive(Default)]
 struct FakeFsState {
+    handle_mtime: Option<u64>,
+    opened_name: Option<String>,
+    max_read_len: Option<usize>,
+    read_requests: Arc<Mutex<Vec<(u64, u64)>>>,
+    close_error: Option<&'static str>,
     entries: HashMap<String, (EntryKind, Vec<u8>, Option<u32>)>,
     /// Optional simulated reported size (for the 100 MiB boundary test
     /// without allocating 100 MiB in RAM).
@@ -109,7 +122,10 @@ struct FakeFs {
 
 impl FakeFs {
     fn new() -> (Arc<Self>, Arc<Mutex<FakeFsState>>) {
-        let state = Arc::new(Mutex::new(FakeFsState::default()));
+        let state = Arc::new(Mutex::new(FakeFsState {
+            handle_mtime: Some(1_700_000_000),
+            ..FakeFsState::default()
+        }));
         (
             Arc::new(Self {
                 state: Arc::clone(&state),
@@ -303,9 +319,16 @@ impl ProjectFs for FakeFs {
                 .unwrap()
                 .ops
                 .push(format!("open_read:{path}"));
-            let stat = self.stat(path).await?;
+            let mut stat = self.stat(path).await?;
             let state = self.state.lock().unwrap();
+            stat.entry.modified = state.handle_mtime;
+            if let Some(name) = &state.opened_name {
+                stat.entry.name.clone_from(name);
+            }
             Ok(Box::new(FakeRead {
+                max_read_len: state.max_read_len,
+                read_requests: Arc::clone(&state.read_requests),
+                close_error: state.close_error,
                 stat: Mutex::new(stat),
                 data: state.entries[path].1.clone(),
                 modified_on_range_read: state.modified_on_range_read,
@@ -524,6 +547,9 @@ impl ProjectStage for FakeStage {
 }
 
 struct FakeRead {
+    max_read_len: Option<usize>,
+    read_requests: Arc<Mutex<Vec<(u64, u64)>>>,
+    close_error: Option<&'static str>,
     stat: Mutex<FsStat>,
     data: Vec<u8>,
     modified_on_range_read: Option<u64>,
@@ -532,12 +558,23 @@ struct FakeRead {
 }
 
 impl ProjectReadHandle for FakeRead {
+    fn close(self: Box<Self>) -> BoxFuture<'static, Result<(), FsError>> {
+        Box::pin(async move {
+            if let Some(message) = self.close_error {
+                Err(FsError::Io(message.into()))
+            } else {
+                Ok(())
+            }
+        })
+    }
+
     fn stat(&self) -> BoxFuture<'_, Result<FsStat, FsError>> {
         Box::pin(async { Ok(self.stat.lock().unwrap().clone()) })
     }
 
     fn read_at(&self, offset: u64, len: u64) -> BoxFuture<'_, Result<Vec<u8>, FsError>> {
         Box::pin(async move {
+            self.read_requests.lock().unwrap().push((offset, len));
             if let ModeOnRead::Set(mode) = self.mode_on_read {
                 self.stat.lock().unwrap().entry.mode = mode;
             }
@@ -553,7 +590,11 @@ impl ProjectReadHandle for FakeRead {
                 .unwrap_or(self.data.len())
                 .min(self.data.len());
             let end = start
-                .saturating_add(usize::try_from(len).unwrap_or(usize::MAX))
+                .saturating_add(
+                    usize::try_from(len)
+                        .unwrap_or(usize::MAX)
+                        .min(self.max_read_len.unwrap_or(usize::MAX)),
+                )
                 .min(self.data.len());
             Ok(self.data[start..end].to_vec())
         })
@@ -1282,6 +1323,62 @@ async fn range_read_refuses_an_incomplete_reply_with_unchanged_size() {
 }
 
 #[tokio::test]
+async fn range_reuses_the_classified_prefix_across_its_boundary() {
+    let (pf, state) = disconnecting_project_files();
+    let requests = {
+        let mut state = state.lock().unwrap();
+        let path = "/srv/project/target.txt";
+        let mut data = vec![b'x'; BINARY_WINDOW];
+        data.extend_from_slice(b"tail");
+        state.entries.get_mut(path).unwrap().1 = data;
+        state.reported_size.insert(path.into(), MAX_EDIT_BYTES + 1);
+        Arc::clone(&state.read_requests)
+    };
+    let start = BINARY_WINDOW as u64 - 2;
+    assert_eq!(
+        pf.read_range(&scope(), "target.txt", start, 6)
+            .await
+            .unwrap()
+            .bytes,
+        b"xxtail"
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [(0, BINARY_WINDOW as u64), (BINARY_WINDOW as u64, 4)]
+    );
+}
+
+#[tokio::test]
+async fn download_checks_the_name_reported_by_the_open_handle() {
+    let (pf, state) = disconnecting_project_files();
+    state.lock().unwrap().opened_name = Some("identity".into());
+    let dir = tempfile::tempdir().unwrap();
+    let (progress, _) = tokio::sync::watch::channel(crate::ports::TransferProgress::default());
+    let (_stop, mut cancel) = tokio::sync::watch::channel(());
+    let err = pf
+        .download_to(
+            &scope(),
+            "target.txt",
+            &dir.path().join("copy"),
+            &progress,
+            &mut cancel,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err, ProjectFilesError::PrivateKey.to_string());
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .read_requests
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn range_read_refuses_a_file_that_changed_during_the_read() {
     let (pf, state) = disconnecting_project_files();
     {
@@ -1289,10 +1386,11 @@ async fn range_read_refuses_a_file_that_changed_during_the_read() {
         state
             .reported_size
             .insert("/srv/project/target.txt".into(), MAX_EDIT_BYTES + 1);
+        state.entries.get_mut("/srv/project/target.txt").unwrap().1 = vec![b'x'; BINARY_WINDOW + 8];
         state.modified_on_range_read = Some(1_700_000_001);
     }
     assert!(matches!(
-        pf.read_range(&scope(), "target.txt", 1, 2).await,
+        pf.read_range(&scope(), "target.txt", BINARY_WINDOW as u64, 2).await,
         Err(ProjectFilesError::Fs(FsError::Io(message))) if message == "file changed during range read"
     ));
 }
@@ -1458,6 +1556,494 @@ async fn listing_distinguishes_kinds_and_sanitizes_host_names() {
             .iter()
             .any(|e| e.kind == EntryKind::NoAccess)
     );
+}
+
+#[tokio::test]
+async fn oversized_neutral_names_read_only_the_private_key_prefix() {
+    let (fs, state) = FakeFs::new();
+    let requests = Arc::clone(&state.lock().unwrap().read_requests);
+    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    for (path, header, reason) in [
+        (
+            "report.bin",
+            "-----BEGIN TEST PRIVATE KEY-----",
+            MetadataReason::PrivateKey,
+        ),
+        ("log.bin", "ordinary log", MetadataReason::TooLarge),
+    ] {
+        {
+            let mut s = state.lock().unwrap();
+            s.entries
+                .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+            let full = format!("/srv/project/{path}");
+            let mut data = vec![b'x'; 4096];
+            data[..header.len()].copy_from_slice(header.as_bytes());
+            data[header.len()] = b'\n';
+            s.entries
+                .insert(full.clone(), (EntryKind::File, data, Some(0o600)));
+            s.reported_size.insert(full, MAX_READ_ONLY_BYTES + 1);
+        }
+        requests.lock().unwrap().clear();
+        assert!(
+            matches!(files.read(&scope(),path,None).await.unwrap(),ReadOutcome::MetadataOnly{reason:actual,..} if actual==reason)
+        );
+        assert_eq!(*requests.lock().unwrap(), [(0, 512)]);
+    }
+}
+
+#[tokio::test]
+async fn range_detects_late_windows1252_and_searches_byte_offsets() {
+    let (fs, state) = FakeFs::new();
+    let len = 50 * 1024 * 1024;
+    let hit = len - 4;
+    let mut bytes = vec![b'a'; len];
+    bytes[hit..].copy_from_slice(b"caf\xe9");
+    {
+        let mut state = state.lock().unwrap();
+        state
+            .entries
+            .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+        state
+            .entries
+            .insert("/srv/project/log".into(), (EntryKind::File, bytes, None));
+    }
+    let requests = Arc::clone(&state.lock().unwrap().read_requests);
+    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    assert!(matches!(
+        files.read(&scope(), "log", None).await.unwrap(),
+        ReadOutcome::ReadOnlyRange {
+            encoding: FileEncoding::Utf8,
+            encoding_provisional: true,
+            ..
+        }
+    ));
+    assert_eq!(*requests.lock().unwrap(), [(0, BINARY_WINDOW as u64)]);
+    let last_page = u64::try_from(len).unwrap() - super::RANGE_BYTES;
+    files
+        .read_range(&scope(), "log", last_page, super::RANGE_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(
+        requests.lock().unwrap().last(),
+        Some(&(last_page, super::RANGE_BYTES))
+    );
+    let page = files
+        .search_range(
+            &scope(),
+            "log",
+            u32::try_from(len - 1024 * 1024).unwrap(),
+            "caf\u{e9}",
+            None,
+            (len as u64, Some(1_700_000_000), super::RangeBom::None),
+        )
+        .await
+        .unwrap();
+    assert!(page.invalid_utf8);
+    assert_eq!(page.matches, [] as [u32; 0]);
+    assert_eq!(page.windows1252_matches, [u32::try_from(hit).unwrap()]);
+}
+
+#[tokio::test]
+async fn range_search_refuses_stale_size_or_timestamp_including_missing_timestamp() {
+    let (files, state) = disconnecting_project_files();
+    let size = state.lock().unwrap().entries["/srv/project/target.txt"]
+        .1
+        .len() as u64;
+    for expected in [
+        (size + 1, Some(1_700_000_000)),
+        (size, None),
+        (size, Some(1_700_000_001)),
+    ] {
+        let error = files
+            .search_range(
+                &scope(),
+                "target.txt",
+                0,
+                "text",
+                Some(FileEncoding::Utf8),
+                (expected.0, expected.1, super::RangeBom::None),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Reopen"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn range_search_rejects_changed_bom_at_a_nonzero_offset_until_reopened() {
+    let (files, state) = disconnecting_project_files();
+    let path = "/srv/project/target.txt";
+    let size = usize::try_from(MAX_EDIT_BYTES + 1).unwrap();
+    state.lock().unwrap().entries.get_mut(path).unwrap().1 = vec![b'a'; size];
+    for mtime in [None, Some(1_700_000_000)] {
+        state.lock().unwrap().handle_mtime = mtime;
+        let mut previous = super::RangeBom::None;
+        let hit = 3 * 1024 * 1024;
+        let mut previous_encoding = None;
+        for (prefix, bom, encoded) in [
+            (
+                b"\xef\xbb\xbf".as_slice(),
+                super::RangeBom::Utf8,
+                b"Q!".as_slice(),
+            ),
+            (b"\xff\xfe", super::RangeBom::Utf16Le, b"Q\0!\0"),
+            (b"\xfe\xff", super::RangeBom::Utf16Be, b"\0Q\0!"),
+            (b"abc", super::RangeBom::None, b"Q!"),
+        ] {
+            {
+                let mut state = state.lock().unwrap();
+                let data = &mut state.entries.get_mut(path).unwrap().1;
+                data[..3].fill(b'a');
+                data[..prefix.len()].copy_from_slice(prefix);
+                data[hit..hit + 4].fill(b'a');
+                data[hit..hit + encoded.len()].copy_from_slice(encoded);
+            }
+            let offset = u32::try_from(hit).unwrap();
+            let version = (size as u64, mtime, previous);
+            assert!(
+                files
+                    .search_range(
+                        &scope(),
+                        "target.txt",
+                        offset,
+                        "Q!",
+                        previous_encoding,
+                        version
+                    )
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Reopen")
+            );
+            let ReadOutcome::ReadOnlyRange {
+                bom: opened,
+                encoding,
+                encoding_provisional,
+                ..
+            } = files.read(&scope(), "target.txt", None).await.unwrap()
+            else {
+                panic!("expected range")
+            };
+            assert_eq!(opened, bom);
+            let search_encoding = (!encoding_provisional).then_some(encoding);
+            let hits = files
+                .search_range(
+                    &scope(),
+                    "target.txt",
+                    offset,
+                    "Q!",
+                    search_encoding,
+                    (version.0, version.1, opened),
+                )
+                .await
+                .unwrap();
+            assert_eq!(hits.matches, [offset]);
+            previous = bom;
+            previous_encoding = search_encoding;
+        }
+    }
+}
+
+#[tokio::test]
+async fn search_ignores_only_the_initial_byte_order_mark() {
+    use super::RangeBom;
+    let (files, state) = disconnecting_project_files();
+    for (mark, bom, encoding) in [
+        (
+            b"\xef\xbb\xbf".as_slice(),
+            RangeBom::Utf8,
+            FileEncoding::Utf8,
+        ),
+        (b"\xff\xfe", RangeBom::Utf16Le, FileEncoding::Utf16Le),
+        (b"\xfe\xff", RangeBom::Utf16Be, FileEncoding::Utf16Be),
+    ] {
+        let bytes = mark.repeat(3);
+        state
+            .lock()
+            .unwrap()
+            .entries
+            .get_mut("/srv/project/target.txt")
+            .unwrap()
+            .1
+            .clone_from(&bytes);
+        let version = (bytes.len() as u64, Some(1_700_000_000), bom);
+        let width = u32::try_from(mark.len()).unwrap();
+        for offset in [0, width] {
+            let hits = files
+                .search_range(
+                    &scope(),
+                    "target.txt",
+                    offset,
+                    "\u{feff}",
+                    Some(encoding),
+                    version,
+                )
+                .await
+                .unwrap();
+            assert_eq!(hits.matches, [width, width * 2]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ranged_search_reports_utf16_byte_offsets_across_page_boundaries() {
+    use super::RANGE_BYTES;
+    let query = "caf\u{e9}\u{1f642}";
+    for little in [true, false] {
+        let (fs, state) = FakeFs::new();
+        let mut bytes = vec![b' '; usize::try_from(MAX_EDIT_BYTES + 2).unwrap()];
+        bytes[..2].copy_from_slice(if little { &[0xff, 0xfe] } else { &[0xfe, 0xff] });
+        let encoded: Vec<u8> = query
+            .encode_utf16()
+            .flat_map(|c| {
+                if little {
+                    c.to_le_bytes()
+                } else {
+                    c.to_be_bytes()
+                }
+            })
+            .collect();
+        let hit = usize::try_from(RANGE_BYTES).unwrap() - 4;
+        bytes[hit..hit + encoded.len()].copy_from_slice(&encoded);
+        {
+            let mut s = state.lock().unwrap();
+            s.entries
+                .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+            s.entries.insert(
+                "/srv/project/log".into(),
+                (EntryKind::File, bytes, Some(0o644)),
+            );
+        }
+        let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+        assert_eq!(
+            files
+                .search_range(
+                    &scope(),
+                    "log",
+                    0,
+                    query,
+                    Some(if little {
+                        FileEncoding::Utf16Le
+                    } else {
+                        FileEncoding::Utf16Be
+                    }),
+                    (
+                        MAX_EDIT_BYTES + 2,
+                        Some(1_700_000_000),
+                        if little {
+                            super::RangeBom::Utf16Le
+                        } else {
+                            super::RangeBom::Utf16Be
+                        }
+                    )
+                )
+                .await
+                .unwrap()
+                .matches,
+            vec![u32::try_from(hit).unwrap()]
+        );
+        assert_eq!(
+            files
+                .search_range(
+                    &scope(),
+                    "log",
+                    u32::try_from(RANGE_BYTES).unwrap(),
+                    query,
+                    Some(if little {
+                        FileEncoding::Utf16Le
+                    } else {
+                        FileEncoding::Utf16Be
+                    }),
+                    (
+                        MAX_EDIT_BYTES + 2,
+                        Some(1_700_000_000),
+                        if little {
+                            super::RangeBom::Utf16Le
+                        } else {
+                            super::RangeBom::Utf16Be
+                        }
+                    )
+                )
+                .await
+                .unwrap()
+                .matches,
+            Vec::<u32>::new()
+        );
+    }
+}
+
+#[tokio::test]
+async fn project_download_classifies_the_copied_prefix_across_short_reads() {
+    let (fs, state) = FakeFs::new();
+    let bytes = vec![b'x'; 517];
+    let requests = {
+        let mut s = state.lock().unwrap();
+        s.max_read_len = Some(7);
+        s.entries
+            .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+        for (name, data) in [
+            ("notes", bytes.clone()),
+            (
+                "sample",
+                b"-----BEGIN PRIVATE KEY-----\nsynthetic marker only".to_vec(),
+            ),
+        ] {
+            s.entries.insert(
+                format!("/srv/project/{name}"),
+                (EntryKind::File, data, None),
+            );
+        }
+        Arc::clone(&s.read_requests)
+    };
+    let files = ProjectFiles::new(Arc::new(FakeHostFs(fs)), Arc::new(TestCodec));
+    let dir = tempfile::tempdir().unwrap();
+    let (progress, _) = tokio::sync::watch::channel(crate::ports::TransferProgress::default());
+    let (_stop, mut cancel) = tokio::sync::watch::channel(());
+    let destination = dir.path().join("notes");
+    files
+        .download_to(&scope(), "notes", &destination, &progress, &mut cancel)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+    let offsets: Vec<_> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|&(offset, _)| offset)
+        .collect();
+    assert_eq!(offsets, (0..517).step_by(7).collect::<Vec<_>>());
+    for size in [0, 511, 512, 513] {
+        let expected = bytes[..size].to_vec();
+        state
+            .lock()
+            .unwrap()
+            .entries
+            .get_mut("/srv/project/notes")
+            .unwrap()
+            .1
+            .clone_from(&expected);
+        std::fs::remove_file(&destination).unwrap();
+        files
+            .download_to(&scope(), "notes", &destination, &progress, &mut cancel)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), expected);
+    }
+    let err = files
+        .download_to(
+            &scope(),
+            "sample",
+            &dir.path().join("sample"),
+            &progress,
+            &mut cancel,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err, ProjectFilesError::PrivateKey.to_string());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn project_downloads_use_the_transfer_queue_and_confined_handle() {
+    use crate::{Connections, Files, TransferStatus};
+    let (fs, state) = FakeFs::new();
+    let bytes = b"\x89PNG\r\n\x1a\n\0raster";
+    {
+        let mut s = state.lock().unwrap();
+        s.entries
+            .insert("/srv/project".into(), (EntryKind::Dir, Vec::new(), None));
+        s.entries.insert(
+            "/srv/project/test.png".into(),
+            (EntryKind::File, bytes.to_vec(), Some(0o600)),
+        );
+        s.entries.insert(
+            "/srv/project/id_ed25519".into(),
+            (EntryKind::File, bytes.to_vec(), Some(0o600)),
+        );
+    }
+    let files = Arc::new(ProjectFiles::new(
+        Arc::new(FakeHostFs(fs)),
+        Arc::new(TestCodec),
+    ));
+    assert!(
+        matches!(files.read(&scope(),"test.png",None).await.unwrap(),ReadOutcome::Image{mime:"image/png",bytes:ref data,..} if data==bytes)
+    );
+    assert!(matches!(
+        files.read(&scope(), "id_ed25519", None).await.unwrap(),
+        ReadOutcome::MetadataOnly {
+            reason: MetadataReason::PrivateKey,
+            ..
+        }
+    ));
+    let queue = Files::new(Arc::new(Connections::new(Arc::new(
+        crate::fakes::FakeConnector::default(),
+    ))));
+    let retry_dir = tempfile::tempdir().unwrap();
+    state.lock().unwrap().close_error = Some("source close failed");
+    let retry = queue
+        .download_project(files.clone(), scope(), "test.png", retry_dir.path())
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !queue
+            .transfers()
+            .iter()
+            .any(|r| r.id == retry && r.status == TransferStatus::Failed)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_dir(retry_dir.path()).unwrap().count(), 0);
+    state.lock().unwrap().close_error = None;
+    queue.retry(retry).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !queue
+            .transfers()
+            .iter()
+            .any(|r| r.id == retry && r.status == TransferStatus::Completed)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(retry_dir.path().join("test.png")).unwrap(),
+        bytes
+    );
+    for host in [
+        HostRef::Local,
+        HostRef::Saved(tauminus_domain::HostId::parse("test").unwrap()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = ProjectScope { host, ..scope() };
+        let id = queue
+            .download_project(files.clone(), project.clone(), "test.png", dir.path())
+            .unwrap();
+        let private = queue
+            .download_project(files.clone(), project, "id_ed25519", dir.path())
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let rows = queue.transfers();
+                if rows
+                    .iter()
+                    .any(|r| r.id == id && r.status == TransferStatus::Completed)
+                    && rows
+                        .iter()
+                        .any(|r| r.id == private && r.status == TransferStatus::Failed)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(dir.path().join("test.png")).unwrap(), bytes);
+        assert!(!dir.path().join("id_ed25519").exists());
+    }
 }
 
 #[tokio::test]
@@ -1627,8 +2213,8 @@ async fn ranges_use_the_full_content_policy() {
                 None,
             ),
         );
-        let mut late_nul = vec![b'x'; tauminus_domain::project_files::BINARY_WINDOW + 16];
-        late_nul[tauminus_domain::project_files::BINARY_WINDOW + 8] = 0;
+        let mut late_nul = vec![b'x'; BINARY_WINDOW + 16];
+        late_nul[BINARY_WINDOW + 8] = 0;
         s.entries.insert(
             "/srv/project/late-nul.txt".into(),
             (EntryKind::File, late_nul, None),

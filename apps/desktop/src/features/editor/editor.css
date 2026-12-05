@@ -140,3 +140,37 @@
 .tm-editor-status > span:first-child {
   color: var(--tm-muted);
 }
+
+.tm-editor-columns,
+.tm-editor-image {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+.tm-editor-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--tm-space-3);
+  border-inline-start: 1px solid var(--tm-line);
+}
+.tm-editor-preview h1,
+.tm-editor-preview h2,
+.tm-editor-preview h3 {
+  font-weight: 600;
+  margin-block: 0.7em;
+}
+.tm-editor-preview p {
+  margin-block: 0.65em;
+}
+.tm-editor-image {
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+.tm-editor-image img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}

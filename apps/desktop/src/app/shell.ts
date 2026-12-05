@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { filePagerCommand } from "./file-pager.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
 import { loadKeymap } from "@/features/keymap/editing.ts";
@@ -855,6 +856,78 @@ export class AppShell {
     const store = new FilesStore(this.files, host.id, (retry) => this.unlockVaultThen(retry));
     this.legacy.change({ files: { host, store } });
     void store.open();
+  }
+
+  openFileInTerminal(project: ProjectView, path: string, reader: string | null = null): Opened {
+    // No control sequence or command separator may come from a filename.
+    if (/[\p{Cc}\p{Cf}]/u.test(path))
+      return this.#say({ ok: false, reason: "This path contains terminal control characters." });
+    if (project.host !== null) {
+      const host = this.hosts.getSnapshot().view.hosts.find((h) => h.id === project.host);
+      const launch = host && specFor(host);
+      if (!launch || typeof launch === "string" || launch.kind !== "host")
+        return this.#say({ ok: false, reason: "This file needs a project SSH terminal." });
+    }
+    const opened = this.newTerminalIn(project);
+    const pane = this.activeController();
+    if (!opened.ok || !pane) return opened;
+    // Encode filename bytes as data. The user's shell sees a fixed command
+    // and an ASCII argument, even for quotes, dollar signs and spaces.
+    const tab = this.workspace.activeTab;
+    let cancelled = false;
+    const stopFocus = this.workspace.subscribe(() => {
+      if (this.workspace.activeTab?.id !== tab?.id || this.activeController() !== pane) {
+        cancelled = true;
+        stopFocus();
+        stopStatus?.();
+      }
+    });
+    let stopStatus: (() => void) | undefined;
+    const send = (text: string) => {
+      stopFocus();
+      stopStatus?.();
+      const current = this.projects?.getSnapshot().projects.find((p) => p.id === project.id);
+      if (
+        !cancelled &&
+        this.activeController() === pane &&
+        tab?.host === project.host &&
+        current?.path === project.path &&
+        current.host === project.host &&
+        pane.getStatus().kind === "running" &&
+        !pane.used &&
+        !pane.atSecretPrompt
+      )
+        pane.type(text + "\r");
+    };
+    const ready = this.#ready.get(pane);
+    let preparing = false;
+    const whenRunning = () => {
+      if (preparing || cancelled) return;
+      preparing = true;
+      void filePagerCommand(project.path, path, reader).then(send, () => {
+        stopFocus();
+        stopStatus?.();
+        this.toast("Could not prepare the file pager.");
+      });
+    };
+    stopStatus = pane.subscribe(() => {
+      const status = pane.getStatus().kind;
+      if (status === "failed" || status === "exited" || status === "cached") {
+        cancelled = true;
+        stopFocus();
+        stopStatus?.();
+      } else if (!ready && status === "running") whenRunning();
+    });
+    if (ready)
+      void ready.promise.then((up) => {
+        if (up) whenRunning();
+        else {
+          stopFocus();
+          stopStatus?.();
+        }
+      });
+    else if (pane.getStatus().kind === "running") whenRunning();
+    return opened;
   }
 
   closeFiles(): void {

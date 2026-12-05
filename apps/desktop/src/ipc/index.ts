@@ -560,7 +560,8 @@ export async function sessionInventoryClient(): Promise<SessionInventoryClient> 
 export async function inspectorClient(): Promise<InspectorClient> {
   if (import.meta.env.MODE !== "e2e") return (await import("./inspector.ts")).tauriInspector;
   const { FakeProjectFilesClient } = await import("./fake-project-files.ts");
-  const files = new FakeProjectFilesClient();
+  const { readSeed } = await import("./fake-seed.ts");
+  const files = new FakeProjectFilesClient(readSeed()?.files);
   const branches = new Map<string, readonly string[]>();
   return {
     context: async (project) => project,

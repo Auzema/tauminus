@@ -670,6 +670,18 @@ export const commands = {
 	inspectorWrite: (request: TAURI_REQUEST) => typedError<FsWriteView, CommandError>(__TAURI_INVOKE("inspector_write", { request })),
 	inspectorRead: (projectId: string, scope: InspectorReadScope, path: string, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("inspector_read", { projectId, scope, path, onData })),
 	inspectorReadRange: (projectId: string, scope: InspectorReadScope, path: string, range: InspectorRange, onData: Channel<ArrayBuffer>) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("inspector_read_range", { projectId, scope, path, range, onData })),
+	/**
+	 *  Scan one bounded range on the backend. The caller can stop between ranges.
+	 *  A short overlap counts matches starting in this range but ending in the next.
+	 */
+	inspectorSearchRange: (projectId: string, scope: InspectorReadScope, path: string, offset: number, query: string, version: SearchVersion) => typedError<SearchPageView, CommandError>(__TAURI_INVOKE("inspector_search_range", { projectId, scope, path, offset, query, version })),
+	/**
+	 *  Queue a scoped project file into the selected local folder. The target
+	 *  is never overwritten, including when two jobs select the same name.
+	 */
+	inspectorDownload: (projectId: string, scope: InspectorReadScope, path: string) => typedError<number | null, CommandError>(__TAURI_INVOKE("inspector_download", { projectId, scope, path })),
+	/**  Prepares the fixed, read-only pager helper for the currently selected project. */
+	inspectorPreparePager: (projectId: string, scope: InspectorReadScope) => typedError<string | null, CommandError>(__TAURI_INVOKE("inspector_prepare_pager", { projectId, scope })),
 	inspectorGitStatus: (projectId: string) => typedError<InspectorGitView, CommandError>(__TAURI_INVOKE("inspector_git_status", { projectId })),
 	inspectorGitDiff: (projectId: string, path: string, staged: boolean, onData: Channel<ArrayBuffer>) => typedError<number, CommandError>(__TAURI_INVOKE("inspector_git_diff", { projectId, path, staged, onData })),
 	inspectorBranchesGet: (projectId: string, scopePath: string, scopeContext: string) => typedError<BranchSnapshot, CommandError>(__TAURI_INVOKE("inspector_branches_get", { projectId, scopePath, scopeContext })),
@@ -1239,13 +1251,14 @@ export type FsListingView = {
 };
 
 export type FsRangeView = {
+	bom: RangeBom,
 	entry: FsEntryView,
 	offset: number | null,
 	length: number | null,
 	eof: boolean,
 };
 
-export type FsReadView = 
+export type FsReadView = { kind: "image"; entry: FsEntryView; mime: string; byteLength: number | null } | 
 /**  Editable text streamed over the raw `Channel<OutputChunk>` as UTF-8 LF bytes. */
 { kind: "text"; entry: FsEntryView; encoding: string; bom: boolean; lineEnding: LineEndingSpec; mixedLineEndings: boolean; sha256: string; 
 /**
@@ -1254,7 +1267,7 @@ export type FsReadView =
  */
 byteLength: number | null } | 
 /**  Over 10 MiB and up to 100 MiB: fetch ranges via `fs_read_range`. */
-{ kind: "readOnlyRange"; entry: FsEntryView; rangeSize: number | null } | 
+{ kind: "readOnlyRange"; entry: FsEntryView; rangeSize: number | null; encoding: string; encodingProvisional: boolean; bom: RangeBom } | 
 /**  Over 100 MiB, binary, private key, or non-regular file: metadata only. */
 { kind: "metadataOnly"; entry: FsEntryView; reason: MetadataReasonSpec };
 
@@ -1879,6 +1892,8 @@ export type ProtocolSpec = "ssh" |
 /**  Signs in over SSH; the terminal runs over Mosh. */
 "mosh";
 
+export type RangeBom = "none" | "utf8" | "utf16Le" | "utf16Be";
+
 /**  How a playback read ended. */
 export type ReadDone = {
 	/**  The recording ended cleanly; `false`: it stops where a crash cut it. */
@@ -1985,6 +2000,19 @@ export type SavedTabSpec = {
 	kind: TabKindSpec,
 	folder?: string | null,
 	tree: PaneTreeSpec,
+};
+
+export type SearchPageView = {
+	matches: number[],
+	windows1252Matches: number[],
+	invalidUtf8: boolean,
+};
+
+export type SearchVersion = {
+	bom: RangeBom,
+	encoding: string,
+	size: number,
+	modified: number | null,
 };
 
 /**  Where a password manager holds one secret. */
