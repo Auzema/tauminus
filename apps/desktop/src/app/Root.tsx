@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
+import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
 import { Inspector } from "@/features/inspector/Inspector.tsx";
 import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
 
@@ -26,10 +27,13 @@ import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { SplitBanner, WindowBar } from "@/features/workspace/WindowBar.tsx";
 import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
 import { TabStrip } from "@/features/workspace/TabStrip.tsx";
+import { QuitDialog } from "@/features/lifecycle/QuitDialog.tsx";
+import { computeQuitImpact } from "@/features/lifecycle/quit-impact.ts";
 import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
 import type { HostView } from "@/ipc/index.ts";
 
 import { Palette } from "./Palette.tsx";
+import { WindowControls } from "./WindowControls.tsx";
 import { useKeymap } from "./use-keymap.ts";
 import { Frame, useFrame } from "./Frame.tsx";
 import { statusHostOf } from "./frame.ts";
@@ -67,8 +71,30 @@ export function Root({
   );
   // The compiler caches a call on `workspace` that no hook reads, so the focused pane is read through the store.
   const focusedSpec = useSyncExternalStore(workspace.subscribe, () => workspace.focusedSpec());
-  const { sidebar, inspectorWidth, addingHost, navSheet, maximized, pickedProject, pickedHost } =
-    useSyncExternalStore(shell.subscribe, shell.getState);
+  const {
+    sidebar,
+    inspectorWidth,
+    addingHost,
+    navSheet,
+    maximized,
+    pickedProject,
+    pickedHost,
+    quitDialogOpen,
+    quitTransfers,
+    hostLinks,
+    lastConfirmedRuntimes,
+    windowMaximized,
+    lifecycleStatus,
+    closeBehavior,
+    minimizeBehavior,
+  } = useSyncExternalStore(shell.subscribe, shell.getState);
+  // Subscribe to forwards & inventory while the Quit dialog is open so counts stay live.
+  const forwardsSnapshot = useSyncExternalStore(shell.forwards?.subscribe ?? noSubscribe, () =>
+    quitDialogOpen ? shell.forwards?.getSnapshot() : undefined,
+  );
+  const inventorySnapshot = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
+    quitDialogOpen ? shell.inventory?.getSnapshot() : undefined,
+  );
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const startOpen = useSyncExternalStore(
     shell.start.subscribe,
@@ -83,6 +109,9 @@ export function Root({
     editor?.subscribe ?? noSubscribe,
     () => project !== undefined && editor?.getSnapshot().docs.has(project.id) === true,
   );
+  const diffProject = active?.diff
+    ? projects.projects.find((p) => p.id === active.project)
+    : undefined;
   // Typing and clicking keep an open vault from locking. Capture phase: the
   // terminal handles its keys before they would bubble here.
   useEffect(() => {
@@ -228,6 +257,16 @@ export function Root({
           sidebar: chord("hosts.toggle"),
           palette: chord("palette.open"),
         }}
+        windowControls={
+          <WindowControls
+            minimizeBehavior={minimizeBehavior}
+            closeBehavior={closeBehavior}
+            maximized={windowMaximized}
+            onMinimize={() => shell.minimizeWindow()}
+            onToggleMaximize={() => shell.toggleWindowMaximize()}
+            onClose={() => shell.requestCloseWindow()}
+          />
+        }
         banner={
           <>
             {shell.migration && <MigrationBanner store={shell.migration} />}
@@ -262,7 +301,19 @@ export function Root({
           <div data-work-area className="relative min-h-0 min-w-0 flex-1 overflow-hidden p-2">
             {/* Under an open file the sessions keep running, out of reach of focus. */}
             <div className="contents" inert={editing}>
-              {active ? (
+              {active?.diff && inspector?.git ? (
+                diffProject?.path === active.diff.root && diffProject.host === active.host ? (
+                  <GitDiffTab
+                    key={JSON.stringify([active.id, active.diff.revision])}
+                    git={inspector.git}
+                    project={active.project}
+                    path={active.diff.path}
+                    scope={active.diff.scope}
+                  />
+                ) : (
+                  <p>The project folder changed. Reopen the diff from Changes.</p>
+                )
+              ) : active ? (
                 <div className="flex h-full min-h-0 flex-col">
                   <SplitBanner shell={shell} tabId={active.id} />
                   <WindowBar shell={shell} tabId={active.id} />
@@ -324,6 +375,7 @@ export function Root({
           installs={shell.installs}
           onOpenHostTools={(id) => shell.openHostTools(id)}
           notify={(text) => shell.toast(text)}
+          trayAvailable={lifecycleStatus.trayAvailable}
           onChange={(views, host) => shell.settings.take(views, host)}
           shortcuts={{
             platform: shell.platform,
@@ -331,6 +383,24 @@ export function Root({
           }}
         />
       ) : null}
+      {quitDialogOpen && (
+        <QuitDialog
+          impact={computeQuitImpact({
+            tabs,
+            specOf: (paneId) => workspace.terminal(paneId)?.spec,
+            hosts: hostSnapshot.view.hosts,
+            links: hostLinks,
+            inventory: inventorySnapshot ?? new Map(),
+            lastConfirmed: lastConfirmedRuntimes,
+            activeForwards: forwardsSnapshot
+              ? Array.from(forwardsSnapshot.running.values()).filter((f) => f.port !== null).length
+              : 0,
+            transfers: quitTransfers,
+          })}
+          onKeepRunning={() => shell.closeQuitDialog()}
+          onConfirmQuit={() => shell.confirmQuit()}
+        />
+      )}
       <TabDialogs shell={shell} />
       <Palette shell={shell} />
       <LegacyDialogs shell={shell} />

@@ -46,7 +46,8 @@ tauminus-mosh.workspace = true
 tauminus-forge.workspace = true
 tauminus-runtime.workspace = true
 # unstable: `Window::add_child`, the child webview the preview is (ADR 0046).
-tauri = { workspace = true, features = ["specta", "unstable"] }
+# tray-icon: the OS system tray for Close-to-tray and Show/Quit (spec 10-R11).
+tauri = { workspace = true, features = ["specta", "tray-icon", "unstable"] }
 tauri-specta.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-notification.workspace = true
@@ -67,8 +68,11 @@ nix = { version = "0.28", default-features = false, features = ["fs"] }
 tauminus-fido.workspace = true
 
 # Wayland sessions need the data-control protocol; X11 works without it.
+# x11rb checks the `_NET_SYSTEM_TRAY_S<n>` selection owner for legacy XEmbed
+# trays without unsafe code; already in the tree (MIT OR Apache-2.0).
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { workspace = true, features = ["wayland-data-control"] }
+x11rb = { version = "0.13.2", default-features = false }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard.workspace = true

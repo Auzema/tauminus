@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { notifyGitRefresh } from "./git-refresh.ts";
 import type { InspectorReadScope, InspectorAction } from "./bindings.ts";
 import type {
   CreateKindSpec,
@@ -277,6 +278,7 @@ export class FakeProjectFilesClient implements ProjectFilesClient {
     const bytes = encoder.encode(text);
     const node: FakeNode = { kind: "file", bytes };
     t.set(key, node);
+    notifyGitRefresh(projectId, "editorSaved");
     return { entry: entryView(key, node), sha256: "", bytesWritten: bytes.byteLength };
   }
 

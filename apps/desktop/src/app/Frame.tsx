@@ -102,6 +102,8 @@ export interface FrameProps {
   /** The layout mode, each time it changes. */
   onModeChange?: (mode: FrameMode) => void;
   shortcuts?: { sidebar?: string; palette?: string };
+  /** Window lifecycle buttons (Minimize, Maximize/Restore, Close) rendered at the right of the header. */
+  windowControls?: ReactNode;
 }
 
 /**
@@ -133,6 +135,7 @@ export function Frame({
   onNavSheetChange,
   onModeChange,
   shortcuts,
+  windowControls,
 }: FrameProps) {
   const body = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -295,6 +298,7 @@ export function Frame({
                 : setInspectorSheet(!inspectorSheet)
             }
           />
+          {windowControls}
         </header>
         {banner}
         {cover}

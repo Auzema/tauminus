@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { notifyGitRefresh } from "./git-refresh.ts";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 import {
@@ -95,6 +96,7 @@ function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
 const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "invalid_argument",
   "not_found",
+  "not_a_repository",
   "limit_reached",
   "launch_failed",
   "connect_failed",
@@ -217,13 +219,15 @@ const textEncoder = new TextEncoder();
  */
 export async function rawWrite(
   command: "fs_write" | "inspector_write",
-  meta: unknown,
+  meta: { projectId: string } & Record<string, unknown>,
   text: string,
 ): Promise<FsWriteView> {
   try {
-    return await invoke<FsWriteView>(command, textEncoder.encode(text), {
+    const written = await invoke<FsWriteView>(command, textEncoder.encode(text), {
       headers: { "x-tauminus-fs-write": asciiJsonHeader(meta) },
     });
+    notifyGitRefresh(meta.projectId, "editorSaved");
+    return written;
   } catch (error) {
     if (isCommandError(error)) {
       throw new SessionCommandError(error);

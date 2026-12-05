@@ -40,14 +40,33 @@ pub enum TmuxSessionScan {
     Sessions(Vec<TmuxSessionIdentity>),
 }
 
+/// One live terminal of a Herdr core (ADR 0044).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrSession {
     pub key: SessionKey,
-    pub created_ms: u64,
+    /// `None` when the terminal's metadata could not be read.
+    pub created_ms: Option<u64>,
     pub name: Option<String>,
     pub cwd: Option<String>,
     pub labels: BTreeMap<String, String>,
-    pub state: String,
+    /// The core listed the terminal's address and the rest of its entry could
+    /// not be read. The session is still listed, so it can be attached by
+    /// hand (spec 6.4-R5).
+    pub metadata_unavailable: bool,
+}
+
+/// The label a terminal started by the Herdr app carries (ADR 0044).
+pub const HERDR_SPACE_LABEL: &str = "herdr.space";
+
+impl HerdrSession {
+    /// The Herdr space the terminal belongs to, from its label. O(log L).
+    #[must_use]
+    pub fn space(&self) -> Option<&str> {
+        self.labels
+            .get(HERDR_SPACE_LABEL)
+            .map(String::as_str)
+            .filter(|space| !space.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +75,11 @@ pub enum HerdrScan {
     Running {
         version: String,
         sessions: Vec<HerdrSession>,
+    },
+    /// A core answered with a protocol generation or a version outside the
+    /// supported range (ADR 0044). Its terminals are not read.
+    NeedsUpdate {
+        version: String,
     },
 }
 

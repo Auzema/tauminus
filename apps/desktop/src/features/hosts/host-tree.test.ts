@@ -346,6 +346,7 @@ function ref(id: string, name = id, reason?: string): SessionRef {
     witness: 1,
     name,
     windows: 2,
+    metadataUnavailable: false,
     ...(reason === undefined ? {} : { reason }),
   };
 }

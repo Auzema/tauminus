@@ -182,14 +182,7 @@ export function registerCommands(shell: AppShell): void {
     () => (shell.settings.available ? undefined : "Settings are not available in this window"),
     "App",
   );
-  add(
-    "app.quit",
-    "Quit Tauminus",
-    "Navigate",
-    ["exit", "close"],
-    () => {},
-    () => "Quit needs the window lifecycle commands, which this build does not have yet",
-  );
+  add("app.quit", "Quit Tauminus", "Navigate", ["exit", "close"], () => shell.requestQuit());
 
   add(
     "tab.new",

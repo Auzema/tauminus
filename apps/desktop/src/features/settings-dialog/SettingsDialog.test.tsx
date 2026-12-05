@@ -291,13 +291,20 @@ describe("when a change takes effect", () => {
 
   it("shows an unavailable choice with its reason and does not pick it", async () => {
     const client = fakeSettings();
+    await client.set("workspace.closeButton", "quit");
     const screen = await render(
-      <SettingsDialog client={client} hosts={HOSTS} group="workspace" onClose={() => undefined} />,
+      <SettingsDialog
+        client={client}
+        hosts={HOSTS}
+        group="workspace"
+        trayAvailable={false}
+        onClose={() => undefined}
+      />,
     );
     await screen.getByRole("button", { name: "Close button" }).click();
     const tray = screen.getByRole("option", { name: /Close to tray/ });
     await expect.element(tray).toHaveAttribute("aria-disabled", "true");
-    expect(tray.element().textContent).toContain("Needs the tray");
+    expect(tray.element().textContent).toContain("No system tray is available on this desktop");
     const el = tray.element();
     if (!(el instanceof HTMLElement)) throw new Error("expected an HTMLElement");
     el.click();

@@ -27,7 +27,7 @@ describe("readers", () => {
     expect(readLaunchMode(before)).toBe("restore");
     expect(readRailLabels(before)).toBe(true);
     expect(readAgentsRegion(before)).toBe(true);
-    expect(readCloseBehavior(before)).toBe("quit");
+    expect(readCloseBehavior(before)).toBe("tray");
     expect(readMinimizeBehavior(before)).toBe("taskbar");
     expect(readShowAvatars(before)).toBe(true);
     expect(readHintShown(before)).toBe(false);
@@ -36,13 +36,13 @@ describe("readers", () => {
     await client.set("start.hintShown", true);
     await client.set("workspace.railLabels", false);
     await client.set("workspace.agentsRegion", false);
-    await client.set("workspace.closeButton", "tray");
+    await client.set("workspace.closeButton", "quit");
     await client.set("workspace.minimizeButton", "tray");
     const after = await client.list();
     expect(readLaunchMode(after)).toBe("terminal");
     expect(readRailLabels(after)).toBe(false);
     expect(readAgentsRegion(after)).toBe(false);
-    expect(readCloseBehavior(after)).toBe("tray");
+    expect(readCloseBehavior(after)).toBe("quit");
     expect(readMinimizeBehavior(after)).toBe("tray");
     expect(readShowAvatars(after)).toBe(false);
     expect(readHintShown(after)).toBe(true);
@@ -53,18 +53,20 @@ describe("readers", () => {
     expect(readHintShown([])).toBe(false);
     expect(readRailLabels([])).toBe(true);
     expect(readAgentsRegion([])).toBe(true);
-    expect(readCloseBehavior([])).toBe("quit");
+    expect(readCloseBehavior([])).toBe("tray");
     expect(readMinimizeBehavior([])).toBe("taskbar");
     expect(readShowAvatars([])).toBe(true);
   });
 
-  it("Close and Minimize act as they do today until the tray exists", async () => {
+  it("Close and Minimize honor the tray setting and fall back when no tray is available", async () => {
     const client = fakeSettings();
     await client.set("workspace.closeButton", "tray");
     await client.set("workspace.minimizeButton", "tray");
     const views = await client.list();
-    expect(effectiveCloseBehavior(views)).toBe("quit");
-    expect(effectiveMinimizeBehavior(views)).toBe("taskbar");
+    expect(effectiveCloseBehavior(views, true)).toBe("tray");
+    expect(effectiveMinimizeBehavior(views, true)).toBe("tray");
+    expect(effectiveCloseBehavior(views, false)).toBe("minimize");
+    expect(effectiveMinimizeBehavior(views, false)).toBe("taskbar");
   });
 });
 

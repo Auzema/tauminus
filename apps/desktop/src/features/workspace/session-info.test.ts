@@ -209,7 +209,7 @@ describe("buildSessionInfo", () => {
     const inventory: SessionInventoryView = {
       scanning: false,
       scannedMs: 1_700_000_000_000,
-      runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+      runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
       sessions: [
         {
           runtime: "tmux",
@@ -219,6 +219,8 @@ describe("buildSessionInfo", () => {
           name: "build",
           attached: 1,
           placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+          space: null,
+          metadataUnavailable: false,
           paneDirectories: [
             { id: "%10", startDir: "/srv/jobs", currentDir: "/srv/jobs/src" },
             { id: "%20", startDir: "/srv/jobs", currentDir: null },
@@ -240,6 +242,7 @@ describe("buildSessionInfo", () => {
       unassigned: 0,
       new: 0,
       failure: null,
+      spaces: [],
     };
     const info = buildSessionInfo({
       tabName: "build",
@@ -297,7 +300,7 @@ describe("buildSessionInfo", () => {
     const inventory: SessionInventoryView = {
       scanning: false,
       scannedMs: 1_700_000_000_000,
-      runtimes: [{ kind: "herdr", state: "running", version: null }],
+      runtimes: [{ kind: "herdr", state: "running", version: null, reason: null }],
       sessions: [
         {
           runtime: "herdr",
@@ -308,6 +311,8 @@ describe("buildSessionInfo", () => {
           attached: 0,
           windows: [{ index: 0, id: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
           placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+          space: null,
+          metadataUnavailable: false,
           paneDirectories: [],
         },
       ],
@@ -315,6 +320,7 @@ describe("buildSessionInfo", () => {
       unassigned: 0,
       new: 0,
       failure: null,
+      spaces: [],
     };
     const info = buildSessionInfo({
       tabName: "agent",
@@ -359,7 +365,7 @@ describe("buildSessionInfo", () => {
     const inventory: SessionInventoryView = {
       scanning: false,
       scannedMs: 1_700_000_000_000,
-      runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+      runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
       sessions: [
         {
           runtime: "tmux",
@@ -387,6 +393,8 @@ describe("buildSessionInfo", () => {
             },
           ],
           placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+          space: null,
+          metadataUnavailable: false,
           paneDirectories: [],
         },
       ],
@@ -394,6 +402,7 @@ describe("buildSessionInfo", () => {
       unassigned: 0,
       new: 0,
       failure: null,
+      spaces: [],
     };
     const info = buildSessionInfo({
       tabName: "build",

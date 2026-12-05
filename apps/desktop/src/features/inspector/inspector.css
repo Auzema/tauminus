@@ -248,3 +248,56 @@ output.inspector-note {
   background: var(--color-panel);
   padding: 2px 6px;
 }
+
+.changes-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  font-size: 12px;
+}
+.changes-panel header,
+.changes-panel .change-row,
+.changes-panel footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.changes-panel header strong,
+.changes-panel header button:first-child,
+.change-row button {
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.changes-panel section header {
+  border-block-end: 1px solid var(--color-line);
+  padding-block: 5px;
+}
+.change-row {
+  min-height: 28px;
+}
+.change-row small,
+.changes-panel footer small {
+  opacity: 0.75;
+}
+.changes-panel footer {
+  flex-wrap: wrap;
+  margin-top: auto;
+}
+.changes-panel textarea {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--color-line);
+  padding: 6px;
+}
+.git-diff-tab {
+  height: 100%;
+  overflow: auto;
+  padding: 12px;
+}
+.git-diff-tab pre {
+  white-space: pre;
+  user-select: text;
+}

@@ -13,6 +13,7 @@ mod files;
 mod fill;
 mod forwards;
 mod fs;
+mod git;
 mod history;
 mod host_links;
 mod host_opens;
@@ -22,6 +23,7 @@ mod inspector;
 mod inventory;
 mod ipc;
 mod layout;
+mod lifecycle;
 mod links;
 mod migration_notice;
 mod mosh;
@@ -285,6 +287,19 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         fs::fs_create,
         fs::fs_rename,
         fs::fs_copy,
+        git::git_status,
+        git::git_diff,
+        git::git_stage,
+        git::git_unstage,
+        git::git_commit,
+        lifecycle::app_lifecycle_status::<tauri::Wry>,
+        lifecycle::app_lifecycle_watch,
+        lifecycle::app_window_minimize::<tauri::Wry>,
+        lifecycle::app_window_toggle_maximize::<tauri::Wry>,
+        lifecycle::app_window_close_request::<tauri::Wry>,
+        lifecycle::app_window_restore::<tauri::Wry>,
+        lifecycle::app_quit_request::<tauri::Wry>,
+        lifecycle::app_quit_confirm::<tauri::Wry>,
     ])
 }
 
@@ -519,6 +534,9 @@ fn manage_projects<R: tauri::Runtime>(
                 Arc::new(LocalOnlyHostFs(Arc::new(LocalProjectFs::new()))),
                 Arc::new(fs::CharsetFileCodec),
             )));
+            app.manage(Arc::new(tauminus_app::GitChanges::new(Arc::new(
+                LocalHost::new(),
+            ))));
             return None;
         }
     };
@@ -563,6 +581,9 @@ fn manage_projects<R: tauri::Runtime>(
         local: Arc::new(LocalHost::new()),
         saved: Arc::clone(&saved),
     });
+    let git = Arc::new(tauminus_app::GitChanges::new(
+        Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>
+    ));
     app.manage(inspector::GitState(Some(Arc::new(
         tauminus_app::project_git::ProjectGit::new(
             Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>,
@@ -578,13 +599,27 @@ fn manage_projects<R: tauri::Runtime>(
         home,
     ));
     app.manage(match opened {
-        Ok(projects) => projects::ProjectsState::Ready(Arc::new(projects)),
+        Ok(projects) => {
+            let projects = Arc::new(projects);
+            projects
+                .attach_scope_fence(Arc::clone(&git) as Arc<dyn tauminus_app::ProjectScopeFence>);
+            let current = Arc::downgrade(&projects);
+            git.attach_scope_lookup(Arc::new(move |id| {
+                let project = current.upgrade()?.find(id).ok()?;
+                Some(tauminus_app::ProjectScope {
+                    host: project.host,
+                    root: project.path,
+                })
+            }));
+            projects::ProjectsState::Ready(projects)
+        }
         Err(e) => {
             // Keep the file as it is; saving now would destroy it.
             tracing::error!(error = %e, "saved projects unavailable");
             projects::ProjectsState::Unavailable(e.to_string())
         }
     });
+    app.manage(git);
     Some(saved)
 }
 
@@ -898,6 +933,7 @@ fn manage_sync<R: tauri::Runtime>(
     };
     let state = sync::SyncState::new(service);
     sync::schedule(&state);
+    app.manage(lifecycle::LifecycleState::default());
     app.manage(state);
     saved
 }
@@ -966,6 +1002,7 @@ pub fn run() -> anyhow::Result<()> {
                 downloads: app.path().download_dir().ok(),
             };
             install(app, paths);
+            lifecycle::setup_tray(app);
             let notifier = app.handle().clone();
             app.state::<notices::Notices>()
                 .set_show(Box::new(move |title, body| {
@@ -985,33 +1022,17 @@ pub fn run() -> anyhow::Result<()> {
                 let this = window.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        // Every request waits for the save: the first asks
-                        // the view to send its last change, writes what is
-                        // pending and then closes the window; a request made
-                        // meanwhile changes nothing.
+                        // Close hides to the tray by default, minimizes on Linux
+                        // without a tray, or asks Quit when configured (spec 10-R11).
                         api.prevent_close();
-                        let Some(asked) = handle.state::<workspaces::CloseGate>().begin() else {
-                            return;
-                        };
-                        let handle = handle.clone();
-                        let window = this.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if asked {
-                                handle
-                                    .state::<workspaces::CloseGate>()
-                                    .answered(workspaces::CLOSE_WAIT)
-                                    .await;
-                            }
-                            if let workspaces::WorkspacesState::Ready(workspaces) =
-                                &*handle.state::<workspaces::WorkspacesState>()
-                                && let Err(error) = workspaces.flush().await
-                            {
-                                tracing::warn!(%error, "the workspace could not be saved");
-                            }
-                            if let Err(error) = window.destroy() {
-                                tracing::warn!(%error, "the window could not be closed");
-                            }
-                        });
+                        lifecycle::handle_close_request(&handle, &this);
+                    }
+                    if let tauri::WindowEvent::Resized(_) = event
+                        && let Ok(maximized) = this.is_maximized()
+                    {
+                        handle
+                            .state::<lifecycle::LifecycleState>()
+                            .send(lifecycle::LifecycleEvent::MaximizedChanged { maximized });
                     }
                     if let tauri::WindowEvent::Focused(focused) = event {
                         handle.state::<notices::Notices>().set_focused(*focused);

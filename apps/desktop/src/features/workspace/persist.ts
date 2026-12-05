@@ -110,8 +110,11 @@ export function workspaceSpecOf(
   specOf: (pane: PaneId) => SessionSpec | undefined,
   detachedOf: (pane: PaneId) => boolean = () => false,
 ): WorkspaceSpec {
+  const tabs = snapshot.tabs.filter((tab) => !tab.diff);
+  const active = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
+  const activeTab = active?.diff ? active.opener : active?.id;
   return {
-    tabs: snapshot.tabs.map((tab) => {
+    tabs: tabs.map((tab) => {
       return {
         id: tab.id,
         // Only a name the user gave is kept. A tab without one is named by
@@ -129,9 +132,7 @@ export function workspaceSpecOf(
         ) ?? { kind: "pane", launch: { kind: "local" } },
       };
     }),
-    activeTab: snapshot.tabs.some((tab) => tab.id === snapshot.activeTabId)
-      ? (snapshot.activeTabId ?? null)
-      : null,
+    activeTab: tabs.some((tab) => tab.id === activeTab) ? (activeTab ?? null) : null,
     selections: [],
   };
 }

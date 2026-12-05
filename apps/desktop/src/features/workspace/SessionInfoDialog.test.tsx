@@ -209,7 +209,7 @@ describe("SessionInfoDialog", () => {
     const view: SessionInventoryView = {
       scanning: false,
       scannedMs: 1_700_000_000_000,
-      runtimes: [{ kind: "herdr", state: "running", version: null }],
+      runtimes: [{ kind: "herdr", state: "running", version: null, reason: null }],
       sessions: [
         {
           runtime: "herdr",
@@ -220,6 +220,8 @@ describe("SessionInfoDialog", () => {
           attached: 0,
           windows: [{ index: 0, id: 0, name: "main", panes: 1, startDir: null, currentDir: null }],
           placement: { kind: "unassigned", reason: "Window 0 is outside every project" },
+          space: null,
+          metadataUnavailable: false,
           paneDirectories: [],
         },
       ],
@@ -227,6 +229,7 @@ describe("SessionInfoDialog", () => {
       unassigned: 0,
       new: 0,
       failure: null,
+      spaces: [],
     };
     const inv: SessionInventoryClient = {
       get: () => Promise.resolve(view),

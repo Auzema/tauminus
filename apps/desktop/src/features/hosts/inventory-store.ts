@@ -166,13 +166,29 @@ export function rescanReason(link: LinkView | undefined, scanning: boolean): str
   }
 }
 
+/**
+ * What a runtime's state adds after its name and version. A core that needs
+ * an update or a read that failed says why, so neither reads as an empty
+ * running runtime.
+ */
+function runtimeNote(runtime: SessionInventoryView["runtimes"][number]): string {
+  switch (runtime.state) {
+    case "notRunning":
+      return " (no server)";
+    case "needsUpdate":
+      return ` (needs an update: ${runtime.reason ?? "outside the supported range"})`;
+    case "unconfirmed":
+      return ` (not confirmed: ${runtime.reason ?? "its last read failed"})`;
+    default:
+      return "";
+  }
+}
+
 /** The line a Rescan leaves in the notices: runtimes, sessions, new and unassigned. */
 export function scanSummary(label: string, view: SessionInventoryView): string {
   const runtimes = view.runtimes
     .filter((r) => r.state !== "absent")
-    .map((r) =>
-      `${r.kind} ${r.version ?? ""}${r.state === "notRunning" ? " (no server)" : ""}`.trim(),
-    );
+    .map((r) => `${r.kind} ${r.version ?? ""}`.trim() + runtimeNote(r));
   const count = view.sessions.length;
   const sessions = `${count} session${count === 1 ? "" : "s"}`;
   const unassigned = view.unassigned === null ? "" : `, ${view.unassigned} unassigned`;

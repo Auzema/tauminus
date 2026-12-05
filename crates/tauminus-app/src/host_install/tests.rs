@@ -157,6 +157,9 @@ fn cut(code: i32, text: &str, cap: usize, streamed: bool) -> ExecOutput {
     let bytes = text.as_bytes();
     ExecOutput {
         code: Some(code),
+        post_pin_error: None,
+        stderr: Vec::new(),
+        stopped_at_cap: !streamed && bytes.len() > cap,
         stdout: if streamed {
             Vec::new()
         } else {

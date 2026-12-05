@@ -343,7 +343,22 @@ pub(crate) enum LinkView {
     Idle,
     Connecting,
     Syncing,
-    Connected,
+    Connected {
+        /// Persistent runtimes (`"tmux"`, `"herdr"`) confirmed running by this
+        /// connection's host snapshot.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[specta(optional)]
+        runtimes: Vec<String>,
+        /// Unix millisecond timestamp when this connection snapshot was observed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        observed_ms: Option<f64>,
+        /// Why the host's Herdr core cannot be used: it runs a protocol or
+        /// version outside the supported range (ADR 0044). Absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        herdr_needs_update: Option<String>,
+    },
     StateUnavailable {
         reason: String,
     },
@@ -377,7 +392,32 @@ impl From<LinkStatus> for LinkView {
             LinkStatus::Idle => Self::Idle,
             LinkStatus::Connecting => Self::Connecting,
             LinkStatus::Syncing => Self::Syncing,
-            LinkStatus::Connected(_) => Self::Connected,
+            LinkStatus::Connected(snapshot) => {
+                let mut runtimes = Vec::new();
+                if matches!(snapshot.herdr, HerdrScan::Running { .. }) {
+                    runtimes.push("herdr".into());
+                }
+                if matches!(snapshot.tmux, TmuxSessionScan::Sessions(_)) {
+                    runtimes.push("tmux".into());
+                }
+                let observed_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|d| u64::try_from(d.as_millis()).ok())
+                    .map(milliseconds);
+                let herdr_needs_update = match &snapshot.herdr {
+                    HerdrScan::NeedsUpdate { version } => Some(format!(
+                        "Herdr {version} needs an update. {}",
+                        crate::inventory::HERDR_RANGE
+                    )),
+                    _ => None,
+                };
+                Self::Connected {
+                    runtimes,
+                    observed_ms,
+                    herdr_needs_update,
+                }
+            }
             LinkStatus::StateUnavailable(state) => Self::StateUnavailable {
                 reason: state.reason,
             },

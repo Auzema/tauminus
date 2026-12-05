@@ -39,8 +39,35 @@ export interface Entry {
   readonly unit?: string;
 }
 
-const TRAY_REASON =
-  "Needs the tray, which arrives with milestone M4 Runtimes and session discovery";
+export const NO_TRAY_CLOSE_REASON =
+  "No system tray is available on this desktop. Close falls back to minimizing the window.";
+export const NO_TRAY_MINIMIZE_REASON =
+  "No system tray is available on this desktop. Minimize goes to the taskbar.";
+
+/** Annotates tray-dependent settings when the OS desktop provides no system tray. */
+export function catalogForTray(
+  entries: readonly Entry[],
+  trayAvailable: boolean,
+): readonly Entry[] {
+  if (trayAvailable) return entries;
+  return entries.map((entry) => {
+    if (entry.id === "workspace.closeButton") {
+      return {
+        ...entry,
+        description: `${entry.description} ${NO_TRAY_CLOSE_REASON}`,
+        unavailableOptions: { ...entry.unavailableOptions, tray: NO_TRAY_CLOSE_REASON },
+      };
+    }
+    if (entry.id === "workspace.minimizeButton") {
+      return {
+        ...entry,
+        description: `${entry.description} ${NO_TRAY_MINIMIZE_REASON}`,
+        unavailableOptions: { ...entry.unavailableOptions, tray: NO_TRAY_MINIMIZE_REASON },
+      };
+    }
+    return entry;
+  });
+}
 
 /** The settings this build shows. A group without entries names the milestone that fills it. */
 export const CATALOG: readonly Entry[] = [
@@ -119,10 +146,10 @@ export const CATALOG: readonly Entry[] = [
     id: "workspace.closeButton",
     group: "workspace",
     label: "Close button",
-    description: "Quit closes the window and the app. Terminals and transfers on this device end.",
+    description:
+      "Close to tray keeps connections, agents, transfers and forwards running. Quit asks first.",
     keywords: "tray quit window",
     optionLabels: { quit: "Quit", tray: "Close to tray" },
-    unavailableOptions: { tray: TRAY_REASON },
   },
   {
     id: "workspace.minimizeButton",
@@ -131,7 +158,6 @@ export const CATALOG: readonly Entry[] = [
     description: "Where the window goes when it is minimized.",
     keywords: "window tray taskbar",
     optionLabels: { taskbar: "Taskbar", tray: "Tray" },
-    unavailableOptions: { tray: TRAY_REASON },
   },
   {
     id: "terminal.font",

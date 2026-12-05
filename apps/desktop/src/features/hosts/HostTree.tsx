@@ -81,7 +81,13 @@ import {
 import { type MoveOutcome, reorderAnnouncement } from "./reorder.ts";
 import type { AvatarStore } from "./avatar-store.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
-import type { SessionIndex, SessionList, SessionRef } from "./session-rows.ts";
+import {
+  HERDR_ATTACH_LATER,
+  type SessionIndex,
+  type SessionList,
+  type SessionRef,
+  sessionDetail,
+} from "./session-rows.ts";
 import type { TreeState } from "./tree-state.ts";
 import { useTreeReorder } from "./use-tree-reorder.ts";
 
@@ -1298,13 +1304,15 @@ function SessionRow({
   canAttach: boolean;
 }) {
   const waiting = row.kind === "unassignedSession";
-  const detail = `${session.windows} ${session.windows === 1 ? "window" : "windows"}`;
+  const detail = sessionDetail(session);
   const attachReason =
-    session.witness === null
-      ? "This session has no creation time to check before it attaches"
-      : canAttach
-        ? undefined
-        : "Attaching is unavailable";
+    session.runtime === "herdr"
+      ? HERDR_ATTACH_LATER
+      : session.witness === null
+        ? "This session has no creation time to check before it attaches"
+        : canAttach
+          ? undefined
+          : "Attaching is unavailable";
   const label = waiting
     ? `${session.runtime} session ${session.name}, ${detail}, waiting: ${session.reason ?? ""}`
     : `${session.runtime} session ${session.name}, ${detail}, proposed for ${projectName ?? "this project"}`;

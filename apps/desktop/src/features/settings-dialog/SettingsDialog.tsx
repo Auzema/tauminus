@@ -23,7 +23,7 @@ import {
 import { changedCount } from "@/features/keymap/editing.ts";
 import { ConnectionActions } from "./ConnectionActions.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
-import { CATALOG, type Entry, GROUPS, type GroupId } from "./catalog.ts";
+import { CATALOG, catalogForTray, type Entry, GROUPS, type GroupId } from "./catalog.ts";
 import { readKeymap } from "./readers.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
 import { SettingRow } from "./SettingRow.tsx";
@@ -64,6 +64,8 @@ export interface SettingsDialogProps {
   onOpenHostTools?: ((host: string) => void) | undefined;
   /** Tells the person what a saved choice did, as a toast. */
   notify?: ((text: string) => void) | undefined;
+  /** Whether the OS provides a system tray. False on Linux without a tray host. */
+  trayAvailable?: boolean;
 }
 
 interface Pend {
@@ -135,7 +137,7 @@ export function SettingsDialog({
   host: initialHost,
   onClose,
   onChange,
-  catalog = CATALOG,
+  catalog: baseCatalog = CATALOG,
   fontAvailable = fontInstalled,
   root,
   shortcuts,
@@ -143,7 +145,12 @@ export function SettingsDialog({
   installs,
   onOpenHostTools,
   notify,
+  trayAvailable = true,
 }: SettingsDialogProps) {
+  const catalog = useMemo(
+    () => catalogForTray(baseCatalog, trayAvailable),
+    [baseCatalog, trayAvailable],
+  );
   const [group, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
   const [hostId, setHostId] = useState<string | undefined>(initialHost);
   const [query, setQuery] = useState("");

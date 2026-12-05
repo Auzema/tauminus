@@ -769,10 +769,18 @@ impl Located {
     }
 
     fn remove(&self) -> Result<(), FsError> {
+        self.remove_git_entry(EntryKind::File)
+    }
+
+    pub(super) fn remove_git_entry(&self, kind: EntryKind) -> Result<(), FsError> {
         unlinkat(
             Some(self.parent.as_raw_fd()),
             self.leaf.as_os_str(),
-            UnlinkatFlags::NoRemoveDir,
+            if kind == EntryKind::Dir {
+                UnlinkatFlags::RemoveDir
+            } else {
+                UnlinkatFlags::NoRemoveDir
+            },
         )
         .map_err(|error| map_errno(error, &self.path))
     }

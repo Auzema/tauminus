@@ -220,6 +220,19 @@
     "allow-fs-write",
     "allow-fs-create",
     "allow-fs-rename",
-    "allow-fs-copy"
+    "allow-fs-copy",
+    "allow-git-status",
+    "allow-git-diff",
+    "allow-git-stage",
+    "allow-git-unstage",
+    "allow-git-commit",
+    "allow-app-lifecycle-status",
+    "allow-app-lifecycle-watch",
+    "allow-app-window-minimize",
+    "allow-app-window-toggle-maximize",
+    "allow-app-window-close-request",
+    "allow-app-window-restore",
+    "allow-app-quit-request",
+    "allow-app-quit-confirm"
   ]
 }

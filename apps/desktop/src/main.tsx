@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 
 import { EditorStore } from "@/features/editor/editor-store.ts";
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
-import { inspectorClient } from "@/ipc/index.ts";
+import { inspectorClient, gitClient } from "@/ipc/index.ts";
 
 import { Root } from "@/app/Root.tsx";
 import { openSettingsStorage } from "@/app/settings-storage.ts";
@@ -22,6 +22,7 @@ import {
   hostsClient,
   hostLinksClient,
   layoutClient,
+  lifecycleClient,
   linkOpener,
   projectsClient,
   recentsClient,
@@ -67,7 +68,7 @@ const settingsStore = await settingsClient(safeLocalStorage());
 const storage = await openSettingsStorage(safeLocalStorage(), settingsStore);
 
 // Created outside React so StrictMode's double mount cannot open or close sessions.
-const inspector = new InspectorStore(await inspectorClient());
+const inspector = new InspectorStore(await inspectorClient(), await gitClient());
 // Holds the open files; CodeMirror itself loads on the first one.
 const editor = new EditorStore();
 const shell = new AppShell({
@@ -81,6 +82,7 @@ const shell = new AppShell({
   history: await historyClient(),
   projects: await projectsClient(),
   layout: await layoutClient(),
+  lifecycle: await lifecycleClient(),
   recents: await recentsClient(),
   forwards: await forwardsClient((host, rule) => ruleLabel(host, rule), {
     list: (host) => shell.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.forwards ?? [],

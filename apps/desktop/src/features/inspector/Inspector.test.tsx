@@ -12,12 +12,15 @@ import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
+import { FakeGitClient } from "@/ipc/fake-git.ts";
 import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
 import type { InspectorClient, BranchSnapshot } from "@/ipc/inspector.ts";
+import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import { EditorStore } from "@/features/editor/editor-store.ts";
 import { InspectorStore } from "./inspector-store.ts";
 import { Inspector } from "./Inspector.tsx";
+import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 
 const branches = (paths: readonly string[] = []): BranchSnapshot => ({
   paths: [...paths],
@@ -80,8 +83,26 @@ async function fixture() {
     clipboard: undefined,
   });
   shells.push(shell);
-  const store = new InspectorStore(client);
-  return { files, client, shell, store };
+  const git = new FakeGitClient();
+  const rawStatus = vi.mocked(client.status).getMockImplementation()!;
+  const gitStatus = vi.spyOn(git, "status").mockImplementation(async () => {
+    const raw = await rawStatus("p");
+    return {
+      repoRoot: "/work",
+      branch: { name: raw.branch, oid: null, upstream: null, ahead: 0, behind: 0, detached: false },
+      stale: false,
+      truncated: false,
+      entries: raw.changes.map((c) => ({
+        path: c.path,
+        origPath: null,
+        staged: false,
+        exactPath: true,
+        state: c.status === "??" ? "untracked" : "modified",
+      })),
+    };
+  });
+  const store = new InspectorStore(client, git);
+  return { files, client, git, gitStatus, shell, store };
 }
 const listed = (rawName: string, kind: "dir" | "file") => ({
   rawName,
@@ -188,7 +209,7 @@ it("does no hidden Inspector I/O and uses keyboard, filter Escape, menus and rea
   );
   await vi.waitFor(() => expect(row("src")).not.toBeNull());
   expect(row(".hidden")).toBeNull();
-  expect(document.querySelector('[role="tab"][disabled]')?.textContent).toBe("Changes");
+  await expect.element(view.getByRole("tab", { name: "Changes" })).toBeEnabled();
   row("src").focus();
   await userEvent.keyboard("{ArrowRight}");
   await vi.waitFor(() => expect(row("src").getAttribute("aria-expanded")).toBe("true"));
@@ -414,7 +435,90 @@ it("opens verified directory-link targets without alias recursion and shows inac
   await view.unmount();
 });
 
-it("keeps explicit Git refresh and Reveal in tree working from the Changes tab", async () => {
+it("shows the saved editor file in Changes after its contents change on disk", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const path = "src/a.txt";
+  const baseline = await f.git.status(project.id, "manual");
+  const entry = baseline.entries.find((file) => file.path === path)!;
+  f.gitStatus.mockImplementation(async () => {
+    const file = await f.files.read(project.id, path);
+    const changed =
+      file.kind === "text" && new TextDecoder().decode(file.bytes).includes("saved edit");
+    return { ...baseline, entries: changed ? [entry] : [] };
+  });
+  const view = await render(
+    <>
+      <div style={{ position: "relative", width: 640, height: 300 }}>
+        <EditorPane store={editor} projectId={project.id} shell={f.shell} />
+      </div>
+      <Inspector {...f} project={project} visible editor={editor} />
+    </>,
+  );
+  editor.open({
+    projectId: project.id,
+    projectName: project.name,
+    host: "This computer",
+    scope: { host: null, root: project.path, context: "test" },
+    files: f.client,
+    path,
+  });
+  const content = view.getByRole("textbox", { name: "Edit " + path });
+  await expect.element(content).toBeVisible();
+  await view.getByRole("tab", { name: "Changes", exact: true }).click();
+  await expect.element(view.getByText("Working tree clean")).toBeVisible();
+  await content.click();
+  await userEvent.keyboard("saved edit");
+  await vi.waitFor(() => expect(editor.getSnapshot().docs.get(project.id)?.dirty).toBe(true));
+  expect(await editor.save(project.id)).toBe(true);
+  await expect.element(view.getByTitle(path, { exact: true })).toBeVisible();
+});
+
+it("refreshes only the owning project's Changes list when a pane command ends", async () => {
+  const f = await fixture();
+  f.gitStatus.mockRestore();
+  const { workspace } = f.shell;
+  const openPane = (id: string) => {
+    workspace.newTab({ host: null, project: id, kind: "terminal" }, { kind: "local", project: id });
+    return workspace.activeTab!;
+  };
+  const first = openPane(project.id);
+  const second = openPane("other");
+  const owner = workspace.terminal(first.focused)!;
+  const other = workspace.terminal(second.focused)!;
+  const view = await render(
+    <>
+      {[first, second].map((tab) => (
+        <section key={tab.id} aria-label={tab.project}>
+          <PaneTree workspace={workspace} tab={tab} broadcast={f.shell.broadcast} />
+          <Inspector {...f} project={{ ...project, id: tab.project }} visible />
+        </section>
+      ))}
+    </>,
+  );
+  await vi.waitFor(() => {
+    expect(owner.getStatus().kind).toBe("running");
+    expect(other.getStatus().kind).toBe("running");
+  });
+  const left = view.getByRole("region", { name: project.id, exact: true });
+  const right = view.getByRole("region", { name: "other", exact: true });
+  const staged = { name: "Unstage new notes.txt", exact: true };
+  const unstaged = { name: "Stage new notes.txt", exact: true };
+  await left.getByRole("tab", { name: "Changes", exact: true }).click();
+  await right.getByRole("tab", { name: "Changes", exact: true }).click();
+  await expect.element(left.getByRole("checkbox", unstaged)).toBeVisible();
+  await expect.element(right.getByRole("checkbox", unstaged)).toBeVisible();
+  await f.git.stage(project.id, ["new notes.txt"]);
+  await f.git.stage("other", ["new notes.txt"]);
+  // FakeShell's fail command emits the shell integration completion marker.
+  other.type("fail other\r");
+  await expect.element(right.getByRole("checkbox", staged)).toBeChecked();
+  await expect.element(left.getByRole("checkbox", unstaged)).not.toBeChecked();
+  owner.type("fail owner\r");
+  await expect.element(left.getByRole("checkbox", staged)).toBeChecked();
+});
+
+it("opens Changes without a Files refresh and supports explicit refresh and Reveal in tree", async () => {
   const f = await fixture();
   const view = await render(
     <div style={{ height: 600, width: 340 }}>
@@ -422,11 +526,9 @@ it("keeps explicit Git refresh and Reveal in tree working from the Changes tab",
     </div>,
   );
   await vi.waitFor(() => expect(row("src")).not.toBeNull());
-  await view.getByRole("button", { name: "Refresh", exact: true }).click();
-  await vi.waitFor(() => expect(f.client.status).toHaveBeenCalledOnce());
   await view.getByRole("tab", { name: "Changes" }).click();
-  await view.getByRole("button", { name: "Refresh Git status" }).click();
-  await vi.waitFor(() => expect(f.client.status).toHaveBeenCalledTimes(2));
+  await view.getByRole("button", { name: "Refresh" }).click();
+  await vi.waitFor(() => expect(f.gitStatus).toHaveBeenCalledTimes(3));
   await view.getByRole("button", { name: "Reveal in tree" }).first().click();
   await vi.waitFor(() => expect(f.client.list).toHaveBeenCalledWith("p", "src"));
   await expect
@@ -439,14 +541,13 @@ it("keeps Files selected and Changes disabled with its reason for a plain folder
   const f = await fixture();
   const reason = "No Git repository could be verified for this folder. Files are still available.";
   vi.mocked(f.client.status).mockRejectedValue(new Error(reason));
+  f.gitStatus.mockRejectedValue(new Error(reason));
   const view = await render(
     <div style={{ height: 600, width: 340 }}>
       <Inspector {...f} project={project} visible />
     </div>,
   );
   await vi.waitFor(() => expect(row("src")).not.toBeNull());
-  await view.getByRole("button", { name: "Refresh", exact: true }).click();
-  await vi.waitFor(() => expect(f.client.status).toHaveBeenCalledOnce());
   await expect
     .element(view.getByRole("tab", { name: "Files", exact: true }))
     .toHaveAttribute("aria-selected", "true");
@@ -454,6 +555,40 @@ it("keeps Files selected and Changes disabled with its reason for a plain folder
     .element(view.getByRole("tab", { name: "Changes" }))
     .toHaveAttribute("aria-disabled", "true");
   await expect.element(view.getByText(reason)).toBeVisible();
+});
+
+it("rechecks repository availability on reactivation and ignores a late failure", async () => {
+  const f = await fixture();
+  let fail!: (e: Error) => void;
+  f.gitStatus.mockReturnValueOnce(
+    new Promise((_, reject) => {
+      fail = reject;
+    }),
+  );
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await vi.waitFor(() => expect(f.gitStatus).toHaveBeenCalledOnce());
+  await view.rerender(<Inspector {...f} project={project} visible={false} />);
+  await view.rerender(<Inspector {...f} project={project} visible />);
+  const changes = view.getByRole("tab", { name: "Changes" });
+  await expect.element(changes).toBeEnabled();
+  fail(new Error("Old connection failed"));
+  await changes.click();
+  await expect.element(view.getByRole("region", { name: "Git changes" })).toBeVisible();
+  expect(f.gitStatus).toHaveBeenCalledTimes(3);
+});
+
+it("retries a temporary repository check failure from Files", async () => {
+  const f = await fixture();
+  f.gitStatus.mockRejectedValueOnce(new Error("Temporarily offline"));
+  const view = await render(<Inspector {...f} project={project} visible />);
+  const changes = view.getByRole("tab", { name: "Changes" });
+  await expect.element(changes).toHaveAttribute("title", "Temporarily offline");
+  await expect.element(changes).toBeDisabled();
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.element(changes).toBeEnabled();
+  view.getByRole("tab", { name: "Files" }).element().focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(changes).toHaveAttribute("aria-selected", "true");
 });
 
 it("tells the user when a filter only checked the first listed names", async () => {
@@ -552,6 +687,17 @@ it("scrolls Changes and Ports to their last rows in a short Inspector sheet", as
     skipped: 0,
     changes: Array.from({ length: 40 }, (_, i) => ({ path: `change-${i}.txt`, status: " M" })),
   });
+  const raw = await f.git.status("p", "manual");
+  f.gitStatus.mockResolvedValue({
+    ...raw,
+    entries: Array.from({ length: 40 }, (_, i) => ({
+      path: "change-" + i + ".txt",
+      origPath: null,
+      exactPath: true,
+      staged: false,
+      state: "modified",
+    })),
+  });
   const forwards = f.shell.forwards!;
   const snapshot = forwards.getSnapshot();
   vi.spyOn(forwards, "getSnapshot").mockReturnValue({
@@ -569,6 +715,7 @@ it("scrolls Changes and Ports to their last rows in a short Inspector sheet", as
           resets: 0,
           ended: null,
           phase: "active" as const,
+          spaces: [],
           failure: null,
           service: { state: "notChecked" as const, at: null, cause: null },
           running: null,
@@ -586,10 +733,10 @@ it("scrolls Changes and Ports to their last rows in a short Inspector sheet", as
   await view.getByRole("button", { name: "Refresh", exact: true }).click();
   await view.getByRole("tab", { name: "Changes", exact: true }).click();
 
-  expect(scrollToLast().querySelector("li:last-child")?.textContent).toContain("change-39.txt");
-  await view.getByRole("button", { name: "M change-39.txt", exact: true }).click();
-  await expect.element(view.getByRole("button", { name: "Close preview" })).toBeVisible();
-  await view.getByRole("button", { name: "Close preview" }).click();
+  const change = view.getByTitle("change-39.txt", { exact: true });
+  await expect.element(change).toBeInTheDocument();
+  await change.click();
+  expect(f.shell.workspace.getSnapshot().tabs.at(-1)?.diff?.path).toBe("change-39.txt");
   await view.getByRole("tab", { name: "Ports", exact: true }).click();
   expect(scrollToLast().querySelector("li:last-child")?.textContent).toContain("41039");
   await view.unmount();
@@ -617,8 +764,8 @@ it("keeps an enabled tab reachable by keyboard after Changes refresh fails offli
   await vi.waitFor(() => expect(row("src")).not.toBeNull());
   await view.getByRole("button", { name: "Refresh", exact: true }).click();
   await view.getByRole("tab", { name: "Changes", exact: true }).click();
-  vi.mocked(f.client.status).mockRejectedValueOnce(new Error("Git needs an available connection."));
-  await view.getByRole("button", { name: "Refresh Git status", exact: true }).click();
+  f.gitStatus.mockRejectedValueOnce(new Error("Git needs an available connection."));
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect.element(view.getByRole("tab", { name: "Changes", exact: true })).toBeDisabled();
   await expect
     .element(view.getByRole("tab", { name: "Files", exact: true }))

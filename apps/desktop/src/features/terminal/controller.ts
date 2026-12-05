@@ -382,6 +382,7 @@ export class TerminalController {
     sessions: SessionClient,
     options: {
       suggestions?: HistorySuggestionSource;
+      onCommandEnded?: () => void;
       renderer?: RendererPreference;
       hostLinks?: HostLinkClient;
       openFresh?: () => void;
@@ -633,6 +634,7 @@ export class TerminalController {
       // A new prompt waits for input; a command that ended with a
       // non-zero status failed.
       if (data === "A" || data.startsWith("A;")) this.#mark("waiting");
+      if (data === "D" || /^D;-?\d+(?:;|$)/u.test(data)) options.onCommandEnded?.();
       const ended = /^D;(-?\d+)/u.exec(data);
       if (ended && Number(ended[1]) !== 0) this.#mark("error");
       return false;

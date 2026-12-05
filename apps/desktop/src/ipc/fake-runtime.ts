@@ -464,6 +464,8 @@ export const fakeRuntimeControls = {
           currentDir: w.currentDir === undefined ? "/home/me" : w.currentDir,
         })),
         placement: OUTSIDE,
+        space: null,
+        metadataUnavailable: false,
         paneDirectories: s.windows
           .filter((w) => w.panes === 1)
           .map((w) => ({

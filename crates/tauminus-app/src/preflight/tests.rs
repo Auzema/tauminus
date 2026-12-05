@@ -58,8 +58,11 @@ impl HostExec for Fake {
 )]
 fn output(text: &str) -> Result<ExecOutput, ExecError> {
     Ok(ExecOutput {
+        post_pin_error: None,
         code: Some(0),
         stdout: text.as_bytes().to_vec(),
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     })
 }
@@ -203,18 +206,27 @@ async fn failure_keeps_last_known_facts_and_default_shell_but_refuses_new_choice
 async fn truncation_excess_bytes_and_nonzero_are_failed_never_missing() {
     let mut responses = round("");
     responses[0] = Ok(ExecOutput {
+        post_pin_error: None,
         code: Some(0),
         stdout: vec![],
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: true,
     });
     responses[1] = Ok(ExecOutput {
+        post_pin_error: None,
         code: Some(0),
         stdout: vec![b'x'; EXEC_OUTPUT + 1],
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     });
     responses[2] = Ok(ExecOutput {
+        post_pin_error: None,
         code: Some(1),
         stdout: vec![],
+        stderr: Vec::new(),
+        stopped_at_cap: false,
         truncated: false,
     });
     let (preflight, _) = setup(responses);
@@ -1428,8 +1440,11 @@ impl HostExec for ScriptExec {
             let mut stdout = out.stdout;
             stdout.truncate(request.max_output);
             Ok(ExecOutput {
+                post_pin_error: None,
                 code: out.status.code(),
                 stdout,
+                stderr: Vec::new(),
+                stopped_at_cap: false,
                 truncated,
             })
         })

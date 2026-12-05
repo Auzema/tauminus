@@ -604,6 +604,19 @@ describe("TerminalController with TerminalView", () => {
     await vi.waitFor(() => expect(controller.getActivity()).toBe(expected));
   });
 
+  it("emits command completion from a hidden pane only on a shell end marker", async () => {
+    const ended = vi.fn<() => void>();
+    const { sessions, controller } = setup({ onCommandEnded: ended });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    controller.setWatched(false);
+    sessions.events.onOutput(
+      new TextEncoder().encode("\u001b]133;C\u0007plain output\u001b]133;D;0\u0007"),
+    );
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+  });
+
   it("marks a session that fails while hidden, not one that failed on screen", async () => {
     const { sessions, controller } = setup();
     await mount(controller);

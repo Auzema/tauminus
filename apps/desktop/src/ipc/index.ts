@@ -7,6 +7,7 @@ import type { InspectorClient } from "./inspector.ts";
 import type { HostLinkClient } from "./host-links.ts";
 import type { ClipboardGateClient, TextClipboard } from "./clipboard.ts";
 import type { FilesClient } from "./files.ts";
+import type { GitClient } from "./git.ts";
 import type { ProjectFilesClient } from "./project-files.ts";
 import type { FakeRules, ForwardsClient } from "./forwards.ts";
 import type { PreviewClient } from "./preview.ts";
@@ -18,6 +19,7 @@ import type { SessionInventoryClient } from "./inventory.ts";
 import type { ProjectsClient } from "./projects.ts";
 import type { WorkspacesClient } from "./workspaces.ts";
 import type { LayoutClient } from "./layout.ts";
+import type { LifecycleClient } from "./lifecycle.ts";
 import type { RecentsClient } from "./recents.ts";
 import type { SnippetsClient } from "./snippets.ts";
 import type { TriggersClient } from "./triggers.ts";
@@ -80,6 +82,23 @@ export {
   toSpec as settingToSpec,
 } from "./settings.ts";
 export type { UpdatesClient, UpdateView } from "./updates.ts";
+export {
+  type GitBranchView,
+  type GitClient,
+  type GitCommitView,
+  type GitDiffContentView,
+  type GitDiffHunkView,
+  type GitDiffLineKindSpec,
+  type GitDiffLineView,
+  type GitDiffScopeSpec,
+  type GitDiffStatsView,
+  type GitDiffView,
+  type GitFileStateSpec,
+  type GitRefreshTriggerSpec,
+  type GitStatusEntryView,
+  type GitStatusView,
+  tauriGit,
+} from "./git.ts";
 export {
   type CreateKindSpec,
   type FsEntryView,
@@ -185,6 +204,12 @@ export {
   MAX_FLIPPED,
   tauriLayout,
 } from "./layout.ts";
+export {
+  type LifecycleClient,
+  type LifecycleEvent,
+  type LifecycleStatus,
+  tauriLifecycle,
+} from "./lifecycle.ts";
 export { type AgentsClient, tauriAgents } from "./agents.ts";
 export { type RecentsClient, tauriRecents } from "./recents.ts";
 export {
@@ -495,6 +520,15 @@ export async function projectFilesClient(): Promise<ProjectFilesClient> {
   return (await import("./project-files.ts")).tauriProjectFiles;
 }
 
+/** Project repository operations. */
+export async function gitClient(): Promise<GitClient> {
+  if (import.meta.env.MODE === "e2e") {
+    const { sharedFakeGit } = await import("./fake-git.ts");
+    return sharedFakeGit();
+  }
+  return (await import("./git.ts")).tauriGit;
+}
+
 /**
  * Session recordings; the `e2e` build keeps them in memory, sealed to the
  * fake vault, and offers `__tauminusSeedRecording(title, cast)` and
@@ -591,6 +625,15 @@ export async function sessionInventoryClient(): Promise<SessionInventoryClient> 
   return (await import("./inventory.ts")).tauriSessionInventory();
 }
 
+/** Window lifecycle and system tray; the `e2e` build uses an in-memory fake. */
+export async function lifecycleClient(): Promise<LifecycleClient> {
+  if (import.meta.env.MODE === "e2e") {
+    const { FakeLifecycle } = await import("./fake-lifecycle.ts");
+    return new FakeLifecycle();
+  }
+  return (await import("./lifecycle.ts")).tauriLifecycle;
+}
+
 /** Passive project Inspector. The fake never calls host processes. */
 export async function inspectorClient(): Promise<InspectorClient> {
   if (import.meta.env.MODE !== "e2e") return (await import("./inspector.ts")).tauriInspector;
@@ -606,8 +649,10 @@ export async function inspectorClient(): Promise<InspectorClient> {
     readRange: (project, path, offset, length) => files.readRange(project, path, offset, length),
     // The fake keeps text as UTF-8 and ignores the encoding and line endings.
     write: (project, _scope, path, text) => files.write(project, path, text),
-    status: async () => {
-      throw new Error("This folder has no verified Git repository.");
+    status: async (project) => {
+      const { sharedFakeGit } = await import("./fake-git.ts");
+      const snapshot = await sharedFakeGit().status(project, "manual");
+      return { branch: snapshot.branch.name, changes: [], skipped: 0 };
     },
     diff: async () => {
       throw new Error("No tracked diff is available.");

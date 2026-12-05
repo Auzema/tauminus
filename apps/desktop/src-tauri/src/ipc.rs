@@ -158,6 +158,7 @@ pub(crate) enum ErrorCode {
     /// by itself.
     Unconfirmed,
     Internal,
+    NotARepository,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]

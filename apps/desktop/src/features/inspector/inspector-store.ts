@@ -4,6 +4,7 @@
 // Folder traversal is deliberately sequential: verify each parent before its child.
 /* oxlint-disable no-await-in-loop */
 
+import type { GitClient } from "@/ipc/git.ts";
 import type { InspectorClient, Change, BranchSnapshot } from "@/ipc/inspector.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
 import { SessionCommandError } from "@/ipc/sessions.ts";
@@ -714,7 +715,9 @@ export class ProjectTree {
 export class InspectorStore {
   readonly #trees = new Map<string, ProjectTree>();
   readonly client: InspectorClient;
-  constructor(client: InspectorClient) {
+  readonly git: GitClient | undefined;
+  constructor(client: InspectorClient, git?: GitClient) {
+    this.git = git;
     this.client = client;
   }
   tree(project: ProjectView, context = ""): ProjectTree {

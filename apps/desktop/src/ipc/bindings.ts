@@ -27,8 +27,8 @@ export const commands = {
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
 	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
 	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
-	inventoryScan: (hostId: string) => typedError<SessionInventoryView, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
-	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
+	inventoryScan: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
+	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
 	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
 	/**  Reads the host and offers one plan. Nothing on the host changes. */
 	runtimeInstallPlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_install_plan", { hostId, runtime })),
@@ -166,7 +166,7 @@ export const commands = {
 	hostOpenBegin: (hostId: string, kind: HostOpenKind) => typedError<number, CommandError>(__TAURI_INVOKE("host_open_begin", { hostId, kind })),
 	hostOpenCancel: (attempt: number) => __TAURI_INVOKE<boolean>("host_open_cancel", { attempt }),
 	hostsList: () => typedError<HostsView, CommandError>(__TAURI_INVOKE("hosts_list")),
-	linkStatus: (id: string, onStatus: Channel<LinkView>) => typedError<number, CommandError>(__TAURI_INVOKE("link_status", { id, onStatus })),
+	linkStatus: (id: string, onStatus: Channel<LinkView_Deserialize>) => typedError<number, CommandError>(__TAURI_INVOKE("link_status", { id, onStatus })),
 	linkStatusRelease: (id: string, subscription: number) => typedError<null, CommandError>(__TAURI_INVOKE("link_status_release", { id, subscription })),
 	linkReconnect: (id: string, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("link_reconnect", { id, onPrompt })),
 	linkCancel: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("link_cancel", { id })),
@@ -782,6 +782,19 @@ export const commands = {
 	fsRename: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_rename", { projectId, from, to, replace })),
 	/**  Copies a regular file inside a project root via staged atomic rename. */
 	fsCopy: (projectId: string, from: string, to: string, replace: boolean) => typedError<FsEntryView, CommandError>(__TAURI_INVOKE("fs_copy", { projectId, from, to, replace })),
+	gitStatus: (projectId: string, trigger: GitRefreshTriggerSpec, withCounts: boolean | null) => typedError<GitStatusView_Serialize, CommandError>(__TAURI_INVOKE("git_status", { projectId, trigger, withCounts })),
+	gitDiff: (projectId: string, path: string, scope: "head" | "staged" | "unstaged" | null) => typedError<GitDiffView, CommandError>(__TAURI_INVOKE("git_diff", { projectId, path, scope })),
+	gitStage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_stage", { projectId, paths })),
+	gitUnstage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths })),
+	gitCommit: (projectId: string, message: string) => typedError<GitCommitView, CommandError>(__TAURI_INVOKE("git_commit", { projectId, message })),
+	appLifecycleStatus: () => __TAURI_INVOKE<LifecycleStatus>("app_lifecycle_status"),
+	appLifecycleWatch: (events: Channel<LifecycleEvent>) => __TAURI_INVOKE<void>("app_lifecycle_watch", { events }),
+	appWindowMinimize: () => typedError<null, CommandError>(__TAURI_INVOKE("app_window_minimize")),
+	appWindowToggleMaximize: () => typedError<boolean, CommandError>(__TAURI_INVOKE("app_window_toggle_maximize")),
+	appWindowCloseRequest: () => typedError<null, CommandError>(__TAURI_INVOKE("app_window_close_request")),
+	appWindowRestore: () => __TAURI_INVOKE<void>("app_window_restore"),
+	appQuitRequest: () => __TAURI_INVOKE<void>("app_quit_request"),
+	appQuitConfirm: () => __TAURI_INVOKE<void>("app_quit_confirm"),
 };
 
 /* Types */
@@ -815,7 +828,12 @@ export type ActiveRecording = {
 };
 
 /**  How a project the user adds came to be. */
-export type AddOrigin = "manual" | "assignSession";
+export type AddOrigin = "manual" | "assignSession" | 
+/**
+ *  A Herdr space the tree showed, kept as a project when the user acts on
+ *  it (spec 5-R5). Needs `space`.
+ */
+"herdr";
 
 /**  A project just added. */
 export type AddedProjectView = {
@@ -1171,7 +1189,7 @@ export type ErrorCode = "invalid_argument" | "not_found" |
  *  A request was sent and its result is not known. It is never repeated
  *  by itself.
  */
-"unconfirmed" | "internal";
+"unconfirmed" | "internal" | "not_a_repository";
 
 export type ExitFilterSpec = "any" | "success" | "failure";
 
@@ -1380,6 +1398,98 @@ export type FsWriteView = {
 	entry: FsEntryView,
 	sha256: string,
 	bytesWritten: number | null,
+};
+
+export type GitBranchView = {
+	name: string | null,
+	oid: string | null,
+	detached: boolean,
+	upstream: string | null,
+	ahead: number,
+	behind: number,
+};
+
+export type GitCommitView = {
+	summary: string,
+	branch: string | null,
+	fileCount: number | null,
+};
+
+export type GitDiffContentView = { kind: "empty" } | { kind: "conflicted" } | { kind: "patch"; hunks: GitDiffHunkView[]; stats: GitDiffStatsView } | { kind: "binary"; stats: GitDiffStatsView } | { kind: "tooLarge"; limitBytes: number; stats: GitDiffStatsView | null };
+
+export type GitDiffHunkView = {
+	header: string,
+	oldStart: number,
+	oldCount: number,
+	newStart: number,
+	newCount: number,
+	lines: GitDiffLineView[],
+};
+
+export type GitDiffLineKindSpec = "context" | "addition" | "deletion";
+
+export type GitDiffLineView = {
+	kind: GitDiffLineKindSpec,
+	oldLine: number | null,
+	newLine: number | null,
+	text: string,
+	noNewline: boolean,
+};
+
+export type GitDiffScopeSpec = "head" | "staged" | "unstaged";
+
+export type GitDiffStatsView = {
+	additions: number,
+	deletions: number,
+	binary: boolean,
+};
+
+export type GitDiffView = {
+	path: string,
+	origPath: string | null,
+	content: GitDiffContentView,
+};
+
+export type GitFileStateSpec = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
+
+export type GitRefreshTriggerSpec = "openChanges" | "editorSaved" | "commandEnded" | "agentTurnEnded" | "manual";
+
+export type GitStatusEntryView = GitStatusEntryView_Serialize | GitStatusEntryView_Deserialize;
+
+export type GitStatusEntryView_Deserialize = {
+	path: string,
+	origPath: string | null,
+	state: GitFileStateSpec,
+	staged: boolean,
+	exactPath: boolean,
+	stats: GitDiffStatsView | null,
+};
+
+export type GitStatusEntryView_Serialize = {
+	path: string,
+	origPath: string | null,
+	state: GitFileStateSpec,
+	staged: boolean,
+	exactPath: boolean,
+	stats?: GitDiffStatsView | null,
+};
+
+export type GitStatusView = GitStatusView_Serialize | GitStatusView_Deserialize;
+
+export type GitStatusView_Deserialize = {
+	repoRoot: string,
+	branch: GitBranchView,
+	entries: GitStatusEntryView_Deserialize[],
+	truncated: boolean,
+	stale: boolean,
+};
+
+export type GitStatusView_Serialize = {
+	repoRoot: string,
+	branch: GitBranchView,
+	entries: GitStatusEntryView_Serialize[],
+	truncated: boolean,
+	stale: boolean,
 };
 
 export type GitView = {
@@ -1771,6 +1881,32 @@ export type LegacySkipView = {
 	why: string,
 };
 
+/**  Events pushed from Rust to the main webview over `app_lifecycle_watch`. */
+export type LifecycleEvent = 
+/**  Open the Quit confirmation dialog (from OS Close when set to Quit, or tray Quit). */
+{ kind: "quitRequested" } | 
+/**  The main window was hidden into the tray. */
+{ kind: "hiddenToTray" } | 
+/**  The main window was restored from the tray. */
+{ kind: "restoredFromTray" } | 
+/**  The window maximized state changed. */
+{ kind: "maximizedChanged"; maximized: boolean } | 
+/**  System tray availability changed while the window was running. */
+{ kind: "trayAvailabilityChanged"; trayAvailable: boolean; linuxTrayFallback: boolean };
+
+/**  Current tray and window lifecycle capabilities reported to the webview. */
+export type LifecycleStatus = {
+	/**  Whether the OS desktop provides a usable system tray icon. */
+	trayAvailable: boolean,
+	/**
+	 *  True on Linux when no system tray host is available, so Close falls back
+	 *  to minimizing and Settings explains why.
+	 */
+	linuxTrayFallback: boolean,
+	/**  Whether the main window is currently maximized. */
+	maximized: boolean,
+};
+
 export type LineEndingSpec = "lf" | "crlf" | "cr";
 
 export type LinkTargetView = {
@@ -1778,7 +1914,35 @@ export type LinkTargetView = {
 	directory: boolean,
 };
 
-export type LinkView = { kind: "idle" } | { kind: "connecting" } | { kind: "syncing" } | { kind: "connected" } | { kind: "stateUnavailable"; reason: string } | { kind: "reconnecting"; attempt: number; retryAtMs: number | null } | { kind: "needsAttention"; reason: string; retryAtMs: number | null } | { kind: "unreachable"; sinceMs: number | null; reason: string } | { kind: "disabled" } | { kind: "removed" };
+export type LinkView = LinkView_Serialize | LinkView_Deserialize;
+
+export type LinkView_Deserialize = ({ kind: "idle" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "connecting" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "syncing" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "connected"; 
+/**
+ *  Persistent runtimes (`"tmux"`, `"herdr"`) confirmed running by this
+ *  connection's host snapshot.
+ */
+runtimes?: string[]; 
+/**  Unix millisecond timestamp when this connection snapshot was observed. */
+observedMs?: number | null; 
+/**
+ *  Why the host's Herdr core cannot be used: it runs a protocol or
+ *  version outside the supported range (ADR 0044). Absent otherwise.
+ */
+herdrNeedsUpdate?: string | null }) & { attempt?: never; reason?: never; retryAtMs?: never; sinceMs?: never } | ({ kind: "stateUnavailable"; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "reconnecting"; attempt: number; retryAtMs: number | null }) & { herdrNeedsUpdate?: never; observedMs?: never; reason?: never; runtimes?: never; sinceMs?: never } | ({ kind: "needsAttention"; reason: string; retryAtMs: number | null }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "unreachable"; sinceMs: number | null; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never } | ({ kind: "disabled" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "removed" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never };
+
+export type LinkView_Serialize = ({ kind: "idle" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "connecting" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "syncing" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "connected"; 
+/**
+ *  Persistent runtimes (`"tmux"`, `"herdr"`) confirmed running by this
+ *  connection's host snapshot.
+ */
+runtimes?: string[]; 
+/**  Unix millisecond timestamp when this connection snapshot was observed. */
+observedMs?: number | null; 
+/**
+ *  Why the host's Herdr core cannot be used: it runs a protocol or
+ *  version outside the supported range (ADR 0044). Absent otherwise.
+ */
+herdrNeedsUpdate?: string | null }) & { attempt?: never; reason?: never; retryAtMs?: never; sinceMs?: never } | ({ kind: "stateUnavailable"; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "reconnecting"; attempt: number; retryAtMs: number | null }) & { herdrNeedsUpdate?: never; observedMs?: never; reason?: never; runtimes?: never; sinceMs?: never } | ({ kind: "needsAttention"; reason: string; retryAtMs: number | null }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "unreachable"; sinceMs: number | null; reason: string }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; retryAtMs?: never; runtimes?: never } | ({ kind: "disabled" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never } | ({ kind: "removed" }) & { attempt?: never; herdrNeedsUpdate?: never; observedMs?: never; reason?: never; retryAtMs?: never; runtimes?: never; sinceMs?: never };
 
 /**  A folder's entries and where it is, so the view can go up. */
 export type Listing = {
@@ -1917,15 +2081,17 @@ export type PathCheckView =
 export type PathReason = "empty" | "notAbsolute" | "other";
 
 /**
- *  A project that takes the session, or why none does. The tree shows the
- *  first as a proposed row under the project and the second in the host's
- *  Unassigned group.
+ *  A project that takes the session, a Herdr space shown as a project, or
+ *  why none does. The tree shows the first two as proposed rows under the
+ *  project and the last in the host's Unassigned group.
  */
 export type PlacementView = { kind: "project"; 
 /**  The project's id on the session's host. */
 projectId: string; 
 /**  A mapping the user confirmed, or a match the app suggests. */
-confirmed: boolean } | { kind: "unassigned"; 
+confirmed: boolean } | { kind: "space"; 
+/**  The id of the space in the view's `spaces`. */
+spaceId: string } | { kind: "unassigned"; 
 /**  The words the group shows: from a fixed set, with a window number. */
 reason: string };
 
@@ -2020,6 +2186,8 @@ export type ProjectAddInput = {
 	name?: string | null,
 	/**  Absent: added manually. */
 	origin?: AddOrigin | null,
+	/**  The Herdr space of an `herdr` origin; ignored for the others. */
+	space?: string | null,
 };
 
 /**  The state of one project: whether its folder works, and its Git root. */
@@ -2222,12 +2390,44 @@ export type RuntimeCreateRequest = {
 	token: string | null,
 };
 
-export type RuntimeView = {
+export type RuntimeView = RuntimeView_Serialize | RuntimeView_Deserialize;
+
+export type RuntimeView_Deserialize = {
 	/**  `tmux` or `herdr`. */
 	kind: string,
-	/**  `running`, `notRunning` or `absent`. */
+	/**  `running`, `notRunning`, `absent`, `needsUpdate` or `unconfirmed`. */
 	state: string,
 	version: string | null,
+	/**
+	 *  Why the runtime needs an update, or why it is unconfirmed; set with
+	 *  those two states only.
+	 */
+	reason: string | null,
+	/**
+	 *  When this runtime was last read, failed reads included. Quit orders a
+	 *  Herdr read against the connection snapshot by it, apart from the exec
+	 *  scan time.
+	 */
+	observedMs?: number | null,
+};
+
+export type RuntimeView_Serialize = {
+	/**  `tmux` or `herdr`. */
+	kind: string,
+	/**  `running`, `notRunning`, `absent`, `needsUpdate` or `unconfirmed`. */
+	state: string,
+	version: string | null,
+	/**
+	 *  Why the runtime needs an update, or why it is unconfirmed; set with
+	 *  those two states only.
+	 */
+	reason: string | null,
+	/**
+	 *  When this runtime was last read, failed reads included. Quit orders a
+	 *  Herdr read against the connection snapshot by it, apart from the exec
+	 *  scan time.
+	 */
+	observedMs?: number | null,
 };
 
 /**
@@ -2350,12 +2550,14 @@ export type SessionExit = {
  */
 export type SessionHandle = number;
 
-export type SessionInventoryView = {
+export type SessionInventoryView = SessionInventoryView_Serialize | SessionInventoryView_Deserialize;
+
+export type SessionInventoryView_Deserialize = {
 	/**  A scan of this host is running now. */
 	scanning: boolean,
 	/**  When the last good scan ended. */
 	scannedMs: number | null,
-	runtimes: RuntimeView[],
+	runtimes: RuntimeView_Deserialize[],
 	sessions: SessionView[],
 	/**  Lines of the last scan that could not be read and were left out. */
 	skipped: number,
@@ -2365,6 +2567,35 @@ export type SessionInventoryView = {
 	new: number,
 	/**  Why the last scan failed. The sessions above are from the scan before. */
 	failure: FailureView | null,
+	/**
+	 *  The live Herdr spaces whose shared folder no project holds, in the
+	 *  order their first session is listed. Each shows as a project of the
+	 *  host with origin Herdr; none is stored (spec 5-R4, 5-R5).
+	 */
+	spaces: SpaceView[],
+};
+
+export type SessionInventoryView_Serialize = {
+	/**  A scan of this host is running now. */
+	scanning: boolean,
+	/**  When the last good scan ended. */
+	scannedMs: number | null,
+	runtimes: RuntimeView_Serialize[],
+	sessions: SessionView[],
+	/**  Lines of the last scan that could not be read and were left out. */
+	skipped: number,
+	/**  Sessions that no project takes; `None` when projects could not be read. */
+	unassigned: number | null,
+	/**  Sessions the last scan listed for the first time. */
+	new: number,
+	/**  Why the last scan failed. The sessions above are from the scan before. */
+	failure: FailureView | null,
+	/**
+	 *  The live Herdr spaces whose shared folder no project holds, in the
+	 *  order their first session is listed. Each shows as a project of the
+	 *  host with origin Herdr; none is stored (spec 5-R4, 5-R5).
+	 */
+	spaces: SpaceView[],
 };
 
 /**
@@ -2393,6 +2624,13 @@ export type SessionView = {
 	paneDirectories: PaneDirectoryView[],
 	/**  Where the project list puts the session (spec 6.2, 6.3). */
 	placement: PlacementView,
+	/**  The Herdr space of a Herdr terminal. */
+	space: string | null,
+	/**
+	 *  Only the session's identity could be read; it can still be attached by
+	 *  hand (spec 6.4-R5).
+	 */
+	metadataUnavailable: boolean,
 };
 
 /**  What a setting accepts. */
@@ -2518,6 +2756,27 @@ export type SnippetView = {
 	body: string,
 	/**  Its placeholders in first-use order, for the form that fills them. */
 	variables: VariableView[],
+};
+
+/**
+ *  A Herdr space shown as a project of its host. It is derived from the
+ *  sessions that run in it and lasts while they do.
+ */
+export type SpaceView = {
+	/**
+	 *  Stable while the space is live: the core and the space's id. Never a
+	 *  stored project's id.
+	 */
+	id: string,
+	/**
+	 *  The space's id, from the `herdr.space` label. Its display name is not
+	 *  in the core's API (ADR 0044, open item 5).
+	 */
+	space: string,
+	/**  The folder its terminals share, as the host wrote it. */
+	folder: string,
+	/**  What the row is called: the folder's last part. */
+	name: string,
 };
 
 export type SplitDirectionSpec = "row" | "column";
