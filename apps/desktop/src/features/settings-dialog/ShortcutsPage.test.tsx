@@ -7,7 +7,7 @@ import { render } from "vitest-browser-react";
 
 import "@/design/tokens.css";
 import "@/design/primitives.css";
-import { ACTIONS, type Action, TERMINAL_SHORTCUTS } from "@/features/keymap/keymap.ts";
+import { ACTIONS, type Action, terminalShortcuts } from "@/features/keymap/keymap.ts";
 import { type SettingsClient, settingFromSpec } from "@/ipc/index.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 
@@ -30,14 +30,18 @@ const SETUP: ShortcutsSetup = {
 
 const HOSTS = [{ id: "h1", name: "dev-box" }];
 
-async function open(client: SettingsClient = fakeSettings(), host?: string) {
+async function open(
+  client: SettingsClient = fakeSettings(),
+  host?: string,
+  platform: ShortcutsSetup["platform"] = "other",
+) {
   const screen = await render(
     <SettingsDialog
       client={client}
       hosts={HOSTS}
       group="shortcuts"
       host={host}
-      shortcuts={SETUP}
+      shortcuts={{ ...SETUP, platform }}
       onClose={() => undefined}
     />,
   );
@@ -102,7 +106,7 @@ describe("the Keyboard shortcuts group", () => {
     await expect.element(screen.getByRole("heading", { name: "Keyboard shortcuts" })).toBeVisible();
     const edits = screen.getByRole("button", { name: /^Edit shortcut for / }).elements();
     expect(edits).toHaveLength(ACTIONS.length);
-    const terminal = Object.values(TERMINAL_SHORTCUTS).map((name) => {
+    const terminal = Object.values(terminalShortcuts("other")).map((name) => {
       const row = screen.getByText(name, { exact: true }).element().closest("li");
       return {
         name,
@@ -111,7 +115,7 @@ describe("the Keyboard shortcuts group", () => {
       };
     });
     expect(terminal).toEqual(
-      Object.values(TERMINAL_SHORTCUTS).map((name) => ({ name, tag: true, button: null })),
+      Object.values(terminalShortcuts("other")).map((name) => ({ name, tag: true, button: null })),
     );
   });
 
@@ -576,6 +580,22 @@ describe("the Keyboard shortcuts group", () => {
     await record(screen, "Open the vault", "{F6}");
     await expect.element(screen.getByText("Not saved. disk full")).toBeVisible();
     await expect.element(keyOf(screen, "Open the vault")).toHaveTextContent("Unassigned");
+  });
+
+  it.each([
+    ["mac", "{Alt>}{ArrowRight}{/Alt}"],
+    ["other", "{Control>}{ArrowRight}{/Control}"],
+  ] as const)("reserves the word-accept key in the %s shortcut editor", async (platform, key) => {
+    const client = fakeSettings();
+    const screen = await open(client, undefined, platform);
+    await expect
+      .element(screen.getByText("Accept one suggestion word", { exact: true }))
+      .toBeVisible();
+    await record(screen, "Open the vault", key);
+    await expect
+      .element(screen.getByText(/stays with the terminal \(Accept one suggestion word\)/))
+      .toBeVisible();
+    expect(await saved(client)).toBeUndefined();
   });
 
   it("filters by name, key and where the key goes", async () => {

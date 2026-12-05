@@ -63,6 +63,7 @@ const READERS: readonly (readonly [string, SettingValue, Partial<TerminalConfig>
   ["terminal.paste", "always", { paste: "always" }],
   ["terminal.clipboard", "write", { clipboard: "write" }],
   ["terminal.bell", "off", { bell: "off" }],
+  ["terminal.historySuggestions", false, { historySuggestions: false }],
   ["terminal.shellIntegration", false, { shellIntegration: false }],
 ];
 

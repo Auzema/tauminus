@@ -9,6 +9,10 @@ import { TerminalController } from "@/features/terminal/controller.ts";
 import type { RecordedCommand } from "@/features/terminal/recorder.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
 import type { ZmodemClient } from "@/ipc/zmodem.ts";
+import {
+  suggestibleShell,
+  type HistorySuggestionSource,
+} from "@/features/complete/history-suggestion.ts";
 import { environmentSummary } from "./preflight-summary.ts";
 import { formatEndpoint } from "@/features/ssh/destination.ts";
 import type { RendererPreference } from "@/features/terminal/renderer.ts";
@@ -126,6 +130,7 @@ const ENDS_SECRET = /[\r\n\u0003\u0004]/u;
 interface Route {
   /** The panes the key may reach: none while a maximised tab pauses broadcast. */
   readonly peers: ReadonlySet<PaneId>;
+  readonly acceptance?: boolean;
 }
 
 /** A key held after a line went out, with the route it had when typed. */
@@ -499,6 +504,7 @@ export class AppShell {
         // Set once the controller exists: triggers fire only after output.
         let created: TerminalController | undefined;
         const controller = new TerminalController(options.sessions, {
+          suggestions: this.#suggestionsFor(paneId, spec),
           ...(this.hostLinks ? { hostLinks: this.hostLinks } : {}),
           ...(saved && {
             openFresh: () => {
@@ -572,7 +578,15 @@ export class AppShell {
           this.#tmux.get(spec.control)?.windows.set(spec.window, paneId);
         }
         controller.setKeyHandler((event) => this.handleKey(event));
-        controller.setInputListener((data) => this.#broadcastFrom(paneId, data));
+        controller.setInputListener(
+          (data) => this.#broadcastFrom(paneId, data),
+          (data) => {
+            if (!this.#acceptTarget(paneId, true)) return false;
+            const { reached, paused } = this.#reachOf(paneId);
+            this.#route(paneId, data, { peers: new Set(paused ? [] : reached), acceptance: true });
+            return true;
+          },
+        );
         // A secret typed into a session that went away ends with it: the next
         // session starts at its own prompt.
         controller.subscribe(() => {
@@ -1244,6 +1258,24 @@ export class AppShell {
     return { reached, paused: this.#state.maximized === tab.id };
   }
 
+  /** Agent tabs have no live readiness provider yet, so an accept skips them. */
+  #acceptTarget(pane: PaneId, source: boolean): boolean {
+    const tab = this.workspace.activeTab;
+    const controller = this.workspace.terminal(pane);
+    if (
+      tab?.kind === "terminal" &&
+      paneIds(tab.root).includes(pane) &&
+      (!source || tab.focused === pane) &&
+      controller &&
+      this.#takesKeys(controller) &&
+      !this.#latched(pane) &&
+      !controller.atSecretPrompt
+    )
+      return true;
+    this.#toast(`Skipped ${controller?.title || pane} (${pane}): unavailable for completion`);
+    return false;
+  }
+
   /** The panes a key `route` allowed can reach now. O(P). */
   #targetsOf(from: PaneId, route: Route): PaneId[] {
     const { reached, paused } = this.#reachOf(from);
@@ -1293,6 +1325,7 @@ export class AppShell {
       );
     }
     for (const pane of secret ? [] : targets) {
+      if (route.acceptance && !this.#acceptTarget(pane, false)) continue;
       const controller = this.workspace.terminal(pane);
       if (!controller) {
         this.broadcast.remove(pane);
@@ -2818,6 +2851,56 @@ export class AppShell {
     this.#cover = focus;
     return () => {
       if (this.#cover === focus) this.#cover = undefined;
+    };
+  }
+
+  #suggestionsFor(pane: PaneId, spec: SessionSpec | undefined): HistorySuggestionSource {
+    const host = spec?.kind === "host" ? spec.hostId : "";
+    const local = !spec || spec.kind === "local";
+    // A default may have changed since launch. Without an explicit local
+    // choice use only the running shell's integration announcement.
+    const selected = spec?.kind === "local" ? spec.shell : undefined;
+    return {
+      current: (integratedShell) => {
+        const tab = this.workspace.activeTab;
+        if (
+          !this.#history?.recentCommands ||
+          (!local && spec?.kind !== "host") ||
+          !suggestibleShell(integratedShell ?? selected) ||
+          !this.vault.getSnapshot().status?.unlocked ||
+          tab?.kind !== "terminal" ||
+          tab.focused !== pane ||
+          this.#startupTyped.get(this.workspace.terminal(pane)!) === false
+        )
+          return undefined;
+        return host;
+      },
+      read: async () => {
+        const history = await this.#history!.recentCommands!(host);
+        const ids = new Set(
+          this.hosts.getSnapshot().view.hosts.find((h) => h.id === host)?.startup,
+        );
+        const library = this.snippets?.getSnapshot();
+        if (ids.size && library && !library.loaded && !library.error) await this.snippets?.load();
+        const snippets =
+          this.snippets
+            ?.getSnapshot()
+            .snippets.filter((s) => ids.has(s.id) && !s.variables.length)
+            .map((s) => s.body) ?? [];
+        return { history, snippets };
+      },
+      subscribe: (listener) => {
+        // The workspace is constructed before its first pane.
+        const stops = [
+          this.vault.subscribe(listener),
+          this.hosts.subscribe(listener),
+          this.workspace.subscribe(listener),
+        ];
+        if (this.snippets) stops.push(this.snippets.subscribe(listener));
+        return () => {
+          for (const stop of stops) stop();
+        };
+      },
     };
   }
 

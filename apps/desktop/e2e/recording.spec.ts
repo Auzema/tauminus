@@ -17,7 +17,9 @@ async function palette(page: Page, command: string) {
 }
 
 async function run(page: Page, command: string) {
-  await expect(frame(page).terminalInput).toBeFocused();
+  await expect(
+    frame(page).focusedPane.getByRole("textbox", { name: "Terminal input" }),
+  ).toBeFocused();
   await page.keyboard.type(command);
   await expect(screen(page)).toContainText(command);
   await page.keyboard.press("Enter");
@@ -181,4 +183,42 @@ test("sizes the recordings dialog to its content while it has none", async ({ pa
   await expect(recordings(page)).toContainText("No recordings yet");
   const box = await recordings(page).boundingBox();
   expect(box?.height ?? 0).toBeLessThan(200);
+});
+
+test("records terminal output while a history decoration is visible and accepts it through broadcast", async ({
+  page,
+}) => {
+  test.setTimeout(90000);
+  await createVault(page);
+  await run(page, "integrate");
+  await run(page, "echo suggestion-needle");
+  await expect(screen(page)).toContainText("suggestion-needle");
+  await palette(page, "Split pane right");
+  const panes = frame(page).panes;
+  await expect(panes).toHaveCount(2);
+  await run(page, "integrate");
+  await palette(page, "Record this pane, or stop recording it");
+  await expect(page.getByTestId("recording-status")).toBeVisible();
+  await palette(page, "Broadcast input to every pane in this tab");
+  await page.keyboard.type("echo sug");
+  await expect(panes.nth(1).locator(".terminal-history-suggestion")).toHaveText("gestion-needle");
+  await expect(panes.nth(0).locator(".terminal-history-suggestion")).toHaveCount(0);
+  await expect(panes.nth(1).locator(".xterm-rows")).not.toContainText("suggestion-needle");
+  await palette(page, "Record this pane, or stop recording it");
+  await expect(page.getByTestId("recording-status")).toHaveCount(0);
+  await page.keyboard.press("End");
+  await expect(panes.nth(1).locator(".xterm-rows")).toContainText("echo suggestion-needle");
+  await expect(
+    panes.nth(0).locator(".xterm-rows > div").filter({ hasText: "$ echo suggestion-needle" }),
+  ).toHaveCount(2);
+  await palette(page, "Recordings: play back recorded sessions");
+  const dialog = recordings(page);
+  await dialog.getByRole("button", { name: /^Play / }).click();
+  await dialog.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(dialog.getByTestId("player-screen")).toContainText("echo sug", { timeout: 10000 });
+  await expect(dialog.getByTestId("player-screen")).not.toContainText("gestion-needle");
+  await dialog.getByLabel("Search the recording").fill("gestion-needle");
+  await expect(
+    dialog.getByRole("list", { name: "Search results" }).getByRole("button"),
+  ).toHaveCount(0);
 });

@@ -22,6 +22,7 @@ export interface TerminalConfig {
   clipboard: "deny" | "write" | "both";
   bell: "visual" | "sound" | "off";
   /** Fixed when the pane's session starts. */
+  historySuggestions: boolean;
   shellIntegration: boolean;
 }
 
@@ -39,6 +40,7 @@ export const DEFAULT_TERMINAL_CONFIG: TerminalConfig = {
   paste: "ask",
   clipboard: "deny",
   bell: "visual",
+  historySuggestions: true,
   shellIntegration: true,
 };
 
@@ -60,6 +62,7 @@ export const TERMINAL_READS = [
   "terminal.paste",
   "terminal.clipboard",
   "terminal.bell",
+  "terminal.historySuggestions",
   "terminal.shellIntegration",
 ] as const;
 
@@ -113,6 +116,7 @@ export function readTerminalConfig(views: readonly SettingView[]): TerminalConfi
     paste: pick(value("terminal.paste"), ["ask", "always"], d.paste),
     clipboard: pick(value("terminal.clipboard"), ["deny", "write", "both"], d.clipboard),
     bell: pick(value("terminal.bell"), ["visual", "sound", "off"], d.bell),
+    historySuggestions: flag(value("terminal.historySuggestions"), d.historySuggestions),
     shellIntegration: flag(value("terminal.shellIntegration"), d.shellIntegration),
   };
 }

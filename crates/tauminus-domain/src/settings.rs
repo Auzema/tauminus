@@ -416,6 +416,7 @@ pub const READERS: &[&str] = &[
     "terminal.paste",
     "terminal.clipboard",
     "terminal.bell",
+    "terminal.historySuggestions",
     "terminal.shellIntegration",
     "connections.autoReconnect",
     "connections.timeout",
@@ -726,6 +727,15 @@ pub const BUILTIN: &[Definition] = &[
         group: "terminal",
         kind: Kind::Choice(&["visual", "sound", "off"]),
         default: DefaultValue::Text("visual"),
+        apply: ApplyMode::Now,
+        host: true,
+        device: false,
+    },
+    Definition {
+        id: "terminal.historySuggestions",
+        group: "terminal",
+        kind: Kind::Bool,
+        default: DefaultValue::Bool(true),
         apply: ApplyMode::Now,
         host: true,
         device: false,
@@ -1146,6 +1156,14 @@ mod tests {
                 false,
             ),
             (
+                "terminal.historySuggestions",
+                Kind::Bool,
+                Value::Bool(true),
+                ApplyMode::Now,
+                true,
+                false,
+            ),
+            (
                 "terminal.shellIntegration",
                 Kind::Bool,
                 Value::Bool(true),
@@ -1201,7 +1219,7 @@ mod tests {
         let font = r.get("terminal.font").unwrap();
         assert!(font.device && !font.host);
         let groups = |g: &str| r.definitions().filter(|d| d.group == g).count();
-        assert_eq!((groups("terminal"), groups("connections")), (13, 5));
+        assert_eq!((groups("terminal"), groups("connections")), (14, 5));
     }
 
     #[test]

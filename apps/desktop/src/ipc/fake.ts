@@ -211,6 +211,7 @@ class FakeShell implements TerminalSession {
         this.#print(`failed: ${argument}\r\n\u001b]133;D;2\u0007`);
         break;
       case "integrate":
+        this.#print("\u001b]1337;ShellIntegrationVersion=25;shell=bash\u0007");
         this.#marked = true;
         break;
       case "title":

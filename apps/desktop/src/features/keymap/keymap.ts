@@ -236,11 +236,19 @@ export function detectPlatform(userAgent: string): Platform {
 }
 
 /** Shell keys reserved by ADR 0040, including against user overrides. */
-export const TERMINAL_SHORTCUTS = {
+const SHELL_SHORTCUTS = {
   "ctrl+c": "Interrupt",
   "ctrl+l": "Clear screen",
   "ctrl+r": "Reverse search",
 } as const;
+
+/** Fixed terminal keys, including the word-accept chord of ADR 0023. */
+export function terminalShortcuts(platform: Platform): Readonly<Record<string, string>> {
+  return {
+    ...SHELL_SHORTCUTS,
+    [platform === "mac" ? "alt+arrowright" : "ctrl+arrowright"]: "Accept one suggestion word",
+  };
+}
 
 const MODIFIERS = ["ctrl", "alt", "shift", "meta"] as const;
 type Modifier = (typeof MODIFIERS)[number];
@@ -340,10 +348,12 @@ export interface KeymapProblem {
  * O(a + b) to build for a actions and b bindings.
  */
 export function buildKeymap(
-  defaults: Bindings,
+  platform: Platform,
   overrides: unknown = {},
 ): { keymap: Keymap; problems: KeymapProblem[] } {
   const problems: KeymapProblem[] = [];
+  const defaults = defaultBindings(platform);
+  const fixed = terminalShortcuts(platform);
   const user = validOverrides(overrides, problems);
   const byChord = new Map<string, Action>();
   const byAction = new Map<string, string[]>(ACTIONS.map((action) => [action, []]));
@@ -355,7 +365,7 @@ export function buildKeymap(
       problems.push({ action, binding, reason: "not a valid key chord" });
       return;
     }
-    if (Object.hasOwn(TERMINAL_SHORTCUTS, chord)) {
+    if (Object.hasOwn(fixed, chord)) {
       problems.push({ action, binding, reason: "passed to the terminal" });
       return;
     }

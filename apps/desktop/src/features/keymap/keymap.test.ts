@@ -78,7 +78,7 @@ describe("chordOf", () => {
 describe("buildKeymap", () => {
   it("default bindings are valid and conflict-free on both platforms", () => {
     for (const platform of ["mac", "other"] as const) {
-      const { problems } = buildKeymap(defaultBindings(platform));
+      const { problems } = buildKeymap(platform);
       expect(problems).toEqual([]);
     }
   });
@@ -90,7 +90,7 @@ describe("buildKeymap", () => {
   });
 
   it("leaves plain Ctrl+K, Ctrl+C and Ctrl+D to the shell on Linux and Windows", () => {
-    const { keymap } = buildKeymap(defaultBindings("other"));
+    const { keymap } = buildKeymap("other");
     for (const code of ["KeyK", "KeyC", "KeyD", "KeyW"]) {
       expect(
         keymap.match(event(code, code.slice(3).toLowerCase(), { ctrl: true })),
@@ -99,12 +99,12 @@ describe("buildKeymap", () => {
   });
 
   it("matches the palette shortcut", () => {
-    const { keymap } = buildKeymap(defaultBindings("other"));
+    const { keymap } = buildKeymap("other");
     expect(keymap.match(event("KeyP", "P", { ctrl: true, shift: true }))).toBe("palette.open");
   });
 
   it("applies overrides and unbinds with an empty list", () => {
-    const { keymap, problems } = buildKeymap(defaultBindings("other"), {
+    const { keymap, problems } = buildKeymap("other", {
       "tab.new": ["ctrl+alt+n"],
       "pane.close": [],
     });
@@ -115,8 +115,13 @@ describe("buildKeymap", () => {
   });
 
   it.each(["mac", "other"] as const)("keeps terminal control keys reserved on %s", (platform) => {
-    const chords = ["ctrl+c", "ctrl+l", "ctrl+r"];
-    const { keymap, problems } = buildKeymap(defaultBindings(platform), { "tab.close": chords });
+    const chords = [
+      "ctrl+c",
+      "ctrl+l",
+      "ctrl+r",
+      platform === "mac" ? "alt+arrowright" : "ctrl+arrowright",
+    ];
+    const { keymap, problems } = buildKeymap(platform, { "tab.close": chords });
     expect(keymap.chords("tab.close")).toEqual([]);
     expect(problems).toEqual(
       chords.map((binding) => ({
@@ -131,7 +136,7 @@ describe("buildKeymap", () => {
   });
 
   it("reports invalid overrides and keeps the rest working", () => {
-    const { keymap, problems } = buildKeymap(defaultBindings("other"), {
+    const { keymap, problems } = buildKeymap("other", {
       "tab.new": ["ctrl+banana"],
       "nope.action": ["ctrl+x"],
       "tab.close": "ctrl+q",
@@ -145,7 +150,7 @@ describe("buildKeymap", () => {
   });
 
   it("lets a user binding take a chord from a default", () => {
-    const { keymap, problems } = buildKeymap(defaultBindings("other"), {
+    const { keymap, problems } = buildKeymap("other", {
       "pane.close": ["ctrl+shift+w"],
     });
     expect(problems).toEqual([]);
@@ -154,7 +159,7 @@ describe("buildKeymap", () => {
   });
 
   it("reports two user bindings for one chord and keeps the earlier action", () => {
-    const { keymap, problems } = buildKeymap(defaultBindings("other"), {
+    const { keymap, problems } = buildKeymap("other", {
       "palette.open": ["ctrl+alt+p"],
       "tab.new": ["ctrl+alt+p"],
     });
@@ -165,7 +170,7 @@ describe("buildKeymap", () => {
   });
 
   it("drops the same chord written twice for one action", () => {
-    const { keymap, problems } = buildKeymap(defaultBindings("other"), {
+    const { keymap, problems } = buildKeymap("other", {
       "tab.new": ["ctrl+shift+t", "Ctrl+Shift+T"],
     });
     expect(problems).toEqual([]);
@@ -173,19 +178,19 @@ describe("buildKeymap", () => {
   });
 
   it("keeps Cmd+K for clearing the scrollback on macOS", () => {
-    const { keymap } = buildKeymap(defaultBindings("mac"));
+    const { keymap } = buildKeymap("mac");
     expect(keymap.match(event("KeyK", "k", { meta: true }))).toBe("terminal.clear");
   });
 
   it.each([null, 42, "x", ["a"]])("treats non-object overrides %j as a problem", (overrides) => {
-    const { problems } = buildKeymap(defaultBindings("other"), overrides);
+    const { problems } = buildKeymap("other", overrides);
     expect(problems).toHaveLength(1);
   });
 });
 
 describe("owner", () => {
   it("names the action a chord runs, and nothing for a free chord", () => {
-    const { keymap } = buildKeymap(defaultBindings("other"), { "tab.new": ["ctrl+alt+n"] });
+    const { keymap } = buildKeymap("other", { "tab.new": ["ctrl+alt+n"] });
     expect(keymap.owner("ctrl+alt+n")).toBe("tab.new");
     expect(keymap.owner("ctrl+shift+t")).toBeUndefined();
     expect(keymap.owner("ctrl+shift+p")).toBe("palette.open");

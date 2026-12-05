@@ -9,7 +9,7 @@ import {
   ACTIONS,
   type Action,
   type Platform,
-  TERMINAL_SHORTCUTS,
+  terminalShortcuts,
   displayChord,
   isAction,
 } from "@/features/keymap/keymap.ts";
@@ -51,8 +51,6 @@ interface Prompt {
   shellKeys: string[];
 }
 
-const TERMINAL_ROWS = Object.entries(TERMINAL_SHORTCUTS) as [string, string][];
-
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -90,7 +88,7 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
   const rows = ACTIONS.map((action) => ({ action, label: labelOf(action) })).filter(
     ({ action, label }) => matches(`${label} app ${showAll(keymap.chords(action))}`),
   );
-  const terminalRows = TERMINAL_ROWS.filter(([chord, label]) =>
+  const terminalRows = Object.entries(terminalShortcuts(platform)).filter(([chord, label]) =>
     matches(`${label} terminal ${show(chord)}`),
   );
 

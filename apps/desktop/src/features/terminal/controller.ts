@@ -51,6 +51,11 @@ import {
 import { CommandRecorder, type RecordedCommand } from "./recorder.ts";
 import type { ZmodemHub, ZmodemState } from "./zmodem.ts";
 import { ShellMarks } from "./shell-marks.ts";
+import {
+  historySuffix,
+  suggestionWord,
+  type HistorySuggestionSource,
+} from "@/features/complete/history-suggestion.ts";
 import { type Suggestion, suggest } from "@/features/complete/match.ts";
 import { COMMANDS, loadSpec } from "@/features/complete/specs.ts";
 import { tokenize } from "@/features/complete/tokenize.ts";
@@ -207,6 +212,8 @@ export class TerminalController {
   /** The last bytes of output, where a query may have started. */
   #queryTail = new Uint8Array(0);
   readonly #mac: boolean;
+  #integratedShell: string | undefined;
+  #onAccept: ((data: string) => boolean) | undefined;
   #onInput: ((data: string) => void) | undefined;
   /** Whether the pane is on screen; what happens then is seen. */
   #watched = true;
@@ -222,6 +229,19 @@ export class TerminalController {
   #fromPointer = false;
   /** What the shell's OSC 133 marks say. */
   readonly #marks: ShellMarks;
+  readonly #suggestions: HistorySuggestionSource | undefined;
+  #stopSuggestions: (() => void) | undefined;
+  #suggestRevision = 0;
+  #suggestCache:
+    | {
+        host: string;
+        prompt: object;
+        data: Promise<{ history: readonly string[]; snippets: readonly string[] }>;
+      }
+    | undefined;
+  #ghost:
+    | { host: string; prompt: object; line: string; rest: string; dispose: () => void }
+    | undefined;
   #completion: CompletionState | undefined;
   #status: TerminalStatus = { kind: "starting" };
   #title = "";
@@ -325,6 +345,7 @@ export class TerminalController {
   constructor(
     sessions: SessionClient,
     options: {
+      suggestions?: HistorySuggestionSource;
       renderer?: RendererPreference;
       hostLinks?: HostLinkClient;
       openFresh?: () => void;
@@ -370,6 +391,7 @@ export class TerminalController {
     this.openFresh = options.openFresh;
     this.#tmux = options.tmux;
     this.#openLink = options.openLink;
+    this.#suggestions = options.suggestions;
     this.#mac = options.mac ?? false;
     this.#webglRetired =
       chooseRenderer(options.renderer ?? "auto", globalThis.navigator?.userAgent ?? "") === "dom";
@@ -511,7 +533,28 @@ export class TerminalController {
     // The completion list's keys, until the app adds its own shortcuts.
     this.setKeyHandler(() => false);
     // Its place is a cell, which a resize moves.
-    this.terminal.onResize(() => this.#closeCompletion());
+    this.terminal.onResize(() => {
+      this.#closeCompletion();
+      if (this.#suggestions) void this.#refreshGhost();
+    });
+    if (this.#suggestions) {
+      this.terminal.onWriteParsed(() => void this.#refreshGhost());
+      this.#stopSuggestions = this.#suggestions.subscribe(() => {
+        this.#suggestCache = undefined;
+        void this.#refreshGhost();
+      });
+    }
+    // iTerm2 shell integration identifies itself separately from its OSC 133
+    // prompt marks. Remember only a bounded shell name for this session.
+    this.terminal.parser.registerOscHandler(1337, (data) => {
+      if (data.startsWith("ShellIntegrationVersion=")) {
+        this.#integratedShell =
+          data.length <= 96
+            ? /^ShellIntegrationVersion=[0-9]+;shell=([a-zA-Z0-9_-]+)$/u.exec(data)?.[1]
+            : undefined;
+      }
+      return false;
+    });
     this.terminal.parser.registerOscHandler(133, (data) => {
       // Shell integration off for this session: its marks mean nothing here.
       if (!this.#config.shellIntegration) return false;
@@ -550,6 +593,7 @@ export class TerminalController {
         if (raw.includes("\u0003")) this.cancelZmodem();
         return;
       }
+      this.#clearGhost();
       this.#closeCompletion();
       const data = defusePaste(raw);
       this.#noteTyping(data);
@@ -588,6 +632,7 @@ export class TerminalController {
   setWatched(watched: boolean): void {
     if (this.#watched === watched) return;
     this.#watched = watched;
+    if (!watched) this.#clearGhost();
     if (watched) this.#activity = "idle";
     this.#notify();
   }
@@ -648,7 +693,11 @@ export class TerminalController {
   }
 
   /** Hears what the user types here, for broadcast input. */
-  setInputListener(listener: ((data: string) => void) | undefined): void {
+  setInputListener(
+    listener: ((data: string) => void) | undefined,
+    accept?: (data: string) => boolean,
+  ): void {
+    this.#onAccept = accept;
     this.#onInput = listener;
   }
 
@@ -684,6 +733,7 @@ export class TerminalController {
    * the end of the line. `false` when there is nothing to offer.
    */
   async complete(): Promise<boolean> {
+    this.#clearGhost();
     let line = this.#typedLine();
     let typed = tokenize(line ?? "");
     let items: Suggestion[] = [];
@@ -703,6 +753,7 @@ export class TerminalController {
       return false;
     }
     const buffer = this.terminal.buffer.active;
+    this.#clearGhost();
     this.#completion = {
       items,
       line,
@@ -715,6 +766,115 @@ export class TerminalController {
     return true;
   }
 
+  #clearGhost(): void {
+    this.#suggestRevision++;
+    this.#ghost?.dispose();
+    this.#ghost = undefined;
+  }
+  #ghostHost(): string | undefined {
+    if (
+      this.#disposed ||
+      this.#status.kind !== "running" ||
+      this.#inputLocked() ||
+      this.#transferring() ||
+      !this.#config.historySuggestions ||
+      this.#completion ||
+      !this.#watched ||
+      this.#guard?.pending ||
+      this.#pasteQueue.length
+    )
+      return undefined;
+    return this.#suggestions?.current(this.#integratedShell);
+  }
+  async #refreshGhost(): Promise<void> {
+    this.#clearGhost();
+    const host = this.#ghostHost();
+    const prompt = this.#marks.promptMarker;
+    const line = this.#typedLine();
+    if (host === undefined || !prompt || !line || !this.#suggestions) {
+      if (host === undefined || !prompt) this.#suggestCache = undefined;
+      return;
+    }
+    const revision = this.#suggestRevision;
+    if (this.#suggestCache?.host !== host || this.#suggestCache.prompt !== prompt) {
+      this.#suggestCache = { host, prompt, data: this.#suggestions.read() };
+    }
+    try {
+      const { history, snippets } = await this.#suggestCache.data;
+      if (
+        revision !== this.#suggestRevision ||
+        this.#ghostHost() !== host ||
+        this.#marks.promptMarker !== prompt ||
+        this.#typedLine() !== line
+      )
+        return;
+      const rest = historySuffix(line, history, snippets);
+      const column = this.terminal.buffer.active.cursorX;
+      if (!rest || column >= this.terminal.cols) return;
+      const mark = this.terminal.registerMarker(0);
+      if (!mark) return;
+      const decoration = this.terminal.registerDecoration({
+        marker: mark,
+        x: column,
+        width: this.terminal.cols - column,
+        layer: "top",
+      });
+      if (!decoration) {
+        mark.dispose();
+        return;
+      }
+      decoration.onRender((element) => {
+        element.textContent = rest;
+        element.classList.add("terminal-history-suggestion");
+        element.setAttribute("aria-hidden", "true");
+      });
+      this.#ghost = {
+        host,
+        prompt,
+        line,
+        rest,
+        dispose: () => {
+          decoration.dispose();
+          mark.dispose();
+        },
+      };
+    } catch {
+      /* A locked or unreadable history offers no fallback. */
+    }
+  }
+  #ghostKey(event: KeyboardEvent): boolean {
+    const ghost = this.#ghost;
+    if (!ghost) return false;
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    const word =
+      event.key === "ArrowRight" &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (this.#mac ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey);
+    if (!word && !(plain && (event.key === "ArrowRight" || event.key === "End"))) return false;
+    if (
+      this.#ghostHost() !== ghost.host ||
+      this.#marks.promptMarker !== ghost.prompt ||
+      this.#typedLine() !== ghost.line
+    )
+      return false;
+    const text = word ? suggestionWord(ghost.rest) : ghost.rest;
+    if (this.#acceptText(text)) this.#clearGhost();
+    event.preventDefault();
+    return true;
+  }
+  #acceptText(text: string): boolean {
+    if (this.#onAccept) {
+      if (!this.#onAccept(text)) return false;
+    } else {
+      if (this.#status.kind !== "running" || this.#inputLocked() || this.atSecretPrompt)
+        return false;
+      this.#onInput?.(text);
+    }
+    this.type(text);
+    return true;
+  }
+
   /** The completion list showing, if any. For `useSyncExternalStore`. */
   getCompletion = (): CompletionState | undefined => this.#completion;
 
@@ -723,17 +883,18 @@ export class TerminalController {
     if (this.#inputLocked()) return;
     const open = this.#completion;
     const item = open?.items[index ?? open.selected];
-    this.#closeCompletion();
     if (!open || !item || !item.name.startsWith(open.current)) return;
     // The host may have redrawn the line, or asked something else, since.
-    if (this.#typedLine() !== open.line) return;
+    if (this.#typedLine() !== open.line) {
+      this.#closeCompletion();
+      return;
+    }
     const rest = `${item.name.slice(open.current.length)} `;
     // oxlint-disable-next-line no-control-regex -- control characters are what it refuses
     if (/[\u0000-\u001f\u007f-\u009f]/u.test(rest)) return;
     // As if typed: panes typing together get it too, as they got the rest
     // of the word.
-    this.#onInput?.(rest);
-    this.type(rest);
+    if (this.#acceptText(rest)) this.#closeCompletion();
   }
 
   /** A cell's size on screen, in CSS pixels, to place the list at the cursor. */
@@ -824,7 +985,11 @@ export class TerminalController {
       if (y > input.line && !line.isWrapped) return undefined;
       const from = y === input.line ? input.x : 0;
       const to = y === row ? screen.cursorX : this.terminal.cols;
-      if (y === row && line.translateToString(true, to).trim() !== "") return undefined;
+      if (
+        y === row &&
+        (line.translateToString(true, to) !== "" || screen.getLine(y + 1)?.isWrapped)
+      )
+        return undefined;
       text += line.translateToString(false, from, to);
     }
     return text;
@@ -1476,7 +1641,11 @@ export class TerminalController {
    */
   setKeyHandler(handle: (event: KeyboardEvent) => boolean): void {
     this.terminal.attachCustomKeyEventHandler(
-      (event) => !(event.type === "keydown" && (this.#completionKey(event) || handle(event))),
+      (event) =>
+        !(
+          event.type === "keydown" &&
+          (this.#completionKey(event) || this.#ghostKey(event) || handle(event))
+        ),
     );
   }
 
@@ -1498,6 +1667,7 @@ export class TerminalController {
     const next = takeConfig(this.#config, this.#feed.current(), this.#started);
     const plan = planConfig(this.#config, next);
     this.#config = next;
+    if (this.#suggestions) void this.#refreshGhost();
     Object.assign(this.terminal.options, plan.options);
     this.#markLigatures();
     if (plan.domRenderer) this.#retireWebgl();
@@ -1606,6 +1776,9 @@ export class TerminalController {
       return;
     }
     this.#disposed = true;
+    this.#stopSuggestions?.();
+    this.#clearGhost();
+    this.#suggestCache = undefined;
     this.#stopConfig();
     this.#stopLink?.();
     this.#marks.dispose();
@@ -1664,6 +1837,7 @@ export class TerminalController {
     this.#startupClipboardBytes = 0;
     this.#coalescedClipboard = 0;
     this.#clipboardSkipped = undefined;
+    this.#integratedShell = undefined;
     const epoch = ++this.#openEpoch;
     const current = () => epoch === this.#openEpoch && !this.#disposed;
     /** This session already ended, perhaps before `open` returned. */
@@ -1962,6 +2136,10 @@ export class TerminalController {
 
   #setStatus(status: TerminalStatus): void {
     this.#status = status;
+    if (status.kind !== "running") {
+      this.#clearGhost();
+      this.#suggestCache = undefined;
+    }
     this.terminal.options.disableStdin = this.#inputLocked();
     // A recording ends with the session it records.
     if (status.kind !== "running") {

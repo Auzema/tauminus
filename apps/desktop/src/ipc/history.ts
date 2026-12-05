@@ -15,6 +15,7 @@ export type { ExitFilterSpec, HistoryHitSpec, HistoryQuerySpec, HistoryRecordSpe
 
 /** The command history. Searching needs the vault open (`vault_locked`). */
 export interface HistoryClient {
+  recentCommands?(host: string): Promise<readonly string[]>;
   record(entry: HistoryRecordSpec): Promise<RecordedSpec>;
   search(query: HistoryQuerySpec): Promise<HistoryHitSpec[]>;
   output(id: number): Promise<string | null>;
@@ -33,6 +34,7 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 }
 
 export const tauriHistory: HistoryClient = {
+  recentCommands: (host) => unwrap(commands.historyRecentCommands(host)),
   record: (entry) => unwrap(commands.historyRecord(entry)),
   search: (query) => unwrap(commands.historySearch(query)),
   output: (id) => unwrap(commands.historyOutput(id)),

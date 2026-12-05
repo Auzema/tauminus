@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Broadcast at authentication prompts, against the fake shell's real screens:
 // no getter is mocked, so each test proves one rule of ADR 0012 on its own.
+import "@/app/styles.css";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeHistory } from "@/ipc/fake-history.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
@@ -65,7 +68,148 @@ const write = (
     pane.terminal.write(text, resolve);
   });
 
+const identity = (shell: string) => "\x1b]1337;ShellIntegrationVersion=25;shell=" + shell + "\x07";
+const ghost = () => document.querySelector(".terminal-history-suggestion")?.textContent;
+
 describe("broadcast at authentication prompts", () => {
+  it("uses the saved SSH pane's live shell integration identity and drops history on lock", async () => {
+    const recentCommands = vi.fn<(host: string) => Promise<string[]>>(async () => ["git status"]);
+    const app = new AppShell({
+      sessions: fakeSessions,
+      hosts: fakeHosts(),
+      vault: fakeVault(),
+      history: { ...fakeHistory(), recentCommands },
+      userAgent: "test",
+      storage: localStorage,
+      root: document.documentElement,
+      clipboard: undefined,
+    });
+    shells.push(app);
+    await app.vault.create("correct horse");
+    app.connect({
+      kind: "host",
+      hostId: "db",
+      label: "Database",
+      target: {
+        destination: { user: "ops", host: "reconnect.test", port: 22 },
+        route: { kind: "direct" },
+      },
+    });
+    const pane = app.activeController()!;
+    await render(
+      <div style={{ width: 1000, height: 800 }}>
+        <PaneTree
+          workspace={app.workspace}
+          tab={app.workspace.activeTab!}
+          broadcast={app.broadcast}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => expect(pane.status.kind).toBe("running"));
+    const prompt = "\r\n\x1b]133;A\x07$ \x1b]133;B\x07git";
+    await write(pane, prompt);
+    await write(pane, identity("fish") + prompt);
+    expect(recentCommands).not.toHaveBeenCalled();
+    await write(pane, identity("bash") + prompt);
+    await vi.waitFor(() => expect(ghost()).toBe(" status"));
+    expect(recentCommands).toHaveBeenCalledWith("db");
+    await write(pane, identity("fish") + prompt);
+    await vi.waitFor(() => expect(ghost()).toBeUndefined());
+    await write(pane, identity("sh") + prompt);
+    await vi.waitFor(() => expect(ghost()).toBe(" status"));
+    await app.vault.lock();
+    await vi.waitFor(() => expect(ghost()).toBeUndefined());
+  });
+
+  it.each(["terminal", "agent"] as const)(
+    "checks eligible history at marked %s and password prompts",
+    async (kind) => {
+      const recentCommands = vi.fn<(host: string) => Promise<string[]>>(async () => [
+        "Password: example",
+      ]);
+      const app = new AppShell({
+        sessions: fakeSessions,
+        hosts: fakeHosts(),
+        vault: fakeVault(),
+        history: { ...fakeHistory(), recentCommands },
+        userAgent: "test",
+        storage: localStorage,
+        root: document.documentElement,
+        clipboard: undefined,
+      });
+      shells.push(app);
+      await app.vault.create("correct horse");
+      app.workspace.newTab(
+        { ...HOME_TERMINAL, kind },
+        { kind: "local", project: "home", shell: "/bin/bash" },
+      );
+      const tab = app.workspace.activeTab!;
+      const pane = app.activeController()!;
+      await render(
+        <div style={{ width: 1000, height: 800 }}>
+          <PaneTree workspace={app.workspace} tab={tab} broadcast={app.broadcast} />
+        </div>,
+      );
+      await vi.waitFor(() => expect(pane.status.kind).toBe("running"));
+      // Running means open returned. Wait for xterm to parse the fake shell's
+      // initial prompt before injecting a marked command line into its buffer.
+      const buffer = pane.terminal.buffer.active;
+      const currentLine = () =>
+        buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true);
+      await vi.waitFor(() => expect(currentLine()?.trimEnd()).toBe("$"), { timeout: 5000 });
+      const screen = pane.terminal.element!.querySelector(".xterm-screen")!;
+      await vi.waitFor(() => {
+        expect(screen.getBoundingClientRect().height).toBeGreaterThan(100);
+        expect(screen.getBoundingClientRect().width).toBeGreaterThan(200);
+      });
+      const decorated = vi.spyOn(pane.terminal, "registerDecoration");
+      const live = () =>
+        decorated.mock.results.flatMap(({ value }) => (value && !value.isDisposed ? [value] : []));
+      await write(pane, "\r\n\x1b]133;A\x07$ \x1b]133;B\x07Pass");
+      expect(currentLine()).toBe("$ Pass");
+      expect(pane.atSecretPrompt).toBe(false);
+      await vi.waitFor(() => expect(live()).toHaveLength(kind === "terminal" ? 1 : 0));
+      expect(recentCommands.mock.calls.length > 0).toBe(kind === "terminal");
+      const registrations = decorated.mock.calls.length;
+      await write(pane, "word:");
+      expect(pane.atSecretPrompt).toBe(true);
+      await vi.waitFor(() => expect(live()).toHaveLength(0));
+      expect(decorated.mock.calls).toHaveLength(registrations);
+      const sent = vi.spyOn(pane, "type");
+      pane.focus();
+      await userEvent.keyboard("{End}");
+      expect(sent.mock.calls.map(([key]) => key)).toContain("\x1b[F");
+      expect(sent.mock.calls.map(([key]) => key)).not.toContain(" example");
+    },
+  );
+
+  it("keeps a skipped source's list, then names a skipped authentication peer on accept", async () => {
+    const { app, one, two } = await twoPanes();
+    const [left, right] = paneIds(app.workspace.activeTab!.root);
+    app.workspace.focusPane(left!);
+    await write(one, "\r\n\x1b]133;A\x07$ \x1b]133;B\x07git sta");
+    expect(await one.complete()).toBe(true);
+    const entry = one.getCompletion()!.items.findIndex((item) => item.name === "status");
+    expect(entry).toBeGreaterThanOrEqual(0);
+    broadcastTab(app);
+    const source = vi.spyOn(one, "type");
+    const peer = vi.spyOn(two, "typeShared");
+    const notices: string[] = [];
+    app.onToast((message) => notices.push(message));
+    app.workspace.focusPane(right!);
+    one.acceptCompletion(entry);
+    expect(source).not.toHaveBeenCalled();
+    expect(peer).not.toHaveBeenCalled();
+    expect(one.getCompletion()).toBeDefined();
+    expect(notices.at(-1)).toContain(left);
+    app.workspace.focusPane(left!);
+    await write(two, "\r\n[sudo] password for me: ");
+    one.acceptCompletion(entry);
+    expect(source).toHaveBeenCalledWith("tus ");
+    expect(peer).not.toHaveBeenCalled();
+    expect(notices.at(-1)).toContain(right);
+  });
+
   it("keeps a password typed at the source's real sudo prompt in that pane", async () => {
     const { app, one, two } = await twoPanes();
     one.terminal.input("sudo\r");

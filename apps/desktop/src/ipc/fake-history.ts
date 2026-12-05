@@ -35,6 +35,14 @@ export function fakeHistory(): HistoryClient {
   const rows: Row[] = [];
   let next = 1;
   return {
+    async recentCommands(host) {
+      open();
+      return rows
+        .filter((r) => (r.host ?? "") === host && (host !== "" || r.label === "Local"))
+        .slice(-5000)
+        .toReversed()
+        .map((r) => r.command);
+    },
     async record(entry) {
       if (!entry.command.trim()) return "dropped";
       rows.push({

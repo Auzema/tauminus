@@ -165,6 +165,7 @@ const COMMANDS: &[&str] = &[
     "identity_delete",
     "identity_install",
     "history_record",
+    "history_recent_commands",
     "history_search",
     "history_output",
     "history_clear",

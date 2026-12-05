@@ -232,6 +232,13 @@ export const CATALOG: readonly Entry[] = [
     optionLabels: { visual: "Mark the tab", sound: "Sound", off: "Off" },
   },
   {
+    id: "terminal.historySuggestions",
+    group: "terminal",
+    label: "History suggestions",
+    description: "Show inline suggestions from host history and snippets in bash and sh.",
+    keywords: "shell command history suggestion",
+  },
+  {
     id: "terminal.shellIntegration",
     group: "terminal",
     label: "Shell integration",

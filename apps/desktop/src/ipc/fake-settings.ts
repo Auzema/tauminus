@@ -314,6 +314,15 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     device: false,
   },
   {
+    id: "terminal.historySuggestions",
+    group: "terminal",
+    kind: { type: "bool" },
+    default: true,
+    apply: "now",
+    host: true,
+    device: false,
+  },
+  {
     id: "terminal.shellIntegration",
     group: "terminal",
     kind: { type: "bool" },

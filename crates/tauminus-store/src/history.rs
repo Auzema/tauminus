@@ -188,6 +188,16 @@ impl HistoryDb {
     /// from below. A query with none of them reads the newest rows.
     /// O(limit + log n) when matches are dense, and no worse than the
     /// matches stored since the start time when they are not.
+    pub fn recent_commands(&self, host: &str) -> Result<Vec<String>, HistoryError> {
+        let conn = self.reader.lock();
+        let mut statement=conn.prepare_cached(
+            "SELECT command FROM entries WHERE host = ?1 AND (host != '' OR label = 'Local') ORDER BY id DESC LIMIT 5000"
+        )?;
+        Ok(statement
+            .query_map([host], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn search(&self, query: &HistoryQuery) -> Result<Vec<HistoryHit>, HistoryError> {
         let conn = self.reader.lock();
         let Some(low) = first_rowid_since(&conn, query.from_ms)? else {

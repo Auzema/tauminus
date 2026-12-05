@@ -225,6 +225,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         vault::identity_delete,
         ssh::identity_install,
         history::history_record,
+        history::history_recent_commands,
         history::history_search,
         history::history_output,
         history::history_clear,

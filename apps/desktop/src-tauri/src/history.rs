@@ -177,6 +177,16 @@ pub(crate) async fn history_record(
     })
 }
 
+/// Commands only, newest first. Local shell history excludes ad hoc connections.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn history_recent_commands(
+    history: HistoryState<'_>,
+    host: String,
+) -> Result<Vec<String>, CommandError> {
+    Ok(history.recent_commands(host).await?)
+}
+
 /// Newest first. Needs the vault open.
 #[tauri::command]
 #[specta::specta]

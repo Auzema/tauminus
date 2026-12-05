@@ -60,6 +60,9 @@ impl HistoryStore for Open {
             .map_err(store_error)
     }
 
+    fn recent_commands(&self, host: &str) -> Result<Vec<String>, HistoryError> {
+        self.0.recent_commands(host).map_err(store_error)
+    }
     fn search(&self, query: &HistoryQuery) -> Result<Vec<HistoryHit>, HistoryError> {
         self.0.search(query).map_err(store_error)
     }

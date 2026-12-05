@@ -163,6 +163,7 @@
     "allow-identity-delete",
     "allow-identity-install",
     "allow-history-record",
+    "allow-history-recent-commands",
     "allow-history-search",
     "allow-history-output",
     "allow-history-clear",

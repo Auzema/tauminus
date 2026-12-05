@@ -573,6 +573,8 @@ export const commands = {
 	identityInstall: (identity: string, host: string, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("identity_install", { identity, host, onPrompt })),
 	/**  Keeps a command, unless its host has history turned off. */
 	historyRecord: (entry: HistoryRecordSpec) => typedError<RecordedSpec, CommandError>(__TAURI_INVOKE("history_record", { entry })),
+	/**  Commands only, newest first. Local shell history excludes ad hoc connections. */
+	historyRecentCommands: (host: string) => typedError<string[], CommandError>(__TAURI_INVOKE("history_recent_commands", { host })),
 	/**  Newest first. Needs the vault open. */
 	historySearch: (query: HistoryQuerySpec) => typedError<HistoryHitSpec[], CommandError>(__TAURI_INVOKE("history_search", { query })),
 	/**  One command's full output. */

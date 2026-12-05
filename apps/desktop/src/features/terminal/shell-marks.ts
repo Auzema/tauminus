@@ -68,6 +68,10 @@ export class ShellMarks {
     return this.#integrated ? this.#atPrompt : undefined;
   }
 
+  get promptMarker(): Marker | undefined {
+    return this.input ? this.#input?.marker : undefined;
+  }
+
   /** Where the line being typed starts, while the shell waits for one. */
   get input(): { line: number; x: number } | undefined {
     const input = this.#input;

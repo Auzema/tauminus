@@ -34,6 +34,20 @@ impl HistoryStore for Rows {
         Ok(true)
     }
 
+    fn recent_commands(&self, host: &str) -> Result<Vec<String>, HistoryError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|e| {
+                e.host.as_deref().unwrap_or("") == host && (!host.is_empty() || e.label == "Local")
+            })
+            .take(5000)
+            .map(|e| e.command.clone())
+            .collect())
+    }
     fn search(&self, query: &HistoryQuery) -> Result<Vec<HistoryHit>, HistoryError> {
         Ok(self
             .0

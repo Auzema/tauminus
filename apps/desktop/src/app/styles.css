@@ -797,3 +797,11 @@
 [role="treeitem"][data-dragging="true"] {
   opacity: 0.5;
 }
+
+.terminal-history-suggestion {
+  opacity: 0.55;
+  white-space: pre;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}

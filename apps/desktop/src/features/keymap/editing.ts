@@ -26,7 +26,7 @@ import {
   type Keymap,
   type KeymapProblem,
   type Platform,
-  TERMINAL_SHORTCUTS,
+  terminalShortcuts,
   buildKeymap,
   chordOf,
   defaultBindings,
@@ -98,7 +98,7 @@ export function loadKeymap(
   platform: Platform,
 ): { keymap: Keymap; problems: KeymapProblem[] } {
   const { overrides, problems } = overridesFor(text, platform);
-  const built = buildKeymap(defaultBindings(platform), overrides);
+  const built = buildKeymap(platform, overrides);
   return { keymap: built.keymap, problems: [...problems, ...built.problems] };
 }
 
@@ -283,7 +283,7 @@ export function recordKey(event: RecordedEvent, platform: Platform): Recorded {
     };
   }
   const shown = displayChord(chord, platform);
-  const terminal = (TERMINAL_SHORTCUTS as Readonly<Record<string, string>>)[chord];
+  const terminal = terminalShortcuts(platform)[chord];
   if (terminal) {
     return { kind: "refused", reason: `${shown} stays with the terminal (${terminal}).` };
   }

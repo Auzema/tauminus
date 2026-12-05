@@ -178,6 +178,7 @@ describe("the fake registry for the Terminal and Connections groups", () => {
       ["terminal.scrollback", "apply", true, false],
       ["terminal.clipboard", "now", true, false],
       ["terminal.bell", "now", true, false],
+      ["terminal.historySuggestions", "now", true, false],
       ["terminal.shellIntegration", "newSessions", true, false],
       ["terminal.size", "now", false, false],
       ["terminal.font", "now", false, true],
@@ -191,7 +192,7 @@ describe("the fake registry for the Terminal and Connections groups", () => {
       const def = BUILTIN_DEFINITIONS.find((d) => d.id === id);
       expect([id, def?.apply, def?.host, def?.device]).toEqual([id, apply, host, device]);
     }
-    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([13, 5]);
+    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([14, 5]);
   });
 
   it("takes each whole-number limit on both edges and refuses one past either", async () => {

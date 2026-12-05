@@ -72,6 +72,7 @@ pub trait HistoryStore: Send + Sync {
         entries: &[HistoryEntry],
         open: &dyn Fn() -> bool,
     ) -> Result<bool, HistoryError>;
+    fn recent_commands(&self, host: &str) -> Result<Vec<String>, HistoryError>;
     fn search(&self, query: &HistoryQuery) -> Result<Vec<HistoryHit>, HistoryError>;
     fn output(&self, id: i64) -> Result<Option<String>, HistoryError>;
     /// Applies `retention`, stopping between chunks once `open` no longer
@@ -242,6 +243,12 @@ impl History {
             .map_err(|e| HistoryError::Invalid(e.to_string()))?;
         let db = self.db().await?;
         blocking(move || db.search(&query)).await
+    }
+
+    /// Recent commands eligible for a single host's prompt suggestions.
+    pub async fn recent_commands(&self, host: String) -> Result<Vec<String>, HistoryError> {
+        let db = self.db().await?;
+        blocking(move || db.recent_commands(&host)).await
     }
 
     /// One command's full output.

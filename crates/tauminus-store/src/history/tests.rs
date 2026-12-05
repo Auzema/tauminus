@@ -782,3 +782,31 @@ fn a_rewrite_sqlcipher_rolled_back_is_reported_not_taken_as_done() {
     HistoryDb::rekey(&dir.db(), &old, &new).unwrap();
     assert!(moved(&dir.db(), &new, true).is_ok());
 }
+
+#[test]
+fn recent_commands_return_only_the_hosts_newest_5000_without_output() {
+    let dir = Dir::new("suggestions");
+    let db = HistoryDb::open(&dir.db(), &SecretKey::random().unwrap()).unwrap();
+    let mut rows: Vec<_> = (0..5001)
+        .map(|i| {
+            entry(
+                Some("a"),
+                i,
+                &format!("command {i}"),
+                "unrelated output",
+                None,
+            )
+        })
+        .collect();
+    rows.push(entry(Some("b"), 5002, "foreign", "", None));
+    rows.push(entry(None, 5003, "ad hoc", "", None));
+    let mut local = entry(None, 5004, "local command", "", None);
+    local.label = "Local".into();
+    rows.push(local);
+    db.insert(&rows, NOW).unwrap();
+    let commands = db.recent_commands("a").unwrap();
+    assert_eq!(commands.len(), 5000);
+    assert_eq!(commands.first().unwrap(), "command 5000");
+    assert_eq!(commands.last().unwrap(), "command 1");
+    assert_eq!(db.recent_commands("").unwrap(), ["local command"]);
+}

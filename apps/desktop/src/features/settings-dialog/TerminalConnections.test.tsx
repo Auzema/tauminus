@@ -86,7 +86,7 @@ describe("the Terminal group", () => {
       const control = document.getElementById(label?.htmlFor ?? "");
       expect(control).not.toBeNull();
     }
-    expect(catalog("terminal")).toHaveLength(13);
+    expect(catalog("terminal")).toHaveLength(14);
   });
 
   it("says when each setting applies", async () => {
