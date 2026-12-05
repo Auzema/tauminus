@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Where a tab's session runs, when the strip's project does not already say
-// it: a tmux session, a serial port, or a connection to another machine. A
+// it: a tmux or Herdr session, a serial port, or a connection to another
+// machine. A
 // shell of the tab's own host has no origin mark; a saved SSH session of
 // another host has one.
 
@@ -10,12 +11,22 @@ import { formatEndpoint } from "@/features/ssh/destination.ts";
 import type { SessionSpec } from "@/ipc/index.ts";
 
 /** The shape of an origin mark. */
-export type OriginKind = "tmux" | "serial" | "remote";
+export type OriginKind = "tmux" | "herdr" | "serial" | "remote";
 
 export interface TabOrigin {
   readonly kind: OriginKind;
   /** The mark's accessible name and tooltip. */
   readonly label: string;
+}
+
+/**
+ * What a Herdr tab's origin mark says: the session and its space, and the
+ * host it runs on (spec 5-R6). A session with no space says so.
+ */
+export function herdrLabel(session: string, space: string | undefined, host: string): string {
+  return space === undefined
+    ? `Herdr session ${session}, in no space, on ${host}`
+    : `Herdr session ${session} in space ${space} on ${host}`;
 }
 
 /**
@@ -29,6 +40,12 @@ export function originOf(
 ): TabOrigin | undefined {
   switch (spec?.kind) {
     case "runtime":
+      return spec.key.instance.startsWith("herdr:")
+        ? {
+            kind: "herdr",
+            label: herdrLabel(spec.session ?? spec.key.runtimeId, spec.space, spec.label),
+          }
+        : { kind: "tmux", label: `tmux session on ${spec.label}` };
     case "runtime-new":
       return { kind: "tmux", label: `tmux session on ${spec.label}` };
     case "serial":

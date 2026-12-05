@@ -90,6 +90,10 @@ export type SessionSpec =
       control?: number;
       window?: number;
       pane?: number;
+      /** The session's name when it was attached, for the tab's origin mark. */
+      session?: string;
+      /** The Herdr space of a Herdr session, for the tab's origin mark. */
+      space?: string;
     }
   /**
    * An explicit create: a detached session is made on the host and attached.

@@ -440,3 +440,36 @@ fn a_failed_herdr_or_journal_read_is_incomplete_but_an_absence_is_complete() {
     assert!(state.reason.contains("Could not read Herdr session state"));
     assert_eq!(state.tmux.as_deref(), Some(&TmuxSessionScan::NotRunning));
 }
+
+#[test]
+fn a_connected_host_whose_herdr_core_needs_an_update_says_so_with_the_reason() {
+    let connected = |herdr| {
+        serde_json::to_value(LinkView::from(LinkStatus::Connected(Arc::new(
+            HostSnapshot {
+                tmux: TmuxSessionScan::NotRunning,
+                herdr,
+                journal: None,
+            },
+        ))))
+        .unwrap()
+    };
+    let old = connected(HerdrScan::NeedsUpdate {
+        version: "0.1.20".into(),
+    });
+    assert_eq!(old["kind"], "connected");
+    assert_eq!(
+        old["herdrNeedsUpdate"],
+        format!(
+            "Herdr 0.1.20 needs an update. {}",
+            crate::inventory::HERDR_RANGE
+        )
+    );
+    // It is not a running runtime, and an empty core says nothing of the kind.
+    assert_eq!(old.get("runtimes"), None);
+    let empty = connected(HerdrScan::Running {
+        version: "0.1.22".into(),
+        sessions: vec![],
+    });
+    assert_eq!(empty.get("herdrNeedsUpdate"), None);
+    assert_eq!(empty["runtimes"], json!(["herdr"]));
+}

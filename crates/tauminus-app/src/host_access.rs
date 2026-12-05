@@ -360,6 +360,39 @@ impl HostExec for PreflightLease {
     }
 }
 
+impl crate::inventory::HerdrSource for PreflightLease {
+    /// The socket snapshot of the login's default Herdr core, on the lease's
+    /// own connection: it never logs in and never starts a core.
+    fn read(&self) -> BoxFuture<'_, Result<HerdrScan, ExecError>> {
+        Box::pin(async move {
+            let HostRef::Saved(id) = &self.host else {
+                return Err(ExecError::Unreachable(
+                    "Herdr is read on saved hosts only".into(),
+                ));
+            };
+            if self.family == OsFamily::Windows || !self.connection.is_open() {
+                return Err(ExecError::Unreachable(
+                    "preflight lease is unavailable".into(),
+                ));
+            }
+            let read = async {
+                let (sftp, env) = snapshot_env(&self.channels, &self.connection).await?;
+                herdr_scan::scan_herdr(
+                    id,
+                    &self.connection,
+                    &self.channels.opens,
+                    sftp.as_ref(),
+                    &env,
+                )
+                .await
+            };
+            tokio::time::timeout(PROBE_TIMEOUT, read)
+                .await
+                .unwrap_or(Err(ExecError::TimedOut))
+        })
+    }
+}
+
 impl PreflightLease {
     fn bound(&self) -> SshBoundExec {
         SshBoundExec {
@@ -545,39 +578,7 @@ impl SshHosts {
     ) -> Result<(HerdrScan, Option<JournalCursor>), ExecError> {
         let read = async {
             let channels = self.exec_channels(host, connection);
-            let sftp = open_sftp(&channels.opens, OpenClass::Regular, connection)
-                .await
-                .map_err(ExecError::Unreachable)?;
-            let home = sftp
-                .canonicalize(".")
-                .await
-                .map_err(|e| ExecError::Unreachable(e.to_string()))?;
-            if family_of_login_dir(&home) == OsFamily::Windows {
-                return Err(ExecError::Spawn(
-                    "Herdr and journal snapshots are unavailable on Windows hosts".into(),
-                ));
-            }
-            let request = ExecRequest::new(vec![
-                "sh".into(),
-                "-c".into(),
-                r#"printf '%s\000' "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"; id -ru"#.into(),
-            ]).limited(16_400, PROBE_TIMEOUT);
-            let output = run_exec_command(
-                &channels,
-                OpenClass::Regular,
-                connection,
-                &remote_command(&request)?,
-                &request,
-                None,
-                None,
-            )
-            .await?;
-            if output.code != Some(0) || output.truncated {
-                return Err(ExecError::Spawn(
-                    "Could not determine the saved host's state paths".into(),
-                ));
-            }
-            let env = SnapshotEnv::parse(&output.stdout)?;
+            let (sftp, env) = snapshot_env(&channels, connection).await?;
             let herdr =
                 herdr_scan::scan_herdr(host, connection, &channels.opens, sftp.as_ref(), &env)
                     .await
@@ -1172,6 +1173,47 @@ where
     rx.await
         .map_err(|_| OpenFailure::Failed("the open ended without an answer".to_owned()))?
         .map_err(OpenFailure::Failed)
+}
+
+/// An SFTP session on `connection` and the state paths of its login, which
+/// the Herdr and journal reads look under. Refused on a Windows login.
+async fn snapshot_env(
+    channels: &ExecChannels,
+    connection: &Arc<dyn SshConnection>,
+) -> Result<(Arc<dyn SftpPort>, SnapshotEnv), ExecError> {
+    let sftp = open_sftp(&channels.opens, OpenClass::Regular, connection)
+        .await
+        .map_err(ExecError::Unreachable)?;
+    let home = sftp
+        .canonicalize(".")
+        .await
+        .map_err(|e| ExecError::Unreachable(e.to_string()))?;
+    if family_of_login_dir(&home) == OsFamily::Windows {
+        return Err(ExecError::Spawn(
+            "Herdr and journal snapshots are unavailable on Windows hosts".into(),
+        ));
+    }
+    let request = ExecRequest::new(vec![
+        "sh".into(),
+        "-c".into(),
+        r#"printf '%s\000' "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"; id -ru"#.into(),
+    ]).limited(16_400, PROBE_TIMEOUT);
+    let output = run_exec_command(
+        channels,
+        OpenClass::Regular,
+        connection,
+        &remote_command(&request)?,
+        &request,
+        None,
+        None,
+    )
+    .await?;
+    if output.code != Some(0) || output.truncated {
+        return Err(ExecError::Spawn(
+            "Could not determine the saved host's state paths".into(),
+        ));
+    }
+    Ok((sftp, SnapshotEnv::parse(&output.stdout)?))
 }
 
 async fn open_sftp(

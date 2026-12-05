@@ -10,9 +10,15 @@ import { sessionKey } from "./inventory-store.ts";
 import {
   FIRST_PAGE,
   PAGE_SIZE,
+  HERDR_ATTACH_LATER,
+  HERDR_CLIENTS,
   PROJECT_GONE,
+  herdrAttachCommand,
   hostSessions,
   indexSessions,
+  isSpaceProject,
+  sessionDetail,
+  spaceProjects,
 } from "./session-rows.ts";
 
 type Session = SessionInventoryView["sessions"][number];
@@ -25,6 +31,8 @@ function session(id: string, name: string, placement: Session["placement"], wind
     witness: 1_700_000_000,
     name,
     attached: 0,
+    space: null,
+    metadataUnavailable: false,
     windows: Array.from({ length: windows }, (_, index) => ({
       index,
       name: "sh",
@@ -52,6 +60,7 @@ function view(sessions: Session[]): SessionInventoryView {
     skipped: 0,
     unassigned: null,
     new: 0,
+    spaces: [],
     failure: null,
   };
 }
@@ -223,5 +232,111 @@ describe("indexSessions", () => {
 
   it("shows nothing until the projects were read", () => {
     expect(indexSessions(inventory, [], NONE, false).size).toBe(0);
+  });
+});
+
+describe("Herdr spaces", () => {
+  const SPACE_ID = "herdr:core#s1";
+  const terminal = (
+    id: string,
+    placement: Session["placement"],
+    space: string | null,
+  ): Session => ({
+    ...session(id, id, placement),
+    runtime: "herdr",
+    instance: "herdr:core",
+    space,
+  });
+  const inSpace: Session["placement"] = { kind: "space", spaceId: SPACE_ID };
+  const withSpaces = (sessions: Session[]): SessionInventoryView => ({
+    ...view(sessions),
+    spaces: [{ id: SPACE_ID, space: "s1", folder: "/srv/train", name: "train" }],
+  });
+
+  it("shows each live space as a project of its host with origin Herdr, after the stored ones", () => {
+    const inventory: InventorySnapshot = new Map([
+      ["dev", state(withSpaces([terminal("t1", inSpace, "s1")]))],
+      ["none", state(undefined)],
+    ]);
+    const [only, ...rest] = spaceProjects(inventory);
+    expect(rest).toEqual([]);
+    expect(only).toMatchObject({
+      id: `dev/${SPACE_ID}`,
+      host: "dev",
+      path: "/srv/train",
+      name: "train",
+      origin: { kind: "herdr", space: "s1" },
+      home: false,
+    });
+    expect(only?.order).toBeGreaterThan(1_000_000);
+    expect(isSpaceProject(`dev/${SPACE_ID}`)).toBe(true);
+    expect(isSpaceProject("api")).toBe(false);
+  });
+
+  it("proposes the terminals of a space under its project and says what each one has", () => {
+    const inventory: InventorySnapshot = new Map([
+      [
+        "dev",
+        state(
+          withSpaces([
+            terminal("t1", inSpace, "s1"),
+            terminal("t2", inSpace, "s1"),
+            {
+              ...terminal("t3", { kind: "unassigned", reason: "Metadata unavailable" }, null),
+              metadataUnavailable: true,
+            },
+          ]),
+        ),
+      ],
+    ]);
+    const index = indexSessions(inventory, spaceProjects(inventory), NONE, true);
+    const rows = index.get("dev");
+    const proposed = rows?.proposed.get(`dev/${SPACE_ID}`) ?? [];
+    expect(proposed.map((s) => [s.id, s.runtime, s.space])).toEqual([
+      ["t1", "herdr", "s1"],
+      ["t2", "herdr", "s1"],
+    ]);
+    expect(proposed[0] && sessionDetail(proposed[0])).toBe("space s1");
+    const unread = rows?.unassigned[0];
+    expect(unread?.reason).toBe("Metadata unavailable");
+    expect(unread && sessionDetail(unread)).toBe("metadata unavailable");
+  });
+
+  it("shows one space reached from two saved hosts as two rows, each with its sessions", () => {
+    const inventory: InventorySnapshot = new Map([
+      ["dev", state(withSpaces([terminal("t1", inSpace, "s1")]))],
+      ["lab", state(withSpaces([terminal("t1", inSpace, "s1")]))],
+    ]);
+    const projects = spaceProjects(inventory);
+    expect(projects.map((p) => [p.id, p.host])).toEqual([
+      [`dev/${SPACE_ID}`, "dev"],
+      [`lab/${SPACE_ID}`, "lab"],
+    ]);
+    const index = indexSessions(inventory, projects, NONE, true);
+    expect(index.get("dev")?.proposed.get(`dev/${SPACE_ID}`)).toHaveLength(1);
+    expect(index.get("lab")?.proposed.get(`lab/${SPACE_ID}`)).toHaveLength(1);
+  });
+
+  it("lets a space whose project is gone wait with that reason", () => {
+    const rows = hostSessions("dev", withSpaces([terminal("t1", inSpace, "s1")]), PROJECTS, NONE);
+    expect(rows?.unassigned[0]?.reason).toBe(PROJECT_GONE);
+  });
+
+  it("says a terminal has no space, and gives the command that attaches it by hand", () => {
+    const rows = hostSessions(
+      "dev",
+      view([terminal("t7", { kind: "unassigned", reason: "No space" }, null)]),
+      PROJECTS,
+      NONE,
+    );
+    const ref = rows?.unassigned[0];
+    if (!ref) throw new Error("no row");
+    expect(sessionDetail(ref)).toBe("no Herdr space");
+    // Both names the client is installed under.
+    expect(HERDR_CLIENTS.map((client) => herdrAttachCommand(ref, client))).toEqual([
+      "herdr-core attach t7",
+      "hc attach t7",
+    ]);
+    expect(HERDR_ATTACH_LATER).toMatch(/attach command/u);
   });
 });

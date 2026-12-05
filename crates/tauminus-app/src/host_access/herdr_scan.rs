@@ -25,7 +25,11 @@ const MAX_SESSIONS: usize = 20_000;
 const MAX_PATH_DEPTH: usize = 32;
 const CLOSED: &str = "the Herdr socket closed before replying";
 const STALE: &str = "the existing Herdr socket could not be opened. Start core in the Herdr tab, or remove the stale socket";
-const HELLO: &str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"generation\":1,\"framed\":false}}\n";
+// No generation is asked for: a core of another generation then answers with
+// its own generation and version instead of an error, so it reads Needs update
+// with what it runs (ADR 0044).
+const HELLO: &str =
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{\"framed\":false}}\n";
 const LIST: &str =
     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"terminal.list\",\"params\":{\"all\":false}}\n";
 
@@ -80,6 +84,11 @@ async fn scan(
         }
         reply => reply?,
     };
+    if !hello.supported() {
+        return Ok(HerdrScan::NeedsUpdate {
+            version: hello.shown_version(),
+        });
+    }
     let instance = hello.instance()?;
     let listing: Listing = rpc(&mut stream.stream, 2, LIST, MAX_LISTING).await?;
     let sessions = listing.sessions(host, &instance)?;
@@ -321,12 +330,24 @@ async fn rpc<T: DeserializeOwned>(
     Err(closed())
 }
 
+/// What `hello` answers. Only the generation and the version are decoded
+/// from every core; the rest is kept undecoded and read as generation 1 only
+/// once both are in range, so a core of another generation, whose other
+/// fields may be shaped otherwise, still says what it runs (ADR 0044).
 #[derive(Deserialize)]
 struct Hello {
     generation: u32,
     version: String,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The generation 1 fields of `hello`, read only from a supported core.
+#[derive(Deserialize)]
+struct Generation1 {
+    #[serde(default)]
     framed: bool,
-    core: Core,
+    core: Option<Core>,
 }
 
 #[derive(Deserialize)]
@@ -334,14 +355,43 @@ struct Core {
     id: String,
 }
 
+/// Characters of a core's version that are kept, as the inventory stores it.
+const MAX_VERSION_CHARS: usize = 32;
+
 impl Hello {
-    fn instance(&self) -> Result<RuntimeInstance, ExecError> {
-        if self.generation != 1 || self.framed || !supported_version(&self.version) {
-            return Err(unavailable(
-                "the Herdr core needs a supported protocol and version",
-            ));
+    /// Protocol generation 1 and version 0.1.22 or later (ADR 0044). A core
+    /// outside it reads Needs update with its version.
+    fn supported(&self) -> bool {
+        self.generation == 1 && supported_version(&self.version)
+    }
+
+    /// The version as it may be shown and kept: no control or hidden
+    /// character, at most 32 characters.
+    fn shown_version(&self) -> String {
+        let shown = tauminus_domain::shown_text(&self.version, MAX_VERSION_CHARS);
+        let shown = shown.trim();
+        if shown.is_empty() {
+            "unknown".to_owned()
+        } else {
+            shown.to_owned()
         }
-        RuntimeInstance::herdr(&self.core.id)
+    }
+
+    fn instance(&self) -> Result<RuntimeInstance, ExecError> {
+        let unsupported = || unavailable("the Herdr core needs a supported protocol and version");
+        if !self.supported() {
+            return Err(unsupported());
+        }
+        let fields: Generation1 =
+            serde_json::from_value(serde_json::Value::Object(self.rest.clone()))
+                .map_err(|_| unavailable("the Herdr socket sent an invalid reply"))?;
+        if fields.framed {
+            return Err(unsupported());
+        }
+        let core = fields
+            .core
+            .ok_or_else(|| unavailable("the Herdr core identity could not be verified"))?;
+        RuntimeInstance::herdr(&core.id)
             .map_err(|_| unavailable("the Herdr core identity could not be verified"))
     }
 }
@@ -368,14 +418,31 @@ struct Listing {
     terminals: Vec<Terminal>,
 }
 
+/// One entry of `terminal.list`. The address is the session's identity and
+/// must be valid; the rest is metadata, read apart so an entry whose
+/// metadata cannot be read is still listed (spec 6.4-R5).
 #[derive(Deserialize)]
 struct Terminal {
     address: String,
+    #[serde(flatten)]
+    metadata: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct TerminalMetadata {
     created_ms: u64,
     name: Option<String>,
     cwd: String,
     labels: BTreeMap<String, String>,
     state: String,
+}
+
+impl Terminal {
+    /// The entry's metadata, or `None` when it does not have the shape of
+    /// one. O(size of the entry).
+    fn metadata(self) -> Option<TerminalMetadata> {
+        serde_json::from_value(serde_json::Value::Object(self.metadata)).ok()
+    }
 }
 
 impl Listing {
@@ -398,20 +465,34 @@ impl Listing {
                 }
                 continue;
             }
-            if terminal.state != "live" || !terminal_id(&terminal.address) {
+            if !terminal_id(&terminal.address) {
                 return Err(invalid());
             }
             let id = RuntimeId::parse(&terminal.address).map_err(|_| invalid())?;
             if !seen.insert(id.clone()) {
                 return Err(invalid());
             }
-            sessions.push(HerdrSession {
-                key: SessionKey::new(HostRef::Saved(host.clone()), instance.clone(), id),
-                created_ms: terminal.created_ms,
-                name: terminal.name,
-                cwd: Some(terminal.cwd),
-                labels: terminal.labels,
-                state: terminal.state,
+            let key = SessionKey::new(HostRef::Saved(host.clone()), instance.clone(), id);
+            sessions.push(match terminal.metadata() {
+                // `all: false` lists live terminals only: another state is not
+                // a listing this adapter knows how to read.
+                Some(metadata) if metadata.state != "live" => return Err(invalid()),
+                Some(metadata) => HerdrSession {
+                    key,
+                    created_ms: Some(metadata.created_ms),
+                    name: metadata.name,
+                    cwd: Some(metadata.cwd),
+                    labels: metadata.labels,
+                    metadata_unavailable: false,
+                },
+                None => HerdrSession {
+                    key,
+                    created_ms: None,
+                    name: None,
+                    cwd: None,
+                    labels: BTreeMap::new(),
+                    metadata_unavailable: true,
+                },
             });
         }
         Ok(sessions)

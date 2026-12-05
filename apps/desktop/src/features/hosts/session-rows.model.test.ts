@@ -59,6 +59,8 @@ function listed(id: string): Listed {
     witness: WITNESS[id] ?? null,
     name: `session ${id}`,
     attached: 0,
+    space: null,
+    metadataUnavailable: false,
     windows: [],
     // `$0` is in a project; `$1` and `$2` wait.
     placement:
@@ -119,6 +121,7 @@ class World {
       skipped: 0,
       unassigned: null,
       new: 0,
+      spaces: [],
       failure: null,
     };
   }

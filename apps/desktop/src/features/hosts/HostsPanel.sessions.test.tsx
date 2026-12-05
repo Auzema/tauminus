@@ -33,16 +33,18 @@ const SPAN = "Windows span 2 projects";
 class ScriptedInventory implements SessionInventoryClient {
   scans = 0;
   sessions: Listed[] = [];
+  spaces: SessionInventoryView["spaces"] = [];
   failure: string | null = null;
   #view(): SessionInventoryView {
     return {
       scanning: false,
       scannedMs: 1,
-      runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+      runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
       sessions: this.sessions,
       skipped: 0,
       unassigned: null,
       new: 0,
+      spaces: this.spaces,
       failure: this.failure === null ? null : { message: this.failure, atMs: 2 },
     };
   }
@@ -75,6 +77,8 @@ function listed(hostId: string, id: string, placement: Listed["placement"]): Lis
     witness: found.witness,
     name: found.name,
     attached: 0,
+    space: null,
+    metadataUnavailable: false,
     windows: found.windows.map((w) => ({
       index: w.index,
       name: w.name,
@@ -97,6 +101,7 @@ async function setup() {
     folders: [
       { host: null, path: "/home/me" },
       { host: dev.id, path: "/srv/ops" },
+      { host: dev.id, path: "/srv/train" },
     ],
     hosts: () => [dev.id],
   });
@@ -478,5 +483,72 @@ describe("a session that is stale or gone", () => {
     await show(app, host);
     expect(labels().some((l) => l?.startsWith("tmux session"))).toBe(false);
     await expect.element(item(/^Unassigned/u)).not.toBeInTheDocument();
+  });
+});
+
+describe("a Herdr space", () => {
+  const SPACE_ID = "herdr:core#s1";
+  const terminal = (id: string, space: string | null, placement: Listed["placement"]): Listed => ({
+    runtime: "herdr",
+    instance: "herdr:core",
+    id,
+    witness: 1_700_000_000,
+    name: id,
+    attached: 0,
+    space,
+    metadataUnavailable: false,
+    windows: [{ index: 0, name: id, panes: 1, startDir: "/srv/train", currentDir: null }],
+    placement,
+  });
+  const inSpace: Listed["placement"] = { kind: "space", spaceId: SPACE_ID };
+
+  async function withSpace() {
+    const made = await setup();
+    made.inventory.spaces = [{ id: SPACE_ID, space: "s1", folder: "/srv/train", name: "train" }];
+    made.inventory.sessions = [terminal("t1", "s1", inSpace), terminal("t2", "s1", inSpace)];
+    await show(made.app, made.host);
+    return made;
+  }
+
+  it("shows as a project of its host with its terminals, stored only when kept", async () => {
+    const { app } = await withSpace();
+    const project = item("train");
+    await expect.element(project).toBeInTheDocument();
+    await expect.element(project).toHaveAccessibleDescription(/From Herdr on dev/u);
+    await page.getByRole("button", { name: "Show tabs in train" }).click();
+    await expect
+      .element(item("herdr session t1, space s1, proposed for train"))
+      .toBeInTheDocument();
+    await expect
+      .element(item("herdr session t2, space s1, proposed for train"))
+      .toBeInTheDocument();
+    // Nothing is stored for it.
+    expect(app.projects.getSnapshot().projects.some((p) => p.origin.kind === "herdr")).toBe(false);
+    await project.click({ button: "right" });
+    await expect
+      .element(entry("New terminal"))
+      .toHaveAccessibleDescription("Keep this Herdr space as a project to open tabs in it");
+    await entry("Keep as project").click();
+    await expect
+      .poll(() => app.projects.getSnapshot().projects.find((p) => p.origin.kind === "herdr"))
+      .toMatchObject({ path: "/srv/train", name: "train", origin: { kind: "herdr", space: "s1" } });
+  });
+
+  it("has a session row that does not attach yet and copies its attach command", async () => {
+    const { app } = await withSpace();
+    await page.getByRole("button", { name: "Show tabs in train" }).click();
+    const row = item("herdr session t1, space s1, proposed for train");
+    await expect
+      .element(page.getByRole("button", { name: "Attach herdr session t1" }))
+      .toHaveAttribute("aria-disabled", "true");
+    await row.click({ button: "right" });
+    await expect.element(entry("Attach")).toHaveAttribute("aria-disabled", "true");
+    // Which name the host has the Herdr client under is not known: both are offered.
+    await expect.element(entry("Copy herdr-core attach command")).toBeEnabled();
+    await expect.element(entry("Copy hc attach command")).toBeEnabled();
+    const before = tabs(app).length;
+    focus(row);
+    await userEvent.keyboard("{Enter}");
+    expect(tabs(app)).toHaveLength(before);
   });
 });

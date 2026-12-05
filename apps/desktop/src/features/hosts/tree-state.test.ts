@@ -90,6 +90,25 @@ describe("TreeState", () => {
     expect(again.isOpen(hostKey("web"))).toBe(true);
   });
 
+  it("keeps a Herdr space's branch for this run only and still saves the others", async () => {
+    const layout = fakeLayout();
+    const errors: string[] = [];
+    const tree = new TreeState(layout, (message) => errors.push(message));
+    const space = projectKey("web/herdr:core#s1");
+    tree.toggle(space);
+    tree.toggle(projectKey("api"));
+    await tree.settled();
+    // The layout takes no space id; a save that held one would fail whole.
+    expect(errors).toEqual([]);
+    expect(tree.isOpen(space)).toBe(true);
+    const again = new TreeState(layout);
+    await again.load();
+    expect(again.isOpen(projectKey("api"))).toBe(true);
+    expect(again.isOpen(space)).toBe(false);
+    // The same space under another saved host is its own branch.
+    expect(tree.isOpen(projectKey("lab/herdr:core#s1"))).toBe(false);
+  });
+
   it("keeps at most the cap of flipped nodes, dropping the oldest", async () => {
     const layout = fakeLayout();
     const tree = new TreeState(layout);

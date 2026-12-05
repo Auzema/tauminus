@@ -39,6 +39,7 @@
 //! Cost: a scan is one round trip. Parsing is O(L) for L output lines, at
 //! most [`MAX_LINES`]. A merge is O(P + S) (see `model`). Reading is one row.
 
+pub mod herdr;
 mod model;
 
 use std::collections::HashSet;
@@ -46,10 +47,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tauminus_domain::{
-    HostRef, OsFamily, Placement, ProjectId, ProjectList, SessionKey, place as place_session,
+    HostRef, OsFamily, Placement, ProjectId, ProjectList, RuntimeKind, SessionKey,
+    place as place_session,
 };
 use thiserror::Error;
 
+use crate::host_links::HerdrScan;
 use crate::ports::{BoxFuture, ExecError, ExecOutput, ExecRequest, HostExec};
 use crate::preflight::HostBindings;
 use crate::state::StateError;
@@ -124,6 +127,23 @@ pub struct ScanLease<'a> {
     /// The binding of the login that opened the lease. `None` for This
     /// computer.
     pub binding: Option<String>,
+    /// The Herdr read on the same lease, when the host can have one.
+    pub herdr: Option<&'a dyn HerdrSource>,
+}
+
+/// The Herdr read of a scan: the socket snapshot of the login's default core
+/// on the lease's own connection (ADR 0044). It never starts a core.
+pub trait HerdrSource: Send + Sync {
+    fn read(&self) -> BoxFuture<'_, Result<HerdrScan, ExecError>>;
+}
+
+/// What came of a scan's Herdr read.
+enum HerdrRead {
+    /// None was asked for: a Windows login, a lease with no source, or no scan.
+    NotRead,
+    /// It failed or ran out of time: the Herdr sessions stay, unconfirmed.
+    Failed,
+    Read(HerdrScan),
 }
 
 /// What a scan left in the inventory.
@@ -158,17 +178,20 @@ pub struct Inventory {
     writer: tokio::sync::Mutex<()>,
 }
 
-/// Where each session of `sessions` goes, in its order: a project or
-/// Unassigned with the reason. Pure: nothing is stored, and a session the
-/// projects do not clearly take is never placed. O(S x W x P) in the worst
-/// case, see `tauminus_domain::place`.
+/// Where each session of `sessions` goes, in its order: a project, a Herdr
+/// space no project holds, or Unassigned with the reason. Pure: nothing is
+/// stored, and a session the projects do not clearly take is never placed.
+/// O(S x W x P) in the worst case, see `tauminus_domain::place`, then
+/// O(S log G) for the Herdr spaces ([`herdr::place_spaces`]).
 #[must_use]
 pub fn place_all(sessions: &HostSessions, input: &PlacementInput) -> Vec<Placement> {
-    sessions
+    let mut placements: Vec<Placement> = sessions
         .sessions
         .iter()
         .map(|record| place_session(&record.session, &input.projects, &input.confirmed))
-        .collect()
+        .collect();
+    herdr::place_spaces(&sessions.sessions, &mut placements);
+    placements
 }
 
 /// How many of `placements` are Unassigned. O(n).
@@ -307,11 +330,14 @@ impl Inventory {
 
     /// Writes `result` for `binding`, or drops it when the host has another
     /// login now. The previous list is kept on a failure (invariant 4).
+    /// `herdr` is the Herdr read of the same lease: what it found replaces
+    /// the Herdr part only, and a failed read keeps that part as it was.
     async fn commit(
         &self,
         host: &HostRef,
         binding: Option<String>,
         result: Result<ScanFacts, Reason>,
+        herdr: HerdrRead,
         now_ms: i64,
     ) -> Result<ScanOutcome, InventoryError> {
         let _writer = self.writer.lock().await;
@@ -319,13 +345,27 @@ impl Inventory {
         let stored = repairable(self.store.get(host).await)?;
         let before = bound(stored, binding);
         let mut next = before.clone();
-        let new = match result {
+        let mut new = match result {
             Ok(facts) => next.apply_success(facts, now_ms),
             Err(reason) => {
                 next.apply_failure(reason, now_ms);
                 0
             }
         };
+        match herdr {
+            HerdrRead::NotRead => {}
+            HerdrRead::Failed => next.apply_runtime_failure(RuntimeKind::Herdr, now_ms),
+            HerdrRead::Read(scan) => {
+                let (fact, sessions) = herdr::read(scan);
+                let sessions = sessions.map(|sessions| {
+                    sessions
+                        .into_iter()
+                        .filter(|record| &record.session.key.host == host)
+                        .collect()
+                });
+                new = new.saturating_add(next.apply_runtime(fact, sessions, now_ms));
+            }
+        }
         match self.store.put(host, &next, now_ms).await {
             Ok(()) => Ok(ScanOutcome {
                 sessions: next,
@@ -348,7 +388,10 @@ impl Inventory {
 }
 
 impl Flight<'_> {
-    /// Runs the scan on `lease` and stores the result.
+    /// Runs the scan on `lease`, then its Herdr read when it has one, and
+    /// stores both. The Herdr read runs on a POSIX host only, and a Herdr
+    /// read that fails or runs out of time keeps the Herdr sessions as they were
+    /// and marks Herdr unconfirmed.
     ///
     /// # Errors
     /// [`InventoryError::HostChanged`] when the host's login is no longer the
@@ -363,8 +406,19 @@ impl Flight<'_> {
             .still_current(&self.host, lease.binding.as_deref())
             .await?;
         let result = inventory.run(&self.host, &lease).await;
+        let herdr = match lease.herdr {
+            Some(source) if lease.family == OsFamily::Posix => {
+                match tokio::time::timeout(SCAN_TIMEOUT + Duration::from_secs(2), source.read())
+                    .await
+                {
+                    Ok(Ok(scan)) => HerdrRead::Read(scan),
+                    Ok(Err(_)) | Err(_) => HerdrRead::Failed,
+                }
+            }
+            _ => HerdrRead::NotRead,
+        };
         inventory
-            .commit(&self.host, lease.binding, result, now_ms)
+            .commit(&self.host, lease.binding, result, herdr, now_ms)
             .await
     }
 
@@ -384,7 +438,7 @@ impl Flight<'_> {
     ) -> Result<ScanOutcome, InventoryError> {
         if let Ok(binding) = attempted {
             self.inventory
-                .commit(&self.host, binding, Err(reason), now_ms)
+                .commit(&self.host, binding, Err(reason), HerdrRead::NotRead, now_ms)
                 .await
         } else {
             let mut sessions = HostSessions::default();

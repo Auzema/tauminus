@@ -38,6 +38,8 @@ fn record(instance_pid: u32, id: &str, name: &str, dir: &str) -> SessionRecord {
         witness: 1_700_000_001,
         attached: 0,
         panes: Vec::new(),
+        space: None,
+        metadata_unavailable: false,
     }
 }
 
@@ -47,6 +49,7 @@ fn facts(sessions: Vec<SessionRecord>) -> ScanFacts {
             kind: RuntimeKind::Tmux,
             state: RuntimeState::Running,
             version: Some("3.4".to_owned()),
+            observed_ms: None,
         }],
         sessions,
         skipped: 0,
@@ -119,6 +122,73 @@ fn a_new_server_instance_is_a_new_key_and_the_old_one_is_dropped() {
         inventory.sessions[0].session.key.instance,
         RuntimeInstance::tmux(2, 1_700_000_000)
     );
+}
+
+#[test]
+fn a_runtime_read_replaces_its_own_sessions_and_fact_and_nothing_else() {
+    let herdr = |id: &str| {
+        let mut one = record(1, id, id, "/srv");
+        one.session.key = SessionKey::new(
+            saved(),
+            RuntimeInstance::herdr("core").unwrap(),
+            RuntimeId::parse(id).unwrap(),
+        );
+        one
+    };
+    let fact = |state| RuntimeFact {
+        kind: RuntimeKind::Herdr,
+        state,
+        version: None,
+        observed_ms: None,
+    };
+    let mut inventory = HostSessions::default();
+    inventory.apply_success(facts(vec![record(1, "$0", "a", "/srv")]), 1);
+    inventory.apply_failure(Reason::TimedOut, 2);
+    let before = inventory.clone();
+    assert_eq!(
+        inventory.apply_runtime(
+            fact(RuntimeState::Running),
+            Some(vec![
+                herdr("t1"),
+                herdr("t2"),
+                record(1, "$9", "stray", "/")
+            ]),
+            5,
+        ),
+        2
+    );
+    // A tmux record in a Herdr read is not Herdr's to add.
+    assert_eq!(names(&inventory), [("$0", "a"), ("t1", "t1"), ("t2", "t2")]);
+    assert_eq!(inventory.scanned_ms, before.scanned_ms);
+    assert_eq!(inventory.failure, before.failure);
+    assert_eq!(inventory.runtimes.len(), 2);
+    // The Herdr fact carries its own read time, newer than the failed exec scan.
+    assert_eq!(inventory.runtimes[0].observed_ms, Some(1));
+    assert_eq!(inventory.runtimes[1].observed_ms, Some(5));
+
+    assert_eq!(
+        inventory.apply_runtime(fact(RuntimeState::NeedsUpdate), None, 6),
+        0
+    );
+    assert_eq!(names(&inventory).len(), 3);
+    assert_eq!(inventory.runtimes[1].state, RuntimeState::NeedsUpdate);
+
+    // The exec scan keeps the Herdr part and its fact.
+    inventory.apply_success(facts(vec![]), 3);
+    assert_eq!(names(&inventory), [("t1", "t1"), ("t2", "t2")]);
+    assert_eq!(inventory.runtimes.len(), 2);
+    assert!(
+        inventory
+            .runtimes
+            .iter()
+            .any(|r| r.state == RuntimeState::NeedsUpdate)
+    );
+
+    assert_eq!(
+        inventory.apply_runtime(fact(RuntimeState::Running), Some(vec![herdr("t2")]), 7),
+        0
+    );
+    assert_eq!(names(&inventory), [("t2", "t2")]);
 }
 
 #[test]
@@ -356,6 +426,14 @@ fn rig(projects: Vec<Project>) -> Rig {
 impl Rig {
     /// Starts a scan on the login the host has now and returns its task.
     fn start(&self) -> tokio::task::JoinHandle<Result<ScanOutcome, InventoryError>> {
+        self.start_with(None)
+    }
+
+    /// Starts a scan whose lease also reads Herdr from `herdr`.
+    fn start_with(
+        &self,
+        herdr: Option<Arc<HerdrReads>>,
+    ) -> tokio::task::JoinHandle<Result<ScanOutcome, InventoryError>> {
         let inventory = Arc::clone(&self.inventory);
         let exec = Arc::clone(&self.exec);
         let binding = Some(format!("login-{}", self.bindings.0.lock().unwrap()));
@@ -367,6 +445,7 @@ impl Rig {
                         exec: &*exec,
                         family: OsFamily::Posix,
                         binding,
+                        herdr: herdr.as_deref().map(|h| h as &dyn HerdrSource),
                     },
                     50,
                 )
@@ -490,6 +569,7 @@ async fn a_lease_taken_for_a_login_that_was_edited_never_scans() {
                 exec: &*rig.exec,
                 family: OsFamily::Posix,
                 binding: stale,
+                herdr: None,
             },
             1,
         )
@@ -665,6 +745,181 @@ async fn finding_a_session_never_creates_a_project() {
     assert!(rig.placements.reads.load(Ordering::SeqCst) >= 1);
     let after = rig.placements.load().await.unwrap();
     assert_eq!(after.projects, rig.placements.list);
+}
+
+// ---- Herdr ----
+
+/// The Herdr reads of the next scans, in order.
+#[derive(Default)]
+struct HerdrReads(Mutex<VecDeque<Result<HerdrScan, ExecError>>>);
+
+impl HerdrSource for HerdrReads {
+    fn read(&self) -> BoxFuture<'_, Result<HerdrScan, ExecError>> {
+        let next = self
+            .0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("a Herdr read was planned");
+        Box::pin(async move { next })
+    }
+}
+
+fn herdr_terminal(address: &str, cwd: &str, space: &str) -> crate::host_links::HerdrSession {
+    crate::host_links::HerdrSession {
+        key: SessionKey::new(
+            saved(),
+            RuntimeInstance::herdr("core").unwrap(),
+            RuntimeId::parse(address).unwrap(),
+        ),
+        created_ms: Some(7),
+        name: Some(address.to_owned()),
+        cwd: Some(cwd.to_owned()),
+        labels: std::collections::BTreeMap::from([(
+            crate::host_links::HERDR_SPACE_LABEL.to_owned(),
+            space.to_owned(),
+        )]),
+        metadata_unavailable: false,
+    }
+}
+
+async fn scan_with_herdr(rig: &Rig, tmux: Vec<SessionRecord>, herdr: Result<HerdrScan, ExecError>) {
+    let reads = Arc::new(HerdrReads::default());
+    reads.0.lock().unwrap().push_back(herdr);
+    let answer = rig.arm();
+    let task = rig.start_with(Some(reads));
+    answer.send(Ok(facts(tmux))).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+fn herdr_state(sessions: &HostSessions) -> Option<(RuntimeState, Option<&str>)> {
+    sessions
+        .runtimes
+        .iter()
+        .find(|r| r.kind == RuntimeKind::Herdr)
+        .map(|r| (r.state, r.version.as_deref()))
+}
+
+#[tokio::test]
+async fn a_scan_lists_tmux_and_herdr_together_and_each_read_replaces_only_its_own() {
+    let rig = rig(vec![project("/srv/api")]);
+    let tmux = || vec![record(1, "$0", "build", "/srv/api")];
+    scan_with_herdr(
+        &rig,
+        tmux(),
+        Ok(HerdrScan::Running {
+            version: "0.1.22".into(),
+            sessions: vec![
+                herdr_terminal("t1", "/srv/train", "s1"),
+                herdr_terminal("t2", "/srv/eval", "s2"),
+            ],
+        }),
+    )
+    .await;
+    let snapshot = rig.inventory.get(&saved()).await.unwrap();
+    assert_eq!(
+        names(&snapshot.sessions),
+        [("$0", "build"), ("t1", "t1"), ("t2", "t2")]
+    );
+    assert_eq!(
+        herdr_state(&snapshot.sessions),
+        Some((RuntimeState::Running, Some("0.1.22")))
+    );
+    // Two spaces no project holds are shown as two projects; none is stored.
+    let placements = snapshot.placements.unwrap();
+    assert!(matches!(placements[0], Placement::Project { .. }));
+    assert!(matches!(&placements[1], Placement::Space { space, .. } if space == "s1"));
+    assert!(matches!(&placements[2], Placement::Space { space, .. } if space == "s2"));
+    assert_eq!(snapshot.unassigned, Some(0));
+    assert_eq!(
+        rig.placements.load().await.unwrap().projects,
+        rig.placements.list
+    );
+
+    // A Herdr read that fails keeps the Herdr sessions, but no longer says
+    // Herdr runs, even though the tmux scan beside it succeeded and the
+    // inventory has no failure; tmux is replaced.
+    scan_with_herdr(&rig, vec![], Err(ExecError::TimedOut)).await;
+    let snapshot = rig.inventory.get(&saved()).await.unwrap();
+    assert_eq!(names(&snapshot.sessions), [("t1", "t1"), ("t2", "t2")]);
+    assert_eq!(snapshot.sessions.failure, None);
+    assert_eq!(
+        herdr_state(&snapshot.sessions),
+        Some((RuntimeState::Unconfirmed, Some("0.1.22")))
+    );
+    // A later good read confirms it again.
+    scan_with_herdr(
+        &rig,
+        vec![],
+        Ok(HerdrScan::Running {
+            version: "0.1.22".into(),
+            sessions: vec![
+                herdr_terminal("t1", "/srv/train", "s1"),
+                herdr_terminal("t2", "/srv/eval", "s2"),
+            ],
+        }),
+    )
+    .await;
+    let snapshot = rig.inventory.get(&saved()).await.unwrap();
+    assert_eq!(
+        herdr_state(&snapshot.sessions),
+        Some((RuntimeState::Running, Some("0.1.22")))
+    );
+
+    // A core that needs an update says so with its version, and keeps them.
+    scan_with_herdr(
+        &rig,
+        tmux(),
+        Ok(HerdrScan::NeedsUpdate {
+            version: "0.1.20".into(),
+        }),
+    )
+    .await;
+    let snapshot = rig.inventory.get(&saved()).await.unwrap();
+    assert_eq!(
+        herdr_state(&snapshot.sessions),
+        Some((RuntimeState::NeedsUpdate, Some("0.1.20")))
+    );
+    assert_eq!(
+        names(&snapshot.sessions),
+        [("t1", "t1"), ("t2", "t2"), ("$0", "build")]
+    );
+    // The stored row reads back as written.
+    assert_eq!(
+        rig.store.get(&saved()).await.unwrap().runtimes,
+        snapshot.sessions.runtimes
+    );
+
+    // No core: its sessions are gone, and the tmux ones stay.
+    scan_with_herdr(&rig, tmux(), Ok(HerdrScan::Absent)).await;
+    let snapshot = rig.inventory.get(&saved()).await.unwrap();
+    assert_eq!(names(&snapshot.sessions), [("$0", "build")]);
+    assert_eq!(
+        herdr_state(&snapshot.sessions),
+        Some((RuntimeState::Absent, None))
+    );
+}
+
+#[tokio::test]
+async fn herdr_is_not_read_on_a_windows_login() {
+    let rig = rig(vec![]);
+    let reads = HerdrReads::default();
+    reads.0.lock().unwrap().push_back(Ok(HerdrScan::Absent));
+    rig.inventory
+        .begin(&saved())
+        .unwrap()
+        .scan(
+            ScanLease {
+                exec: &*rig.exec,
+                family: OsFamily::Windows,
+                binding: Some("login-1".into()),
+                herdr: Some(&reads),
+            },
+            5,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reads.0.lock().unwrap().len(), 1);
 }
 
 // ---- every order of events ----
@@ -974,6 +1229,7 @@ async fn a_family_the_scanner_cannot_scan_is_unsupported_and_runs_nothing() {
                 exec: &*rig.exec,
                 family: OsFamily::Windows,
                 binding: Some("login-1".into()),
+                herdr: None,
             },
             5,
         )

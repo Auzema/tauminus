@@ -81,31 +81,37 @@ fn only_trusted_owners_and_sticky_shared_parents_can_protect_a_socket() {
     }
 }
 
+fn hello(reply: serde_json::Value) -> Hello {
+    serde_json::from_value(reply).unwrap()
+}
+
 #[test]
 fn accepts_only_plain_generation_one_from_a_supported_core() {
-    let hello = Hello {
-        generation: 1,
-        version: "0.1.22".into(),
-        framed: false,
-        core: Core {
-            id: "fixture_core".into(),
-        },
-    };
-    assert_eq!(hello.instance().unwrap().as_str(), "herdr:fixture_core");
+    let plain = serde_json::json!({
+        "generation": 1,
+        "version": "0.1.22",
+        "framed": false,
+        "core": {"id": "fixture_core"}
+    });
+    assert_eq!(
+        hello(plain.clone()).instance().unwrap().as_str(),
+        "herdr:fixture_core"
+    );
     for unsupported in ["0.1.21", "0.01.22", "hc 0.1.22", "0.1.22.3"] {
         assert!(!supported_version(unsupported));
     }
     for supported in ["0.1.22", "0.2.0", "1.0.0"] {
         assert!(supported_version(supported));
     }
-    assert!(
-        Hello {
-            generation: 2,
-            ..hello
-        }
-        .instance()
-        .is_err()
-    );
+    for (field, value) in [
+        ("generation", serde_json::json!(2)),
+        ("framed", serde_json::json!(true)),
+        ("core", serde_json::json!("fixture_core")),
+    ] {
+        let mut reply = plain.clone();
+        reply[field] = value;
+        assert!(hello(reply).instance().is_err(), "{field}");
+    }
 }
 
 #[test]
@@ -134,9 +140,75 @@ fn builds_local_session_keys_and_leaves_relayed_sessions_with_their_machine() {
     assert_eq!(session.key.host, HostRef::Saved(host.clone()));
     assert_eq!(session.key.instance, instance);
     assert_eq!(session.key.runtime_id.as_str(), "t7");
-    assert_eq!(session.created_ms, 1234);
+    assert_eq!(session.created_ms, Some(1234));
     assert!(parse(["t7", "t7"]).is_err());
     assert!(parse(["t7", "invalid"]).is_err());
+}
+
+#[test]
+fn a_terminal_whose_metadata_cannot_be_read_is_listed_with_its_address() {
+    let host = HostId::parse("work").unwrap();
+    let instance = RuntimeInstance::herdr("fixture").unwrap();
+    let listing = serde_json::json!({"terminals": [
+        {"address": "t1", "created_ms": 5, "name": "api", "cwd": "/srv/api",
+         "labels": {"herdr.space": "s1"}, "state": "live"},
+        {"address": "t2", "created_ms": "yesterday", "cwd": 7},
+        {"address": "t3"},
+    ]});
+    let sessions = serde_json::from_value::<Listing>(listing)
+        .unwrap()
+        .sessions(&host, &instance)
+        .unwrap();
+    let [readable, wrong, bare] = sessions.as_slice() else {
+        panic!("every addressed terminal is listed");
+    };
+    assert!(!readable.metadata_unavailable);
+    assert_eq!(readable.space(), Some("s1"));
+    assert_eq!(readable.cwd.as_deref(), Some("/srv/api"));
+    for unreadable in [wrong, bare] {
+        assert!(unreadable.metadata_unavailable);
+        assert_eq!(unreadable.created_ms, None);
+        assert_eq!(unreadable.cwd, None);
+        assert_eq!(unreadable.space(), None);
+    }
+    assert_eq!(wrong.key.runtime_id.as_str(), "t2");
+    assert_eq!(bare.key.runtime_id.as_str(), "t3");
+
+    // The address is the identity: without a usable one nothing is listed.
+    for broken in [
+        serde_json::json!({"terminals": [{"created_ms": 5}]}),
+        serde_json::json!({"terminals": [{"address": 3}]}),
+    ] {
+        assert!(serde_json::from_value::<Listing>(broken).is_err());
+    }
+    let ended = serde_json::json!({"terminals": [
+        {"address": "t1", "created_ms": 5, "name": null, "cwd": "/", "labels": {}, "state": "exited"},
+    ]});
+    assert!(
+        serde_json::from_value::<Listing>(ended)
+            .unwrap()
+            .sessions(&host, &instance)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_core_outside_the_supported_range_needs_an_update_and_says_its_version() {
+    let hello = |generation: u32, version: &str| {
+        hello(serde_json::json!({
+            "generation": generation,
+            "version": version,
+            "framed": false,
+            "core": {"id": "fixture_core"}
+        }))
+    };
+    assert!(hello(1, "0.1.22").supported());
+    assert!(!hello(1, "0.1.21").supported());
+    assert!(!hello(2, "0.2.0").supported());
+    assert_eq!(hello(1, "0.1.21").shown_version(), "0.1.21");
+    assert_eq!(hello(1, "0.1\u{1b}[2J.21").shown_version(), "0.1[2J.21");
+    assert_eq!(hello(1, "\u{202e}").shown_version(), "unknown");
+    assert_eq!(hello(1, &"9".repeat(80)).shown_version().len(), 32);
 }
 
 struct Noop;
@@ -506,11 +578,65 @@ async fn a_running_core_lists_its_own_sessions_after_hello_and_list() {
     };
     assert_eq!(session.key.runtime_id.as_str(), "t7");
     assert_eq!(session.key.instance.as_str(), "herdr:fixture_core");
-    assert_eq!(session.created_ms, 1234);
+    assert_eq!(session.created_ms, Some(1234));
     assert_eq!(*conn.opened.lock().unwrap(), [SOCKET]);
     assert_eq!(
         *conn.requests.lock().unwrap(),
         [HELLO.as_bytes().to_vec(), LIST.as_bytes().to_vec()]
+    );
+}
+
+#[tokio::test]
+async fn an_old_core_reads_needs_update_and_its_terminals_are_not_asked_for() {
+    let old: &[u8] = br#"{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.20","framed":false,"core":{"id":"fixture_core"}}}
+"#;
+    let conn = Conn::new(Socket::Replies(vec![old]));
+    let mut files = tree();
+    files.insert(SOCKET.into(), socket(1000));
+    assert_eq!(
+        scan_with(files, &conn, &env()).await.unwrap(),
+        HerdrScan::NeedsUpdate {
+            version: "0.1.20".into()
+        }
+    );
+    assert_eq!(*conn.requests.lock().unwrap(), [HELLO.as_bytes().to_vec()]);
+}
+
+#[tokio::test]
+async fn a_core_of_another_generation_says_its_version_and_reads_needs_update() {
+    // The request asks for no generation, so such a core answers with its
+    // own, in a reply that need not carry the generation 1 fields or may
+    // shape them otherwise.
+    assert!(!HELLO.contains("generation"));
+    let bare: &[u8] = br#"{"jsonrpc":"2.0","id":1,"result":{"generation":2,"version":"0.3.0"}}
+"#;
+    let reshaped: &[u8] = br#"{"jsonrpc":"2.0","id":1,"result":{"generation":2,"version":"0.3.0","framed":"websocket","core":"core-0","capabilities":["spaces"]}}
+"#;
+    for other in [bare, reshaped] {
+        let conn = Conn::new(Socket::Replies(vec![other]));
+        let mut files = tree();
+        files.insert(SOCKET.into(), socket(1000));
+        assert_eq!(
+            scan_with(files, &conn, &env()).await.unwrap(),
+            HerdrScan::NeedsUpdate {
+                version: "0.3.0".into()
+            }
+        );
+        assert_eq!(*conn.requests.lock().unwrap(), [HELLO.as_bytes().to_vec()]);
+    }
+}
+
+#[tokio::test]
+async fn a_supported_core_that_does_not_name_itself_is_unavailable() {
+    let nameless: &[u8] =
+        br#"{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.22","framed":false}}
+"#;
+    let conn = Conn::new(Socket::Replies(vec![nameless]));
+    let mut files = tree();
+    files.insert(SOCKET.into(), socket(1000));
+    assert_eq!(
+        reason(scan_with(files, &conn, &env()).await),
+        "the Herdr core identity could not be verified"
     );
 }
 

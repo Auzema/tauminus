@@ -14,11 +14,12 @@ use std::sync::Arc;
 use serde::Serialize;
 use specta::Type;
 use tauminus_app::inventory::{
-    Inventory, InventoryError, PlacementInput, PlacementSource, Reason, ScanLease, Snapshot,
+    Inventory, InventoryError, PlacementInput, PlacementSource, Reason, ScanLease, SessionRecord,
+    Snapshot,
 };
 use tauminus_app::ports::{BoxFuture, ProjectStore};
 use tauminus_app::preflight::Reason as LeaseReason;
-use tauminus_domain::{HostId, HostRef, Placement, RuntimeKind};
+use tauminus_domain::{HostId, HostRef, Placement, RuntimeInstance, RuntimeKind};
 use tauri::State;
 
 use crate::ipc::{CommandError, ErrorCode};
@@ -73,6 +74,27 @@ pub(crate) struct SessionInventoryView {
     new: u32,
     /// Why the last scan failed. The sessions above are from the scan before.
     failure: Option<FailureView>,
+    /// The live Herdr spaces whose shared folder no project holds, in the
+    /// order their first session is listed. Each shows as a project of the
+    /// host with origin Herdr; none is stored (spec 5-R4, 5-R5).
+    spaces: Vec<SpaceView>,
+}
+
+/// A Herdr space shown as a project of its host. It is derived from the
+/// sessions that run in it and lasts while they do.
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+struct SpaceView {
+    /// Stable while the space is live: the core and the space's id. Never a
+    /// stored project's id.
+    id: String,
+    /// The space's id, from the `herdr.space` label. Its display name is not
+    /// in the core's API (ADR 0044, open item 5).
+    space: String,
+    /// The folder its terminals share, as the host wrote it.
+    folder: String,
+    /// What the row is called: the folder's last part.
+    name: String,
 }
 
 #[derive(Serialize, Type)]
@@ -80,9 +102,18 @@ pub(crate) struct SessionInventoryView {
 struct RuntimeView {
     /// `tmux` or `herdr`.
     kind: String,
-    /// `running`, `notRunning` or `absent`.
+    /// `running`, `notRunning`, `absent`, `needsUpdate` or `unconfirmed`.
     state: String,
     version: Option<String>,
+    /// Why the runtime needs an update, or why it is unconfirmed; set with
+    /// those two states only.
+    reason: Option<String>,
+    /// When this runtime was last read, failed reads included. Quit orders a
+    /// Herdr read against the connection snapshot by it, apart from the exec
+    /// scan time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    observed_ms: Option<f64>,
 }
 
 #[derive(Serialize, Type)]
@@ -100,11 +131,16 @@ struct SessionView {
     windows: Vec<WindowView>,
     /// Where the project list puts the session (spec 6.2, 6.3).
     placement: PlacementView,
+    /// The Herdr space of a Herdr terminal.
+    space: Option<String>,
+    /// Only the session's identity could be read; it can still be attached by
+    /// hand (spec 6.4-R5).
+    metadata_unavailable: bool,
 }
 
-/// A project that takes the session, or why none does. The tree shows the
-/// first as a proposed row under the project and the second in the host's
-/// Unassigned group.
+/// A project that takes the session, a Herdr space shown as a project, or
+/// why none does. The tree shows the first two as proposed rows under the
+/// project and the last in the host's Unassigned group.
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum PlacementView {
@@ -114,6 +150,11 @@ enum PlacementView {
         project_id: String,
         /// A mapping the user confirmed, or a match the app suggests.
         confirmed: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Space {
+        /// The id of the space in the view's `spaces`.
+        space_id: String,
     },
     Unassigned {
         /// The words the group shows: from a fixed set, with a window number.
@@ -125,11 +166,27 @@ enum PlacementView {
 /// no project is guessed.
 const PROJECTS_UNREADABLE: &str = "The projects could not be read, so the session is not placed";
 
-fn placement_view(placement: Option<&Placement>) -> PlacementView {
+/// What a runtime outside the supported range says (ADR 0044).
+pub(crate) const HERDR_RANGE: &str =
+    "Tauminus supports Herdr core protocol generation 1, version 0.1.22 or later";
+
+/// What a runtime whose last read failed says: its sessions are from before.
+const UNCONFIRMED: &str = "The last read of this runtime failed, so its sessions are from an earlier read and may have ended";
+
+/// The id of the space `space` of a core: never a stored project's id, which
+/// has no `#`.
+fn space_id(instance: &RuntimeInstance, space: &str) -> String {
+    format!("{instance}#{space}")
+}
+
+fn placement_view(record: &SessionRecord, placement: Option<&Placement>) -> PlacementView {
     match placement {
         Some(Placement::Project { id, confirmed }) => PlacementView::Project {
             project_id: id.as_str().to_owned(),
             confirmed: *confirmed,
+        },
+        Some(Placement::Space { space, .. }) => PlacementView::Space {
+            space_id: space_id(&record.session.key.instance, space),
         },
         Some(Placement::Unassigned { reason }) => PlacementView::Unassigned {
             reason: reason.to_string(),
@@ -138,6 +195,36 @@ fn placement_view(placement: Option<&Placement>) -> PlacementView {
             reason: PROJECTS_UNREADABLE.to_owned(),
         },
     }
+}
+
+/// The spaces the placements show as projects, once each, in the order their
+/// first session is listed. O(S log G).
+fn spaces_of(sessions: &[SessionRecord], placements: Option<&Vec<Placement>>) -> Vec<SpaceView> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut spaces = Vec::new();
+    for (record, placement) in sessions.iter().zip(placements.into_iter().flatten()) {
+        let Placement::Space { space, folder } = placement else {
+            continue;
+        };
+        let id = space_id(&record.session.key.instance, space);
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = folder
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(folder)
+            .to_owned();
+        spaces.push(SpaceView {
+            id,
+            space: space.clone(),
+            folder: folder.clone(),
+            name,
+        });
+    }
+    spaces
 }
 
 #[derive(Serialize, Type)]
@@ -173,6 +260,7 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
         unassigned,
         placements,
     } = snapshot;
+    let spaces = spaces_of(&sessions.sessions, placements.as_ref());
     SessionInventoryView {
         scanning,
         scanned_ms: sessions.scanned_ms.map(timestamp),
@@ -190,9 +278,21 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
                     tauminus_app::inventory::RuntimeState::Running => "running",
                     tauminus_app::inventory::RuntimeState::NotRunning => "notRunning",
                     tauminus_app::inventory::RuntimeState::Absent => "absent",
+                    tauminus_app::inventory::RuntimeState::NeedsUpdate => "needsUpdate",
+                    tauminus_app::inventory::RuntimeState::Unconfirmed => "unconfirmed",
                 }
                 .to_owned(),
                 version: r.version.clone(),
+                reason: match r.state {
+                    tauminus_app::inventory::RuntimeState::NeedsUpdate => {
+                        Some(HERDR_RANGE.to_owned())
+                    }
+                    tauminus_app::inventory::RuntimeState::Unconfirmed => {
+                        Some(UNCONFIRMED.to_owned())
+                    }
+                    _ => None,
+                },
+                observed_ms: r.observed_ms.map(timestamp),
             })
             .collect(),
         sessions: sessions
@@ -225,7 +325,9 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
                         current_dir: w.current_dir.clone(),
                     })
                     .collect(),
-                placement: placement_view(placements.as_ref().and_then(|all| all.get(at))),
+                placement: placement_view(record, placements.as_ref().and_then(|all| all.get(at))),
+                space: record.space.clone(),
+                metadata_unavailable: record.metadata_unavailable,
             })
             .collect(),
         skipped: sessions.skipped,
@@ -235,6 +337,7 @@ fn view(snapshot: Snapshot, new: u32) -> SessionInventoryView {
             message: f.reason.message().to_owned(),
             at_ms: timestamp(f.at_ms),
         }),
+        spaces,
     }
 }
 
@@ -301,6 +404,7 @@ pub(crate) async fn inventory_scan(
                         exec: &lease,
                         family: lease.family,
                         binding: Some(lease.binding.clone()),
+                        herdr: Some(&lease),
                     },
                     now(),
                 )

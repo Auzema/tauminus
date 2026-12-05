@@ -6,7 +6,7 @@ use tauminus_app::inventory::{
     HostSessions, PaneRecord, RuntimeFact, RuntimeState, ScanFacts, SessionRecord,
 };
 use tauminus_domain::{
-    DiscoveredSession, OsFamily, RuntimeId, RuntimeInstance, SessionKey, Window,
+    DiscoveredSession, OsFamily, RuntimeId, RuntimeInstance, SessionKey, UnassignedReason, Window,
 };
 
 use super::*;
@@ -50,6 +50,8 @@ fn record(id: &str, name: &str) -> SessionRecord {
                 current_dir: None,
             },
         ],
+        space: None,
+        metadata_unavailable: false,
     }
 }
 
@@ -61,6 +63,7 @@ fn facts() -> HostSessions {
                 kind: RuntimeKind::Tmux,
                 state: RuntimeState::NotRunning,
                 version: Some("3.4".into()),
+                observed_ms: None,
             }],
             sessions: vec![record("$0", "build")],
             skipped: 4,
@@ -87,7 +90,13 @@ fn the_view_carries_the_inventory_as_the_ui_reads_it() {
         json!({
             "scanning": true,
             "scannedMs": 1000.0,
-            "runtimes": [{"kind": "tmux", "state": "notRunning", "version": "3.4"}],
+            "runtimes": [{
+                "kind": "tmux",
+                "state": "notRunning",
+                "version": "3.4",
+                "reason": null,
+                "observedMs": 1000.0
+            }],
             "sessions": [{
                 "runtime": "tmux",
                 "instance": "tmux:10:20",
@@ -102,13 +111,100 @@ fn the_view_carries_the_inventory_as_the_ui_reads_it() {
                     "startDir": "/srv/api",
                     "currentDir": "/srv/api/src"
                 }],
-                "placement": {"kind": "project", "projectId": "api", "confirmed": false}
+                "placement": {"kind": "project", "projectId": "api", "confirmed": false},
+                "space": null,
+                "metadataUnavailable": false
             }],
             "skipped": 4,
             "unassigned": 1,
             "new": 1,
-            "failure": null
+            "failure": null,
+            "spaces": []
         })
+    );
+}
+
+#[test]
+fn herdr_spaces_reach_the_ui_as_projects_of_the_host_with_the_runtime_state() {
+    let herdr = |id: &str, space: Option<&str>, unreadable: bool| {
+        let mut one = record(id, id);
+        one.session.key = SessionKey::new(
+            HostRef::Saved(HostId::parse("web").unwrap()),
+            RuntimeInstance::herdr("core").unwrap(),
+            RuntimeId::parse(id).unwrap(),
+        );
+        one.space = space.map(str::to_owned);
+        one.metadata_unavailable = unreadable;
+        one.panes.clear();
+        one
+    };
+    let mut sessions = facts();
+    sessions.apply_runtime(
+        RuntimeFact {
+            kind: RuntimeKind::Herdr,
+            state: RuntimeState::NeedsUpdate,
+            version: Some("0.1.20".into()),
+            observed_ms: None,
+        },
+        Some(vec![
+            herdr("t1", Some("s1"), false),
+            herdr("t2", Some("s1"), false),
+            herdr("t3", None, true),
+        ]),
+        1,
+    );
+    let space = || Placement::Space {
+        space: "s1".into(),
+        folder: "/srv/train".into(),
+    };
+    let json = serde_json::to_value(view(
+        Snapshot {
+            scanning: false,
+            sessions,
+            unassigned: Some(2),
+            placements: Some(vec![
+                Placement::Unassigned {
+                    reason: UnassignedReason::Outside { window: 0 },
+                },
+                space(),
+                space(),
+                Placement::Unassigned {
+                    reason: UnassignedReason::MetadataUnavailable,
+                },
+            ]),
+        },
+        0,
+    ))
+    .unwrap();
+    assert_eq!(
+        json["runtimes"][1],
+        json!({
+            "kind": "herdr",
+            "state": "needsUpdate",
+            "version": "0.1.20",
+            "reason": HERDR_RANGE,
+            "observedMs": 1.0,
+        })
+    );
+    assert_eq!(
+        json["spaces"],
+        json!([{
+            "id": "herdr:core#s1",
+            "space": "s1",
+            "folder": "/srv/train",
+            "name": "train",
+        }])
+    );
+    assert_eq!(
+        json["sessions"][1]["placement"],
+        json!({"kind": "space", "spaceId": "herdr:core#s1"})
+    );
+    assert_eq!(json["sessions"][1]["runtime"], "herdr");
+    assert_eq!(json["sessions"][1]["space"], "s1");
+    assert_eq!(json["sessions"][3]["metadataUnavailable"], true);
+    assert_eq!(
+        json["sessions"][3]["placement"],
+        json!({"kind": "unassigned", "reason": "Metadata unavailable"})
     );
 }
 
@@ -224,7 +320,7 @@ fn a_linked_window_shows_under_each_of_its_indices_with_its_pane_once_in_each() 
 
 #[test]
 fn a_placement_reaches_the_ui_as_a_project_or_the_reason_it_is_unassigned() {
-    use tauminus_domain::{ProjectId, UnassignedReason};
+    use tauminus_domain::ProjectId;
     let mut sessions = facts();
     sessions.sessions.push(record("$1", "scratch"));
     sessions.sessions.push(record("$2", "unplaced"));
@@ -271,4 +367,44 @@ fn a_placement_reaches_the_ui_as_a_project_or_the_reason_it_is_unassigned() {
         assert_eq!(placement["kind"], "unassigned");
         assert_eq!(placement["reason"], PROJECTS_UNREADABLE);
     }
+}
+
+#[test]
+fn a_runtime_whose_last_read_failed_reaches_the_ui_as_unconfirmed_with_why() {
+    let mut sessions = facts();
+    sessions.apply_runtime(
+        RuntimeFact {
+            kind: RuntimeKind::Herdr,
+            state: RuntimeState::Running,
+            version: Some("0.1.22".into()),
+            observed_ms: None,
+        },
+        Some(vec![]),
+        1,
+    );
+    sessions.apply_runtime_failure(RuntimeKind::Herdr, 2);
+    let json = serde_json::to_value(view(
+        Snapshot {
+            scanning: false,
+            sessions,
+            unassigned: None,
+            placements: None,
+        },
+        0,
+    ))
+    .unwrap();
+    assert_eq!(
+        json["runtimes"][1],
+        json!({
+            "kind": "herdr",
+            "state": "unconfirmed",
+            "version": "0.1.22",
+            "reason": UNCONFIRMED,
+            // The failed read is dated apart from the exec scan.
+            "observedMs": 2.0,
+        })
+    );
+    // The tmux runtime beside it says nothing of the kind.
+    assert_eq!(json["runtimes"][0]["reason"], serde_json::Value::Null);
+    assert_eq!(json["failure"], serde_json::Value::Null);
 }

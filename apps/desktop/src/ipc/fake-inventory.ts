@@ -42,6 +42,8 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
       { index: 1, name: "shell", panes: 1, startDir: "/srv/demo", currentDir: "/srv/demo" },
     ],
     placement: OUTSIDE,
+    space: null,
+    metadataUnavailable: false,
   },
   {
     runtime: "tmux",
@@ -52,6 +54,8 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
     attached: 1,
     windows: [{ index: 0, name: "tail", panes: 2, startDir: "/var/log", currentDir: "/var/log" }],
     placement: OUTSIDE,
+    space: null,
+    metadataUnavailable: false,
   },
   {
     runtime: "tmux",
@@ -69,6 +73,8 @@ export const FAKE_SESSIONS: SessionInventoryView["sessions"] = [
       currentDir: "/srv/ops",
     })),
     placement: OUTSIDE,
+    space: null,
+    metadataUnavailable: false,
   },
 ];
 
@@ -81,6 +87,7 @@ function empty(): SessionInventoryView {
     skipped: 0,
     unassigned: null,
     new: 0,
+    spaces: [],
     failure: null,
   };
 }
@@ -129,7 +136,7 @@ export class FakeSessionInventory implements SessionInventoryClient {
             ? {
                 ...before,
                 scannedMs: this.now,
-                runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+                runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
                 sessions: FAKE_SESSIONS.map((s) => ({ ...s, windows: [...s.windows] })),
                 new: before.sessions.length === 0 ? FAKE_SESSIONS.length : 0,
                 unassigned: FAKE_SESSIONS.length,

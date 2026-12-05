@@ -40,6 +40,8 @@ fn session(n: u32, name: &str, dir: &str, panes: usize) -> SessionRecord {
                 current_dir: Some(dir.to_owned()),
             })
             .collect(),
+        space: None,
+        metadata_unavailable: false,
     }
 }
 
@@ -51,6 +53,7 @@ fn row(sessions: Vec<SessionRecord>) -> HostSessions {
             kind: RuntimeKind::Tmux,
             state: RuntimeState::Running,
             version: Some("3.4".to_owned()),
+            observed_ms: None,
         }],
         sessions,
         skipped: 3,
@@ -78,6 +81,53 @@ async fn a_row_reads_back_as_written_and_a_host_with_none_reads_empty() {
     assert_eq!(sessions.get(&saved()).await.unwrap(), value);
     let other = HostRef::Saved(HostId::parse("db").unwrap());
     assert_eq!(sessions.get(&other).await.unwrap(), HostSessions::default());
+}
+
+#[tokio::test]
+async fn a_herdr_terminal_keeps_its_space_and_unread_metadata_and_old_rows_still_read() {
+    let (state, sessions) = store();
+    let mut herdr = session(0, "t1", "/srv/train", 0);
+    herdr.session.key = SessionKey::new(
+        saved(),
+        RuntimeInstance::herdr("core").unwrap(),
+        RuntimeId::parse("t1").unwrap(),
+    );
+    herdr.space = Some("s1".into());
+    let mut unread = herdr.clone();
+    unread.session.key = SessionKey::new(
+        saved(),
+        RuntimeInstance::herdr("core").unwrap(),
+        RuntimeId::parse("t2").unwrap(),
+    );
+    unread.space = None;
+    unread.metadata_unavailable = true;
+    unread.session.windows.clear();
+    let mut value = row(vec![herdr, unread]);
+    value.runtimes.push(RuntimeFact {
+        kind: RuntimeKind::Herdr,
+        state: RuntimeState::NeedsUpdate,
+        version: Some("0.1.20".into()),
+        observed_ms: Some(77),
+    });
+    sessions.put(&saved(), &value, 78).await.unwrap();
+    assert_eq!(sessions.get(&saved()).await.unwrap(), value);
+
+    // A row written before these fields existed reads with none of them.
+    let old = r#"{"version":1,"binding":null,"scanned_ms":null,"runtimes":[{"kind":"tmux","state":"running","version":"3.4"}],"sessions":[{"instance":"herdr:core","id":"t1","name":"t1","os":"posix","witness":1,"attached":0,"windows":[],"panes":[]}],"skipped":0,"failure":null}"#;
+    state
+        .put_inventory(
+            key(&saved()),
+            InventoryCacheRecord {
+                payload: old.into(),
+                fetched_ms: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let read = sessions.get(&saved()).await.unwrap();
+    assert_eq!(read.sessions[0].space, None);
+    assert!(!read.sessions[0].metadata_unavailable);
+    assert_eq!(read.runtimes[0].observed_ms, None);
 }
 
 #[tokio::test]

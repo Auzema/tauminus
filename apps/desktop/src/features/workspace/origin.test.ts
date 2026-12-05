@@ -117,3 +117,27 @@ describe("lifecycleOf", () => {
     expect(tabLifecycleOf([onHost("h", "web")])).toBe("connection");
   });
 });
+
+const herdr = (space: string | undefined): SessionSpec => ({
+  kind: "runtime",
+  hostId: "h",
+  label: "gpu",
+  key: { instance: "herdr:core", runtimeId: "t3" },
+  witness: 3,
+  session: "train",
+  ...(space === undefined ? {} : { space }),
+});
+
+describe("a Herdr tab's origin", () => {
+  it("names the session, its space and the host", () => {
+    expect(originOf(herdr("s1"), null)).toEqual({
+      kind: "herdr",
+      label: "Herdr session train in space s1 on gpu",
+    });
+    expect(originOf(herdr(undefined), "h")).toEqual({
+      kind: "herdr",
+      label: "Herdr session train, in no space, on gpu",
+    });
+    expect(lifecycleOf(herdr("s1"))).toBe("persistent");
+  });
+});

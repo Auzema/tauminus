@@ -51,12 +51,32 @@ pub struct DiscoveredSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnassignedReason {
     NoWindows,
-    NoDirectory { window: u32 },
-    HomeUnknown { window: u32 },
-    HomeOtherOs { window: u32 },
-    BadDirectory { window: u32, error: PathError },
-    Outside { window: u32 },
-    Span { projects: usize },
+    NoDirectory {
+        window: u32,
+    },
+    HomeUnknown {
+        window: u32,
+    },
+    HomeOtherOs {
+        window: u32,
+    },
+    BadDirectory {
+        window: u32,
+        error: PathError,
+    },
+    Outside {
+        window: u32,
+    },
+    Span {
+        projects: usize,
+    },
+    /// The runtime listed the session and nothing else about it could be
+    /// read (spec 6.4-R5). It can still be attached by hand.
+    MetadataUnavailable,
+    /// A Herdr space whose terminals do not share one folder (ADR 0044).
+    SpaceSplit,
+    /// A Herdr terminal with no space whose folder no project holds.
+    NoSpace,
 }
 
 impl fmt::Display for UnassignedReason {
@@ -81,6 +101,13 @@ impl fmt::Display for UnassignedReason {
             }
             Self::Outside { window } => write!(f, "Window {window} is outside every project"),
             Self::Span { projects } => write!(f, "Windows span {projects} projects"),
+            Self::MetadataUnavailable => f.write_str("Metadata unavailable"),
+            Self::SpaceSplit => {
+                f.write_str("The terminals of its Herdr space do not share a folder")
+            }
+            Self::NoSpace => {
+                f.write_str("It is in no Herdr space, and no project holds its folder")
+            }
         }
     }
 }
@@ -96,6 +123,14 @@ pub enum Placement {
     },
     Unassigned {
         reason: UnassignedReason,
+    },
+    /// A Herdr space whose terminals share a folder that no project holds.
+    /// It shows as a project of the session's host with origin Herdr while
+    /// the space is live, and nothing is stored until the user acts on it
+    /// (spec 5-R4, 5-R5, ADR 0044). `folder` is as the host wrote it.
+    Space {
+        space: String,
+        folder: String,
     },
 }
 

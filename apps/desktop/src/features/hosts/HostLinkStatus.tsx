@@ -51,7 +51,8 @@ function describeLink(link: LinkView | undefined): string {
     case "syncing":
       return "Reading host state";
     case "connected":
-      return "Connected";
+      // A core outside the supported range is told apart from an empty one.
+      return link.herdrNeedsUpdate ? `Connected. ${link.herdrNeedsUpdate}` : "Connected";
     case "stateUnavailable":
       return `SSH is available. ${link.reason}`;
     case "reconnecting":
@@ -71,7 +72,7 @@ function describeLink(link: LinkView | undefined): string {
 function tone(link: LinkView | undefined): string {
   switch (link?.kind) {
     case "connected":
-      return "bg-accent";
+      return link.herdrNeedsUpdate ? "bg-warn" : "bg-accent";
     case "reconnecting":
     case "needsAttention":
     case "stateUnavailable":

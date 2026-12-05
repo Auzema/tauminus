@@ -715,6 +715,7 @@ it("scrolls Changes and Ports to their last rows in a short Inspector sheet", as
           resets: 0,
           ended: null,
           phase: "active" as const,
+          spaces: [],
           failure: null,
           service: { state: "notChecked" as const, at: null, cause: null },
           running: null,

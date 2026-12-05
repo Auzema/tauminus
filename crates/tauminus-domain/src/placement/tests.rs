@@ -79,7 +79,9 @@ fn suggested(id: &str) -> Placement {
 fn reason(p: &Placement) -> String {
     match p {
         Placement::Unassigned { reason } => reason.to_string(),
-        Placement::Project { .. } => panic!("expected Unassigned, got {p:?}"),
+        Placement::Project { .. } | Placement::Space { .. } => {
+            panic!("expected Unassigned, got {p:?}")
+        }
     }
 }
 

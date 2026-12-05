@@ -166,6 +166,9 @@ pub(crate) enum AddOrigin {
     #[default]
     Manual,
     AssignSession,
+    /// A Herdr space the tree showed, kept as a project when the user acts on
+    /// it (spec 5-R5). Needs `space`.
+    Herdr,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -181,6 +184,9 @@ pub(crate) struct ProjectAddInput {
     /// Absent: added manually.
     #[serde(default)]
     pub(crate) origin: Option<AddOrigin>,
+    /// The Herdr space of an `herdr` origin; ignored for the others.
+    #[serde(default)]
+    pub(crate) space: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -465,6 +471,9 @@ pub(crate) async fn project_add(
     let origin = match input.origin.unwrap_or_default() {
         AddOrigin::Manual => ProjectOrigin::Manual,
         AddOrigin::AssignSession => ProjectOrigin::AssignSession,
+        AddOrigin::Herdr => {
+            ProjectOrigin::herdr(input.space.as_deref().unwrap_or_default()).map_err(invalid)?
+        }
     };
     let added = projects
         .add(host, &input.path, input.name.as_deref(), origin)

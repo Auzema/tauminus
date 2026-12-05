@@ -263,7 +263,9 @@ function validStoredProject(row: unknown): row is Stored {
     typeof origin === "object" &&
     origin !== null &&
     "kind" in origin &&
-    (origin.kind === "manual" || origin.kind === "assignSession")
+    (origin.kind === "manual" ||
+      origin.kind === "assignSession" ||
+      (origin.kind === "herdr" && "space" in origin && typeof origin.space === "string"))
   );
 }
 
@@ -720,7 +722,12 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
         host,
         path,
         name,
-        origin: input.origin === "assignSession" ? { kind: "assignSession" } : { kind: "manual" },
+        origin:
+          input.origin === "assignSession"
+            ? { kind: "assignSession" }
+            : input.origin === "herdr"
+              ? { kind: "herdr", space: input.space ?? fail("invalid_argument", "space: missing") }
+              : { kind: "manual" },
       };
       stored = [...stored, project];
       persist();

@@ -140,6 +140,8 @@ async function show(app: AppShell, connected: HostView[] = []) {
 const isWaiting = (name: string | null) =>
   name?.startsWith("Unassigned") === true || name?.startsWith("tmux session ") === true;
 const item = (name: string) => page.getByRole("treeitem", { name, exact: true });
+/** The link status mark of the host web. */
+const webStatus = () => item("web").element().querySelector("[data-status]");
 const names = () =>
   page
     .getByRole("treeitem")
@@ -169,7 +171,7 @@ function inventoryAnswer(sessionNames: string[], failure?: string): SessionInven
   return {
     scanning: false,
     scannedMs: sessionNames.length > 0 ? 1 : null,
-    runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+    runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
     sessions: sessionNames.map((name, i) => ({
       runtime: "tmux",
       instance: "tmux:1:2",
@@ -177,12 +179,15 @@ function inventoryAnswer(sessionNames: string[], failure?: string): SessionInven
       witness: 1_700_000_000 + i,
       name,
       attached: 0,
+      space: null,
+      metadataUnavailable: false,
       windows: [],
       placement: { kind: "unassigned", reason: "Window 0 has no working directory" },
     })),
     skipped: 0,
     unassigned: sessionNames.length,
     new: sessionNames.length,
+    spaces: [],
     failure: failure === undefined ? null : { message: failure, atMs: 2 },
   };
 }
@@ -723,6 +728,24 @@ describe("HostsPanel", () => {
       await expect.element(scanning()).not.toBeInTheDocument();
       await page.getByRole("button", { name: "More actions for web" }).click();
       await expect.element(rescan()).not.toHaveAttribute("aria-disabled");
+    });
+
+    it("tells a connected host whose Herdr core needs an update from a plain connected one", async () => {
+      const links = new DrivenLinks();
+      const held = new HeldInventory();
+      const { app } = await setup({ inventory: held, links });
+      await show(app);
+      links.emit({ kind: "connected" });
+      await expect.poll(() => webStatus()?.textContent).toBe("Connected");
+      links.emit({
+        kind: "connected",
+        herdrNeedsUpdate: "Herdr 0.1.20 needs an update. Tauminus supports version 0.1.22 or later",
+      });
+      await expect
+        .poll(() => webStatus()?.textContent)
+        .toBe("Connected. Herdr 0.1.20 needs an update. Tauminus supports version 0.1.22 or later");
+      expect(webStatus()?.className).toContain("bg-warn");
+      held.end(inventoryAnswer([]));
     });
 
     it("shows the cause of a failed scan with Retry and keeps the sessions it had", async () => {

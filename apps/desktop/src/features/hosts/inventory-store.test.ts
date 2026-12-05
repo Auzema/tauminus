@@ -73,7 +73,7 @@ function view(scannedMs: number, names: string[] = []): SessionInventoryView {
   return {
     scanning: false,
     scannedMs,
-    runtimes: [{ kind: "tmux", state: "running", version: "3.4" }],
+    runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
     sessions: names.map((name, i) => ({
       runtime: "tmux",
       instance: "tmux:1:2",
@@ -81,12 +81,15 @@ function view(scannedMs: number, names: string[] = []): SessionInventoryView {
       witness: 1_700_000_000 + i,
       name,
       attached: 0,
+      space: null,
+      metadataUnavailable: false,
       windows: [],
       placement: { kind: "unassigned", reason: "Window 0 has no working directory" },
     })),
     skipped: 0,
     unassigned: null,
     new: 0,
+    spaces: [],
     failure: null,
   };
 }
@@ -400,10 +403,29 @@ describe("what the tree says", () => {
       scanSummary("web-1", {
         ...base,
         sessions: base.sessions.slice(0, 1),
-        runtimes: [{ kind: "tmux", state: "notRunning", version: "3.4" }],
+        runtimes: [{ kind: "tmux", state: "notRunning", version: "3.4", reason: null }],
         unassigned: 0,
       }),
     ).toBe("web-1: tmux 3.4 (no server), 1 session; 0 new, 0 unassigned");
+    // A Herdr core that needs an update, or whose read failed, says why: it
+    // never reads as an empty running core.
+    expect(
+      scanSummary("web-1", {
+        ...base,
+        sessions: [],
+        runtimes: [
+          { kind: "tmux", state: "running", version: "3.4", reason: null },
+          { kind: "herdr", state: "needsUpdate", version: "0.1.20", reason: "range" },
+        ],
+      }),
+    ).toBe("web-1: tmux 3.4, herdr 0.1.20 (needs an update: range), 0 sessions; 0 new");
+    expect(
+      scanSummary("web-1", {
+        ...base,
+        sessions: [],
+        runtimes: [{ kind: "herdr", state: "unconfirmed", version: "0.1.22", reason: "failed" }],
+      }),
+    ).toBe("web-1: herdr 0.1.22 (not confirmed: failed), 0 sessions; 0 new");
     expect(FAKE_SESSIONS).toHaveLength(3);
   });
 });

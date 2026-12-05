@@ -23,6 +23,7 @@ import {
   AsksInput,
   Close,
   Dot,
+  HerdrMark,
   Layers,
   More,
   Plus,
@@ -79,6 +80,7 @@ const MARKS: Record<
 /** The origin marks: each kind its own shape, with its words as the name. */
 const ORIGIN_ICONS: Record<OriginKind, (props: IconProps) => React.ReactNode> = {
   tmux: (props) => <Layers {...props} />,
+  herdr: (props) => <HerdrMark {...props} />,
   serial: (props) => <SerialMark {...props} />,
   remote: (props) => <RemoteMark {...props} />,
 };
