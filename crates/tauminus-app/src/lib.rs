@@ -8,6 +8,7 @@
 //! commands. Nothing in this crate knows about Tauri or a specific transport
 //! library.
 
+pub mod agents;
 pub mod avatars;
 pub mod clipboard;
 pub mod cloud;
@@ -19,6 +20,8 @@ mod files;
 mod fill;
 mod forwards;
 mod git_changes;
+#[cfg(any(test, feature = "testing"))]
+pub mod helper_host;
 pub mod history;
 mod host_access;
 pub mod host_install;
@@ -95,8 +98,8 @@ pub use sync::{SyncRunError, SyncService, SyncServiceError, Syncer};
 pub use telnet::TelnetSessions;
 pub use tmux::herdr::{HerdrChange, HerdrError};
 pub use tmux::{
-    AttachRequest, Attached, AttachedHow, Change, ControlId, CreateProgress, EndOutcome,
-    HerdrOrigin, MAX_PAGE, Opened, TabWindow, TmuxError, TmuxSessions, TopologyEvent, TopologySink,
-    WindowPage,
+    AttachRequest, Attached, AttachedHow, COMMAND_DEADLINE, Change, ControlId, CreateProgress,
+    EndOutcome, HerdrOrigin, MAX_PAGE, Opened, PaneLaunch, TabWindow, TmuxError, TmuxSessions,
+    TopologyEvent, TopologySink, WindowPage,
 };
 pub use triggers::{Prepared, TriggerBook, TriggerBookError};
