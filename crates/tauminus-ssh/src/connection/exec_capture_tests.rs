@@ -3,6 +3,7 @@
 
 use std::future::{pending, ready};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use russh::keys::{Algorithm, PrivateKey, PublicKeyOrCertificate};
 use russh::{ChannelId, Sig, client, server};
@@ -33,6 +34,7 @@ struct Fixture {
     allow_open: Notify,
     started: Notify,
     closed: Notify,
+    delayed_slot: Option<DelayedSlot>,
     connection_open: watch::Sender<bool>,
     hold_open: bool,
     never_reply: bool,
@@ -48,6 +50,7 @@ impl Default for Fixture {
             allow_open: Notify::new(),
             started: Notify::new(),
             closed: Notify::new(),
+            delayed_slot: None,
             connection_open: watch::channel(false).0,
             hold_open: false,
             never_reply: false,
@@ -55,6 +58,14 @@ impl Default for Fixture {
             sftp: false,
         }
     }
+}
+
+/// A server that keeps its slot occupied for two open attempts after CLOSE.
+#[derive(Default)]
+struct DelayedSlot {
+    remaining: AtomicUsize,
+    refused_opens: AtomicUsize,
+    commands: AtomicUsize,
 }
 
 struct TestServer(Arc<Fixture>);
@@ -83,6 +94,20 @@ impl server::Handler for TestServer {
         } else if !self.0.open_delay.is_zero() {
             sleep(self.0.open_delay).await;
         }
+        if let Some(slot) = &self.0.delayed_slot
+            && let Ok(remaining) =
+                slot.remaining
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        {
+            let reason = if remaining == 2 {
+                russh::ChannelOpenFailure::ConnectFailed
+            } else {
+                russh::ChannelOpenFailure::ResourceShortage
+            };
+            slot.refused_opens.fetch_add(1, Ordering::Relaxed);
+            reply.reject(reason).await;
+            return Ok(());
+        }
         reply.accept().await;
         Ok(())
     }
@@ -92,6 +117,9 @@ impl server::Handler for TestServer {
         _: ChannelId,
         _: &mut server::Session,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        if let Some(slot) = &self.0.delayed_slot {
+            slot.remaining.store(2, Ordering::Relaxed);
+        }
         self.0.closed.notify_one();
         ready(Ok(()))
     }
@@ -119,6 +147,9 @@ impl server::Handler for TestServer {
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
+        if let Some(slot) = &self.0.delayed_slot {
+            slot.commands.fetch_add(1, Ordering::Relaxed);
+        }
         self.0.started.notify_one();
         if command == b"wait" {
             return Ok(());
@@ -256,7 +287,7 @@ async fn a_server_without_sftp_refuses_the_subsystem_at_once_and_exec_still_work
     for _ in 0..3 {
         // The refusal is read before any handshake, well within a caller's
         // deadline, so the caller can fall back to exec.
-        let opened = timeout(Duration::from_secs(5), connection.open_sftp())
+        let opened = timeout(Duration::from_secs(1), connection.open_sftp())
             .await
             .expect("the refusal arrives at once");
         let Err(error) = opened else {
@@ -277,6 +308,93 @@ async fn a_server_without_sftp_refuses_the_subsystem_at_once_and_exec_still_work
         stream.events.recv().await,
         Some(TerminalEvent::Output(_))
     ));
+}
+
+#[tokio::test]
+async fn repeated_sftp_refusals_then_exec_share_a_slowly_released_slot() {
+    use tauminus_app::ports::SshConnection;
+    let fixture = Arc::new(Fixture {
+        delayed_slot: Some(DelayedSlot::default()),
+        ..Fixture::default()
+    });
+    let connection = connected_fixture(Arc::clone(&fixture)).await;
+    for _ in 0..2 {
+        let Err(error) = connection.open_sftp().await else {
+            panic!("the server has no SFTP subsystem");
+        };
+        assert!(
+            error.to_string().contains("refused the SFTP subsystem"),
+            "{error}"
+        );
+    }
+    let output = connection
+        .exec_capture("ok", Duration::from_secs(2), 32)
+        .await
+        .unwrap();
+    assert_eq!(output.stdout, b"abc");
+    let slot = fixture.delayed_slot.as_ref().unwrap();
+    assert_eq!(slot.refused_opens.load(Ordering::Relaxed), 4);
+    assert_eq!(slot.commands.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn a_permanent_slot_refusal_has_a_bounded_retry_window() {
+    use tauminus_app::ports::SshConnection;
+    let fixture = Arc::new(Fixture {
+        delayed_slot: Some(DelayedSlot::default()),
+        ..Fixture::default()
+    });
+    let connection = connected_fixture(Arc::clone(&fixture)).await;
+    let slot = fixture.delayed_slot.as_ref().unwrap();
+    // Before any refused subsystem, a capacity error returns immediately.
+    slot.remaining.store(usize::MAX, Ordering::Relaxed);
+    assert!(connection.open_session().await.is_err());
+    assert_eq!(slot.refused_opens.load(Ordering::Relaxed), 1);
+    slot.remaining.store(0, Ordering::Relaxed);
+    assert!(connection.open_sftp().await.is_err());
+    fixture.closed.notified().await;
+    slot.remaining.store(usize::MAX, Ordering::Relaxed);
+    let before = slot.refused_opens.load(Ordering::Relaxed);
+    let result = timeout(Duration::from_secs(4), connection.open_session())
+        .await
+        .expect("the grace period must end");
+    assert!(result.is_err());
+    let attempts = slot.refused_opens.load(Ordering::Relaxed) - before;
+    assert!((2..=11).contains(&attempts), "{attempts} session opens");
+    assert_eq!(slot.commands.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn abandoning_an_exec_after_a_slot_refusal_stops_its_open_retries() {
+    use tauminus_app::ports::SshConnection;
+    let fixture = Arc::new(Fixture {
+        delayed_slot: Some(DelayedSlot::default()),
+        ..Fixture::default()
+    });
+    let connection = connected_fixture(Arc::clone(&fixture)).await;
+    assert!(connection.open_sftp().await.is_err());
+    fixture.closed.notified().await;
+    fixture.opening.notified().await; // Consume the SFTP open's notification.
+    let slot = fixture.delayed_slot.as_ref().unwrap();
+    slot.remaining.store(usize::MAX, Ordering::Relaxed);
+    let owner = Arc::clone(&connection);
+    let job =
+        tokio::spawn(async move { owner.exec_capture("ok", Duration::from_secs(5), 32).await });
+    fixture.opening.notified().await;
+    job.abort();
+    assert!(job.await.unwrap_err().is_cancelled());
+    // The cleanup worker owns its permit until it has processed the refusal.
+    let _permits = timeout(
+        Duration::from_secs(1),
+        connection
+            .exec_opens
+            .acquire_many(u32::try_from(MAX_EXEC_OPENS).unwrap()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(slot.refused_opens.load(Ordering::Relaxed), 1);
+    assert_eq!(slot.commands.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

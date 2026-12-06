@@ -302,41 +302,16 @@ impl std::fmt::Debug for Sftp {
 }
 
 pub(crate) async fn open(connection: Arc<Connection>) -> Result<Sftp, ConnectError> {
-    let mut channel = connection
-        .last()
-        .channel_open_session()
-        .await
-        .map_err(protocol)?;
+    let mut channel = connection.open_session_channel().await.map_err(protocol)?;
     let started = match channel.request_subsystem(true, "sftp").await {
         Ok(()) => subsystem_started(&mut channel).await,
         Err(error) => Err(protocol(error)),
     };
     if let Err(error) = started {
-        close_refused(&mut channel).await;
+        connection.close_unstarted_sftp(&channel).await;
         return Err(error);
     }
     Sftp::from_stream(channel.into_stream(), Some(connection)).await
-}
-
-/// How long a refused channel waits for the server to confirm its close.
-const REFUSED_CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Closes a channel whose subsystem never started, and waits, briefly, for
-/// the server's own close. Dropping the channel sends nothing, and the
-/// server would keep its session slot (OpenSSH's `MaxSessions`): an exec
-/// fallback on the same connection could then find none free.
-async fn close_refused(channel: &mut russh::Channel<russh::client::Msg>) {
-    if channel.close().await.is_err() {
-        return;
-    }
-    let _ = tokio::time::timeout(REFUSED_CLOSE_WAIT, async {
-        while let Some(message) = channel.wait().await {
-            if matches!(message, russh::ChannelMsg::Close) {
-                break;
-            }
-        }
-    })
-    .await;
 }
 
 /// Waits for the server's answer to the subsystem request. A server

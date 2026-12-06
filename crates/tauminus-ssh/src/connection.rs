@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 use std::future::Future;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use russh::client::{Handle, Msg};
@@ -38,6 +38,10 @@ pub(crate) struct ExecCapture {
 
 const MAX_EXEC_OPENS: usize = 4;
 const LATE_CLOSE_GRACE: Duration = Duration::from_secs(2);
+// Allow the server to reclaim a refused subsystem's session slot. A successful open never waits.
+const SFTP_CLOSE_GRACE: Duration = Duration::from_secs(2);
+const SFTP_RETRY_INITIAL: Duration = Duration::from_millis(25);
+const SFTP_RETRY_MAX: Duration = Duration::from_millis(250);
 const EXEC_TIMEOUT: &str = "remote command timed out";
 
 struct CloseOnDrop {
@@ -160,6 +164,8 @@ pub(crate) struct Connection {
     pub(crate) probe_opens: Arc<Semaphore>,
     // Bound the number of channel-open requests awaiting the remote server.
     exec_opens: Arc<Semaphore>,
+    /// Only session opens started in this window may retry a capacity refusal.
+    sftp_close_until: Mutex<Instant>,
     /// Whether the last hop serves agent channels for a shell that asks.
     forward_agent: bool,
     is_windows_server: bool,
@@ -198,6 +204,7 @@ impl Connection {
             preview_opens: Arc::new(Semaphore::new(crate::preview::MAX_PENDING_OPENS)),
             probe_opens: Arc::new(Semaphore::new(crate::preview::MAX_PROBES)),
             exec_opens: Arc::new(Semaphore::new(MAX_EXEC_OPENS)),
+            sftp_close_until: Mutex::new(Instant::now()),
             forward_agent,
             is_windows_server,
             runtime: tokio::runtime::Handle::current(),
@@ -224,6 +231,57 @@ impl Connection {
         self.link.closed.subscribe()
     }
 
+    /// russh 0.65 removes this channel when it sends CLOSE and ignores the peer's
+    /// later acknowledgment. A subsequent successful session open confirms capacity.
+    pub(crate) async fn close_unstarted_sftp(&self, channel: &Channel<Msg>) {
+        if channel.close().await.is_ok() {
+            *self
+                .sftp_close_until
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Instant::now() + SFTP_CLOSE_GRACE;
+        }
+    }
+
+    pub(crate) async fn open_session_channel(&self) -> Result<Channel<Msg>, russh::Error> {
+        self.open_session_while(|| true).await
+    }
+
+    async fn open_session_while(
+        &self,
+        retry_allowed: impl Fn() -> bool,
+    ) -> Result<Channel<Msg>, russh::Error> {
+        // Snapshot once: another caller closing SFTP cannot extend this open's retries.
+        let until = *self
+            .sftp_close_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut delay = SFTP_RETRY_INITIAL;
+        loop {
+            use russh::ChannelOpenFailure::{ConnectFailed, ResourceShortage};
+            let error = match self.last().channel_open_session().await {
+                // OpenSSH uses CONNECT_FAILED when MaxSessions is full; other servers
+                // report RESOURCE_SHORTAGE. No command was sent on a refused open.
+                Err(error @ russh::Error::ChannelOpenFailure(ConnectFailed | ResourceShortage)) => {
+                    error
+                }
+                result => return result,
+            };
+            let retry_at = Instant::now() + delay;
+            if retry_at >= until || !retry_allowed() {
+                return Err(error);
+            }
+            tokio::select! {
+                () = self.closed() => return Err(error),
+                () = sleep_until(retry_at) => {}
+            }
+            if Instant::now() >= until || !retry_allowed() {
+                return Err(error);
+            }
+            delay = (delay * 2).min(SFTP_RETRY_MAX);
+        }
+    }
+
     pub(crate) async fn exec_capture(
         &self,
         command: &str,
@@ -239,6 +297,9 @@ impl Connection {
             return Err(EXEC_TIMEOUT.to_owned());
         }
         let connection = self.lease();
+        // The open worker outlives an abandoned capture so it can close a late success.
+        // After cancellation or timeout it must not issue another session open.
+        let (interest, _caller) = oneshot::channel::<()>();
         capture_exec(
             &self.runtime,
             deadline,
@@ -246,7 +307,11 @@ impl Connection {
             self.closed_watch(),
             max_bytes,
             command,
-            async move { connection.last().channel_open_session().await },
+            async move {
+                connection
+                    .open_session_while(|| !interest.is_closed() && Instant::now() < deadline)
+                    .await
+            },
         )
         .await
     }
@@ -256,7 +321,7 @@ impl Connection {
         size: TerminalSize,
         options: &SessionOptions,
     ) -> Result<TerminalStream, ConnectError> {
-        let channel = self.last().channel_open_session().await.map_err(protocol)?;
+        let channel = self.open_session_channel().await.map_err(protocol)?;
         channel
             .request_pty(
                 true,
@@ -309,7 +374,7 @@ impl Connection {
 
     /// A confirmed session channel with nothing sent on it.
     async fn session(&self) -> Result<Session, ConnectError> {
-        let channel = self.last().channel_open_session().await.map_err(protocol)?;
+        let channel = self.open_session_channel().await.map_err(protocol)?;
         Ok(Session {
             channel,
             connection: self.lease(),
