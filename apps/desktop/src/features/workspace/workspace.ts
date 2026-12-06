@@ -185,6 +185,24 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     PaneId,
     { terminal: T; spec: S | undefined; unsubscribe: () => void }
   >();
+  readonly #background = new Map<
+    PaneId,
+    {
+      paneId: PaneId;
+      tab: Tab;
+      /** Folder to restore when this pane returns as its own tab. */
+      folder: string | undefined;
+      terminal: T;
+      spec: S | undefined;
+      unsubscribe: () => void;
+    }
+  >();
+  #retained: readonly { paneId: PaneId; tab: Tab; terminal: T }[] = [];
+  readonly getRetainedTerminals = () => this.#retained;
+
+  #refreshRetained(): void {
+    this.#retained = [...this.#background.values()];
+  }
   readonly #listeners = new Set<() => void>();
   #snapshot: WorkspaceSnapshot = { tabs: [], activeTabId: undefined };
   #byId = new Map<string, Tab>();
@@ -264,7 +282,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   }
 
   get paneCount(): number {
-    return this.#terminals.size;
+    return this.#terminals.size + this.#background.size;
   }
 
   /** What the focused pane of the active tab was opened with. O(1). */
@@ -329,7 +347,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   newTab(placement: Placement, spec?: S, options?: TabOptions): Opened {
     if (this.#disposed) return CLOSED;
-    if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
+    if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);
     this.#add(placement, pane(paneId), paneId, options);
     return OPENED;
@@ -343,19 +361,33 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     template: Template<S | undefined>,
     placement: Placement,
     options?: TabOptions,
+    reuse?: (spec: S | undefined) => PaneId | undefined,
   ): Opened {
     const count = templatePanes(template);
     if (this.#disposed) return CLOSED;
     if (count === 0) return EMPTY;
     if (count > MAX_PANES_PER_TAB) return TAB_FULL;
-    if (this.#terminals.size + count > MAX_PANES) return ALL_FULL;
+    const fresh = new Map<PaneId, S | undefined>();
+    const retained = new Set<PaneId>();
     const root = fromTemplate(
       template,
-      (spec) => this.#newPane(spec),
+      (spec) => {
+        const id = reuse?.(spec);
+        if (id && this.#background.has(id) && !retained.has(id)) {
+          retained.add(id);
+          return id;
+        }
+        const created = this.#id("pane");
+        fresh.set(created, spec);
+        return created;
+      },
       () => this.#id("split"),
     );
     const [first] = root ? paneIds(root) : [];
     if (!root || !first) return EMPTY;
+    if (this.paneCount + fresh.size > MAX_PANES) return ALL_FULL;
+    for (const [id, spec] of fresh) this.#newPane(spec, id);
+    for (const id of retained) this.#resumePane(id);
     this.#add(placement, root, first, options);
     return OPENED;
   }
@@ -473,7 +505,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (!tab) return NO_TAB;
     if (tab.diff) return { ok: false, reason: "A diff tab cannot be split." };
     if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
-    if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
+    if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec ?? this.#terminals.get(tab.focused)?.spec);
     const root = splitPane(tab.root, tab.focused, direction, paneId, this.#id("split"));
     this.#replaceTab({ ...tab, root, focused: paneId });
@@ -493,7 +525,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const tab = this.#byId.get(tabId);
     if (!tab || !paneIds(tab.root).includes(target)) return NO_TAB;
     if (countPanes(tab.root) >= MAX_PANES_PER_TAB) return TAB_FULL;
-    if (this.#terminals.size >= MAX_PANES) return ALL_FULL;
+    if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);
     const root = splitPane(tab.root, target, direction, paneId, this.#id("split"));
     this.#replaceTab({ ...tab, root });
@@ -513,7 +545,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     // At the pane limit a second terminal cannot exist beside the old one,
     // and the backend holds at most as many sessions as there are panes: the
     // old pane goes first, and the new one opens once its session is closed.
-    const handoff = this.#terminals.size >= MAX_PANES;
+    const handoff = this.paneCount >= MAX_PANES;
     const old = this.#terminals.get(paneId)?.terminal;
     const fresh = this.#newPane(spec);
     const root = renamePane(tab.root, paneId, fresh);
@@ -652,8 +684,74 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     for (const { terminal } of this.#terminals.values()) visit(terminal);
   }
 
+  retainedCount(keep: (terminal: T) => boolean): number {
+    let n = this.#background.size;
+    for (const { terminal } of this.#terminals.values()) if (keep(terminal)) n++;
+    return n;
+  }
+
+  /** Unmounts the old layout. Retained processes keep their original placement and controller. */
+  leaveLayout(keep: (terminal: T) => boolean): void {
+    for (const [id, entry] of this.#terminals) {
+      const tab = this.#tabOf(id);
+      if (!tab || !keep(entry.terminal)) {
+        this.#disposePane(id);
+        continue;
+      }
+      this.#terminals.delete(id);
+      entry.unsubscribe();
+      const terminal = entry.terminal;
+      const unsubscribe = terminal.subscribe(() => {
+        const kind = terminal.getStatus().kind;
+        if (kind === "exited" || kind === "failed") {
+          this.#releaseBackground(id);
+          this.#update(this.#snapshot);
+        }
+      });
+      this.#background.set(id, {
+        paneId: id,
+        tab,
+        folder: tab.folder,
+        spec: entry.spec,
+        terminal,
+        unsubscribe,
+      });
+    }
+    this.#refreshRetained();
+    this.#update({ tabs: [], activeTabId: undefined });
+  }
+
+  /** Returns the running controller to a tab, where ordinary close and split actions work. */
+  returnRetained(paneId: PaneId): void {
+    const entry = this.#background.get(paneId);
+    if (!entry) return;
+    this.#resumePane(paneId);
+    this.#add(entry.tab, pane(paneId), paneId, {
+      name: entry.tab.name,
+      ...(entry.folder !== undefined ? { folder: entry.folder } : {}),
+    });
+  }
+
+  #resumePane(id: PaneId): void {
+    const entry = this.#background.get(id)!;
+    this.#background.delete(id);
+    entry.unsubscribe();
+    this.#watchPane(id, entry.terminal, entry.spec);
+    this.#refreshRetained();
+  }
+
+  #releaseBackground(id: PaneId): void {
+    const entry = this.#background.get(id);
+    if (!entry) return;
+    this.#background.delete(id);
+    this.#refreshRetained();
+    entry.unsubscribe();
+    entry.terminal.dispose();
+  }
+
   dispose(): void {
     this.#disposed = true;
+    for (const id of this.#background.keys()) this.#releaseBackground(id);
     // Deleting the current entry while iterating a Map is safe in JavaScript.
     for (const paneId of this.#terminals.keys()) {
       this.#disposePane(paneId);
@@ -662,9 +760,12 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     this.#listeners.clear();
   }
 
-  #newPane(spec: S | undefined): PaneId {
-    const paneId = this.#id("pane");
-    const terminal = this.#create(paneId, spec);
+  #newPane(spec: S | undefined, paneId = this.#id("pane")): PaneId {
+    this.#watchPane(paneId, this.#create(paneId, spec), spec);
+    return paneId;
+  }
+
+  #watchPane(paneId: PaneId, terminal: T, spec: S | undefined): void {
     const unsubscribe = terminal.subscribe(() => {
       const status = terminal.getStatus();
       if (status.kind === "exited" && status.code === 0) {
@@ -673,11 +774,16 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
       }
     });
     this.#terminals.set(paneId, { terminal, spec, unsubscribe });
-    return paneId;
   }
 
   /** Future splits inherit the confirmed launch. A local repair also updates the tab's legacy folder. */
   confirmPaneFolder(paneId: PaneId, spec: S, folder?: string): void {
+    const retained = this.#background.get(paneId);
+    if (retained) {
+      retained.spec = spec;
+      if (folder !== undefined) retained.folder = folder;
+      return;
+    }
     const entry = this.#terminals.get(paneId);
     if (!entry) return;
     entry.spec = spec;

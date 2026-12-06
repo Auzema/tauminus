@@ -37,6 +37,8 @@ pub use memory::MemoryStateStore;
 
 /// Named workspaces a device keeps (ADR 0042).
 pub const MAX_WORKSPACES: usize = 50;
+/// Tab rows available for snapshots, leaving room for a full active workspace.
+pub const MAX_NAMED_TABS: usize = MAX_TABS - tauminus_domain::workspace::MAX_PANES;
 /// Tabs in all workspaces.
 pub const MAX_TABS: usize = 2_000;
 /// Bytes of one pane tree.
@@ -282,7 +284,7 @@ pub struct QuarantineNotice {
 
 /// The device state store. See the module docs for ordering and cost.
 pub trait StateStore: Send + Sync + 'static {
-    // Workspaces. At most `MAX_WORKSPACES`.
+    // At most `MAX_WORKSPACES` named rows, plus the current workspace.
     /// Adds or replaces a workspace by id.
     fn put_workspace(&self, workspace: WorkspaceRecord) -> BoxFuture<'_, Result<(), StateError>>;
     /// In position order, then id.
@@ -307,6 +309,9 @@ pub trait StateStore: Send + Sync + 'static {
     /// of the tabs, and a selection must name a tab of its project. A restore
     /// or a layout save is this one call, not one per tab.
     fn save_workspace(&self, set: WorkspaceSet) -> BoxFuture<'_, Result<(), StateError>>;
+    /// Appends a new named snapshot atomically. Rejects duplicate names and IDs,
+    /// and reserves enough tab rows for a full current layout.
+    fn create_named_workspace(&self, set: WorkspaceSet) -> BoxFuture<'_, Result<(), StateError>>;
     /// [`save_workspace`](Self::save_workspace) with no project selections.
     fn replace_workspace(
         &self,

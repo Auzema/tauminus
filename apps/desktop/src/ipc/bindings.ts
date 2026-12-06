@@ -291,6 +291,14 @@ export const commands = {
 	agentCapabilities: (family: "posix" | "windows" | null) => __TAURI_INVOKE<AgentCapabilitiesView[]>("agent_capabilities", { family }),
 	/**  The current workspace; empty when none was saved. */
 	workspaceLoad: () => typedError<LoadedWorkspaceView, CommandError>(__TAURI_INVOKE("workspace_load")),
+	/**  Named snapshots, including previously imported workspaces, in saved order. */
+	workspaceNamedList: () => typedError<NamedWorkspaceView[], CommandError>(__TAURI_INVOKE("workspace_named_list")),
+	/**  Saves this layout as a new named snapshot. */
+	workspaceNamedSave: (name: string, workspace: WorkspaceSpec) => typedError<null, CommandError>(__TAURI_INVOKE("workspace_named_save", { name, workspace })),
+	/**  Reads a snapshot with fresh tab IDs for the active workspace. */
+	workspaceNamedLoad: (id: string) => typedError<LoadedWorkspaceView, CommandError>(__TAURI_INVOKE("workspace_named_load", { id })),
+	/**  Deletes a named snapshot by ID. */
+	workspaceNamedDelete: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("workspace_named_delete", { id })),
 	/**
 	 *  Keeps `workspace` as the current one. It is checked now and written
 	 *  within half a second; a newer save replaces one not written yet.
@@ -2055,6 +2063,11 @@ export type LocalShellView = {
 };
 
 export type MetadataReasonSpec = "tooLarge" | "binary" | "privateKey" | "notRegularFile";
+
+export type NamedWorkspaceView = {
+	id: string,
+	name: string,
+};
 
 /**
  *  Which notice a dismissal is for: the identity and generation of the reply

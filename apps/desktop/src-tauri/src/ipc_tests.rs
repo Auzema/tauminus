@@ -3781,3 +3781,92 @@ fn inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one() {
     .unwrap_err();
     assert_eq!(json_body["code"], "invalid_argument");
 }
+
+#[test]
+fn named_workspaces_round_trip_through_state_db() {
+    let (app, _dir) = app("named-workspaces");
+    let workspace = json!({
+        "tabs": [{
+            "id": "t1", "hostId": "removed", "projectId": "api", "kind": "agent", "title": "Watch",
+            "tree": {"kind":"pane", "launch":{"kind":"session", "hostId":"removed",
+                "instance":"tmux:21:100", "runtimeId":"$7", "witness":123.0, "detached":false}}
+        }],
+        "activeTab":"t1", "selections":[{"projectId":"api","tabId":"t1"}]
+    });
+    call(&app, "workspace_save", json!({"workspace":workspace})).unwrap();
+    call(
+        &app,
+        "workspace_named_save",
+        json!({"name":"Review", "workspace":workspace}),
+    )
+    .unwrap();
+    let list = call(&app, "workspace_named_list", json!({})).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["name"], "Review");
+    let id = &list[0]["id"];
+    let loaded = call(&app, "workspace_named_load", json!({"id":id})).unwrap();
+    let copy = &loaded["workspace"];
+    let tab = &copy["tabs"][0];
+    assert_ne!(tab["id"], "t1");
+    assert_eq!(tab["tree"], workspace["tabs"][0]["tree"]);
+    assert_eq!(tab["kind"], "agent");
+    assert_eq!(tab["hostId"], "removed");
+    assert_eq!(tab["projectId"], "api");
+    assert_eq!(copy["activeTab"], tab["id"]);
+    assert_eq!(copy["selections"][0]["tabId"], tab["id"]);
+    assert_eq!(loaded["missingHosts"], json!(["removed"]));
+    assert_eq!(
+        call(&app, "workspace_load", json!({})).unwrap()["workspace"]["tabs"][0]["id"],
+        "t1"
+    );
+    call(&app, "workspace_save", json!({"workspace":copy})).unwrap();
+    call(&app, "workspace_named_delete", json!({"id":id})).unwrap();
+    assert_eq!(
+        call(&app, "workspace_named_list", json!({})).unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        call(&app, "workspace_load", json!({})).unwrap()["workspace"],
+        *copy
+    );
+    assert_eq!(
+        call(&app, "workspace_named_load", json!({"id":id})).unwrap_err()["code"],
+        "not_found"
+    );
+    assert!(call(&app, "workspace_named_delete", json!({"id":"current"})).is_err());
+}
+
+#[test]
+fn named_workspace_name_and_count_limits_through_state_db() {
+    let (app, _dir) = app("named-workspace-bounds");
+    let empty = json!({"tabs":[]});
+    let save = |name: &str| {
+        call(
+            &app,
+            "workspace_named_save",
+            json!({"name":name,"workspace":empty}),
+        )
+    };
+    for name in ["", " ", "a\nb", &"x".repeat(65)] {
+        assert_eq!(save(name).unwrap_err()["code"], "invalid_argument");
+    }
+    save("A").unwrap();
+    save(&"界".repeat(64)).unwrap();
+    assert_eq!(save("A").unwrap_err()["code"], "invalid_argument");
+    for i in 2..50 {
+        save(&format!("Workspace {i}")).unwrap();
+    }
+    let full = save("Workspace 51").unwrap_err();
+    assert_eq!(full["code"], "limit_reached");
+    assert!(full["message"].as_str().unwrap().contains("50"));
+    call(&app, "workspace_save", json!({"workspace":empty})).unwrap();
+    call(&app, "workspace_load", json!({})).unwrap();
+    assert_eq!(
+        call(&app, "workspace_named_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        50
+    );
+}

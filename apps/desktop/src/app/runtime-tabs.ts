@@ -719,6 +719,56 @@ export class RuntimeTabs {
     return client.detach(record.control);
   }
 
+  /** A detach request is acknowledged before the native client actually ends.
+   * Keep the old layout until its matching topology event releases the claim. */
+  async detachForWorkspaceSwitch(): Promise<void> {
+    const client = this.#host.client;
+    if (!client) return;
+    const work = [...this.#byKey.values()].map(async (record) => {
+      const control = record.control;
+      if (control === undefined || record.ended) return;
+      const wasDetached = record.detached === true;
+      record.detached = true;
+      let wake!: () => void;
+      const ended = new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+      (record.endWaiters ??= []).push(wake);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await client.detach(control);
+        await Promise.race([
+          ended,
+          new Promise<void>((_, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error("The previous tmux client has not confirmed detaching. Try again."),
+                ),
+              3000,
+            );
+          }),
+        ]);
+      } catch (error) {
+        if (error instanceof SessionCommandError && error.code === "not_found") {
+          if (record.control === control) {
+            record.control = undefined;
+            record.ended = true;
+          }
+          return;
+        }
+        if (record.control === control) record.detached = wasDetached;
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        record.endWaiters = record.endWaiters?.filter((waiter) => waiter !== wake);
+      }
+    });
+    const results = await Promise.allSettled(work);
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+  }
+
   /**
    * The person dismissed the notice: for the windows split now. A window that
    * collapses and splits again is a new notice. O(w).

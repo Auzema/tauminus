@@ -26,6 +26,7 @@ import type { PaneId } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { SplitBanner, WindowBar } from "@/features/workspace/WindowBar.tsx";
+import { NamedWorkspaceDialog } from "@/features/workspace/NamedWorkspaceDialog.tsx";
 import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
 import { TabStrip } from "@/features/workspace/TabStrip.tsx";
 import { QuitDialog } from "@/features/lifecycle/QuitDialog.tsx";
@@ -81,6 +82,7 @@ export function Root({
     maximized,
     pickedProject,
     pickedHost,
+    workspaceAction,
     quitDialogOpen,
     quitTransfers,
     hostLinks,
@@ -161,6 +163,20 @@ export function Root({
   // hold panes of other projects. O(P) per pane that renders.
   const projectOf = (pane: PaneId) =>
     active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
+  const retained = useSyncExternalStore(workspace.subscribe, workspace.getRetainedTerminals);
+  const shutdownImpact = computeQuitImpact({
+    tabs,
+    retained,
+    specOf: (paneId) => workspace.terminal(paneId)?.spec,
+    hosts: hostSnapshot.view.hosts,
+    links: hostLinks,
+    inventory: inventorySnapshot ?? new Map(),
+    lastConfirmed: lastConfirmedRuntimes,
+    activeForwards: forwardsSnapshot
+      ? Array.from(forwardsSnapshot.running.values()).filter((f) => f.port !== null).length
+      : 0,
+    transfers: quitTransfers,
+  });
   const watchRestartImpact = useCallback(() => shell.watchQuitImpact(), [shell]);
 
   const settingsHosts = useMemo(
@@ -457,18 +473,7 @@ export function Root({
           notify={(text) => shell.toast(text)}
           trayAvailable={lifecycleStatus.trayAvailable}
           updates={shell.updates}
-          restartImpact={computeQuitImpact({
-            tabs,
-            specOf: (paneId) => workspace.terminal(paneId)?.spec,
-            hosts: hostSnapshot.view.hosts,
-            links: hostLinks,
-            inventory: inventorySnapshot ?? new Map(),
-            lastConfirmed: lastConfirmedRuntimes,
-            activeForwards: forwardsSnapshot
-              ? Array.from(forwardsSnapshot.running.values()).filter((f) => f.port !== null).length
-              : 0,
-            transfers: quitTransfers,
-          })}
+          restartImpact={shutdownImpact}
           onWatchRestartImpact={watchRestartImpact}
           onChange={(views, host) => shell.settings.take(views, host)}
           shortcuts={{
@@ -479,21 +484,13 @@ export function Root({
       ) : null}
       {quitDialogOpen && (
         <QuitDialog
-          impact={computeQuitImpact({
-            tabs,
-            specOf: (paneId) => workspace.terminal(paneId)?.spec,
-            hosts: hostSnapshot.view.hosts,
-            links: hostLinks,
-            inventory: inventorySnapshot ?? new Map(),
-            lastConfirmed: lastConfirmedRuntimes,
-            activeForwards: forwardsSnapshot
-              ? Array.from(forwardsSnapshot.running.values()).filter((f) => f.port !== null).length
-              : 0,
-            transfers: quitTransfers,
-          })}
+          impact={shutdownImpact}
           onKeepRunning={() => shell.closeQuitDialog()}
           onConfirmQuit={() => shell.confirmQuit()}
         />
+      )}
+      {workspaceAction && (
+        <NamedWorkspaceDialog key={workspaceAction} action={workspaceAction} shell={shell} />
       )}
       <TabDialogs shell={shell} />
       {restorePath && (

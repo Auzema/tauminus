@@ -274,6 +274,15 @@ impl From<WorkspacesError> for CommandError {
             WorkspacesError::Workspace(WorkspaceError::Invalid { .. }) => {
                 ErrorCode::InvalidArgument
             }
+            WorkspacesError::State(tauminus_app::state::StateError::Missing(_)) => {
+                ErrorCode::NotFound
+            }
+            WorkspacesError::State(tauminus_app::state::StateError::Limit { .. }) => {
+                ErrorCode::LimitReached
+            }
+            WorkspacesError::State(tauminus_app::state::StateError::Invalid { .. }) => {
+                ErrorCode::InvalidArgument
+            }
             WorkspacesError::State(_) => ErrorCode::StoreFailed,
         };
         Self::new(code, error.to_string())
@@ -585,6 +594,66 @@ pub(crate) async fn workspace_save(
 ) -> Result<(), CommandError> {
     let doc = doc_of(workspace)?;
     state.workspaces()?.save(doc)?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Type)]
+pub(crate) struct NamedWorkspaceView {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
+/// Named snapshots, including previously imported workspaces, in saved order.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_named_list(
+    state: State<'_, WorkspacesState>,
+) -> Result<Vec<NamedWorkspaceView>, CommandError> {
+    Ok(state
+        .workspaces()?
+        .list_named()
+        .await?
+        .into_iter()
+        .map(|row| NamedWorkspaceView {
+            id: row.id,
+            name: row.name,
+        })
+        .collect())
+}
+
+/// Saves this layout as a new named snapshot.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_named_save(
+    state: State<'_, WorkspacesState>,
+    name: String,
+    workspace: WorkspaceSpec,
+) -> Result<(), CommandError> {
+    state
+        .workspaces()?
+        .save_named(&name, doc_of(workspace)?)
+        .await?;
+    Ok(())
+}
+
+/// Reads a snapshot with fresh tab IDs for the active workspace.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_named_load(
+    state: State<'_, WorkspacesState>,
+    id: String,
+) -> Result<LoadedWorkspaceView, CommandError> {
+    Ok(loaded_view(state.workspaces()?.load_named(&id).await?))
+}
+
+/// Deletes a named snapshot by ID.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn workspace_named_delete(
+    state: State<'_, WorkspacesState>,
+    id: String,
+) -> Result<(), CommandError> {
+    state.workspaces()?.delete_named(&id).await?;
     Ok(())
 }
 
