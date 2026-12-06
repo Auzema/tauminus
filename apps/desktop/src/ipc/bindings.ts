@@ -31,6 +31,9 @@ export const commands = {
 	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
 	inventorySetMapping: (hostId: string, key: SessionKeyView, projectId: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("inventory_set_mapping", { hostId, key, projectId })),
 	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
+	hostDependenciesGet: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_get", { hostId })),
+	hostDependenciesCheck: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_check", { hostId })),
+	runtimeUpdatePlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_update_plan", { hostId, runtime })),
 	/**  Reads the host and offers one plan. Nothing on the host changes. */
 	runtimeInstallPlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_install_plan", { hostId, runtime })),
 	/**
@@ -40,6 +43,8 @@ export const commands = {
 	runtimeInstall: (hostId: string | null, planId: string, typedName: string | null, onEvent: Channel<InstallEvent>) => typedError<RunReply, CommandError>(__TAURI_INVOKE("runtime_install", { hostId, planId, typedName, onEvent })),
 	/**  The slot of a host: what is on offer, what runs, how the last install ended. */
 	runtimeInstallStatus: (hostId: string | null) => typedError<InstallStatusView, CommandError>(__TAURI_INVOKE("runtime_install_status", { hostId })),
+	/**  Postpones the reviewed operation only while the same offer is still open. */
+	runtimeInstallPostpone: (hostId: string | null, planId: string) => typedError<null, CommandError>(__TAURI_INVOKE("runtime_install_postpone", { hostId, planId })),
 	/**
 	 *  Withdraws an offer or stops a running install. A stopped install is never reported as
 	 *  installed or as undone.
@@ -1050,6 +1055,10 @@ export type CrumbView = {
 	path: string,
 };
 
+export type DependencyActionView = "install" | "update";
+
+export type DependencyStatusView = "notInstalled" | "upToDate" | "updateAvailable" | "unsupported" | "unknown" | "checkFailed";
+
 /**  Which way an offer's files go. */
 export type Direction = 
 /**  The host sends (`sz`): the user receives. */
@@ -1650,6 +1659,24 @@ export type HitView = {
 	end: number,
 };
 
+export type HostDependenciesView = {
+	rows: HostDependencyView[],
+};
+
+export type HostDependencyView = {
+	id: string,
+	status: DependencyStatusView,
+	version: string | null,
+	availableVersion: string | null,
+	source: string | null,
+	permission: string | null,
+	compatibility: string | null,
+	reason: string | null,
+	instructions: string | null,
+	checkedMs: number | null,
+	action: DependencyActionView | null,
+};
+
 /**  The OS of the host an agent would run on. */
 export type HostFamilyView = "posix" | "windows";
 
@@ -1802,6 +1829,9 @@ export type InspectorSpec = {
 export type InstallEvent = { kind: "step"; index: number; total: number; command: string } | { kind: "log"; line: string };
 
 export type InstallPlanView = {
+	operation: DependencyActionView,
+	sessions: string[],
+	sessionsAtRisk: boolean,
 	id: string,
 	hostLabel: string,
 	runtime: string,

@@ -13,6 +13,7 @@ import type { FakeRules, ForwardsClient } from "./forwards.ts";
 import type { PreviewClient } from "./preview.ts";
 import type { FakeRule } from "./fake-preview.ts";
 import type { SerialClient } from "./serial.ts";
+import type { HostDependenciesClient } from "./host-dependencies.ts";
 import type { PreflightClient } from "./preflight.ts";
 import type { InstallClient } from "./runtime-install.ts";
 import type { SessionInventoryClient } from "./inventory.ts";
@@ -613,6 +614,14 @@ export {
 export async function installClient(): Promise<InstallClient> {
   if (import.meta.env.MODE === "e2e") return (await import("./fake-install.ts")).fakeInstalls();
   return (await import("./runtime-install.ts")).tauriInstalls();
+}
+
+export type { HostDependenciesClient, HostDependencyView } from "./host-dependencies.ts";
+
+export async function hostDependenciesClient(): Promise<HostDependenciesClient> {
+  if (import.meta.env.MODE === "e2e")
+    return (await import("./fake-host-dependencies.ts")).fakeHostDependencies;
+  return (await import("./host-dependencies.ts")).tauriHostDependencies;
 }
 
 export type { SessionInventoryClient, SessionInventoryView } from "./inventory.ts";

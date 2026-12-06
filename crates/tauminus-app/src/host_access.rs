@@ -2892,3 +2892,4 @@ pub(crate) use tmux_scan::{
     Attach, Guarded, attach_acknowledgement, attach_refusal, check_create_request,
     verified_tmux_attach,
 };
+pub(crate) use tmux_scan::{ServerVersion, read_server_version, server_version_request};

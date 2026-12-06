@@ -92,6 +92,7 @@ import type {
   PromptKind,
   RecentsClient,
   InstallClient,
+  HostDependenciesClient,
   PreflightClient,
   SessionClient,
   SessionSpec,
@@ -407,6 +408,7 @@ export class AppShell {
   readonly #sessions: SessionClient;
   readonly #recents: RecentsClient | undefined;
   readonly preflight: PreflightClient | undefined;
+  readonly dependencies: HostDependenciesClient | undefined;
   readonly installs: InstallClient | undefined;
   readonly platform: Platform;
   readonly #listeners = new Set<() => void>();
@@ -414,6 +416,7 @@ export class AppShell {
 
   constructor(options: {
     preflight?: PreflightClient | undefined;
+    dependencies?: HostDependenciesClient | undefined;
     installs?: InstallClient | undefined;
     sessions: SessionClient;
     hosts: HostsClient;
@@ -465,6 +468,7 @@ export class AppShell {
     this.#sessions = options.sessions;
     this.#recents = options.recents;
     this.preflight = options.preflight;
+    this.dependencies = options.dependencies;
     this.installs = options.installs;
     this.hosts = new HostsStore(options.hosts);
     this.hostLinks = options.hostLinks;

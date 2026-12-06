@@ -163,8 +163,14 @@ export function Root({
 
   const settingsHosts = useMemo(
     () =>
-      hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label, ssh: h.protocol === "ssh" })),
-    [hostSnapshot.view.hosts],
+      hostSnapshot.view.hosts.map((h) => ({
+        id: h.id,
+        name: h.label,
+        ssh: h.protocol === "ssh",
+        online: hostLinks.get(h.id)?.kind === "connected",
+        endpoint: JSON.stringify([h.protocol, h.target, h.guarded]),
+      })),
+    [hostSnapshot.view.hosts, hostLinks],
   );
 
   const keymap = useKeymap(shell);
@@ -443,6 +449,7 @@ export function Root({
           hosts={settingsHosts}
           preflight={shell.preflight}
           installs={shell.installs}
+          dependencies={shell.dependencies}
           onOpenHostTools={(id) => shell.openHostTools(id)}
           notify={(text) => shell.toast(text)}
           trayAvailable={lifecycleStatus.trayAvailable}
