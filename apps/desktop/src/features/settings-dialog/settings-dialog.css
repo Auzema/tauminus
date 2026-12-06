@@ -477,3 +477,134 @@
 .tm-install-facts dd {
   margin: 0;
 }
+
+/* Updates & dependencies: application update on This computer. */
+.tm-set-upd-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-3);
+  padding: var(--tm-space-3) 0;
+  border-bottom: 1px solid var(--tm-line);
+}
+
+.tm-set-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tm-space-2);
+}
+
+.tm-set-subhead .tm-set-gh {
+  margin: 0;
+}
+
+.tm-set-kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--tm-space-1) var(--tm-space-4);
+  margin: 0;
+  font-size: var(--tm-fs-sm);
+}
+
+.tm-set-kv dt {
+  color: var(--tm-muted);
+}
+
+.tm-set-kv dd {
+  margin: 0;
+  font-weight: 500;
+}
+
+.tm-set-upd {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+}
+
+.tm-set-upd-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-2);
+  margin: 0;
+  font-size: var(--tm-fs-sm);
+}
+
+.tm-upd-ok {
+  color: var(--tm-green);
+  flex: none;
+}
+
+.tm-upd-muted {
+  color: var(--tm-muted);
+  flex: none;
+}
+
+.tm-upd-err {
+  color: var(--tm-red);
+  flex: none;
+}
+
+.tm-set-notes {
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  padding: var(--tm-space-2) var(--tm-space-3);
+  background: var(--tm-pane);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-set-notes summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--tm-text);
+}
+
+.tm-set-notes-body {
+  margin: var(--tm-space-2) 0 0;
+  white-space: pre-wrap;
+  color: var(--tm-text2);
+}
+
+.tm-set-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-1);
+}
+
+.tm-set-progress-bar {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--tm-accent);
+}
+
+.tm-set-progress small {
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-set-impact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+  padding: var(--tm-space-3);
+  border: 1px solid var(--tm-line-strong);
+  border-radius: var(--tm-radius);
+  background: var(--tm-pane);
+  font-size: var(--tm-fs-sm);
+}
+
+.tm-set-impact ul {
+  margin: 0;
+  padding-left: var(--tm-space-4);
+}
+
+.tm-set-impact-remote {
+  color: var(--tm-text2);
+}
+
+.tm-set-ready {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-1);
+}

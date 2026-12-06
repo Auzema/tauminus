@@ -21,7 +21,12 @@ tauri-build.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# Already in the dependency tree via tauri-plugin-updater; used to reverify
+# persisted Windows updates offline on the next start after Later.
+base64 = "0.23"
+minisign-verify = "0.3"
 open.workspace = true
+semver = "1"
 serde.workspace = true
 # tauri::generate_context! reads plugin configuration with it.
 serde_json.workspace = true

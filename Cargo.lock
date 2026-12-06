@@ -5596,9 +5596,12 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "base64 0.23.1",
  "glob",
+ "minisign-verify",
  "nix 0.28.0",
  "open",
+ "semver",
  "serde",
  "serde_json",
  "specta",

@@ -187,8 +187,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         import::hosts_import_from::<tauri::Wry>,
         cloud::cloud_preview,
         cloud::cloud_import,
+        update::update_version::<tauri::Wry>,
         update::update_check::<tauri::Wry>,
-        update::update_install::<tauri::Wry>,
+        update::update_install,
+        update::update_postpone,
+        update::update_restart::<tauri::Wry>,
         ssh::host_connect::<tauri::Wry>,
         forwards::forward_start,
         forwards::forward_stop,
@@ -1010,6 +1013,10 @@ pub fn run() -> anyhow::Result<()> {
                 home: app.path().home_dir().ok(),
                 downloads: app.path().download_dir().ok(),
             };
+            let update_staging = paths.local_data_dir.join("updates");
+            let updates = app.state::<update::Updates>();
+            updates.set_staging_dir(update_staging.clone());
+            let _ = update::apply_postponed_on_startup(app.handle(), &updates, &update_staging);
             install(app, paths);
             lifecycle::setup_tray(app);
             let notifier = app.handle().clone();

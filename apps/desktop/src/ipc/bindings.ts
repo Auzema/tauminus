@@ -452,21 +452,36 @@ export const commands = {
 	/**  Imports the listing preview `token` showed. */
 	cloudImport: (token: number) => typedError<CloudResult, CommandError>(__TAURI_INVOKE("cloud_import", { token })),
 	/**
-	 *  Asks the release for a newer version. `None` when this one is the
-	 *  newest.
+	 *  Returns the running application's version string and any staged update
+	 *  recovered on startup that can be retried offline. Only re-inspects the
+	 *  local staging directory when a prior startup error was an unresolved read
+	 *  error; completed rejections remain visible until the user retries.
 	 */
-	updateCheck: () => typedError<{
-	version: string,
-	current: string,
-	date: string | null,
-	notes: string,
-} | null, CommandError>(__TAURI_INVOKE("update_check")),
+	updateVersion: () => __TAURI_INVOKE<UpdateStatusView>("update_version"),
 	/**
-	 *  Downloads the update last found, checks its signature, installs it,
-	 *  and starts the new version. Windows' installer ends this process
-	 *  itself.
+	 *  Asks the release for a newer version. `update` is `None` when this one is
+	 *  the newest; `current` is always the running app's version.
+	 */
+	updateCheck: () => typedError<UpdateCheckView, CommandError>(__TAURI_INVOKE("update_check")),
+	/**
+	 *  Downloads the update last found, verifies its signature, and prepares it
+	 *  for restart without restarting the app. Call [`update_restart`] once the
+	 *  user confirms the restart impact list, or [`update_postpone`] for Later.
 	 */
 	updateInstall: (onProgress: Channel<number>) => typedError<null, CommandError>(__TAURI_INVOKE("update_install", { onProgress })),
+	/**
+	 *  Marks the prepared update to be applied on the next start (Later).
+	 *  Persists the postponed flag alongside the staged bundle so quitting and
+	 *  reopening offline still applies the verified update.
+	 */
+	updatePostpone: () => typedError<null, CommandError>(__TAURI_INVOKE("update_postpone")),
+	/**
+	 *  Restarts the app into the update prepared by [`update_install`] (or a
+	 *  recovered staged update from a failed postponed launch). On Windows,
+	 *  launches the staged verified installer here rather than during download.
+	 *  Refuses to restart when no update is waiting in Ready to restart.
+	 */
+	updateRestart: () => typedError<null, CommandError>(__TAURI_INVOKE("update_restart")),
 	/**  Connects to a saved host, with its settings and its groups' applied. */
 	hostConnect: (id: string, attempt: number, plain: boolean | null, size: GridSize, project: string | null, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>, onPrompt: Channel<PromptRequest>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("host_connect", { id, attempt, plain, size, project, onOutput, onExit, onPrompt })),
 	/**
@@ -2293,6 +2308,14 @@ export type ReadDone = {
 	complete: boolean,
 };
 
+/**  A staged update recovered on startup so the user can retry offline. */
+export type ReadyUpdateView = {
+	version: string,
+	current: string,
+	postponed: boolean,
+	error: string | null,
+};
+
 export type RecordedSpec = "stored" | "sealed" | "dropped";
 
 /**  A recording, as the list shows it. */
@@ -2972,6 +2995,27 @@ export type UnavailableReasonSpec =
 "connectionNotSaved" | 
 /**  The pane cannot be opened again, or its saved form did not read. */
 "notRestorable";
+
+/**
+ *  Answer to `update_check`: always carries the running app's version, plus the
+ *  newer release when one is available.
+ */
+export type UpdateCheckView = {
+	current: string,
+	update: UpdateView | null,
+};
+
+/**
+ *  Initial status returned by `update_version`: always includes the running
+ *  version, plus any staged update waiting for explicit offline retry or any
+ *  startup rejection/read error from a postponed update.
+ */
+export type UpdateStatusView = {
+	current: string,
+	ready: ReadyUpdateView | null,
+	startupError: string | null,
+	startupUnresolved: boolean,
+};
 
 /**  A newer version, as the user sees it. */
 export type UpdateView = {

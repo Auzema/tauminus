@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
 import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
@@ -29,7 +29,7 @@ import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
 import { TabStrip } from "@/features/workspace/TabStrip.tsx";
 import { QuitDialog } from "@/features/lifecycle/QuitDialog.tsx";
 import { computeQuitImpact } from "@/features/lifecycle/quit-impact.ts";
-import { UpdateBanner } from "@/features/updates/UpdateBanner.tsx";
+import { UpdateStatusMark } from "@/features/updates/UpdateStatusMark.tsx";
 import type { HostView } from "@/ipc/index.ts";
 
 import { Palette } from "./Palette.tsx";
@@ -159,6 +159,8 @@ export function Root({
   // hold panes of other projects. O(P) per pane that renders.
   const projectOf = (pane: PaneId) =>
     active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
+  const watchRestartImpact = useCallback(() => shell.watchQuitImpact(), [shell]);
+
   const settingsHosts = useMemo(
     () =>
       hostSnapshot.view.hosts.map((h) => ({ id: h.id, name: h.label, ssh: h.protocol === "ssh" })),
@@ -184,8 +186,14 @@ export function Root({
       <Frame
         status={statusHostOf(focusedSpec)}
         statusExtra={
-          (clipboardSkipped || clipboardBlocked) && (
+          (clipboardSkipped || clipboardBlocked || shell.updates) && (
             <>
+              {shell.updates && (
+                <UpdateStatusMark
+                  store={shell.updates}
+                  onOpenUpdates={() => shell.settings.open({ group: "updates" })}
+                />
+              )}
               {clipboardSkipped && (
                 <output>
                   Skipped {clipboardSkipped.count} older clipboard
@@ -272,12 +280,7 @@ export function Root({
             onClose={() => shell.requestCloseWindow()}
           />
         }
-        banner={
-          <>
-            {shell.migration && <MigrationBanner store={shell.migration} />}
-            {shell.updates && <UpdateBanner store={shell.updates} />}
-          </>
-        }
+        banner={<>{shell.migration && <MigrationBanner store={shell.migration} />}</>}
         cover={startOpen ? <Start shell={shell} /> : undefined}
         sidebar={<HostSidebar shell={shell} />}
         rail={
@@ -443,6 +446,20 @@ export function Root({
           onOpenHostTools={(id) => shell.openHostTools(id)}
           notify={(text) => shell.toast(text)}
           trayAvailable={lifecycleStatus.trayAvailable}
+          updates={shell.updates}
+          restartImpact={computeQuitImpact({
+            tabs,
+            specOf: (paneId) => workspace.terminal(paneId)?.spec,
+            hosts: hostSnapshot.view.hosts,
+            links: hostLinks,
+            inventory: inventorySnapshot ?? new Map(),
+            lastConfirmed: lastConfirmedRuntimes,
+            activeForwards: forwardsSnapshot
+              ? Array.from(forwardsSnapshot.running.values()).filter((f) => f.port !== null).length
+              : 0,
+            transfers: quitTransfers,
+          })}
+          onWatchRestartImpact={watchRestartImpact}
           onChange={(views, host) => shell.settings.take(views, host)}
           shortcuts={{
             platform: shell.platform,

@@ -3,6 +3,8 @@
 
 import { useSyncExternalStore } from "react";
 
+import type { QuitImpact } from "@/features/lifecycle/quit-impact.ts";
+import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import type { InstallClient, PreflightClient, SettingsClient, SettingView } from "@/ipc/index.ts";
 
 import type { GroupId } from "./catalog.ts";
@@ -66,6 +68,12 @@ export interface SettingsMountProps {
   notify?: ((text: string) => void) | undefined;
   /** Whether the OS provides a system tray. */
   trayAvailable?: boolean;
+  /** Two-step application updater for the Updates & dependencies group. */
+  updates?: UpdatesStore | undefined;
+  /** Live restart impact reused from the Quit impact query. */
+  restartImpact?: QuitImpact | undefined;
+  /** Starts refreshing live forwards and transfers while Restart impact is shown. */
+  onWatchRestartImpact?: (() => () => void) | undefined;
 }
 
 /** The one place the dialog is mounted. Renders nothing while Settings is closed. */
@@ -80,6 +88,9 @@ export function SettingsMount({
   onOpenHostTools,
   notify,
   trayAvailable = true,
+  updates,
+  restartImpact,
+  onWatchRestartImpact,
 }: SettingsMountProps) {
   const request = useSyncExternalStore(controller.subscribe, () => controller.request);
   if (!request) return null;
@@ -96,6 +107,9 @@ export function SettingsMount({
       onOpenHostTools={onOpenHostTools}
       notify={notify}
       trayAvailable={trayAvailable}
+      updates={updates}
+      restartImpact={restartImpact}
+      onWatchRestartImpact={onWatchRestartImpact}
       {...(onChange ? { onChange } : {})}
     />
   );

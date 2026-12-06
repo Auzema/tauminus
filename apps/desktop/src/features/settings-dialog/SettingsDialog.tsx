@@ -21,6 +21,9 @@ import {
   readAppearance,
 } from "./appearance.ts";
 import { changedCount } from "@/features/keymap/editing.ts";
+import type { QuitImpact } from "@/features/lifecycle/quit-impact.ts";
+import { AppUpdateSection } from "@/features/updates/AppUpdateSection.tsx";
+import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ConnectionActions } from "./ConnectionActions.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
 import { CATALOG, catalogForTray, type Entry, GROUPS, type GroupId } from "./catalog.ts";
@@ -66,6 +69,12 @@ export interface SettingsDialogProps {
   notify?: ((text: string) => void) | undefined;
   /** Whether the OS provides a system tray. False on Linux without a tray host. */
   trayAvailable?: boolean;
+  /** Two-step application updater shown in the Updates & dependencies group. */
+  updates?: UpdatesStore | undefined;
+  /** Live impact on this device and remote hosts when restarting into an update. */
+  restartImpact?: QuitImpact | undefined;
+  /** Starts refreshing live forwards and transfers while the restart impact list is visible. */
+  onWatchRestartImpact?: (() => () => void) | undefined;
 }
 
 interface Pend {
@@ -146,6 +155,9 @@ export function SettingsDialog({
   onOpenHostTools,
   notify,
   trayAvailable = true,
+  updates,
+  restartImpact,
+  onWatchRestartImpact,
 }: SettingsDialogProps) {
   const catalog = useMemo(
     () => catalogForTray(baseCatalog, trayAvailable),
@@ -711,13 +723,23 @@ export function SettingsDialog({
             />
           )
         ) : null}
-        {all.length === 0 && !(group === "terminal" && preflight) ? (
+        {group === "updates" && updates ? (
+          <AppUpdateSection
+            store={updates}
+            impact={restartImpact}
+            onWatchImpact={onWatchRestartImpact}
+            notify={notify}
+          />
+        ) : null}
+        {all.length === 0 &&
+        !(group === "terminal" && preflight) &&
+        !(group === "updates" && updates) ? (
           <p className="tm-set-note">
             {meta?.fills
               ? `${groupLabel(group)} settings arrive with milestone ${meta.fills}.`
               : "Nothing to set here yet."}
           </p>
-        ) : listed.length === 0 ? (
+        ) : all.length === 0 ? null : listed.length === 0 ? (
           <div className="tm-set-note">
             <p>{groupLabel(group)} settings are app-wide. Switch to App scope to change them.</p>
             {switchToApp}

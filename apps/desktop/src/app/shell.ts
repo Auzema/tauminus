@@ -511,6 +511,7 @@ export class AppShell {
       void this.migration?.load();
     });
     this.updates = options.updates ? new UpdatesStore(options.updates, options.storage) : undefined;
+    void this.updates?.loadVersion();
     this.serial = options.serial;
     this.recordings = options.recordings;
     this.zmodem = options.zmodem ? new ZmodemHub(options.zmodem) : undefined;
@@ -3411,6 +3412,12 @@ export class AppShell {
     }
   }
 
+  #impactWatchers = 0;
+
+  #watchingImpact(): boolean {
+    return this.#state.quitDialogOpen || this.#impactWatchers > 0;
+  }
+
   #stopQuitRefresh(): void {
     this.#quitDialogEpoch += 1;
     this.#quitTransferInFlight = false;
@@ -3428,11 +3435,11 @@ export class AppShell {
       .transfers()
       .then(
         (transfers) => {
-          if (epoch !== this.#quitDialogEpoch || !this.#state.quitDialogOpen) return;
+          if (epoch !== this.#quitDialogEpoch || !this.#watchingImpact()) return;
           this.#set({ ...this.#state, quitTransfers: { kind: "ready", transfers } });
         },
         (error: unknown) => {
-          if (epoch !== this.#quitDialogEpoch || !this.#state.quitDialogOpen) return;
+          if (epoch !== this.#quitDialogEpoch || !this.#watchingImpact()) return;
           this.#set({
             ...this.#state,
             quitTransfers: { kind: "error", message: messageOf(error) },
@@ -3442,6 +3449,44 @@ export class AppShell {
       .finally(() => {
         if (epoch === this.#quitDialogEpoch) this.#quitTransferInFlight = false;
       });
+  }
+
+  /**
+   * Keeps live host links, port forwards, and SFTP transfers refreshed while an
+   * impact view (such as the app-update restart confirmation) is visible.
+   */
+  watchQuitImpact(): () => void {
+    this.#impactWatchers += 1;
+    if (this.#impactWatchers === 1 && !this.#state.quitDialogOpen) {
+      this.#stopQuitRefresh();
+      const quitTransfers: QuitTransfersState = this.files
+        ? { kind: "loading" }
+        : { kind: "ready", transfers: [] };
+      this.#set({ ...this.#state, quitTransfers });
+      this.#syncHostLinks();
+      void this.forwards?.refresh();
+      this.#refreshQuitTransfers();
+      if (this.files || this.forwards) {
+        this.#quitRefreshTimer = setInterval(() => {
+          if (!this.#watchingImpact()) {
+            this.#stopQuitRefresh();
+            return;
+          }
+          void this.forwards?.refresh();
+          this.#refreshQuitTransfers();
+        }, 1000);
+      }
+    }
+    let stopped = false;
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      this.#impactWatchers = Math.max(0, this.#impactWatchers - 1);
+      if (!this.#watchingImpact()) {
+        this.#stopQuitRefresh();
+        this.#set({ ...this.#state, quitTransfers: { kind: "ready", transfers: [] } });
+      }
+    };
   }
 
   /**

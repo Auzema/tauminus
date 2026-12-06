@@ -30,6 +30,7 @@ import {
   Crosshair as PhCrosshair,
   Cube as PhCube,
   DotsThree as PhDotsThree,
+  DownloadSimple as PhDownloadSimple,
   File as PhFile,
   Folder as PhFolder,
   FolderOpen as PhFolderOpen,
@@ -83,6 +84,7 @@ export const ChevronRight = adapt(PhCaretRight);
 export const Check = adapt(PhCheck);
 export const CheckCircle = adapt(PhCheckCircle);
 export const Copy = adapt(PhCopy);
+export const Download = adapt(PhDownloadSimple);
 export const More = adapt(PhDotsThree);
 export const Info = adapt(PhInfo);
 export const Minus = adapt(PhMinus);

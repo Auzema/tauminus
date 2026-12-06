@@ -516,7 +516,10 @@ export function registerCommands(shell: AppShell): void {
     "Check for updates",
     "Settings",
     ["version", "upgrade"],
-    () => void shell.updates?.check(),
+    () => {
+      if (shell.settings.available) shell.settings.open({ group: "updates" });
+      void shell.updates?.check(true);
+    },
     () => missing(shell.updates, "Updates"),
   );
   add(
