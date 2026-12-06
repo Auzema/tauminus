@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use serde::{Deserialize, de::DeserializeOwned};
 use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
-use tokio::sync::Semaphore;
 
 use crate::host_links::{HerdrScan, HerdrSession};
 use crate::ports::{
@@ -15,7 +14,7 @@ use crate::ports::{
     TerminalEvent, TerminalInput, TerminalStream,
 };
 
-use super::{ExecStream, OpenClass, SnapshotEnv, open_owned};
+use super::{ExecStream, OpenClass, OpenSlots, SnapshotEnv, open_owned};
 
 const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CONFIG: u64 = 64 * 1024;
@@ -36,7 +35,7 @@ const LIST: &str =
 pub(super) async fn scan_herdr(
     host: &HostId,
     connection: &Arc<dyn SshConnection>,
-    slots: &Arc<Semaphore>,
+    slots: &OpenSlots,
     sftp: &dyn SftpPort,
     env: &SnapshotEnv,
 ) -> Result<HerdrScan, ExecError> {
@@ -48,7 +47,7 @@ pub(super) async fn scan_herdr(
 async fn scan(
     host: &HostId,
     connection: &Arc<dyn SshConnection>,
-    slots: &Arc<Semaphore>,
+    slots: &OpenSlots,
     sftp: &dyn SftpPort,
     env: &SnapshotEnv,
 ) -> Result<HerdrScan, ExecError> {
@@ -64,12 +63,11 @@ async fn scan(
         }
     }
 
-    let connection = Arc::clone(connection);
     let mut stream = open_owned(
         slots,
         OpenClass::Regular,
-        Arc::clone(&connection),
-        async move { connection.open_streamlocal(&socket).await },
+        Arc::clone(connection),
+        move |conn, _| Box::pin(async move { conn.open_streamlocal(&socket).await }),
         |stream| ExecStream {
             stream,
             complete: false,

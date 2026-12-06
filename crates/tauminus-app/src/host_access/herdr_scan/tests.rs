@@ -557,7 +557,7 @@ async fn scan_with(
     scan(
         &host,
         &connection,
-        &Arc::new(Semaphore::new(4)),
+        &super::super::ExecChannels::new(watch::channel(0).1).opens,
         &Tree(tree),
         env,
     )

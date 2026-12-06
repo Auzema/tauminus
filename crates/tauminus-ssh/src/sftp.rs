@@ -301,8 +301,18 @@ impl std::fmt::Debug for Sftp {
     }
 }
 
-pub(crate) async fn open(connection: Arc<Connection>) -> Result<Sftp, ConnectError> {
-    let mut channel = connection.open_session_channel().await.map_err(protocol)?;
+pub(crate) async fn open(
+    connection: Arc<Connection>,
+    waiting: &(dyn Fn() -> bool + Sync),
+) -> Result<Sftp, ConnectError> {
+    let mut channel = connection
+        .open_session_channel_while(waiting)
+        .await
+        .map_err(protocol)?;
+    if !waiting() {
+        connection.close_unstarted_sftp(&channel).await;
+        return Err(ConnectError::Cancelled);
+    }
     let started = match channel.request_subsystem(true, "sftp").await {
         Ok(()) => subsystem_started(&mut channel).await,
         Err(error) => Err(protocol(error)),

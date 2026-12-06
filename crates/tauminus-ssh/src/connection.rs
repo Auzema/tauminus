@@ -244,10 +244,10 @@ impl Connection {
     }
 
     pub(crate) async fn open_session_channel(&self) -> Result<Channel<Msg>, russh::Error> {
-        self.open_session_while(|| true).await
+        self.open_session_channel_while(|| true).await
     }
 
-    async fn open_session_while(
+    pub(crate) async fn open_session_channel_while(
         &self,
         retry_allowed: impl Fn() -> bool,
     ) -> Result<Channel<Msg>, russh::Error> {
@@ -259,6 +259,10 @@ impl Connection {
         let mut delay = SFTP_RETRY_INITIAL;
         loop {
             use russh::ChannelOpenFailure::{ConnectFailed, ResourceShortage};
+            // A peer can free the slot while its refusal is still in flight.
+            // Eligibility belongs to the attempt that sent OPEN, even if its
+            // reply comes after the grace period. The final attempt cannot renew it.
+            let opened_in_window = Instant::now() < until;
             let error = match self.last().channel_open_session().await {
                 // OpenSSH uses CONNECT_FAILED when MaxSessions is full; other servers
                 // report RESOURCE_SHORTAGE. No command was sent on a refused open.
@@ -267,15 +271,15 @@ impl Connection {
                 }
                 result => return result,
             };
-            let retry_at = Instant::now() + delay;
-            if retry_at >= until || !retry_allowed() {
+            if !opened_in_window || !retry_allowed() {
                 return Err(error);
             }
+            let retry_at = (Instant::now() + delay).min(until);
             tokio::select! {
                 () = self.closed() => return Err(error),
                 () = sleep_until(retry_at) => {}
             }
-            if Instant::now() >= until || !retry_allowed() {
+            if !retry_allowed() {
                 return Err(error);
             }
             delay = (delay * 2).min(SFTP_RETRY_MAX);
@@ -309,7 +313,9 @@ impl Connection {
             command,
             async move {
                 connection
-                    .open_session_while(|| !interest.is_closed() && Instant::now() < deadline)
+                    .open_session_channel_while(|| {
+                        !interest.is_closed() && Instant::now() < deadline
+                    })
                     .await
             },
         )
@@ -367,14 +373,17 @@ impl Connection {
     /// No PTY, no environment, no agent: the command alone, its output
     /// passed through as bytes.
     async fn control(&self, command: &str) -> Result<TerminalStream, ConnectError> {
-        let session = self.session().await?;
+        let session = self.session(&|| true).await?;
         session.exec(command.to_owned()).await?;
         Ok(Box::new(session).stream())
     }
 
     /// A confirmed session channel with nothing sent on it.
-    async fn session(&self) -> Result<Session, ConnectError> {
-        let channel = self.open_session_channel().await.map_err(protocol)?;
+    async fn session(&self, waiting: &(dyn Fn() -> bool + Sync)) -> Result<Session, ConnectError> {
+        let channel = self
+            .open_session_channel_while(waiting)
+            .await
+            .map_err(protocol)?;
         Ok(Session {
             channel,
             connection: self.lease(),
@@ -427,8 +436,15 @@ impl SshConnection for Connection {
     }
 
     fn open_session(&self) -> BoxFuture<'_, Result<Box<dyn ControlChannel>, ConnectError>> {
+        self.open_session_while(&|| true)
+    }
+
+    fn open_session_while<'a>(
+        &'a self,
+        waiting: &'a (dyn Fn() -> bool + Sync),
+    ) -> BoxFuture<'a, Result<Box<dyn ControlChannel>, ConnectError>> {
         Box::pin(async move {
-            let session = self.session().await?;
+            let session = self.session(waiting).await?;
             Ok(Box::new(session) as Box<dyn ControlChannel>)
         })
     }
@@ -453,7 +469,7 @@ impl SshConnection for Connection {
         command: &'a str,
     ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
         Box::pin(async move {
-            let session = self.session().await?;
+            let session = self.session(&|| true).await?;
             session.exec(command.to_owned()).await?;
             Ok(bridge::spawn(
                 session.channel,
@@ -486,15 +502,22 @@ impl SshConnection for Connection {
     }
 
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {
+        self.open_sftp_while(&|| true)
+    }
+
+    fn open_sftp_while<'a>(
+        &'a self,
+        waiting: &'a (dyn Fn() -> bool + Sync),
+    ) -> BoxFuture<'a, Result<Arc<dyn SftpPort>, ConnectError>> {
         Box::pin(async move {
-            let sftp = crate::sftp::open(self.lease()).await?;
+            let sftp = crate::sftp::open(self.lease(), waiting).await?;
             Ok(Arc::new(sftp) as Arc<dyn SftpPort>)
         })
     }
 
     fn open_project_fs(&self) -> BoxFuture<'_, Result<Arc<dyn ProjectFs>, ConnectError>> {
         Box::pin(async move {
-            let sftp = crate::sftp::open(self.lease()).await?;
+            let sftp = crate::sftp::open(self.lease(), &|| true).await?;
             let fs =
                 crate::SftpProjectFs::open(sftp, self.is_windows_server, Some(self.lease())).await;
             Ok(Arc::new(fs) as Arc<dyn ProjectFs>)

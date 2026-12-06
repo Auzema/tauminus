@@ -76,17 +76,27 @@ struct Opens {
     channels: ExecChannels,
 }
 
+/// The connection's capacity and the host policy that admits an open on it.
+#[derive(Clone)]
+struct OpenSlots {
+    permits: Arc<Semaphore>,
+    mode: watch::Receiver<u64>,
+}
+
 #[derive(Clone)]
 struct ExecChannels {
-    opens: Arc<Semaphore>,
+    opens: OpenSlots,
     active: Arc<Semaphore>,
     passive: Arc<Semaphore>,
 }
 
 impl ExecChannels {
-    fn new() -> Self {
+    fn new(mode: watch::Receiver<u64>) -> Self {
         Self {
-            opens: Arc::new(Semaphore::new(OPENS_PER_HOST)),
+            opens: OpenSlots {
+                permits: Arc::new(Semaphore::new(OPENS_PER_HOST)),
+                mode,
+            },
             active: Arc::new(Semaphore::new(3)),
             passive: Arc::new(Semaphore::new(2)),
         }
@@ -777,10 +787,6 @@ impl SshHosts {
     /// closed), that one gets a fresh set, and the old connection keeps its
     /// own until it is gone. The list per host is bounded by the connections
     /// alive at once; dead entries are dropped on each lookup.
-    fn slots(&self, id: &HostId, connection: &Arc<dyn SshConnection>) -> Arc<Semaphore> {
-        self.exec_channels(id, connection).opens
-    }
-
     fn exec_channels(&self, id: &HostId, connection: &Arc<dyn SshConnection>) -> ExecChannels {
         let mut opens = self.opens.lock().unwrap_or_else(PoisonError::into_inner);
         let sets = opens.entry(id.clone()).or_default();
@@ -796,7 +802,7 @@ impl SshHosts {
         }) {
             return known.channels.clone();
         }
-        let channels = ExecChannels::new();
+        let channels = ExecChannels::new(self.connections.gate(id).mode.subscribe());
         sets.push(Opens {
             connection: Arc::downgrade(connection),
             channels: channels.clone(),
@@ -815,7 +821,7 @@ impl SshHosts {
         if let Some(family) = learnt(&self.families, id, connection) {
             return Ok(family);
         }
-        let sftp = open_sftp(&self.slots(id, connection), class, connection).await?;
+        let sftp = open_sftp(&self.exec_channels(id, connection).opens, class, connection).await?;
         let home = sftp.canonicalize(".").await.map_err(|e| e.to_string())?;
         let family = family_of_login_dir(&home);
         learn(&self.families, id, connection, family);
@@ -895,7 +901,7 @@ impl SshHosts {
         let unreachable = FolderProblem::Unreachable;
         let (id, connection) = self.open_connection(host).await.map_err(unreachable)?;
         open_sftp(
-            &self.slots(&id, &connection),
+            &self.exec_channels(&id, &connection).opens,
             OpenClass::Regular,
             &connection,
         )
@@ -913,7 +919,7 @@ impl SshHosts {
     async fn list_of(&self, host: &HostRef, path: &HostPath) -> Result<FolderScan, FolderProblem> {
         let unreachable = FolderProblem::Unreachable;
         let (id, connection) = self.open_connection(host).await.map_err(unreachable)?;
-        let slots = self.slots(&id, &connection);
+        let slots = self.exec_channels(&id, &connection).opens;
         let sftp = open_sftp(&slots, OpenClass::Regular, &connection)
             .await
             .map_err(unreachable)?;
@@ -1131,25 +1137,34 @@ impl OpenFailure {
 /// Runs `open` in a task of its own, which owns the result. The caller may
 /// stop waiting, but the open is never dropped while the connection lives.
 /// The slot stays held through cleanup when the channel arrives late.
-async fn open_owned<A, T, Fut, Discard>(
-    slots: &Arc<Semaphore>,
+async fn open_owned<A, T, Discard>(
+    slots: &OpenSlots,
     class: OpenClass,
     connection: Arc<dyn SshConnection>,
-    open: Fut,
+    open: impl for<'a> FnOnce(
+        &'a dyn SshConnection,
+        &'a (dyn Fn() -> bool + Sync),
+    ) -> BoxFuture<'a, Result<A, ConnectError>>
+    + Send
+    + 'static,
     deliver: impl FnOnce(A) -> T + Send + 'static,
     discard: impl FnOnce(T) -> Discard + Send + 'static,
 ) -> Result<T, OpenFailure>
 where
     A: Send + 'static,
     T: Send + 'static,
-    Fut: Future<Output = Result<A, ConnectError>> + Send + 'static,
     Discard: Future<Output = ()> + Send + 'static,
 {
     let opens = match class {
         OpenClass::Regular => 1,
         OpenClass::Passive => 2,
     };
-    let mut permit = Arc::clone(slots)
+    let mode = slots.mode.clone();
+    let admitted = *mode.borrow();
+    if !admitted.is_multiple_of(2) {
+        return Err(OpenFailure::Failed(ConnectError::HostDisabled.to_string()));
+    }
+    let mut permit = Arc::clone(&slots.permits)
         .try_acquire_many_owned(opens)
         .map_err(|_| OpenFailure::Busy)?;
     // Check capacity atomically and leave one slot available for refresh.
@@ -1159,9 +1174,24 @@ where
     let (tx, rx) = oneshot::channel::<Result<T, String>>();
     tokio::spawn(async move {
         let lifecycle = async {
-            let result = open.await.map(deliver).map_err(|e| e.to_string());
-            if let Err(Ok(late)) = tx.send(result) {
-                discard(late).await;
+            // Disable publishes the new host epoch before it acknowledges the user.
+            // The caller may still own its receiver until it is polled again.
+            let waiting = || !tx.is_closed() && *mode.borrow() == admitted;
+            let result = if waiting() {
+                open(connection.as_ref(), &waiting).await.map(deliver)
+            } else {
+                Err(ConnectError::Cancelled)
+            };
+            match result {
+                Ok(late) if !waiting() => {
+                    discard(late).await;
+                    let _ = tx.send(Err(ConnectError::Cancelled.to_string()));
+                }
+                result => {
+                    if let Err(Ok(late)) = tx.send(result.map_err(|e| e.to_string())) {
+                        discard(late).await;
+                    }
+                }
             }
         };
         tokio::select! {
@@ -1234,16 +1264,15 @@ async fn login_env(
 }
 
 async fn open_sftp(
-    slots: &Arc<Semaphore>,
+    slots: &OpenSlots,
     class: OpenClass,
     connection: &Arc<dyn SshConnection>,
 ) -> Result<Arc<dyn SftpPort>, String> {
-    let conn = Arc::clone(connection);
     open_owned(
         slots,
         class,
         Arc::clone(connection),
-        async move { conn.open_sftp().await },
+        |conn, waiting| conn.open_sftp_while(waiting),
         std::convert::identity,
         |late| async move { drop(late) },
     )
@@ -1611,7 +1640,7 @@ async fn run_command_noting(
 }
 
 async fn open_exec(
-    opens: &Arc<Semaphore>,
+    opens: &OpenSlots,
     permits: Arc<ExecPermits>,
     connection: &Arc<dyn SshConnection>,
 ) -> Result<UnsentExec, ExecError> {
@@ -1623,13 +1652,12 @@ async fn open_exec(
     } else {
         OpenClass::Regular
     };
-    let conn = Arc::clone(connection);
     let stream_connection = Arc::clone(connection);
     open_owned(
         opens,
         class,
         Arc::clone(connection),
-        async move { conn.open_session().await },
+        |conn, waiting| conn.open_session_while(waiting),
         move |channel| UnsentExec {
             channel: Some(channel),
             permits: Some(permits),
@@ -1650,7 +1678,7 @@ async fn open_exec(
 }
 
 async fn run_admitted_exec(
-    opens: &Arc<Semaphore>,
+    opens: &OpenSlots,
     permits: Arc<ExecPermits>,
     connection: &Arc<dyn SshConnection>,
     command: &str,

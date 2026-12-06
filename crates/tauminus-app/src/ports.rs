@@ -697,6 +697,14 @@ pub trait SshConnection: Send + Sync + 'static {
         Box::pin(async { Err(ConnectError::Cancelled) })
     }
 
+    /// Like `open_session`, but a detached worker may retry only while the caller waits.
+    fn open_session_while<'a>(
+        &'a self,
+        _waiting: &'a (dyn Fn() -> bool + Sync),
+    ) -> BoxFuture<'a, Result<Box<dyn ControlChannel>, ConnectError>> {
+        self.open_session()
+    }
+
     /// Opens a byte stream to an existing Unix socket on the SSH server.
     fn open_streamlocal<'a>(
         &'a self,
@@ -711,6 +719,14 @@ pub trait SshConnection: Send + Sync + 'static {
 
     /// Starts the SFTP subsystem on a channel of its own.
     fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>>;
+
+    /// Like `open_sftp`, with the original caller's interest in another attempt.
+    fn open_sftp_while<'a>(
+        &'a self,
+        _waiting: &'a (dyn Fn() -> bool + Sync),
+    ) -> BoxFuture<'a, Result<Arc<dyn SftpPort>, ConnectError>> {
+        self.open_sftp()
+    }
 
     /// Starts an SFTP session for project file browsing and editing (ADR 0010, ADR 0041).
     fn open_project_fs(&self) -> BoxFuture<'_, Result<Arc<dyn ProjectFs>, ConnectError>> {
