@@ -135,6 +135,8 @@ pub(crate) enum PaneLaunchSpec {
     Host {
         host_id: String,
         transport: TransportSpec,
+        #[serde(default)]
+        folder: Option<String>,
     },
     /// A persistent session by its key (ADR 0044). The witness is the
     /// creation second, below 2^53.
@@ -294,7 +296,12 @@ fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
             editor_path,
         },
         PaneLaunchSpec::Local { folder } => PaneLaunch::Local { folder },
-        PaneLaunchSpec::Host { host_id, transport } => PaneLaunch::Host {
+        PaneLaunchSpec::Host {
+            host_id,
+            transport,
+            folder,
+        } => PaneLaunch::Host {
+            folder,
             host: host_id,
             transport: match transport {
                 TransportSpec::Ssh => Transport::Ssh,
@@ -404,7 +411,12 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
             editor_path,
         },
         PaneLaunch::Local { folder } => PaneLaunchSpec::Local { folder },
-        PaneLaunch::Host { host, transport } => PaneLaunchSpec::Host {
+        PaneLaunch::Host {
+            host,
+            transport,
+            folder,
+        } => PaneLaunchSpec::Host {
+            folder,
             host_id: host,
             transport: match transport {
                 Transport::Ssh => TransportSpec::Ssh,

@@ -430,6 +430,8 @@ pub trait StateStore: Send + Sync + 'static {
     // Recents. Pushing an item that is already there moves it to the front
     // with the new time; a kind keeps `MAX_RECENTS_PER_KIND` items.
     fn push_recent(&self, recent: RecentRecord) -> BoxFuture<'_, Result<(), StateError>>;
+    /// Forgets a single entry, including when it is already absent.
+    fn forget_recent(&self, kind: String, item: String) -> BoxFuture<'_, Result<(), StateError>>;
     /// Newest first, then item.
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>>;
 
@@ -483,6 +485,15 @@ fn opt_id(what: &'static str, value: Option<&str>) -> Result<(), StateError> {
 /// Over [`MAX_ID_BYTES`].
 pub fn check_lookup(what: &'static str, value: &str) -> Result<(), StateError> {
     text(what, value, MAX_ID_BYTES)
+}
+
+/// Checks both parts of a recent-item lookup before it is queued.
+///
+/// # Errors
+/// Either part exceeds its stored byte limit.
+pub fn check_recent_lookup(kind: &str, item: &str) -> Result<(), StateError> {
+    check_lookup("recent kind", kind)?;
+    text("recent item", item, MAX_PATH_BYTES)
 }
 
 /// Checks a key of a keyed table: not empty, at most [`MAX_ID_BYTES`].

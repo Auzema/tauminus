@@ -64,10 +64,12 @@ export function TerminalView({
         Sized by the layout alone: with size containment the terminal's own
         width cannot widen the pane, which fit would answer with more columns
         and a wider terminal, a loop that ran 30 times a second on macOS.
-        Inline, so no stylesheet can lose it.
+        Inline, so no stylesheet can lose it. During folder repair the failed
+        terminal is inert so focusing its pane cannot steal the repair field's input.
       */}
       <div
         ref={hostRef}
+        inert={status.kind === "failed" && status.projectFolder === true}
         className={`terminal-host min-h-0 flex-1 ${HOST_PAD} pb-1`}
         style={{ minWidth: 0, contain: "strict" }}
         data-testid="terminal-host"
@@ -80,6 +82,11 @@ export function TerminalView({
         </output>
       )}
       {status.kind === "cached" && <CachedPane status={status} controller={controller} />}
+      {controller.restoredLocal && status.kind === "running" && (
+        <output className="border-t border-line px-3 py-1 text-xs text-muted">
+          The previous local shell ended. A new shell is running.
+        </output>
+      )}
       {status.kind === "exited" && (
         <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-muted">
           {remote ? "Connection closed" : "Process exited"}
@@ -93,6 +100,49 @@ export function TerminalView({
             onRescan={() => controller.rescanHerdr()}
             onStartCore={controller.startHerdr}
           />
+        ) : status.projectFolder ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 border-t border-line p-2 text-sm"
+          >
+            <span>{status.message}</span>
+            {controller.changeSavedFolder && (
+              <form
+                className="flex items-center gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const input = event.currentTarget.elements.namedItem("folder");
+                  if (!(input instanceof HTMLInputElement) || !input.value) return;
+                  const error = controller.changeSavedFolder?.(input.value);
+                  if (error) {
+                    input.setCustomValidity(error);
+                    input.reportValidity();
+                  }
+                }}
+              >
+                <label>
+                  New folder{" "}
+                  <input
+                    name="folder"
+                    required
+                    defaultValue={controller.repairFolder}
+                    onInput={(event) => event.currentTarget.setCustomValidity("")}
+                  />
+                </label>
+                <button type="submit" className="btn">
+                  Open in this folder
+                </button>
+              </form>
+            )}
+            {controller.chooseFolder && (
+              <button type="button" className="btn" onClick={controller.chooseFolder}>
+                Choose another folder
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => controller.retry()}>
+              Retry
+            </button>
+          </div>
         ) : controller.spec.kind === "unavailable" && controller.openFresh ? (
           <div className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs">
             <output className="min-w-0 flex-1">{status.message}</output>
@@ -127,6 +177,11 @@ export function TerminalView({
         ) : (
           <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-error">
             Could not start the shell: {status.message}
+            {controller.restoredLocal && (
+              <button type="button" className="btn ml-2" onClick={() => controller.retry()}>
+                Retry
+              </button>
+            )}
           </output>
         ))}
       {(fill?.kind === "echoed" || fill?.kind === "failed") && (

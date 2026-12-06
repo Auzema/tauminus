@@ -1312,6 +1312,24 @@ fn recent_projects_round_trip_through_state_db() {
     );
     let refused = call(&app, "recent_project_note", json!({"project": "../etc"})).unwrap_err();
     assert_eq!(refused["code"], "invalid_argument");
+    for project in ["api", "api", "home"] {
+        call(&app, "recent_project_forget", json!({"project": project})).unwrap();
+    }
+    assert_eq!(
+        call(&app, "recent_projects", json!({})).unwrap(),
+        json!(["web"])
+    );
+    let refused = call(
+        &app,
+        "recent_project_forget",
+        json!({"project": "x".repeat(65)}),
+    )
+    .unwrap_err();
+    assert_eq!(refused["code"], "invalid_argument");
+    assert_eq!(
+        call(&app, "recent_projects", json!({})).unwrap(),
+        json!(["web"])
+    );
 }
 
 /// First launch in an empty config directory, through the real composition
@@ -1450,14 +1468,38 @@ fn ssh_project_folder_is_resolved_from_the_selected_saved_host() {
         path
     );
     assert!(web.target.session.folder.is_none());
+    let mut saved = in_project(&web, "api").unwrap();
+    crate::ssh::restore_folder(&mut saved, None).unwrap();
+    saved.target.session.command = Some("start-agent".into());
+    assert_eq!(
+        crate::ssh::restore_folder(&mut saved, None)
+            .unwrap_err()
+            .code,
+        crate::ipc::ErrorCode::FolderUnavailable
+    );
     let windows = login("windows");
-    assert!(
-        in_project(&windows, "reports")
-            .unwrap()
+    let mut windows_project = in_project(&windows, "reports").unwrap();
+    crate::ssh::restore_folder(&mut windows_project, None).unwrap();
+    assert_eq!(
+        windows_project
             .target
             .session
             .folder
-            .is_none()
+            .as_ref()
+            .unwrap()
+            .family(),
+        tauminus_domain::OsFamily::Windows
+    );
+    crate::ssh::restore_folder(&mut windows_project, Some(r"C:\Repaired folder")).unwrap();
+    assert_eq!(
+        windows_project
+            .target
+            .session
+            .folder
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        r"C:\Repaired folder"
     );
     assert!(matches!(
         in_project(&windows, "api").unwrap_err().code,

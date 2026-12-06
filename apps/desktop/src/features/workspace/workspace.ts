@@ -56,6 +56,7 @@ export interface Placement {
 export const HOME_TERMINAL: Placement = { host: null, project: HOME_PROJECT, kind: "terminal" };
 
 export interface Tab extends Placement {
+  readonly folder?: string;
   readonly diff?: {
     revision: number;
     path: string;
@@ -103,6 +104,7 @@ function withName(tab: Tab, name: string): Tab {
   const next: Tab = {
     ...(tab.diff ? { diff: tab.diff } : {}),
     id: tab.id,
+    ...(tab.folder !== undefined ? { folder: tab.folder } : {}),
     host: tab.host,
     project: tab.project,
     kind: tab.kind,
@@ -115,6 +117,7 @@ function withName(tab: Tab, name: string): Tab {
 
 /** What a new tab starts with besides its placement. */
 export interface TabOptions {
+  readonly folder?: string;
   readonly diff?: Tab["diff"];
   /** A name the user gave it, such as one kept in `state.db`. */
   readonly name?: string | undefined;
@@ -673,6 +676,16 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return paneId;
   }
 
+  /** Future splits inherit the confirmed launch. A local repair also updates the tab's legacy folder. */
+  confirmPaneFolder(paneId: PaneId, spec: S, folder?: string): void {
+    const entry = this.#terminals.get(paneId);
+    if (!entry) return;
+    entry.spec = spec;
+    if (folder === undefined) return;
+    const tab = this.#tabOf(paneId);
+    if (tab && tab.folder !== folder) this.#replaceTab({ ...tab, folder });
+  }
+
   #add(placement: Placement, root: LayoutNode, focused: PaneId, options?: TabOptions): string {
     const name = tabName(options?.name ?? "");
     let existing = this.#snapshot;
@@ -697,6 +710,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const tab: Tab = {
       ...(options?.diff ? { diff: options.diff } : {}),
       id: reserved ?? crypto.randomUUID(),
+      ...(options?.folder !== undefined ? { folder: options.folder } : {}),
       host: placement.host,
       project: placement.project,
       kind: placement.kind,

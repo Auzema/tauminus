@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { MAX_PATH_BYTES } from "@/ipc/projects.ts";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -166,7 +167,11 @@ export type TerminalStatus =
        * Herdr command ran. Rescan or Start core is theirs to choose.
        */
       waiting?: true;
+      projectFolder?: true;
     };
+
+/** An inaccessible project folder prevents starting a restored pane in another directory. */
+export class RestoreFolderError extends Error {}
 
 const CANCEL: AnswerSpec = { kind: "cancel" };
 /** A shell of This computer in Home. */
@@ -233,6 +238,10 @@ export class TerminalController {
   readonly #hostLinks: HostLinkClient | undefined;
   readonly #savedLinkHost: string | undefined;
   readonly openFresh: (() => void) | undefined;
+  readonly restoredLocal: boolean;
+  readonly chooseFolder: (() => void) | undefined;
+  readonly changeSavedFolder: ((path: string) => string | undefined) | undefined;
+  readonly #checkRestoreFolder: (() => Promise<void>) | undefined;
   /** Starts a new session after the key this pane held stopped answering. */
   readonly newSession: (() => void) | undefined;
   /** Reads the host's sessions again: what an unconfirmed request did. */
@@ -415,6 +424,10 @@ export class TerminalController {
       renderer?: RendererPreference;
       hostLinks?: HostLinkClient;
       openFresh?: () => void;
+      restoredLocal?: boolean;
+      chooseFolder?: () => void;
+      changeSavedFolder?: (path: string) => string | undefined;
+      checkRestoreFolder?: () => Promise<void>;
       spec?: SessionSpec;
       /** Opens a link the user Ctrl+clicked (Cmd+clicked on macOS). */
       openLink?: (url: string) => void;
@@ -487,6 +500,10 @@ export class TerminalController {
         : undefined;
     this.#hostLinks = options.hostLinks;
     this.openFresh = options.openFresh;
+    this.restoredLocal = options.restoredLocal === true;
+    this.chooseFolder = options.chooseFolder;
+    this.changeSavedFolder = options.changeSavedFolder;
+    this.#checkRestoreFolder = options.checkRestoreFolder;
     this.#runtime = options.runtime;
     this.newSession = options.newSession;
     this.rescan = options.rescan;
@@ -1842,6 +1859,36 @@ export class TerminalController {
     if (this.#prompts.length === 0) this.focus();
   }
 
+  #folderTrial:
+    | {
+        spec: Extract<SessionSpec, { kind: "local" | "host" }> & { folder: string };
+        confirmed: () => void;
+      }
+    | undefined;
+
+  get repairFolder(): string {
+    const spec = this.#folderTrial?.spec ?? this.spec;
+    return spec.kind === "host" || spec.kind === "local" ? (spec.folder ?? "") : "";
+  }
+
+  /** A candidate is sent only to the opener. Workspace saves still see the last
+   * persisted specification until that native open succeeds. */
+  retryInFolder(folder: string, confirmed: () => void): string | undefined {
+    if (new TextEncoder().encode(folder).length > MAX_PATH_BYTES) {
+      return `Enter a folder of at most ${MAX_PATH_BYTES} UTF-8 bytes.`;
+    }
+    if (
+      (this.#spec.kind !== "host" && this.#spec.kind !== "local") ||
+      this.#status.kind !== "failed" ||
+      this.#opening ||
+      this.#disposed
+    )
+      return undefined;
+    this.#folderTrial = { spec: { ...this.#spec, folder }, confirmed };
+    this.retry();
+    return undefined;
+  }
+
   /** Opens the session again after it failed to start. */
   retry(): void {
     if (this.#disposed || this.#status.kind !== "failed" || this.#opening) return;
@@ -1856,6 +1903,12 @@ export class TerminalController {
     this.#setStatus({ kind: "starting" });
     this.#open();
     this.focus();
+  }
+
+  /** The project picker confirmed a new path. Let the opener resolve it from the project. */
+  retryInProjectFolder(): void {
+    this.#folderTrial = undefined;
+    this.retry();
   }
 
   /** What to call this terminal before a program sets a title. */
@@ -2121,19 +2174,27 @@ export class TerminalController {
     // close first, so the two never hold the session limit at once.
     const gate = this.#openGate;
     this.#openGate = undefined;
-    const sessions: Pick<SessionClient, "open"> = gate
-      ? {
-          open: async (...args) => {
-            await gate;
-            // Gone while it waited: nothing is opened, so nothing is left
-            // to close for the pane that took this one's place.
-            if (this.#disposed) throw new Error("the pane was replaced before it opened");
-            return this.#sessions.open(...args);
-          },
-        }
-      : this.#sessions;
+    const trial = this.#folderTrial;
+    const checkFolder =
+      trial || (this.#spec.kind === "local" && this.#spec.folder !== undefined)
+        ? undefined
+        : this.#checkRestoreFolder;
+    const sessions: Pick<SessionClient, "open"> =
+      gate || checkFolder
+        ? {
+            open: async (...args) => {
+              await gate;
+              // Gone while it waited: nothing is opened, so nothing is left
+              // to close for the pane that took this one's place.
+              if (!current()) throw new Error("the pane was replaced before it opened");
+              await checkFolder?.();
+              if (!current()) throw new Error("the pane was replaced before it opened");
+              return this.#sessions.open(...args);
+            },
+          }
+        : this.#sessions;
     this.#inflight = sessions
-      .open(this.spec, this.#sentSize, {
+      .open(trial?.spec ?? this.spec, this.#sentSize, {
         runtime: {
           attached: (info) => this.#attached(info),
           created: (info) => this.#created(info),
@@ -2179,6 +2240,12 @@ export class TerminalController {
           this.#settleOpened?.(undefined);
           return undefined;
         }
+        if (trial) {
+          this.#folderTrial = undefined;
+          this.#setSpec(trial.spec);
+          trial.confirmed();
+          this.#specChanged?.();
+        }
         this.#session = opened;
         void this.#drainClipboard(opened.id);
         this.#settleOpened?.(opened);
@@ -2211,6 +2278,9 @@ export class TerminalController {
           kind: "failed",
           message,
           code,
+          ...(error instanceof RestoreFolderError || code === "folder_unavailable"
+            ? { projectFolder: true }
+            : {}),
           ...(this.#afterLoss ? { afterLoss: true } : {}),
         });
         return undefined;

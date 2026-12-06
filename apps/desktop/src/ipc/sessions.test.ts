@@ -559,7 +559,11 @@ describe("promptChannel", () => {
 describe("tauriSessions", () => {
   it("passes the saved host and project ids when opening an SSH shell", async () => {
     commands.hostConnect.mockClear();
-    commands.hostOpenBegin.mockResolvedValueOnce(ok(23)).mockResolvedValueOnce(ok(24));
+    commands.hostOpenBegin
+      .mockResolvedValueOnce(ok(23))
+      .mockResolvedValueOnce(ok(24))
+      .mockResolvedValueOnce(ok(25))
+      .mockResolvedValueOnce(ok(26));
     const events = { onOutput: () => {}, onExit: () => {} };
     const size = { cols: 80, rows: 24 };
     const host: SessionSpec = {
@@ -573,9 +577,13 @@ describe("tauriSessions", () => {
     };
     await tauriSessions.open({ ...host, project: "api" }, size, events);
     await tauriSessions.open(host, size, events);
-    expect(commands.hostConnect.mock.calls.map((args) => args.slice(0, 5))).toEqual([
-      ["web", 23, null, size, "api"],
-      ["web", 24, null, size, null],
+    await tauriSessions.open({ ...host, project: "api", restoreProjectFolder: true }, size, events);
+    await tauriSessions.open({ ...host, project: "api", folder: "/fixed" }, size, events);
+    expect(commands.hostConnect.mock.calls.map((args) => args.slice(0, 6))).toEqual([
+      ["web", 23, null, size, "api", null],
+      ["web", 24, null, size, null, null],
+      ["web", 25, null, size, "api", { kind: "project" }],
+      ["web", 26, null, size, "api", { kind: "path", path: "/fixed" }],
     ]);
   });
 

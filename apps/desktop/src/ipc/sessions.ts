@@ -53,7 +53,7 @@ export type SessionSpec =
    * path of a shell `localShells` listed, for this session only; absent, the
    * default shell. It is not kept: a restored pane starts the default.
    */
-  | { kind: "local"; project: string; shell?: string }
+  | { kind: "local"; project: string; shell?: string; folder?: string }
   | { kind: "ssh"; target: SshTargetSpec }
   | {
       kind: "host";
@@ -62,6 +62,9 @@ export type SessionSpec =
       target: SshTargetSpec;
       plain?: boolean;
       project?: string;
+      folder?: string;
+      /** A restored project shell must actually enter its saved directory. */
+      restoreProjectFolder?: boolean;
     }
   /** A saved Telnet host: clear text, no host key, no prompts. */
   | { kind: "telnet"; hostId: string; label: string }
@@ -362,7 +365,13 @@ export const tauriSessions: SessionClient = {
     } else if (spec.kind === "runtime" || spec.kind === "runtime-new") {
       opening = openRuntime(spec, size, channels, events);
     } else if (spec.kind === "local") {
-      opening = commands.sessionOpen(spec.project, size, spec.shell ?? null, ...channels());
+      opening = commands.sessionOpen(
+        spec.project,
+        size,
+        spec.shell ?? null,
+        spec.folder ?? null,
+        ...channels(),
+      );
     } else if (spec.kind === "telnet") {
       opening = commands.telnetConnect(spec.hostId, size, ...channels());
     } else if (spec.kind === "serial") {
@@ -377,6 +386,11 @@ export const tauriSessions: SessionClient = {
           spec.plain ?? null,
           size,
           spec.project ?? null,
+          spec.folder !== undefined
+            ? { kind: "path", path: spec.folder }
+            : spec.restoreProjectFolder
+              ? { kind: "project" }
+              : null,
           ...channels(),
           prompts(),
         ),

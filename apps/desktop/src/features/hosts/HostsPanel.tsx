@@ -220,15 +220,6 @@ export function HostsPanel({
 
   // Every saved SSH host is followed, also one the search hides: a scan runs
   // after each connect whatever the tree shows. The store keeps the list in step.
-  const sshHosts = useMemo(
-    () => saved.filter((host) => host.protocol === "ssh").map((host) => host.id),
-    [saved],
-  );
-  useEffect(() => {
-    shell.inventory?.sync(sshHosts);
-  }, [shell, sshHosts]);
-  useEffect(() => () => shell.inventory?.dispose(), [shell]);
-
   const hosts = useMemo<HostNode[]>(() => {
     const needle = deferredQuery.trim().toLowerCase();
     const nodes = hostNodes({

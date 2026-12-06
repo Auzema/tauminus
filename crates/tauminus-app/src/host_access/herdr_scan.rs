@@ -32,6 +32,45 @@ const HELLO: &str =
 const LIST: &str =
     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"terminal.list\",\"params\":{\"all\":false}}\n";
 
+// The desktop writes its machine-owned spaces (including mod-only ones) to this Core document.
+const LAYOUT: &str =
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"doc.get\",\"params\":{\"name\":\"herdr-app\"}}\n";
+
+#[derive(Deserialize)]
+struct LayoutReply {
+    version: u64,
+    value: Layout,
+}
+#[derive(Deserialize)]
+struct Layout {
+    spaces: Vec<LayoutSpace>,
+}
+#[derive(Deserialize)]
+struct LayoutSpace {
+    id: String,
+}
+
+pub(super) async fn space_ids(
+    connection: &Arc<dyn SshConnection>,
+    slots: &OpenSlots,
+    sftp: &dyn SftpPort,
+    env: &SnapshotEnv,
+) -> Result<Vec<String>, ExecError> {
+    let (mut stream, hello) = open_core(connection, slots, sftp, env)
+        .await?
+        .ok_or_else(|| unavailable(STALE))?;
+    if !hello.supported() {
+        return Err(unavailable("unsupported Herdr core"));
+    }
+    hello.instance()?;
+    // A missing, unwritten, malformed or unsupported document cannot prove deletion.
+    let layout: LayoutReply = rpc(&mut stream.stream, 2, LAYOUT, MAX_LISTING).await?;
+    if layout.version == 0 || layout.value.spaces.iter().any(|s| s.id.trim().is_empty()) {
+        return Err(unavailable("unrecognized Herdr layout document"));
+    }
+    Ok(layout.value.spaces.into_iter().map(|s| s.id).collect())
+}
+
 pub(super) async fn scan_herdr(
     host: &HostId,
     connection: &Arc<dyn SshConnection>,
@@ -51,10 +90,34 @@ async fn scan(
     sftp: &dyn SftpPort,
     env: &SnapshotEnv,
 ) -> Result<HerdrScan, ExecError> {
+    let Some((mut stream, hello)) = open_core(connection, slots, sftp, env).await? else {
+        return Ok(HerdrScan::Absent);
+    };
+    if !hello.supported() {
+        return Ok(HerdrScan::NeedsUpdate {
+            version: hello.shown_version(),
+        });
+    }
+    let instance = hello.instance()?;
+    let listing: Listing = rpc(&mut stream.stream, 2, LIST, MAX_LISTING).await?;
+    let sessions = listing.sessions(host, &instance)?;
+    Ok(HerdrScan::Running {
+        version: hello.version,
+        sessions,
+    })
+}
+
+/// Open and identify the existing Core through the same owned socket for every read.
+async fn open_core(
+    connection: &Arc<dyn SshConnection>,
+    slots: &OpenSlots,
+    sftp: &dyn SftpPort,
+    env: &SnapshotEnv,
+) -> Result<Option<(ExecStream, Hello)>, ExecError> {
     let files = SftpFiles(sftp);
     let socket = socket_path(&files, env).await?;
     match endpoint_metadata(&files, &socket, env.uid).await? {
-        None => return Ok(HerdrScan::Absent),
+        None => return Ok(None),
         Some(entry) if owned_socket(&entry, env.uid) => {}
         Some(_) => {
             return Err(unavailable(
@@ -83,18 +146,7 @@ async fn scan(
         }
         reply => reply?,
     };
-    if !hello.supported() {
-        return Ok(HerdrScan::NeedsUpdate {
-            version: hello.shown_version(),
-        });
-    }
-    let instance = hello.instance()?;
-    let listing: Listing = rpc(&mut stream.stream, 2, LIST, MAX_LISTING).await?;
-    let sessions = listing.sessions(host, &instance)?;
-    Ok(HerdrScan::Running {
-        version: hello.version,
-        sessions,
-    })
+    Ok(Some((stream, hello)))
 }
 
 /// The socket an explicit Herdr action is pinned to with `HC_SOCKET`,

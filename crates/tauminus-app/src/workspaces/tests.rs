@@ -90,6 +90,7 @@ fn local() -> PaneTree {
 
 fn host(id: &str) -> PaneTree {
     PaneTree::Pane(PaneLaunch::Host {
+        folder: None,
         host: id.into(),
         transport: Transport::Ssh,
     })

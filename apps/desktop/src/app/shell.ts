@@ -7,7 +7,7 @@ import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/ke
 import type { MenuAnchor } from "@/design/Menu.tsx";
 import { loadKeymap } from "@/features/keymap/editing.ts";
 import { ringBell } from "@/features/terminal/bell.ts";
-import { TerminalController } from "@/features/terminal/controller.ts";
+import { RestoreFolderError, TerminalController } from "@/features/terminal/controller.ts";
 import type { RecordedCommand } from "@/features/terminal/recorder.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
 import type { ZmodemClient } from "@/ipc/zmodem.ts";
@@ -180,6 +180,7 @@ export interface ClosePrompt {
 }
 
 interface ShellState {
+  restorePath?: { project: ProjectView; pane: PaneId } | undefined;
   paletteOpen: boolean;
   paletteScope: PaletteScope;
   tabLauncher: TabLauncher | undefined;
@@ -627,7 +628,42 @@ export class AppShell {
             : undefined;
         // Set once the controller exists: triggers fire only after output.
         let created: TerminalController | undefined;
+        const restoredProject =
+          (spec?.kind === "host" || spec?.kind === "local") &&
+          (this.#openingSaved || spec.folder !== undefined)
+            ? spec.project
+            : undefined;
+        const chooseProjectFolder =
+          restoredProject && restoredProject !== HOME_PROJECT && options.projects
+            ? () => {
+                const project = this.projects
+                  .getSnapshot()
+                  .projects.find((p) => p.id === restoredProject);
+                if (project) this.#set({ ...this.#state, restorePath: { project, pane: paneId } });
+                else this.hosts.notify("The saved project is unavailable.");
+              }
+            : undefined;
         const controller = new TerminalController(options.sessions, {
+          restoredLocal: this.#openingSaved && spec?.kind === "local",
+          ...(chooseProjectFolder ? { chooseFolder: chooseProjectFolder } : {}),
+          ...((spec?.kind === "host" && (spec.folder !== undefined || spec.restoreProjectFolder)) ||
+          (spec?.kind === "local" && spec.folder !== undefined && !chooseProjectFolder)
+            ? {
+                changeSavedFolder: (folder: string) => this.#repairFolder(paneId, folder),
+              }
+            : {}),
+          ...(spec?.kind === "local" &&
+          spec.folder === undefined &&
+          restoredProject &&
+          restoredProject !== HOME_PROJECT &&
+          options.projects
+            ? {
+                checkRestoreFolder: async () => {
+                  const checked = await options.projects!.check(restoredProject);
+                  checkRestoredProblem(checked.problem);
+                },
+              }
+            : {}),
           suggestions: this.#suggestionsFor(paneId, spec),
           onCommandEnded: () => {
             const owner = this.workspace
@@ -749,7 +785,8 @@ export class AppShell {
         });
         // Not over Telnet: it reports running once TCP connects, and the text
         // would go to the device's login prompt.
-        if (spec?.kind === "host" || spec?.kind === "mosh")
+        // Restoring the layout must not replay a startup snippet that launches an agent.
+        if (!this.#openingSaved && (spec?.kind === "host" || spec?.kind === "mosh"))
           this.#startupOn(controller, spec.hostId);
         return controller;
       },
@@ -927,6 +964,93 @@ export class AppShell {
 
   /** Notes on their way to state.db; a read of the recents waits for them. */
   readonly #recentWrites = new Set<Promise<void>>();
+
+  /** Only tabs in the saved workspace can supply session identities for recovery. */
+  readonly #restoredProjects = new Map<
+    string,
+    { host: string | null; tmux: Map<string, { key: SessionKeyView; witness: number }> }
+  >();
+  readonly #dismissedSpaces = new Set<string>();
+
+  canCheckRestoredSpace(project: ProjectView): boolean {
+    if (
+      !this.inventory ||
+      !project.host ||
+      project.origin.kind !== "herdr" ||
+      this.#dismissedSpaces.has(project.id) ||
+      this.#restoredProjects.get(project.id)?.host !== project.host
+    )
+      return false;
+    const link = this.#state.hostLinks.get(project.host);
+    return !this.hostLinks || link?.kind === "idle" || link?.kind === "connected";
+  }
+
+  checkRestoredSpace(project: ProjectView): void {
+    if (project.host && this.canCheckRestoredSpace(project))
+      void this.inventory?.checkRestoredSpaces(project.host);
+  }
+
+  missingSpaceSessions(
+    project: ProjectView,
+  ): readonly { key: SessionKeyView; witness: number }[] | undefined {
+    if (!this.canCheckRestoredSpace(project) || !project.host || project.origin.kind !== "herdr")
+      return undefined;
+    const saved = this.#restoredProjects.get(project.id);
+    const space = project.origin.space;
+    const view = this.inventory?.inventoryForMissingSpace(project.host, space);
+    if (
+      !saved ||
+      !view ||
+      view.skipped !== 0 ||
+      view.sessions.some((s) => s.runtime === "herdr" && s.space === space)
+    )
+      return undefined;
+    if (!view.runtimes.some((r) => r.kind === "tmux" && r.state === "running")) return [];
+    return view.sessions.flatMap((session) => {
+      if (session.runtime !== "tmux" || session.witness === null) return [];
+      const kept = saved.tmux.get(JSON.stringify([session.instance, session.id]));
+      return kept?.witness === session.witness ? [kept] : [];
+    });
+  }
+
+  dismissMissingSpace(project: ProjectView): void {
+    this.#dismissedSpaces.add(project.id);
+    this.#set({ ...this.#state });
+  }
+
+  get canForgetRecent(): boolean {
+    return this.#recents !== undefined;
+  }
+
+  freshTerminalForMissingSpace(project: ProjectView): void {
+    if (this.missingSpaceSessions(project) && this.newTerminalIn(project).ok)
+      this.dismissMissingSpace(project);
+  }
+
+  reopenMissingSpaceTmux(project: ProjectView): void {
+    const sessions = this.missingSpaceSessions(project);
+    if (!project.host || !sessions?.length) return;
+    const placement: Placement = { host: project.host, project: project.id, kind: "terminal" };
+    let allOpened = true;
+    for (const { key, witness } of sessions) {
+      if (!this.attachRuntimeSession(project.host, key, witness, placement).ok) allOpened = false;
+    }
+    if (allOpened) this.dismissMissingSpace(project);
+  }
+
+  async forgetMissingSpace(project: ProjectView): Promise<void> {
+    if (!this.#recents || !this.missingSpaceSessions(project)) return;
+    try {
+      await Promise.allSettled(this.#recentWrites);
+      await this.#recents.forgetProject(project.id);
+      this.dismissMissingSpace(project);
+      await this.#readRecents();
+    } catch (error) {
+      this.hosts.notify(
+        `Could not remove ${project.name} from recent projects: ${messageOf(error)}`,
+      );
+    }
+  }
 
   readonly #layout: LayoutClient | undefined;
   /** The user changed the sidebar, so a load that finishes later keeps the change. */
@@ -2093,6 +2217,30 @@ export class AppShell {
   /** Start stays open while Restore session opens tabs and decides its outcome. */
   #keepStart = false;
 
+  #repairFolder(pane: PaneId, folder: string): string | undefined {
+    const terminal = this.workspace.terminal(pane);
+    return terminal?.retryInFolder(folder, () => {
+      this.workspace.confirmPaneFolder(
+        pane,
+        terminal.spec,
+        terminal.spec.kind === "local" ? folder : undefined,
+      );
+    });
+  }
+
+  finishRestorePath(confirmed = false): void {
+    const repair = this.#state.restorePath;
+    this.#set({ ...this.#state, restorePath: undefined });
+    if (!repair || !confirmed) return;
+    const saved = this.projects.getSnapshot().projects.find((p) => p.id === repair.project.id);
+    if (!saved?.path || saved.host !== repair.project.host) return;
+    const terminal = this.workspace.terminal(repair.pane);
+    const spec = terminal?.spec;
+    if ((spec?.kind === "local" || spec?.kind === "host") && spec.folder !== undefined) {
+      this.#repairFolder(repair.pane, saved.path);
+    } else terminal?.retryInProjectFolder();
+  }
+
   /**
    * Why the held workspace cannot open now, or undefined when it can. The
    * panes it needs are those of every tab that can fit a tab at all, and
@@ -2152,15 +2300,24 @@ export class AppShell {
     const hosts = this.hosts.getSnapshot().view.hosts;
     const missing = new Set(loaded?.missingHosts ?? []);
     const gone = new Set<string>();
-    const open = (launch: PaneLaunchSpec, placement: Placement): SessionSpec => {
+    this.#restoredProjects.clear();
+    this.#dismissedSpaces.clear();
+    const open = (
+      launch: PaneLaunchSpec,
+      placement: Placement,
+      tabFolder: string | null | undefined,
+    ): SessionSpec => {
       switch (launch.kind) {
         case "diff":
           return unavailablePane("Diff", "A diff opens in its own tab.", launch);
-        case "local":
+        case "local": {
+          const folder = launch.folder ?? (placement.host === null ? tabFolder : undefined);
           return {
             kind: "local",
+            ...(folder != null ? { folder } : {}),
             project: placement.host === null ? (placement.project ?? HOME_PROJECT) : HOME_PROJECT,
           };
+        }
         case "serial":
           return { kind: "serial", port: launch.port };
         case "unavailable":
@@ -2198,6 +2355,18 @@ export class AppShell {
             if (!readable) {
               return unavailablePane(host.label, "This session's key could not be read.", launch);
             }
+            if (
+              placement.host === launch.hostId &&
+              launch.witness !== null &&
+              launch.instance.startsWith("tmux:")
+            ) {
+              this.#restoredProjects
+                .get(placement.project)
+                ?.tmux.set(JSON.stringify([launch.instance, launch.runtimeId]), {
+                  key: { instance: launch.instance, runtimeId: launch.runtimeId },
+                  witness: launch.witness,
+                });
+            }
             return {
               kind: "runtime",
               hostId: host.id,
@@ -2215,6 +2384,8 @@ export class AppShell {
                 : {}),
             };
           }
+          const folder =
+            launch.folder ?? (placement.host === launch.hostId ? tabFolder : undefined);
           const spec =
             launch.transport === "plainSsh"
               ? (plainSshSpec(host) ?? "This host has no SSH target.")
@@ -2225,7 +2396,23 @@ export class AppShell {
             placement.host === spec.hostId &&
             placement.project !== null
           ) {
-            return { ...spec, project: placement.project };
+            return {
+              ...spec,
+              project: placement.project,
+              ...(folder == null && placement.project !== HOME_PROJECT
+                ? { restoreProjectFolder: true }
+                : {}),
+              ...(folder != null ? { folder } : {}),
+            };
+          }
+          if (folder != null) {
+            return spec.kind === "host"
+              ? { ...spec, folder }
+              : unavailablePane(
+                  host.label,
+                  "This transport cannot restore the saved working directory.",
+                  launch,
+                );
           }
           return spec;
         }
@@ -2242,6 +2429,9 @@ export class AppShell {
     this.#openingSaved = true;
     for (const tab of loaded?.workspace.tabs ?? []) {
       const placement: Placement = { host: tab.hostId, project: tab.projectId, kind: tab.kind };
+      if (!this.#restoredProjects.has(tab.projectId)) {
+        this.#restoredProjects.set(tab.projectId, { host: tab.hostId, tmux: new Map() });
+      }
       if (tab.kind === "diff") {
         if (tab.tree.kind !== "pane" || tab.tree.launch.kind !== "diff") {
           skipped++;
@@ -2279,12 +2469,13 @@ export class AppShell {
         if (tab.id === loaded?.workspace.activeTab) active = id;
         continue;
       }
-      const template = templateOf(tab.tree, (launch) => open(launch, placement));
+      const template = templateOf(tab.tree, (launch) => open(launch, placement, tab.folder));
       if (
         this.workspace.openTemplate(template, placement, {
           name: tab.title,
           restored: true,
           savedId: tab.id,
+          ...(tab.folder != null ? { folder: tab.folder } : {}),
         }).ok
       ) {
         const id = this.workspace.activeTab?.id;
@@ -3391,9 +3582,10 @@ export class AppShell {
   }
 
   #syncHostLinks(): void {
-    if (!this.hostLinks) return;
     const hosts = this.hosts.getSnapshot().view.hosts;
     const activeIds = new Set(hosts.filter((h) => h.protocol === "ssh").map((h) => h.id));
+    this.inventory?.sync([...activeIds]);
+    if (!this.hostLinks) return;
     for (const [id, unsub] of this.#linkUnsubs) {
       if (!activeIds.has(id)) {
         unsub();
@@ -3968,4 +4160,11 @@ function asksUser(terminal: TerminalController | undefined): boolean {
     terminal.getGuardRequest() !== undefined ||
     terminal.getStatus().kind === "failed"
   );
+}
+
+function checkRestoredProblem(problem: { kind: string; message: string } | null | undefined): void {
+  if (!problem) return;
+  if (["missing", "notADirectory", "unreadable"].includes(problem.kind))
+    throw new RestoreFolderError(problem.message);
+  throw new Error(problem.message);
 }

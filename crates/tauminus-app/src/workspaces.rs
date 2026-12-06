@@ -765,6 +765,7 @@ fn tree_of(
     Ok(match tree {
         LegacyTree::Pane(LegacyPane::Local) => PaneTree::Pane(PaneLaunch::Local { folder: None }),
         LegacyTree::Pane(LegacyPane::Host(host)) => PaneTree::Pane(PaneLaunch::Host {
+            folder: None,
             host: host.clone(),
             transport: Transport::Ssh,
         }),

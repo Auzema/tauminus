@@ -1800,6 +1800,17 @@ impl StateStore for SqliteStateStore {
         })
     }
 
+    fn forget_recent(&self, kind: String, item: String) -> BoxFuture<'_, Result<(), StateError>> {
+        early!(tauminus_app::state::check_recent_lookup(&kind, &item));
+        self.run_sized(len(&kind) + len(&item), move |conn| {
+            db(conn.execute(
+                "DELETE FROM recents WHERE kind = ?1 AND item = ?2",
+                params![kind, item],
+            ))?;
+            Ok(())
+        })
+    }
+
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>> {
         early!(check_lookup("key", &kind));
         // Recents are a hint, not a record: a row over its bound (written by

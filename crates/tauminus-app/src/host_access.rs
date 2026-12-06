@@ -250,6 +250,20 @@ impl std::fmt::Debug for PreflightLease {
     }
 }
 impl PreflightLease {
+    /// The saved layout in the connected Core. A remote desktop may have written it.
+    pub async fn herdr_space_ids(&self) -> Option<Vec<String>> {
+        if self.family != OsFamily::Posix || !self.connection.is_open() {
+            return None;
+        }
+        tokio::time::timeout(PROBE_TIMEOUT, async {
+            let (sftp, env) = snapshot_env(&self.channels, &self.connection).await?;
+            herdr_scan::space_ids(&self.connection, &self.channels.opens, sftp.as_ref(), &env).await
+        })
+        .await
+        .ok()?
+        .ok()
+    }
+
     async fn run_lease(
         &self,
         host: &HostRef,

@@ -741,6 +741,19 @@ impl StateStore for MemoryStateStore {
         })
     }
 
+    fn forget_recent(&self, kind: String, item: String) -> BoxFuture<'_, Result<(), StateError>> {
+        self.run(move |s| {
+            super::check_recent_lookup(&kind, &item)?;
+            if let Some(list) = s.recents.get_mut(&kind) {
+                list.retain(|row| row.item != item);
+                if list.is_empty() {
+                    s.recents.remove(&kind);
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn recents(&self, kind: String) -> BoxFuture<'_, Result<Vec<RecentRecord>, StateError>> {
         self.run(|s| {
             check_lookup("key", &kind)?;

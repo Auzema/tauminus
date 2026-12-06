@@ -160,6 +160,21 @@ impl server::Handler for TestServer {
             slot.commands.fetch_add(1, Ordering::Relaxed);
         }
         self.0.started.notify_one();
+        if command.starts_with(b"sh -c 'dir=") {
+            let command = std::str::from_utf8(command).unwrap();
+            session.data(channel, b"banner\0tm".as_slice())?;
+            let reply = if command.contains("/removed")
+                || command.contains(r"\0057\0162\0145\0155\0157\0166\0145\0144")
+            {
+                b"dir:1\0".as_slice()
+            } else {
+                b"dir:0\0prompt".as_slice()
+            };
+            session.data(channel, reply)?;
+            session.exit_status_request(channel, 0)?;
+            session.close(channel)?;
+            return Ok(());
+        }
         if command == b"wait" {
             return Ok(());
         }
@@ -290,6 +305,38 @@ fn fixture_target(port: u16) -> SshTarget {
         AuthOptions::default(),
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn folder_shells_use_their_own_authenticated_channel_without_sftp() {
+    use tauminus_app::ports::TerminalEvent;
+    let fixture = Arc::new(Fixture::default());
+    let connection = connected_fixture(Arc::clone(&fixture)).await;
+    for selected in [false, true] {
+        for path in ["/available", "/removed"] {
+            let options = SessionOptions {
+                folder: Some(HostPath::parse(tauminus_domain::OsFamily::Posix, path).unwrap()),
+                shell: selected.then(|| ("/bin/sh".into(), vec!["-l".into()])),
+                ..Default::default()
+            };
+            let answer = connection
+                .shell(TerminalSize::new(80, 24).unwrap(), &options)
+                .await;
+            if path == "/removed" {
+                assert!(matches!(answer, Err(ConnectError::FolderUnavailable(_))));
+            } else {
+                let mut stream = answer.unwrap();
+                let mut bytes = Vec::new();
+                while let Some(event) = stream.events.recv().await {
+                    if let TerminalEvent::Output(chunk) = event {
+                        bytes.extend(chunk);
+                    }
+                }
+                assert_eq!(bytes, b"bannerprompt");
+            }
+        }
+    }
+    assert_eq!(fixture.subsystems.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
