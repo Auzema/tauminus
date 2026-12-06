@@ -33,6 +33,7 @@
     "allow-runtime-detach",
     "allow-runtime-rename",
     "allow-runtime-end",
+    "allow-runtime-herdr-start",
     "allow-zmodem-listen",
     "allow-zmodem-receive",
     "allow-zmodem-choose",

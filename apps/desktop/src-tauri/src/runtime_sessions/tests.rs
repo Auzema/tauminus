@@ -11,7 +11,10 @@ fn a_witness_is_a_whole_number_of_seconds_below_two_to_the_53() {
     for ok in [0.0, -0.0, 1.0, 1_700_000_005.0, largest] {
         let witness = witness_of(ok).unwrap_or_else(|e| panic!("{ok}: {}", e.message));
         // What reaches the view reads back to the same number.
-        assert!((witness_f64(witness) - ok.abs()).abs() < f64::EPSILON, "{ok}");
+        assert!(
+            (witness_f64(witness) - ok.abs()).abs() < f64::EPSILON,
+            "{ok}"
+        );
     }
     for bad in [
         -1.0,
@@ -159,7 +162,10 @@ fn what_the_host_proved_after_a_failed_attach_picks_the_code_and_so_the_action()
     use tauminus_app::ports::ConnectError;
     // Evidence: New session is offered for these codes.
     for (error, code) in [
-        (TmuxError::Changed(Change::NotRunning), ErrorCode::SessionGone),
+        (
+            TmuxError::Changed(Change::NotRunning),
+            ErrorCode::SessionGone,
+        ),
         (TmuxError::Changed(Change::Gone), ErrorCode::SessionGone),
         (
             TmuxError::Changed(Change::InstanceChanged),
@@ -194,7 +200,118 @@ fn what_the_host_proved_after_a_failed_attach_picks_the_code_and_so_the_action()
 fn a_creation_token_is_32_lowercase_hex_digits() {
     let good = "0123456789abcdef0123456789abcdef";
     assert_eq!(creation_token(good).unwrap(), good);
-    for bad in ["", "abc", &good.to_uppercase(), &format!("{good}0"), "g123456789abcdef0123456789abcdef", "é123456789abcdef0123456789abcde"] {
-        assert_eq!(creation_token(bad).unwrap_err().code, ErrorCode::InvalidArgument, "{bad:?}");
+    for bad in [
+        "",
+        "abc",
+        &good.to_uppercase(),
+        &format!("{good}0"),
+        "g123456789abcdef0123456789abcdef",
+        "é123456789abcdef0123456789abcde",
+    ] {
+        assert_eq!(
+            creation_token(bad).unwrap_err().code,
+            ErrorCode::InvalidArgument,
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn an_attach_takes_a_tmux_key_or_a_herdr_terminal_address() {
+    let host = HostId::parse("web").unwrap();
+    let tmux = attach_key_of(&host, &view("tmux:4242:1700000000", "$3")).unwrap();
+    assert_eq!(tmux.instance.kind(), tauminus_domain::RuntimeKind::Tmux);
+    let herdr = attach_key_of(&host, &view("herdr:core1", "t7")).unwrap();
+    assert_eq!(herdr.instance.kind(), tauminus_domain::RuntimeKind::Herdr);
+    assert_eq!(view_of(&herdr).runtime_id, "t7");
+    // Herdr's 20th terminal and on carry consonants (herdr-core `terminals.rs`).
+    for address in ["t1b", "t65jk"] {
+        let herdr = attach_key_of(&host, &view("herdr:core1", address)).unwrap();
+        assert_eq!(view_of(&herdr).runtime_id, address);
+    }
+    for (instance, id) in [
+        ("herdr:core1", "$3"),
+        ("herdr:core1", "t0"),
+        ("herdr:core1", "t1a"),
+        ("herdr:core1", "t1l"),
+        ("herdr:core1", "t1B"),
+        ("herdr:core1", "t"),
+        ("herdr:core1", "t7 x"),
+        ("herdr:", "t7"),
+        ("tmux:4242:1700000000", "t7"),
+    ] {
+        assert_eq!(
+            attach_key_of(&host, &view(instance, id)).unwrap_err().code,
+            ErrorCode::InvalidArgument,
+            "{instance} {id}"
+        );
+    }
+    // Rename and End stay tmux-only.
+    assert!(key_of(&host, &view("herdr:core1", "t7")).is_err());
+}
+
+#[test]
+fn each_herdr_failure_has_the_code_the_view_acts_on_and_says_what_happened() {
+    let cases: Vec<(HerdrError, ErrorCode, &str)> = vec![
+        (HerdrError::AlreadyOpen, ErrorCode::AlreadyExists, "open"),
+        (
+            HerdrError::NotInstalled,
+            ErrorCode::Unsupported,
+            "not installed",
+        ),
+        (
+            HerdrError::NeedsUpdate("0.1.20".into()),
+            ErrorCode::Unsupported,
+            "0.1.20 needs an update",
+        ),
+        (
+            HerdrError::CheckFailed("The host did not answer within 15 s.".into()),
+            ErrorCode::CheckFailed,
+            "did not answer",
+        ),
+        (
+            HerdrError::AttachFailed {
+                step: 2,
+                cause: "no terminal t7".into(),
+            },
+            ErrorCode::CheckFailed,
+            "Attach failed at step 2: no terminal t7",
+        ),
+        (
+            HerdrError::Changed(HerdrChange::Reset),
+            ErrorCode::SessionChanged,
+            "reset",
+        ),
+        (
+            HerdrError::Changed(HerdrChange::WitnessChanged),
+            ErrorCode::SessionChanged,
+            "Another Herdr terminal",
+        ),
+        (
+            HerdrError::Changed(HerdrChange::Gone),
+            ErrorCode::SessionGone,
+            "ended",
+        ),
+        (
+            HerdrError::Changed(HerdrChange::Finished),
+            ErrorCode::SessionGone,
+            "finished",
+        ),
+        (
+            HerdrError::Restarted,
+            ErrorCode::SessionChanged,
+            "restarted while attaching. Nothing is attached",
+        ),
+        (
+            HerdrError::Reset,
+            ErrorCode::SessionChanged,
+            "reset while attaching",
+        ),
+    ];
+    for (error, code, words) in cases {
+        let text = format!("{error:?}");
+        let error = CommandError::from(error);
+        assert_eq!(error.code, code, "{text}");
+        assert!(error.message.contains(words), "{text}: {}", error.message);
     }
 }

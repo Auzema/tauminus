@@ -281,7 +281,7 @@ describe("opening a saved host", () => {
   it("returns the session of a tmux client on a PTY and attaches no pane", async () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(20));
     commands.runtimeAttach.mockResolvedValueOnce(
-      ok({ path: "pty", key: KEY, witness: 1700000005, session: 61 }),
+      ok({ path: "pty", key: KEY, witness: 1700000005, session: 61, herdr: null }),
     );
     const { opened, tmux } = savedOpen(TMUX);
     await expect(opened).resolves.toMatchObject({ id: 61 });
@@ -289,10 +289,31 @@ describe("opening a saved host", () => {
     expect(commands.runtimePaneAttach).not.toHaveBeenCalled();
   });
 
+  it("passes on the name and space a Herdr attach verified", async () => {
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(23));
+    commands.runtimeAttach.mockResolvedValueOnce(
+      ok({
+        path: "pty",
+        key: KEY,
+        witness: 1700000005,
+        session: 64,
+        herdr: { session: "train", space: null },
+      }),
+    );
+    const { opened, tmux } = savedOpen(TMUX);
+    await opened;
+    expect(tmux.attached).toHaveBeenCalledWith({
+      path: "pty",
+      key: KEY,
+      witness: 1700000005,
+      herdr: { session: "train" },
+    });
+  });
+
   it("sends the key and witness to an attach and a ticket of the runtime kind", async () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(21));
     commands.runtimeAttach.mockResolvedValueOnce(
-      ok({ path: "pty", key: KEY, witness: 1700000005, session: 62 }),
+      ok({ path: "pty", key: KEY, witness: 1700000005, session: 62, herdr: null }),
     );
     await savedOpen(TMUX).opened;
     expect(commands.hostOpenBegin).toHaveBeenCalledWith("db", "runtime");
@@ -310,7 +331,7 @@ describe("opening a saved host", () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(22));
     commands.runtimeCreate.mockResolvedValueOnce({
       status: "ok",
-      data: { path: "pty", key: KEY, witness: 1700000006, session: 63 },
+      data: { path: "pty", key: KEY, witness: 1700000006, session: 63, herdr: null },
     });
     const { opened } = savedOpen({
       kind: "runtime-new",

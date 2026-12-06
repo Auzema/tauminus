@@ -37,6 +37,8 @@ struct Fixture {
     hold_open: bool,
     never_reply: bool,
     open_delay: Duration,
+    /// Whether the server runs an SFTP subsystem.
+    sftp: bool,
 }
 
 impl Default for Fixture {
@@ -50,6 +52,7 @@ impl Default for Fixture {
             hold_open: false,
             never_reply: false,
             open_delay: Duration::ZERO,
+            sftp: false,
         }
     }
 }
@@ -91,6 +94,22 @@ impl server::Handler for TestServer {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         self.0.closed.notify_one();
         ready(Ok(()))
+    }
+
+    /// Without SFTP, as an OpenSSH without a `Subsystem sftp` line, the
+    /// server refuses the request. With it, it accepts and says nothing
+    /// more here: no SFTP server answers the handshake.
+    fn subsystem_request(
+        &mut self,
+        channel: ChannelId,
+        _: &str,
+        session: &mut server::Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        ready(if self.0.sftp {
+            session.channel_success(channel)
+        } else {
+            session.channel_failure(channel)
+        })
     }
 
     async fn exec_request(
@@ -227,6 +246,54 @@ async fn connected_fixture(fixture: Arc<Fixture>) -> Arc<Connection> {
         .connect(&target, Arc::new(TrustTestHost), Arc::default(), false)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn a_server_without_sftp_refuses_the_subsystem_at_once_and_exec_still_works() {
+    use tauminus_app::ports::{SshConnection, TerminalEvent};
+    let fixture = Arc::new(Fixture::default());
+    let connection = connected_fixture(Arc::clone(&fixture)).await;
+    for _ in 0..3 {
+        // The refusal is read before any handshake, well within a caller's
+        // deadline, so the caller can fall back to exec.
+        let opened = timeout(Duration::from_secs(5), connection.open_sftp())
+            .await
+            .expect("the refusal arrives at once");
+        let Err(error) = opened else {
+            panic!("no SFTP session on a server without the subsystem");
+        };
+        assert!(
+            error.to_string().contains("refused the SFTP subsystem"),
+            "{error}"
+        );
+        // The refused channel was closed, and the server saw it: its
+        // session slot is free again.
+        timeout(Duration::from_secs(1), fixture.closed.notified())
+            .await
+            .expect("the server saw the refused channel closed");
+    }
+    let mut stream = connection.open_stdout_control("pager").await.unwrap();
+    assert!(matches!(
+        stream.events.recv().await,
+        Some(TerminalEvent::Output(_))
+    ));
+}
+
+#[tokio::test]
+async fn an_accepted_subsystem_goes_on_to_the_sftp_handshake() {
+    use tauminus_app::ports::SshConnection;
+    let connection = connected_fixture(Arc::new(Fixture {
+        sftp: true,
+        ..Fixture::default()
+    }))
+    .await;
+    // Past the answer, the client waits for the server's SFTP version.
+    assert!(
+        timeout(Duration::from_millis(300), connection.open_sftp())
+            .await
+            .is_err(),
+        "an accepted subsystem is not refused"
+    );
 }
 
 #[tokio::test]

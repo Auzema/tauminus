@@ -9,6 +9,7 @@ import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import { ConnectFailure } from "./ConnectFailure.tsx";
 import type { CompletionState, TerminalController, TerminalStatus } from "./controller.ts";
 import { GuardQuestion } from "./GuardQuestion.tsx";
+import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
 import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
 
@@ -86,7 +87,13 @@ export function TerminalView({
         </output>
       )}
       {status.kind === "failed" &&
-        (controller.spec.kind === "unavailable" && controller.openFresh ? (
+        (status.waiting === true ? (
+          <HerdrWaiting
+            host={controller.defaultTitle}
+            onRescan={() => controller.rescanHerdr()}
+            onStartCore={controller.startHerdr}
+          />
+        ) : controller.spec.kind === "unavailable" && controller.openFresh ? (
           <div className="flex items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs">
             <output className="min-w-0 flex-1">{status.message}</output>
             <button type="button" className="btn btn-ghost btn-xs" onClick={controller.openFresh}>
@@ -100,6 +107,10 @@ export function TerminalView({
             message={status.message}
             docked={runtime || status.afterLoss === true}
             {...(runtime && controller.newSession ? { onNewSession: controller.newSession } : {})}
+            {...(controller.spec.kind === "runtime" &&
+            controller.spec.key.instance.startsWith("herdr:")
+              ? { herdr: true }
+              : {})}
             onRetry={() => controller.retry()}
             {...(controller.rescan ? { onRescan: controller.rescan } : {})}
             {...(onUnlockVault ? { onUnlockVault } : {})}

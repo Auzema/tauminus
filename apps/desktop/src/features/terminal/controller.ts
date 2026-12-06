@@ -161,6 +161,11 @@ export type TerminalStatus =
       code: ErrorCode | undefined;
       /** The screen holds the lost session's work. */
       afterLoss?: boolean;
+      /**
+       * A Herdr session waiting for the person: nothing was attached and no
+       * Herdr command ran. Rescan or Start core is theirs to choose.
+       */
+      waiting?: true;
     };
 
 const CANCEL: AnswerSpec = { kind: "cancel" };
@@ -181,6 +186,27 @@ type Listener = () => void;
 function creationToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** A session of a Herdr core, which attaches only after the person's Rescan. */
+function isHerdr(spec: SessionSpec): boolean {
+  return spec.kind === "runtime" && spec.key.instance.startsWith("herdr:");
+}
+
+/** The session name and space of a Herdr terminal, as a scan read them. */
+export interface HerdrOrigin {
+  readonly session: string;
+  readonly space?: string;
+}
+
+/** `spec` marked with `origin`: its session and its space, or none. */
+function withOrigin<T extends { session?: string; space?: string }>(
+  spec: T,
+  origin: HerdrOrigin,
+): T {
+  const next = { ...spec, session: origin.session };
+  delete next.space;
+  return origin.space === undefined ? next : { ...next, space: origin.space };
 }
 
 /** A link on which a session can attach: SSH is up, with or without the host state. */
@@ -211,10 +237,13 @@ export class TerminalController {
   readonly newSession: (() => void) | undefined;
   /** Reads the host's sessions again: what an unconfirmed request did. */
   readonly rescan: (() => void) | undefined;
+  /** Start core on the host of a waiting Herdr session (ADR 0044). */
+  readonly startHerdr: (() => Promise<void>) | undefined;
   readonly #reattach: (() => void) | undefined;
   readonly #retryByKey: (() => boolean) | undefined;
   readonly #mayReattach: (() => boolean) | undefined;
   readonly #specChanged: (() => void) | undefined;
+  readonly #specListeners = new Set<Listener>();
   /** Settles once this terminal's session is closed; at once when it had none. */
   closed: Promise<void> = Promise.resolve();
   #openGate: Promise<unknown> | undefined;
@@ -405,6 +434,10 @@ export class TerminalController {
       /** Starts a new session in this pane's place, offered once its session is gone. */
       newSession?: () => void;
       rescan?: () => void;
+      /** Runs Start core on the host of this pane's Herdr session, asking SSH questions through `ask`. */
+      startHerdr?: (
+        ask: (prompt: PromptKind, withdrawn?: AbortSignal) => Promise<AnswerSpec>,
+      ) => Promise<void>;
       /**
        * For a pane of a session that is attached by its key: the app
        * reattaches the tab when the link returns. Used by panes that
@@ -457,6 +490,10 @@ export class TerminalController {
     this.#runtime = options.runtime;
     this.newSession = options.newSession;
     this.rescan = options.rescan;
+    const startHerdr = options.startHerdr;
+    this.startHerdr = startHerdr
+      ? () => startHerdr((prompt, withdrawn) => this.#ask(prompt, withdrawn))
+      : undefined;
     this.#reattach = options.reattach;
     this.#retryByKey = options.retryByKey;
     this.#mayReattach = options.mayReattach;
@@ -754,8 +791,24 @@ export class TerminalController {
     }
     // The screen is the user's work: it stays, as after any lost connection.
     this.#afterLoss = true;
+    // A Herdr session runs no Herdr command by itself: it waits.
+    if (isHerdr(spec)) this.#setSpec({ ...spec, waiting: true });
     this.#setStatus({ kind: "starting" });
     this.#open();
+  }
+
+  /**
+   * The person's Rescan of a waiting Herdr session: the backend reads the
+   * core with the Herdr command, checks this key against it, and attaches.
+   * The pane said beforehand that the command starts a stopped core.
+   * `origin` is what the tree row the person attached from says of it.
+   */
+  rescanHerdr(origin?: HerdrOrigin): void {
+    const spec = this.#spec;
+    if (this.#status.kind !== "failed" || this.#status.waiting !== true) return;
+    if (spec.kind !== "runtime") return;
+    this.#setSpec({ ...(origin ? withOrigin(spec, origin) : spec), waiting: false });
+    this.retry();
   }
 
   #linkFailed(error: unknown): void {
@@ -780,6 +833,20 @@ export class TerminalController {
   /** What this terminal opens: the spec it was made with, or the key of the session it made. */
   get spec(): SessionSpec {
     return this.#spec;
+  }
+
+  /** For `useSyncExternalStore`: changes when {@link spec} does, as when an attach names its session. */
+  subscribeSpec = (listener: Listener): (() => void) => {
+    this.#specListeners.add(listener);
+    return () => {
+      this.#specListeners.delete(listener);
+    };
+  };
+
+  /** Replaces what this terminal opens, and tells the views that show it. */
+  #setSpec(spec: SessionSpec): void {
+    this.#spec = spec;
+    for (const listener of this.#specListeners) listener();
   }
 
   /** Waits for the open reply, or yields so the pane can show its SSH prompt. */
@@ -807,15 +874,22 @@ export class TerminalController {
     this.#controlPane = info.path === "control";
     const spec = this.#spec;
     if (spec.kind === "runtime-new") {
-      this.#spec = {
+      this.#setSpec({
         kind: "runtime",
         hostId: spec.hostId,
         label: spec.label,
         key: info.key,
         witness: info.witness,
         ...(spec.project === undefined ? {} : { project: spec.project }),
-      };
+      });
       this.#specChanged?.();
+    } else if (spec.kind === "runtime" && isHerdr(spec) && info.path === "pty" && info.herdr) {
+      // The names come from the record the attach's check verified.
+      const { session, space } = info.herdr;
+      if (spec.session !== session || spec.space !== space) {
+        this.#setSpec(withOrigin(spec, info.herdr));
+        this.#specChanged?.();
+      }
     }
     this.#runtime?.attached(info);
   }
@@ -828,14 +902,14 @@ export class TerminalController {
     if (this.#disposed) return;
     const spec = this.#spec;
     if (spec.kind !== "runtime-new") return;
-    this.#spec = {
+    this.#setSpec({
       kind: "runtime",
       hostId: spec.hostId,
       label: spec.label,
       key: info.key,
       witness: info.witness,
       ...(spec.project === undefined ? {} : { project: spec.project }),
-    };
+    });
     this.#specChanged?.();
   }
 
@@ -2005,9 +2079,21 @@ export class TerminalController {
       this.#setStatus({ kind: "exited", code: null });
       return;
     }
+    // A Herdr session waits for the person: any Herdr command may start a
+    // stopped core, so none runs until they choose (ADR 0044).
+    if (this.#spec.kind === "runtime" && this.#spec.waiting === true) {
+      this.#setStatus({
+        kind: "failed",
+        code: undefined,
+        message: `Waiting for you. Rescan or start the Herdr core on ${this.#spec.label}.`,
+        waiting: true,
+        ...(this.#afterLoss ? { afterLoss: true } : {}),
+      });
+      return;
+    }
     // A create keeps one token for all its tries.
     if (this.#spec.kind === "runtime-new" && this.#spec.token === undefined) {
-      this.#spec = { ...this.#spec, token: creationToken() };
+      this.#setSpec({ ...this.#spec, token: creationToken() });
     }
     const abort = new AbortController();
     this.#openingAbort = abort;

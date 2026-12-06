@@ -50,6 +50,9 @@ function shell(
   return made;
 }
 
+/** The Herdr commands the fake host was sent, in order. */
+const herdr = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("herdr"));
+
 async function settle(): Promise<void> {
   // Saves go out once per task.
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -463,6 +466,89 @@ describe("AppShell workspaces", () => {
         },
       ],
     });
+  });
+
+  it("restores a Herdr tab waiting for the person: no Herdr command runs until Rescan", async () => {
+    fakeRuntimeControls.reset();
+    const hosts = fakeHosts();
+    await hosts.saveHost({ label: "work", address: "reconnect.test" });
+    const store = fakeWorkspace();
+    const first = shell(hosts, fakeSessions, fakeRuntimeClient);
+    await first.restoreWorkspace(store);
+    await render(<Root shell={first} />);
+    const { id } = first.hosts.getSnapshot().view.hosts[0]!;
+    const witness = 1_700_000_000_123;
+    fakeRuntimeControls.herdr(id, [{ id: "t1", name: "train", witness }]);
+    const key = { instance: "herdr:core", runtimeId: "t1" };
+    first.attachRuntimeSession(id, key, witness, undefined, { session: "train", space: "s1" });
+    await vi.waitFor(() => expect(herdr()).toEqual(["herdr attach t1"]));
+    await settle();
+    expect(store.saved!.tabs.at(-1)!.tree).toMatchObject({
+      kind: "pane",
+      launch: { kind: "session", hostId: id, ...key, witness },
+    });
+    first.dispose();
+
+    // The app starts again: every Herdr command can start a stopped core, so
+    // the tab says so and waits.
+    const fresh = shell(hosts, fakeSessions, fakeRuntimeClient);
+    await fresh.restoreWorkspace(store);
+    const screen = await render(<Root shell={fresh} />);
+    await expect
+      .element(screen.getByText("Waiting for you. Rescan or start the Herdr core on work."))
+      .toBeVisible();
+    const pane = fresh.workspace.activeTab!.focused;
+    expect(fresh.workspace.terminal(pane)?.getStatus()).toMatchObject({
+      kind: "failed",
+      waiting: true,
+    });
+    expect(herdr()).toEqual(["herdr attach t1"]);
+
+    await screen.getByRole("button", { name: "Start core" }).click();
+    await expect
+      .element(screen.getByText("The Herdr core runs on work. Rescan to attach."))
+      .toBeVisible();
+    expect(herdr()).toEqual(["herdr attach t1", `herdr-start ${id}`]);
+
+    await screen.getByRole("button", { name: "Rescan" }).click();
+    await vi.waitFor(() =>
+      expect(fresh.workspace.terminal(pane)?.getStatus().kind).toBe("running"),
+    );
+    expect(herdr()).toEqual(["herdr attach t1", `herdr-start ${id}`, "herdr attach t1"]);
+  });
+
+  it("attaches a waiting Herdr tab again when its terminal is attached from the tree", async () => {
+    fakeRuntimeControls.reset();
+    const hosts = fakeHosts();
+    await hosts.saveHost({ label: "work", address: "reconnect.test" });
+    const store = fakeWorkspace();
+    const first = shell(hosts, fakeSessions, fakeRuntimeClient);
+    await first.restoreWorkspace(store);
+    await render(<Root shell={first} />);
+    const { id } = first.hosts.getSnapshot().view.hosts[0]!;
+    const witness = 1_700_000_000_123;
+    fakeRuntimeControls.herdr(id, [{ id: "t1", name: "train", witness }]);
+    const key = { instance: "herdr:core", runtimeId: "t1" };
+    first.attachRuntimeSession(id, key, witness);
+    await vi.waitFor(() => expect(fakeRuntimeControls.commands()).toContain("herdr attach t1"));
+    await settle();
+    first.dispose();
+
+    const fresh = shell(hosts, fakeSessions, fakeRuntimeClient);
+    await fresh.restoreWorkspace(store);
+    await render(<Root shell={fresh} />);
+    const pane = fresh.workspace.activeTab!.focused;
+    await vi.waitFor(() =>
+      expect(fresh.workspace.terminal(pane)?.getStatus()).toMatchObject({ waiting: true }),
+    );
+    const before = fresh.workspace.getSnapshot().tabs.length;
+    // The person chose this terminal: its waiting tab attaches, no second tab.
+    expect(fresh.attachRuntimeSession(id, key, witness).ok).toBe(true);
+    await vi.waitFor(() =>
+      expect(fresh.workspace.terminal(pane)?.getStatus().kind).toBe("running"),
+    );
+    expect(fresh.workspace.getSnapshot().tabs).toHaveLength(before);
+    expect(fakeRuntimeControls.commands().filter((c) => c === "herdr attach t1")).toHaveLength(2);
   });
 
   it("restores a session pane by attaching its key and never creates", async () => {

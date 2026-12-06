@@ -17,6 +17,11 @@ interface ConnectFailureProps {
   onReview?: (retry: () => void) => void;
   /** Reads the host's sessions again, to see what an unconfirmed request did. */
   onRescan?: () => void;
+  /**
+   * The session is a Herdr one: its check ran the Herdr command, which starts
+   * a stopped core, and a new session in its place is a tmux one.
+   */
+  herdr?: boolean;
 }
 
 /** Why an SSH connect failed, and what to do next. */
@@ -30,6 +35,7 @@ export function ConnectFailure({
   onUnlockVault,
   onReview,
   onRescan,
+  herdr = false,
 }: ConnectFailureProps) {
   const danger = code === "host_key_changed" || code === "host_key_revoked";
   // A session that is gone cannot be attached by trying again.
@@ -52,7 +58,7 @@ export function ConnectFailure({
         }`}
       >
         <h2 className="mb-2 font-semibold">{heading(code, target)}</h2>
-        <p className="mb-2 opacity-80">{advice(code)}</p>
+        <p className="mb-2 opacity-80">{(herdr && herdrAdvice(code)) || advice(code)}</p>
         <p className="mb-4 font-mono text-xs break-words opacity-70">{message}</p>
         {code === "vault_locked" && onUnlockVault && (
           <button
@@ -80,7 +86,7 @@ export function ConnectFailure({
         )}
         {gone && onNewSession && (
           <button type="button" onClick={onNewSession} className="btn btn-primary">
-            New session
+            {herdr ? "New tmux session" : "New session"}
           </button>
         )}
       </div>
@@ -116,6 +122,25 @@ function heading(code: ErrorCode | undefined, target: string): string {
       return `Not confirmed on ${target}`;
     default:
       return `Could not connect to ${target}`;
+  }
+}
+
+/**
+ * What a failed Herdr attach says in place of `advice`: its check ran the
+ * Herdr command, which may have started a stopped core (ADR 0044), and a new
+ * session is a tmux one. None for the failures of the connection itself.
+ */
+function herdrAdvice(code: ErrorCode | undefined): string | undefined {
+  const started =
+    "The Herdr command starts a stopped Herdr core, so the check may have started one.";
+  switch (code) {
+    case "check_failed":
+      return `The tab stays here with what it showed. Nothing was attached. ${started} Retry runs it again.`;
+    case "session_changed":
+    case "session_gone":
+      return `The tab stays here. Nothing was attached. ${started} A new tmux session is yours to start.`;
+    default:
+      return undefined;
   }
 }
 
