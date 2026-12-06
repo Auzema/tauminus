@@ -648,7 +648,11 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
                     .reserve_dial(&host)
                     .await
                     .map_err(SshOpenError::from)?;
-                let login = login(&hosts, &vault, &gate, &id).await?;
+                let mut login = login(&hosts, &vault, &gate, &id).await?;
+                login.target.session.shell = app
+                    .state::<crate::preflight::PreflightState>()
+                    .saved_shell(&login)
+                    .await;
                 let access = ssh_hosts(&app)?;
                 let sink = ChannelSink {
                     output: on_output,
