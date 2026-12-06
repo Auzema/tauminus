@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { filePagerCommand } from "./file-pager.ts";
+import { agentsClient, type AgentsClient } from "@/ipc/index.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
@@ -413,6 +414,7 @@ export class AppShell {
   readonly #sessions: SessionClient;
   readonly #recents: RecentsClient | undefined;
   readonly preflight: PreflightClient | undefined;
+  readonly agents: () => Promise<AgentsClient>;
   readonly dependencies: HostDependenciesClient | undefined;
   readonly installs: InstallClient | undefined;
   readonly platform: Platform;
@@ -420,6 +422,7 @@ export class AppShell {
   #state: ShellState;
 
   constructor(options: {
+    agents?: () => Promise<AgentsClient>;
     preflight?: PreflightClient | undefined;
     dependencies?: HostDependenciesClient | undefined;
     installs?: InstallClient | undefined;
@@ -473,6 +476,7 @@ export class AppShell {
     this.#sessions = options.sessions;
     this.#recents = options.recents;
     this.preflight = options.preflight;
+    this.agents = options.agents ?? agentsClient;
     this.dependencies = options.dependencies;
     this.installs = options.installs;
     this.hosts = new HostsStore(options.hosts);
