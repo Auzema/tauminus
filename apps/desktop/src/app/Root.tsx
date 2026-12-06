@@ -379,6 +379,7 @@ export function Root({
                                       : (hostSnapshot.view.hosts.find(
                                           (h) => h.id === diffProject.host,
                                         )?.label ?? "Saved host"),
+                                  hostId: diffProject.host,
                                   scope: {
                                     host: diffProject.host,
                                     root: diffProject.path,

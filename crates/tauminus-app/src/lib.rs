@@ -67,7 +67,9 @@ pub use git_changes::{
     CachedGitStatus, CommitResult, GitChanges, GitError, ProjectScopeFence, ScopeFenceGuard,
 };
 pub use host_access::{BookLogins, HostLoginError, LoginSource, Routed, SshHosts};
-pub use hosts::{Duplicated, HostBook, HostBookError, IMPORT_GROUP, ImportReport, Reading};
+pub use hosts::{
+    Duplicated, HostBook, HostBookError, IMPORT_GROUP, ImportReport, PolicyMarks, Reading,
+};
 pub use local::{LocalShells, UnknownShell};
 pub use mosh::{MoshOpenError, MoshSessions};
 pub use preview::{
@@ -76,8 +78,8 @@ pub use preview::{
     Previews,
 };
 pub use project_files::{
-    CreateKind, FsEntry, MetadataReason, ProjectFiles, ProjectFilesError, ProjectListing,
-    ProjectScope, RangeOutcome, ReadOutcome, WriteOptions, WriteOutcome,
+    Baseline, CreateKind, Expected, FsEntry, MetadataReason, ProjectFiles, ProjectFilesError,
+    ProjectListing, ProjectScope, RangeOutcome, ReadOutcome, SaveGate, WriteOptions, WriteOutcome,
 };
 pub use projects::{
     AddedProject, BROWSE_LIMIT, Browse, BrowsedFolder, ForgeLookup, GitInfo, PathRefusal,

@@ -669,8 +669,10 @@ export async function inspectorClient(): Promise<InspectorClient> {
     list: (project, path) => files.list(project, path),
     read: (project, path) => files.read(project, path),
     readRange: (project, path, offset, length) => files.readRange(project, path, offset, length),
-    // The fake keeps text as UTF-8 and ignores the encoding and line endings.
-    write: (project, _scope, path, text) => files.write(project, path, text),
+    // The fake keeps text as UTF-8 and ignores the encoding and line endings,
+    // and it has no host policy: an automatic save runs as a manual one.
+    write: (project, _scope, path, text, options) =>
+      files.save(project, path, text, options.expected),
     status: async (project) => {
       const { sharedFakeGit } = await import("./fake-git.ts");
       const snapshot = await sharedFakeGit().status(project, "manual");

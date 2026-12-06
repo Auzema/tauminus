@@ -795,8 +795,12 @@ export const commands = {
 	 *  is refused before any I/O, as for a read or a mutation. The text and its
 	 *  metadata arrive as `fs_write`'s do: a raw body and the
 	 *  `x-tauminus-fs-write` header.
+	 * 
+	 *  With `expected`, the file is compared with it before staging and again
+	 *  before the rename (ADR 0041). Without it the save never replaces a file:
+	 *  Save as. An automatic save also passes the host's policy twice.
 	 */
-	inspectorWrite: (request: TAURI_REQUEST) => typedError<FsWriteView, CommandError>(__TAURI_INVOKE("inspector_write", { request })),
+	inspectorWrite: (request: TAURI_REQUEST) => typedError<InspectorSaveView, CommandError>(__TAURI_INVOKE("inspector_write", { request })),
 	inspectorRead: (projectId: string, scope: InspectorReadScope, path: string, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("inspector_read", { projectId, scope, path, onData })),
 	inspectorReadRange: (projectId: string, scope: InspectorReadScope, path: string, range: InspectorRange, onData: Channel<ArrayBuffer>) => typedError<FsRangeView, CommandError>(__TAURI_INVOKE("inspector_read_range", { projectId, scope, path, range, onData })),
 	/**
@@ -924,6 +928,16 @@ export type AnswerSpec = { kind: "trustHostKey"; remember: boolean } | { kind: "
 export type ApplyModeSpec = "now" | "apply" | "newSessions" | "reconnect" | "restart";
 
 export type AuthMethodSpec = "agent" | "publicKey" | "keyboardInteractive" | "password";
+
+/**
+ *  A file's identity as a save compares it: size, modification time (seconds
+ *  since the epoch) and the SHA-256 of its bytes.
+ */
+export type BaselineView = {
+	size: number | null,
+	modified: number | null,
+	sha256: string,
+};
 
 export type BookmarkSpec = {
 	atMs: number | null,
@@ -1194,6 +1208,8 @@ export type ErrorCode = "invalid_argument" | "not_found" |
  *  still running.
  */
 "not_allowed" | 
+/**  An automatic editor write was refused by policy before it could replace the file. */
+"auto_save_refused" | 
 /**
  *  Another device changed this saved host: the view shows what a
  *  connect to it now does, and the user accepts it first.
@@ -1889,6 +1905,24 @@ export type InspectorReadScope = {
 	root: string,
 	context: string,
 };
+
+/**
+ *  How a save from the editor ended. A conflict and a missing file are
+ *  answers the editor offers choices for, not failures of the command.
+ */
+export type InspectorSaveView = 
+/**
+ *  The host confirmed the write: the new baseline is the entry's size and
+ *  time with this hash.
+ */
+{ kind: "saved"; entry: FsEntryView; sha256: string; bytesWritten: number | null } | 
+/**
+ *  The file changed since the baseline: what it holds now, which
+ *  Overwrite may approve.
+ */
+{ kind: "conflict"; observed: BaselineView } | 
+/**  The file is gone: Recreate or Save as. */
+{ kind: "gone" };
 
 /**
  *  The Inspector of this device. `width` is in whole CSS px; the backend

@@ -842,6 +842,58 @@ async fn revision(book: &HostBook, id: &HostId) -> u64 {
 }
 
 #[tokio::test]
+async fn the_policy_marks_follow_each_published_revision_without_awaiting() {
+    let (_store, book) = book().await;
+    let marks = book.policy_marks();
+    let absent = HostId::parse("absent").unwrap();
+    assert_eq!(marks.revision(&absent), None);
+    let (id, group) = guarded_host(&book).await;
+    let mark = |id: &HostId| marks.revision(id).map(PolicyRevision::get);
+    // The handle taken before the host was saved sees it.
+    assert_eq!(mark(&id), Some(1));
+    // An edit that leaves the policy as it was moves nothing.
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.address = HostName::parse("db2.example.com").unwrap();
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    assert_eq!(mark(&id), Some(1));
+    // The host's own guard, then its group's, then the prod tag.
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.settings.guard = deny(&["reboot*"]);
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    assert_eq!(mark(&id), Some(2));
+    book.edit(|inventory| {
+        let mut team = inventory.group(&group).unwrap().clone();
+        team.settings.guard = deny(&["halt"]);
+        inventory.put_group(team)
+    })
+    .await
+    .unwrap();
+    assert_eq!(mark(&id), Some(3));
+    book.edit(|inventory| {
+        let mut host = inventory.host(&id).unwrap().clone();
+        host.set_tags(vec![tauminus_domain::Tag::parse("prod").unwrap()])?;
+        inventory.put_host(host)
+    })
+    .await
+    .unwrap();
+    assert_eq!(mark(&id), Some(4));
+    assert_eq!(
+        book.policy_revision(&id).await.unwrap().get(),
+        4,
+        "the marks and the list agree"
+    );
+    assert_eq!(marks.revision(&absent), None);
+}
+
+#[tokio::test]
 async fn guard_edits_move_the_policy_revision_and_other_edits_do_not() {
     let (store, book) = book().await;
     let (id, group) = guarded_host(&book).await;

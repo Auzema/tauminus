@@ -2346,7 +2346,17 @@ pub enum FsError {
     },
     #[error("{0}")]
     Io(String),
+    /// The save's last check, made by the stage as it was about to rename,
+    /// refused: the reason the host no longer allows it. The stage has
+    /// removed its file and replaced nothing.
+    #[error("{0}")]
+    NotAdmitted(String),
 }
+
+/// The last check of an automatic save: the stage asks it right before it
+/// sends the rename, with nothing awaited between. `Err` carries the reason
+/// the host no longer allows the save.
+pub type Admission = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 /// Destination metadata used to select the staged file's permissions.
 #[derive(Debug, Clone, Copy)]
@@ -2446,6 +2456,17 @@ pub trait ProjectStage: Send + Sync + 'static {
         self: Box<Self>,
         to: &str,
         expected: PublishTarget,
+    ) -> BoxFuture<'static, Result<(), FsError>> {
+        self.publish_replace_if(to, expected, None)
+    }
+    /// [`Self::publish_replace`], asking `admit` after every other check and
+    /// right before the rename is sent. A refusal removes the staged file and
+    /// fails with [`FsError::NotAdmitted`].
+    fn publish_replace_if(
+        self: Box<Self>,
+        to: &str,
+        expected: PublishTarget,
+        admit: Option<Admission>,
     ) -> BoxFuture<'static, Result<(), FsError>>;
     /// Publish only if the destination is absent.
     fn publish_no_replace(self: Box<Self>, to: &str) -> BoxFuture<'static, Result<(), FsError>>;
