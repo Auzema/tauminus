@@ -171,6 +171,8 @@ describe("FilesView cleanup warning", () => {
       </div>,
     );
     const rows = screen.getByRole("list", { name: "Transfers" });
+    // Cancelling before the first byte leaves no part file to clean up.
+    await expect.poll(async () => (await client.transfers())[0]?.done ?? 0).toBeGreaterThan(0);
     await screen.getByRole("button", { name: "Pause app.log" }).click();
     await expect.poll(() => rows.element().textContent).toContain("Paused");
     await screen.getByRole("button", { name: "Cancel app.log" }).click();
