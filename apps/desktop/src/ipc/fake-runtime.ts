@@ -9,6 +9,8 @@
 // again draws what it showed before; and every command is recorded, so a test
 // can assert that nothing but an explicit create ever creates.
 
+import { readSeed, type FakeSession, type FakeWindow } from "./fake-seed.ts";
+export type { FakeSession, FakeWindow } from "./fake-seed.ts";
 import type { MigrationNoticeClient } from "./migration-notice.ts";
 import { fakeHostAddress } from "./fake-hosts.ts";
 import { FAKE_SESSIONS, OUTSIDE, registerFakeRuntimeInventory } from "./fake-inventory.ts";
@@ -27,26 +29,8 @@ import {
 } from "./sessions.ts";
 import type { CommandError, SessionInventoryView } from "./bindings.ts";
 
-export interface FakeWindow {
-  index: number;
-  name: string;
-  panes: number;
-  /** The pane the window shows, when another client replaced the first one. */
-  pane?: number;
-  startDir?: string | null;
-  currentDir?: string | null;
-}
-
 /** The pane a window shows now: its first, or the one that replaced it. */
 const paneOf = (w: FakeWindow): number => w.pane ?? w.index + 1;
-
-export interface FakeSession {
-  id: string;
-  name: string;
-  witness: number;
-  attached?: number;
-  windows: FakeWindow[];
-}
 
 interface HostState {
   instance: string;
@@ -160,12 +144,13 @@ function seeded(): FakeSession[] {
 function host(id: string): HostState {
   let state = hosts.get(id);
   if (!state) {
+    const seed = readSeed()?.runtimes?.[id];
     state = {
-      instance: "tmux:4242:1700000000",
+      instance: seed?.instance ?? "tmux:4242:1700000000",
       running: true,
       nextId: 10,
       clock: 1_700_000_200,
-      sessions: seeded(),
+      sessions: seed ? structuredClone(seed.sessions) : seeded(),
       transcripts: new Map(),
       tokens: new Map(),
     };
@@ -479,7 +464,7 @@ export const fakeRuntimeControls = {
           startDir: w.startDir === undefined ? "/home/me" : w.startDir,
           currentDir: w.currentDir === undefined ? "/home/me" : w.currentDir,
         })),
-        placement: OUTSIDE,
+        placement: s.placement ?? OUTSIDE,
         space: null,
         metadataUnavailable: false,
         paneDirectories: s.windows

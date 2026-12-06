@@ -644,7 +644,9 @@ export async function sessionInventoryClient(): Promise<SessionInventoryClient> 
 export async function lifecycleClient(): Promise<LifecycleClient> {
   if (import.meta.env.MODE === "e2e") {
     const { FakeLifecycle } = await import("./fake-lifecycle.ts");
-    return new FakeLifecycle();
+    const lifecycle = new FakeLifecycle();
+    globalThis.tauminusFakeLifecycle = lifecycle;
+    return lifecycle;
   }
   return (await import("./lifecycle.ts")).tauriLifecycle;
 }
