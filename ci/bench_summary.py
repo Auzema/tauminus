@@ -75,6 +75,8 @@ def main(directory, system=None):
     if idle:
         summary["idle"] = {"appMiB": mib(idle[1]), "webMiB": mib(idle[2]), "totalMiB": mib(total(idle))}
     failures = summary["failures"]
+    if "spinnerMode" in report and report["spinnerMode"] != "animated":
+        failures.append(f"{SPINNER}: measured {report['spinnerMode']}, requires an animated spinner")
     names = [s["name"] for s in report["scenarios"]]
     if names != SCENARIOS:
         failures.append(f"Scenario order or coverage: expected {SCENARIOS}, measured {names}")
@@ -140,8 +142,6 @@ def main(directory, system=None):
         f"- Cold start, exec to first shell output: {summary['coldStartMs']} ms",
         f"- Pane grid: {summary['grid']['cols']} x {summary['grid']['rows']}",
     ]
-    if summary["spinnerMode"]:
-        lines.append(f"- Busy spinner beside the terminal: {summary['spinnerMode']}")
     if "idle" in summary:
         idle = summary["idle"]
         lines.append(
@@ -156,8 +156,12 @@ def main(directory, system=None):
         latency = entry["latencyMs"]
         web = entry.get("webMiB")
         memory = f"{web['before']} / {web['peak']} / {web['after']} MiB" if web else "n/a"
+        name = entry["name"]
+        if name == SPINNER:
+            mode = summary["spinnerMode"] or "presentation unrecorded"
+            name = f"{name} ({mode})"
         lines.append(
-            f"| {entry['name']} | {'yes' if entry['completed'] else 'no'} | {entry['seconds']} s | {entry['fps']} "
+            f"| {name} | {'yes' if entry['completed'] else 'no'} | {entry['seconds']} s | {entry['fps']} "
             f"| {entry['droppedPercent']}% | {ms(latency['p50'])} / {ms(latency['p95'])} / {ms(latency.get('p99'))} / {ms(latency['max'])} ms (n={latency['n']}) "
             f"| {memory} | {entry.get('webSettleBandMiB', 'n/a')} MiB |"
         )

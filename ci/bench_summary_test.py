@@ -28,10 +28,11 @@ class BudgetGate(unittest.TestCase):
             })
             self.samples.extend([[start, 1024, 100_000], [start + 30_000, 1024, 100_000]])
 
-    def run_gate(self, system="Linux"):
+    def run_gate(self, system="Linux", **report_fields):
         (self.out / "report.json").write_text(json.dumps({
             "userAgent": "bench-fixture", "firstOutputAt": 10, "idleUntil": 100_000,
             "grid": {"cols": 80, "rows": 24}, "scenarios": self.scenarios,
+            **report_fields,
         }))
         (self.out / "samples.csv").write_text("".join(
             f"{at},{app},{web}\n" for at, app, web in self.samples
@@ -59,6 +60,18 @@ class BudgetGate(unittest.TestCase):
         self.assertEqual(code, 1)
         for item in ("text 500 MiB in one pane: 5.", "busy spinner: input latency p99 50", "round 3: webview RSS changed"):
             self.assertIn(item, text)
+
+    def test_only_animated_presentation_satisfies_spinner_coverage(self):
+        code, text = self.run_gate(spinnerMode="static (reduced motion)")
+        self.assertEqual(code, 1)
+        self.assertIn("requires an animated spinner", text)
+        self.assertIn("busy spinner (static (reduced motion)) | yes", text)
+        code, text = self.run_gate(spinnerMode="animated")
+        self.assertEqual(code, 0)
+        self.assertIn("busy spinner (animated) | yes", text)
+        code, text = self.run_gate()
+        self.assertEqual(code, 0)
+        self.assertIn("busy spinner (presentation unrecorded) | yes", text)
 
     def test_idle_measurement_is_platform_specific(self):
         self.scenarios[1]["droppedShare"] = 0.0001
