@@ -469,6 +469,7 @@ async fn a_held_setting_waits_across_restart_and_accepts_only_the_value_reviewed
     assert_eq!(pending.len(), 1);
     let id = &pending[0].id;
     b.remote.resolve(id.clone(), true).await.unwrap();
+    let b = restarted(b, &root, "b");
     let b_data = sync_projects(&b.remote, b_data).await.data;
     assert_eq!(b_data.settings, data.settings);
     assert!(b.remote.history().await.unwrap().conflicts.is_empty());
@@ -482,9 +483,10 @@ async fn a_held_reset_keeps_its_effective_value_and_review_across_restart() {
     use tauminus_store::JsonSettingsStore;
 
     let (a, b, root) = pair("held-reset-replay").await;
-    let double = Setting::Text("double".into());
     let mut initial = SettingsDoc::default();
-    initial.app.insert("files.open".into(), double.clone());
+    initial
+        .app
+        .insert("files.open".into(), Setting::Text("double".into()));
     let data = SyncData {
         settings: Some(initial.clone()),
         ..SyncData::default()
@@ -508,7 +510,9 @@ async fn a_held_reset_keeps_its_effective_value_and_review_across_restart() {
     let b = restarted(b, &root, "b");
     right.settings = Some(JsonSettingsStore::new(path).load().await.unwrap());
     let right = sync_projects(&b.remote, right).await.data;
-    initial.app.extend(saved.app.clone());
+    initial
+        .app
+        .insert("files.wrap".into(), Setting::Bool(false));
     assert_eq!(right.settings.as_ref(), Some(&initial));
     let replay = b.remote.history().await.unwrap().conflicts;
     assert_eq!(replay.len(), 1);

@@ -144,6 +144,23 @@ pub(super) fn merge(
 ) -> Result<(MergedDocument, Vec<String>), String> {
     let registry = Registry::builtin();
     let mut effective = flat(local, &registry);
+    let mut pending = Vec::new();
+    for choice in state.choices.iter().filter(|c| c.held) {
+        let current =
+            choice.current(&state.settings) || staged.is_some_and(|doc| choice.current(doc));
+        if current {
+            pending.push(choice);
+        }
+        // A saved copy of a pending candidate still needs its local review.
+        if (current || choice.use_remote != Some(true))
+            && saved_value(local, choice).as_ref() == Some(&choice.remote)
+        {
+            effective
+                .entry(choice.record.clone())
+                .or_default()
+                .insert(choice.field.clone(), choice.local.clone());
+        }
+    }
     let mut current = effective.clone();
     for key in state
         .settings
@@ -165,20 +182,9 @@ pub(super) fn merge(
             }
         }
     }
-    // A staged wire candidate can survive a restart before its local review.
-    for choice in state.choices.iter().filter(|c| c.held) {
-        let Some(saved) = saved_value(local, choice) else {
-            continue;
-        };
-        let pending =
-            choice.current(&state.settings) || staged.is_some_and(|doc| choice.current(doc));
-        if saved == choice.remote && (pending || choice.use_remote.is_none()) {
-            effective
-                .entry(choice.record.clone())
-                .or_default()
-                .insert(choice.field.clone(), choice.local.clone());
-        }
-        if pending && (saved == choice.local || saved == choice.remote) {
+    // Keeping the earlier value during review is not an edit to publish.
+    for choice in pending {
+        if field_value(&effective, &choice.record, &choice.field) == &choice.local {
             current
                 .entry(choice.record.clone())
                 .or_default()
