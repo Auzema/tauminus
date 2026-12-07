@@ -773,7 +773,10 @@ describe("HostsPanel", () => {
     });
     await projects.add({ host: "peer", path: "/srv/notes", name: "notes" });
     known = [];
-    const { app } = await setup({ list: projects.list, remove: projects.remove });
+    const { app } = await setup({
+      list: () => projects.list(),
+      remove: (id) => projects.remove(id),
+    });
     const base = fakeSync();
     const status = await base.status();
     const store = new SyncStore({
