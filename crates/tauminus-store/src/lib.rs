@@ -16,6 +16,7 @@
 //! processes cannot both pass the check and each replace the file.
 
 mod format;
+pub mod guard_records;
 pub mod history;
 mod history_backend;
 pub mod install_runs;

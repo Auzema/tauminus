@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauminus_app::ports::{BoxFuture, FsError};
+use tauminus_app::ports::{BoxFuture, FsError, HostAction, Transport};
 use tauminus_domain::{HostPath, OsFamily};
 use tokio::sync::Mutex;
 
@@ -13,7 +13,7 @@ use super::cannot_replace;
 use crate::connection::{Connection, ExecCapture};
 
 pub(super) const REMOTE_OS_COMMAND: &str = r#"sh -c 'printf "%s\n" "__TAUMINUS_OS_BEGIN__"; PATH=/usr/bin:/bin uname -s; rc=$?; printf "%s\n" "__TAUMINUS_OS_END__"; exit "$rc"'"#;
-const ACL_SCRIPT: &str = include_str!("stage_acl.py");
+pub(super) const ACL_SCRIPT: &str = include_str!("stage_acl.py");
 
 pub(crate) trait StageExec: Send + Sync {
     fn exec<'a>(&'a self, command: &'a str) -> BoxFuture<'a, Result<ExecCapture, String>>;
@@ -95,6 +95,70 @@ impl StagePrivacy {
         .to_owned())
     }
 
+    /// What [`Self::check_parent`] and the stage's nonce check run for a stage
+    /// at `path` with `mode`, said before it runs: the actions before the file
+    /// is created, and the ones after it is created and before its bytes are
+    /// written. The commands are built by the code that builds the real ones,
+    /// with the script and the hex arguments named instead of spelled out.
+    /// Runs nothing. O(length of `path`).
+    pub(super) fn disclosed(
+        &self,
+        path: &str,
+        mode: Option<u32>,
+        nonce_len: usize,
+    ) -> (Vec<HostAction>, Vec<HostAction>) {
+        // With no exec the check refuses the stage before anything is sent.
+        if self.exec.is_none() {
+            return (Vec::new(), Vec::new());
+        }
+        // A lock held now is a lookup in flight: said as not known yet.
+        let cached = self.cached_os.try_lock().ok().and_then(|os| *os);
+        let mut before = Vec::new();
+        if cached.is_none() {
+            before.push(HostAction::new(Transport::Exec, REMOTE_OS_COMMAND));
+        }
+        let (os, when) = match cached {
+            Some(os) if os.checks_acl(mode) => (os.arg(), None),
+            Some(_) => return (before, Vec::new()),
+            None if mode.is_some_and(|mode| mode & 0o077 != 0) => ("<linux or darwin>", None),
+            None => (RemoteOs::Darwin.arg(), Some("only on a macOS host")),
+        };
+        let parent = match path.rsplit_once('/') {
+            Some(("", _)) => "/",
+            Some((parent, _)) => parent,
+            None => path,
+        };
+        let script = "<stage_acl.py as hex>";
+        let only = |action: HostAction| match when {
+            Some(when) => action.when(when),
+            None => action,
+        };
+        before.push(only(HostAction::new(
+            Transport::Exec,
+            acl_words(script, os, &format!("<{parent} as hex>"), None),
+        )));
+        let after = vec![
+            only(HostAction::new(
+                Transport::Sftp,
+                format!("write {nonce_len} random bytes to {path}"),
+            )),
+            only(HostAction::new(
+                Transport::Exec,
+                acl_words(
+                    script,
+                    os,
+                    &format!("<{path} as hex>"),
+                    Some("<the random bytes as hex>"),
+                ),
+            )),
+            only(HostAction::new(
+                Transport::Sftp,
+                format!("truncate {path} to 0 bytes"),
+            )),
+        ];
+        (before, after)
+    }
+
     pub(super) async fn check_parent(
         &self,
         path: &str,
@@ -171,19 +235,30 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 }
 
 pub(super) fn acl_command(os: RemoteOs, path: &str, nonce: Option<&[u8]>) -> String {
-    let path = hex(path.as_bytes());
+    let nonce = nonce.map(hex);
+    acl_words(
+        &hex(ACL_SCRIPT.as_bytes()),
+        os.arg(),
+        &hex(path.as_bytes()),
+        nonce.as_deref(),
+    )
+}
+
+/// The ACL check's command from its words: the script and the path as hex,
+/// and the nonce as hex for a check of the stage itself.
+fn acl_words(script: &str, os: &str, path: &str, nonce: Option<&str>) -> String {
     if let Some(nonce) = nonce {
-        python_command(ACL_SCRIPT, &[os.arg(), "stage", &path, &hex(nonce)])
+        python_command(script, &[os, "stage", path, nonce])
     } else {
-        python_command(ACL_SCRIPT, &[os.arg(), "parent", &path])
+        python_command(script, &[os, "parent", path])
     }
 }
 
-fn python_command(script: &str, args: &[&str]) -> String {
+fn python_command(script_hex: &str, args: &[&str]) -> String {
     // The outer shell sees a fixed POSIX script and arguments restricted to plain ASCII.
     format!(
         r#"sh -c 'PATH=/usr/bin:/bin; export PATH; exec python3 -I -c "import sys;exec(bytes.fromhex(sys.argv.pop(1)))" "$@"' sh {} {}"#,
-        hex(script.as_bytes()),
+        script_hex,
         args.join(" ")
     )
 }

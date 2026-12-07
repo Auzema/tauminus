@@ -1222,6 +1222,7 @@ async fn pinned_ssh_exec_preserves_exit_and_rechecks_with_other_exec_slots_occup
             connection: Arc::clone(&conn) as Arc<dyn SshConnection>,
             channels: channels.clone(),
             pending: Mutex::default(),
+            admission: None,
         };
         let mut request = ExecRequest::new(vec!["stage".into()]);
         request.pins.push(PathPin::Absent {
