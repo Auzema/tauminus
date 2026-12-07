@@ -653,6 +653,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
           total: 1,
           resets: 0,
           ended: null,
+          transportConnected: true,
           phase: "active",
           spaces: [],
           failure: null,
@@ -670,6 +671,7 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
           total: 0,
           resets: 0,
           ended: "address already in use",
+          transportConnected: false,
           phase: "failed",
           spaces: [],
           failure: {

@@ -122,6 +122,7 @@
     "allow-serial-open",
     "allow-host-save",
     "allow-host-set-favourite",
+    "allow-host-edit-forward",
     "allow-host-test",
     "allow-host-login",
     "allow-host-duplicate",
