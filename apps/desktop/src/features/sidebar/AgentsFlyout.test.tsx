@@ -390,6 +390,29 @@ describe("opening a row from the Agents flyout", () => {
     expect(held.scans).toHaveLength(1);
   });
 
+  it("shows a row's menu button at rest, before any hover or focus", async () => {
+    const { app, agents } = await setup({ hostProject: false });
+    agents.trackHooks(null);
+    const key = await agents.start(startRequest);
+    agents.report(key, { activity: "working" });
+    await show(app);
+    await userEvent.click(agentsButton().element());
+    const fly = flyout();
+    await expect.element(fly).toBeVisible();
+    // Focus starts on the row: it leaves, so neither focus nor the pointer,
+    // which stays on the rail button, is on the row.
+    expect(matchMedia("(pointer: fine)").matches).toBe(true);
+    const button = fly.getByRole("button", { name: /^Actions for/ });
+    const row = button.element().closest("li")!;
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    expect(row.contains(document.activeElement)).toBe(false);
+    expect(row.matches(":hover")).toBe(false);
+    for (let el: Element | null = button.element(); el && el !== row; el = el.parentElement) {
+      expect(getComputedStyle(el).opacity).toBe("1");
+    }
+    await expect.element(button).toBeVisible();
+  });
+
   it("runs a row's menu without closing the flyout", async () => {
     const { app, agents } = await setup({ hostProject: false });
     agents.trackHooks(null);

@@ -168,13 +168,13 @@ function StatusIcon({ row }: { row: AgentRowView }) {
   );
 }
 
-/** Buttons at a row's end: shown on hover, on focus, with a menu open and on a coarse pointer. */
+/**
+ * Buttons at a row's end. They show at rest on every pointer (D18): a row a
+ * person scans shows its menu button before any hover or focus.
+ */
 function RowActions({ children }: { children: React.ReactNode }) {
   return (
-    <span
-      data-row-actions
-      className="ml-auto flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100"
-    >
+    <span data-row-actions className="ml-auto flex shrink-0 items-center">
       {children}
     </span>
   );

@@ -792,6 +792,34 @@ describe("the row menu", () => {
       .toBe(app.runtimeTabs.openTab(host.id, { instance, runtimeId: id })?.id);
   });
 
+  it("shows each row's menu button at rest, before any hover or focus", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const a = await agents.start(startRequest);
+    const b = await agents.start(startRequest);
+    agents.report(a, { activity: "working" });
+    agents.report(b, { activity: "idle", result: "completed", unseen: false });
+    await show(app);
+    // A fine pointer, as on a desktop: nothing makes the button show but itself.
+    expect(matchMedia("(pointer: fine)").matches).toBe(true);
+    const buttons = region().getByRole("button", { name: /^Actions for/ });
+    await waitFor(() => expect(buttons.elements()).toHaveLength(2));
+    for (const button of buttons.elements()) {
+      const row = button.closest("li")!;
+      expect(row.matches(":hover")).toBe(false);
+      expect(row.contains(document.activeElement)).toBe(false);
+      expect(button.getAttribute("aria-expanded")).not.toBe("true");
+      // Neither the button nor what holds it is transparent or hidden.
+      for (let el: Element | null = button; el && el !== row; el = el.parentElement) {
+        const style = getComputedStyle(el);
+        expect(style.opacity).toBe("1");
+        expect(style.visibility).toBe("visible");
+      }
+      // oxlint-disable-next-line no-await-in-loop -- each row is checked in turn
+      await expect.element(button).toBeVisible();
+    }
+  });
+
   it("opens the menu from the visible button by keyboard", async () => {
     const { app, agents } = await setup();
     agents.trackHooks(null);
