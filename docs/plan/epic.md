@@ -693,7 +693,7 @@ Check result: 435 requirement IDs in requirements.md, 0 in-scope IDs without an 
 
 ### Requirements deferred on purpose
 
-Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks each of these one by one, with its spec text.
+Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 deferred requirements in 18 groups. Check a requirement there when its owning epic opens an implementation issue, and link that issue. Moving a requirement into this EPIC requires an owner decision recorded in #233.
 
 | Requirement | Reason | Where it goes |
 |---|---|---|
@@ -714,7 +714,13 @@ Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks each of 
 | 22.2-R2 | Needs a process on the host. Default runtime and rule overrides are host-scope settings on the device here. | Daemon, relay and phone apps |
 | 23-R7 (voice, device file picker), 23-R8, 23-R9, 23-R10 | Need the native apps. | Daemon, relay and phone apps |
 | 27-R9 | Tauminus stores and copies no agent token in this EPIC, so the rule holds by absence. | Worktrees and the task loop |
-| 28, 29, 30, 31-R2 to 31-R11 | Later epics. | section 5 |
+| 28-R1 to 28-R5 | Structured chat and its diff-note delivery need the second agent view. | Chat view and browser |
+| 29-R1 | Forge issues, worktrees and pull requests share the task review flow. | Worktrees and the task loop |
+| 29-R2 to 29-R7 | Event- and schedule-driven runs need the automation service and its authority checks. | Hub, teams and automations |
+| 30-R1 to 30-R4, 31-R5 | On-demand and managed VMs need a provisioner, quotas and cleanup. | Cloud machines and the hosted offering |
+| 31-R2, 31-R8 to 31-R10 | The relay, device pairing, wake-up push and signed phone approvals ship together. | Daemon, relay and phone apps |
+| 31-R3, 31-R4 | The Hub handles team access and unattended webhook intake. | Hub, teams and automations |
+| 31-R6, 31-R7, 31-R11 | Hosted and self-hosted services share the encryption, data-disclosure and interoperability requirements. | Cloud machines and the hosted offering, together with the relay and Hub epics |
 
 ### Requirements satisfied without a later epic
 
