@@ -1,19 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The spool of denials made without a broker (ADR 0045). The check appends
-//! a record for each denial no `call` record holds; the broker drains them
-//! to the desktop and removes what the desktop acknowledged.
+//! The host spool of ADR 0045. The check appends denials whose recording
+//! was unconfirmed and receipts for authorized allows it received. The
+//! broker replays both and removes what the desktop acknowledged.
 //!
-//! A record holds the epoch, a sequence number, the agent key, the time, the
-//! reason code and the SHA-256 of the command: never the command, its
+//! A record holds the epoch, a sequence number, the available request, session
+//! and agent keys, the time, reason and SHA-256 of the command: never the command, its
 //! working directory or a pattern (G4). Every reader and writer takes
 //! `flock(2)` on the `.lock` file first. Each operation reads the data file
-//! once and writes it at most once, O(F) for F ≤ 4096 records of under 256
-//! bytes, so at most about 1 MiB.
+//! once and writes it at most once, O(F) for F ≤ 4096 records of at most
+//! 320 bytes including the newline (1.25 MiB altogether).
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -34,13 +34,40 @@ pub(crate) const FRAME_RECORDS: usize = 1024;
 /// dropped rather than read.
 const MAX_FILE: u64 = 4 << 20;
 
-/// One denial. One-letter names keep a record under 256 bytes.
+pub(crate) const ALLOW_RELEASED: &str = "allow-released";
+pub(crate) const ALLOW_RECEIVED: &str = "allow-received";
+
+/// Storage barriers and the corresponding bounded socket handoffs run under
+/// one spool lock, so another broker cannot consume a half-transitioned row.
+pub(crate) struct ReceiptHandoff<'a> {
+    pub(crate) persist:
+        &'a mut dyn FnMut(crate::wire::ReceiptStage, &mut fs::File, u64) -> io::Result<()>,
+    pub(crate) confirm: &'a mut dyn FnMut(crate::wire::ReceiptStage) -> bool,
+}
+
+pub(crate) fn persist_stage(
+    stage: crate::wire::ReceiptStage,
+    file: &mut fs::File,
+    marker: u64,
+) -> io::Result<()> {
+    if stage == crate::wire::ReceiptStage::Release {
+        file.seek(SeekFrom::Start(marker))?;
+        file.write_all(b"?")?;
+    }
+    file.sync_data()
+}
+
+/// One hook delivery receipt or digest-only denial. Older spools omit the request and session keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     /// The epoch of the counter that numbered it.
     pub(crate) e: Key,
     pub(crate) n: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) q: Option<Key>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) s: Option<Key>,
     /// The agent key, `null` when the request had none.
     pub(crate) a: Option<Key>,
     /// Host time in milliseconds since 1970.
@@ -54,7 +81,11 @@ impl Record {
     fn valid(&self) -> bool {
         (1..=MAX_NUMBER).contains(&self.n)
             && self.t <= MAX_NUMBER
-            && Reason::from_id(&self.r).is_some()
+            && (Reason::from_id(&self.r).is_some()
+                || (matches!(self.r.as_str(), ALLOW_RECEIVED | ALLOW_RELEASED)
+                    && self.q.is_some()
+                    && self.a.is_some()
+                    && self.d.is_none()))
             && self.d.as_ref().is_none_or(|d| {
                 d.len() == 64
                     && d.bytes()
@@ -67,10 +98,20 @@ impl Record {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Counter {
+    /// Fast path for appends. A partial append, rewrite or legacy counter
+    /// falls back to counting the actual lines under the same lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contents: Option<FileSize>,
     epoch: Key,
     next: u64,
     low: u64,
     dropped: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct FileSize {
+    bytes: u64,
+    records: usize,
 }
 
 impl Counter {
@@ -81,6 +122,7 @@ impl Counter {
             next: 1,
             low: 1,
             dropped: 0,
+            contents: None,
         })
     }
 
@@ -166,17 +208,172 @@ impl Spool {
     pub(crate) fn append(
         &self,
         agent: Option<&Key>,
+        session: Option<&Key>,
+        request: Option<&Key>,
         reason: Reason,
         command: Option<&str>,
         deadline: Instant,
     ) -> io::Result<()> {
+        self.append_record(
+            agent,
+            session,
+            request,
+            reason.id(),
+            command,
+            deadline,
+            None,
+        )
+        .map(drop)
+    }
+
+    /// Write an ineligible candidate. The socket worker syncs it and waits
+    /// for the hook's explicit commitment while this record is locked.
+    pub(crate) fn deliver_allow(
+        &self,
+        agent: &Key,
+        session: Option<&Key>,
+        request: &Key,
+        deadline: Instant,
+        ready: ReceiptHandoff<'_>,
+    ) -> io::Result<bool> {
+        self.append_record(
+            Some(agent),
+            session,
+            Some(request),
+            ALLOW_RECEIVED,
+            None,
+            deadline,
+            Some(ready),
+        )
+    }
+
+    #[cfg(test)]
+    fn allow_received(
+        &self,
+        agent: &Key,
+        session: Option<&Key>,
+        request: &Key,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        self.deliver_allow(
+            agent,
+            session,
+            request,
+            deadline,
+            ReceiptHandoff {
+                persist: &mut persist_stage,
+                confirm: &mut |_| true,
+            },
+        )
+        .map(drop)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the optional receipt handoff shares the denial spool's locked append"
+    )]
+    fn append_record(
+        &self,
+        agent: Option<&Key>,
+        session: Option<&Key>,
+        request: Option<&Key>,
+        reason: &str,
+        command: Option<&str>,
+        deadline: Instant,
+        ready: Option<ReceiptHandoff<'_>>,
+    ) -> io::Result<bool> {
         let _lock = self
             .lock(deadline)
             .ok_or_else(|| io::Error::other("lock"))?;
         let mut counter = self.read_counter()?;
+        let length = match fs::symlink_metadata(&self.data) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(_) => return Err(io::Error::from(io::ErrorKind::InvalidData)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error),
+        };
+        let records = match counter.contents {
+            Some(size)
+                if size.bytes == length && length <= MAX_FILE && size.records < MAX_RECORDS =>
+            {
+                size.records
+            }
+            _ => self.room_for_append(&mut counter)?,
+        };
+        let number = counter.next;
+        counter.next += 1;
+        let record = Record {
+            e: counter.epoch.clone(),
+            n: number,
+            a: agent.cloned(),
+            s: session.cloned(),
+            q: request.cloned(),
+            t: now_ms(),
+            r: reason.to_owned(),
+            d: command.map(digest),
+        };
+        let mut line = serde_json::to_vec(&record).map_err(io::Error::other)?;
+        line.push(b'\n');
+        let mut data = sys::open_private(&self.data, false)?;
+        let end = data.seek(SeekFrom::End(0))?;
+        if end > 0 {
+            let mut last = [0_u8];
+            data.seek(SeekFrom::End(-1))?;
+            data.read_exact(&mut last)?;
+            if last != [b'\n'] {
+                line.insert(0, b'\n');
+            }
+        }
+        // A leading '!' makes the candidate invalid JSON even if an
+        // interrupted write survives. A single leading space is valid JSON.
+        let marker = line.iter().position(|b| *b == b'{').unwrap_or(0);
+        if ready.is_some() {
+            line.insert(marker, b'!');
+        }
+        counter.contents = Some(FileSize {
+            records: records + 1,
+            bytes: end + u64::try_from(line.len()).map_err(io::Error::other)?,
+        });
+        self.write_counter(&counter)?;
+        // Reading the optional newline left the cursor at the append point.
+        if let Some(handoff) = ready {
+            fs::File::open(&self.folder)?.sync_all()?;
+            data.write_all(&line)?;
+            let marker = end + u64::try_from(marker).map_err(io::Error::other)?;
+            for stage in [
+                crate::wire::ReceiptStage::Candidate,
+                crate::wire::ReceiptStage::Release,
+            ] {
+                (handoff.persist)(stage, &mut data, marker)?;
+                if !(handoff.confirm)(stage) {
+                    return Ok(false);
+                }
+            }
+            // The already-durable '?' evidence records release. Only the
+            // hook's second acknowledgement permits positive delivery replay.
+            data.seek(SeekFrom::Start(marker))?;
+            data.write_all(b" ")?;
+            data.sync_data()?;
+        } else {
+            data.write_all(&line)?;
+            data.sync_data()?;
+        }
+        Ok(true)
+    }
+
+    fn room_for_append(&self, counter: &mut Counter) -> io::Result<usize> {
         let mut lines = self.read_lines()?;
         if lines.len() >= MAX_RECORDS {
             let removed = lines.len() - KEEP_RECORDS;
+            // Only the durable desktop acknowledgement may consume positive
+            // delivery evidence. Refuse a new append if trimming would lose it.
+            if lines[..removed].iter().any(|(_, record)| {
+                record
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.r.as_str(), ALLOW_RECEIVED | ALLOW_RELEASED))
+            }) {
+                return Err(io::Error::other("unacknowledged delivery receipts"));
+            }
             let mut highest = None;
             for record in lines[..removed].iter().filter_map(|(_, r)| r.as_ref()) {
                 if record.e == counter.epoch && record.n >= counter.low {
@@ -187,24 +384,11 @@ impl Spool {
             if let Some(highest) = highest {
                 counter.low = counter.low.max(highest + 1);
             }
-            self.write_counter(&counter)?;
+            self.write_counter(counter)?;
             lines.drain(..removed);
             self.rewrite(lines.iter().map(|(line, _)| line.as_str()))?;
         }
-        let number = counter.next;
-        counter.next += 1;
-        self.write_counter(&counter)?;
-        let record = Record {
-            e: counter.epoch,
-            n: number,
-            a: agent.cloned(),
-            t: now_ms(),
-            r: reason.id().to_owned(),
-            d: command.map(digest),
-        };
-        let mut line = serde_json::to_vec(&record).map_err(io::Error::other)?;
-        line.push(b'\n');
-        sys::open_private(&self.data, true)?.write_all(&line)
+        Ok(lines.len())
     }
 
     /// The next batch to send: the first older epoch in file order when one
@@ -303,9 +487,18 @@ impl Spool {
             .lines()
             .filter(|line| !line.is_empty())
             .map(|line| {
-                let record = serde_json::from_str::<Record>(line)
-                    .ok()
-                    .filter(Record::valid);
+                let record = if let Some(json) = line.strip_prefix('?') {
+                    serde_json::from_str::<Record>(json)
+                        .ok()
+                        .filter(|r| r.r == ALLOW_RECEIVED)
+                        .map(|mut r| {
+                            r.r = ALLOW_RELEASED.to_owned();
+                            r
+                        })
+                } else {
+                    serde_json::from_str::<Record>(line).ok()
+                }
+                .filter(Record::valid);
                 (line.to_owned(), record)
             })
             .collect())

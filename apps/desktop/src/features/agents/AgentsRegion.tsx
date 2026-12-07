@@ -216,6 +216,14 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
   const open = async (target: OpenRow) => {
     if (busy.current) return;
     const { row } = target;
+    const call = shell.heldCalls
+      .getSnapshot()
+      .find((item) => item.hostId === row.key.hostId && item.agent === row.agent);
+    if (call) {
+      dismiss();
+      shell.heldCalls.open(call);
+      return;
+    }
     const hostId = row.key.hostId;
     const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
     // a. A live tab for the key, even when the row is stale: the agent's own

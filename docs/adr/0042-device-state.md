@@ -238,6 +238,12 @@ Amended 2026-12-02 for [ADR 0045](0045-guard-helper.md).
   probe state: `pending` with the launch time, `seen` or `missing`. A restart
   reads it, so a hook seen before the restart is not reported missing. The
   probe is a health signal and never marks an agent guarded.
-- Per host, `state.db` keeps the highest spool sequence number recorded for
-  each of the 4 most recent spool epochs. A record at or below it is a
-  duplicate. Deleting the host removes these marks.
+- The guard event database keeps the highest recorded spool sequence number
+  and dropped count for each of the four most recent epochs per host. It
+  commits the marks and sealed events in the same SQLite transaction. This
+  lets a second broker replay a batch after a lost acknowledgement without
+  duplicating or skipping events. Deleting a host removes its marks and
+  preserves its recorded history.
+- A verified agent registration persists its launch session and project
+  sealed to the recordings key. Replay can attach that registration to
+  an offline denial while locked, including after a desktop restart.

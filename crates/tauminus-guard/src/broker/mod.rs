@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use tauminus_domain::{CheckFailure, Policy, Verdict};
 
-use self::core::{ConnId, Core, Exit, Output};
+use self::core::{ConnId, Core, DeliveryReport, Exit, Output};
 use crate::check::Deadline;
 use crate::reason::Reason;
 use crate::spool::{Batch, Spool};
@@ -77,6 +77,7 @@ enum Event {
         reply: SyncSender<Reply>,
     },
     Closed(ConnId),
+    Replied(ConnId, DeliveryReport),
     Evaluated {
         id: u64,
         revision: u64,
@@ -238,8 +239,7 @@ pub(crate) fn run(socket: &Path) -> i32 {
 }
 
 /// The verdict a client gets. Once a frame to the desktop was lost, an allow
-/// becomes `check-failed`: the core queues a call's record before its
-/// verdict, so an allow is given only when its record was queued.
+/// becomes `check-failed`, even if its recording receipt had arrived.
 fn after_loss(reply: Reply, link_lost: bool) -> Reply {
     match reply {
         Reply::Verdict {
@@ -300,6 +300,8 @@ impl LostSpool {
 
 /// A denial whose `call` record did not fit the queue to the desktop.
 struct Lost {
+    request: Key,
+    session: Option<Key>,
     agent: Key,
     reason: Reason,
     command: String,
@@ -353,10 +355,8 @@ impl Runtime {
                 self.replies.insert(conn, reply);
                 self.core.request(now, read_at, conn, request);
             }
-            Event::Closed(conn) => {
-                self.replies.remove(&conn);
-                self.core.closed(now, conn);
-            }
+            Event::Replied(conn, written) => self.core.replied(conn, written),
+            Event::Closed(conn) => self.core.closed(now, conn),
             Event::Evaluated {
                 id,
                 revision,
@@ -391,7 +391,7 @@ impl Runtime {
                 match bind(&paths.socket) {
                     Ok(listener) => {
                         self.bound = true;
-                        spawn_acceptor(listener, self.events.clone());
+                        spawn_acceptor(listener, self.events.clone(), self.spool.clone());
                         let socket = paths.socket.to_string_lossy().into_owned();
                         self.core.bound(socket);
                     }
@@ -422,13 +422,16 @@ impl Runtime {
                                 .is_some_and(|bytes| self.outbox.push(bytes));
                         if !pushed {
                             self.link_lost = true;
-                            self.core.exit(Exit::Error("queue-full"));
                             self.spool_lost(&frame);
+                            self.core.exit(Exit::Error("queue-full"));
                         }
                     }
                     Output::Reply(conn, reply) => {
-                        if let Some(sender) = self.replies.remove(&conn) {
-                            let _ = sender.try_send(after_loss(reply, self.link_lost));
+                        let sent = self.replies.remove(&conn).is_some_and(|sender| {
+                            sender.try_send(after_loss(reply, self.link_lost)).is_ok()
+                        });
+                        if !sent {
+                            self.core.replied(conn, DeliveryReport::ClientGone);
                         }
                     }
                     Output::Evaluate {
@@ -489,16 +492,19 @@ impl Runtime {
         else {
             return;
         };
-        let Some(spool) = self.spool.clone() else {
-            return;
-        };
         let reason = match outcome {
             Outcome::Allowed => Reason::CheckFailed,
             Outcome::Denied => Reason::from_id(reason).unwrap_or(Reason::CheckFailed),
         };
+        self.core.unqueued(call.id, reason);
+        let Some(spool) = self.spool.clone() else {
+            return;
+        };
         let lost = self.lost.get_or_insert_with(|| spawn_lost_spool(spool));
         // A full queue loses the record; the verdict stands either way.
         let _ = lost.jobs.try_send(Lost {
+            request: call.request.clone(),
+            session: call.session.clone(),
             agent: call.agent.clone(),
             reason,
             command: call.command.clone(),
@@ -613,6 +619,8 @@ fn spawn_lost_spool(spool: Spool) -> LostSpool {
         // A failed write loses the record; the verdict stands either way.
         let _ = spool.append(
             Some(&lost.agent),
+            lost.session.as_ref(),
+            Some(&lost.request),
             lost.reason,
             Some(&lost.command),
             deadline,
@@ -682,7 +690,7 @@ fn spawn_spool(spool: Spool, events: SyncSender<Event>) -> SyncSender<SpoolJob> 
     jobs
 }
 
-fn spawn_acceptor(listener: UnixListener, events: SyncSender<Event>) {
+fn spawn_acceptor(listener: UnixListener, events: SyncSender<Event>, spool: Option<Spool>) {
     let open = Arc::new(AtomicUsize::new(0));
     let uid = sys::euid();
     thread::spawn(move || {
@@ -708,8 +716,9 @@ fn spawn_acceptor(listener: UnixListener, events: SyncSender<Event>) {
             next += 1;
             let open = Arc::clone(&open);
             let events = events.clone();
+            let spool = spool.clone();
             thread::spawn(move || {
-                serve(&stream, conn, &events);
+                serve(&stream, conn, &events, spool.as_ref());
                 open.fetch_sub(1, Ordering::AcqRel);
             });
         }
@@ -727,7 +736,7 @@ fn refuse(stream: &UnixStream) {
 }
 
 /// One connection: one request, one verdict.
-fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>) {
+fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>, spool: Option<&Spool>) {
     let accepted = Instant::now();
     let request = wire::read_frame(
         &mut Deadline::new(stream, accepted + REQUEST_READ),
@@ -741,6 +750,35 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>) {
             SOCKET_FRAME,
         );
         return;
+    };
+    // Keep the inputs needed for a denial when the hook is gone and cannot
+    // spool it itself. The socket still owns its slot until the result.
+    let fallback = match &request {
+        Request::Check {
+            request,
+            agent,
+            session,
+            command,
+            ..
+        } => Some((
+            request.clone(),
+            agent.clone(),
+            session.clone(),
+            command.clone(),
+        )),
+        Request::Probe { .. } => None,
+    };
+    let spool_gone = || {
+        if let (Some(spool), Some((request, agent, session, command))) = (spool, &fallback) {
+            let _ = spool.append(
+                Some(agent),
+                session.as_ref(),
+                Some(request),
+                Reason::ClientGone,
+                Some(command.as_str()),
+                Instant::now() + SPOOL_LOCK,
+            );
+        }
     };
     let (reply, verdict) = mpsc::sync_channel(1);
     let event = Event::Request {
@@ -756,14 +794,69 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>) {
     loop {
         match verdict.recv_timeout(POLL) {
             Ok(reply) => {
-                let _ = wire::write_frame(
-                    &mut Deadline::new(stream, Instant::now() + REQUEST_READ),
-                    &reply,
-                    SOCKET_FRAME,
-                );
+                let written = !gone
+                    && wire::write_frame(
+                        &mut Deadline::new(stream, Instant::now() + REQUEST_READ),
+                        &reply,
+                        SOCKET_FRAME,
+                    )
+                    .is_ok();
+                let Reply::Verdict {
+                    decision, reason, ..
+                } = reply;
+                let report = if !written {
+                    DeliveryReport::ClientGone
+                } else if decision == Choice::Allow
+                    && let Some((request, agent, session, _)) = &fallback
+                {
+                    match spool {
+                        Some(spool) => confirm_allow(
+                            stream,
+                            spool,
+                            agent,
+                            session.as_ref(),
+                            request,
+                            crate::spool::persist_stage,
+                        ),
+                        None => DeliveryReport::RecordingFailed,
+                    }
+                } else {
+                    DeliveryReport::Received
+                };
+                let _ = events.send(Event::Replied(conn, report));
+                if matches!(report, DeliveryReport::RecordingFailed)
+                    && decision == Choice::Allow
+                    && let (Some(spool), Some((request, agent, session, command))) =
+                        (spool, &fallback)
+                {
+                    let _ = spool.append(
+                        Some(agent),
+                        session.as_ref(),
+                        Some(request),
+                        Reason::RecordingFailed,
+                        Some(command.as_str()),
+                        Instant::now() + SPOOL_LOCK,
+                    );
+                }
+                // Persist the actual detached denial when the recorded proposal
+                // allowed, or the writer never persisted a decision.
+                if !written
+                    && (decision == Choice::Allow
+                        || matches!(
+                            Reason::from_id(reason.as_str()),
+                            Some(Reason::RecordingFailed | Reason::RecordingBacklog)
+                        ))
+                {
+                    spool_gone();
+                }
                 return;
             }
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => {
+                if gone || peer_gone(stream) {
+                    spool_gone();
+                }
+                return;
+            }
             Err(RecvTimeoutError::Timeout) => {
                 if !gone && peer_gone(stream) {
                     gone = true;
@@ -774,6 +867,65 @@ fn serve(stream: &UnixStream, conn: ConnId, events: &SyncSender<Event>) {
             }
         }
     }
+}
+
+/// All post-verdict disk I/O stays on this connection worker. A check that
+/// times out before the candidate sync finishes never sends a commitment.
+pub(crate) fn confirm_allow(
+    stream: &UnixStream,
+    spool: &Spool,
+    agent: &Key,
+    session: Option<&Key>,
+    request: &Key,
+    mut persist: impl FnMut(wire::ReceiptStage, &mut fs::File, u64) -> io::Result<()>,
+) -> DeliveryReport {
+    use wire::ReceiptStage::{Candidate, Release};
+    let deadline = Instant::now() + crate::check::SPOOL_WRITE;
+    let mut expected = Candidate;
+    let mut release_offered = false;
+    let mut delivery_observed = false;
+    let result = spool.deliver_allow(agent, session, request, deadline, crate::spool::ReceiptHandoff {
+        persist: &mut persist,
+        confirm: &mut |stage| {
+            if Instant::now() >= deadline { return false; }
+            let ready = wire::ReceiptReady { request: request.clone(), stage, ready: true };
+            if wire::write_frame(&mut Deadline::new(stream, deadline), &ready, SOCKET_FRAME).is_err() { return false; }
+            if stage == Release { release_offered = true; }
+            // The hook uses one absolute deadline for both stages. After
+            // sending a release, also accept an observation already queued
+            // locally when this worker was briefly descheduled.
+            let receive = if stage == Release { Instant::now() + REQUEST_READ } else { deadline };
+            let receipt = wire::read_frame(&mut Deadline::new(stream, receive), SOCKET_FRAME)
+                .and_then(|body| wire::parse::<wire::HookReceipt>(&body));
+            let accepted = matches!(receipt, Ok(r) if r.stage == stage && r.request == *request && r.decision == Choice::Allow);
+            if accepted {
+                expected = Release;
+                delivery_observed = stage == Release;
+            }
+            accepted
+        }
+    });
+    if delivery_observed {
+        // Even if a later delivery-marker sync failed, release was durable
+        // before the hook observed it. Its observed acknowledgement is live
+        // evidence; a restart can prove at least the durable release.
+        return DeliveryReport::Received;
+    }
+    if release_offered {
+        return DeliveryReport::Unknown;
+    }
+    debug_assert!(!matches!(result, Ok(true)));
+    let refusal = wire::ReceiptReady {
+        request: request.clone(),
+        stage: expected,
+        ready: false,
+    };
+    let _ = wire::write_frame(
+        &mut Deadline::new(stream, Instant::now() + POLL),
+        &refusal,
+        SOCKET_FRAME,
+    );
+    DeliveryReport::RecordingFailed
 }
 
 /// Whether the check closed its end, or sent bytes after its one request,
@@ -919,6 +1071,8 @@ mod tests {
 
     fn lost(n: u8) -> Lost {
         Lost {
+            request: Key::new("00112233445566778899aabbccddeeff").unwrap(),
+            session: None,
             agent: Key::new(&format!("{n:02x}").repeat(16)).unwrap(),
             reason: Reason::CheckFailed,
             command: "echo".to_owned(),

@@ -1330,12 +1330,22 @@ pub(crate) async fn host_delete(
 ) -> Result<HostsView, CommandError> {
     let id = HostId::parse(&id).map_err(invalid)?;
     let book = hosts.book()?;
+    let mut audit_cleanup = None;
     let (removed, saved) = book
         .remove_host(&id, || {
             forwards.stop_host(&id);
             files.cancel_host(&id);
+            if let Some(guard) = &guard.0 {
+                guard.broker.stop(&id, None);
+                audit_cleanup = Some(guard.broker.forget_recording_host(&id));
+            }
         })
         .await;
+    if let Some(done) = audit_cleanup
+        && done.await.is_err()
+    {
+        tracing::warn!("could not clear the guard event replay marks of a deleted host");
+    }
     if removed {
         // The host's install rows and slot go with it (ADR 0042).
         if let Some(installs) = &installs.0 {

@@ -29,6 +29,8 @@ pub(crate) enum Reason {
     PolicyUnavailable,
     CheckTimeout,
     CheckFailed,
+    RecordingFailed,
+    RecordingBacklog,
     TooManyHeld,
     AgentBusy,
     Incomplete,
@@ -61,6 +63,8 @@ pub(crate) const ALL: &[Reason] = &[
     Reason::PolicyUnavailable,
     Reason::CheckTimeout,
     Reason::CheckFailed,
+    Reason::RecordingFailed,
+    Reason::RecordingBacklog,
     Reason::TooManyHeld,
     Reason::AgentBusy,
     Reason::Incomplete,
@@ -92,6 +96,8 @@ impl Reason {
             Self::PolicyUnavailable => "policy-unavailable",
             Self::CheckTimeout => "check-timeout",
             Self::CheckFailed => "check-failed",
+            Self::RecordingFailed => "recording-failed",
+            Self::RecordingBacklog => "recording-backlog",
             Self::TooManyHeld => "too-many-held",
             Self::AgentBusy => "agent-busy",
             Self::Incomplete => "incomplete",
@@ -132,6 +138,8 @@ impl Reason {
             }
             Self::CheckTimeout => "the guard did not finish the check within 3 s",
             Self::CheckFailed => "the guard check failed",
+            Self::RecordingFailed => "the guard could not confirm that the decision was recorded",
+            Self::RecordingBacklog => "the guard recording writer is 16 MiB behind",
             Self::TooManyHeld => "16 calls already wait for the user",
             Self::AgentBusy => "this agent already has 4 calls in the check",
             Self::Incomplete => {
@@ -161,6 +169,8 @@ impl Reason {
                 | Self::PolicyUnavailable
                 | Self::CheckTimeout
                 | Self::CheckFailed
+                | Self::RecordingFailed
+                | Self::RecordingBacklog
                 | Self::TooManyHeld
                 | Self::AgentBusy
                 | Self::Incomplete

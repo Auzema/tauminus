@@ -31,6 +31,7 @@ const NONCE: usize = 24;
 const TAG: usize = 16;
 /// Plain bytes per frame at most; a larger write is split.
 pub(crate) const FRAME_PLAIN: usize = 256 * 1024;
+const GUARD_FRAME_PLAIN: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SealedError {
@@ -51,6 +52,7 @@ pub(crate) enum Kind {
     Recording,
     Checkpoints,
     Notes,
+    GuardEvent,
 }
 
 impl Kind {
@@ -59,6 +61,7 @@ impl Kind {
             Self::Recording => "recording",
             Self::Checkpoints => "checkpoints",
             Self::Notes => "notes",
+            Self::GuardEvent => "guard-event",
         }
     }
 }
@@ -95,8 +98,8 @@ fn fill(bytes: &mut [u8]) -> Result<(), SealedError> {
 
 /// Writes frames to a new file. Dropped without [`Self::finish`], the
 /// file reads back as cut short.
-pub(crate) struct SealedWriter {
-    file: BufWriter<File>,
+pub(crate) struct SealedWriter<W = BufWriter<File>> {
+    file: W,
     cipher: XChaCha20Poly1305,
     kind: Kind,
     id: String,
@@ -117,6 +120,22 @@ impl SealedWriter {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let file = options.open(path)?;
+        Self::start(BufWriter::new(file), kind, id, public)
+    }
+
+    /// Seals the last frame, which may be empty, and syncs the file.
+    pub(crate) fn finish(mut self, plain: &[u8]) -> Result<(), SealedError> {
+        let (head, last) = plain.split_at(plain.len().saturating_sub(FRAME_PLAIN));
+        self.write(head)?;
+        self.frame(last, true)?;
+        self.file.flush()?;
+        self.file.get_ref().sync_all()?;
+        Ok(())
+    }
+}
+
+impl<W: Write> SealedWriter<W> {
+    fn start(mut file: W, kind: Kind, id: &str, public: &[u8; 32]) -> Result<Self, SealedError> {
         let mut secret = Zeroizing::new([0u8; 32]);
         fill(secret.as_mut())?;
         let ephemeral = MontgomeryPoint::mul_base_clamped(*secret).to_bytes();
@@ -126,7 +145,6 @@ impl SealedWriter {
             return Err(SealedError::NotSealed);
         }
         let cipher = cipher(&shared, &ephemeral, public)?;
-        let mut file = BufWriter::new(file);
         file.write_all(MAGIC)?;
         file.write_all(&ephemeral)?;
         Ok(Self {
@@ -152,16 +170,6 @@ impl SealedWriter {
         Ok(())
     }
 
-    /// Seals the last frame, which may be empty, and syncs the file.
-    pub(crate) fn finish(mut self, plain: &[u8]) -> Result<(), SealedError> {
-        let (head, last) = plain.split_at(plain.len().saturating_sub(FRAME_PLAIN));
-        self.write(head)?;
-        self.frame(last, true)?;
-        self.file.flush()?;
-        self.file.get_ref().sync_all()?;
-        Ok(())
-    }
-
     fn frame(&mut self, plain: &[u8], last: bool) -> Result<(), SealedError> {
         let mut nonce = [0u8; NONCE];
         fill(&mut nonce)?;
@@ -184,6 +192,24 @@ impl SealedWriter {
     }
 }
 
+/// Each audit entry is a complete stream, committed as a single opaque value.
+/// A row is never visible with a missing final frame.
+pub(crate) fn seal_event(
+    id: &str,
+    public: &[u8; 32],
+    plain: &[u8],
+) -> Result<Vec<u8>, SealedError> {
+    let mut writer = SealedWriter::start(Vec::new(), Kind::GuardEvent, id, public)?;
+    let mut chunks = plain.chunks(GUARD_FRAME_PLAIN).peekable();
+    while let Some(chunk) = chunks.next() {
+        writer.frame(chunk, chunks.peek().is_none())?;
+    }
+    if plain.is_empty() {
+        writer.frame(&[], true)?;
+    }
+    Ok(writer.file)
+}
+
 /// How a read ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ending {
@@ -202,7 +228,16 @@ pub(crate) fn read(
     secret: &[u8; 32],
     each: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<Ending, SealedError> {
-    let mut file = BufReader::new(File::open(path)?);
+    read_from(BufReader::new(File::open(path)?), kind, id, secret, each)
+}
+
+pub(crate) fn read_from(
+    mut file: impl Read,
+    kind: Kind,
+    id: &str,
+    secret: &[u8; 32],
+    each: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<Ending, SealedError> {
     let mut magic = [0u8; 8];
     let mut ephemeral = [0u8; 32];
     if file.read_exact(&mut magic).is_err() || &magic != MAGIC {
@@ -225,7 +260,11 @@ pub(crate) fn read(
             return Ok(Ending::CutShort);
         }
         let len = u32::from_le_bytes(len) as usize;
-        if !(NONCE + TAG..=NONCE + TAG + FRAME_PLAIN).contains(&len) {
+        let limit = match kind {
+            Kind::GuardEvent => GUARD_FRAME_PLAIN,
+            _ => FRAME_PLAIN,
+        };
+        if !(NONCE + TAG..=NONCE + TAG + limit).contains(&len) {
             return Err(SealedError::Tampered(index));
         }
         body.resize(len, 0);

@@ -15,7 +15,7 @@
 //! field against its limit while it parses. An error carries no text of the
 //! frame: serde quotes values, and a command may be in one.
 
-use serde::de::{Deserializer, Error as _, IgnoredAny};
+use serde::de::{Deserializer, Error as _};
 use serde::{Deserialize, Serialize};
 use tauminus_domain::agent_journal::HELPER_PROTOCOL;
 
@@ -212,6 +212,16 @@ pub enum ToBroker {
     Unregister {
         agent: Key,
     },
+    CallAck {
+        id: u64,
+        revision: u64,
+        outcome: Outcome,
+        status: RecordStatus,
+    },
+    SpoolAck {
+        epoch: Key,
+        upto: u64,
+    },
     Answer {
         id: u64,
         revision: u64,
@@ -242,12 +252,68 @@ pub struct HelperId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallFields {
     pub id: Num,
+    pub request: Key,
     pub revision: Num,
     pub agent: Key,
     pub session: Option<Key>,
     pub cwd: Text<MAX_CWD>,
     pub command: Text<MAX_COMMAND>,
     pub findings: Vec<Finding>,
+}
+
+/// The compact offline denial from ADR 0045. No command text is present.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpoolRecord {
+    /// Old spool lines predate per-hook correlation and session tokens.
+    pub q: Option<Key>,
+    pub s: Option<Key>,
+    pub e: Key,
+    pub n: Num,
+    #[serde(deserialize_with = "nullable")]
+    pub a: Option<Key>,
+    pub t: Num,
+    pub r: Line<64>,
+    #[serde(deserialize_with = "nullable")]
+    pub d: Option<Line<64>>,
+}
+
+/// Only the hook's receipt confirms delivery. A release is preserved when
+/// delivery was interrupted or its confirmation was lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AllowReceipt {
+    Released,
+    Received,
+}
+
+impl SpoolRecord {
+    pub(super) fn allow_receipt(&self) -> Option<AllowReceipt> {
+        match self.r.as_str() {
+            "allow-released" => Some(AllowReceipt::Released),
+            "allow-received" => Some(AllowReceipt::Received),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordStatus {
+    Recorded,
+    RecordingFailed,
+    RecordingBacklog,
+}
+
+/// The actual verdict the helper delivered to the hook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedCall {
+    pub id: Num,
+    pub request: Key,
+    pub revision: Num,
+    pub agent: Key,
+    pub session: Option<Key>,
+    pub outcome: Outcome,
+    pub reason: Line<64>,
 }
 
 /// A frame from the broker to the desktop.
@@ -282,21 +348,20 @@ pub enum FromBroker {
         id: Num,
         reason: Line<64>,
     },
-    /// A finished call, for the sealed event of ADR 0038 (`M6-09`). Parsed and
-    /// checked here, and used by nothing yet.
+    /// A decision which requires a durable record before the helper may allow it.
     Call {
         call: CallFields,
         outcome: Outcome,
         reason: Line<64>,
     },
+    CallFinished(FinishedCall),
     Probe {
         agent: Key,
     },
-    /// Denials the broker spooled, for `M6-09`. The records are counted and
-    /// not read.
+    /// Offline denials replayed together in one durable transaction.
     Spooled {
         epoch: Key,
-        records: usize,
+        records: Vec<SpoolRecord>,
         dropped: Option<Num>,
         upto: Num,
     },
@@ -305,7 +370,7 @@ pub enum FromBroker {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
     Allowed,
@@ -345,6 +410,7 @@ enum Raw {
     },
     Held {
         id: Num,
+        request: Key,
         revision: Num,
         agent: Key,
         #[serde(deserialize_with = "nullable")]
@@ -359,6 +425,7 @@ enum Raw {
     },
     Call {
         id: Num,
+        request: Key,
         revision: Num,
         agent: Key,
         #[serde(deserialize_with = "nullable")]
@@ -369,12 +436,22 @@ enum Raw {
         outcome: Outcome,
         reason: Line<64>,
     },
+    CallFinished {
+        id: Num,
+        request: Key,
+        revision: Num,
+        agent: Key,
+        #[serde(deserialize_with = "nullable")]
+        session: Option<Key>,
+        outcome: Outcome,
+        reason: Line<64>,
+    },
     Probe {
         agent: Key,
     },
     Spooled {
         epoch: Key,
-        records: Vec<IgnoredAny>,
+        records: Vec<SpoolRecord>,
         #[serde(deserialize_with = "nullable")]
         dropped: Option<Num>,
         upto: Num,
@@ -388,9 +465,10 @@ impl TryFrom<Raw> for FromBroker {
     type Error = WireError;
 
     fn try_from(raw: Raw) -> Result<Self, WireError> {
-        let call = |id, revision, agent, session, cwd, command, findings: Vec<Finding>| {
+        let call = |id, request, revision, agent, session, cwd, command, findings: Vec<Finding>| {
             (findings.len() <= MAX_FINDINGS).then_some(CallFields {
                 id,
+                request,
                 revision,
                 agent,
                 session,
@@ -422,6 +500,7 @@ impl TryFrom<Raw> for FromBroker {
             Raw::Heartbeat { seq } => Self::Heartbeat { seq },
             Raw::Held {
                 id,
+                request,
                 revision,
                 agent,
                 session,
@@ -429,12 +508,15 @@ impl TryFrom<Raw> for FromBroker {
                 command,
                 findings,
             } => Self::Held(
-                call(id, revision, agent, session, cwd, command, findings)
-                    .ok_or(WireError::Invalid)?,
+                call(
+                    id, request, revision, agent, session, cwd, command, findings,
+                )
+                .ok_or(WireError::Invalid)?,
             ),
             Raw::Cancelled { id, reason } => Self::Cancelled { id, reason },
             Raw::Call {
                 id,
+                request,
                 revision,
                 agent,
                 session,
@@ -444,11 +526,30 @@ impl TryFrom<Raw> for FromBroker {
                 outcome,
                 reason,
             } => Self::Call {
-                call: call(id, revision, agent, session, cwd, command, findings)
-                    .ok_or(WireError::Invalid)?,
+                call: call(
+                    id, request, revision, agent, session, cwd, command, findings,
+                )
+                .ok_or(WireError::Invalid)?,
                 outcome,
                 reason,
             },
+            Raw::CallFinished {
+                id,
+                request,
+                revision,
+                agent,
+                session,
+                outcome,
+                reason,
+            } => Self::CallFinished(FinishedCall {
+                id,
+                request,
+                revision,
+                agent,
+                session,
+                outcome,
+                reason,
+            }),
             Raw::Probe { agent } => Self::Probe { agent },
             Raw::Spooled {
                 epoch,
@@ -456,12 +557,30 @@ impl TryFrom<Raw> for FromBroker {
                 dropped,
                 upto,
             } => {
-                if records.len() > MAX_SPOOLED {
+                let mut previous = 0;
+                if records.len() > MAX_SPOOLED
+                    || !records.iter().all(|record| {
+                        let valid = (record.allow_receipt().is_none()
+                            || (record.q.is_some() && record.a.is_some() && record.d.is_none()))
+                            && record.e == epoch
+                            && record.n.0 > previous
+                            && record.d.as_ref().is_none_or(|digest| {
+                                let value = digest.as_str().as_bytes();
+                                value.len() == 64
+                                    && value
+                                        .iter()
+                                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                            });
+                        previous = record.n.0;
+                        valid
+                    })
+                    || previous != upto.0
+                {
                     return Err(WireError::Invalid);
                 }
                 Self::Spooled {
                     epoch,
-                    records: records.len(),
+                    records,
                     dropped,
                     upto,
                 }

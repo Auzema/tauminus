@@ -91,7 +91,13 @@ fn a_helper_that_is_not_the_bundled_one_ends_the_run_as_fatal() {
             "helper version differs",
         ),
         (
-            hello_json(SHA).replace("\"protocol\":1", "\"protocol\":2"),
+            hello_json(SHA).replace(
+                &format!(
+                    "\"protocol\":{}",
+                    tauminus_domain::agent_journal::HELPER_PROTOCOL
+                ),
+                "\"protocol\":0",
+            ),
             "helper protocol differs",
         ),
         (
@@ -609,9 +615,20 @@ fn text_from_the_host_is_made_visible_before_a_view_sees_it() {
     assert_eq!(visible("ls \u{202e}gpj.txt"), "ls ⟨U+202E⟩gpj.txt");
     assert_eq!(visible("a\u{200b}b\u{feff}"), "a⟨U+200B⟩b⟨U+FEFF⟩");
     assert_eq!(visible("x\u{85}y\u{2028}z"), "x⟨U+0085⟩y⟨U+2028⟩z");
-    // Two different commands never look alike: the escape of one is not the
-    // text of the other.
+    assert_eq!(visible("a\u{fe0f}b\u{e007f}"), "a⟨U+FE0F⟩b⟨U+E007F⟩");
+    assert_eq!(visible("a\u{a0}b"), "a⟨U+00A0⟩b");
+    // Control characters and their literal markers have distinct previews.
     assert_ne!(visible("rm\n-rf"), visible("rm -rf"));
+    for (control, marker) in [
+        ("\n", "␊"),
+        ("\t", "␉"),
+        ("\u{7f}", "␡"),
+        ("\u{200b}", "⟨U+200B⟩"),
+    ] {
+        assert_ne!(visible(control), visible(marker));
+    }
+    assert_eq!(visible("left␊right"), "left⟨U+240A⟩right");
+    assert_eq!(visible("⟨U+240A⟩"), "⟨U+27E8⟩U+240A⟩");
     // The approval a view receives carries the visible text.
     let (mut core, _) = live_core(1);
     let json = held_json(1, 1, AGENT).replace("rm -rf build", "rm \\u001b[31m x \u{202e}");
@@ -619,6 +636,21 @@ fn text_from_the_host_is_made_visible_before_a_view_sees_it() {
     let shown = approvals(&outs);
     assert_eq!(shown[0].command, "rm \u{241b}[31m x ⟨U+202E⟩");
     assert!(!shown[0].command.chars().any(char::is_control));
+}
+
+#[test]
+fn approval_text_keeps_an_invisible_filename_character_visible() {
+    let (mut core, _) = live_core(1);
+    for (id, label, expected) in [
+        (1, "'notes.txt'", "'notes.txt'"),
+        (2, "'notes\u{ad}.txt'", "'notes⟨U+00AD⟩.txt'"),
+    ] {
+        let json = held_json(id, 1, AGENT).replace("rm -rf build", label);
+        let outs = core.step(frame(&json), 10);
+        let shown = approvals(&outs);
+        assert_eq!(shown[0].command, expected);
+        assert_eq!(shown[0].findings[0].1, expected);
+    }
 }
 
 #[test]

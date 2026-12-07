@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import "@/app/styles.css";
+import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-react";
+import { Root } from "@/app/Root.tsx";
+import { AppShell } from "@/app/shell.ts";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { fakeSessionsOver } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeLayout } from "@/ipc/fake-layout.ts";
+import { fakeProjects } from "@/ipc/fake-projects.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import { FakeGuard } from "@/ipc/fake-guard.ts";
+import { installRequest } from "@/ipc/guard.ts";
+import { HeldCallNotice } from "./HeldCallNotice.tsx";
+import { AgentsRegion } from "./AgentsRegion.tsx";
+
+let app: AppShell;
+afterEach(() => app?.dispose());
+
+async function setup(prod: boolean, rail = false) {
+  const hosts = fakeHosts();
+  const saved = await hosts.saveHost({ label: "demo-box", address: "demo.test", tags: [] });
+  const host = saved.hosts.find((h) => h.label === "demo-box")!;
+  const projects = fakeProjects({
+    home: "/home/me",
+    hosts: () => hosts.ids(),
+    folders: [{ host: host.id, path: "/srv/demo" }],
+  });
+  const project = await projects.add({ host: host.id, path: "/srv/demo", name: "Storefront" });
+  const agents = new FakeAgents();
+  const guard = new FakeGuard();
+  app = new AppShell({
+    hosts,
+    projects,
+    sessions: fakeSessionsOver(projects),
+    agentSessions: agents,
+    guard: async () => guard,
+    layout: fakeLayout(),
+    vault: fakeVault(),
+    storage: localStorage,
+    root: document.documentElement,
+    userAgent: "test",
+    clipboard: undefined,
+  });
+  await app.hosts.load();
+  await app.projects.load();
+  const helper = (await guard.helperStatus(host.id)).helper;
+  if (helper.state !== "unavailable" || !helper.offer) throw new Error("missing fixture helper");
+  await guard.installHelper(installRequest(host.id, helper.offer));
+  guard.startBroker(host.id);
+  guard.setHost(host.id, { confirmName: prod ? host.label : null });
+  agents.trackHooks(host.id);
+  const key = await agents.start({
+    hostId: host.id,
+    cli: "codex",
+    args: [],
+    projectId: project.added.id,
+    folder: null,
+    executable: null,
+  });
+  agents.report(key, { agent: "demo-agent" });
+  const hold = (command: string) =>
+    guard.hold(host.id, { agent: "demo-agent", cwd: "/srv/demo", command });
+  const alerts = vi.spyOn(app, "toast");
+  if (rail) app.setSidebar({ form: "rail", width: 280 });
+  await render(
+    rail ? (
+      <div style={{ width: 1000, height: 700 }}>
+        <Root shell={app} />
+      </div>
+    ) : (
+      <>
+        <AgentsRegion store={app.agentSessions!} shell={app} />
+        <HeldCallNotice shell={app} />
+      </>
+    ),
+  );
+  return { guard, host, hold, alerts, agents, key };
+}
+const dialog = () => page.getByRole("dialog", { name: "Review held tool call" });
+
+it("adds one permission session, opens its exact command, and denies two calls in arrival order", async () => {
+  const { guard, hold, alerts } = await setup(false);
+  const a = hold("printf 'one  two'");
+  const b = hold("pwd");
+  await expect.poll(() => app.agentSessions?.getSnapshot().needsInput).toBe(1);
+  expect(
+    alerts.mock.calls.filter(([message]) => message.includes("needs permission")),
+  ).toHaveLength(1);
+  await page
+    .getByRole("button", { name: /Codex.*Needs input/i })
+    .first()
+    .click();
+  await expect
+    .element(dialog().getByText("Codex asks to run this tool call. It is held until you confirm."))
+    .toBeVisible();
+  await expect.element(dialog().getByText("Storefront", { exact: true })).toBeVisible();
+  expect(dialog().element().querySelector("pre")?.textContent).toBe(a.command);
+  await expect.element(dialog().getByRole("button", { name: "Deny" })).toHaveFocus();
+  await dialog().getByRole("button", { name: "Deny" }).click();
+  expect(dialog().element().querySelector("pre")?.textContent).toBe(b.command);
+  await dialog().getByRole("button", { name: "Deny" }).click();
+  expect(guard.answers.map((r) => [r.id, r.decision])).toEqual([
+    [a.id, "deny"],
+    [b.id, "deny"],
+  ]);
+  expect(app.agentSessions?.getSnapshot().needsInput).toBe(0);
+});
+
+it("requires the complete production host name and forgets it for the next request", async () => {
+  const { guard, host, hold } = await setup(true);
+  hold("pwd");
+  hold("date");
+  await page.getByRole("button", { name: "2 held tool calls" }).click();
+  await page
+    .getByRole("dialog", { name: "Needs input" })
+    .getByRole("button", { name: /Codex.*Permission/ })
+    .first()
+    .click();
+  const allow = dialog().getByRole("button", { name: "Allow on demo-box" });
+  const field = dialog().getByRole("textbox");
+  await field.fill("demo");
+  await expect.element(allow).toHaveAttribute("aria-disabled", "true");
+  await field.fill(host.label);
+  await allow.click();
+  expect(guard.answers[0]).toMatchObject({ decision: "allow", confirmName: host.label });
+  await expect.element(field).toHaveValue("");
+  await expect.element(allow).toHaveAttribute("aria-disabled", "true");
+});
+
+it.each([
+  ["policy changed, ask again", "changePolicy"],
+  ["guard link lost", "loseLink"],
+] as const)("closes with %s when the broker withdraws the call", async (reason, method) => {
+  const { guard, host, hold } = await setup(false, true);
+  hold("pwd");
+  await expect
+    .element(page.getByText("An agent needs permission to run a tool call.", { exact: true }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "1 held tool call" }).click();
+  await page
+    .getByRole("dialog", { name: "Needs input" })
+    .getByRole("button", { name: /Codex.*Permission/ })
+    .first()
+    .click();
+  await expect.element(dialog()).toBeVisible();
+  guard[method](host.id);
+  await expect.element(dialog()).not.toBeInTheDocument();
+  await expect.element(page.getByText(reason, { exact: true })).toBeVisible();
+  expect(guard.answers).toHaveLength(0);
+  expect(app.agentSessions?.getSnapshot().needsInput).toBe(0);
+});
+
+it("occupies the full phone viewport and keeps Deny reachable", async () => {
+  await page.viewport(390, 844);
+  try {
+    const { hold } = await setup(true);
+    hold("printf 'phone'");
+    await page.getByRole("button", { name: "1 held tool call" }).click();
+    await page
+      .getByRole("dialog", { name: "Needs input" })
+      .getByRole("button", { name: /Codex.*Permission/ })
+      .first()
+      .click();
+    await expect.element(dialog()).toBeVisible();
+    await expect
+      .poll(() => dialog().element().getBoundingClientRect().width)
+      .toBe(window.innerWidth);
+    await expect
+      .poll(() => dialog().element().getBoundingClientRect().height)
+      .toBe(window.innerHeight);
+    await dialog().getByRole("button", { name: "Deny" }).click();
+    await expect.element(dialog()).not.toBeInTheDocument();
+  } finally {
+    await page.viewport(1280, 720);
+  }
+});
+
+it.each(["row first", "call first"])(
+  "preserves an unconfirmed cancellation when the permission arrives %s",
+  async (order) => {
+    const { hold, agents, key, alerts } = await setup(false);
+    const store = app.agentSessions!;
+    await store.cancel(key, vi.fn<(reason: string) => void>());
+    if (order === "row first") agents.publishHeldPermission(key);
+    hold("pwd");
+    if (order === "call first") agents.publishHeldPermission(key);
+    await expect.element(page.getByRole("img", { name: "Cancelling…" })).toBeVisible();
+    expect(store.getSnapshot().rows[0]).toMatchObject({ cancelling: true });
+    expect(store.getSnapshot().needsInput).toBe(0);
+    expect(
+      alerts.mock.calls.filter(([message]) => message.includes("needs permission")),
+    ).toHaveLength(0);
+    agents.report(key, {});
+    expect(store.getSnapshot().rows[0]?.cancelling).toBeFalsy();
+  },
+);

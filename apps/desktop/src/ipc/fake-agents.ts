@@ -135,6 +135,19 @@ export class FakeAgents implements AgentsClient {
     }
   }
 
+  /** A broker reservation updates the displayed row without confirming a pending cancel. */
+  publishHeldPermission(key: AgentKeyView): void {
+    this.#change(key, {
+      guardHeld: true,
+      activity: "needsInput",
+      inputKind: "permission",
+      source: "hook",
+      changedMs: this.now,
+      confirmedMs: this.now,
+      stale: false,
+    });
+  }
+
   /** Evidence arrived for `key`: the fields it changed. */
   report(key: AgentKeyView, patch: Partial<AgentRowView>): void {
     this.#change(key, {

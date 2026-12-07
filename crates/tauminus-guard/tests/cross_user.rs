@@ -214,7 +214,10 @@ fn the_broker_closes_a_peer_of_another_user_unread() {
             .unwrap();
         stdin.write_all(&body).unwrap();
     };
-    send(&mut stdin, json!({"type": "hello", "protocol": 1}));
+    send(
+        &mut stdin,
+        json!({"type": "hello", "protocol": tauminus_domain::agent_journal::HELPER_PROTOCOL}),
+    );
     // hello, then bound.
     for _ in 0..2 {
         let mut prefix = [0_u8; 4];
@@ -232,7 +235,7 @@ fn the_broker_closes_a_peer_of_another_user_unread() {
     );
     std::thread::sleep(Duration::from_millis(200));
     let request = json!({
-        "type": "check", "protocol": 1, "agent": AGENT, "session": null,
+        "type": "check", "request":"00112233445566778899aabbccddeeff", "protocol": tauminus_domain::agent_journal::HELPER_PROTOCOL, "agent": AGENT, "session": null,
         "cwd": "/", "command": "ls"
     })
     .to_string();
@@ -255,6 +258,21 @@ fn the_broker_closes_a_peer_of_another_user_unread() {
         .write_all(&u32::try_from(body.len()).unwrap().to_be_bytes())
         .unwrap();
     stream.write_all(&body).unwrap();
+    loop {
+        let mut prefix = [0_u8; 4];
+        stdout.read_exact(&mut prefix).unwrap();
+        let mut body = vec![0; u32::from_be_bytes(prefix) as usize];
+        stdout.read_exact(&mut body).unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        if value["type"] == "call" {
+            send(
+                &mut stdin,
+                json!({"type": "call-ack", "id": value["id"],
+                "revision": value["revision"], "outcome": value["outcome"], "status": "recorded"}),
+            );
+            break;
+        }
+    }
     let mut reply = Vec::new();
     stream.read_to_end(&mut reply).unwrap();
     assert!(String::from_utf8_lossy(&reply).contains("\"allow\""));

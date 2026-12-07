@@ -31,6 +31,32 @@ describe("TriggersStore", () => {
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps both creates when an earlier save reply is delayed", async () => {
+    const client = fakeTriggers(() => []);
+    const save = client.save.bind(client);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const afterFirstWrite = new Promise<void>((resolve) => {
+      vi.spyOn(client, "save").mockImplementationOnce(async (input) => {
+        const firstSnapshot = await save(input);
+        resolve();
+        await pending;
+        return firstSnapshot;
+      });
+    });
+    const store = new TriggersStore(client);
+    const first = store.save({ name: "First", rules: [rule] });
+    await afterFirstWrite;
+    const second = store.save({ name: "Second", rules: [rule] });
+    await Promise.resolve();
+    release();
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(store.getSnapshot().sets.map((set) => set.name)).toEqual(["First", "Second"]);
+    expect(store.getSnapshot().sets).toEqual(await client.list());
+  });
+
   it("keeps the order sets were made defaults in, whatever their names", async () => {
     const store = new TriggersStore(fakeTriggers(() => []));
     await store.save({ name: "Alpha", rules: [rule] });

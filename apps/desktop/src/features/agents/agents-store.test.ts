@@ -161,6 +161,30 @@ describe("AgentsStore", () => {
     }
   });
 
+  it("keeps the cancel timeout when the broker publishes a permission", async () => {
+    vi.useFakeTimers();
+    const client = new FakeAgents();
+    const store = new AgentsStore(client);
+    try {
+      store.start();
+      const { key } = session("$1", 1);
+      client.restore(key, "codex");
+      client.report(key, { activity: "working" });
+      const reason = vi.fn<(message: string) => void>();
+      await store.cancel(key, reason);
+      vi.advanceTimersByTime(9_000);
+      client.publishHeldPermission(key);
+      vi.advanceTimersByTime(1_000);
+      expect(reason).toHaveBeenCalledExactlyOnceWith(
+        "No confirmation from the agent within 10 seconds",
+      );
+      expect(store.getSnapshot().needsInput).toBe(1);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("takes every row the fake streams and groups them", async () => {
     const fake = new FakeAgents();
     const store = new AgentsStore(fake);

@@ -273,7 +273,11 @@ fn run(mode: Mode) -> ExitCode {
         Mode::Version => {
             say(
                 io::stdout(),
-                format_args!("tauminus-guard {} protocol 1", env!("CARGO_PKG_VERSION")),
+                format_args!(
+                    "tauminus-guard {} protocol {}",
+                    env!("CARGO_PKG_VERSION"),
+                    tauminus_domain::agent_journal::HELPER_PROTOCOL
+                ),
             );
             ExitCode::SUCCESS
         }

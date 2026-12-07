@@ -21,6 +21,7 @@ export interface TriggersState {
 export class TriggersStore {
   readonly #client: TriggersClient;
   readonly #onChange: () => void;
+  #pending: Promise<unknown> = Promise.resolve();
   readonly #listeners = new Set<() => void>();
   #state: TriggersState = { sets: [], loaded: false, error: undefined };
 
@@ -58,12 +59,21 @@ export class TriggersStore {
    * others keep their order.
    */
   setDefault(id: string, on: boolean): Promise<boolean> {
-    const ids = defaults(this.#state.sets).filter((other) => other !== id);
-    if (on) ids.push(id);
-    return this.#apply(() => this.#client.saveDefaults(ids));
+    return this.#apply(() => {
+      const ids = defaults(this.#state.sets).filter((other) => other !== id);
+      if (on) ids.push(id);
+      return this.#client.saveDefaults(ids);
+    });
   }
 
-  async #apply(change: () => Promise<TriggerSetView[]>, changes = true): Promise<boolean> {
+  #apply(change: () => Promise<TriggerSetView[]>, changes = true): Promise<boolean> {
+    // Replies contain whole-library snapshots. Publish each one before the next request.
+    const result = this.#pending.then(() => this.#publish(change, changes));
+    this.#pending = result;
+    return result;
+  }
+
+  async #publish(change: () => Promise<TriggerSetView[]>, changes: boolean): Promise<boolean> {
     try {
       const sets = await change();
       this.#set({ sets, loaded: true, error: undefined });

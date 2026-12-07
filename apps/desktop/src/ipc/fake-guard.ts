@@ -150,6 +150,7 @@ interface HostState {
 
 export class FakeGuard implements GuardClient {
   readonly #hosts = new Map<string, HostState>();
+  readonly #pending = new Map<string, ApprovalView>();
   readonly #listeners = new Set<(event: GuardApprovalEventView) => void>();
   #runs = 0;
   #corrupt = false;
@@ -170,6 +171,7 @@ export class FakeGuard implements GuardClient {
 
   reset(): void {
     this.#hosts.clear();
+    this.#pending.clear();
     this.#listeners.clear();
     this.#runs = 0;
     this.#corrupt = false;
@@ -349,6 +351,8 @@ export class FakeGuard implements GuardClient {
   }
 
   #emit(event: GuardApprovalEventView): void {
+    if (event.kind === "request") this.#pending.set(approvalId(event.approval), event.approval);
+    if (event.kind === "withdrawn") this.#pending.delete(approvalId(event));
     for (const listener of this.#listeners) listener(event);
   }
 
@@ -621,12 +625,7 @@ export class FakeGuard implements GuardClient {
   approvals(onEvent: (event: GuardApprovalEventView) => void): Promise<() => void> {
     // At the limit the oldest makes room: a reload replaces its old viewer.
     while (this.#listeners.size >= MAX_STREAMS) this.evictOldest();
-    // What waits now, once, in the order of the ids.
-    const waiting = new Map<string, ApprovalView>();
-    for (const state of this.#hosts.values()) {
-      for (const approval of state.held.values()) waiting.set(approvalId(approval), approval);
-    }
-    for (const approval of waiting.values()) onEvent({ kind: "request", approval });
+    for (const approval of this.#pending.values()) onEvent({ kind: "request", approval });
     this.#listeners.add(onEvent);
     return Promise.resolve(() => {
       this.#listeners.delete(onEvent);

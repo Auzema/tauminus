@@ -223,12 +223,13 @@ any language reads them exactly.
 
 | `type` | Fields | Broker action |
 |---|---|---|
-| `hello` | `protocol` (1) | Must be the first frame and come once. The broker answers `hello` at once, before it takes the lock. A second `hello` or another protocol number is a protocol error. |
+| `hello` | `protocol` (2) | Must be the first frame and come once. The broker answers `hello` at once, before it takes the lock. A second `hello` or another protocol number is a protocol error. |
 | `policy` | `revision`, `active`, `allow`, `deny` | Replaces the snapshot and answers `applied`. `revision` is at least 1 and must be above the current one, or it is a protocol error. Every held call is denied with `policy-changed` and reported as `cancelled`. |
 | `heartbeat` | `seq`, `revision` | Answers `heartbeat` with the same `seq`. `revision` is that of the last `policy` frame the desktop wrote on this channel, or 0 before the first. |
 | `register` | `agent`, `session` (or `null`), `name` | Adds the agent and answers `registered`, or `register-refused` past 256 agents. |
 | `unregister` | `agent` | Removes the agent and denies its held calls with `agent-ended`. |
 | `answer` | `id`, `revision`, `decision` (`allow` or `deny`) | See "Held calls". An `id` the broker does not hold is dropped, since the call may have ended already. |
+| `call-ack` | `id`, `revision`, `outcome`, `status` | A receipt for the proposal and authorization on this run. Only `recorded` permits an allow, after both sealed writes commit. Both `recording-failed` and `recording-backlog` require a denial. |
 | `spool-ack` | `epoch`, `upto` | Answers one `spooled` frame with the same `epoch` and `upto`. The desktop recorded the records of that epoch numbered up to `upto`; the broker removes them (see "The spool of denials made without a broker"). An ack that names an epoch with no record left in the file changes nothing. |
 
 `revision` is the host's `PolicyRevision` of `M6-02`. It changes whenever the
@@ -270,16 +271,20 @@ reconnects."
 | `applied` | `revision` | The snapshot now holds this revision. |
 | `registered`, `register-refused` | `agent`, and `reason` for a refusal | Answer to `register`. |
 | `heartbeat` | `seq` | Answer to the desktop's heartbeat. |
-| `held` | `id`, `revision`, `agent`, `session`, `cwd`, `command`, `findings` | A call that needs the user. The desktop shows it (`M6-10`). |
+| `held` | `id`, `request`, `revision`, `agent`, `session`, `cwd`, `command`, `findings` | A call that needs the user. The desktop shows it (`M6-10`). |
 | `cancelled` | `id`, `reason` | A held call ended without an answer: policy change, deadline, agent ended, client gone. The desktop closes its dialog with the reason. |
-| `call` | `id`, `revision`, `agent`, `session`, `cwd`, `command`, `findings`, `outcome` (`allowed` or `denied`), `reason` | One record per finished call, for the sealed event of ADR 0038 (`M6-09`). |
+| `call` | `id`, `request`, `revision`, `agent`, `session`, `cwd`, `command`, `findings`, `outcome` (`allowed` or `denied`), `reason` | The proposed decision to seal under ADR 0038. A revoked decision may be followed by a denial for the same id. |
+| `call-finished` | `id`, `request`, `revision`, `agent`, `session`, `outcome`, `reason` | Reports the result of delivering the verdict to the check. The desktop uses this result to settle a user's answer. |
 | `probe` | `agent` | The agent's `SessionStart` hook reached the broker. |
 | `spooled` | `epoch`, `records` (at most 1024, all of that epoch), `dropped` (`null` for an older epoch), `upto` | Denials the check, or a broker whose queue to the desktop overflowed, wrote to the spool that no `call` record holds. See "The spool of denials made without a broker". |
 | `error` | `code`: `broker-busy`, `folder-unsafe`, `socket-path-too-long`, `protocol-error`, `heartbeat-lost`, `queue-full` or `helper-changed` | Sent once before the broker exits on a failure it can name. |
 
 `id` counts up from 1 for each broker run. An answer travels on the same
 channel as the `held` frame it answers, and that channel dies with its broker,
-so an answer cannot reach a later broker whose ids start at 1 again. When the
+so an answer cannot reach a later broker whose ids start at 1 again.
+The sealed proposal, final delivery result and replayed denial share the
+request ID on that host. A proposal without confirmed delivery remains a
+proposal in the session history. When the
 channel closes, the desktop drops every dialog of that host with the reason
 "guard link lost".
 
@@ -297,13 +302,25 @@ issue #165).
 
 ### Messages from the check to the broker
 
-One request and one reply per connection. The broker closes the connection
-after the reply.
+The check sends one request per connection. After a tool allow, the broker
+stages a command-free receipt under the spool lock. It syncs the staged bytes
+before telling the check the receipt is ready. The check acknowledges readiness.
+The broker then activates and syncs the release before confirming it to the
+check. The check sends its final observation and exits successfully only after
+receiving that confirmation for the same request. Both exchanges share a
+one-second deadline. A failed activation or missing confirmation makes the
+check deny with `recording-failed`.
+
+Replay skips unfinished candidates. A durable release without the check's
+final observation appears as `allow-released`, with delivery unconfirmed.
+An observed delivery appears as `allow-received`. Both refer back to the
+original sealed authorization and its decision-maker. A probe needs only its
+request and reply.
 
 | `type` | Fields | Sent by |
 |---|---|---|
-| `check` | `protocol` (1), `agent`, `session` (or `null`), `cwd`, `command` | the check |
-| `probe` | `protocol` (1), `agent`, `session` (or `null`) | the check with `--probe` |
+| `check` | `protocol` (2), `request`, `agent`, `session` (or `null`), `cwd`, `command` | the check |
+| `probe` | `protocol` (2), `agent`, `session` (or `null`) | the check with `--probe` |
 | `verdict` | `decision` (`allow` or `deny`), `reason` (empty on allow) | the broker |
 
 A `probe` gets a `verdict` too. The broker allows it when the agent key is
@@ -462,8 +479,10 @@ folder". The spool survives a reboot, which `XDG_RUNTIME_DIR` does not.
   holds. The digest is `null` when the request carries no command, such as
   a Monitor call denied with `bad-input`, and the agent key is `null` when
   the request was cut off before it, as with `bad-request`. The desktop
-  records such a denial with the fields it has. The values take at most 181 bytes (32, 16, 32, 13, 24 and 64), and
-  with one-letter field names a record is under 256 bytes. The digest lets
+  records such a denial with the fields it has. For a tool call, the check
+  generates a random 128-bit request ID. The optional `q` and `s` fields
+  preserve that ID and the session token through offline replay. Older rows
+  omit both. The encoded record is at most 320 bytes including its newline. The digest lets
   the user match a denial with a command they know; for a short command it
   is no secret, because anyone can hash guesses.
 - Lock: every reader and writer of the three files takes `flock(2)`
@@ -483,8 +502,15 @@ folder". The spool survives a reboot, which `XDG_RUNTIME_DIR` does not.
   only then appends the record with the old `next`. A crash between the two
   leaves an unused number and loses that one record uncounted. A number is
   never used twice.
-- Trim: an append that would pass 4096 records (1 MiB at 256 bytes each)
+- A positive receipt holds the request and agent IDs, the optional session
+  token and no command or digest. The desktop matches it to a sealed
+  authorization for the same host, agent and request before recording a
+  delivered allow. An unmatched receipt remains unverified.
+- Trim: an append that would pass 4096 records (up to 1.25 MiB)
   trims first. The check writes the newest 2048 records to
+  the replacement file only if every row it would trim is a denial. An
+  unacknowledged positive receipt in that prefix makes the append fail.
+  The replacement is
   `<device>-<host>.jsonl.new`. Of the removed records, those of the current
   epoch numbered at or above `low` are added to `dropped`, and `low` becomes
   the larger of `low` and one above the highest current-epoch number
@@ -519,7 +545,7 @@ folder". The spool survives a reboot, which `XDG_RUNTIME_DIR` does not.
 - Desktop: it records each record as a sealed denial event (`M6-09`) unless
   its number is at or below the highest number it recorded for that host and
   the record's own epoch. It keeps that mark for the 4 most recent epochs of
-  each host in `state.db`
+  each host in the same database transaction as the sealed events
   ([ADR 0042](0042-device-state.md#amendment-guard-helper-records)).
   `dropped` is the current epoch's running total, and the desktop records one
   event for each increase. A frame with `dropped` set to `null` changes no
@@ -552,8 +578,12 @@ folder". The spool survives a reboot, which `XDG_RUNTIME_DIR` does not.
 - A verdict with `incomplete` set is denied with `incomplete`. The command
   ends inside a quote, a heredoc or a continued line, so the shell would read
   part of it as something else.
-- A verdict with no finding allows at once, with no round trip to the desktop.
-  The broker then sends the `call` record.
+- For a verdict with no finding the broker proposes an allow and waits for a
+  matching durable receipt. The desktop's FIFO counts queued and in-flight
+  bytes against a shared 16 MiB limit. A call that exceeds the available
+  space receives a recording-backlog denial. A missing key or a failed
+  commit produces a recording-failed denial. A check spools either denial
+  for replay, with only a digest of the command.
 - A verdict with a finding, an unread part or an opaque part becomes a held
   call. Whether the dialog asks for the typed host name is the desktop's
   choice under the amended [ADR 0006](0006-prod-guard.md#amendment-high-impact-and-the-typed-host-name).
@@ -604,6 +634,7 @@ All deadlines use the monotonic clock.
 | Request read | 2 s | broker: from accept to the full request read | the broker writes `verdict` deny `bad-request` and closes; the check spools it (see the `bad-request` row of the failure table) |
 | Evaluation | 3 s | broker: from the request read to the verdict sent or the `held` frame written, queue time and a second evaluation included | deny `check-timeout` |
 | Hold | 300 s | broker: from the `held` frame written | deny `no-answer` |
+| Recording receipt | 4 s | broker, from proposing a decision | deny `recording-failed` |
 | Check total | 310 s | check: from start to the verdict read | deny `no-verdict` |
 | Spool write | 1 s | check: from the deny decision. The write runs in a thread, and the check stops waiting for it at 1 s, so a hung home folder cannot hold the denial back. A denial made before the verdict was awaited stops waiting at the end of the connect window at the latest, so the check exits by 2 s after the input read whatever the lookup and the spool did. A denial that comes out of the verdict wait (`no-verdict`, and the `broker-full` and `bad-request` verdicts, which the check spools) keeps its own 1 s, however late it arrives | the record is lost uncounted; the check still prints its denial and exits 2 |
 | CLI hook timeout | 330 s | Claude Code, from the hook's `timeout` | the CLI blocks the call (`"onFailure": "block"`, see "Claude Code on a guarded host") |
@@ -615,7 +646,7 @@ All deadlines use the monotonic clock.
 | Lock wait | 16 s | broker: from `hello` sent to `bound` sent; heartbeats are answered meanwhile | exit `broker-busy` |
 | Broker ready | 20 s | desktop: from the exec to `bound`, `applied` for the first policy and `registered` for the launching agent | launch refused |
 
-The 2 s connect, the 3 s evaluation and the 300 s hold add up to 305 s,
+The 2 s connect, 3 s evaluation, 300 s hold and 4 s recording wait add up to 309 s,
 inside the check's 310 s. A denial at 310 s spends at most 1 s more on the
 spool, so the check exits by 311 s, inside the CLI's 330 s. A check still
 running at 330 s is a timeout, which blocks the call. The 16 s lock wait is longer than the 15 s loss, so
@@ -637,15 +668,15 @@ The evaluation deadline equals the 3 s after which the pane marks a check
 | Registered agents per broker | 256 | `register-refused`; the launch is refused |
 | Outbound queue to the desktop | 64 frames and 4 MiB | broker exits `queue-full` |
 | Hook input on stdin | 1 MiB | denied `bad-input` |
-| Spool | 4096 records, under 1 MiB | trimmed to the newest 2048; the removed ones are counted in `dropped` |
+| Spool | 4096 records, at most 1.25 MiB | trimmed to the newest 2048; the removed ones are counted in `dropped` |
 
 Memory budget of a broker, which `M6-04` tests: 32 connections × 512 KiB
 (16 MiB), one inbound frame (1 MiB), the outbound queue (4 MiB), the
 snapshot (under 1 MiB), one evaluation's working memory (4 MiB) and one
-drain (256 KiB). The sum is under 27 MiB. An evaluation lexes at most
+drain (320 KiB). The sum is under 27 MiB. An evaluation lexes at most
 `MAX_WORK`, 8 × 64 KiB characters or 2 MiB of UTF-8, and only one runs at a
 time; the 4 MiB covers that text and the words and commands built from it,
-and `M6-04` measures it. A drain holds at most 1024 records of 256 bytes, and
+and `M6-04` measures it. A drain holds at most 1024 records of at most 320 bytes, and
 its rewrite of the data file streams it line by line. The `spooled` frame it
 builds waits in the outbound queue counted above.
 
@@ -728,7 +759,9 @@ failure row above applies. Each is listed with how Tauminus detects it.
   Apple does not offer as a static library. Each binary has a size budget of
   3 MiB that `M6-04` tests.
 - The four binaries ship inside the app bundle with their SHA-256 digests.
-  The helper version is the app version.
+  The helper has its own release version. Protocol 1 shipped helper 0.0.0;
+  protocol 2 requires helper 0.0.1. Each uses its own versioned directory on
+  the host, so installing the update preserves the executable of older hooks.
 - No Windows helper exists. A guarded Windows host gets no broker, and the
   launcher shows agents as unavailable there with the reason (H6). FreeBSD
   and any other architecture are treated the same way.

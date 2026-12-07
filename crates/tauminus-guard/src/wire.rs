@@ -297,6 +297,14 @@ pub(crate) enum FromDesktop {
         revision: Num,
         decision: Choice,
     },
+    /// A recorded receipt covers both the proposal and the subsequent sealed
+    /// authorization for this outcome. Only then may the hook receive an allow.
+    CallAck {
+        id: Num,
+        revision: Num,
+        outcome: Outcome,
+        status: RecordStatus,
+    },
     SpoolAck {
         epoch: Key,
         upto: Num,
@@ -356,11 +364,19 @@ pub(crate) struct WireFinding {
     pub(crate) command: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Outcome {
     Allowed,
     Denied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum RecordStatus {
+    Recorded,
+    RecordingFailed,
+    RecordingBacklog,
 }
 
 /// The helper binary as the broker found it at start.
@@ -376,6 +392,7 @@ pub(crate) struct HelperId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct CallFields {
     pub(crate) id: u64,
+    pub(crate) request: Key,
     pub(crate) revision: u64,
     pub(crate) agent: Key,
     pub(crate) session: Option<Key>,
@@ -423,6 +440,15 @@ pub(crate) enum ToDesktop {
         outcome: Outcome,
         reason: &'static str,
     },
+    CallFinished {
+        id: u64,
+        request: Key,
+        revision: u64,
+        agent: Key,
+        session: Option<Key>,
+        outcome: Outcome,
+        reason: &'static str,
+    },
     Probe {
         agent: Key,
     },
@@ -443,6 +469,7 @@ pub(crate) enum ToDesktop {
 pub(crate) enum Request {
     Check {
         protocol: Num,
+        request: Key,
         agent: Key,
         #[serde(deserialize_with = "nullable")]
         session: Option<Key>,
@@ -457,11 +484,41 @@ pub(crate) enum Request {
     },
 }
 
+/// Two distinct, request-bound handoffs on the local socket: preparing a
+/// candidate does not give the hook permission to allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ReceiptStage {
+    Candidate,
+    Release,
+}
+
+/// The broker has synced a candidate or release record. Only a subsequent acceptance
+/// from the hook makes it eligible for positive replay.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReceiptReady {
+    pub(crate) stage: ReceiptStage,
+    pub(crate) request: Key,
+    pub(crate) ready: bool,
+}
+
+/// The hook's explicit response to its synced receipt candidate.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HookReceipt {
+    pub(crate) stage: ReceiptStage,
+    pub(crate) request: Key,
+    pub(crate) decision: Choice,
+}
+
 /// The broker's answer to a check.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Reply {
     Verdict {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        broker_spooling: bool,
         decision: Choice,
         reason: Text<MAX_REASON>,
     },
@@ -470,13 +527,23 @@ pub(crate) enum Reply {
 impl Reply {
     pub(crate) fn allow() -> Self {
         Self::Verdict {
+            broker_spooling: false,
             decision: Choice::Allow,
             reason: Text(String::new()),
         }
     }
 
+    pub(crate) fn spooled_deny(reason: crate::reason::Reason) -> Self {
+        Self::Verdict {
+            broker_spooling: true,
+            decision: Choice::Deny,
+            reason: Text(reason.id().to_owned()),
+        }
+    }
+
     pub(crate) fn deny(reason: crate::reason::Reason) -> Self {
         Self::Verdict {
+            broker_spooling: false,
             decision: Choice::Deny,
             reason: Text(reason.id().to_owned()),
         }

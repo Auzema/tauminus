@@ -252,7 +252,12 @@ fn check(core: &Core, shadow: &mut Shadow, outs: &[Out], was_closed: bool, path:
                 shadow.closed = true;
                 shadow.answered.clear();
             }
-            Out::Registered(_) | Out::RegisterRefused(_) | Out::Probe(_) => {}
+            Out::RecordFinished { .. }
+            | Out::RecordCall { .. }
+            | Out::RecordSpool { .. }
+            | Out::Registered(_)
+            | Out::RegisterRefused(_)
+            | Out::Probe(_) => {}
         }
     }
     assert_eq!(

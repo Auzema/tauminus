@@ -544,7 +544,7 @@ impl OpenPort for Opened {
         Ok((history_keys(&database, &pair), true))
     }
 
-    fn recording_keys(&mut self) -> Result<(RecordingKeys, bool), VaultError> {
+    fn existing_recording_keys(&self) -> Result<Option<RecordingKeys>, VaultError> {
         if let Some(stored) = self.vault.get(RECORDINGS_SEALING) {
             let pair =
                 HistoryKeyPair::from_secret(SecretKey::from_bytes(stored).map_err(port_error)?);
@@ -553,7 +553,14 @@ impl OpenPort for Opened {
                     "the recordings key does not match the vault".into(),
                 ));
             }
-            return Ok((recording_keys(&pair), false));
+            return Ok(Some(recording_keys(&pair)));
+        }
+        Ok(None)
+    }
+
+    fn recording_keys(&mut self) -> Result<(RecordingKeys, bool), VaultError> {
+        if let Some(keys) = self.existing_recording_keys()? {
+            return Ok((keys, false));
         }
         let pair = HistoryKeyPair::random().map_err(|e| VaultError::Io(e.to_string()))?;
         self.vault

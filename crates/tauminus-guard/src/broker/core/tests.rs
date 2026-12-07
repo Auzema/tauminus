@@ -14,7 +14,7 @@ fn key(n: u8) -> Key {
 
 fn hello() -> ToDesktop {
     ToDesktop::Hello {
-        protocol: 1,
+        protocol: PROTOCOL,
         version: "0.0.0",
         os: "linux",
         arch: "x86_64",
@@ -47,6 +47,7 @@ fn register(agent: &Key) -> FromDesktop {
 
 fn check(agent: &Key, command: &str) -> Request {
     Request::Check {
+        request: Key::new("00112233445566778899aabbccddeeff").unwrap(),
         protocol: Num(PROTOCOL),
         agent: agent.clone(),
         session: None,
@@ -67,6 +68,10 @@ struct Rig {
 }
 
 impl Rig {
+    fn take(&mut self) -> Vec<Output> {
+        acknowledged(&mut self.core, self.now)
+    }
+
     fn new() -> Self {
         let now = Instant::now();
         let mut rig = Self {
@@ -75,16 +80,18 @@ impl Rig {
             next_conn: 1,
             helper_stalled: false,
         };
-        rig.desktop(FromDesktop::Hello { protocol: Num(1) });
+        rig.desktop(FromDesktop::Hello {
+            protocol: Num(PROTOCOL),
+        });
         rig.desktop(policy(1));
         rig.desktop(register(&key(1)));
-        rig.core.take();
+        rig.take();
         rig
     }
 
     fn desktop(&mut self, frame: FromDesktop) -> Vec<Output> {
         self.core.desktop(self.now, frame);
-        let outputs = self.core.take();
+        let outputs = self.take();
         if !self.helper_stalled && asks_for_a_helper_check(&outputs) > 0 {
             self.core.helper_checked(self.now);
         }
@@ -94,7 +101,7 @@ impl Rig {
     fn advance(&mut self, by: Duration) -> Vec<Output> {
         self.now += by;
         self.core.tick(self.now);
-        self.core.take()
+        self.take()
     }
 
     /// Sends a request; returns its connection and the outputs.
@@ -102,7 +109,7 @@ impl Rig {
         let conn = self.next_conn;
         self.next_conn += 1;
         self.core.request(self.now, self.now, conn, request);
-        (conn, self.core.take())
+        (conn, self.take())
     }
 
     /// Runs every `Evaluate` in `outputs` and those that follow, as the
@@ -120,7 +127,7 @@ impl Rig {
                         let verdict = policy.check(&command);
                         self.core
                             .evaluated(self.now, id, policy.revision.get(), Ok(&verdict));
-                        outputs.extend(self.core.take());
+                        outputs.extend(self.take());
                     }
                     other => rest.push(other),
                 }
@@ -142,6 +149,33 @@ impl Rig {
         assert_eq!(reply(&outputs, conn), None);
         (conn, id)
     }
+}
+
+/// The ordinary rig acknowledges a successful append and socket write.
+/// Tests of those boundaries drive the raw core instead.
+fn acknowledged(core: &mut Core, now: Instant) -> Vec<Output> {
+    let mut outputs = core.take();
+    let mut index = 0;
+    while index < outputs.len() {
+        match &outputs[index] {
+            Output::Desktop(ToDesktop::Call { call, outcome, .. }) => {
+                core.desktop(
+                    now,
+                    FromDesktop::CallAck {
+                        id: Num(call.id),
+                        revision: Num(call.revision),
+                        outcome: *outcome,
+                        status: RecordStatus::Recorded,
+                    },
+                );
+            }
+            Output::Reply(conn, _) => core.replied(*conn, DeliveryReport::Received),
+            _ => {}
+        }
+        outputs.extend(core.take());
+        index += 1;
+    }
+    outputs
 }
 
 fn reply(outputs: &[Output], conn: ConnId) -> Option<Reply> {
@@ -188,7 +222,12 @@ fn denied(reason: Reason) -> Option<Reply> {
 #[test]
 fn hello_comes_first_and_starts_the_lock() {
     let mut core = Core::new(Instant::now(), hello());
-    core.desktop(Instant::now(), FromDesktop::Hello { protocol: Num(1) });
+    core.desktop(
+        Instant::now(),
+        FromDesktop::Hello {
+            protocol: Num(PROTOCOL),
+        },
+    );
     let outputs = core.take();
     assert!(matches!(
         outputs[0],
@@ -196,23 +235,68 @@ fn hello_comes_first_and_starts_the_lock() {
     ));
     assert!(matches!(outputs[1], Output::StartLock));
 
-    for first in [FromDesktop::Hello { protocol: Num(2) }, policy(1)] {
+    for first in [
+        FromDesktop::Hello {
+            protocol: Num(PROTOCOL + 1),
+        },
+        policy(1),
+    ] {
         let mut core = Core::new(Instant::now(), hello());
         core.desktop(Instant::now(), first);
         assert_eq!(exit(&core.take()), Some(Exit::Error("protocol-error")));
     }
     let mut rig = Rig::new();
-    let outputs = rig.desktop(FromDesktop::Hello { protocol: Num(1) });
+    let outputs = rig.desktop(FromDesktop::Hello {
+        protocol: Num(PROTOCOL),
+    });
     assert_eq!(exit(&outputs), Some(Exit::Error("protocol-error")));
 }
 
 #[test]
-fn a_clean_command_is_allowed_with_no_round_trip() {
+fn a_clean_command_is_allowed_after_its_recording_ack() {
     let mut rig = Rig::new();
     let (conn, outputs) = rig.call(CLEAN);
     assert_eq!(reply(&outputs, conn), Some(Reply::allow()));
     assert_eq!(held(&outputs), None);
     assert_eq!(records(&outputs), [(Outcome::Allowed, "")]);
+}
+
+#[test]
+fn a_pending_allow_revoked_by_policy_requires_its_own_denial_receipt() {
+    let mut rig = Rig::new();
+    let (conn, work) = rig.request(check(&key(1), CLEAN));
+    let (id, revision, verdict) = evaluate(work);
+    rig.core.evaluated(rig.now, id, revision, Ok(&verdict));
+    let proposed = rig.core.take();
+    assert_eq!(records(&proposed), [(Outcome::Allowed, "")]);
+    assert_eq!(reply(&proposed, conn), None);
+    rig.core.desktop(rig.now, policy(revision + 1));
+    let correction = rig.core.take();
+    assert_eq!(records(&correction), [(Outcome::Denied, "policy-changed")]);
+    for (ack_outcome, expected) in [
+        (Outcome::Allowed, None),
+        (Outcome::Denied, denied(Reason::PolicyChanged)),
+    ] {
+        rig.core.desktop(
+            rig.now,
+            FromDesktop::CallAck {
+                id: Num(id),
+                revision: Num(revision),
+                outcome: ack_outcome,
+                status: RecordStatus::Recorded,
+            },
+        );
+        assert_eq!(reply(&rig.core.take(), conn), expected);
+    }
+    rig.core.replied(conn, DeliveryReport::ClientGone);
+    assert!(matches!(
+        rig.core.take().as_slice(),
+        [Output::Desktop(ToDesktop::CallFinished {
+            outcome: Outcome::Denied,
+            reason: "client-gone",
+            ..
+        })]
+    ));
 }
 
 /// The position of the first output that matches.
@@ -362,7 +446,7 @@ fn a_verdict_of_a_replaced_snapshot_is_checked_again() {
     rig.desktop(policy(2));
     let verdict = old.check(&command);
     rig.core.evaluated(rig.now, id, 1, Ok(&verdict));
-    let outputs = rig.core.take();
+    let outputs = rig.take();
     assert_eq!(reply(&outputs, conn), None);
     let Some(Output::Evaluate { policy: new, .. }) = outputs.first() else {
         panic!("not checked again");
@@ -428,7 +512,7 @@ fn a_clean_verdict_at_the_evaluation_deadline_denies() {
     // No tick runs between the deadline and the result.
     rig.now += EVALUATION;
     rig.core.evaluated(rig.now, id, revision, Ok(&verdict));
-    let outputs = rig.core.take();
+    let outputs = rig.take();
     assert_eq!(reply(&outputs, conn), denied(Reason::CheckTimeout));
     assert_eq!(records(&outputs), [(Outcome::Denied, "check-timeout")]);
 }
@@ -441,7 +525,7 @@ fn a_clean_verdict_at_the_loss_deadline_gives_no_allow() {
     let (id, revision, verdict) = evaluate(outputs);
     rig.now += Duration::from_secs(1);
     rig.core.evaluated(rig.now, id, revision, Ok(&verdict));
-    let outputs = rig.core.take();
+    let outputs = rig.take();
     assert_eq!(exit(&outputs), Some(Exit::Error("heartbeat-lost")));
     assert_eq!(reply(&outputs, conn), None);
 }
@@ -517,7 +601,7 @@ fn a_close_at_the_hold_deadline_ends_the_call_with_its_own_reason() {
     rig.now += Duration::from_secs(10);
     // The close is dequeued before any timer tick.
     rig.core.closed(rig.now, conn);
-    let outputs = rig.core.take();
+    let outputs = rig.take();
     assert_eq!(records(&outputs), [(Outcome::Denied, "no-answer")]);
     assert_eq!(reply(&outputs, conn), denied(Reason::NoAnswer));
 }
@@ -532,7 +616,7 @@ fn a_report_at_the_helper_deadline_still_ends_the_broker() {
         // The report is dequeued before any timer tick.
         rig.now += late;
         rig.core.helper_checked(rig.now);
-        let outputs = rig.core.take();
+        let outputs = rig.take();
         assert_eq!(
             exit(&outputs),
             Some(Exit::Error("helper-changed")),
@@ -550,7 +634,7 @@ fn a_report_just_before_the_helper_deadline_clears_the_pending_check() {
     assert_eq!(asks_for_a_helper_check(&beat(&mut rig, 1)), 1);
     rig.now += HELPER_CHECK.checked_sub(Duration::from_millis(1)).unwrap();
     rig.core.helper_checked(rig.now);
-    assert!(rig.core.take().is_empty());
+    assert!(rig.take().is_empty());
     // Cleared: nothing expires 1 ms later, and the next heartbeat asks again.
     assert!(rig.advance(Duration::from_millis(1)).is_empty());
     assert!(!rig.core.exited());
@@ -566,7 +650,7 @@ fn a_clean_verdict_at_the_helper_deadline_gives_no_allow() {
     assert_eq!(asks_for_a_helper_check(&beat(&mut rig, 1)), 1);
     rig.now += HELPER_CHECK;
     rig.core.evaluated(rig.now, id, revision, Ok(&verdict));
-    let outputs = rig.core.take();
+    let outputs = rig.take();
     assert_eq!(exit(&outputs), Some(Exit::Error("helper-changed")));
     assert_eq!(reply(&outputs, conn), None);
 }
@@ -664,7 +748,7 @@ fn agents_take_turns_at_the_worker() {
     {
         let verdict = policy.check(&command);
         rig.core.evaluated(rig.now, id, 1, Ok(&verdict));
-        for output in rig.core.take() {
+        for output in rig.take() {
             match output {
                 Output::Reply(conn, _) => order.push(conn),
                 evaluate @ Output::Evaluate { .. } => pending.push(evaluate),
@@ -691,18 +775,26 @@ fn refusals_before_evaluation() {
     assert_eq!(reply(&outputs, conn), denied(Reason::UnknownAgent));
     let mut future = check(&key(1), CLEAN);
     if let Request::Check { protocol, .. } = &mut future {
-        *protocol = Num(2);
+        *protocol = Num(PROTOCOL + 1);
     }
     let (conn, outputs) = rig.request(future);
     assert_eq!(reply(&outputs, conn), denied(Reason::ProtocolMismatch));
 
     let mut core = Core::new(Instant::now(), hello());
-    core.desktop(Instant::now(), FromDesktop::Hello { protocol: Num(1) });
+    core.desktop(
+        Instant::now(),
+        FromDesktop::Hello {
+            protocol: Num(PROTOCOL),
+        },
+    );
     core.desktop(Instant::now(), register(&key(1)));
     core.take();
     let now = Instant::now();
     core.request(now, now, 1, check(&key(1), CLEAN));
-    assert_eq!(reply(&core.take(), 1), denied(Reason::PolicyUnavailable));
+    assert_eq!(
+        reply(&acknowledged(&mut core, now), 1),
+        denied(Reason::PolicyUnavailable)
+    );
 }
 
 #[test]
@@ -764,16 +856,16 @@ fn a_failed_evaluation_denies() {
     };
     rig.core
         .evaluated(rig.now, *id, 1, Err(CheckFailure::Failed));
-    assert_eq!(reply(&rig.core.take(), conn), denied(Reason::CheckFailed));
+    assert_eq!(reply(&rig.take(), conn), denied(Reason::CheckFailed));
 }
 
 #[test]
-fn a_gone_client_gets_no_verdict_and_frees_its_slot() {
+fn the_socket_worker_receives_the_detached_denial_and_frees_its_slot() {
     let mut rig = Rig::new();
     let held: Vec<(ConnId, u64)> = (0..MAX_HELD).map(|_| rig.hold()).collect();
     rig.core.closed(rig.now, held[0].0);
-    let outputs = rig.core.take();
-    assert_eq!(reply(&outputs, held[0].0), None);
+    let outputs = rig.take();
+    assert_eq!(reply(&outputs, held[0].0), denied(Reason::ClientGone));
     assert_eq!(records(&outputs), [(Outcome::Denied, "client-gone")]);
     rig.hold();
 }
@@ -844,7 +936,7 @@ fn revisions_must_rise_and_heartbeats_must_name_the_current_one() {
 fn the_spool_drains_after_bound_after_an_ack_and_every_12th_heartbeat() {
     let mut rig = Rig::new();
     rig.core.bound("/s.sock".to_owned());
-    let outputs = rig.core.take();
+    let outputs = rig.take();
     assert!(matches!(
         outputs[0],
         Output::Desktop(ToDesktop::Bound { .. })
@@ -853,6 +945,8 @@ fn the_spool_drains_after_bound_after_an_ack_and_every_12th_heartbeat() {
     let epoch = key(7);
     let record = Record {
         e: epoch.clone(),
+        q: None,
+        s: None,
         n: 3,
         a: None,
         t: 0,
@@ -866,7 +960,7 @@ fn the_spool_drains_after_bound_after_an_ack_and_every_12th_heartbeat() {
         upto: 3,
     }));
     assert!(matches!(
-        rig.core.take()[0],
+        rig.take()[0],
         Output::Desktop(ToDesktop::Spooled { upto: 3, .. })
     ));
     let outputs = rig.desktop(FromDesktop::SpoolAck {
@@ -875,9 +969,9 @@ fn the_spool_drains_after_bound_after_an_ack_and_every_12th_heartbeat() {
     });
     assert!(matches!(outputs[0], Output::Acknowledge { upto: 3, .. }));
     rig.core.acknowledged(Some(true));
-    assert!(matches!(rig.core.take()[0], Output::Drain));
+    assert!(matches!(rig.take()[0], Output::Drain));
     rig.core.drained(None);
-    rig.core.take();
+    rig.take();
     let mut drains = 0;
     for seq in 1..=24 {
         let outputs = rig.desktop(FromDesktop::Heartbeat {
@@ -938,7 +1032,7 @@ fn property_every_call_ends_once_and_counts_return_to_zero() {
                 let verdict = policy.check(&command);
                 rig.core
                     .evaluated(rig.now, id, policy.revision.get(), Ok(&verdict));
-                rig.core.take()
+                rig.take()
             }
             3 => rig.desktop(FromDesktop::Answer {
                 id: Num(1 + next(rig.core.next_id)),
@@ -951,7 +1045,7 @@ fn property_every_call_ends_once_and_counts_return_to_zero() {
             }),
             4 => {
                 rig.core.closed(rig.now, 1 + next(rig.next_conn));
-                rig.core.take()
+                rig.take()
             }
             5 if next(20) == 0 => {
                 revision += 1;

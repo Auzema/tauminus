@@ -97,6 +97,32 @@ fn a_file_cut_short_reads_up_to_the_cut() {
 }
 
 #[test]
+fn guard_events_use_complete_streams_of_at_most_64_kib_frames() {
+    let (secret, public) = keys();
+    for size in [0, 1, 65536, 65537, 131072] {
+        let input = vec![b'e'; size];
+        let sealed = seal_event("fixture/7", &public, &input).unwrap();
+        let mut frame_lengths = Vec::new();
+        let ending = read_from(
+            sealed.as_slice(),
+            Kind::GuardEvent,
+            "fixture/7",
+            &secret,
+            &mut |frame| {
+                frame_lengths.push(frame.len());
+                assert!(frame.iter().all(|b| *b == b'e'));
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(ending, Ending::Complete);
+        assert_eq!(frame_lengths.iter().sum::<usize>(), size);
+        assert!(frame_lengths.iter().all(|&len| len <= 65536));
+        assert_eq!(frame_lengths.len(), size.div_ceil(65536).max(1));
+    }
+}
+
+#[test]
 fn frames_moved_or_added_after_the_end_fail() {
     let dir = Dir::new("moved");
     let path = dir.0.join("a");
