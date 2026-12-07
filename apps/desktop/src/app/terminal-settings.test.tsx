@@ -974,7 +974,7 @@ describe("Terminal settings in the dialog", () => {
     });
   });
 
-  it("reconnects only on request and confirms deletion of the selected host", async () => {
+  it("reconnects only on request and asks before deleting the selected host", async () => {
     const reconnect = vi.fn<HostLinkClient["reconnect"]>(async () => {});
     const { app, web } = await start(async () => {}, {
       hostLinks: {
@@ -989,16 +989,18 @@ describe("Terminal settings in the dialog", () => {
     });
     app.openHostTools(null);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
-    for (const action of ["Edit host", "Delete host", "Rescan sessions", "Reconnect"]) {
+    for (const action of ["Edit host", "Delete host…", "Rescan sessions", "Reconnect"]) {
       expect(dialog.getByRole("button", { name: action }).elements()).toHaveLength(0);
     }
     await dialog.getByRole("combobox", { name: "Target host" }).selectOptions(web);
     expect(reconnect).not.toHaveBeenCalled();
     await dialog.getByRole("button", { name: "Reconnect" }).click();
     expect(reconnect).toHaveBeenCalledWith(web, expect.any(Function));
-    await dialog.getByRole("button", { name: "Delete host" }).click();
+    await dialog.getByRole("button", { name: "Delete host…" }).click();
     expect(app.hosts.getSnapshot().view.hosts.some((h) => h.id === web)).toBe(true);
-    await dialog.getByRole("button", { name: "Confirm delete" }).click();
+    // The question names what is open; with nothing open it is one button.
+    const question = page.getByRole("dialog", { name: "Delete web from Tauminus?" });
+    await question.getByRole("button", { name: "Delete host" }).click();
     await expect.element(dialog.getByRole("combobox", { name: "Target host" })).toHaveValue("");
     expect(app.hosts.getSnapshot().view.hosts.some((h) => h.id === web)).toBe(false);
   });
@@ -1040,15 +1042,16 @@ describe("Terminal settings in the dialog", () => {
     });
     app.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
-    await dialog.getByRole("button", { name: "Delete host" }).click();
-    await dialog.getByRole("button", { name: "Confirm delete" }).click();
-    expect(pending).toHaveBeenCalledWith(web);
+    // The delete runs under the store's guard, whichever view started it.
+    const deleting = app.hosts.deleteHost(web);
+    await vi.waitFor(() => expect(pending).toHaveBeenCalledWith(web));
     const target = dialog.getByRole("combobox", { name: "Target host" });
     await target.selectOptions(db);
     await dialog.getByRole("button", { name: "Edit host" }).click();
     const notes = dialog.getByRole("textbox", { name: "Notes" });
     await notes.fill("db draft");
     release();
+    await deleting;
     await vi.waitFor(() =>
       expect(app.hosts.getSnapshot().view.hosts.some((h) => h.id === web)).toBe(false),
     );
@@ -1131,12 +1134,11 @@ describe("Terminal settings in the dialog", () => {
       const add = dialog.getByRole("button", { name: "Add host" });
       const edit = dialog.getByRole("button", { name: "Edit host" });
       const target = dialog.getByRole("combobox", { name: "Target host" });
-      await dialog.getByRole("button", { name: "Delete host" }).click();
-      const confirm = dialog.getByRole("button", { name: "Confirm delete" });
-      await confirm.click();
+      const deleteButton = dialog.getByRole("button", { name: "Delete host…" });
+      const deleting = app.hosts.deleteHost(web).catch(() => {});
       await expect.element(add).toBeDisabled();
       await expect.element(edit).toBeDisabled();
-      await expect.element(confirm).toBeDisabled();
+      await expect.element(deleteButton).toBeDisabled();
       await target.selectOptions(db);
       await expect.element(add).toBeEnabled();
       await expect.element(edit).toBeEnabled();
@@ -1144,8 +1146,14 @@ describe("Terminal settings in the dialog", () => {
       await expect.element(add).toBeDisabled();
       await expect.element(edit).toBeDisabled();
       release();
+      await deleting;
       await expect.element(add).toBeEnabled();
-      await expect.element(target).toHaveValue(outcome === "success" ? "" : web);
+      // A delete this dialog did not ask for leaves its target as "Saved host
+      // unavailable"; a failed one leaves the host.
+      await expect.element(target).toHaveValue(web);
+      expect(app.hosts.getSnapshot().view.hosts.some((h) => h.id === web)).toBe(
+        outcome === "failure",
+      );
     },
   );
 
@@ -1168,8 +1176,7 @@ describe("Terminal settings in the dialog", () => {
       });
       app.openHostTools(web);
       const dialog = page.getByRole("dialog", { name: "Host tools" });
-      await dialog.getByRole("button", { name: "Delete host" }).click();
-      await dialog.getByRole("button", { name: "Confirm delete" }).click();
+      const firstRequest = app.hosts.deleteHost(web).catch(() => {});
       const sameRequest = app.hosts.deleteHost(web);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await expect.element(dialog).not.toBeInTheDocument();
@@ -1178,13 +1185,14 @@ describe("Terminal settings in the dialog", () => {
       const add = dialog.getByRole("button", { name: "Add host" });
       await expect.element(edit).toBeDisabled();
       await expect.element(add).toBeDisabled();
-      await expect.element(dialog.getByRole("button", { name: "Delete host" })).toBeDisabled();
+      await expect.element(dialog.getByRole("button", { name: "Delete host…" })).toBeDisabled();
       expect(request).toHaveBeenCalledTimes(1);
       finish();
       const outcome = await sameRequest.then(
         () => "deleted",
         (error: Error) => error.message,
       );
+      await firstRequest;
       expect(outcome).toBe(success ? "deleted" : "Delete refused");
       await expect.element(add).toBeEnabled();
       expect(app.hosts.getSnapshot().view.hosts.some((host) => host.id === web)).toBe(!success);

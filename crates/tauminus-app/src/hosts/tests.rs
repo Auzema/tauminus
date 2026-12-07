@@ -1696,6 +1696,41 @@ async fn after_a_failed_save_the_next_edit_saves() {
     assert_eq!(file.saved().policy_revision(&id).unwrap().get(), 2);
 }
 
+#[tokio::test]
+async fn a_host_delete_reports_cleanup_only_if_its_failed_save_landed() {
+    use crate::fakes::{FakeConnector, login, prompter};
+    for landed in [false, true] {
+        let (_, [(window, book), _]) = two_windows().await;
+        let (host, _) = guarded_host(&book).await;
+        let files = crate::Files::new(Arc::new(crate::Connections::new(Arc::new(
+            FakeConnector::default(),
+        ))));
+        let session = files
+            .open(&login(host.as_str(), "old.test"), prompter())
+            .await
+            .unwrap();
+        let other = files
+            .open(&login("other", "other.test"), prompter())
+            .await
+            .unwrap();
+        if landed {
+            window.fail_flush_after(0);
+        } else {
+            window.fail_save_after(0);
+        }
+        let (cleanup, result) = book
+            .remove_host(&host, || {
+                files.cancel_host(&host);
+            })
+            .await;
+        assert!(result.is_err());
+        assert_eq!(cleanup, landed);
+        assert_eq!(book.revised().inventory.host(&host).is_none(), landed);
+        assert_eq!(files.sftp(session).is_err(), landed);
+        assert!(files.sftp(other).is_ok());
+    }
+}
+
 /// A group delete whose rename lands and whose directory flush fails: the
 /// book takes in the file, so the port the delete copied onto the host is
 /// in the list and the next edit keeps it.

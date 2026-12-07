@@ -888,6 +888,28 @@ impl HostBook {
         self.inventory.lock().await.triggers(id)
     }
 
+    /// Stops the removed host's work under the inventory lock, including after a
+    /// failed directory flush when the replacement file is already visible.
+    pub async fn remove_host(
+        &self,
+        id: &HostId,
+        stop: impl FnOnce(),
+    ) -> (bool, Result<(), HostBookError>) {
+        let mut current = self.inventory.lock().await;
+        let existed = current.host(id).is_some();
+        let result = self
+            .edit_locked(&mut current, None, false, |inventory| {
+                inventory.remove_host(id).map(|_| true)
+            })
+            .await
+            .map(drop);
+        let removed = existed && current.host(id).is_none();
+        if removed {
+            stop();
+        }
+        (removed, result)
+    }
+
     /// Applies `change` to a copy, saves it, then publishes it. Returns the
     /// new inventory. Every host whose effective guard policy the change
     /// alters takes its next policy revision in the same save.
@@ -958,6 +980,18 @@ impl HostBook {
     ) -> Result<HostEdit, HostBookError> {
         let at = deadline.as_ref().map(|d| d.at);
         let mut current = self.lock_by(at).await?;
+        self.edit_locked(&mut current, deadline, verify_unchanged, change)
+            .await
+    }
+
+    async fn edit_locked(
+        &self,
+        current: &mut Inventory,
+        deadline: Option<ImportDeadline>,
+        verify_unchanged: bool,
+        change: impl FnOnce(&mut Inventory) -> Result<bool, HostsError>,
+    ) -> Result<HostEdit, HostBookError> {
+        let at = deadline.as_ref().map(|d| d.at);
         let mut next = current.clone();
         if !change(&mut next)? {
             if verify_unchanged {
@@ -974,7 +1008,7 @@ impl HostBook {
                 if version != self.version() {
                     // A repair save here is the import's write: it goes
                     // by the import's deadline, never after it.
-                    self.adopt_loaded(&mut current, loaded, version, deadline.as_ref())
+                    self.adopt_loaded(current, loaded, version, deadline.as_ref())
                         .await?;
                     return Err(HostBookError::Store(StoreError::Conflict));
                 }
@@ -986,7 +1020,7 @@ impl HostBook {
                 unconfirmed: Vec::new(),
             });
         }
-        next.carry_policy_revisions(&current)?;
+        next.carry_policy_revisions(current)?;
         if at.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
             return Err(HostBookError::TimedOut);
         }
@@ -998,7 +1032,7 @@ impl HostBook {
             Ok(version) => version,
             Err(StoreError::Conflict) => {
                 // Its repair save, if any, by the import's deadline.
-                self.reload_by(&mut current, deadline.as_ref()).await?;
+                self.reload_by(current, deadline.as_ref()).await?;
                 return Err(StoreError::Conflict.into());
             }
             Err(StoreError::Io(error)) if ImportExpired::matches(&error) => {
@@ -1010,7 +1044,7 @@ impl HostBook {
                 // The rename or its durability flush failed after admission.
                 return self
                     .settle_uncertain(
-                        &mut current,
+                        current,
                         next,
                         error,
                         deadline.as_ref().expect("timed import"),
@@ -1022,21 +1056,21 @@ impl HostBook {
             {
                 // The directory flush failed after this edit replaced the file.
                 // Keep the actual newest list if another process has since edited it.
-                if self.reload(&mut current).await.is_err() {
+                if self.reload(current).await.is_err() {
                     let version = ImportPublicationUncertain::published_version(&error)
                         .expect("known rename");
-                    self.hold(&mut current, next, version);
+                    self.hold(current, next, version);
                 }
                 return Err(StoreError::Io(error).into());
             }
             Err(e) => {
                 if at.is_none() {
-                    self.settle_failed_save(&mut current).await;
+                    self.settle_failed_save(current).await;
                 }
                 return Err(e.into());
             }
         };
-        let before = self.hold(&mut current, next.clone(), version);
+        let before = self.hold(current, next.clone(), version);
         Ok(HostEdit {
             before,
             after: next,

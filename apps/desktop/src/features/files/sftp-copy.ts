@@ -170,6 +170,7 @@ async function queuePlan(
         parent: into,
         name: entry.name,
         local_source: !source.host,
+        ...(source.host && { source_sessions: [handle(source)] }),
         mode: entry.mode ?? null,
         modified: entry.modified ?? null,
       };
@@ -340,6 +341,9 @@ export async function restartGroup(
     parent: group.path,
     name: folder,
     local_source: false,
+    source_sessions: [
+      ...new Set(entries.flatMap(({ source }) => (source.host ? [handle(source)] : []))),
+    ],
     mode: 0o700,
     modified: null,
   };

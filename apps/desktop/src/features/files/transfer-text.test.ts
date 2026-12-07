@@ -23,6 +23,7 @@ function view(patch: Partial<TransferView> = {}): TransferView {
     name: "app.log",
     source: "/srv/app.log",
     destination: "/home/me/app.log",
+    hosts: ["web"],
     done: 500,
     total: 1000,
     resumedFrom: 0,

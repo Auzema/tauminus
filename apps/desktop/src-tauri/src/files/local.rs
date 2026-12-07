@@ -23,13 +23,19 @@ pub(crate) async fn local_change(
         files.seal_directory(u64::from(id), children.into_iter().map(u64::from).collect())?;
         return Ok(None);
     }
+    let sources: Vec<_> = match &change {
+        ChangeSpec::TransferMkdir {
+            source_sessions, ..
+        } => source_sessions.iter().copied().map(u64::from).collect(),
+        _ => Vec::new(),
+    };
     match apply_change(change).await? {
         Some((path, name, handle)) => {
             let work_path = handle
                 .unpublished()
                 .ok_or_else(|| invalid("Missing private work path"))?
                 .to_owned();
-            let id = match files.directory(0, &path, &name, Arc::clone(&handle)) {
+            let id = match files.directory(0, &sources, &path, &name, Arc::clone(&handle)) {
                 Ok(id) => id,
                 Err(error) => {
                     handle.discard_empty().await.map_err(super::sftp_failed)?;
@@ -73,6 +79,7 @@ pub(super) async fn apply_change(
                 local_source,
                 mode,
                 modified,
+                ..
             } => {
                 if local_source {
                     if Path::new(checked(&name)?).file_name() != Some(name.as_ref()) {

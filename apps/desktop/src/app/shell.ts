@@ -60,6 +60,7 @@ import { type HostSessions, type LiveSnapshot, snapshotOf } from "@/features/hos
 import type { AddHostMode } from "@/features/hosts/add-host.ts";
 import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
 import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
+import { type HostImpact, computeHostImpact } from "@/features/hosts/host-impact.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
 import { InventoryStore } from "@/features/hosts/inventory-store.ts";
 import { agentKeyId } from "@/ipc/agents.ts";
@@ -78,6 +79,7 @@ import { VaultStore } from "@/features/vault/vault-store.ts";
 import { SyncStore } from "@/features/sync/sync-store.ts";
 import { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ForwardsStore } from "@/features/forwards/forwards-store.ts";
+import { describeRule } from "@/features/forwards/rules.ts";
 import { SnippetsStore, editableInput } from "@/features/snippets/snippets-store.ts";
 import { TriggersStore } from "@/features/triggers/triggers-store.ts";
 import { type Capture, CapturesStore, SendLimiter } from "@/features/triggers/captures-store.ts";
@@ -231,6 +233,8 @@ interface ShellState {
         tunnelProject?: string;
       }
     | undefined;
+  /** The saved host whose delete question is open (spec 4.1-R6). */
+  deletingHost?: string | undefined;
   /** The guard helper dialog, on this saved host: Install helper or Update helper. */
   guardHelper?: string | undefined;
   workspaceAction?: WorkspaceAction | undefined;
@@ -3950,6 +3954,156 @@ export class AppShell {
 
   closeGuardHelper(): void {
     this.#set({ ...this.#state, guardHelper: undefined });
+  }
+
+  /**
+   * Opens the question that comes before a saved host is deleted: what is
+   * open on it, and whether to detach or end that. A host already gone, or
+   * with a delete pending, asks nothing.
+   */
+  askDeleteHost(id: string): void {
+    const { view, pendingDeletes } = this.hosts.getSnapshot();
+    if (!view.hosts.some((host) => host.id === id) || pendingDeletes.has(id)) return;
+    this.#set({ ...this.#state, deletingHost: id });
+  }
+
+  /** Closes the delete question and deletes nothing. */
+  cancelDeleteHost(): void {
+    if (this.#state.deletingHost === undefined) return;
+    this.#set({ ...this.#state, deletingHost: undefined });
+  }
+
+  /** Panes that belong to the host, including those in a shared tab under Home. */
+  #hostPanes(id: string): { tab: Tab; panes: PaneId[]; closes: boolean }[] {
+    return this.workspace.getSnapshot().tabs.flatMap((tab) => {
+      const all = paneIds(tab.root);
+      const panes = all.filter((pane) => {
+        const spec = this.workspace.terminal(pane)?.spec;
+        return (sessionHost(spec)?.id ?? (spec ? undefined : tab.host)) === id;
+      });
+      return panes.length ? [{ tab, panes, closes: panes.length === all.length }] : [];
+    });
+  }
+
+  /**
+   * What deleting host `id` touches now: its tabs, the live sessions in
+   * them, the tunnels that listen and the transfers that are not finished.
+   * `transfers` is what the last read of them said. O(T + P) for T tabs and
+   * P panes.
+   */
+  hostImpact(id: string, transfers: QuitTransfersState): HostImpact {
+    const names = this.tabNames.getSnapshot();
+    const tabs = this.#hostPanes(id).map(({ tab, panes, closes }) => ({
+      id: tab.id,
+      name: names.get(tab.id) || "Terminal",
+      closes,
+      panes: panes.map((paneId) => {
+        const pane = this.#closingPane(paneId);
+        return { spec: pane.spec, live: pane.live, detached: pane.detached === true };
+      }),
+    }));
+    const rules = this.hosts.getSnapshot().view.hosts.find((host) => host.id === id)?.forwards;
+    const tunnels: string[] = [];
+    for (const forward of this.forwards?.getSnapshot().running.values() ?? []) {
+      if (forward.host !== id || forward.port === null) continue;
+      const rule = rules?.find((item) => item.id === forward.rule);
+      tunnels.push(rule ? rule.label || describeRule(rule, forward.port) : forward.rule);
+    }
+    return computeHostImpact({
+      host: id,
+      tabs,
+      hostOf: (spec) => sessionHost(spec)?.id,
+      tunnels,
+      transfers,
+    });
+  }
+
+  /**
+   * Deletes saved host `id` after the question was answered: `end` ends
+   * the host's tmux and Herdr sessions first, `detach` leaves them running.
+   * Its other sessions end with their tabs, which close, and the host's
+   * tunnels and transfers stop with it (the backend does that with the
+   * delete). Rejects with the reason, and keeps the host and its tabs, when
+   * a session could not be ended or the delete failed. Nothing on the host's
+   * machine is deleted.
+   */
+  async deleteHost(id: string, how: "detach" | "end"): Promise<void> {
+    if (!this.hosts.getSnapshot().view.hosts.some((host) => host.id === id)) {
+      throw new Error("this host was already deleted");
+    }
+    const selected = this.#selectionIsOn(id);
+    const label = this.hosts.getSnapshot().view.hosts.find((host) => host.id === id)?.label ?? id;
+    if (how === "end")
+      await this.#endHostSessions(this.#hostPanes(id).flatMap(({ panes }) => panes));
+    let failure: unknown;
+    try {
+      await this.hosts.deleteHost(id);
+    } catch (error) {
+      // A list read after the failure that still holds the host means it
+      // stays, with its tabs. One that does not means it is gone, and its
+      // tabs have nothing left to run against: they close, and the failure
+      // is said once the dialog is gone.
+      if (this.hosts.getSnapshot().view.hosts.some((host) => host.id === id)) throw error;
+      failure = error;
+    }
+    for (const { tab, panes, closes } of this.#hostPanes(id)) {
+      if (closes) this.workspace.closeTab(tab.id);
+      else for (const pane of panes) this.workspace.closePane(pane);
+    }
+    this.workspace.rehomeTerminals(id);
+    if (this.#state.deletingHost === id) this.#set({ ...this.#state, deletingHost: undefined });
+    if (selected) this.#fallBackToHome();
+    if (failure !== undefined) this.#toast(`${label}: ${messageOf(failure)}`);
+  }
+
+  /**
+   * Ends each distinct live runtime session of the selected panes, one after the other
+   * so no two sign-in questions overlap. Throws at the first one it could
+   * not end.
+   */
+  async #endHostSessions(panes: readonly PaneId[]): Promise<void> {
+    const seen = new Set<string>();
+    for (const paneId of this.#runtimeEndPanes(panes)) {
+      const terminal = this.workspace.terminal(paneId);
+      if (terminal?.spec.kind === "runtime-new") {
+        const { label } = terminal.spec;
+        // oxlint-disable-next-line no-await-in-loop -- a create may already own a host session
+        await terminal.waitForOpenOrPrompt();
+        if (terminal.spec.kind === "runtime-new") {
+          throw new Error(`${label}: could not confirm the session ended; the host is kept`);
+        }
+      }
+      const key = this.runtimeTabs.sessionKeyOf(paneId);
+      if (key === undefined || seen.has(key)) continue;
+      seen.add(key);
+      // oxlint-disable-next-line no-await-in-loop -- one session at a time
+      const outcome = await this.runtimeTabs.end(paneId);
+      if (outcome.kind === "failed") throw new Error(`${outcome.message}; the host is kept`);
+      if (outcome.kind === "cancelled") {
+        throw new Error("A session needs you to sign in to end it; the host is kept");
+      }
+    }
+  }
+
+  /** Whether what the person looks at belongs to saved host `id`. */
+  #selectionIsOn(id: string): boolean {
+    const active = this.workspace.activeTab;
+    if (active && this.tabPlace(active).host === id) return true;
+    const { pickedProject, pickedHost } = this.#state;
+    if (pickedHost?.id === id) return true;
+    return (
+      pickedProject !== undefined &&
+      this.projects.getSnapshot().projects.some((p) => p.id === pickedProject && p.host === id)
+    );
+  }
+
+  /** Shows Home once the host that was shown is gone. */
+  #fallBackToHome(): void {
+    const home = this.projects
+      .getSnapshot()
+      .projects.find((p) => p.host === null && p.id === HOME_PROJECT);
+    this.#set({ ...this.#state, pickedProject: undefined, pickedHost: undefined });
+    if (home) this.selectProject(home);
   }
 
   /** The editor that `addHost` opened closed. */

@@ -151,6 +151,9 @@ pub(crate) struct TransferView {
     /// Where the bytes come from, and where they go.
     pub(crate) source: String,
     pub(crate) destination: String,
+    /// The ids of the saved hosts it reaches: its own and, for a host-to-host
+    /// copy, the source's.
+    pub(crate) hosts: Vec<String>,
     pub(crate) done: f64,
     pub(crate) total: f64,
     pub(crate) resumed_from: f64,
@@ -185,6 +188,11 @@ impl From<TransferState> for TransferView {
             name: state.name,
             source: state.source,
             destination: state.destination,
+            hosts: state
+                .hosts
+                .iter()
+                .map(|host| host.as_str().to_owned())
+                .collect(),
             done: as_number(state.progress.done),
             total: as_number(state.progress.total),
             resumed_from: as_number(state.progress.resumed_from),
@@ -344,6 +352,8 @@ pub(crate) enum ChangeSpec {
         parent: String,
         name: String,
         local_source: bool,
+        #[serde(default)]
+        source_sessions: Vec<u32>,
         mode: Option<u32>,
         #[serde(default)]
         modified: Option<u32>,
@@ -384,12 +394,13 @@ pub(crate) async fn sftp_change(
     id: u32,
     change: ChangeSpec,
 ) -> Result<Option<DirectoryWork>, CommandError> {
-    let sftp = files.sftp(session(id))?;
+    let sftp = || files.sftp(session(id));
     let result = match &change {
-        ChangeSpec::Mkdir { path } => sftp.mkdir(checked(path)?).await,
+        ChangeSpec::Mkdir { path } => sftp()?.mkdir(checked(path)?).await,
         ChangeSpec::TransferMkdir {
             parent,
             name,
+            source_sessions,
             mode,
             modified,
             ..
@@ -400,20 +411,17 @@ pub(crate) async fn sftp_change(
             }
             let path = tauminus_domain::remote_join(checked(parent)?, name);
             let path = checked(&path)?;
-            let receipt = sftp
-                .copy_directory(path, mode.unwrap_or(0o700), modified.map(u64::from))
-                .await
-                .map_err(sftp_failed)?;
-            let work_path = receipt.work_path.clone();
-            let row = match files.remote_directory(u64::from(id), name, receipt.clone()) {
-                Ok(row) => row,
-                Err(error) => {
-                    sftp.discard_empty_directory(&receipt)
-                        .await
-                        .map_err(sftp_failed)?;
-                    return Err(error.into());
-                }
-            };
+            let sources: Vec<_> = source_sessions.iter().copied().map(u64::from).collect();
+            let (row, work_path) = files
+                .stage_remote_directory(
+                    u64::from(id),
+                    &sources,
+                    name,
+                    path,
+                    mode.unwrap_or(0o700),
+                    modified.map(u64::from),
+                )
+                .await?;
             return Ok(Some(DirectoryWork {
                 id: u32::try_from(row).map_err(invalid)?,
                 work_path,
@@ -422,14 +430,14 @@ pub(crate) async fn sftp_change(
         ChangeSpec::SealDirectory { .. } => {
             return Err(invalid("Seal the copy through the transfer queue"));
         }
-        ChangeSpec::RemoveFile { path } => sftp.remove_file(checked(path)?).await,
-        ChangeSpec::RemoveDir { path } => sftp.remove_dir(checked(path)?).await,
-        ChangeSpec::Rename { from, to } => sftp.rename(checked(from)?, checked(to)?).await,
+        ChangeSpec::RemoveFile { path } => sftp()?.remove_file(checked(path)?).await,
+        ChangeSpec::RemoveDir { path } => sftp()?.remove_dir(checked(path)?).await,
+        ChangeSpec::Rename { from, to } => sftp()?.rename(checked(from)?, checked(to)?).await,
         ChangeSpec::Chmod { path, mode } => {
             if *mode > 0o7777 {
                 return Err(invalid("the mode must be at most 7777 in octal"));
             }
-            sftp.chmod(checked(path)?, *mode).await
+            sftp()?.chmod(checked(path)?, *mode).await
         }
     };
     result.map(|()| None).map_err(sftp_failed)

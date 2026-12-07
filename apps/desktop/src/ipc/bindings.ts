@@ -1271,7 +1271,7 @@ export type ChallengeFieldSpec = {
 	echo: boolean,
 };
 
-export type ChangeSpec = { kind: "mkdir"; path: string } | { kind: "transferMkdir"; parent: string; name: string; local_source: boolean; mode: number | null; modified?: number | null } | { kind: "sealDirectory"; id: number; children: number[] } | { kind: "removeFile"; path: string } | { kind: "removeDir"; path: string } | { kind: "rename"; from: string; to: string } | { kind: "chmod"; path: string; mode: number };
+export type ChangeSpec = { kind: "mkdir"; path: string } | { kind: "transferMkdir"; parent: string; name: string; local_source: boolean; source_sessions?: number[]; mode: number | null; modified?: number | null } | { kind: "sealDirectory"; id: number; children: number[] } | { kind: "removeFile"; path: string } | { kind: "removeDir"; path: string } | { kind: "rename"; from: string; to: string } | { kind: "chmod"; path: string; mode: number };
 
 export type ChangeView = {
 	path: string,
@@ -3769,6 +3769,11 @@ export type TransferView = {
 	/**  Where the bytes come from, and where they go. */
 	source: string,
 	destination: string,
+	/**
+	 *  The ids of the saved hosts it reaches: its own and, for a host-to-host
+	 *  copy, the source's.
+	 */
+	hosts: string[],
 	done: number | null,
 	total: number | null,
 	resumedFrom: number | null,

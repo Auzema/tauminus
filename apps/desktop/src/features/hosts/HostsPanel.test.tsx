@@ -20,6 +20,7 @@ import type {
   HostLinkClient,
   HostRuntimeView,
   HostView,
+  HostsClient,
   LinkView,
   ProjectView,
   ProjectsClient,
@@ -77,6 +78,8 @@ interface Options {
   address?: string;
   /** Gives the shell a settings client, so Settings can open. */
   settings?: boolean;
+  /** Wraps the saved hosts' client, such as to hold a delete. */
+  hostsClient?: (client: HostsClient) => HostsClient;
 }
 
 /** This computer with Home and one tab, and host web with project api. */
@@ -112,7 +115,7 @@ async function setup(options: Options = {}): Promise<Setup> {
       ...(options.list && { list: options.list }),
       ...(options.remove && { remove: options.remove }),
     },
-    hosts,
+    hosts: options.hostsClient ? options.hostsClient(hosts) : hosts,
     layout,
     vault: fakeVault(),
     ...(options.inventory && { inventory: options.inventory }),
@@ -247,6 +250,8 @@ class HeldInventory implements SessionInventoryClient {
 
 const rescan = () => page.getByRole("menuitem", { name: "Rescan sessions" });
 const scanning = () => page.getByRole("treeitem", { name: "Scanning sessions" });
+
+const deleteItem = () => page.getByRole("menuitem", { name: "Delete host…" });
 
 describe("HostsPanel", () => {
   it("collapses everything from the header and closes no tab", async () => {
@@ -918,6 +923,41 @@ describe("HostsPanel", () => {
     expect(app.getState().hostTools).toEqual({ host: web?.id, edit: true });
     await expect.element(dialog).not.toBeInTheDocument();
     expect(links.reconnected).toEqual([]);
+  });
+
+  describe("deleting a host from its menu", () => {
+    it("asks what is open on the host and deletes nothing yet", async () => {
+      const { app, web } = await setup();
+      await show(app);
+      expect(app.getState().deletingHost).toBeUndefined();
+      await page.getByRole("button", { name: "More actions for web" }).click();
+      await deleteItem().click();
+      expect(app.getState().deletingHost).toBe(web.id);
+      expect(app.hosts.getSnapshot().view.hosts.map((host) => host.label)).toEqual(["web"]);
+    });
+
+    it("says why it cannot ask while that host's delete is under way", async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { app, web } = await setup({
+        hostsClient: (client) => ({
+          ...client,
+          deleteHost: async (id) => {
+            await held;
+            return client.deleteHost(id);
+          },
+        }),
+      });
+      await show(app);
+      const deleting = app.hosts.deleteHost(web.id);
+      await page.getByRole("button", { name: "More actions for web" }).click();
+      await expect.element(deleteItem()).toHaveAttribute("aria-disabled", "true");
+      await expect.element(deleteItem()).toHaveAccessibleDescription("Deletion in progress");
+      release();
+      await deleting;
+    });
   });
 
   describe("session scans", () => {

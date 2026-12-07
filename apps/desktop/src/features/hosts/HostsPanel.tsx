@@ -563,7 +563,9 @@ export function HostsPanel({
         label: "Delete host…",
         icon: <Trash />,
         danger: true,
-        reason: "Available with the delete host dialog",
+        ...(state.pendingDeletes.has(view.id)
+          ? { reason: "Deletion in progress" }
+          : { run: () => shell.askDeleteHost(view.id) }),
       },
       "sep",
       {

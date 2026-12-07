@@ -592,6 +592,18 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     this.#disposePane(target);
   }
 
+  /** Keeps surviving terminal panes reachable after their saved host's project is gone. */
+  rehomeTerminals(host: string): void {
+    const tabs = this.#snapshot.tabs;
+    if (!tabs.some((tab) => tab.kind === "terminal" && tab.host === host)) return;
+    this.#update({
+      activeTabId: this.#snapshot.activeTabId,
+      tabs: tabs.map((tab) =>
+        tab.kind === "terminal" && tab.host === host ? Object.assign({}, tab, HOME_TERMINAL) : tab,
+      ),
+    });
+  }
+
   focusPane(paneId: PaneId): void {
     const tab = this.#tabOf(paneId);
     if (!tab) return;

@@ -250,6 +250,9 @@ const FAKE_SIZE: u64 = 10;
 /// at a time, leave a partial copy when stopped, and remember what ran.
 #[derive(Default)]
 pub(crate) struct FakeSftp {
+    staged_directories: AtomicUsize,
+    pub(crate) directory_stage_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    pub(crate) discarded_directories: Mutex<Vec<String>>,
     pub(crate) published_directories: Mutex<Vec<String>>,
     pub(crate) delay: Mutex<Duration>,
     pub(crate) running: AtomicUsize,
@@ -653,6 +656,41 @@ impl FakeSftp {
 }
 
 impl crate::ports::SftpPort for FakeSftp {
+    fn copy_directory<'a>(
+        &'a self,
+        path: &'a str,
+        mode: u32,
+        modified: Option<u64>,
+    ) -> BoxFuture<'a, Result<crate::ports::RemoteCopyDirectory, crate::ports::SftpError>> {
+        Box::pin(async move {
+            let gate = self.directory_stage_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            let stage = self.staged_directories.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(crate::ports::RemoteCopyDirectory {
+                work_path: format!("/private-stage-{stage}{path}"),
+                destination: path.into(),
+                mode,
+                modified,
+                identity: crate::ports::DirectoryIdentity::Native("receipt".into()),
+            })
+        })
+    }
+
+    fn discard_empty_directory<'a>(
+        &'a self,
+        directory: &'a crate::ports::RemoteCopyDirectory,
+    ) -> BoxFuture<'a, Result<(), crate::ports::SftpError>> {
+        Box::pin(async move {
+            self.discarded_directories
+                .lock()
+                .unwrap()
+                .push(directory.work_path.clone());
+            Ok(())
+        })
+    }
+
     fn publish_directory_until<'a>(
         &'a self,
         dir: &'a crate::ports::RemoteCopyDirectory,

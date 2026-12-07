@@ -122,7 +122,7 @@ export function HostForm({
   onDone,
   onCancel,
   onDirtyChange,
-  onDeleteFailed,
+  onAskDelete,
 }: {
   store: HostsStore;
   host: HostView;
@@ -133,8 +133,8 @@ export function HostForm({
   onDone: () => void;
   onCancel?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
-  /** A delete of this host failed, with its message; the form shows it too while open. */
-  onDeleteFailed?: (message: string) => void;
+  /** Delete was chosen: the question of what is open on the host comes next. */
+  onAskDelete: () => void;
 }) {
   // The host as the draft last met it. Deleting a group saves the host
   // again behind the form; the draft then merges onto the new copy.
@@ -402,12 +402,8 @@ export function HostForm({
       }}
       onCancel={onCancel ?? onDone}
       target={host.id}
-      onDelete={() =>
-        store.deleteHost(host.id).then(onDone, (failure: unknown) => {
-          onDeleteFailed?.(messageOf(failure));
-          throw failure;
-        })
-      }
+      onDelete={undefined}
+      onAskDelete={onAskDelete}
     >
       <Field label="Name" {...check.error("label")}>
         <input
@@ -1217,6 +1213,7 @@ function Form({
   onSubmit,
   onCancel,
   onDelete,
+  onAskDelete,
   target,
   deleteNote,
   children,
@@ -1235,6 +1232,11 @@ function Form({
   onSubmit: (event: FormEvent) => void;
   onCancel: () => void;
   onDelete: (() => Promise<void>) | undefined;
+  /**
+   * Delete asks its own question, in a dialog that follows: the button only
+   * opens it, with no second click here.
+   */
+  onAskDelete?: () => void;
   /** What Delete removes; a confirmation holds only for the target it was given on. */
   target?: string | undefined;
   deleteNote?: string;
@@ -1275,23 +1277,27 @@ function Form({
         </p>
       )}
       <div className="modal-footer flex items-center gap-2">
-        {onDelete && (
+        {(onDelete || onAskDelete) && (
           <button
             type="button"
             onClick={() => {
+              if (onAskDelete) {
+                onAskDelete();
+                return;
+              }
               if (!armed) {
                 setConfirming({ target });
                 return;
               }
               const deleting = target;
-              onDelete().catch((failure: unknown) =>
+              onDelete?.().catch((failure: unknown) =>
                 setDeleteError({ target: deleting, message: messageOf(failure) }),
               );
             }}
             title={deleteNote}
             className="btn btn-danger"
           >
-            {armed ? "Confirm delete" : "Delete"}
+            {onAskDelete ? "Delete…" : armed ? "Confirm delete" : "Delete"}
           </button>
         )}
         <span className="flex-1" />

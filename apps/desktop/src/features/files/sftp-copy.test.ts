@@ -6,6 +6,8 @@ import type { EntryView } from "@/ipc/index.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import { copySelection, restartGroup, type CopyGroup } from "./sftp-copy.ts";
 
+const cancelPrompt = () => Promise.resolve({ kind: "cancel" as const });
+
 describe("copySelection", () => {
   it("enqueues two files and all the files in a folder in a single group", async () => {
     const client = fakeFiles();
@@ -43,6 +45,23 @@ describe("copySelection", () => {
       mode: null,
       modified: null,
     });
+  });
+  it("records both saved hosts for an empty folder copied from another host", async () => {
+    const client = fakeFiles();
+    const src = await client.open("source", cancelPrompt);
+    const dst = await client.open("destination", cancelPrompt);
+    vi.spyOn(client, "list").mockResolvedValue({ path: "/empty", parent: "/", entries: [] });
+    const ids: number[] = [];
+    await copySelection(
+      client,
+      { host: "source", session: src.id, path: "/" },
+      { host: "destination", session: dst.id, path: "/home/ops" },
+      [{ kind: "dir", name: "empty", mode: 0o700 }],
+      false,
+      ids,
+    );
+    const row = (await client.transfers()).find((item) => item.id === ids[0]);
+    expect(row?.hosts).toEqual(["destination", "source"]);
   });
   it("rejects copying a directory into itself before creating it", async () => {
     const client = fakeFiles();

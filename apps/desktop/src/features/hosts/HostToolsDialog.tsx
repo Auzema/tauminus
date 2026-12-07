@@ -255,7 +255,9 @@ export function HostToolsDialog({
   const [savingFavourite, setSavingFavourite] = useState<string>();
   const compact = useSyncExternalStore(subscribeCompact, isCompact);
   const [level, setLevel] = useState<"sections" | "page">("page");
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  // The host whose delete question this dialog opened: when it leaves the
+  // list the picker comes back, as it did after a delete made here.
+  const [asked, setAsked] = useState<string>();
   const deleting = pendingDeletes.has(target);
   const [tag, setTag] = useState("");
   const [terminalTab, setTerminalTab] = useState<"Snippets" | "History" | "Session logs">(
@@ -353,7 +355,6 @@ export function HostToolsDialog({
     if (id !== selected.current) setPaletteSnippet(undefined);
     selected.current = id;
     setTarget(id);
-    setConfirmDelete(false);
     finishEditing();
     setMessage("");
   };
@@ -380,16 +381,17 @@ export function HostToolsDialog({
     }
   };
 
-  const deleteTarget = async () => {
-    if (!host || deleting) return;
-    try {
-      await shell.hosts.deleteHost(host.id);
-      if (selected.current === host.id) changeTarget("");
-    } catch (failure) {
-      if (selected.current === host.id)
-        setMessage(failure instanceof Error ? failure.message : String(failure));
-    }
+  const askDelete = (id: string) => {
+    setAsked(id);
+    shell.askDeleteHost(id);
   };
+  useEffect(() => {
+    if (asked !== undefined && asked === selected.current && !host && status === "ready") {
+      changeTarget("");
+      setAsked(undefined);
+    }
+    // oxlint-disable-next-line react-hooks-js/exhaustive-deps, react/exhaustive-effect-dependencies -- `changeTarget` only sets state and a ref; it runs when the asked host leaves the list
+  }, [asked, host, status]);
 
   if (editing === "add") {
     return (
@@ -528,12 +530,7 @@ export function HostToolsDialog({
           onDone={finishRun(editor.run)}
           onDirtyChange={setDirty}
           onCancel={() => leave.current?.(finishEditing)}
-          // A list read after a failed delete can drop the host and close
-          // the form; the failure then shows on the Hosts page, unless
-          // another host is chosen since.
-          onDeleteFailed={(failure) => {
-            if (selected.current === host.id) setMessage(failure);
-          }}
+          onAskDelete={() => askDelete(host.id)}
         />
       ) : (
         <div className="tm-host-tools-layout" data-level={level}>
@@ -556,7 +553,6 @@ export function HostToolsDialog({
                   if (compact) {
                     requestAnimationFrame(() => page.current?.focus());
                   }
-                  setConfirmDelete(false);
                   setMessage("");
                 }}
               >
@@ -698,36 +694,16 @@ export function HostToolsDialog({
                       {runtimeFixOf(link)?.label}
                     </button>
                   )}
-                  {host &&
-                    (confirmDelete ? (
-                      <div>
-                        <p>Delete {host.label} from saved hosts?</p>
-                        <button
-                          className="btn"
-                          type="button"
-                          onClick={() => setConfirmDelete(false)}
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          className="btn btn-danger"
-                          type="button"
-                          disabled={deleting}
-                          onClick={() => void deleteTarget()}
-                        >
-                          Confirm delete
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        className="btn"
-                        type="button"
-                        disabled={deleting}
-                        onClick={() => setConfirmDelete(true)}
-                      >
-                        Delete host
-                      </button>
-                    ))}
+                  {host && (
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => askDelete(host.id)}
+                    >
+                      Delete host…
+                    </button>
+                  )}
                   {!missing && (
                     <>
                       <HostEnvironment

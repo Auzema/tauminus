@@ -25,6 +25,7 @@ import type {
   TriggerSetView,
 } from "@/ipc/index.ts";
 
+import { DeleteHostQuestion } from "./DeleteHostDialog.tsx";
 import { GROUP_CHANGING } from "./HostEditForm.tsx";
 import { inheritedConnection } from "./host-edit.ts";
 import { CHECKING_LOGIN, NO_LINK_REASON, RETARGETED_REASON } from "./GuardHelper.tsx";
@@ -135,13 +136,16 @@ async function open(
         : (view.groups.find((item) => item.name === at.group)?.id ?? "missing")
       : undefined;
   const rendered = await render(
-    <HostToolsDialog
-      shell={app}
-      initialHost={host}
-      initialEdit={"host" in at}
-      initialGroup={group}
-      onClose={() => {}}
-    />,
+    <>
+      <HostToolsDialog
+        shell={app}
+        initialHost={host}
+        initialEdit={"host" in at}
+        initialGroup={group}
+        onClose={() => {}}
+      />
+      <DeleteHostQuestion shell={app} />
+    </>,
   );
   const screen = page.getByRole("dialog", { name: "Host tools" });
   return {
@@ -1063,7 +1067,7 @@ describe("Host tools edit form", () => {
     },
   );
 
-  it("closes the host form when a failed delete's list drops the host, and says why on the Hosts page", async () => {
+  it("closes the host form when a failed delete's list drops the host, and says why in a toast", async () => {
     const base = fakeHosts();
     await base.saveHost({ label: "db", address: "db.lan" });
     await base.saveHost({ label: "web", address: "web.lan" });
@@ -1075,16 +1079,42 @@ describe("Host tools edit form", () => {
         throw new Error("the host list was saved, but the folder could not be flushed");
       },
     };
-    const { screen } = await open(client, { host: "db" });
+    const { screen, app } = await open(client, { host: "db" });
+    const toasts: string[] = [];
+    app.onToast((message) => toasts.push(message));
     await expect.element(screen.getByRole("heading", { name: "Edit db" })).toBeVisible();
-    await screen.getByRole("button", { name: "Delete" }).click();
-    await screen.getByRole("button", { name: "Confirm delete" }).click();
-    await expect.element(screen.getByText(/the folder could not be flushed/u)).toBeVisible();
+    await screen.getByRole("button", { name: "Delete…" }).click();
+    await page.getByRole("button", { name: "Delete host", exact: true }).click();
+    await expect
+      .poll(() => toasts)
+      .toContainEqual(expect.stringMatching(/db: .*the folder could not be flushed/u));
     expect(screen.getByRole("heading", { name: "Edit db" }).elements()).toHaveLength(0);
     const picker = screen.getByRole("combobox", { name: "Target host" });
     await expect.element(picker).toBeEnabled();
     await picker.selectOptions("web");
     await expect.element(screen.getByRole("heading", { name: "web" })).toBeVisible();
+  });
+
+  it("asks before deleting, and brings the picker back once the host is gone", async () => {
+    const base = fakeHosts();
+    await base.saveHost({ label: "db", address: "db.lan" });
+    await base.saveHost({ label: "web", address: "web.lan" });
+    const { screen, hosts } = await open(base, { host: "db" });
+    await expect.element(screen.getByRole("heading", { name: "Edit db" })).toBeVisible();
+    await screen.getByRole("button", { name: "Delete…" }).click();
+    const question = page.getByRole("dialog", { name: "Delete db from Tauminus?" });
+    await expect.element(question).toBeVisible();
+    // Nothing is deleted until the question is answered.
+    expect(hosts().map((item) => item.label)).toEqual(["db", "web"]);
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(screen.getByRole("heading", { name: "Edit db" })).toBeVisible();
+    await screen.getByRole("button", { name: "Delete…" }).click();
+    await question.getByRole("button", { name: "Delete host" }).click();
+    await expect.poll(() => hosts().map((item) => item.label)).toEqual(["web"]);
+    expect(screen.getByRole("heading", { name: "Edit db" }).elements()).toHaveLength(0);
+    const picker = screen.getByRole("combobox", { name: "Target host" });
+    await expect.element(picker).toBeEnabled();
+    await expect.element(picker).toHaveValue("");
   });
 
   it("keeps the parent a deleted child group moved the host to, and its user", async () => {

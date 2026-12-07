@@ -15,6 +15,7 @@ import { layerOpen } from "@/design/focus.ts";
 import { AutoInputReport } from "@/features/terminal/AutoInputReport.tsx";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
+import { DeleteHostQuestion } from "@/features/hosts/DeleteHostDialog.tsx";
 import { HostGuardHelperDialog, loginWatch } from "@/features/hosts/GuardHelper.tsx";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
@@ -283,7 +284,7 @@ export function Root({
                   className="hover:text-foreground"
                   onClick={() => focusedController.dismissClipboardNotice()}
                 >
-                  ×
+                  Ã—
                 </button>
               </span>
             ) : undefined}
@@ -530,6 +531,7 @@ export function Root({
           onClose={() => shell.closeHostTools()}
         />
       )}
+      <DeleteHostQuestion shell={shell} />
       {guardHelper && (
         <HostGuardHelperDialog
           key={guardHelper}
@@ -765,7 +767,7 @@ function EmptyState({
       <div className="w-full max-w-sm">
         <div className="mb-5 flex items-center gap-3">
           <span className="flex size-10 items-center justify-center rounded-xl border border-line-strong bg-surface-2 font-mono text-lg font-semibold text-accent">
-            τ
+            Ï„
           </span>
           <div>
             <p className="font-semibold">No open terminals.</p>

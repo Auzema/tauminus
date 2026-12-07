@@ -187,12 +187,18 @@ test.describe("saved hosts", () => {
     await page.keyboard.press("Escape");
   });
 
-  test("deleting a host takes a second click", async ({ page }) => {
+  test("deleting a host asks what is open on it first", async ({ page }) => {
     await newHost(page, { name: "temp", address: "temp.internal" });
     const dialog = await frame(page).editHost("temp");
-    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(dialog.getByRole("button", { name: "Confirm delete" })).toBeVisible();
-    await dialog.getByRole("button", { name: "Confirm delete" }).click();
+    await dialog.getByRole("button", { name: "Delete…", exact: true }).click();
+    const question = page.getByRole("dialog", { name: "Delete temp from Tauminus?" });
+    await expect(question).toBeVisible();
+    // Cancel has the focus, and the host is still saved after it.
+    await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await expect(frame(page).host("temp")).toBeVisible();
+    await dialog.getByRole("button", { name: "Delete…", exact: true }).click();
+    await question.getByRole("button", { name: "Delete host", exact: true }).click();
     await expect(frame(page).host("temp")).toHaveCount(0);
   });
 

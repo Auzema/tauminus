@@ -597,20 +597,115 @@ async fn cancelling_a_group_cancels_each_member_and_removes_part_files() {
     assert_eq!(fake.most_at_once.load(Ordering::SeqCst), 2);
 }
 
-fn queued_directory(files: &Files, session: u64) -> u64 {
+async fn queued_directory(files: &Files, session: u64) -> u64 {
     files
-        .remote_directory(
-            session,
-            "copies",
-            crate::ports::RemoteCopyDirectory {
-                work_path: "/private-stage/copies".into(),
-                destination: "/copies".into(),
-                mode: 0o755,
-                modified: None,
-                identity: crate::ports::DirectoryIdentity::Native("receipt".into()),
-            },
-        )
+        .stage_remote_directory(session, &[], "copies", "/copies", 0o755, None)
+        .await
         .unwrap()
+        .0
+}
+
+#[tokio::test]
+async fn retirement_while_staging_never_discards_on_the_original_or_replacement_host() {
+    for delete_source in [false, true] {
+        let (connector, files) = files();
+        let source = open(&files).await;
+        let destination_login = login("web", "web.internal");
+        let destination = files.open(&destination_login, prompter()).await.unwrap();
+        let original = Arc::clone(&connector.made.lock().unwrap()[1].sftp);
+        let reply = Arc::new(tokio::sync::Semaphore::new(0));
+        *original.directory_stage_gate.lock().unwrap() = Some(Arc::clone(&reply));
+        let sources = [source];
+        let pending =
+            files.stage_remote_directory(destination, &sources, "empty", "/empty", 0o700, None);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            result = &mut pending => panic!("staging returned before its response: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert!(original.directory_stage_gate.lock().unwrap().is_none());
+        let removed = if delete_source { "db" } else { "web" };
+        files.cancel_host(&login(removed, "old").host);
+        files
+            .open(&login(removed, "replacement.internal"), prompter())
+            .await
+            .unwrap();
+        reply.add_permits(1);
+        assert!(pending.await.is_err());
+        assert!(files.transfers().is_empty());
+        for connection in connector.made.lock().unwrap().iter() {
+            assert!(
+                connection
+                    .sftp
+                    .discarded_directories
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                connection
+                    .sftp
+                    .published_directories
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_queue_rejection_discards_its_staged_directory() {
+    let (connector, files) = files();
+    let session = open(&files).await;
+    queued_directory(&files, session).await;
+    assert!(matches!(
+        files
+            .stage_remote_directory(session, &[], "copies", "/copies", 0o755, None)
+            .await,
+        Err(FilesError::Busy(_))
+    ));
+    assert_eq!(
+        *sftp(&connector).discarded_directories.lock().unwrap(),
+        ["/private-stage-2/copies"]
+    );
+}
+
+#[tokio::test]
+async fn deleting_the_source_of_a_queued_empty_directory_neither_publishes_nor_discards_it() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let source = open(&files).await;
+    let destination = files
+        .open(&login("web", "web.internal"), prompter())
+        .await
+        .unwrap();
+    let server = Arc::clone(&connector.made.lock().unwrap()[1].sftp);
+    *server.delay.lock().unwrap() = Duration::from_secs(60);
+    let busy = download(&files, destination, "busy");
+    until(&files, busy, |row| row.progress.total > 0).await;
+    let (directory, _) = files
+        .stage_remote_directory(destination, &[source], "empty", "/empty", 0o700, None)
+        .await
+        .unwrap();
+    files.seal_directory(directory, vec![]).unwrap();
+    let row = get(&files, directory);
+    assert_eq!(row.status, TransferStatus::Queued);
+    assert_eq!(
+        row.hosts,
+        [
+            login("web", "web.internal").host,
+            login("db", "db.internal").host
+        ]
+    );
+    assert_eq!(files.cancel_host(&login("db", "db.internal").host), 1);
+    assert_eq!(get(&files, directory).status, TransferStatus::Cancelled);
+    assert!(files.sftp(destination).is_ok());
+    assert!(files.cancel(busy));
+    settle(&files).await;
+    assert!(server.published_directories.lock().unwrap().is_empty());
+    assert!(server.discarded_directories.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -621,7 +716,7 @@ async fn cancel_while_requesting_the_destination_session_never_publishes_the_dir
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let opened = connection.sftp_opens.load(Ordering::SeqCst);
     *connection.next_sftp_gate.lock().unwrap() = Some(Arc::clone(&gate));
-    let directory = queued_directory(&files, session);
+    let directory = queued_directory(&files, session).await;
     files.seal_directory(directory, vec![]).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while connection.sftp_opens.load(Ordering::SeqCst) == opened {
@@ -678,7 +773,7 @@ async fn reopened_queue_publication(paused: bool) {
         .open(&login("db", "db.internal"), original.clone())
         .await
         .unwrap();
-    let directory = queued_directory(&files, session);
+    let directory = queued_directory(&files, session).await;
     if paused {
         files.pause(directory).unwrap();
     }
@@ -739,6 +834,7 @@ async fn clearing_history_preserves_a_failed_child_until_its_directory_can_publi
     let parent = files
         .directory(
             session,
+            &[],
             target.to_str().unwrap(),
             "published",
             Arc::new(Publication(target.clone())),
@@ -1194,6 +1290,151 @@ async fn set_limits_never_stops_the_queue() {
     until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
 }
 
+#[tokio::test]
+async fn a_transfer_names_the_saved_host_it_reaches() {
+    let (_connector, files) = files();
+    let id = open(&files).await;
+    let transfer = download(&files, id, "a");
+    let state = until(&files, transfer, |_| true).await;
+    assert_eq!(state.hosts, vec![login("db", "db.internal").host]);
+}
+
+#[tokio::test]
+async fn host_removal_preserves_an_upload_part_and_refuses_a_stale_admission() {
+    let (connector, files) = files();
+    let session = open(&files).await;
+    let completed = download(&files, session, "old");
+    until(&files, completed, |row| {
+        row.status == TransferStatus::Completed
+    })
+    .await;
+    let old_target = files.inner.lock().items[&completed].target.clone();
+    let fake = sftp(&connector);
+    fake.size.store(100, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let transfer = files
+        .upload(
+            session,
+            Path::new("/tmp/f"),
+            "/srv",
+            true,
+            "/tmp/state".into(),
+        )
+        .unwrap();
+    until(&files, transfer, |row| row.progress.done > 0).await;
+    // A download has resolved the browse ID and its job but hasn't entered the queue yet.
+    let host = login("db", "db.internal").host;
+    assert_eq!(files.cancel_host(&host), 1);
+    assert!(matches!(
+        files.queue(
+            session,
+            &[],
+            Direction::Download,
+            "f".into(),
+            "/tmp/f".into(),
+            "/else/f".into(),
+            "else".into(),
+            old_target
+        ),
+        Err(FilesError::NoSession)
+    ));
+    until(&files, transfer, |row| {
+        row.status == TransferStatus::Cancelled && !row.cleaning
+    })
+    .await;
+    assert!(fake.discards.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn host_removal_fences_a_browse_open_already_holding_its_ssh_lease() {
+    let (connector, files) = files();
+    let _session = open(&files).await;
+    let conn = Arc::clone(&connector.made.lock().unwrap()[0]);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *conn.next_sftp_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let login = login("db", "db.internal");
+    let pending = files.open(&login, prompter());
+    tokio::pin!(pending);
+    tokio::select! {
+        result = &mut pending => panic!("browse open should be gated: {result:?}"),
+        () = async { while conn.sftp_opens.load(Ordering::SeqCst) < 2 { tokio::task::yield_now().await; } } => {}
+    }
+    files.cancel_host(&login.host);
+    // A new session for the same saved ID must survive the old open returning.
+    let replacement = crate::fakes::login("db", "replacement.internal");
+    let new_session = files.open(&replacement, prompter()).await.unwrap();
+    gate.add_permits(1);
+    assert!(matches!(pending.await, Err(FilesError::NoSession)));
+    assert!(files.sftp(new_session).is_ok());
+    assert_eq!(files.inner.lock().sessions.len(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_a_host_lets_go_of_the_session_its_last_transfer_left() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let id = open(&files).await;
+    let transfer = download(&files, id, "a");
+    until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    let opens = || {
+        connector.made.lock().unwrap()[0]
+            .sftp_opens
+            .load(Ordering::SeqCst)
+    };
+    // One for browsing, one left idle by the transfer.
+    assert_eq!(opens(), 2);
+    assert_eq!(files.cancel_host(&login("db", "db.internal").host), 0);
+    let id = open(&files).await;
+    assert_eq!(opens(), 3);
+    let transfer = download(&files, id, "b");
+    until(&files, transfer, |t| t.status == TransferStatus::Completed).await;
+    // The idle one went with the host, so this transfer opened its own.
+    assert_eq!(opens(), 4);
+}
+
+#[tokio::test]
+async fn cancelling_a_host_stops_its_unfinished_transfers_and_nothing_else() {
+    let (connector, files) = files();
+    files.set_limits(limits(1));
+    let db = open(&files).await;
+    let web = files
+        .open(&login("web", "web.internal"), prompter())
+        .await
+        .unwrap();
+    let done = download(&files, web, "done");
+    until(&files, done, |t| t.status == TransferStatus::Completed).await;
+    let fake = sftp(&connector);
+    fake.size.store(100, Ordering::SeqCst);
+    *fake.delay.lock().unwrap() = Duration::from_secs(60);
+    let running = download(&files, db, "big");
+    let waiting = download(&files, db, "next");
+    let held = download(&files, db, "held");
+    let parked = download(&files, web, "later");
+    until(&files, running, |t| t.progress.done >= 1).await;
+    files.pause(held).unwrap();
+    files.pause(parked).unwrap();
+    let db_host = login("db", "db.internal").host;
+    assert_eq!(
+        files.cancel_host(&db_host),
+        3,
+        "running, waiting and paused"
+    );
+    let rows = settle(&files).await;
+    let state_of = |id: u64| rows.iter().find(|t| t.id == id).unwrap().status;
+    assert_eq!(state_of(running), TransferStatus::Cancelled);
+    assert_eq!(state_of(waiting), TransferStatus::Cancelled);
+    assert_eq!(state_of(held), TransferStatus::Cancelled);
+    assert_eq!(state_of(parked), TransferStatus::Paused, "another host's");
+    assert_eq!(
+        state_of(done),
+        TransferStatus::Completed,
+        "finished rows stay"
+    );
+    assert!(files.sftp(db).is_err(), "its browse session is closed");
+    assert!(files.sftp(web).is_ok(), "another host's is not");
+    assert_eq!(files.cancel_host(&db_host), 0, "nothing is left to cancel");
+}
+
 mod host_to_host {
     use super::*;
     use crate::fakes::FakeFile;
@@ -1329,6 +1570,34 @@ mod host_to_host {
         );
         assert!(dst.sftp.store.parts.lock().unwrap().is_empty());
         assert_eq!(src.sftp.store.closed_reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_copy_reaches_both_hosts_and_cancelling_either_stops_it() {
+        let size = 6 * 1024 * 1024;
+        let (connector, files, from, to) = two_hosts(size).await;
+        let dst = side(&connector, 1);
+        dst.sftp.size.store(size as u64, Ordering::SeqCst);
+        *dst.sftp.store.write_delay.lock().unwrap() = Duration::from_millis(40);
+        let id = files
+            .copy(from, "/srv/a.bin", to, "/out", false, "/tmp/s".into())
+            .unwrap();
+        let running = until(&files, id, |t| t.progress.done >= 512 * 1024).await;
+        assert_eq!(
+            running.hosts,
+            vec![
+                login("web", "web.internal").host,
+                login("db", "db.internal").host
+            ],
+            "the destination first, then the source"
+        );
+        // The source host alone is enough to stop it.
+        assert_eq!(files.cancel_host(&login("db", "db.internal").host), 1);
+        until(&files, id, |t| {
+            t.status == TransferStatus::Cancelled && !t.cleaning
+        })
+        .await;
+        assert!(dst.sftp.discards.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -2447,17 +2716,22 @@ async fn a_session_left_idle_again_is_not_evicted_by_its_earlier_stay() {
     let _ = id;
     let session = Arc::clone(&sftp(&connector)) as Arc<dyn SftpPort>;
     let host = login("db", "db.internal");
-    keep_idle(&files.inner, &host, Arc::clone(&session));
+    keep_idle(
+        &files.inner,
+        &mut files.inner.lock(),
+        &host,
+        Arc::clone(&session),
+    );
     tokio::time::sleep(Duration::from_millis(150)).await;
     let taken = take_idle(&files.inner, &host).expect("pooled");
-    keep_idle(&files.inner, &host, taken);
+    keep_idle(&files.inner, &mut files.inner.lock(), &host, taken);
     // The first stay's expiry (200 ms) passes: the second has 100 ms left.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
         take_idle(&files.inner, &host).is_some(),
         "not evicted early"
     );
-    keep_idle(&files.inner, &host, session);
+    keep_idle(&files.inner, &mut files.inner.lock(), &host, session);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         take_idle(&files.inner, &host).is_none(),

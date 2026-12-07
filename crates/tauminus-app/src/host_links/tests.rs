@@ -1048,6 +1048,35 @@ async fn an_automatic_password_prompt_needs_attention_without_an_answer_or_retry
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_disabled_host_makes_no_connection_attempt_for_an_hour() {
+    let mut rig = Rig::new(Snapshot::Fresh);
+    rig.online().await.disconnect();
+    // The link is lost and its first retry is waiting out its backoff.
+    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
+        .await;
+    assert!(rig.links.disable(&rig.host, true).await);
+    rig.wait_for(|status| *status == LinkStatus::Disabled).await;
+    let dials = rig.targets();
+    assert_eq!(dials, [ADDRESS]);
+    // An hour, a minute at a time, with every nudge a host gets: the
+    // implicit start a view makes, a wake after the machine slept, a
+    // Reconnect, and a pane or a transfer asking for the host's connection.
+    let current = login("db", ADDRESS);
+    for _ in 0..60 {
+        assert!(rig.links.start(&rig.host).await);
+        rig.links.wake();
+        rig.reconnect().await;
+        assert!(matches!(
+            rig.connections.acquire(&current, prompter()).await,
+            Err(ConnectError::HostDisabled)
+        ));
+        tick(Duration::from_secs(60)).await;
+        assert_eq!(*rig.status.borrow(), LinkStatus::Disabled);
+        assert_eq!(rig.targets(), dials);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn revising_the_host_cancels_an_in_flight_dial_before_its_replacement() {
     let mut rig = Rig::new(Snapshot::Fresh);
     *rig.connector.reply.lock().unwrap() = DialReply::Stall;

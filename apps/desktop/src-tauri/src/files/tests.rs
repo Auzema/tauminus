@@ -146,6 +146,7 @@ fn state(status: TransferStatus) -> TransferState {
         name: "a.log".into(),
         source: "/home/me/a.log".into(),
         destination: "/srv/a.log".into(),
+        hosts: vec![tauminus_domain::HostId::parse("web").unwrap()],
         progress: tauminus_app::ports::TransferProgress {
             done: 5,
             total: 10,
@@ -188,6 +189,7 @@ fn a_failed_row_carries_its_cause_and_the_resume_note() {
     assert_eq!(view["resume"]["offset"], 4096.0);
     assert_eq!(view["source"], "/home/me/a.log");
     assert_eq!(view["destination"], "/srv/a.log");
+    assert_eq!(view["hosts"], serde_json::json!(["web"]));
     let mut paused = state(TransferStatus::Paused);
     paused.resume = Some(Start::Fresh);
     let view = serde_json::to_value(TransferView::from(paused)).unwrap();
@@ -289,6 +291,7 @@ async fn a_local_folder_keeps_its_native_backslash_component() {
         parent: dir.to_str().unwrap().into(),
         name: name.into(),
         local_source,
+        source_sessions: vec![],
         mode: Some(0o700),
         modified: None,
     };
@@ -370,6 +373,7 @@ async fn remote_folder_component_uses_the_download_name_policy() {
         parent: dir.to_str().unwrap().into(),
         name: name.into(),
         local_source: false,
+        source_sessions: vec![],
         mode: Some(0o700),
         modified: None,
     };
@@ -433,6 +437,7 @@ fn a_nonempty_readonly_folder_finishes_after_its_child_retries() {
                 parent: parent.to_str().unwrap().into(),
                 name: "folder".into(),
                 local_source: true,
+                source_sessions: vec![],
                 mode: Some(mode(&source)),
                 modified: Some(1_600_000_000),
             },
