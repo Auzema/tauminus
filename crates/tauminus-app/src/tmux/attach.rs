@@ -452,6 +452,23 @@ impl TmuxSessions {
         prompter: Arc<dyn Prompter>,
         access: &SshHosts,
     ) -> Result<EndOutcome, TmuxError> {
+        if key.instance.kind() == tauminus_domain::RuntimeKind::Herdr {
+            if key.host != HostRef::Saved(login.host.clone()) {
+                return Err(TmuxError::WrongHost);
+            }
+            let revoked = dial.revoked();
+            let connection = dial
+                .connect(login, prompter, Arc::clone(&login.credentials), false)
+                .await?;
+            let sent = AtomicBool::new(false);
+            return interruptible(
+                &sent,
+                revoked,
+                login.sign_in_changed(),
+                access.end_herdr(&login.host, &connection, key, witness, &sent),
+            )
+            .await;
+        }
         let acted = self
             .guarded(dial, login, key, witness, Guarded::End, prompter, access)
             .await?;

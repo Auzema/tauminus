@@ -27,7 +27,7 @@ import {
   type TerminalSession,
   type TopologyView,
 } from "./sessions.ts";
-import type { CommandError, SessionInventoryView } from "./bindings.ts";
+import type { CommandError, SessionInventoryView, SessionKeyView } from "./bindings.ts";
 
 /** The pane a window shows now: its first, or the one that replaced it. */
 const paneOf = (w: FakeWindow): number => w.pane ?? w.index + 1;
@@ -260,6 +260,9 @@ export const fakeRuntimeControls = {
   /** The host runs a Herdr core with `terminals`; its instance is `herdr:core`. */
   herdr(hostId: string, terminals: FakeHerdrTerminal[]) {
     herdrCores.set(hostId, { instance: "herdr:core", terminals: terminals.map((t) => ({ ...t })) });
+  },
+  herdrTerminals(hostId: string) {
+    return herdrCores.get(hostId)?.terminals.map((terminal) => terminal.id) ?? [];
   },
   /** The server restarts: another instance, no sessions, ids from `$0` again. */
   restart(hostId: string) {
@@ -672,10 +675,26 @@ async function showWindow(
   return Object.assign(inner, { tmuxPane: paneOf(shown) });
 }
 
-/**
- * As the backend's Herdr attach (ADR 0044): the core is checked against the
- * key and the witness, then the Herdr client draws the terminal in a PTY.
- */
+function checkedHerdrTerminal(hostId: string, key: SessionKeyView, witness: number | undefined) {
+  const core = herdrCores.get(hostId);
+  if (!core) throw fail("unsupported", "Herdr is not installed on this host.");
+  if (core.instance !== key.instance) {
+    throw fail(
+      "session_changed",
+      "The Herdr core on this host was reset: it is another core now. This session is gone.",
+    );
+  }
+  const found = core.terminals.find((t) => t.id === key.runtimeId);
+  if (found && found.witness !== witness) {
+    throw fail(
+      "session_changed",
+      "Another Herdr terminal now has this address. This session is gone.",
+    );
+  }
+  return { core, found };
+}
+
+/** The checked Herdr client draws its terminal in a PTY. */
 function herdrAttach(
   spec: Extract<SessionSpec, { kind: "runtime" }>,
   events: SessionEvents,
@@ -687,22 +706,8 @@ function herdrAttach(
     checkFailure = null;
     throw fail("check_failed", message);
   }
-  const core = herdrCores.get(spec.hostId);
-  if (!core) throw fail("unsupported", "Herdr is not installed on this host.");
-  if (core.instance !== spec.key.instance) {
-    throw fail(
-      "session_changed",
-      "The Herdr core on this host was reset: it is another core now. This session is gone.",
-    );
-  }
-  const found = core.terminals.find((t) => t.id === spec.key.runtimeId);
+  const { core, found } = checkedHerdrTerminal(spec.hostId, spec.key, spec.witness);
   if (!found) throw fail("session_gone", "Session ended on host.");
-  if (found.witness !== spec.witness) {
-    throw fail(
-      "session_changed",
-      "Another Herdr terminal now has this address. This session is gone.",
-    );
-  }
   const key = keyOf(spec.hostId, core.instance, found.id);
   if (held.has(key)) throw fail("already_exists", "this session is already open");
   const shell = newShell(`[herdr ${found.name}]\r\n`, () => {}, false);
@@ -1003,6 +1008,13 @@ export const fakeRuntimeClient: RuntimeClient = {
     const address = fakeHostAddress(hostId);
     if (address !== undefined) {
       await fakeHostAuth({ user: "me", host: address, port: 22 }, onPrompt, true);
+    }
+    if (key.instance.startsWith("herdr:")) {
+      const { core, found } = checkedHerdrTerminal(hostId, key, witness);
+      if (!found) return "alreadyGone";
+      core.terminals = core.terminals.filter((terminal) => terminal !== found);
+      held.get(keyOf(hostId, key.instance, key.runtimeId))?.();
+      return "requested";
     }
     const state = host(hostId);
     if (!state.running) return "alreadyGone";

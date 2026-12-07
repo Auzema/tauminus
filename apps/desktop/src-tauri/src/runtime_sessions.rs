@@ -387,9 +387,9 @@ fn key_of(host: &HostId, view: &SessionKeyView) -> Result<SessionKey, CommandErr
     ))
 }
 
-/// The key of a session to attach: a tmux session, or a Herdr terminal
+/// The key of a session to attach or end: a tmux session, or a Herdr terminal
 /// (`herdr:<core id>` and its address `t<n>`, ADR 0044).
-fn attach_key_of(host: &HostId, view: &SessionKeyView) -> Result<SessionKey, CommandError> {
+fn runtime_key_of(host: &HostId, view: &SessionKeyView) -> Result<SessionKey, CommandError> {
     let invalid = |why: &str| CommandError::new(ErrorCode::InvalidArgument, why.to_owned());
     let instance = RuntimeInstance::parse(&view.instance)
         .map_err(|_| invalid("the runtime instance is not one"))?;
@@ -527,7 +527,7 @@ pub(crate) async fn runtime_attach<R: tauri::Runtime>(
 ) -> Result<RuntimeAttachedView, CommandError> {
     use tauri::Manager as _;
     let host = parse_host(&id)?;
-    let key = attach_key_of(&host, &key)?;
+    let key = runtime_key_of(&host, &key)?;
     let herdr = key.instance.kind() == tauminus_domain::RuntimeKind::Herdr;
     let witness = witness.map(witness_of).transpose()?;
     let opens = app.state::<PendingOpens>();
@@ -1011,7 +1011,7 @@ pub(crate) async fn runtime_end<R: tauri::Runtime>(
 ) -> Result<EndView, CommandError> {
     use tauri::Manager as _;
     let host = parse_host(&id)?;
-    let key = key_of(&host, &key)?;
+    let key = runtime_key_of(&host, &key)?;
     let witness = witness_of(witness)?;
     check_saved_host(&app.state::<crate::hosts::Hosts>(), &host).await?;
     let connections = app.state::<Arc<tauminus_app::Connections>>();
