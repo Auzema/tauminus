@@ -11,7 +11,13 @@ import { frame, palette as palettePage } from "./pages/index.ts";
 
 declare global {
   interface Window {
-    tauminusFakeRuntime?: { restartAll(): void; commands(): string[] };
+    tauminusFakeRuntime?: {
+      restartAll(): void;
+      commands(): string[];
+      holdMarks(): void;
+      loseLink(hostId: string): void;
+      releaseMarks(): void;
+    };
   }
 }
 

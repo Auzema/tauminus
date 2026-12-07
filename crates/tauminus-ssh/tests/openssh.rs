@@ -7,6 +7,8 @@
 
 #![cfg(unix)]
 
+#[path = "openssh/demo_m3.rs"]
+mod demo_m3;
 #[path = "openssh/demo_m4.rs"]
 mod demo_m4;
 mod support;
@@ -16,10 +18,13 @@ use std::time::Duration;
 
 use support::*;
 use tauminus_app::ports::{
-    Answer, ConnectError, KeyReplacement, Prompt, Prompter, SshConnector, TerminalEvent,
+    Answer, BoxFuture, ConnectError, KeyReplacement, Prompt, Prompter, SshConnector, TerminalEvent,
     TerminalInput,
 };
-use tauminus_domain::{AuthMethod, AuthOptions, HostPath, IdentityAgent, Route, TerminalSize};
+use tauminus_app::{LiveKey, Login, LoginSource};
+use tauminus_domain::{
+    AuthMethod, AuthOptions, HostId, HostPath, IdentityAgent, Route, TerminalSize,
+};
 use tauminus_ssh::{AgentSource, HostKeyStore, RusshConnector};
 
 struct Client {
@@ -1056,7 +1061,7 @@ async fn a_partial_success_restarts_with_what_the_server_still_wants() {
 struct SlowTrust(Duration);
 
 impl Prompter for SlowTrust {
-    fn ask(&self, _prompt: Prompt) -> tauminus_app::ports::BoxFuture<'_, Answer> {
+    fn ask(&self, _prompt: Prompt) -> BoxFuture<'_, Answer> {
         let delay = self.0;
         Box::pin(async move {
             tokio::time::sleep(delay).await;
@@ -2082,122 +2087,15 @@ async fn output_until(stream: &mut tauminus_app::ports::TerminalStream, needle: 
     String::from_utf8_lossy(&seen).into_owned()
 }
 
-/// The v0.3 exit criterion: the network goes away for 30 s, the session
-/// notices, connects again, and its tmux session is there as it was left.
-#[tokio::test]
-async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
-    let Some(sshd_bin) = sshd_binary() else {
-        return;
-    };
-    let Some(_) = which("tmux") else {
-        assert!(
-            std::env::var_os("CI").is_none() || !cfg!(target_os = "linux"),
-            "CI needs tmux"
-        );
-        return;
-    };
-    let client = Client::new("");
-    let key = client.user_key("id", "");
-    let sshd = Sshd::start(
-        &sshd_bin,
-        &[&client.scratch.path("id.pub")],
-        None,
-        SshdOptions {
-            extra: vec!["AcceptEnv TMUX_TMPDIR".into()],
-            ..SshdOptions::default()
-        },
-    );
-    let proxy = CuttableProxy::start(sshd.port).await;
-    let mut target = target(
-        endpoint("127.0.0.1", proxy.port),
-        vec![],
-        Route::Direct,
-        key_auth(&[key]),
-    );
-    // A tmux server of the test's own, never the user's.
-    let sockets = client.scratch.path("tmux");
-    std::fs::create_dir_all(&sockets).unwrap();
-    target.session.env = tauminus_domain::env_list(vec![
-        tauminus_domain::EnvVar::parse("TMUX_TMPDIR", &sockets.display().to_string()).unwrap(),
-    ])
-    .unwrap();
-    // The test's own session on its own server: the shell channel runs tmux, so
-    // the session outlives the link, and the second connect finds it as left.
-    target.session.command =
-        Some("exec \"$SHELL\" -lc 'exec tmux -u new-session -A -s work'".to_owned());
+struct DemoLogin(Login);
 
-    let connection = client
-        .connector
-        .connection(
-            &target,
-            prompter(&ScriptedPrompter::trust()),
-            Arc::default(),
-            false,
-        )
-        .await
-        .unwrap();
-    let link = connection.link().unwrap();
-    let mut first = connection
-        .open_shell(SIZE(), &target.session)
-        .await
-        .unwrap();
-    // Typed only once tmux has drawn its screen: tmux 3.2 drops what
-    // arrived before it started.
-    output_until(&mut first, "\u{1b}[?1049h").await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    first
-        .input
-        .send(TerminalInput::Text("echo MARK-$((40+2))\r".into()))
-        .await
-        .unwrap();
-    output_until(&mut first, "MARK-42").await;
-    let live = tokio::time::timeout(Duration::from_secs(5), link.ping()).await;
-    assert_eq!(live, Ok(true));
-    proxy.set_cut(true);
-    let cut_at = std::time::Instant::now();
-    // The link-level probe remains pending across the cut. The host supervisor
-    // gives the probe a deadline before retiring that transport.
-    assert!(
-        tokio::time::timeout(Duration::from_secs(5), link.ping())
-            .await
-            .is_err()
-    );
-    link.disconnect();
-    let lost = tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            match first.events.recv().await {
-                Some(TerminalEvent::Lost) => return true,
-                Some(TerminalEvent::Exited { .. } | TerminalEvent::Closed) | None => return false,
-                Some(TerminalEvent::Output(_) | TerminalEvent::Drawn) => {}
-            }
-        }
-    })
-    .await;
-    assert_eq!(
-        lost,
-        Ok(true),
-        "the session reports the link lost, not ended"
-    );
-    // The rest of the 30 s outage.
-    tokio::time::sleep(Duration::from_secs(30).saturating_sub(cut_at.elapsed())).await;
-    proxy.set_cut(false);
-
-    let mut second = client
-        .connector
-        .connect(&target, SIZE(), prompter(&ScriptedPrompter::trust()))
-        .await
-        .unwrap();
-    // tmux draws the window as it was left: the line from before is there.
-    output_until(&mut second, "MARK-42").await;
-    // End the test's tmux session, and with it its server: the shell exits,
-    // the session ends, and this connection closes with it.
-    second
-        .input
-        .send(TerminalInput::Text("exit\r".into()))
-        .await
-        .unwrap();
-    let (_, code) = collect(&mut second).await;
-    assert_eq!(code, Some(0), "tmux ends with its last session");
+impl LoginSource for DemoLogin {
+    fn login<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        Box::pin(async { Ok(LiveKey::of(&self.0)) })
+    }
 }
 
 fn which(program: &str) -> Option<std::path::PathBuf> {
@@ -2401,18 +2299,12 @@ impl Collect {
 
 struct NoBackground;
 
-impl tauminus_app::LoginSource for NoBackground {
-    fn login<'a>(
-        &'a self,
-        _: &'a tauminus_domain::HostId,
-    ) -> tauminus_app::ports::BoxFuture<'a, Result<tauminus_app::Login, String>> {
+impl LoginSource for NoBackground {
+    fn login<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
         Box::pin(async { Err("the verification must use the private lease".into()) })
     }
 
-    fn live_key<'a>(
-        &'a self,
-        _: &'a tauminus_domain::HostId,
-    ) -> tauminus_app::ports::BoxFuture<'a, Result<tauminus_app::LiveKey, String>> {
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
         Box::pin(async { Err("the verification must use the private lease".into()) })
     }
 }
@@ -2449,8 +2341,8 @@ impl tauminus_app::TopologySink for NoTopology {
 /// use cases over them.
 struct AttachRig {
     isolated: PrivateTmux,
-    host: tauminus_domain::HostId,
-    login: tauminus_app::Login,
+    host: HostId,
+    login: Login,
     connections: Arc<tauminus_app::Connections>,
     access: tauminus_app::SshHosts,
     sessions: Arc<tauminus_app::SessionManager>,
@@ -2502,8 +2394,8 @@ impl AttachRig {
             Route::Direct,
             key_auth(&[key_file]),
         );
-        let host = tauminus_domain::HostId::parse("attach-host").unwrap();
-        let login = tauminus_app::Login::new(host.clone(), target, None, Arc::default());
+        let host = HostId::parse("attach-host").unwrap();
+        let login = Login::new(host.clone(), target, None, Arc::default());
         let connector = client.connector.clone();
         let connections = Arc::new(tauminus_app::Connections::new(Arc::new(connector)));
         let sessions = Arc::new(tauminus_app::SessionManager::new(

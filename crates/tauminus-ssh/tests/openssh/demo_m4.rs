@@ -4,9 +4,9 @@
 //! The M4 demo over an SSH connection to an independently started tmux.
 use super::*;
 use tauminus_app::inventory::{Reason, ScanFacts, SessionScanner};
-use tauminus_app::ports::{BoxFuture, ExecRequest, HostExec};
+use tauminus_app::ports::{ExecRequest, HostExec};
 use tauminus_app::workspaces::Workspaces;
-use tauminus_app::{AttachedHow, Change, LiveKey, Login, LoginSource, TmuxError};
+use tauminus_app::{AttachedHow, Change, TmuxError};
 use tauminus_domain::workspace::{PaneLaunch, PaneTree, SavedTab, TabKind, WorkspaceDoc};
 use tauminus_domain::{
     HostId, HostRef, Label, OsFamily, Placement, ProjectId, ProjectList, ProjectOrigin,
@@ -120,17 +120,6 @@ async fn attach_and_detach(rig: &AttachRig, key: &SessionKey, witness: u64) {
     .await
     .unwrap();
     assert_eq!(rig.names().await, "build");
-}
-
-struct DemoLogin(Login);
-
-impl LoginSource for DemoLogin {
-    fn login<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
-        Box::pin(async { Ok(self.0.clone()) })
-    }
-    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
-        Box::pin(async { Ok(LiveKey::of(&self.0)) })
-    }
 }
 
 async fn scan(rig: &AttachRig) -> Result<ScanFacts, Reason> {

@@ -10,6 +10,17 @@ import type {
 } from "./host-links.ts";
 import { type SessionClient, SessionCommandError } from "./sessions.ts";
 
+/** The retry deadline and runtime observation supplied by an e2e host. */
+export interface FakeLinkFixture {
+  retryAfterMs?: number;
+  runtime?: HostRuntimeView;
+  runtimes?: string[];
+}
+
+declare global {
+  var tauminusLink: FakeLinkFixture | undefined;
+}
+
 interface FakeLink {
   status: LinkView;
   listeners: Set<(status: LinkView) => void>;
@@ -36,7 +47,7 @@ function view(previous: LinkView, connection: ConnectionView, runtime?: HostRunt
     connection,
     runtime: runtime ?? before?.runtime ?? { kind: "unchecked" },
     freshness,
-    runtimes: [],
+    runtimes: live ? (globalThis.tauminusLink?.runtimes ?? []) : (before?.runtimes ?? []),
     survivesLogout: "unknown",
     survivesReboot: "unknown",
   };
@@ -65,12 +76,15 @@ function publish(link: FakeLink, connection: ConnectionView, runtime?: HostRunti
   for (const listener of link.listeners) listener(link.status);
 }
 
-/** Connected, but the host's state is not readable: the runtime axis says why. */
+/** A successful transport can still have an unreadable runtime. */
 function restored(link: FakeLink): void {
   publish(
     link,
     { kind: "connected" },
-    { kind: "checkFailed", reason: "Current remote state is unavailable." },
+    globalThis.tauminusLink?.runtime ?? {
+      kind: "checkFailed",
+      reason: "Current remote state is unavailable.",
+    },
   );
 }
 
@@ -118,14 +132,15 @@ export function observeFakeSessions(sessions: SessionClient): SessionClient {
         ...events,
         onExit: (code, lost) => {
           if (lost && connectionOf(link) !== "disabled") {
+            const retryAfterMs = globalThis.tauminusLink?.retryAfterMs ?? 500;
             publish(link, {
               kind: "reconnecting",
               attempt: 1,
-              retryAtMs: Date.now() + 500,
+              retryAtMs: Date.now() + retryAfterMs,
               reason: "The SSH link stopped answering",
               class: "timeout",
             });
-            link.retry = setTimeout(() => restored(link), 500);
+            link.retry = setTimeout(() => restored(link), retryAfterMs);
           }
           events.onExit(code, lost);
         },
