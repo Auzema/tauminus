@@ -48,6 +48,8 @@ import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
 import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
 import { InventoryStore } from "@/features/hosts/inventory-store.ts";
+import { agentKeyId } from "@/ipc/agents.ts";
+import { AgentsStore } from "@/features/agents/agents-store.ts";
 import { AvatarStore } from "@/features/hosts/avatar-store.ts";
 import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import { TreeState } from "@/features/hosts/tree-state.ts";
@@ -121,7 +123,7 @@ import { CommandRegistry, registerCommands } from "./commands.ts";
 import { LatestSave } from "./latest-save.ts";
 import { LegacyBridge } from "./legacy-bridge.ts";
 import { MigrationNoticeStore } from "./migration-notice-store.ts";
-import { RuntimeTabs } from "./runtime-tabs.ts";
+import { RuntimeTabs, keyText } from "./runtime-tabs.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 import {
   type EffectiveCloseBehavior,
@@ -311,6 +313,12 @@ export class AppShell {
   readonly lifecycle: LifecycleClient | undefined;
   /** The tmux sessions of each saved host, and the scans that read them. */
   readonly inventory: InventoryStore | undefined;
+  /**
+   * The agent sessions of every host, as the Agents region reads them; without
+   * it the region is hidden. Distinct from `agents` below, the client factory
+   * the tab strip reads a tab's live status through.
+   */
+  readonly agentSessions: AgentsStore | undefined;
   /** The projects the host tree shows. */
   readonly projects: ProjectsStore;
   /** Each project row's forge mark and GitHub owner avatar. */
@@ -414,6 +422,7 @@ export class AppShell {
   readonly #sessions: SessionClient;
   readonly #recents: RecentsClient | undefined;
   readonly preflight: PreflightClient | undefined;
+  /** The agent client factory the tab strip reads an agent tab's live status through. */
   readonly agents: () => Promise<AgentsClient>;
   readonly dependencies: HostDependenciesClient | undefined;
   readonly installs: InstallClient | undefined;
@@ -431,6 +440,8 @@ export class AppShell {
     hostLinks?: HostLinkClient;
     /** The session inventory; without it the host tree scans nothing. */
     inventory?: SessionInventoryClient;
+    /** The agent sessions store's client; without it the Agents region is hidden. */
+    agentSessions?: AgentsClient;
     vault: VaultClient;
     links?: LinkOpener;
     userAgent: string;
@@ -487,6 +498,8 @@ export class AppShell {
           this.hosts.notify(message),
         )
       : undefined;
+    this.agentSessions = options.agentSessions ? new AgentsStore(options.agentSessions) : undefined;
+    this.agentSessions?.start();
     this.projects = new ProjectsStore(options.projects);
     this.avatars = new AvatarStore(options.projects);
     // Each list the backend sends drops the avatars of projects and paths
@@ -822,6 +835,7 @@ export class AppShell {
       : undefined;
     void this.migration?.load();
     this.tabNames = new TabNames(this.workspace);
+    this.#startSeenWatch();
     this.workspace.subscribe(() => this.#syncWatched());
     // A closed pane leaves the broadcast. Read from the layout, which
     // changes before the pane is disposed. O(P), P ≤ 64.
@@ -1098,6 +1112,14 @@ export class AppShell {
   readonly #linkUnsubs = new Map<string, () => void>();
   readonly #clipboard: TextClipboard | undefined;
   readonly #history: HistoryClient | undefined;
+  /** Stops the Agents seen watcher. */
+  #stopSeenWatch: (() => void) | undefined;
+  /** The result keys a `seen` call is already in flight for, so none repeats. */
+  readonly #seenPending = new Set<string>();
+  /** Keys whose `seen` was rejected, with the `changedMs` it was blocked at: not retried until the next tab change, visibility change or new result. */
+  readonly #seenBlocked = new Map<string, number | null>();
+  /** The shown session key the watcher last saw, so the session becoming shown clears the override once. */
+  #watchShownKey: string | undefined;
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -3706,6 +3728,8 @@ export class AppShell {
     for (const unsub of this.#linkUnsubs.values()) unsub();
     this.#linkUnsubs.clear();
     this.inventory?.dispose();
+    this.#stopSeenWatch?.();
+    this.agentSessions?.dispose();
     this.tabNames.dispose();
     this.workspace.dispose();
     this.#listeners.clear();
@@ -3750,6 +3774,142 @@ export class AppShell {
     ) {
       this.#set({ ...this.#state, closeBehavior, minimizeBehavior });
     }
+  }
+
+  /**
+   * Marks a finished result seen once the user is shown it: its tab is the
+   * active tab with a live attached client and the window is visible. One
+   * watcher for the whole app; a result already in flight is not sent twice,
+   * and a failed attach marks nothing (there is no live client then). A
+   * rejection is reported through the existing notify.
+   */
+  #startSeenWatch(): void {
+    const agents = this.agentSessions;
+    if (!agents) return;
+    /** The terminals of the active tab, each subscribed to `check` while shown. */
+    const terminalSubs = new Map<TerminalController, () => void>();
+    /** Guards against re-entry when a terminal notifies at subscribe time. */
+    let checking = false;
+    /** The canonical key text of the live session the active tab shows, or `undefined`. */
+    const shownKey = (): string | undefined => {
+      const tab = this.workspace.activeTab;
+      if (!tab) return undefined;
+      const live = (pane: PaneId): boolean =>
+        this.runtimeTabs.runtimeInfo(pane)?.attachState === "Attached";
+      // The focused pane first; a tab that shows several panes falls back to
+      // the others when the focused one holds no session.
+      const focused = tab.focused;
+      const focusedKey = this.runtimeTabs.sessionKeyOf(focused);
+      if (focusedKey !== undefined && live(focused)) return focusedKey;
+      for (const pane of paneIds(tab.root)) {
+        if (pane === focused) continue;
+        const text = this.runtimeTabs.sessionKeyOf(pane);
+        if (text !== undefined && live(pane)) return text;
+      }
+      return undefined;
+    };
+    /**
+     * Follows the terminals of the active tab: each is subscribed to `check`
+     * while it is shown, so a status or attach change on a pane runs `check`.
+     * Releases the ones no longer shown and adds the new ones.
+     */
+    const followTerminals = () => {
+      const tab = this.workspace.activeTab;
+      const wanted = new Set<TerminalController>();
+      if (tab) {
+        for (const pane of paneIds(tab.root)) {
+          const terminal = this.workspace.terminal(pane);
+          if (terminal) wanted.add(terminal);
+        }
+      }
+      for (const [terminal, unsub] of terminalSubs) {
+        if (!wanted.has(terminal)) {
+          unsub();
+          terminalSubs.delete(terminal);
+        }
+      }
+      for (const terminal of wanted) {
+        if (!terminalSubs.has(terminal)) {
+          terminalSubs.set(terminal, terminal.subscribe(check));
+        }
+      }
+    };
+    const check = () => {
+      if (checking) return;
+      checking = true;
+      try {
+        followTerminals();
+        const text = shownKey();
+        // A different session became the shown one: retry blocked results, and
+        // drop the memory-only unread override for the session now shown.
+        if (text !== this.#watchShownKey) {
+          this.#watchShownKey = text;
+          this.#seenBlocked.clear();
+          if (text !== undefined) {
+            const row = agents
+              .backendRows()
+              .find((r) => r.key.hostId !== null && keyText(r.key.hostId, r.key) === text);
+            if (row) agents.clearUnread(row.key);
+          }
+        }
+        if (typeof document !== "undefined" && document.hidden) return;
+        if (text === undefined) return;
+        for (const row of agents.backendRows()) {
+          if (!row.unseen || (row.result !== "completed" && row.result !== "failed")) continue;
+          if (row.key.hostId === null) continue;
+          if (keyText(row.key.hostId, row.key) !== text) continue;
+          const id = agentKeyId(row.key);
+          if (
+            this.#seenPending.has(id) ||
+            (this.#seenBlocked.has(id) && this.#seenBlocked.get(id) === row.changedMs)
+          )
+            continue;
+          const sent = row.changedMs;
+          this.#seenPending.add(id);
+          void agents.client
+            .seen(row.key)
+            .catch((error: unknown) => {
+              this.#seenBlocked.set(id, sent);
+              this.hosts.notify(`Could not mark the result seen: ${messageOf(error)}`);
+            })
+            .finally(() => {
+              this.#seenPending.delete(id);
+              // A new result that arrived while this `seen` was in flight was
+              // skipped above, so check again — but only when the row's
+              // changedMs moved on from the one sent. That keeps it from
+              // looping when nothing changed.
+              const now = agents.backendRows().find((r) => agentKeyId(r.key) === id);
+              if (now && now.changedMs !== sent) check();
+            });
+        }
+      } finally {
+        checking = false;
+      }
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      this.#seenBlocked.clear();
+      check();
+    };
+    const unsubStore = agents.subscribe(check);
+    const unsubWorkspace = this.workspace.subscribe(check);
+    const unsubShell = this.subscribe(check);
+    const unsubTabs = this.runtimeTabs.subscribe(check);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    this.#stopSeenWatch = () => {
+      unsubStore();
+      unsubWorkspace();
+      unsubShell();
+      unsubTabs();
+      for (const unsub of terminalSubs.values()) unsub();
+      terminalSubs.clear();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+    check();
   }
 
   #syncHostLinks(): void {

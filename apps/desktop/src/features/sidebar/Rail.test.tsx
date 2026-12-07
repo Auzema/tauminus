@@ -18,7 +18,10 @@ import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type { HostView, HostsClient, ProjectView, ProjectsClient } from "@/ipc/index.ts";
 
-import { NO_AGENTS, Rail } from "./Rail.tsx";
+import { Rail } from "./Rail.tsx";
+
+/** Why the Agents button is off in a shell built without an Agents store. */
+const AGENTS_UNAVAILABLE = "Agent sessions are not available";
 
 const shells: AppShell[] = [];
 afterEach(() => {
@@ -153,7 +156,7 @@ describe("Rail", () => {
     await show(app);
     const agents = html(rail().getByRole("button", { name: "Agents" }).element());
     expect(agents.getAttribute("aria-disabled") ?? agents.hasAttribute("disabled")).toBeTruthy();
-    expect(tooltipText(agents)).toBe(`Agents. ${NO_AGENTS}`);
+    expect(tooltipText(agents)).toBe(`Agents. ${AGENTS_UNAVAILABLE}`);
   });
 
   it("is one Tab stop over its hosts, moved through with Up, Down, Home and End", async () => {
@@ -226,7 +229,7 @@ describe("Rail", () => {
     app.newTerminalIn(api);
     const apiTab = app.workspace.activeTab?.id;
     expect(apiTab).not.toBe(home);
-    app.showTab(home!);
+    app.showTab(home);
     await show(app);
     await userEvent.click(hostButton("web"));
     await expect.element(flyout("web")).toBeVisible();

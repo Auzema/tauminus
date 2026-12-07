@@ -1,0 +1,685 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The Agents region of the sidebar (spec 9.2): the fixed groups of agent
+// sessions, each row carrying its mark, its session, its project and host, the
+// time it last changed, and a status icon whose name and tooltip say the word.
+// A row opens its session (a real button; its menu button is a sibling), and a
+// row menu offers Open, Mark read/unread, Session info and Cancel task. The
+// list comes from the store; the names around a row come from the hosts, the
+// projects and the inventory.
+
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+import {
+  AgentMark,
+  AsksInput,
+  Cancelled,
+  Check,
+  CheckCircle,
+  ChevronDown,
+  ChevronRight,
+  Dot,
+  Failed,
+  Info,
+  Interrupted,
+  Minus,
+  More,
+  NoResult,
+  Power,
+  Starting,
+  TerminalMark,
+  Unknown,
+  Unconfirmed,
+  Working,
+} from "@/design/icons.tsx";
+import { IconButton } from "@/design/Button.tsx";
+import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
+import { useFrame } from "@/app/Frame.tsx";
+import { type AgentRowView, agentKeyId } from "@/ipc/agents.ts";
+import type { AppShell } from "@/app/shell.ts";
+import type { HostsState } from "@/features/hosts/hosts-store.ts";
+import { messageOf } from "@/features/hosts/hosts-store.ts";
+import type { ProjectsSnapshot } from "@/features/hosts/projects-store.ts";
+import type { InventorySnapshot } from "@/features/hosts/inventory-store.ts";
+import { linkIsUp } from "@/features/hosts/inventory-store.ts";
+import type { LinkView } from "@/ipc/host-links.ts";
+import { HerdrAttachDialog } from "@/features/hosts/HerdrAttachDialog.tsx";
+import { type SessionRef, sessionAttachReason } from "@/features/hosts/session-rows.ts";
+import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
+
+import { cliName, inputKindText, type StatusWord, statusWord } from "./agents-list.ts";
+import { AGENTS_DEFAULT, type AgentsStore } from "./agents-store.ts";
+
+export { AGENTS_DEFAULT };
+
+/** Narrowest the Agents region shows, in percent of the sidebar height. */
+export const AGENTS_MIN = 20;
+/** Widest the Agents region shows, in percent of the sidebar height. */
+export const AGENTS_MAX = 75;
+/** How far one arrow key moves the divider, in percentage points. */
+export const AGENTS_STEP = 5;
+
+/** `share` rounded into [`AGENTS_MIN`, `AGENTS_MAX`]; a non-number takes the default. O(1). */
+export function clampShare(share: number): number {
+  if (!Number.isFinite(share)) return AGENTS_DEFAULT;
+  return Math.min(AGENTS_MAX, Math.max(AGENTS_MIN, Math.round(share)));
+}
+
+/**
+ * The Agents share after one key on the divider, or `undefined` for a key it
+ * does not take. Up grows the region, Down shrinks it, both by
+ * {@link AGENTS_STEP} and clamped. O(1).
+ */
+export function keyShare(share: number, key: string): number | undefined {
+  switch (key) {
+    case "ArrowUp":
+      return clampShare(share + AGENTS_STEP);
+    case "ArrowDown":
+      return clampShare(share - AGENTS_STEP);
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The Agents share after a pointer drag of the divider to `y` px from the top
+ * of a region `height` px tall: the share below the divider. O(1).
+ */
+export function dragShare(y: number, height: number): number {
+  if (height <= 0) return AGENTS_DEFAULT;
+  return clampShare(((height - y) / height) * 100);
+}
+
+/** A short relative form of `changedMs` against `now`, or `""` without one. O(1). */
+export function relativeTime(changedMs: number | null, now: number): string {
+  if (changedMs === null) return "";
+  const seconds = Math.max(0, Math.round((now - changedMs) / 1000));
+  if (seconds < 60) return "now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
+interface Labels {
+  readonly host: (hostId: string | null) => string;
+  readonly project: (projectId: string | null) => string | undefined;
+  readonly session: (row: AgentRowView) => string | undefined;
+}
+
+/** The names around a row, read from the shell's store snapshots. */
+function labelsOf(
+  hosts: HostsState,
+  projects: ProjectsSnapshot,
+  inventory: InventorySnapshot | undefined,
+): Labels {
+  const hostList = hosts.view.hosts;
+  const projectList = projects.projects;
+  return {
+    host: (hostId) =>
+      hostId === null
+        ? "This computer"
+        : (hostList.find((host) => host.id === hostId)?.label ?? hostId),
+    project: (projectId) => projectList.find((project) => project.id === projectId)?.name,
+    session: (row) => {
+      const hostId = row.key.hostId;
+      if (hostId === null) return undefined;
+      return inventory
+        ?.get(hostId)
+        ?.view?.sessions.find(
+          (session) => session.instance === row.key.instance && session.id === row.key.runtimeId,
+        )?.name;
+    },
+  };
+}
+
+/** The status icon: its own shape per status, with an accessible name and tooltip (9.2-R5). */
+const STATUS_ICON: Record<StatusWord, (props: { className?: string }) => React.JSX.Element> = {
+  "Needs input": AsksInput,
+  Failed: Failed,
+  Interrupted: Interrupted,
+  Starting: Starting,
+  Working: Working,
+  Completed: CheckCircle,
+  Cancelled: Cancelled,
+  "No result": NoResult,
+  Unconfirmed: Unconfirmed,
+  Unknown: Unknown,
+};
+
+function StatusIcon({ row }: { row: AgentRowView }) {
+  const kind = row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
+  const word = statusWord(row);
+  const label = `${kind === null ? word : `${word}: ${kind}`}${row.stale ? " (last known)" : ""}`;
+  const Icon = STATUS_ICON[word];
+  const colour =
+    word === "Needs input"
+      ? "text-status-attention"
+      : word === "Failed"
+        ? "text-danger"
+        : "text-muted";
+  return (
+    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline SVG icon has no <img> src; the span carries its accessible name
+    <span role="img" aria-label={label} data-tip={label} className="inline-flex shrink-0">
+      <Icon className={`size-3 ${colour}`} aria-hidden />
+    </span>
+  );
+}
+
+/** Buttons at a row's end: shown on hover, on focus, with a menu open and on a coarse pointer. */
+function RowActions({ children }: { children: React.ReactNode }) {
+  return (
+    <span
+      data-row-actions
+      className="ml-auto flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100"
+    >
+      {children}
+    </span>
+  );
+}
+
+export interface OpenRow {
+  readonly row: AgentRowView;
+  readonly session: string;
+  readonly place: string;
+}
+
+/** The host link's state as the tree words it; "not connected" for the rest. */
+function linkWord(link: LinkView | undefined): string {
+  switch (link?.kind) {
+    case "connecting":
+      return "connecting";
+    case "syncing":
+      return "reading host state";
+    case "reconnecting":
+      return "reconnecting";
+    case "needsAttention":
+    case "unreachable":
+      return link.reason;
+    case "disabled":
+      return "disabled";
+    case "removed":
+      return "saved host removed";
+    default:
+      return "not connected";
+  }
+}
+
+/**
+ * Opens a row's session, in order: a live tab for the key; a host that is not
+ * connected (nothing attaches, the row stays); a host of This computer with no
+ * tab (attach is saved-host only today); else the session in the inventory for
+ * its witness (a scan first when missing), a Herdr session keeping its confirm
+ * dialog. A second click while one is opening does nothing. The tree's open
+ * state never changes and the row is not highlighted; on success the sheet
+ * dismisses.
+ */
+export function useOpenRow(shell: AppShell, dismiss: () => void) {
+  const [opening, setOpening] = useState<string | null>(null);
+  const busy = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const [herdr, setHerdr] = useState<{ session: SessionRef; project: OpenRow } | undefined>();
+
+  const open = async (target: OpenRow) => {
+    if (busy.current) return;
+    const { row } = target;
+    const hostId = row.key.hostId;
+    const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
+    // a. A live tab for the key, even when the row is stale.
+    const live = hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key);
+    if (live) {
+      shell.showTab(live.id);
+      dismiss();
+      return;
+    }
+    // b. A saved host that is not connected: attach nothing, the row stays.
+    if (hostId !== null) {
+      const link = shell.getState().hostLinks.get(hostId);
+      if (!linkIsUp(link)) {
+        const host =
+          shell.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId)?.label ?? hostId;
+        shell.toast(
+          `Cannot attach ${target.session}: ${host} is ${linkWord(link)}. Last known status: ${statusWord(row)}`,
+        );
+        return;
+      }
+    }
+    // c. This computer with no open tab: attach is saved-host only today.
+    if (hostId === null) {
+      shell.toast(
+        `Cannot attach ${target.session}: attaching a session on This computer is not supported yet; only saved hosts can be attached`,
+      );
+      return;
+    }
+    const inventory = shell.inventory;
+    if (!inventory) {
+      shell.toast(`Cannot look up ${target.session}: the session inventory is not available`);
+      return;
+    }
+    busy.current = true;
+    setOpening(agentKeyId(row.key));
+    try {
+      const find = () =>
+        inventory
+          .getSnapshot()
+          .get(hostId)
+          ?.view?.sessions.find(
+            (session) => session.instance === row.key.instance && session.id === row.key.runtimeId,
+          );
+      let found = find();
+      if (!found) {
+        await inventory.scan(hostId);
+        if (!mounted.current) return;
+        found = find();
+      }
+      if (!found) {
+        const host =
+          shell.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId)?.label ?? hostId;
+        shell.toast(`Could not find ${target.session} on ${host}`);
+        return;
+      }
+      const ref: SessionRef = {
+        key: `${hostId}\u0000${found.instance}\u0000${found.id}`,
+        host: hostId,
+        runtime: found.runtime === "herdr" ? "herdr" : "tmux",
+        instance: found.instance,
+        id: found.id,
+        witness: found.witness,
+        name: found.name,
+        windows: found.windows.length,
+        metadataUnavailable: found.metadataUnavailable,
+        ...(found.space === null ? {} : { space: found.space }),
+      };
+      const reason = sessionAttachReason(ref);
+      if (reason !== undefined) {
+        shell.toast(reason);
+        return;
+      }
+      const project = shell.projects
+        .getSnapshot()
+        .projects.find((p) => p.id === row.projectId && p.host === hostId);
+      // A Herdr attach keeps its confirm dialog (ADR 0044).
+      if (ref.runtime === "herdr") {
+        setHerdr({ session: ref, project: target });
+        return;
+      }
+      const result = shell.attachRuntimeSession(hostId, key, ref.witness ?? 0, {
+        host: hostId,
+        project: project?.id ?? HOME_PROJECT,
+        kind: "agent",
+      });
+      if (result.ok) dismiss();
+    } catch (error) {
+      if (mounted.current) shell.toast(`Could not open ${target.session}: ${messageOf(error)}`);
+    } finally {
+      busy.current = false;
+      if (mounted.current) setOpening(null);
+    }
+  };
+
+  const dialog = herdr ? (
+    <HerdrAttachDialog
+      session={herdr.session}
+      host={
+        shell.hosts.getSnapshot().view.hosts.find((h) => h.id === herdr.session.host)?.label ??
+        herdr.session.host
+      }
+      onClose={() => setHerdr(undefined)}
+      onAttach={() => {
+        const target = herdr.project;
+        setHerdr(undefined);
+        const hostId = target.row.key.hostId;
+        const project =
+          hostId === null
+            ? undefined
+            : shell.projects
+                .getSnapshot()
+                .projects.find((p) => p.id === target.row.projectId && p.host === hostId);
+        const result = shell.attachRuntimeSession(
+          herdr.session.host,
+          { instance: herdr.session.instance, runtimeId: herdr.session.id },
+          herdr.session.witness ?? 0,
+          { host: herdr.session.host, project: project?.id ?? HOME_PROJECT, kind: "agent" },
+          {
+            session: herdr.session.name,
+            ...(herdr.session.space === undefined ? {} : { space: herdr.session.space }),
+          },
+        );
+        if (result.ok) dismiss();
+      }}
+    />
+  ) : null;
+
+  return { open, opening, dialog };
+}
+
+/** One agent session: its mark, session, place, time and status. */
+function AgentRow({
+  row,
+  labels,
+  now,
+  shell,
+  store,
+  open,
+  opening,
+  menuId,
+}: {
+  row: AgentRowView;
+  labels: Labels;
+  now: number;
+  shell: AppShell;
+  store: AgentsStore;
+  open: (target: OpenRow) => void;
+  opening: string | null;
+  menuId?: string;
+}) {
+  const menu = useMenu();
+  const host = labels.host(row.key.hostId);
+  const project = labels.project(row.projectId);
+  const place = project === undefined ? host : `${project} on ${host}`;
+  const session = labels.session(row) ?? row.key.runtimeId;
+  const when = relativeTime(row.changedMs, now);
+  const cli = cliName(row.cli);
+  const kind = row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
+  const id = agentKeyId(row.key);
+  const isOpening = opening === id;
+  const target: OpenRow = { row, session, place };
+  const activate = () => open(target);
+
+  // The accessible name (9.2): the session, its CLI, its place and host, the
+  // status word, and whether it is unseen and last known.
+  const word = statusWord(row);
+  const hostId = row.key.hostId;
+  const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
+  const nameParts = [session, `${cli}, ${place}`, kind === null ? word : `${word}: ${kind}`];
+  if (row.unseen) nameParts.push("Not opened yet");
+  if (row.stale) nameParts.push("Last known");
+  const accessible = nameParts.join(". ");
+  const subscribeTabs = useCallback(
+    (listener: () => void) => {
+      const offWorkspace = shell.workspace.subscribe(listener);
+      const offShell = shell.subscribe(listener);
+      const offTabs = shell.runtimeTabs.subscribe(listener);
+      return () => {
+        offWorkspace();
+        offShell();
+        offTabs();
+      };
+    },
+    [shell],
+  );
+  const tabId = useSyncExternalStore(subscribeTabs, () =>
+    hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key)?.id,
+  );
+
+  const finished = row.result === "completed" || row.result === "failed";
+  const link = useSyncExternalStore(shell.subscribe, () =>
+    hostId === null ? undefined : shell.getState().hostLinks.get(hostId),
+  );
+  const cancelReason =
+    row.activity === "starting" || row.activity === "working" || row.activity === "needsInput"
+      ? row.stale || !linkIsUp(link)
+        ? `${host} is not connected`
+        : undefined
+      : "Nothing to cancel";
+
+  const entries: MenuEntry[] = [
+    { label: "Open", icon: <TerminalMark />, run: activate },
+    finished
+      ? {
+          label: row.unseen ? "Mark as read" : "Mark as unread",
+          icon: row.unseen ? <Check /> : <Minus />,
+          run: () =>
+            row.unseen
+              ? store.markRead(row.key, (message) => shell.toast(message))
+              : store.markUnread(row.key),
+        }
+      : { label: "Mark as unread", icon: <Minus />, reason: "Only finished results can be unread" },
+    tabId !== undefined
+      ? {
+          label: "Session info",
+          icon: <Info />,
+          run: () => {
+            const infoTabId =
+              hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key)?.id;
+            if (infoTabId !== undefined) shell.showSessionInfo(infoTabId);
+          },
+        }
+      : { label: "Session info", icon: <Info />, reason: "Open the session first" },
+    "sep",
+    cancelReason === undefined
+      ? {
+          label: "Cancel task",
+          icon: <Power />,
+          danger: true,
+          run: () => {
+            void store.client.cancel(row.key).catch((error: unknown) => {
+              shell.toast(`Could not cancel ${session}: ${messageOf(error)}`);
+            });
+          },
+        }
+      : { label: "Cancel task", icon: <Power />, danger: true, reason: cancelReason },
+  ];
+
+  return (
+    <li className="group relative flex items-center gap-2 px-3.5 py-1.5 hover:bg-hover">
+      <button
+        type="button"
+        data-flyout-row
+        onClick={activate}
+        aria-label={accessible}
+        aria-haspopup={menu.triggerProps["aria-haspopup"]}
+        onContextMenu={(event) => {
+          event.currentTarget.focus();
+          menu.triggerProps.onContextMenu(event);
+        }}
+        onKeyDown={(event) => menu.triggerProps.onKeyDown(event)}
+        className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-border"
+      >
+        <span
+          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline SVG icon has no <img> src; the span carries its accessible name
+          role="img"
+          aria-label={cli}
+          data-tip={cli}
+          className="inline-flex shrink-0 text-muted"
+        >
+          <AgentMark className="size-4" aria-hidden />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex items-center gap-1.5">
+            <span className="truncate font-medium">{session}</span>
+            {row.unseen && (
+              <span
+                // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline SVG icon has no <img> src; the span carries its accessible name
+                role="img"
+                aria-label="Unseen"
+                data-tip="Unseen"
+                className="inline-flex shrink-0"
+              >
+                <Dot weight="fill" size={8} className="text-status-attention" aria-hidden />
+              </span>
+            )}
+          </span>
+          <span className="truncate text-muted">
+            {isOpening ? (
+              "Attaching\u2026"
+            ) : (
+              <>
+                {place}
+                {when && ` · ${when}`}
+              </>
+            )}
+          </span>
+          {kind !== null && <span className="text-status-attention">{kind}</span>}
+        </span>
+        {row.stale && (
+          <span className="shrink-0 text-[length:var(--tm-fs-sm)] text-muted">last known</span>
+        )}
+        <StatusIcon row={row} />
+      </button>
+      <RowActions>
+        <IconButton
+          size="sm"
+          label={`Actions for ${session}`}
+          icon={<More />}
+          {...menu.buttonProps}
+        />
+      </RowActions>
+      {menu.at && (
+        <Menu
+          {...(menuId ? { id: menuId } : {})}
+          x={menu.at.x}
+          y={menu.at.y}
+          label={`Actions for ${session}`}
+          items={entries}
+          opener={menu.at.opener}
+          onClose={(refocus) => {
+            menu.close(false);
+            if (refocus) menu.at?.opener.focus();
+          }}
+        />
+      )}
+    </li>
+  );
+}
+
+export interface AgentsListProps {
+  store: AgentsStore;
+  shell: AppShell;
+  open: (target: OpenRow) => void;
+  opening: string | null;
+  /** The flyout's menu id, so a row menu's portal does not read as outside it. */
+  menuId?: string;
+}
+
+/**
+ * The Agents list body: the load error, the empty line, or the non-empty
+ * groups of rows. The sidebar region and the rail flyout render the same
+ * rows through this. It reads the store, the names around a row and a live
+ * clock, so the relative times advance once a minute.
+ */
+export function AgentsList({ store, shell, open, opening, menuId }: AgentsListProps) {
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // Re-read the names around a row whenever the hosts, projects or inventory change.
+  const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
+  const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
+  const inventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
+    shell.inventory?.getSnapshot(),
+  );
+  const labels = labelsOf(hosts, projects, inventory);
+  // A live clock: the relative times advance once a minute, and never lag the last event.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const at = Math.max(now, snapshot.at);
+
+  if (snapshot.error !== undefined)
+    return (
+      <p className="px-3.5 py-1.5 text-muted">Could not load agent sessions: {snapshot.error}</p>
+    );
+  if (!snapshot.loaded) return null;
+  if (snapshot.groups.length === 0)
+    return <p className="px-3.5 py-1.5 text-muted">No agent sessions</p>;
+  return (
+    <>
+      {snapshot.groups.map((group) => (
+        <section
+          key={group.id}
+          aria-labelledby={`agents-group-${group.id}`}
+          className="flex flex-col"
+        >
+          <h3
+            id={`agents-group-${group.id}`}
+            className="px-3.5 pt-2 pb-1 text-[length:var(--tm-fs-sm)] font-semibold"
+            style={{ color: `var(${group.colourToken})` }}
+          >
+            {group.heading} ({group.rows.length})
+          </h3>
+          <ul className="m-0 list-none p-0">
+            {group.rows.map((row) => (
+              <AgentRow
+                key={agentKeyId(row.key)}
+                row={row}
+                labels={labels}
+                now={at}
+                shell={shell}
+                store={store}
+                open={open}
+                opening={opening}
+                {...(menuId ? { menuId } : {})}
+              />
+            ))}
+          </ul>
+        </section>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The Agents region: a heading and the non-empty groups of sessions. Empty,
+ * it says so on a muted line. It shows no search and no filter (9.2).
+ */
+export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: AppShell }) {
+  const chrome = useSyncExternalStore(store.subscribeChrome, store.getChrome);
+  // The sheet's dismiss, so a successful open puts an open sheet away.
+  const { dismiss } = useFrame();
+  const { open, opening, dialog } = useOpenRow(shell, dismiss);
+
+  const heading = (
+    <h2 className="flex-1 text-[13px] font-semibold tracking-[-0.005em]">
+      <button
+        type="button"
+        aria-expanded={!chrome.collapsed}
+        onClick={() => store.setCollapsed(!chrome.collapsed)}
+        className="flex items-center gap-1"
+      >
+        {chrome.collapsed ? (
+          <ChevronRight className="size-3 text-muted" aria-hidden />
+        ) : (
+          <ChevronDown className="size-3 text-muted" aria-hidden />
+        )}
+        Agents
+      </button>
+    </h2>
+  );
+
+  if (chrome.collapsed) {
+    return (
+      <section
+        aria-label="Agents"
+        className="flex shrink-0 flex-col overflow-y-auto bg-surface-1 text-[13px]"
+      >
+        <div className="flex h-11 shrink-0 items-center pr-2 pl-3.5">{heading}</div>
+      </section>
+    );
+  }
+
+  return (
+    <section
+      aria-label="Agents"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface-1 text-[13px]"
+    >
+      <div className="flex h-11 shrink-0 items-center pr-2 pl-3.5">{heading}</div>
+      <AgentsList
+        store={store}
+        shell={shell}
+        open={(target) => void open(target)}
+        opening={opening}
+      />
+      {dialog}
+    </section>
+  );
+}
+
+const noSubscribe = (): (() => void) => () => {};

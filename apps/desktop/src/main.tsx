@@ -15,6 +15,7 @@ import { importLegacyWorkspaces } from "@/features/workspace/persist.ts";
 import { AppShell } from "@/app/shell.ts";
 import {
   type ForwardSpec,
+  agentsClient,
   filesClient,
   runtimeClient,
   migrationNoticeClient,
@@ -79,6 +80,7 @@ const shell = new AppShell({
   hosts: await hostsClient(),
   hostLinks: await hostLinksClient(),
   inventory: await sessionInventoryClient(),
+  agentSessions: await agentsClient(),
   vault: await vaultClient(),
   history: await historyClient(),
   projects: await projectsClient(),

@@ -280,6 +280,26 @@
   .tm-rail.no-labels .tm-rail-name {
     display: none;
   }
+  /* The Agents button's Needs input count: out of the way, so it never
+     moves the icon or grows the button, and legible in light and dark. */
+  .tm-rail-badge {
+    position: absolute;
+    top: -4px;
+    right: -8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: var(--tm-status-attention);
+    color: var(--tm-rail);
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1;
+    pointer-events: none;
+  }
   .tm-rail-bottom {
     display: flex;
     flex: none;

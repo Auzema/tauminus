@@ -3,6 +3,7 @@
 
 import {
   type ReactNode,
+  type RefObject,
   useEffect,
   useEffectEvent,
   useId,
@@ -32,6 +33,119 @@ export const FLYOUT_MAX_HEIGHT = 460;
 const GAP = 6;
 
 const ROW = "[data-flyout-row]";
+
+/**
+ * The behaviour every rail flyout shares: it is placed beside its opener and
+ * kept in the window as either resizes; focus starts on the first row;
+ * Escape closes and gives the opener focus back; a press or focus outside
+ * closes it; Tab stays inside; Up, Down, Home and End move through the rows.
+ * Returns the id a row's portalled menu must carry so using it does not read
+ * as a press outside. `HostFlyout` and `AgentsFlyout` both use this.
+ */
+export function useFlyout(
+  ref: RefObject<HTMLDialogElement | null>,
+  opener: HTMLElement,
+  onClose: (refocus: boolean) => void,
+  onFocusLost?: () => void,
+): string {
+  const menuId = useId();
+
+  // Placed beside the opener, then kept in the window as the window or the
+  // flyout's own size changes, such as a list that grows or an error that
+  // wraps. O(1) per resize.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const place = () => {
+      const anchor = opener.getBoundingClientRect();
+      const view = { w: window.innerWidth, h: window.innerHeight };
+      el.style.maxHeight = `${Math.max(0, Math.min(FLYOUT_MAX_HEIGHT, view.h - 2 * EDGE))}px`;
+      const used = getComputedStyle(el);
+      const at = clampToWindow(
+        anchor.right + GAP,
+        anchor.top,
+        { w: parseFloat(used.width), h: parseFloat(used.height) },
+        view,
+      );
+      el.style.left = `${at.left}px`;
+      el.style.top = `${at.top}px`;
+      el.style.visibility = "visible";
+    };
+    place();
+    window.addEventListener("resize", place);
+    // Moving the box leaves its size alone and the max height only changes
+    // with the window, so the observer settles after one placement.
+    const grown = new ResizeObserver(place);
+    grown.observe(el);
+    return () => {
+      window.removeEventListener("resize", place);
+      grown.disconnect();
+    };
+  }, [opener, ref]);
+
+  // Focus moves in once, to the row of what shows, else the first row.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const rows = el.querySelectorAll<HTMLElement>(ROW);
+    const current = el.querySelector<HTMLElement>(`${ROW}[aria-current="true"]`);
+    (current ?? rows[0] ?? el).focus();
+    // Only on open: a list that changes later keeps the focus where the user put it.
+  }, [ref]);
+
+  const close = useEffectEvent((refocus: boolean) => onClose(refocus));
+  const lost = useEffectEvent(() => onFocusLost?.());
+
+  // The flyout is non-modal and adds no layer, so app shortcuts still run
+  // while it shows. It closes once a press or the keyboard goes elsewhere,
+  // such as into a palette a shortcut opened.
+  useEffect(() => {
+    const root = ref.current;
+    const outside = (t: EventTarget | null) =>
+      t instanceof Node &&
+      !root?.contains(t) &&
+      !opener.contains(t) &&
+      !(t instanceof Element && t.closest('[role="menu"]')?.id === menuId);
+    const away = (e: PointerEvent) => {
+      if (!menuRestoredFocus(e) && outside(e.target)) close(false);
+    };
+    const left = (e: FocusEvent) => {
+      if (outside(e.relatedTarget)) close(false);
+    };
+    window.addEventListener("pointerdown", away);
+    root?.addEventListener("focusout", left);
+    return () => {
+      window.removeEventListener("pointerdown", away);
+      root?.removeEventListener("focusout", left);
+    };
+  }, [menuId, opener, ref]);
+
+  // Keys go to the dialog's own listener: Escape, Tab kept inside, and
+  // Up, Down, Home and End through the rows.
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return undefined;
+    const onKey = (e: KeyboardEvent) => flyoutKey(e, root, close);
+    root.addEventListener("keydown", onKey);
+    return () => root.removeEventListener("keydown", onKey);
+  }, [ref]);
+
+  // Focus inside a flyout that goes away, with nothing taking it, would
+  // fall to the page; the owner gets to place it. A layout cleanup runs
+  // before React removes the dialog, so focus is still where the user left it.
+  useLayoutEffect(() => {
+    const root = ref.current;
+    return () => {
+      if (!root?.contains(document.activeElement)) return;
+      queueMicrotask(() => {
+        const now = document.activeElement;
+        if (!now || now === document.body || !now.isConnected) lost();
+      });
+    };
+  }, [ref]);
+
+  return menuId;
+}
 
 export interface HostFlyoutProps {
   host: HostNode;
@@ -84,101 +198,7 @@ export function HostFlyout({
   onFocusLost,
 }: HostFlyoutProps) {
   const ref = useRef<HTMLDialogElement>(null);
-  const menuId = useId();
-
-  // Placed beside the opener, then kept in the window as the window or the
-  // flyout's own size changes, such as a list that grows or an error that
-  // wraps. O(1) per resize.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return undefined;
-    const place = () => {
-      const anchor = opener.getBoundingClientRect();
-      const view = { w: window.innerWidth, h: window.innerHeight };
-      el.style.maxHeight = `${Math.max(0, Math.min(FLYOUT_MAX_HEIGHT, view.h - 2 * EDGE))}px`;
-      const used = getComputedStyle(el);
-      const at = clampToWindow(
-        anchor.right + GAP,
-        anchor.top,
-        { w: parseFloat(used.width), h: parseFloat(used.height) },
-        view,
-      );
-      el.style.left = `${at.left}px`;
-      el.style.top = `${at.top}px`;
-      el.style.visibility = "visible";
-    };
-    place();
-    window.addEventListener("resize", place);
-    // Moving the box leaves its size alone and the max height only changes
-    // with the window, so the observer settles after one placement.
-    const grown = new ResizeObserver(place);
-    grown.observe(el);
-    return () => {
-      window.removeEventListener("resize", place);
-      grown.disconnect();
-    };
-  }, [opener]);
-
-  // Focus moves in once, to the row of what shows, else the first row.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const rows = el.querySelectorAll<HTMLElement>(ROW);
-    const current = el.querySelector<HTMLElement>(`${ROW}[aria-current="true"]`);
-    (current ?? rows[0] ?? el).focus();
-    // Only on open: a list that changes later keeps the focus where the user put it.
-  }, []);
-
-  const close = useEffectEvent((refocus: boolean) => onClose(refocus));
-  const lost = useEffectEvent(() => onFocusLost?.());
-
-  // The flyout is non-modal and adds no layer, so app shortcuts still run
-  // while it shows. It closes once a press or the keyboard goes elsewhere,
-  // such as into a palette a shortcut opened.
-  useEffect(() => {
-    const root = ref.current;
-    const outside = (t: EventTarget | null) =>
-      t instanceof Node &&
-      !root?.contains(t) &&
-      !opener.contains(t) &&
-      !(t instanceof Element && t.closest('[role="menu"]')?.id === menuId);
-    const away = (e: PointerEvent) => {
-      if (!menuRestoredFocus(e) && outside(e.target)) close(false);
-    };
-    const left = (e: FocusEvent) => {
-      if (outside(e.relatedTarget)) close(false);
-    };
-    window.addEventListener("pointerdown", away);
-    root?.addEventListener("focusout", left);
-    return () => {
-      window.removeEventListener("pointerdown", away);
-      root?.removeEventListener("focusout", left);
-    };
-  }, [menuId, opener]);
-
-  // Keys go to the dialog's own listener: Escape, Tab kept inside, and
-  // Up, Down, Home and End through the rows.
-  useEffect(() => {
-    const root = ref.current;
-    if (!root) return undefined;
-    const onKey = (e: KeyboardEvent) => flyoutKey(e, root, close);
-    root.addEventListener("keydown", onKey);
-    return () => root.removeEventListener("keydown", onKey);
-  }, []);
-
-  // Focus inside a flyout that goes away, with nothing taking it, would
-  // fall to the page; the owner gets to place it. A layout cleanup runs
-  // before React removes the dialog, so focus is still where the user left it.
-  useLayoutEffect(() => {
-    const root = ref.current;
-    return () => {
-      if (!root?.contains(document.activeElement)) return;
-      queueMicrotask(() => {
-        const now = document.activeElement;
-        if (!now || now === document.body || !now.isConnected) lost();
-      });
-    };
-  }, []);
+  const menuId = useFlyout(ref, opener, onClose, onFocusLost);
 
   const state = hostState(host);
   return createPortal(

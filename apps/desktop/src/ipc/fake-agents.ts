@@ -48,6 +48,8 @@ export class FakeAgents implements AgentsClient {
   /** Every start asked for, in order, and every cancel. */
   readonly starts: AgentStartView[] = [];
   readonly cancels: AgentKeyView[] = [];
+  /** Every key this device was told it showed, in order. */
+  readonly seenCalls: AgentKeyView[] = [];
   capabilityRows: AgentCapabilitiesView[] = [];
 
   reset(): void {
@@ -57,6 +59,7 @@ export class FakeAgents implements AgentsClient {
     this.#next = 0;
     this.starts.length = 0;
     this.cancels.length = 0;
+    this.seenCalls.length = 0;
   }
 
   capabilities(_family?: HostFamilyView): Promise<AgentCapabilitiesView[]> {
@@ -100,6 +103,7 @@ export class FakeAgents implements AgentsClient {
   }
 
   seen(key: AgentKeyView): Promise<void> {
+    this.seenCalls.push(key);
     this.#change(key, { unseen: false });
     return Promise.resolve();
   }

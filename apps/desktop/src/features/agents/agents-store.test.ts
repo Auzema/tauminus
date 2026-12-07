@@ -1,0 +1,228 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { describe, expect, it } from "vitest";
+
+import type { AgentListEventView, AgentRowView } from "@/ipc/agents.ts";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { agentKeyId } from "@/ipc/agents.ts";
+
+import { AgentsStore } from "./agents-store.ts";
+
+/** A client whose `list` waits for {@link resolveList} before it settles. */
+class DeferredListAgents extends FakeAgents {
+  resolveList: (stop: () => void) => void = () => {};
+  override list(): Promise<() => void> {
+    return new Promise<() => void>((resolve) => {
+      this.resolveList = resolve;
+    });
+  }
+}
+
+/** A client that hands its listener to {@link emit} and keeps it. */
+class EmittingAgents extends FakeAgents {
+  emit: (event: AgentListEventView) => void = () => {};
+  override list(onEvent: (event: AgentListEventView) => void): Promise<() => void> {
+    this.emit = onEvent;
+    return Promise.resolve(() => {});
+  }
+}
+
+/** A client whose `list` rejects, so the store records the error. */
+class RejectingAgents extends FakeAgents {
+  override list(): Promise<() => void> {
+    return Promise.reject(new Error("nope"));
+  }
+}
+
+async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i++) {
+    // oxlint-disable-next-line no-await-in-loop -- each turn lets the chained promises run
+    await Promise.resolve();
+  }
+}
+
+const ids = (store: AgentsStore): string[] =>
+  store.getSnapshot().groups.flatMap((group) => group.rows.map((row) => agentKeyId(row.key)));
+
+describe("AgentsStore", () => {
+  it("takes every row the fake streams and groups them", async () => {
+    const fake = new FakeAgents();
+    const store = new AgentsStore(fake);
+    store.start();
+    await settle();
+    expect(store.getSnapshot().rows).toEqual([]);
+
+    fake.trackHooks(null);
+    const a = await fake.start({
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    const b = await fake.start({
+      hostId: null,
+      cli: "codex",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    fake.report(a, { activity: "working" });
+    fake.report(b, { activity: "needsInput", inputKind: "permission" });
+    await settle();
+
+    const snap = store.getSnapshot();
+    expect(snap.rows).toHaveLength(2);
+    expect(snap.groups.map((group) => group.id)).toEqual(["attention", "progress"]);
+    expect(snap.needsInput).toBe(1);
+  });
+
+  it("keeps a row's place when it changes only changedMs or stale", async () => {
+    const fake = new FakeAgents();
+    const store = new AgentsStore(fake);
+    store.start();
+    await settle();
+    fake.trackHooks(null);
+    const a = await fake.start({
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    const b = await fake.start({
+      hostId: null,
+      cli: "codex",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    fake.report(a, { activity: "working" });
+    fake.report(b, { activity: "working" });
+    await settle();
+    const order = ids(store);
+    const groupIds = store.getSnapshot().groups.map((group) => group.id);
+    const firstRow = store.getSnapshot().groups[0]?.rows[0];
+
+    fake.report(a, { stale: true });
+    await settle();
+    // The order and the groups are untouched; only the row object is swapped.
+    expect(ids(store)).toEqual(order);
+    expect(store.getSnapshot().groups.map((group) => group.id)).toEqual(groupIds);
+    expect(store.getSnapshot().groups[0]?.rows[0]).not.toBe(firstRow);
+
+    fake.report(a, { stale: false });
+    await settle();
+    expect(ids(store)).toEqual(order);
+  });
+
+  it("moves the input badge with the events", async () => {
+    const fake = new FakeAgents();
+    const store = new AgentsStore(fake);
+    store.start();
+    await settle();
+    fake.trackHooks(null);
+    const a = await fake.start({
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    expect(store.getSnapshot().needsInput).toBe(0);
+    fake.report(a, { activity: "needsInput", inputKind: "question" });
+    await settle();
+    expect(store.getSnapshot().needsInput).toBe(1);
+    fake.report(a, { activity: "working", inputKind: null });
+    await settle();
+    expect(store.getSnapshot().needsInput).toBe(0);
+  });
+
+  it("stops the listener on dispose", async () => {
+    const fake = new FakeAgents();
+    const store = new AgentsStore(fake);
+    store.start();
+    await settle();
+    fake.trackHooks(null);
+    const a = await fake.start({
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    fake.report(a, { activity: "working" });
+    await settle();
+    expect(store.getSnapshot().rows).toHaveLength(1);
+
+    store.dispose();
+    fake.report(a, { activity: "needsInput", inputKind: "permission" });
+    await settle();
+    // The listener is gone, so the snapshot is unchanged.
+    expect(store.getSnapshot().rows[0]?.activity).toBe("working");
+  });
+
+  it("is not loaded before the first event", () => {
+    const store = new AgentsStore(new FakeAgents());
+    expect(store.getSnapshot().loaded).toBe(false);
+    expect(store.getSnapshot().error).toBeUndefined();
+  });
+
+  it("calls the stop function at once when dispose ran before list resolved", async () => {
+    let stops = 0;
+    const client = new DeferredListAgents();
+    const store = new AgentsStore(client);
+    store.start();
+    store.dispose();
+    client.resolveList(() => {
+      stops += 1;
+    });
+    await settle();
+    expect(stops).toBe(1);
+  });
+
+  it("ignores events that arrive after dispose, even if the client keeps the listener", async () => {
+    const client = new EmittingAgents();
+    const store = new AgentsStore(client);
+    store.start();
+    await settle();
+    const row: AgentRowView = {
+      key: { hostId: null, instance: "tmux:1:1", runtimeId: "$1" },
+      cli: "claude",
+      projectId: null,
+      activity: "working",
+      inputKind: null,
+      result: null,
+      source: null,
+      stale: false,
+      changedMs: 1,
+      attached: false,
+      unseen: false,
+      conversation: null,
+      tracked: "hook",
+    };
+    client.emit({ kind: "row", row });
+    await settle();
+    expect(store.getSnapshot().rows[0]?.activity).toBe("working");
+
+    store.dispose();
+    client.emit({ kind: "row", row: { ...row, activity: "needsInput", inputKind: "permission" } });
+    await settle();
+    expect(store.getSnapshot().rows[0]?.activity).toBe("working");
+  });
+
+  it("puts a list rejection in the snapshot instead of throwing", async () => {
+    const store = new AgentsStore(new RejectingAgents());
+    store.start();
+    await settle();
+    expect(store.getSnapshot().error).toBe("nope");
+    expect(store.getSnapshot().loaded).toBe(true);
+  });
+});

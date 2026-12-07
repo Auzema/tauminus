@@ -285,6 +285,12 @@ export const fakeRuntimeControls = {
     state.sessions = [...state.sessions.filter((s) => s.id !== session.id), session];
     state.running = true;
   },
+  /** Replaces every session on the host with `sessions`, as a test's own host. */
+  setSessions(hostId: string, sessions: FakeSession[]) {
+    const state = host(hostId);
+    state.sessions = structuredClone(sessions);
+    state.running = sessions.length > 0;
+  },
   /**
    * The SSH link of a host drops: every client of it ends as the backend
    * ends them, with the link lost. The sessions stay on the host.

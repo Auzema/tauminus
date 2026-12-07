@@ -1,0 +1,670 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The Agents rows as the sidebar shows them: a row opens its session, a
+// finished result is marked seen once it is shown, and a row menu offers Open,
+// Mark read/unread, Session info and Cancel task. The shell, the tree, the
+// runtime tabs and the inventory are the real ones; the host, its sessions,
+// the scans and the agent list are fakes.
+
+import "@/app/styles.css";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+import { AppShell } from "@/app/shell.ts";
+import { Root } from "@/app/Root.tsx";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { fakeSessions } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeProjects } from "@/ipc/fake-projects.ts";
+import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
+import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
+import type { SessionInventoryClient } from "@/ipc/inventory.ts";
+import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
+
+import { AgentsStore } from "./agents-store.ts";
+
+const shells: AppShell[] = [];
+beforeEach(() => fakeRuntimeControls.reset());
+afterEach(async () => {
+  // An attach the fake host is still answering would log into the next test.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  for (const made of shells.splice(0)) made.dispose();
+});
+
+/** A host link the test drives by hand, so a host can be shown connected or not. */
+class DrivenLinks implements HostLinkClient {
+  readonly #watchers = new Set<(link: LinkView) => void>();
+  #now: LinkView = { kind: "idle" };
+  subscribe(_id: string, status: (link: LinkView) => void): () => void {
+    this.#watchers.add(status);
+    status(this.#now);
+    return () => this.#watchers.delete(status);
+  }
+  emit(link: LinkView): void {
+    this.#now = link;
+    for (const watcher of this.#watchers) watcher(link);
+  }
+  reconnect(): Promise<void> {
+    return Promise.resolve();
+  }
+  cancel(): Promise<void> {
+    return Promise.resolve();
+  }
+  disable(): Promise<void> {
+    return Promise.resolve();
+  }
+}
+
+interface SetupOptions {
+  readonly links?: HostLinkClient;
+  readonly agents?: FakeAgents;
+  readonly inventory?: SessionInventoryClient;
+}
+
+async function setup(options: SetupOptions = {}) {
+  const hosts = fakeHosts();
+  await hosts.saveHost({ label: "dev", address: "dev.test", tags: [] });
+  const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
+  const agents = options.agents ?? new FakeAgents();
+  const inventory = options.inventory ?? new FakeSessionInventory();
+  const app = new AppShell({
+    sessions: fakeSessions,
+    runtime: fakeRuntimeClient,
+    projects,
+    hosts,
+    agentSessions: agents,
+    agents: () => Promise.resolve(agents),
+    inventory,
+    vault: fakeVault(),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+    ...(options.links ? { hostLinks: options.links } : {}),
+  });
+  shells.push(app);
+  await app.hosts.load();
+  await app.restoreWorkspace(fakeWorkspace());
+  await Promise.all([app.projects.load(), app.tree.load()]);
+  const host = app.hosts.getSnapshot().view.hosts[0];
+  if (!host) throw new Error("the fake saved a host");
+  return { app, agents, inventory, host };
+}
+
+async function show(app: AppShell) {
+  return render(
+    <div style={{ width: 1400, height: 700 }}>
+      <Root shell={app} />
+    </div>,
+  );
+}
+
+const region = () => page.getByRole("region", { name: "Agents" });
+const rowButton = (name: string | RegExp) => region().getByRole("button", { name });
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 40));
+const waitFor = (check: () => unknown) => vi.waitFor(check, { timeout: 5000 });
+
+const startRequest = {
+  hostId: null,
+  cli: "claude-code",
+  args: [],
+  projectId: null,
+  folder: null,
+  executable: null,
+};
+
+/** A connected saved host with one listed session, the one the row names. */
+async function hostRow() {
+  const links = new DrivenLinks();
+  const { app, agents, host } = await setup({ links });
+  links.emit({ kind: "connected" });
+  const key = await agents.start({ ...startRequest, hostId: host.id });
+  const id = key.runtimeId;
+  const instance = fakeRuntimeControls.instance(host.id);
+  fakeRuntimeControls.setSessions(host.id, [
+    { id, name: "work", witness: 1_700_000_800, windows: [{ index: 0, name: "shell", panes: 1 }] },
+  ]);
+  return { links, app, agents, host, key, id, instance };
+}
+
+/**
+ * A session inventory whose scans wait on a promise the test releases, so a
+ * scan can be held open while clicks land. `scans` counts the scans that
+ * actually reached the real inventory.
+ */
+function deferredInventory() {
+  const inner = new FakeSessionInventory();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const client: SessionInventoryClient = {
+    get: (hostId) => inner.get(hostId),
+    scan: async (hostId) => {
+      await gate;
+      return inner.scan(hostId);
+    },
+    setMapping: (hostId, key, projectId) => inner.setMapping(hostId, key, projectId),
+  };
+  return { client, scans: inner.scans, release };
+}
+
+describe("opening an Agents row", () => {
+  it("focuses an attached row's pane and leaves the tree's open state unchanged", async () => {
+    const { app, agents, host, key, id, instance } = await hostRow();
+    agents.report(key, { activity: "working" });
+    await show(app);
+    // Open the row; the attach brings up its tab.
+    const attach = vi.spyOn(app, "attachRuntimeSession");
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    // Wait until the session's tab holds a live client.
+    const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
+    await waitFor(() => expect(sessionTab()).toBeDefined());
+    const sessionTabId = sessionTab()!.id;
+    // Another tab becomes the active one.
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    const treeBefore = app.tree.getSnapshot();
+    const tabsBefore = app.workspace.getSnapshot().tabs.length;
+    attach.mockClear();
+    // Click the row: it shows its own tab again, attaching nothing.
+    await rowButton(/^work/).click();
+    await settle();
+    expect(app.workspace.activeTab?.id).toBe(sessionTabId);
+    expect(app.runtimeTabs.focused()).toBeDefined();
+    expect(app.workspace.getSnapshot().tabs.length).toBe(tabsBefore);
+    expect(attach).not.toHaveBeenCalled();
+    expect(app.tree.getSnapshot()).toEqual(treeBefore);
+  });
+
+  it("opens the row as an agent tab whose strip shows the agent's status", async () => {
+    const { app, agents, key } = await hostRow();
+    agents.report(key, { activity: "working" });
+    await show(app);
+    const attach = vi.spyOn(app, "attachRuntimeSession");
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    // The opened tab is an agent tab, not a terminal one.
+    const agentTab = () => app.workspace.getSnapshot().tabs.find((t) => t.kind === "agent");
+    await waitFor(() => expect(agentTab()).toBeDefined());
+    // Its tab in the strip shows the agent's live status.
+    const status = () => document.getElementById(`tab-agent-status-${agentTab()!.id}`);
+    await waitFor(() => expect(status()?.textContent).toBe("Working"));
+  });
+
+  it("attaches a detached row exactly once on a double click and starts nothing", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host } = await setup({ links });
+    links.emit({ kind: "connected" });
+    const key = await agents.start({ ...startRequest, hostId: host.id });
+    // A host of the test's own: one session, the one the row names.
+    const id = key.runtimeId;
+    const instance = fakeRuntimeControls.instance(host.id);
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id,
+        name: "work",
+        witness: 1_700_000_500,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    await app.inventory?.scan(host.id);
+    // The agent row names the session the inventory lists.
+    const rowKey = { hostId: host.id, instance, runtimeId: id };
+    agents.report(rowKey, { activity: "working", stale: false });
+    await show(app);
+    const button = rowButton(/^work/);
+    const treeBefore = app.tree.getSnapshot();
+    const tabsBefore = app.workspace.getSnapshot().tabs.length;
+    // Count the attach attempts: a second click while one is opening must not.
+    const attach = vi.spyOn(app, "attachRuntimeSession");
+    await button.click();
+    await button.click();
+    // Exactly one attach, and the agent list was never asked to start one.
+    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    expect(agents.starts).toHaveLength(1);
+    // One tab was added and the tree's open state is untouched.
+    expect(app.workspace.getSnapshot().tabs.length).toBe(tabsBefore + 1);
+    expect(app.tree.getSnapshot()).toEqual(treeBefore);
+  });
+
+  it("scans once and attaches once when two clicks land while the scan is held", async () => {
+    const links = new DrivenLinks();
+    const held = deferredInventory();
+    const { app, agents, host } = await setup({ links, inventory: held.client });
+    links.emit({ kind: "connected" });
+    const key = await agents.start({ ...startRequest, hostId: host.id });
+    const id = key.runtimeId;
+    const instance = fakeRuntimeControls.instance(host.id);
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id,
+        name: "work",
+        witness: 1_700_000_500,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    // The agent row names the session the inventory will list after the scan.
+    agents.report(
+      { hostId: host.id, instance, runtimeId: id },
+      { activity: "working", stale: false },
+    );
+    await show(app);
+    const button = rowButton(/^\$1/);
+    const attach = vi.spyOn(app, "attachRuntimeSession");
+    // Two clicks while the scan is held: the second must not start another.
+    await button.click();
+    await button.click();
+    await settle();
+    // The scan is still held: nothing has attached yet.
+    expect(attach).not.toHaveBeenCalled();
+    held.release();
+    // One scan reached the host, and exactly one attach followed.
+    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    expect(held.scans).toHaveLength(1);
+    expect(agents.starts).toHaveLength(1);
+  });
+
+  it("keeps a row on a host that is not connected and explains why on click", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host } = await setup({ links });
+    // The link never comes up: the host is not connected.
+    const key = await agents.start({ ...startRequest, hostId: host.id });
+    const id = key.runtimeId;
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id,
+        name: "work",
+        witness: 1_700_000_500,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    // Populate the inventory so the row names the session "work".
+    await app.inventory?.scan(host.id);
+    agents.attach(key);
+    // The link drops: the attached row is stale, the last known.
+    agents.loseLink(host.id);
+    await show(app);
+    const row = region().getByRole("listitem").element();
+    expect(row.textContent).toContain("last known");
+    const before = app.workspace.getSnapshot().tabs.length;
+    // The toast is app-wide; listen for it.
+    const toasts: string[] = [];
+    const off = app.onToast((m) => toasts.push(m));
+    await rowButton(/^work/).click();
+    await settle();
+    off();
+    // Nothing attached, the row stays.
+    expect(app.workspace.getSnapshot().tabs.length).toBe(before);
+    expect(toasts).toContain(
+      "Cannot attach work: dev is not connected. Last known status: Unknown",
+    );
+  });
+});
+
+describe("the seen watcher", () => {
+  it("marks a result seen once its tab is the visible active tab", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host } = await setup({ links });
+    links.emit({ kind: "connected" });
+    const key = await agents.start({ ...startRequest, hostId: host.id });
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id: key.runtimeId,
+        name: "work",
+        witness: 1_700_000_600,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    await show(app);
+    // Open the row; the attach brings up a live client.
+    const attach = vi.spyOn(app, "attachRuntimeSession");
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    // Wait until the session's tab holds a live attached client.
+    const instance = fakeRuntimeControls.instance(host.id);
+    await waitFor(() =>
+      expect(
+        app.runtimeTabs.openTab(host.id, { instance, runtimeId: key.runtimeId }),
+      ).toBeDefined(),
+    );
+    // The result arrives while the tab is being looked at.
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await waitFor(() => expect(agents.seenCalls).toHaveLength(1));
+    expect(agents.seenCalls[0]).toEqual(key);
+    // It stays active: the result is not sent twice.
+    await settle();
+    expect(agents.seenCalls).toHaveLength(1);
+  });
+
+  it("marks a second result that arrives during a pending seen, with exactly two calls", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host } = await setup({ links });
+    links.emit({ kind: "connected" });
+    const key = await agents.start({ ...startRequest, hostId: host.id });
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id: key.runtimeId,
+        name: "work",
+        witness: 1_700_000_600,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    await show(app);
+    const attach = vi.spyOn(app, "attachRuntimeSession");
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    const instance = fakeRuntimeControls.instance(host.id);
+    await waitFor(() =>
+      expect(
+        app.runtimeTabs.openTab(host.id, { instance, runtimeId: key.runtimeId }),
+      ).toBeDefined(),
+    );
+    // Hold the seen call open so a second result can land while it is pending.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const seen = vi.spyOn(agents, "seen").mockImplementation((k) => {
+      agents.seenCalls.push(k);
+      return gate;
+    });
+    // The first result: one seen, held pending.
+    agents.now = 1_700_000_000_000;
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+    // A second result arrives while the first seen is pending: it is skipped.
+    agents.now = 1_700_000_000_100;
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await settle();
+    expect(seen).toHaveBeenCalledTimes(1);
+    // The pending seen settles: the changed result is checked and marked too.
+    release();
+    await waitFor(() => expect(seen).toHaveBeenCalledTimes(2));
+    expect(agents.seenCalls).toHaveLength(2);
+    // It does not loop once nothing more changed.
+    await settle();
+    expect(seen).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not mark a result seen while its tab is not active", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host } = await setup({ links });
+    links.emit({ kind: "connected" });
+    const key = await agents.start({ ...startRequest, hostId: host.id });
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id: key.runtimeId,
+        name: "work",
+        witness: 1_700_000_700,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    await show(app);
+    // The result arrives with no tab open for it.
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await settle();
+    expect(agents.seenCalls).toHaveLength(0);
+  });
+
+  it("marks a completed and a failed result seen after each attach, once each", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host } = await setup({ links });
+    links.emit({ kind: "connected" });
+    const keyA = await agents.start({ ...startRequest, hostId: host.id });
+    const keyB = await agents.start({ ...startRequest, hostId: host.id });
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id: keyA.runtimeId,
+        name: "alpha",
+        witness: 1_700_000_800,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+      {
+        id: keyB.runtimeId,
+        name: "beta",
+        witness: 1_700_000_900,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    // Both results are unseen before any click.
+    agents.report(keyA, { activity: "idle", result: "completed", unseen: true });
+    agents.report(keyB, { activity: "idle", result: "failed", unseen: true });
+    await show(app);
+    // Open the completed row: its result is seen once.
+    await rowButton(/^alpha/).click();
+    await waitFor(() => expect(agents.seenCalls).toHaveLength(1));
+    expect(agents.seenCalls[0]).toEqual(keyA);
+    // Open the failed row: its result is seen once.
+    await rowButton(/^beta/).click();
+    await waitFor(() => expect(agents.seenCalls).toHaveLength(2));
+    expect(agents.seenCalls[1]).toEqual(keyB);
+    await settle();
+    expect(agents.seenCalls).toHaveLength(2);
+  });
+
+  it("keeps a result unseen when the attach fails", async () => {
+    const { app, agents, key } = await hostRow();
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await show(app);
+    // The next attach's check fails, so no live client ever attaches.
+    fakeRuntimeControls.failNextCheck("the host did not answer");
+    await rowButton(/^work/).click();
+    // Wait until the attach was attempted.
+    await waitFor(() =>
+      expect(fakeRuntimeControls.commands().some((c) => c.startsWith("attach"))).toBe(true),
+    );
+    await settle();
+    // With no live client the result stays unseen.
+    expect(agents.seenCalls).toHaveLength(0);
+  });
+
+  it("keeps a result unread while its tab stays active, and clears it on return", async () => {
+    const { app, agents, host, key, id, instance } = await hostRow();
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await show(app);
+    await rowButton(/^work/).click();
+    // The attach makes the result seen once.
+    await waitFor(() => expect(agents.seenCalls).toHaveLength(1));
+    const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
+    await waitFor(() => expect(sessionTab()).toBeDefined());
+    const sessionTabId = sessionTab()!.id;
+    // Mark it unread on this device.
+    app.agentSessions!.markUnread(key);
+    await waitFor(() =>
+      expect(region().getByRole("img", { name: "Unseen" }).elements()).toHaveLength(1),
+    );
+    // Another event of the same result keeps it unread and sends no seen.
+    agents.report(key, { activity: "idle", result: "completed" });
+    await settle();
+    expect(region().getByRole("img", { name: "Unseen" }).elements()).toHaveLength(1);
+    expect(agents.seenCalls).toHaveLength(1);
+    // Switching away and back clears the unread override.
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    app.showTab(sessionTabId);
+    await waitFor(() =>
+      expect(region().getByRole("img", { name: "Unseen" }).elements()).toHaveLength(0),
+    );
+    expect(agents.seenCalls).toHaveLength(1);
+  });
+
+  it("does not mark a result seen while the document is hidden, then once on return", async () => {
+    const { app, agents, host, key, id, instance } = await hostRow();
+    await show(app);
+    await rowButton(/^work/).click();
+    const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
+    await waitFor(() => expect(sessionTab()).toBeDefined());
+    // The document is hidden while the result arrives.
+    let hidden = true;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    try {
+      agents.report(key, { activity: "idle", result: "completed", unseen: true });
+      await settle();
+      expect(agents.seenCalls).toHaveLength(0);
+      // The document becomes visible again: exactly one seen.
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => expect(agents.seenCalls).toHaveLength(1));
+      expect(agents.seenCalls[0]).toEqual(key);
+    } finally {
+      Reflect.deleteProperty(document, "hidden");
+    }
+  });
+
+  it("does not repeat a rejected seen for further events of the same result", async () => {
+    const { app, agents, host, key, id, instance } = await hostRow();
+    await show(app);
+    await rowButton(/^work/).click();
+    const sessionTab = () => app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
+    await waitFor(() => expect(sessionTab()).toBeDefined());
+    // The backend rejects the seen call.
+    const seen = vi.spyOn(agents, "seen").mockRejectedValue(new Error("nope"));
+    agents.report(key, { activity: "idle", result: "completed", unseen: true });
+    await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+    // Further events of the same result do not retry it.
+    agents.report(key, { activity: "idle", result: "completed" });
+    await settle();
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("two stores over separate clients", () => {
+  it("a seen on one store does not clear the other's row", async () => {
+    const a = new FakeAgents();
+    const b = new FakeAgents();
+    const storeA = new AgentsStore(a);
+    const storeB = new AgentsStore(b);
+    storeA.start();
+    storeB.start();
+    await settle();
+    a.trackHooks(null);
+    b.trackHooks(null);
+    const keyA = await a.start(startRequest);
+    const keyB = await b.start(startRequest);
+    a.report(keyA, { activity: "idle", result: "completed", unseen: true });
+    b.report(keyB, { activity: "idle", result: "completed", unseen: true });
+    await settle();
+    storeA.markRead(keyA, () => {});
+    await settle();
+    expect(storeA.getSnapshot().rows[0]?.unseen).toBe(false);
+    expect(storeB.getSnapshot().rows[0]?.unseen).toBe(true);
+  });
+});
+
+describe("the row menu", () => {
+  it("marks a finished result unread then read, and drops unread on a status change", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const key = await agents.start(startRequest);
+    agents.report(key, { activity: "idle", result: "completed", unseen: false });
+    // The seen watcher must not fire: the row is on This computer, with no tab.
+    await show(app);
+    const more = region().getByRole("button", { name: /^Actions for/ });
+    await more.click();
+    await page.getByRole("menuitem", { name: "Mark as unread" }).click();
+    await waitFor(() => expect(app.agentSessions!.getSnapshot().rows[0]?.unseen).toBe(true));
+    await waitFor(() =>
+      expect(region().getByRole("img", { name: "Unseen" }).elements()).toHaveLength(1),
+    );
+    // A status change drops the unread override.
+    agents.report(key, { activity: "working", result: null });
+    await settle();
+    expect(region().getByRole("img", { name: "Unseen" }).elements()).toHaveLength(0);
+    // Mark as read now that it is finished again.
+    agents.report(key, { activity: "idle", result: "failed", unseen: true });
+    await settle();
+    await more.click();
+    await page.getByRole("menuitem", { name: "Mark as read" }).click();
+    await settle();
+    expect(agents.seenCalls).toHaveLength(1);
+  });
+
+  it("enables Cancel task while working and calls the client once", async () => {
+    const { app, agents, key } = await hostRow();
+    agents.report(key, { activity: "working" });
+    await show(app);
+    const more = region().getByRole("button", { name: /^Actions for/ });
+    await more.click();
+    const cancel = page.getByRole("menuitem", { name: "Cancel task" });
+    await expect.element(cancel).not.toHaveAttribute("aria-disabled", "true");
+    await cancel.click();
+    await settle();
+    expect(agents.cancels).toHaveLength(1);
+  });
+
+  it("disables Cancel task with a reason when idle and when not connected", async () => {
+    const { links, app, agents, key } = await hostRow();
+    agents.report(key, { activity: "idle", result: "completed", unseen: false });
+    await show(app);
+    const more = region().getByRole("button", { name: /^Actions for/ });
+    await more.click();
+    let cancel = page.getByRole("menuitem", { name: "Cancel task" });
+    await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel.element().textContent).toContain("Nothing to cancel");
+    await userEvent.keyboard("{Escape}");
+    await settle();
+    // The link drops while the row works: the reason names the host.
+    links.emit({ kind: "reconnecting", attempt: 1, retryAtMs: null });
+    agents.report(key, { activity: "working" });
+    await settle();
+    await more.click();
+    cancel = page.getByRole("menuitem", { name: "Cancel task" });
+    await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel.element().textContent).toContain("is not connected");
+  });
+
+  it("disables Session info before the session is open", async () => {
+    const { app, agents, key } = await hostRow();
+    agents.report(key, { activity: "working" });
+    await show(app);
+    const more = region().getByRole("button", { name: /^Actions for/ });
+    await more.click();
+    const info = page.getByRole("menuitem", { name: "Session info" });
+    await expect.element(info).toHaveAttribute("aria-disabled", "true");
+    expect(info.element().textContent).toContain("Open the session first");
+  });
+
+  it("opens Session info after the row was opened", async () => {
+    const { app, agents, host, key, id, instance } = await hostRow();
+    agents.report(key, { activity: "working" });
+    await show(app);
+    const attach = vi.spyOn(app, "attachRuntimeSession");
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    // Wait until the open tab holds a client, so Session info is available.
+    await waitFor(() => {
+      const tab = app.runtimeTabs.openTab(host.id, { instance, runtimeId: id });
+      return expect(tab).toBeDefined();
+    });
+    const more = region().getByRole("button", { name: /^Actions for/ });
+    await more.click();
+    const info = page.getByRole("menuitem", { name: "Session info" });
+    await expect.element(info).not.toHaveAttribute("aria-disabled", "true");
+    await info.click();
+    await expect
+      .poll(() => app.getState().sessionInfo)
+      .toBe(app.runtimeTabs.openTab(host.id, { instance, runtimeId: id })?.id);
+  });
+
+  it("opens the menu from the visible button by keyboard", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    await agents.start(startRequest);
+    await show(app);
+    const row = rowButton(/^\$1/);
+    row.element().focus();
+    await userEvent.keyboard("{Tab}");
+    const more = region().getByRole("button", { name: /^Actions for/ });
+    await expect.element(more).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => document.body.querySelector('[role="menu"]')).not.toBeNull();
+  });
+});
