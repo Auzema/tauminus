@@ -476,6 +476,52 @@ async fn a_held_setting_waits_across_restart_and_accepts_only_the_value_reviewed
 }
 
 #[tokio::test]
+async fn a_held_reset_keeps_its_effective_value_and_review_across_restart() {
+    use tauminus_app::settings::SettingsStore;
+    use tauminus_domain::settings::{SettingsDoc, Value as Setting};
+    use tauminus_store::JsonSettingsStore;
+
+    let (a, b, root) = pair("held-reset-replay").await;
+    let double = Setting::Text("double".into());
+    let mut initial = SettingsDoc::default();
+    initial.app.insert("files.open".into(), double.clone());
+    let data = SyncData {
+        settings: Some(initial.clone()),
+        ..SyncData::default()
+    };
+    let mut left = sync_projects(&a.remote, data.clone()).await.data;
+    let right = sync_projects(&b.remote, data).await.data;
+    left.settings.as_mut().unwrap().app.remove("files.open");
+    sync_projects(&a.remote, left).await;
+    let mut right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(right.settings.as_ref(), Some(&initial));
+    let pending = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(pending.len(), 1);
+    let id = &pending[0].id;
+
+    // Reopen a settings file that already contains the pending reset.
+    let path = root.join("b/settings.json");
+    let store = JsonSettingsStore::new(path.clone());
+    let mut saved = store.load().await.unwrap();
+    saved.app.insert("files.wrap".into(), Setting::Bool(false));
+    store.save(&saved).await.unwrap();
+    let b = restarted(b, &root, "b");
+    right.settings = Some(JsonSettingsStore::new(path).load().await.unwrap());
+    let right = sync_projects(&b.remote, right).await.data;
+    initial.app.extend(saved.app.clone());
+    assert_eq!(right.settings.as_ref(), Some(&initial));
+    let replay = b.remote.history().await.unwrap().conflicts;
+    assert_eq!(replay.len(), 1);
+    assert_eq!(&replay[0].id, id);
+
+    b.remote.resolve(id.clone(), true).await.unwrap();
+    let accepted = sync_projects(&b.remote, right).await;
+    assert_eq!(accepted.data.settings, Some(saved));
+    assert!(accepted.resolved.contains(id));
+    assert!(b.remote.history().await.unwrap().conflicts.is_empty());
+}
+
+#[tokio::test]
 async fn settings_saved_offline_are_sent_on_the_next_sync() {
     use tauminus_domain::settings::{SettingsDoc, Value as Setting};
     let (a, b, root) = pair("settings-offline-retry").await;

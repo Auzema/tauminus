@@ -106,7 +106,14 @@ impl Kind {
         on_disk: bool,
         local: &SyncData,
     ) -> Result<Files, SyncError> {
-        let load = |ext| inner.load_doc(&self.path(inner, ext), &format!("{}.{ext}", self.name()));
+        let load = |ext| -> Result<Option<Doc>, SyncError> {
+            let mut doc =
+                inner.load_doc(&self.path(inner, ext), &format!("{}.{ext}", self.name()))?;
+            if let Some(doc) = &mut doc {
+                self.retain_records(doc);
+            }
+            Ok(doc)
+        };
         let base = if on_disk { load("doc")? } else { None };
         let first = base.is_none();
         *self.base_mut(state) = base.unwrap_or_default();
@@ -116,6 +123,13 @@ impl Kind {
             None
         };
         Ok(Files { first, staged })
+    }
+
+    fn retain_records(self, doc: &mut Doc) {
+        // Settings scopes are permanent. A removal must name the individual field.
+        doc.records.retain(|key, record| {
+            self.record(key) && (matches!(self, Self::Projects) || record.alive())
+        });
     }
 
     pub(super) fn adopt(
@@ -183,7 +197,11 @@ impl Kind {
                     files.first,
                     local.settings.as_mut().expect("available settings"),
                     now,
-                ),
+                )
+                .map(|(merged, resolved)| {
+                    result.resolved = resolved;
+                    merged
+                }),
             };
             match merged {
                 Ok(merged) => {
@@ -232,6 +250,7 @@ pub(super) struct Files {
 #[derive(Default)]
 pub(super) struct Prepared {
     pub(super) held: Vec<super::choices::Choice>,
+    pub(super) resolved: Vec<String>,
     pub(super) doc: Option<Doc>,
     pub(super) edited: bool,
     pub(super) clashes: Vec<Clash>,
@@ -332,7 +351,7 @@ impl Read {
             if version.is_some_and(|v| v > 0)
                 && let Ok(mut part) = serde_json::from_str::<Part>(raw.get())
             {
-                part.doc.records.retain(|key, _| kind.record(key));
+                kind.retain_records(&mut part.doc);
                 if matches!(kind, Kind::Settings) {
                     let registry = tauminus_domain::settings::Registry::builtin();
                     for record in part.doc.records.values_mut() {

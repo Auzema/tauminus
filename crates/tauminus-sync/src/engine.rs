@@ -1284,6 +1284,11 @@ impl Inner {
             && state.project_sync.enabled == Kind::Projects.available(&local)
             && state.settings_sync.enabled == Kind::Settings.available(&local)
             && encoded.print() == state.fingerprint
+            && local
+                .settings
+                .as_ref()
+                .filter(|_| preferences.settings)
+                .is_none_or(|doc| settings::held_values_match(doc, &state.choices))
             && nothing_new(&state, &names, now)
         {
             *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -1417,6 +1422,7 @@ impl Inner {
         let resolved = state
             .choices
             .iter()
+            .filter(|c| !Kind::Settings.record(&c.record))
             .filter_map(|c| {
                 let expected = if c.use_remote? { &c.remote } else { &c.local };
                 let cell = doc_for(&c.record)
@@ -1427,6 +1433,7 @@ impl Inner {
                 (cell.value == *expected && cell.at != c.at && cell.at.device == state.device)
                     .then(|| c.id())
             })
+            .chain(settings.resolved)
             .collect();
         let next_choices = choices.into_values().collect();
         let pending = Pending {
@@ -1487,12 +1494,12 @@ impl Inner {
             .choices
             .iter()
             .filter(|c| c.held)
-            .map(|c| (&c.record, &c.field, &c.at))
+            .map(choices::Choice::id)
             .collect();
         let new: Vec<_> = pending
             .next_choices
             .iter()
-            .filter(|c| c.held && !held.contains(&(&c.record, &c.field, &c.at)))
+            .filter(|c| c.held && !held.contains(&c.id()))
             .cloned()
             .collect();
         pending.state.choices.extend(new);

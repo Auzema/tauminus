@@ -13,11 +13,9 @@ use tauminus_domain::{
 };
 
 use super::{
-    Doc, Flat, JoinInput, State,
-    choices::{self, Choice},
-    documents::MergedDocument,
-    interchange, join_docs,
+    Doc, Flat, JoinInput, State, choices::Choice, documents::MergedDocument, interchange, join_docs,
 };
+use crate::doc::Cell;
 
 pub(super) fn policy(registry: &Registry, id: &str) -> SyncPolicy {
     if id.starts_with("agents.") {
@@ -79,6 +77,63 @@ pub(super) fn fingerprint_input(doc: &SettingsDoc) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&flat(doc, &Registry::builtin())).map_err(|e| e.to_string())
 }
 
+fn scope_host(key: &str) -> Result<Option<HostId>, String> {
+    if key == "setting:app" {
+        return Ok(None);
+    }
+    let id = key
+        .strip_prefix("setting:host/")
+        .ok_or("invalid setting record")?;
+    HostId::parse(id).map(Some).map_err(|e| e.to_string())
+}
+
+fn saved_value(doc: &SettingsDoc, choice: &Choice) -> Option<Value> {
+    let values = match scope_host(&choice.record).ok()? {
+        Some(host) => doc.hosts.get(&host),
+        None => Some(&doc.app),
+    };
+    Some(
+        values
+            .and_then(|r| r.get(&choice.field))
+            .map_or(Value::Null, wire),
+    )
+}
+
+pub(super) fn held_values_match(doc: &SettingsDoc, choices: &[Choice]) -> bool {
+    choices
+        .iter()
+        .filter(|c| c.held)
+        .all(|choice| saved_value(doc, choice).as_ref() == Some(&choice.local))
+}
+
+fn field_value<'a>(flat: &'a Flat, key: &str, field: &str) -> &'a Value {
+    flat.get(key)
+        .and_then(|r| r.get(field))
+        .unwrap_or(&Value::Null)
+}
+
+fn held_choice(
+    policy: SyncPolicy,
+    record: &str,
+    field: &str,
+    effective: &Value,
+    candidate: &Cell,
+) -> Option<Choice> {
+    if policy != SyncPolicy::Held || effective == &candidate.value {
+        return None;
+    }
+    Some(Choice {
+        record: record.to_owned(),
+        field: field.to_owned(),
+        at: candidate.at.clone(),
+        local: effective.clone(),
+        remote: candidate.value.clone(),
+        device: candidate.at.device.clone(),
+        held: true,
+        use_remote: None,
+    })
+}
+
 pub(super) fn merge(
     state: &State,
     theirs: &Doc,
@@ -86,10 +141,10 @@ pub(super) fn merge(
     first: bool,
     local: &mut SettingsDoc,
     now: u64,
-) -> Result<MergedDocument, String> {
+) -> Result<(MergedDocument, Vec<String>), String> {
     let registry = Registry::builtin();
-    let disk = flat(local, &registry);
-    let mut current = disk.clone();
+    let mut effective = flat(local, &registry);
+    let mut current = effective.clone();
     for key in state
         .settings
         .records
@@ -110,13 +165,20 @@ pub(super) fn merge(
             }
         }
     }
-    // A held field intentionally differs on disk from its accepted wire base.
+    // A staged wire candidate can survive a restart before its local review.
     for choice in state.choices.iter().filter(|c| c.held) {
-        let value = disk
-            .get(&choice.record)
-            .and_then(|r| r.get(&choice.field))
-            .unwrap_or(&Value::Null);
-        if value == &choice.local && choice.current(&state.settings) {
+        let Some(saved) = saved_value(local, choice) else {
+            continue;
+        };
+        let pending =
+            choice.current(&state.settings) || staged.is_some_and(|doc| choice.current(doc));
+        if saved == choice.remote && (pending || choice.use_remote.is_none()) {
+            effective
+                .entry(choice.record.clone())
+                .or_default()
+                .insert(choice.field.clone(), choice.local.clone());
+        }
+        if pending && (saved == choice.local || saved == choice.remote) {
             current
                 .entry(choice.record.clone())
                 .or_default()
@@ -139,19 +201,25 @@ pub(super) fn merge(
         now,
         &mut notices,
     );
-    edited |= choices::apply(&state.choices, &mut doc, &mut clock, now);
+    let mut resolved = Vec::new();
+    for choice in &state.choices {
+        if choice.held && field_value(&effective, &choice.record, &choice.field) != &choice.local {
+            continue;
+        }
+        if let Some(selected) = choice.apply(&mut doc, &mut clock, now) {
+            effective
+                .entry(choice.record.clone())
+                .or_default()
+                .insert(choice.field.clone(), selected.clone());
+            resolved.push(choice.id());
+            edited = true;
+        }
+    }
     let mut next = SettingsDoc::default();
     let mut held = Vec::new();
     let mut previous = Vec::new();
     for (key, record) in &mut doc.records {
-        let host = if key == "setting:app" {
-            None
-        } else {
-            let id = key
-                .strip_prefix("setting:host/")
-                .ok_or("invalid setting record")?;
-            Some(HostId::parse(id).map_err(|e| e.to_string())?)
-        };
+        let host = scope_host(key)?;
         let values = match &host {
             Some(host) => next.hosts.entry(host.clone()).or_default(),
             None => &mut next.app,
@@ -174,24 +242,9 @@ pub(super) fn merge(
                 }
                 values.insert(field.clone(), decoded);
             }
-            let old = disk
-                .get(key)
-                .and_then(|r| r.get(field))
-                .unwrap_or(&Value::Null);
-            if policy(&registry, field) == SyncPolicy::Held
-                && cell.at.device != state.device
-                && *old != cell.value
-            {
-                held.push(Choice {
-                    record: key.clone(),
-                    field: field.clone(),
-                    at: cell.at.clone(),
-                    local: old.clone(),
-                    remote: cell.value.clone(),
-                    device: cell.at.device.clone(),
-                    held: true,
-                    use_remote: None,
-                });
+            let old = field_value(&effective, key, field);
+            if let Some(choice) = held_choice(policy(&registry, field), key, field, old, cell) {
+                held.push(choice);
                 previous.push((host.clone(), field.clone(), old));
             }
         }
@@ -227,12 +280,48 @@ pub(super) fn merge(
     next.hosts.retain(|_, r| !r.is_empty());
     interchange::settings_to_json(&next)?;
     *local = next;
-    Ok(MergedDocument {
-        doc,
-        edited,
-        clock,
-        clashes,
-        notices,
-        held,
-    })
+    Ok((
+        MergedDocument {
+            doc,
+            edited,
+            clock,
+            clashes,
+            notices,
+            held,
+        },
+        resolved,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stamp::Clock;
+
+    #[test]
+    fn held_changes_compare_the_candidate_with_the_local_effective_value() {
+        let mut clock = Clock::new("test-device".into());
+        let saved = json!("earlier");
+        for value in [json!("later"), Value::Null] {
+            let candidate = Cell {
+                at: clock.tick(1),
+                value,
+            };
+            let review = |policy, effective| {
+                held_choice(
+                    policy,
+                    "setting:app",
+                    "fixture.value",
+                    effective,
+                    &candidate,
+                )
+            };
+            let held = review(SyncPolicy::Held, &saved).unwrap();
+            assert_eq!(held.local, saved);
+            assert_eq!(held.remote, candidate.value);
+            assert_eq!(held.use_remote, None);
+            assert!(review(SyncPolicy::Held, &candidate.value).is_none());
+            assert!(review(SyncPolicy::Shared, &saved).is_none());
+        }
+    }
 }

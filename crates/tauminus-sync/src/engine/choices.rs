@@ -9,6 +9,7 @@ use serde_json::Value;
 use tauminus_app::ports::SyncChoice;
 
 use super::{Clash, Clock, Doc, State, short, shown};
+use crate::doc::Cell;
 use crate::stamp::Stamp;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -59,7 +60,28 @@ impl Choice {
         doc.records
             .get(&self.record)
             .and_then(|r| r.fields.get(&self.field))
-            .is_some_and(|c| c.at == self.at)
+            .is_some_and(|cell| self.matches(cell))
+    }
+
+    fn matches(&self, cell: &Cell) -> bool {
+        cell.at == self.at && (!self.held || cell.value == self.remote)
+    }
+
+    /// Returns the exact value selected locally if its reviewed cell still matches.
+    pub(super) fn apply(&self, doc: &mut Doc, clock: &mut Clock, now: u64) -> Option<&Value> {
+        let remote = self.use_remote?;
+        let cell = doc
+            .records
+            .get_mut(&self.record)?
+            .fields
+            .get_mut(&self.field)?;
+        if !self.matches(cell) {
+            return None;
+        }
+        let selected = if remote { &self.remote } else { &self.local };
+        cell.value.clone_from(selected);
+        cell.at = clock.tick(now);
+        Some(selected)
     }
 
     pub(super) fn from_clash(state: &State, doc: &Doc, clash: &Clash) -> Option<Self> {
@@ -97,25 +119,7 @@ impl Choice {
 pub(super) fn apply(choices: &[Choice], doc: &mut Doc, clock: &mut Clock, now: u64) -> bool {
     let mut edited = false;
     for choice in choices {
-        let Some(remote) = choice.use_remote else {
-            continue;
-        };
-        let Some(cell) = doc
-            .records
-            .get_mut(&choice.record)
-            .and_then(|r| r.fields.get_mut(&choice.field))
-        else {
-            continue;
-        };
-        if cell.at == choice.at {
-            cell.value.clone_from(if remote {
-                &choice.remote
-            } else {
-                &choice.local
-            });
-            cell.at = clock.tick(now);
-            edited = true;
-        }
+        edited |= choice.apply(doc, clock, now).is_some();
     }
     edited
 }
