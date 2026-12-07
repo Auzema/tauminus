@@ -241,6 +241,32 @@ describe("AgentsRegion", () => {
     }
   });
 
+  it("joins a row's place and time with a comma", async () => {
+    const { app, agents } = await setup();
+    const host = app.hosts.getSnapshot().view.hosts[0];
+    if (!host) throw new Error("the fake saved a host");
+    agents.trackHooks(host.id);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      vi.setSystemTime(agents.now);
+      const a = await agents.start({
+        hostId: host.id,
+        cli: "claude",
+        args: [],
+        projectId: null,
+        folder: null,
+        executable: null,
+      });
+      agents.report(a, { activity: "working" });
+      await show(app);
+      const text = () => region().getByRole("listitem").element().textContent ?? "";
+      await expect.poll(text).toContain("web, now");
+      expect(text()).not.toContain("\u00b7");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows the load error instead of No agent sessions", async () => {
     const { app } = await setup();
     const store = new AgentsStore(new RejectingAgents());

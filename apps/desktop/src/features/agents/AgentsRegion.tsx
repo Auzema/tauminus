@@ -516,7 +516,7 @@ function AgentRow({
             ) : (
               <>
                 {place}
-                {when && ` · ${when}`}
+                {when && `, ${when}`}
               </>
             )}
           </span>

@@ -4023,9 +4023,9 @@ export class AppShell {
             .finally(() => {
               this.#seenPending.delete(id);
               // A new result that arrived while this `seen` was in flight was
-              // skipped above, so check again — but only when the row's
-              // changedMs moved on from the one sent. That keeps it from
-              // looping when nothing changed.
+              // skipped above, so check again. Only check when the row's
+              // changedMs moved on from the one sent, so it does not loop
+              // when nothing changed.
               const now = agents.backendRows().find((r) => agentKeyId(r.key) === id);
               if (now && now.changedMs !== sent) check();
             });
