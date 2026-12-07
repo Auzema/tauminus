@@ -60,7 +60,10 @@ async fn a_folder_is_created_joined_and_synced_through() {
     remote.adopt(SyncPart::Identities).await.unwrap();
     remote.publish().await.unwrap();
     assert!(
-        root.join("state").join("state").is_file(),
+        root.join("state")
+            .join("state.snippets-v2")
+            .join("state")
+            .is_file(),
         "this device's state"
     );
     let _ = std::fs::remove_dir_all(&root);

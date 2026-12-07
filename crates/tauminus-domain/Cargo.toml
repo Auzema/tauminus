@@ -13,6 +13,7 @@ publish.workspace = true
 
 [dependencies]
 data-encoding = "2.11"
+sha2 = { version = "0.11.1", default-features = false }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 # Avatar images are decoded before they are kept (issue #121): pure
 # decoders over a byte slice, no I/O. png is already in the tree (tauri).

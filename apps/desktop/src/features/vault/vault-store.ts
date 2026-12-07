@@ -40,6 +40,8 @@ export class VaultStore {
   #restored = false;
   readonly #listeners = new Set<() => void>();
   #state: VaultState = EMPTY;
+  #read = 0;
+  #published = 0;
   #touched = Number.NEGATIVE_INFINITY;
 
   constructor(client: VaultClient, now: () => number = () => performance.now(), storage?: Storage) {
@@ -56,10 +58,13 @@ export class VaultStore {
   getSnapshot = (): VaultState => this.#state;
 
   async refresh(): Promise<void> {
+    const read = ++this.#read;
     await this.#restoreIdle();
     const status = await this.#client.status();
     // The vault may have locked itself on the idle timer.
     const identities = status.unlocked ? await this.#identities() : [];
+    if (read < this.#published) return;
+    this.#published = read;
     this.#set({ status, identities });
   }
 
@@ -83,12 +88,20 @@ export class VaultStore {
     await this.refresh();
   }
 
+  knownHosts() {
+    return this.#client.knownHosts();
+  }
+
+  removeKnownHost(line: number, token: string) {
+    return this.#client.removeKnownHost(line, token);
+  }
+
   saveIdentity(edit: IdentityEdit): Promise<string> {
     return this.#thenRefresh(this.#client.saveIdentity(edit));
   }
 
-  deleteIdentity(id: string): Promise<void> {
-    return this.#thenRefresh(this.#client.deleteIdentity(id));
+  deleteIdentity(id: string, expectedHosts: [string, string][]): Promise<void> {
+    return this.#thenRefresh(this.#client.deleteIdentity(id, expectedHosts));
   }
 
   async setIdle(minutes: number): Promise<void> {
@@ -209,6 +222,8 @@ function sameIdentity(a: IdentityView, b: IdentityView | undefined): boolean {
     a.hasPassword === b.hasPassword &&
     a.hasKey === b.hasKey &&
     a.publicKey === b.publicKey &&
+    a.certificateValidity?.[0] === b.certificateValidity?.[0] &&
+    a.certificateValidity?.[1] === b.certificateValidity?.[1] &&
     a.sync === b.sync &&
     sameReferences(a.references, b.references)
   );

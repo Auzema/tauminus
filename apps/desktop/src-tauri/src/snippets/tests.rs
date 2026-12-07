@@ -38,6 +38,7 @@ async fn book() -> SnippetBook {
 
 fn input(name: &str, folder: Option<&str>, body: &str) -> SnippetInput {
     SnippetInput {
+        description: None,
         id: None,
         name: name.into(),
         folder: folder.map(Into::into),

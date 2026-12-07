@@ -70,6 +70,10 @@ export interface GuardHost {
   ask(request: GuardRequest): Promise<boolean>;
   /** Counts the times the terminal finished parsing output. */
   parsed(): number;
+  /** Identity of the latest primary shell prompt, when the shell supplies one. */
+  promptMarker?(): object | undefined;
+  /** Whether the shell's current primary prompt has an empty input line. */
+  emptyPrompt?(): boolean;
   /** Resolves true at the next parse, or false after `ms`. */
   nextParse(ms: number): Promise<boolean>;
 }
@@ -232,6 +236,7 @@ export class CommandGuard {
   #sentParse: number | undefined;
   #lastKey = "";
   #disposed = false;
+  #uncheckedLine: { prompt: object | undefined; submitted: boolean } | undefined;
   /** Counts interrupts: input queued before one is dropped, as the shell would drop it. */
   #epoch = 0;
   readonly #deliveries = new Set<GuardDelivery>();
@@ -246,19 +251,51 @@ export class CommandGuard {
     return this.#queued > 0;
   }
 
+  /** An unguarded write may have edited or continued a command without echo. */
+  get uncheckedLine(): boolean {
+    if (!this.#uncheckedLine) return false;
+    const current = this.#host.promptMarker?.();
+    if (
+      this.#uncheckedLine.submitted &&
+      current &&
+      current !== this.#uncheckedLine.prompt &&
+      this.#host.emptyPrompt?.()
+    ) {
+      this.#uncheckedLine = undefined;
+      return false;
+    }
+    return true;
+  }
+
+  #noteUnchecked(data: string): void {
+    this.#forget();
+    this.#uncheckedLine =
+      data === INTERRUPT
+        ? undefined
+        : { prompt: this.#host.promptMarker?.(), submitted: SUBMIT.has(data) };
+  }
+
   /** Input from the terminal: keystrokes, pastes, and terminal replies. */
-  input(data: string, onSent?: () => void, delivery?: GuardDelivery): void {
+  input(
+    data: string,
+    onSent?: () => void,
+    delivery?: GuardDelivery,
+    snippetAsk?: GuardHost["ask"],
+  ): void {
     if (this.#disposed) {
       delivery?.drop();
       return;
     }
-    if (this.#queued === 0 && !this.#source.active()) {
-      this.#forget();
+    if (this.#queued === 0 && !this.#source.active() && !(snippetAsk && this.#source.prod())) {
       if (delivery) {
         void delivery.send(data).then((sent) => {
-          if (sent) onSent?.();
+          if (sent) {
+            this.#noteUnchecked(data);
+            onSent?.();
+          }
         });
       } else {
+        this.#noteUnchecked(data);
         this.#host.send(data);
         onSent?.();
       }
@@ -283,7 +320,7 @@ export class CommandGuard {
     };
     this.#queued += 1;
     this.#tail = this.#tail
-      .then(() => (epoch === this.#epoch ? this.#handle(data, send) : undefined))
+      .then(() => (epoch === this.#epoch ? this.#handle(data, send, snippetAsk) : undefined))
       .catch((error: unknown) => console.error("prod guard failed:", errorKind(error)))
       .finally(() => {
         this.#queued -= 1;
@@ -311,11 +348,11 @@ export class CommandGuard {
     if (delivery) {
       const epoch = this.#epoch;
       const sent = delivery.send(INTERRUPT).then((accepted) => {
-        if (accepted && this.#epoch === epoch) this.#forget();
+        if (accepted && this.#epoch === epoch) this.#noteUnchecked(INTERRUPT);
       });
       this.#tail = Promise.all([this.#tail, sent]).then(() => {});
     } else {
-      this.#forget();
+      this.#noteUnchecked(INTERRUPT);
       this.#host.send(INTERRUPT);
     }
   }
@@ -327,7 +364,7 @@ export class CommandGuard {
   reset(): void {
     if (this.#disposed) return;
     this.#cancelPending();
-    this.#forget();
+    this.#noteUnchecked(INTERRUPT);
   }
 
   /** Settles when every input so far has been sent or dropped. For tests. */
@@ -341,10 +378,14 @@ export class CommandGuard {
     this.#forget();
   }
 
-  async #handle(data: string, send: GuardSend): Promise<void> {
+  async #handle(data: string, send: GuardSend, snippetAsk?: GuardHost["ask"]): Promise<void> {
     if (this.#disposed) return;
+    if (snippetAsk && (this.#source.active() || this.#source.prod())) {
+      if (!this.uncheckedLine) await this.#paste(data, send, snippetAsk);
+      return;
+    }
     if (!this.#source.active()) {
-      await send(data, () => this.#forget());
+      await send(data, () => this.#noteUnchecked(data));
       return;
     }
     const edits =
@@ -459,7 +500,7 @@ export class CommandGuard {
     });
   }
 
-  async #paste(data: string, send: GuardSend): Promise<void> {
+  async #paste(data: string, send: GuardSend, snippetAsk?: GuardHost["ask"]): Promise<void> {
     const epoch = this.#epoch;
     const bracketed = data.startsWith(PASTE_START) && data.endsWith(PASTE_END);
     const inner = bracketed ? data.slice(PASTE_START.length, -PASTE_END.length) : data;
@@ -480,13 +521,28 @@ export class CommandGuard {
     const verdict = pieces.length > 0 ? await this.#check(pieces) : undefined;
     if (this.#disposed || epoch !== this.#epoch) return;
     const findings = merge([...(controls ? [CONTROLS] : []), ...(verdict?.findings ?? [])]);
-    if (await this.#host.ask(this.#request("paste", text, findings, verdict?.class ?? "clean"))) {
+    const request = this.#request(
+      snippetAsk ? "command" : "paste",
+      text,
+      findings,
+      verdict?.class ?? "clean",
+    );
+    const accepted = snippetAsk
+      ? await snippetAsk({ ...request, typed: request.typed || this.#source.prod() })
+      : await this.#host.ask(request);
+    if (accepted) {
       // Ctrl+C meanwhile: the text shown is no longer what would run.
       if (this.#disposed || epoch !== this.#epoch) return;
       // Where typing started still counts: the next Enter reads from there,
       // not from the whole line, whose prompt could hide the command.
+      const prompt = this.#host.promptMarker?.();
       await this.#sendKeys(data, send, () => {
         this.#typedValid = false;
+        // Enter may have reached a continuation prompt. Only a new, empty
+        // primary prompt or an interrupt establishes what the next run submits.
+        if (snippetAsk && this.#source.prod() && lines.includes("\n")) {
+          this.#uncheckedLine = { prompt, submitted: true };
+        }
       });
     }
   }

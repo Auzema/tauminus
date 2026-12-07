@@ -206,6 +206,8 @@ export const commands = {
 	hostEditForward: (id: string, edit: ForwardEditSpec) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_edit_forward", { id, edit })),
 	/**  Changes the picker flag without resubmitting connection settings or notes. */
 	hostSetFavourite: (id: string, favourite: boolean) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_set_favourite", { id, favourite })),
+	/**  Changes a single startup choice on the current saved host. */
+	hostSetStartupSnippet: (id: string, snippet: string, enabled: boolean) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_set_startup_snippet", { id, snippet, enabled })),
 	/**
 	 *  Tries `host` before it is saved (spec 4.1-R5): signs in once, as the
 	 *  host would once saved with its group's settings, and closes the
@@ -256,7 +258,7 @@ export const commands = {
 	 *  The text to type to run a snippet: placeholders filled from `values`
 	 *  or their defaults, each line ended by Enter.
 	 */
-	snippetCommand: (id: string, values: { [key in string]: string }) => typedError<string, CommandError>(__TAURI_INVOKE("snippet_command", { id, values })),
+	snippetCommand: (id: string, values: { [key in string]: string }, expectedBody: string | null) => typedError<string, CommandError>(__TAURI_INVOKE("snippet_command", { id, values, expectedBody })),
 	/**  What to type into a new shell on a saved host. */
 	hostStartup: (host: string) => typedError<StartupView, CommandError>(__TAURI_INVOKE("host_startup", { host })),
 	triggerSetsList: () => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_sets_list")),
@@ -332,6 +334,8 @@ export const commands = {
 	 *  a capability that depends on it is `limited` with the condition.
 	 */
 	agentCapabilities: (family: "posix" | "windows" | null) => __TAURI_INVOKE<AgentCapabilitiesView[]>("agent_capabilities", { family }),
+	agentHookEntries: (hostId: string | null) => typedError<HookEntryView[], CommandError>(__TAURI_INVOKE("agent_hook_entries", { hostId })),
+	agentHookRemove: (hostId: string | null, id: string, confirmed: boolean) => typedError<null, CommandError>(__TAURI_INVOKE("agent_hook_remove", { hostId, id, confirmed })),
 	/**
 	 *  Starts an agent in a new runtime session and answers with its key. The
 	 *  session opens without agent forwarding and gets no password fill or
@@ -787,10 +791,12 @@ export const commands = {
 	 *  once now, either way; the check runs here, not in the view.
 	 */
 	vaultSetPresence: (on: boolean) => typedError<null, CommandError>(__TAURI_INVOKE("vault_set_presence", { on })),
+	knownHostsList: () => typedError<KnownHostView[], CommandError>(__TAURI_INVOKE("known_hosts_list")),
+	knownHostRemove: (line: number, token: string) => typedError<null, CommandError>(__TAURI_INVOKE("known_host_remove", { line, token })),
 	identitiesList: () => typedError<IdentityView[], CommandError>(__TAURI_INVOKE("identities_list")),
 	/**  Adds or edits an identity. Returns its id. */
 	identitySave: (identity: IdentityEdit) => typedError<string, CommandError>(__TAURI_INVOKE("identity_save", { identity })),
-	identityDelete: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("identity_delete", { id })),
+	identityDelete: (id: string, expectedHosts: ([string, string])[]) => typedError<null, CommandError>(__TAURI_INVOKE("identity_delete", { id, expectedHosts })),
 	/**
 	 *  Adds an identity's public key to `~/.ssh/authorized_keys` on a saved
 	 *  host, signing in as a connect to that host would, prompts included.
@@ -1955,6 +1961,14 @@ export type HitView = {
 	end: number,
 };
 
+export type HookEntryView = {
+	id: string,
+	confirmed: boolean,
+	agent: string,
+	file: string,
+	line: string,
+};
+
 export type HostDependenciesView = {
 	rows: HostDependencyView[],
 };
@@ -2102,6 +2116,7 @@ export type IdentityEdit = {
 	user?: string | null,
 	password?: string | null,
 	privateKey?: string | null,
+	certificate?: string | null,
 	passphrase?: string | null,
 	generate?: KeyKindSpec | null,
 	/**  Whether this device shares it through sync; left out keeps it. */
@@ -2121,6 +2136,7 @@ export type IdentityView = {
 	hasPassword: boolean,
 	hasKey: boolean,
 	publicKey: string | null,
+	certificateValidity: [string, string] | null,
 	/**  This device shares it through sync. */
 	sync: boolean,
 	/**  Where a password manager holds a secret: names only. */
@@ -2295,6 +2311,17 @@ export type KeychainSpec = { kind: "unavailable"; reason: string } | { kind: "of
  *  keychain's key is used.
  */
 { kind: "on"; presence: boolean };
+
+/**  One known host key, with public metadata and an opaque token for owned records. */
+export type KnownHostView = {
+	host: string,
+	algorithm: string,
+	fingerprint: string,
+	source: string,
+	status: string,
+	line: number,
+	token: string | null,
+};
 
 export type KnownView = "yes" | "no" | "unknown";
 
@@ -3270,13 +3297,16 @@ export type SnippetInput = {
 	id?: string | null,
 	name: string,
 	folder?: string | null,
+	description?: string | null,
 	body: string,
 };
 
 export type SnippetView = {
 	id: string,
+	startup_ref: string,
 	name: string,
 	folder: string | null,
+	description: string,
 	body: string,
 	/**  Its placeholders in first-use order, for the form that fills them. */
 	variables: VariableView[],

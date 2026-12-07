@@ -48,12 +48,20 @@ tree editor for no workload that needs them.
 
 ### Storage
 
-The library is its own file, `snippets.json`, written whole and
-atomically as `hosts.json` is, with the same check that refuses to
-overwrite another window's change. Snippets are a different kind of data
-from hosts and change on their own.
+The library lives in `snippets-v2.json`, written whole and atomically with
+the same writer conflict check as `hosts.json`. On first open it takes a
+copy of the previous `snippets.json`. Older clients continue to edit their own local copy.
+Sync opens a separate base and publisher for the upgraded library. Compatible
+snapshots can still move between clients through sync. A client that cannot
+read a description refuses that sync and can still edit its local file.
 
-A host lists its startup snippets by id, at most 8, in `hosts.json`. The
+A host lists up to eight startup selections in `hosts.json`. An upgraded
+selection contains hashes of the snippet ID and the exact body the user
+selected. An older client treats that reference as a missing snippet. A
+fresh upgraded shell skips a changed or deleted selection until the user
+selects its current body again. For inherited plain IDs it reads the
+legacy library at startup and requires the legacy and upgraded bodies to
+match. A missing, unreadable, or divergent legacy entry is skipped. The
 file becomes version 3 only when some host has them, so an older build
 keeps reading a file that does not use them. A startup snippet deleted
 since is skipped, as is one with a placeholder that has no default; the

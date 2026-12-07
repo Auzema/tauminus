@@ -38,6 +38,14 @@ pub enum SnippetError {
     TooManyVariables,
     #[error("no value for {{{{{0}}}}}")]
     Missing(String),
+    #[error("a snippet description must fit in 1024 bytes and hold no control characters")]
+    Description,
+    #[error("the snippet changed; select it again before sending")]
+    Changed,
+    #[error(
+        "the startup snippet changed or was deleted; review it and select it again in Host tools"
+    )]
+    StartupChanged,
     #[error("a snippet needs a command")]
     Empty,
     #[error("at most {MAX_SNIPPETS} snippets, of {MAX_LIBRARY} bytes in all")]
@@ -75,6 +83,26 @@ pub struct Snippet {
     pub name: Label,
     pub folder: Option<Label>,
     body: String,
+    description: String,
+    startup_ref: SnippetId,
+}
+
+impl SnippetId {
+    pub fn is_body_pinned(&self) -> bool {
+        let Some((source, body)) = self
+            .as_str()
+            .strip_prefix("v2_")
+            .and_then(|s| s.split_once('_'))
+        else {
+            return false;
+        };
+        source.len() == 26
+            && body.len() == 26
+            && source
+                .bytes()
+                .chain(body.bytes())
+                .all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
+    }
 }
 
 impl Snippet {
@@ -93,12 +121,49 @@ impl Snippet {
             return Err(SnippetError::Control);
         }
         variables(&body)?;
+        // A valid old-format ID that the old library never generates. Pin both
+        // the snippet's identity and its body; labels and descriptions can change.
+        use sha2::{Digest as _, Sha256};
+        let digest =
+            |bytes: &[u8]| data_encoding::BASE32_NOPAD.encode(&Sha256::digest(bytes)[..16]);
+        let startup_ref = SnippetId::parse(&format!(
+            "v2_{}_{}",
+            digest(id.as_str().as_bytes()),
+            digest(body.as_bytes())
+        ))
+        .expect("fixed-length ASCII startup reference");
         Ok(Self {
+            startup_ref,
             id,
             name,
             folder,
             body,
+            description: String::new(),
         })
+    }
+
+    /// Attaches the optional one-line description, which is never part of terminal input.
+    pub fn with_description(mut self, description: String) -> Result<Self, SnippetError> {
+        if description.len() > 1024 || description.chars().any(char::is_control) {
+            return Err(SnippetError::Description);
+        }
+        self.description = description;
+        Ok(self)
+    }
+
+    pub fn startup_ref(&self) -> &SnippetId {
+        &self.startup_ref
+    }
+
+    /// Recognize this snippet even when an older selection pins another body.
+    pub fn owns_startup_ref(&self, saved: &SnippetId) -> bool {
+        saved == &self.id
+            || (saved.as_str().len() == self.startup_ref.as_str().len()
+                && saved.as_str().as_bytes()[..30] == self.startup_ref.as_str().as_bytes()[..30])
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
     }
 
     pub fn body(&self) -> &str {
@@ -145,6 +210,15 @@ impl Library {
 
     pub fn get(&self, id: &SnippetId) -> Option<&Snippet> {
         self.snippets.get(id)
+    }
+
+    /// Resolve an inherited ID or an exact body-pinned startup selection.
+    pub fn startup_snippet(&self, id: &SnippetId) -> Option<&Snippet> {
+        if id.is_body_pinned() {
+            self.snippets.values().find(|s| s.startup_ref() == id)
+        } else {
+            self.get(id)
+        }
     }
 
     /// By id.

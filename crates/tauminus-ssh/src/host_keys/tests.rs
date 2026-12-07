@@ -230,6 +230,9 @@ async fn changed_key_is_refused_without_asking() {
         &as_dyn(&prompter),
     )
     .await;
+    let rows = fixture.store.records().await.unwrap();
+    assert_eq!(rows[0].status, "Changed");
+    assert!(rows[0].token.is_none());
     match result {
         Err(ConnectError::HostKeyChanged {
             recorded,
@@ -545,6 +548,7 @@ async fn a_line_shared_with_other_hosts_is_never_replaced() {
 async fn revoked_key_is_refused_without_asking() {
     let fixture = Fixture::new("revoked", &format!("@revoked * {ED1}\n"));
     let prompter = ScriptedPrompter::answering(vec![Answer::TrustHostKey { remember: true }]);
+    assert_eq!(fixture.store.records().await.unwrap()[0].status, "Revoked");
     let k = key(ED1);
     let result = check_with(
         &fixture.store,
@@ -928,4 +932,79 @@ async fn staging_names_are_hidden_siblings_that_differ() {
         name.starts_with(".known_hosts.") && name.ends_with(".tmp")
     }));
     assert_ne!(names[0], names[1]);
+}
+
+#[tokio::test]
+async fn a_shared_record_tracks_each_host_and_port_until_its_key_matches_again() {
+    let f = Fixture::new("shared-observations", &format!("db,web,[db]:2222 {ED1}\n"));
+    let prompts = as_dyn(&ScriptedPrompter::answering(vec![]));
+    for (host, port, public, status) in [
+        ("db", 22, ED2, "Changed"),
+        ("web", 22, ED1, "Changed"),
+        ("DB", 2222, ED2, "Changed"),
+        ("DB", 22, ED1, "Changed"),
+        ("db", 2222, ED1, "Trusted"),
+    ] {
+        let result = check_with(
+            &f.store,
+            host,
+            port,
+            &Presented::Key(&key(public)),
+            &prompts,
+        )
+        .await;
+        if public == ED1 {
+            result.unwrap();
+        } else {
+            assert!(matches!(result, Err(ConnectError::HostKeyChanged { .. })));
+        }
+        assert_eq!(f.store.records().await.unwrap()[0].status, status);
+    }
+}
+
+#[tokio::test]
+async fn removing_an_owned_record_preserves_every_other_byte_and_rejects_stale_rows() {
+    let f = Fixture::new("remove", "");
+    std::fs::create_dir_all(f.own().parent().unwrap()).unwrap();
+    let public = key(ED1).to_openssh().unwrap();
+    let first = format!("one {public}\r\n");
+    let second = format!("two {public}\n");
+    let third = b"# keep this exact comment\n";
+    let mut contents = [first.as_bytes(), second.as_bytes(), third].concat();
+    std::fs::write(f.own(), &contents).unwrap();
+    let rows = f.store.records().await.unwrap();
+    let row = &rows[1];
+    assert!(matches!(
+        check_with(
+            &f.store,
+            "two",
+            22,
+            &Presented::Key(&key(ED2)),
+            &as_dyn(&ScriptedPrompter::answering(vec![]))
+        )
+        .await,
+        Err(ConnectError::HostKeyChanged { .. })
+    ));
+    assert_eq!(row.host, "two");
+    let token = row.token.as_ref().unwrap();
+    contents.splice(..0, b"# inserted\n".iter().copied());
+    std::fs::write(f.own(), &contents).unwrap();
+    assert!(f.store.remove_record(row.line, token).await.is_err());
+    assert_eq!(std::fs::read(f.own()).unwrap(), contents);
+    let fresh = f.store.records().await.unwrap();
+    assert_eq!(fresh[1].status, "Changed");
+    f.store
+        .remove_record(fresh[0].line, fresh[0].token.as_ref().unwrap())
+        .await
+        .unwrap();
+    let fresh = f.store.records().await.unwrap();
+    assert_eq!(fresh[0].status, "Changed");
+    f.store
+        .remove_record(fresh[0].line, fresh[0].token.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(f.own()).unwrap(),
+        [b"# inserted\n".as_slice(), third].concat()
+    );
 }

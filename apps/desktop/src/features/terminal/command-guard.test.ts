@@ -134,7 +134,7 @@ class FakeSource implements GuardSource {
   }
 }
 
-function setup(answer = false) {
+function setup(answer = false, shellPrompt?: { marker: object; empty: boolean }) {
   const screen = new FakeScreen();
   const source = new FakeSource();
   const sent: string[] = [];
@@ -154,6 +154,8 @@ function setup(answer = false) {
       if (data >= " " && !data.startsWith("\u001b") && !link.lagging) arrive(data);
     },
     parsed: () => link.parses,
+    promptMarker: () => shellPrompt?.marker,
+    emptyPrompt: () => shellPrompt?.empty ?? false,
     nextParse: (ms) =>
       new Promise((resolve) => {
         link.waiters.push(resolve);
@@ -176,6 +178,65 @@ function setup(answer = false) {
   };
   return { screen, source, sent, asked, markers, guard, type, link, arrive };
 }
+
+it("holds a production snippet after unchecked input until the user clears the line", async () => {
+  const { source, guard, type, sent } = setup();
+  source.on = false;
+  source.tagged = true;
+  const confirm = vi.fn<(request: GuardRequest) => Promise<boolean>>(async () => true);
+  await type("echo pending; ");
+  guard.input("pwd\r", undefined, undefined, confirm);
+  await guard.settled();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(sent).toEqual(["echo pending; "]);
+  guard.interrupt();
+  guard.input("pwd\r", undefined, undefined, confirm);
+  await guard.settled();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(sent.at(-1)).toBe("pwd\r");
+});
+
+it("accepts an unguarded submission only at the next empty primary prompt", async () => {
+  const prompt = { marker: {}, empty: true };
+  const { source, type, guard } = setup(false, prompt);
+  source.on = false;
+  source.tagged = true;
+  await type("echo hello");
+  prompt.marker = {};
+  expect(guard.uncheckedLine).toBe(true); // A redraw can retain the edit.
+  await type("\r");
+  expect(guard.uncheckedLine).toBe(true);
+  prompt.marker = {};
+  prompt.empty = false;
+  expect(guard.uncheckedLine).toBe(true);
+  prompt.empty = true;
+  expect(guard.uncheckedLine).toBe(false);
+});
+
+it.each([true, false])(
+  "refuses a second production run at a continuation prompt (guard %s)",
+  async (active) => {
+    const prompt = { marker: {}, empty: true };
+    const { source, guard, sent } = setup(false, prompt);
+    source.on = active;
+    source.tagged = true;
+    const confirm = vi.fn<(request: GuardRequest) => Promise<boolean>>(async () => true);
+    guard.input("printf foo |\r", undefined, undefined, confirm);
+    await guard.settled();
+    expect(sent).toEqual(["printf foo |\r"]);
+    // A shell redraw or a secondary prompt is insufficient evidence of a clean line.
+    prompt.marker = {};
+    prompt.empty = false;
+    guard.input("wc -c\r", undefined, undefined, confirm);
+    await guard.settled();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(sent).toEqual(["printf foo |\r"]);
+    guard.interrupt();
+    guard.input("pwd\r", undefined, undefined, confirm);
+    await guard.settled();
+    expect(sent.at(-1)).toBe("pwd\r");
+  },
+);
 
 describe("SECRET_PROMPT", () => {
   // The lines the domain's `secret_prompt` is tested on too, so the two

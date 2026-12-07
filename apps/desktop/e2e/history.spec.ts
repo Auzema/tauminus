@@ -7,7 +7,7 @@
 import { type Page, expect, test } from "@playwright/test";
 import { dialogs, frame } from "./pages/index.ts";
 
-const vault = (page: Page) => dialogs(page).named("Vault");
+const vault = (page: Page) => dialogs(page).vault;
 const history = (page: Page) => dialogs(page).named("Command history");
 const screen = (page: Page) => frame(page).focusedScreen;
 
@@ -81,7 +81,7 @@ test("a locked vault records but asks to unlock to search", async ({ page }) => 
   await vault(page).getByLabel("Master password").fill("correct horse");
   await vault(page).getByLabel("Repeat it").fill("correct horse");
   await vault(page).getByRole("button", { name: "Create vault" }).click();
-  await vault(page).getByRole("button", { name: "Lock now" }).click();
+  await vault(page).getByRole("button", { name: "Lock", exact: true }).click();
   await vault(page).getByRole("button", { name: "Close" }).click();
   await run(page, "echo while locked");
   await run(page, "echo after");

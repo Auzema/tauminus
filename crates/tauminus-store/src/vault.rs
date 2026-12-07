@@ -512,6 +512,35 @@ impl OpenVault {
         self.records.remove(id).is_some()
     }
 
+    /// Changes two encrypted records as one logical identity update. A failed
+    /// validation or capacity check leaves their previous contents available.
+    pub(crate) fn put_with_optional_record(
+        &mut self,
+        id: &str,
+        plain: Vec<u8>,
+        related_id: &str,
+        related: Option<Vec<u8>>,
+    ) -> Result<(), VaultError> {
+        let mut plain = Zeroizing::new(plain);
+        let previous = self.records.remove(related_id);
+        if let Some(bytes) = related
+            && let Err(error) = self.put(related_id, bytes)
+        {
+            if let Some(value) = previous {
+                self.records.insert(related_id.to_owned(), value);
+            }
+            return Err(error);
+        }
+        if let Err(error) = self.put(id, std::mem::take(&mut *plain)) {
+            self.records.remove(related_id);
+            if let Some(value) = previous {
+                self.records.insert(related_id.to_owned(), value);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// A new keychain slot of `kind` opening this vault with `key`,
     /// replacing any keychain slot before it.
     pub fn set_keychain_key(&mut self, key: &SecretKey, kind: SlotKind) -> Result<(), VaultError> {

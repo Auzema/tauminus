@@ -52,9 +52,11 @@ export function fakeSnippets(startupOf: (host: string) => readonly string[]): Sn
       const id = input.id ?? `snippet-${next++}`;
       const folder = input.folder?.trim() ? input.folder.trim() : null;
       const saved: SnippetView = {
+        startup_ref: id,
         id,
         name: input.name.trim(),
         folder,
+        description: input.description ?? "",
         body: input.body,
         variables: variables(input.body),
       };
@@ -65,9 +67,11 @@ export function fakeSnippets(startupOf: (host: string) => readonly string[]): Sn
       snippets = snippets.filter((s) => s.id !== id);
       return Promise.resolve(sorted());
     },
-    command: async (id, values) => {
+    command: async (id, values, expectedBody) => {
       const snippet = snippets.find((s) => s.id === id);
       if (!snippet) throw new Error(`no snippet ${id}`);
+      if (expectedBody !== undefined && snippet.body !== expectedBody)
+        throw new Error("The snippet changed; select it again before sending");
       return command(snippet.body, values);
     },
     startup: async (host) => {

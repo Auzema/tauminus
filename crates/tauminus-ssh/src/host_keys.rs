@@ -6,6 +6,7 @@
 //! Tauminus reads the user's and the system's `known_hosts` files and writes
 //! only to its own file, so it never edits `~/.ssh`.
 
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +21,9 @@ use tracing::{debug, warn};
 
 use crate::known_hosts::{self, KnownHosts, Verdict};
 
+/// Each record can cover multiple endpoints, including on different ports.
+type ChangedEndpoints = HashMap<(PathBuf, String), HashSet<String>>;
+
 /// Where host keys are read from and remembered to.
 #[derive(Debug, Clone)]
 pub struct HostKeyStore {
@@ -28,6 +32,7 @@ pub struct HostKeyStore {
     /// Held for each write to `remember_in`, so a key appended while
     /// another is being replaced is not lost.
     writing: Arc<Mutex<()>>,
+    changed: Arc<Mutex<ChangedEndpoints>>,
 }
 
 impl HostKeyStore {
@@ -38,7 +43,44 @@ impl HostKeyStore {
             read_from,
             remember_in,
             writing: Arc::default(),
+            changed: Arc::default(),
         }
+    }
+
+    /// Lists public trust records. A refused changed key is associated with its recorded line.
+    pub async fn records(&self) -> Result<Vec<known_hosts::TrustRecord>, ConnectError> {
+        let store = self.clone();
+        let changed = self.changed.lock().await.keys().cloned().collect();
+        tokio::task::spawn_blocking(move || {
+            let mut rows = Vec::new();
+            for file in store
+                .read_from
+                .iter()
+                .chain(std::iter::once(&store.remember_in))
+            {
+                match std::fs::read(file) {
+                    Ok(bytes) => rows.extend(known_hosts::records(
+                        &bytes,
+                        file,
+                        *file == store.remember_in,
+                        &changed,
+                    )),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(ConnectError::Io(e)),
+                }
+            }
+            Ok(rows)
+        })
+        .await
+        .map_err(|e| ConnectError::Io(std::io::Error::other(e)))?
+    }
+
+    /// Deletes only an unchanged line from the application's own file.
+    pub async fn remove_record(&self, line: u32, token: &str) -> std::io::Result<()> {
+        let _writing = self.writing.lock().await;
+        let bytes = tokio::fs::read(&self.remember_in).await?;
+        let kept = known_hosts::remove_record(&bytes, line, token)?;
+        replace_file(&self.remember_in, &kept, staging_names(&self.remember_in)).await
     }
 
     /// The OpenSSH locations: `~/.ssh/known_hosts`, `~/.ssh/known_hosts2`,
@@ -132,6 +174,30 @@ impl HostKeyStore {
         replace_file(&self.remember_in, &kept, staging_names(&self.remember_in)).await
     }
 
+    async fn record_match(
+        &self,
+        known: &KnownHosts,
+        location: &known_hosts::Location,
+        host: &str,
+        port: u16,
+        matched: bool,
+    ) {
+        if let Some(record) = known.record_at(location) {
+            let mut changed = self.changed.lock().await;
+            let endpoint = known_hosts::host_name(host, port);
+            if matched {
+                if let Entry::Occupied(mut entry) = changed.entry(record) {
+                    entry.get_mut().remove(&endpoint);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            } else {
+                changed.entry(record).or_default().insert(endpoint);
+            }
+        }
+    }
+
     /// Decides whether to continue with `presented`, given `known` from
     /// [`Self::load`], asking the user only when nothing about the key is on
     /// record. A changed key goes on only when `replace` approves this very
@@ -170,7 +236,10 @@ impl HostKeyStore {
         };
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
         match known.verify(host, port, &key) {
-            Verdict::Known(_) => return Ok(()),
+            Verdict::Known(location) => {
+                self.record_match(known, &location, host, port, true).await;
+                return Ok(());
+            }
             Verdict::Changed { recorded } => {
                 let saved = known.saved_keys(host, port);
                 // Any line for the host in that file, not only the first and
@@ -178,10 +247,12 @@ impl HostKeyStore {
                 // by its host field, and with it other pins. A file that
                 // cannot be read again counts as shared, so the advice names
                 // its lines instead of a command.
+                self.record_match(known, &recorded, host, port, false).await;
+                let recorded_bytes = tokio::fs::read(&recorded.file).await;
                 let shared = saved
                     .iter()
                     .any(|s| s.location.file == recorded.file && !s.only_this_host)
-                    || tokio::fs::read(&recorded.file).await.map_or(true, |bytes| {
+                    || recorded_bytes.map_or(true, |bytes| {
                         known_hosts::removal_unpins_others(&bytes, host, port)
                     });
                 // Every line Tauminus may rewrite: its own, naming this host

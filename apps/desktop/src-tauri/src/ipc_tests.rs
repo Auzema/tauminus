@@ -15,6 +15,8 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 
 use crate::{Paths, install, specta_builder};
 
+mod identity_delete;
+
 pub(crate) struct Scratch(std::path::PathBuf);
 
 impl Drop for Scratch {
@@ -80,6 +82,41 @@ impl crate::secrets::ReferenceConsent for TestConsent {
         let allow = self.allow.load(std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move { allow })
     }
+}
+
+#[test]
+fn identity_delete_preserves_the_identity_when_the_host_book_cannot_open() {
+    let (app, _dir) = app_with_config("identity-delete-unavailable-hosts", |config| {
+        std::fs::create_dir_all(config).unwrap();
+        std::fs::write(config.join("hosts.json"), b"broken host inventory").unwrap();
+    });
+    assert!(call(&app, "hosts_list", json!({})).is_err());
+    call(
+        &app,
+        "vault_create",
+        json!({"password":"test vault password"}),
+    )
+    .unwrap();
+    let id = call(
+        &app,
+        "identity_save",
+        json!({"identity":{"name":"Release","user":"ops"}}),
+    )
+    .unwrap();
+    let before = call(&app, "identities_list", json!({})).unwrap();
+    assert_eq!(before[0]["id"], id);
+    assert_eq!(
+        call(&app, "identity_delete", json!({"id":id,"expectedHosts":[]})).unwrap_err()["code"],
+        "store_failed"
+    );
+    call(&app, "vault_lock", json!({})).unwrap();
+    call(
+        &app,
+        "vault_unlock",
+        json!({"password":"test vault password"}),
+    )
+    .unwrap();
+    assert_eq!(call(&app, "identities_list", json!({})).unwrap(), before);
 }
 
 fn consent(app: &App<tauri::test::MockRuntime>) -> Arc<TestConsent> {
@@ -325,6 +362,222 @@ fn hosts_commands_run_against_the_managed_state() {
     assert!(revision(&after) > revision(&saved), "{after}");
     let emptied = call(&app, "group_delete", json!({"id": group_id})).unwrap();
     assert!(revision(&emptied) > revision(&after), "{emptied}");
+}
+
+#[cfg(unix)]
+#[test]
+fn settings_removes_only_a_registered_hook_through_the_actual_local_adapter() {
+    use tauminus_agents::config_entry::{Answer, Change, ConfigEntry, Consent};
+    use tauminus_domain::{HostRef, agent_launch::AgentCli};
+    let (app, dir) = app("settings-hook-receipt");
+    let file = dir.0.join("user-hooks");
+    let user = "keep = original\n";
+    std::fs::write(&file, user).unwrap();
+    let state = app.state::<crate::hook_entries::Hooks>();
+    let service = state.0.as_ref().unwrap();
+    let entry = ConfigEntry {
+        cli: AgentCli::GeminiCli,
+        file: file.to_str().unwrap().into(),
+        line: "on_status = test".into(),
+    };
+    let consent = Consent {
+        host: HostRef::Local,
+        entry: entry.clone(),
+        answer: Answer::Yes,
+        change: Change::Add,
+        at_ms: 1234,
+    };
+    tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))).unwrap();
+    let list = || call(&app, "agent_hook_entries", json!({"hostId":null})).unwrap();
+    let id = list()[0]["id"].clone();
+    assert_eq!(list()[0]["line"], entry.line);
+    assert_eq!(
+        call(&app, "agent_hook_entries", json!({"hostId":"other"})).unwrap(),
+        json!([])
+    );
+    let remove = |confirmed| {
+        call(
+            &app,
+            "agent_hook_remove",
+            json!({"hostId":null,"id":id,"confirmed":confirmed}),
+        )
+    };
+    let original = format!("{user}{}\n", entry.line);
+    assert!(remove(false).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    let ambiguous = format!("{original}{}\n", entry.line);
+    std::fs::write(&file, &ambiguous).unwrap();
+    assert!(remove(true).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), ambiguous);
+    assert_eq!(list().as_array().unwrap().len(), 1);
+    std::fs::write(&file, format!("{original}later = user")).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let held = file.with_extension("held");
+    std::fs::rename(&file, &held).unwrap();
+    std::os::unix::fs::symlink(&held, &file).unwrap();
+    assert!(
+        remove(true).is_err(),
+        "removing through a symlink is refused"
+    );
+    assert_eq!(list().as_array().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&held).unwrap(),
+        format!("{original}later = user")
+    );
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(
+        remove(true).is_err(),
+        "an uninspectable entry keeps the receipt"
+    );
+    assert_eq!(list().as_array().unwrap().len(), 1);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&held, &file).unwrap();
+    let reader = std::fs::File::open(&file).unwrap();
+    assert!(
+        remove(true).is_err(),
+        "a read-only descriptor can still change permissions"
+    );
+    assert_eq!(list()[0]["id"], id);
+    reader
+        .set_permissions(std::fs::Permissions::from_mode(0o600))
+        .unwrap();
+    drop(reader);
+    let mut writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    assert!(
+        remove(true).is_err(),
+        "an outstanding writable descriptor retains the receipt"
+    );
+    assert_eq!(list()[0]["id"], id);
+    std::io::Write::write_all(&mut writer, b"\ndescriptor = saved").unwrap();
+    drop(writer);
+    remove(true).unwrap();
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{user}later = user\ndescriptor = saved")
+    );
+    assert_eq!(list(), json!([]));
+    assert!(remove(true).is_err());
+    let target = dir.0.join("symlink-target");
+    std::fs::rename(&file, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert_eq!(
+        tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))),
+        Err(tauminus_agents::config_entry::EntryError::Symlink)
+    );
+    assert_eq!(list(), json!([]));
+    assert!(remove(true).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        format!("{user}later = user\ndescriptor = saved")
+    );
+    assert!(file.is_symlink());
+    std::fs::remove_file(&file).unwrap();
+    std::fs::rename(&target, &file).unwrap();
+    let writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    assert_eq!(
+        tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))),
+        Err(tauminus_agents::config_entry::EntryError::InUse)
+    );
+    assert_eq!(list(), json!([]));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{user}later = user\ndescriptor = saved")
+    );
+    drop(writer);
+}
+
+#[test]
+fn fresh_shell_resolves_inherited_and_pinned_startup_against_the_selected_body() {
+    use std::io::Write as _;
+    fn legacy(body: Option<&str>) -> Vec<u8> {
+        let entries: Vec<_> = body
+            .into_iter()
+            .map(|body| json!({"id":"probe","name":"probe","body":body}))
+            .collect();
+        serde_json::to_vec(&json!({"version":1,"snippets":entries})).unwrap()
+    }
+    let original = "echo original";
+    let (app, dir) = app_with_config("startup-body", |config| {
+        std::fs::create_dir_all(config).unwrap();
+        std::fs::write(config.join("snippets.json"), legacy(Some(original))).unwrap();
+        std::fs::write(config.join("hosts.json"), serde_json::to_vec(&json!({"version":3, "groups":[], "hosts":[{"id":"remote","label":"Remote","address":"remote.test","startup":["probe"]}]})).unwrap()).unwrap();
+    });
+    let read = || call(&app, "host_startup", json!({"host":"remote"})).unwrap();
+    #[cfg(unix)]
+    let shell = |text: &str| {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("/bin/sh")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.replace('\r', "\n").as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(read()["text"], "echo original\r");
+    #[cfg(unix)]
+    assert_eq!(shell(read()["text"].as_str().unwrap()), "original\n");
+    for body in [Some("echo legacy"), None] {
+        std::fs::write(dir.0.join("config/snippets.json"), legacy(body)).unwrap();
+        let result = read();
+        assert_eq!(result["text"], "");
+        assert_eq!(result["skipped"][0]["id"], "probe");
+        #[cfg(unix)]
+        assert_eq!(shell(result["text"].as_str().unwrap()), "");
+    }
+    let saved = call(&app, "snippets_list", json!({})).unwrap();
+    let reference = &saved[0]["startup_ref"];
+    call(
+        &app,
+        "host_set_startup_snippet",
+        json!({"id":"remote","snippet":reference,"enabled":true}),
+    )
+    .unwrap();
+    assert_eq!(read()["text"], "echo original\r");
+    call(
+        &app,
+        "snippet_save",
+        json!({"snippet":{"id":"probe","name":"probe","body":"echo upgraded"}}),
+    )
+    .unwrap();
+    assert_eq!(read()["text"], "");
+    assert!(
+        call(
+            &app,
+            "host_set_startup_snippet",
+            json!({"id":"remote","snippet":reference,"enabled":true})
+        )
+        .is_err()
+    );
+    let saved = call(&app, "snippets_list", json!({})).unwrap();
+    call(
+        &app,
+        "host_set_startup_snippet",
+        json!({"id":"remote","snippet":saved[0]["startup_ref"],"enabled":true}),
+    )
+    .unwrap();
+    assert_eq!(read()["text"], "echo upgraded\r");
+    #[cfg(unix)]
+    assert_eq!(shell(read()["text"].as_str().unwrap()), "upgraded\n");
 }
 
 #[test]
@@ -1235,7 +1488,10 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     sync_now(&a);
     sync_now(&b);
     let page = call(&b, "sync_reviews", json!({})).unwrap();
-    assert_eq!(page["reviews"][0]["startup"], "echo updated\r");
+    assert_eq!(
+        page["reviews"][0]["startup"], "",
+        "the old selection never approves the edited body"
+    );
     assert_eq!(marks.revision(&id), guard_before);
     assert!(
         publish().is_err(),
@@ -4383,4 +4639,42 @@ fn host_metadata_omission_clear_and_favourite_edits_use_the_saved_record() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn keys_page_ipc_exposes_only_public_metadata() {
+    let (app, _dir) = app("keys-page-metadata");
+    call(&app, "vault_create", json!({"password":"correct horse"})).unwrap();
+    call(
+        &app,
+        "identity_save",
+        json!({"identity":{"name":"signing","password":"private-password","generate":"ed25519"}}),
+    )
+    .unwrap();
+    let rows = call(&app, "identities_list", json!({})).unwrap();
+    let row = rows[0].as_object().unwrap();
+    let fields: std::collections::BTreeSet<_> = row.keys().map(String::as_str).collect();
+    assert_eq!(
+        fields,
+        std::collections::BTreeSet::from([
+            "id",
+            "name",
+            "user",
+            "hasPassword",
+            "hasKey",
+            "publicKey",
+            "certificateValidity",
+            "sync",
+            "references"
+        ])
+    );
+    assert!(
+        row["publicKey"]
+            .as_str()
+            .unwrap()
+            .starts_with("ssh-ed25519 ")
+    );
+    assert_eq!(row["hasPassword"], true);
+    assert_eq!(row["hasKey"], true);
+    assert!(!rows.to_string().contains("private-password"));
 }

@@ -13,6 +13,8 @@ import { Close } from "./icons.tsx";
 export type DialogSize = "sm" | "md" | "lg" | "palette";
 
 export interface DialogProps {
+  /** Mount inside the invoking native dialog when it owns the browser top layer. */
+  portalRoot?: HTMLElement | undefined;
   title?: ReactNode;
   description?: ReactNode;
   size?: DialogSize;
@@ -52,6 +54,7 @@ export interface DialogProps {
  * stacking a second modal, and keeps the form mounted so nothing typed is lost.
  */
 export function Dialog({
+  portalRoot,
   title,
   description,
   size = "md",
@@ -210,6 +213,6 @@ export function Dialog({
         </div>
       </div>
     </div>,
-    document.body,
+    portalRoot ?? document.body,
   );
 }

@@ -53,6 +53,7 @@ fn the_status_says_why_the_presence_check_cannot_run() {
 #[test]
 fn an_edit_never_shows_its_secrets_in_debug() {
     let edit = IdentityEdit {
+        certificate: None,
         id: None,
         name: "prod".into(),
         user: None,

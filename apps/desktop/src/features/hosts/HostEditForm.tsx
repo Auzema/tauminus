@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { startupChoice } from "@/ipc/snippets.ts";
 import {
   type FormEvent,
   type ReactNode,
@@ -1431,8 +1432,8 @@ export function StartupFields({
   onChange: (value: readonly string[]) => void;
 }) {
   const selectId = useId();
-  const byId = new Map(snippets.map((s) => [s.id, s]));
-  const left = snippets.filter((s) => !value.includes(s.id));
+  const byId = new Map(snippets.map((s) => [startupChoice(s, value), s]));
+  const left = snippets.filter((s) => !startupChoice(s, value));
   return (
     <fieldset className="flex flex-col gap-1 rounded border border-current/15 p-2">
       <legend className="px-1">Startup snippets</legend>
@@ -1441,7 +1442,11 @@ export function StartupFields({
       )}
       <ol aria-label="Startup snippets" className="flex flex-col gap-1">
         {value.map((id, i) => {
-          const name = byId.get(id)?.name ?? `${id} (deleted)`;
+          const selected = byId.get(id);
+          const changed = selected && id !== selected.id && id !== selected.startup_ref;
+          const name = changed
+            ? selected.name + " (changed; remove and select again)"
+            : (selected?.name ?? `${id} (deleted)`);
           return (
             <li key={id} className="flex items-center gap-2">
               <span className="w-5 text-right opacity-60">{i + 1}.</span>
@@ -1484,7 +1489,7 @@ export function StartupFields({
           >
             <option value="">Choose a snippet</option>
             {left.map((s) => (
-              <option key={s.id} value={s.id}>
+              <option key={s.id} value={s.startup_ref ?? s.id}>
                 {s.folder ? `${s.folder} / ${s.name}` : s.name}
               </option>
             ))}

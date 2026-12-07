@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { HookEntries } from "./HookEntries.tsx";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -721,10 +722,12 @@ export function SettingsDialog({
         {group === "agents" && (
           <>
             <p className="tm-set-note">Tauminus starts an agent only from New tab.</p>
-            <section aria-label="Hook entries">
-              <h3>Hook entries</h3>
-              <p>No entries added. The supported agents use per-run settings.</p>
-            </section>
+            <HookEntries
+              key={hostId ?? ""}
+              agents={agents}
+              host={hostId ?? null}
+              label={hostScope?.name ?? "This computer"}
+            />
             <section aria-label="Attach and restore">
               <h3>Attach and restore</h3>
               <p>

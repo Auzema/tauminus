@@ -5649,6 +5649,7 @@ dependencies = [
  "png",
  "regex",
  "regex-syntax",
+ "sha2",
  "thiserror 2.0.21",
  "zmodem2",
  "zune-jpeg",

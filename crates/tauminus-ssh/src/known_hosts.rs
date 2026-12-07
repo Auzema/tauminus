@@ -60,6 +60,7 @@ enum Hosts {
 
 #[derive(Debug, Clone)]
 struct Entry {
+    digest: String,
     marker: Marker,
     hosts: Hosts,
     /// `type base64`, decoded on first use.
@@ -110,7 +111,112 @@ pub struct KnownHosts {
     entries: Vec<Entry>,
 }
 
+/// Public metadata for one trusted key. Only records owned by Tauminus carry a removal token.
+#[derive(Debug)]
+pub struct TrustRecord {
+    pub host: String,
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub source: String,
+    pub status: String,
+    pub line: u32,
+    pub token: Option<String>,
+}
+
+fn line_token(line: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    BASE64.encode(&Sha256::digest(line))
+}
+
+pub(crate) fn remove_record(bytes: &[u8], line: u32, token: &str) -> std::io::Result<Vec<u8>> {
+    let mut kept = Vec::with_capacity(bytes.len());
+    let mut removed = false;
+    for (n, raw) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+        if usize::try_from(line).ok() == Some(n + 1)
+            && line_token(raw.strip_suffix(b"\n").unwrap_or(raw)) == token
+        {
+            removed = true;
+        } else {
+            kept.extend_from_slice(raw);
+        }
+    }
+    if !removed {
+        return Err(std::io::Error::other(
+            "Known hosts changed; reload before removing the key",
+        ));
+    }
+    Ok(kept)
+}
+
+pub(crate) fn records(
+    contents: &[u8],
+    file: &Path,
+    owned: bool,
+    changed: &std::collections::HashSet<(PathBuf, String)>,
+) -> Vec<TrustRecord> {
+    contents
+        .split(|b| *b == b'\n')
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let raw = std::str::from_utf8(line).ok()?;
+            let entry = parse_line(
+                raw,
+                Location {
+                    file: file.to_owned(),
+                    line: index + 1,
+                },
+            )
+            .ok()??;
+            let key = entry.key()?;
+            let token = entry.digest.clone();
+            let location = entry.location.to_string();
+            let mismatch = changed.contains(&(file.to_owned(), token.clone()));
+            let name = match &entry.hosts {
+                Hosts::Patterns(patterns) => patterns
+                    .iter()
+                    .map(|(neg, name)| {
+                        if *neg {
+                            format!("!{name}")
+                        } else {
+                            name.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+                Hosts::Hashed { .. } => "Hashed hostname".to_string(),
+            };
+            Some(TrustRecord {
+                host: name,
+                algorithm: key.algorithm().to_string(),
+                fingerprint: key
+                    .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
+                    .to_string(),
+                source: format!(
+                    "{} ({location})",
+                    if owned { "Tauminus" } else { "OpenSSH" }
+                ),
+                status: match entry.marker {
+                    Marker::Revoked => "Revoked",
+                    Marker::CertAuthority => "Certificate authority",
+                    Marker::None if mismatch => "Changed",
+                    Marker::None => "Trusted",
+                }
+                .into(),
+                line: u32::try_from(index + 1).ok()?,
+                token: owned.then_some(token),
+            })
+        })
+        .collect()
+}
+
 impl KnownHosts {
+    /// The record that was actually considered during this handshake.
+    pub(crate) fn record_at(&self, location: &Location) -> Option<(PathBuf, String)> {
+        self.entries
+            .iter()
+            .find(|entry| &entry.location == location)
+            .map(|entry| (location.file.clone(), entry.digest.clone()))
+    }
     /// Parses one file's contents. O(n) in its length.
     pub fn parse(contents: &[u8], file: &Path) -> (Self, Vec<Skipped>) {
         let mut known = Self::default();
@@ -275,7 +381,7 @@ impl Entry {
 }
 
 /// The name as OpenSSH writes it: `host` on port 22, `[host]:port` otherwise.
-fn host_name(host: &str, port: u16) -> String {
+pub(crate) fn host_name(host: &str, port: u16) -> String {
     let host = host.to_ascii_lowercase();
     if port == 22 {
         host
@@ -288,8 +394,8 @@ fn same_key(a: &PublicKey, b: &PublicKey) -> bool {
     a.key_data() == b.key_data()
 }
 
-fn parse_line(line: &str, location: Location) -> Result<Option<Entry>, &'static str> {
-    let line = line.trim();
+fn parse_line(raw: &str, location: Location) -> Result<Option<Entry>, &'static str> {
+    let line = raw.trim();
     if line.is_empty() || line.starts_with('#') {
         return Ok(None);
     }
@@ -310,6 +416,7 @@ fn parse_line(line: &str, location: Location) -> Result<Option<Entry>, &'static 
     // Decoded on first match; the decoder also rejects a type name that
     // disagrees with the key blob.
     Ok(Some(Entry {
+        digest: line_token(raw.as_bytes()),
         marker,
         hosts,
         key_text: format!("{algorithm} {encoded}"),

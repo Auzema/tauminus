@@ -35,9 +35,12 @@ use crate::stamp::Clock;
 use crate::target::{KEY, MAX_KEY_FILE, MAX_OBJECT, Target, object_name, parse_object};
 
 mod projects;
+mod snippet_profile;
 
-/// The payload format this build writes and the newest it reads.
-const SCHEMA: u32 = 1;
+const BASE_SCHEMA: u32 = 1;
+/// First reader that preserves certificates paired with a shared private key.
+const CERTIFICATE_SCHEMA: u32 = 2;
+const SCHEMA: u32 = CERTIFICATE_SCHEMA;
 /// Largest object once inflated: about 7 MB at 10 000 hosts with ten
 /// fields each; the rest is room for hosts at their list limits.
 const MAX_PLAIN: u64 = 512 * 1024 * 1024;
@@ -61,6 +64,17 @@ fn failed_lately(failed: &Failed, device: &str, seq: u64, now: u64) -> bool {
             let wait = RETRY_MS << tries.saturating_sub(1).min(5);
             *at <= now && now - at < wait
         })
+}
+
+/// Records a failed object read and returns how many times it has failed.
+fn record_failure(failed: &mut Failed, device: &str, seq: u64, now: u64) -> u32 {
+    let failure = failed
+        .entry(device.to_owned())
+        .or_default()
+        .entry(seq)
+        .or_default();
+    *failure = (now, failure.1.saturating_add(1));
+    failure.1
 }
 
 /// How long a base changed only by what other devices wrote waits before
@@ -88,6 +102,21 @@ const SNIPPET_KINDS: [(&str, &str); 1] = [("snippets", "snippet")];
 /// The parts a sync saves and adopts one by one: the identities, the
 /// hosts, the projects, the snippets.
 const PARTS: usize = 4;
+
+fn wire_schema(doc: &Doc) -> u32 {
+    if doc.records.iter().any(|(id, record)| {
+        id.starts_with("identity:")
+            && record.alive()
+            && record
+                .fields
+                .get("key")
+                .is_some_and(|cell| cell.value.get("certificate").is_some())
+    }) {
+        CERTIFICATE_SCHEMA
+    } else {
+        BASE_SCHEMA
+    }
+}
 
 /// The lowest hosts version that holds the document (ADR 0030). A clear
 /// still needs the host-order version so older writers cannot delete it.
@@ -182,9 +211,20 @@ struct PayloadOut<'a> {
 impl<'a> PayloadOut<'a> {
     fn of(state: &'a State, now: u64) -> Self {
         Self {
-            schema: SCHEMA,
+            schema: wire_schema(&state.doc),
             hosts_version: hosts_wire_version(&state.doc),
-            snippets_version: interchange::SNIPPETS_VERSION,
+            snippets_version: if state.doc.records.iter().any(|(key, record)| {
+                key.starts_with("snippet:")
+                    && record.alive()
+                    && record
+                        .fields
+                        .get("description")
+                        .is_some_and(|cell| !cell.value.is_null())
+            }) {
+                interchange::SNIPPETS_VERSION
+            } else {
+                1
+            },
             device: &state.device,
             seq: state.seq,
             written: now,
@@ -215,6 +255,19 @@ struct Payload {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct State {
+    /// A restored schema-one profile must see certificate snapshots as peer
+    /// objects. Its own-object cleanup otherwise removes that newer format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snippet_fork: Option<snippet_profile::LibraryFork>,
+    /// Earlier local publishers also receive conflicts on their original stamps.
+    /// A sequence marks cleanup still owed through the last locally committed snapshot.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    publisher_history: BTreeMap<String, Option<u64>>,
+    /// The installed header also protects any staged document until adoption finishes.
+    #[serde(skip)]
+    local_schema: u32,
     device: String,
     seq: u64,
     clock: Clock,
@@ -238,9 +291,8 @@ struct State {
     /// merge.
     #[serde(default)]
     fingerprint: String,
-    /// The object numbers from each device that failed their checks: not
-    /// tried again while the target lists them. Exact numbers, never a
-    /// mark, so a forged one far ahead hides nothing behind it.
+    /// Failed reads are backed off by exact object number, so a forged one
+    /// far ahead hides nothing behind it. Unlisted failures are forgotten.
     #[serde(default)]
     failed: Failed,
     /// Whether a sync was saved whole here since this state began: until
@@ -277,11 +329,32 @@ const fn yes() -> bool {
 }
 
 impl State {
+    fn cleanup_due(&self) -> bool {
+        self.publisher_history.values().any(Option::is_some)
+    }
+
+    /// Leave retirement a read while any object under this publisher's
+    /// watermark is eligible, even after the last committed snapshot is gone.
+    fn peer_failure_limit(&self, device: &str, list: &[(u64, String)], now: u64) -> usize {
+        let reserved = self
+            .publisher_history
+            .get(device)
+            .copied()
+            .flatten()
+            .is_some_and(|through| {
+                list.iter().any(|(seq, _)| {
+                    *seq <= through && !failed_lately(&self.failed, device, *seq, now)
+                })
+            });
+        TRIES - usize::from(reserved)
+    }
+
     /// Whether this state needs nothing done: joined, published, nothing
     /// kept back, and written lately.
     fn idle(&self, now: u64) -> bool {
         self.joined
             && self.published
+            && !self.cleanup_due()
             && !self.staged
             && self.reread.is_empty()
             && self.project_sync.retry.is_empty()
@@ -301,6 +374,10 @@ impl State {
             hex
         });
         Ok(Self {
+            previous_publisher: None,
+            snippet_fork: None,
+            publisher_history: BTreeMap::new(),
+            local_schema: BASE_SCHEMA,
             clock: Clock::new(device.clone()),
             device,
             seq: 0,
@@ -324,6 +401,8 @@ impl State {
 
 /// What a merge left to adopt and publish.
 struct Pending {
+    /// Both adoption and retirement compare records at this merge's retention boundary.
+    merged_at: u64,
     /// The state as saved on disk, parts adopted into it as they are
     /// saved here.
     state: State,
@@ -343,6 +422,8 @@ struct Pending {
     /// failed, kept once every part is adopted.
     seen: BTreeMap<String, u64>,
     failed: Failed,
+    /// Failed peer reads in this pass also count against retirement's per-device limit.
+    peer_failures: BTreeMap<String, usize>,
     /// The devices whose objects this sync read, and those to read again
     /// next time: their objects held what was declined.
     read_from: BTreeSet<String>,
@@ -376,9 +457,12 @@ impl std::fmt::Debug for Inner {
 }
 
 struct Inner {
+    max_schema: u32,
     target: Arc<dyn Target>,
     key: SyncKey,
     state_path: PathBuf,
+    legacy_path: Option<PathBuf>,
+    snippet_directory: Option<PathBuf>,
     pending: Mutex<Option<Pending>>,
     /// Wall-clock milliseconds; a test moves it.
     now: fn() -> u64,
@@ -389,19 +473,40 @@ fn target_error(error: &std::io::Error) -> SyncError {
 }
 
 impl Remote {
-    /// Syncs through `target` with `key`, keeping the base at
-    /// `state_path`.
+    /// Syncs through `target` with `key`. On first use, fork the base at
+    /// `state_path` for the independently editable v2 snippet library.
     #[must_use]
     pub fn new(target: Arc<dyn Target>, key: SyncKey, state_path: PathBuf) -> Self {
+        let directory = state_path.parent().unwrap_or(Path::new(".")).to_owned();
+        Self::with_library(target, key, state_path, directory)
+    }
+
+    pub(crate) fn with_library(
+        target: Arc<dyn Target>,
+        key: SyncKey,
+        state_path: PathBuf,
+        directory: PathBuf,
+    ) -> Self {
+        let mut dir = state_path.as_os_str().to_owned();
+        dir.push(".snippets-v2");
         Self {
             inner: Arc::new(Inner {
+                max_schema: SCHEMA,
                 target,
                 key,
-                state_path,
+                state_path: PathBuf::from(dir).join("state"),
+                legacy_path: Some(state_path),
+                snippet_directory: Some(directory),
                 pending: Mutex::new(None),
                 now: now_ms,
             }),
         }
+    }
+
+    /// Most engine tests exercise one already-selected storage generation.
+    #[cfg(test)]
+    fn at_profile(target: Arc<dyn Target>, key: SyncKey, state_path: PathBuf) -> Self {
+        Self::with_clock(target, key, state_path, now_ms)
     }
 
     #[cfg(test)]
@@ -413,9 +518,12 @@ impl Remote {
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
+                max_schema: SCHEMA,
                 target,
                 key,
                 state_path,
+                legacy_path: None,
+                snippet_directory: None,
                 pending: Mutex::new(None),
                 now,
             }),
@@ -685,12 +793,22 @@ fn merge_legacy(
     notices: &mut Vec<String>,
 ) -> Result<LegacyMerge, SyncError> {
     let mut flat = encoded.flat()?;
+    let deleted = state
+        .snippet_fork
+        .as_ref()
+        .map(|fork| fork.reconcile(&mut flat, &state.doc, staged))
+        .transpose()?
+        .unwrap_or_default();
     let stamp_base = if state.joined { &state.doc } else { theirs };
     keep_legacy_fields(&mut flat, stamp_base);
     carry_empty_host_order(&mut flat, &state.doc, staged);
-    let (merged, found, edited) = join_docs(
+    let (mut merged, found, mut edited) = join_docs(
         JoinInput {
             base: &state.doc,
+            ancestor: state
+                .snippet_fork
+                .as_ref()
+                .and_then(|fork| fork.seed.as_ref()),
             theirs,
             flat: &flat,
             staged,
@@ -701,6 +819,14 @@ fn merge_legacy(
         now,
         notices,
     );
+    for key in deleted {
+        let record = merged.records.entry(key).or_default();
+        if record.alive() {
+            record.fields.clear();
+            record.gone = Some(state.clock.tick(now));
+            edited = true;
+        }
+    }
     let (data, repairs, cut) = lists_of(&merged)?;
     notices.extend(cut);
     // Changes made by legacy list validation and repair also travel to peers.
@@ -736,6 +862,11 @@ fn short(device: &str) -> &str {
     device.get(..8).unwrap_or(device)
 }
 
+fn next_sequence(seq: u64) -> Result<u64, SyncError> {
+    seq.checked_add(1)
+        .ok_or_else(|| SyncError::Invalid("this device's object number ran out".into()))
+}
+
 fn shown(value: &Value) -> String {
     match value {
         Value::Null => "(none)".into(),
@@ -758,10 +889,55 @@ impl Inner {
     /// state was sealed, or damaged) counts as none: this device syncs
     /// again as a first sync.
     fn load(&self) -> Result<(State, bool), SyncError> {
-        match self.read_local(&self.state_path, "state")? {
-            Some(plain) => serde_json::from_slice(&plain)
-                .map(|state| (state, true))
-                .map_err(|e| SyncError::Invalid(format!("the sync state: {e}"))),
+        self.prepare_snippet_profile()?;
+        let header = self.read_local(&self.state_path, "state")?;
+        let (state, present) = self.decode_header(header.as_deref().map(Vec::as_slice))?;
+        if let (Some(directory), Some(generation)) = (
+            self.snippet_directory.as_deref(),
+            state
+                .snippet_fork
+                .as_ref()
+                .and_then(|fork| fork.generation.as_deref()),
+        ) {
+            tauminus_store::JsonSnippetStore::finish_fork(directory, generation)
+                .map_err(|error| SyncError::Target(error.to_string()))?;
+        }
+        Ok((state, present))
+    }
+
+    fn decode_header(&self, header: Option<&[u8]>) -> Result<(State, bool), SyncError> {
+        match header {
+            Some(plain) => {
+                #[derive(Deserialize)]
+                struct LocalHeader {
+                    schema: Option<u32>,
+                }
+                let invalid = |e| SyncError::Invalid(format!("the sync state: {e}"));
+                let header: LocalHeader = serde_json::from_slice(plain).map_err(invalid)?;
+                if let Some(schema) = header.schema {
+                    if schema > self.max_schema {
+                        return Err(SyncError::Newer(format!("local sync format {schema}")));
+                    }
+                    let mut saved: VersionedState<State> =
+                        serde_json::from_slice(plain).map_err(invalid)?;
+                    saved.state.local_schema = schema;
+                    // Earlier certificate builds recorded only the immediate
+                    // predecessor. Its observed watermark is an upper bound;
+                    // retirement still checks the authenticated document.
+                    if let Some(id) = &saved.state.previous_publisher {
+                        saved
+                            .state
+                            .publisher_history
+                            .entry(id.clone())
+                            .or_insert_with(|| saved.state.seen.get(id).copied());
+                    }
+                    Ok((saved.state, true))
+                } else {
+                    serde_json::from_slice(plain)
+                        .map(|state| (state, true))
+                        .map_err(invalid)
+                }
+            }
             None => Ok((State::new()?, false)),
         }
     }
@@ -823,6 +999,25 @@ impl Inner {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(SyncError::Target(format!("the sync state: {e}"))),
+        }
+    }
+
+    // A downgraded client may have already seen every remote object and rely
+    // solely on its local base. It must fail to deserialize its state before
+    // merging or publishing, including while a certificate is only staged.
+    fn save_state(&self, state: &mut State, staged: Option<&Doc>) -> Result<(), SyncError> {
+        let mut schema = wire_schema(&state.doc).max(staged.map_or(BASE_SCHEMA, wire_schema));
+        if state.staged {
+            schema = schema.max(state.local_schema);
+        }
+        state.local_schema = schema;
+        if schema == BASE_SCHEMA {
+            state.previous_publisher = None;
+        }
+        if schema > BASE_SCHEMA {
+            self.save_local(&self.state_path, "state", &VersionedState { schema, state })
+        } else {
+            self.save_local(&self.state_path, "state", state)
         }
     }
 
@@ -899,7 +1094,7 @@ impl Inner {
                     own_seq = own_seq.max(seq);
                     found = true;
                 }
-                Err(error @ SyncError::Target(_)) => return Err(error),
+                Err(error @ (SyncError::Target(_) | SyncError::Newer(_))) => return Err(error),
                 Err(_) => forged.push(name.clone()),
             }
         }
@@ -940,13 +1135,7 @@ impl Inner {
             now,
             !local.projects_unavailable && (!state.project_sync.enabled || files.base.is_none()),
         )?;
-        let mut notices = std::mem::take(&mut read.notices);
-        if lost_base {
-            notices.push(
-                "this device's sync state was incomplete; the sync target's values were kept"
-                    .into(),
-            );
-        }
+        let mut notices = read.take_notices(lost_base);
         let LegacyMerge {
             base,
             mut data,
@@ -985,6 +1174,7 @@ impl Inner {
         };
         let shown_clashes = told.iter().chain(&read.told).map(show).collect();
         let pending = Pending {
+            merged_at: now,
             state,
             base,
             projects: projects.doc,
@@ -994,6 +1184,7 @@ impl Inner {
             own,
             seen: read.seen,
             failed: read.failed,
+            peer_failures: read.failure_counts,
             read_from: read.from,
             echo_set: false,
             offered: identity_records(read.theirs),
@@ -1032,7 +1223,7 @@ impl Inner {
         if pending.own {
             pending.state.published = false;
         }
-        self.save_local(&self.state_path, "state", &pending.state)?;
+        self.save_state(&mut pending.state, Some(&pending.base))?;
         *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(pending);
         Ok(())
     }
@@ -1078,6 +1269,7 @@ impl Inner {
             list.sort_unstable_by_key(|(seq, _)| std::cmp::Reverse(*seq));
             let seen = state.seen.get(device).copied();
             let known = seen.is_some();
+            let limit = state.peer_failure_limit(device, list, now);
             let (mut failed, mut last_error) = (0, None);
             for (seq, name) in list.iter() {
                 // Read before: what it held is in the base already.
@@ -1100,7 +1292,7 @@ impl Inner {
                     untried += 1;
                     break;
                 }
-                if failed == TRIES {
+                if failed == limit {
                     break;
                 }
                 match self.read_object(device, *seq, name) {
@@ -1115,12 +1307,13 @@ impl Inner {
                         break;
                     }
                     Ok(payload) => {
-                        read.accept(payload, device, &state.device, legacy);
+                        read.accept(payload, device, state, legacy);
                         break;
                     }
                     Err(newer @ SyncError::Newer(_)) => return Err(newer),
                     // The target could not be read: tried again next time.
                     Err(error @ SyncError::Target(_)) => {
+                        failed += 1;
                         last_error = Some(error);
                         break;
                     }
@@ -1128,19 +1321,20 @@ impl Inner {
                     // device's next older one is read instead.
                     // Said the first time only.
                     Err(error) => {
-                        let entry = read.failed.entry(device.clone()).or_default();
-                        let tries = entry.get(seq).map_or(0, |(_, t)| *t);
-                        entry.insert(*seq, (now, tries.saturating_add(1)));
+                        let tries = record_failure(&mut read.failed, device, *seq, now);
                         failed += 1;
                         if !known {
                             budget -= 1;
                         }
-                        if tries > 0 {
+                        if tries > 1 {
                             continue;
                         }
                         last_error = Some(error);
                     }
                 }
+            }
+            if failed > 0 {
+                read.failure_counts.insert(device.clone(), failed);
             }
             if let Some(error) = last_error {
                 failures.push((device.clone(), failed, error));
@@ -1180,7 +1374,7 @@ impl Inner {
         };
         // The versions first: a newer format's doc may not parse here.
         let header: Header = serde_json::from_slice(&plain).map_err(invalid)?;
-        if header.schema > SCHEMA
+        if header.schema > self.max_schema
             || header.hosts_version > interchange::HOSTS_VERSION
             || header.snippets_version > interchange::SNIPPETS_VERSION
         {
@@ -1273,6 +1467,9 @@ impl Inner {
             SyncPart::Snippets => ("snippets", &["snippet:"]),
             SyncPart::Identities => ("identities", &["identity:"]),
         };
+        if part == SyncPart::Snippets {
+            pending.state.snippet_fork = None;
+        }
         let of_part = |key: &String| kinds.iter().any(|k| key.starts_with(k));
         pending.adopted.insert(name);
         let whole = pending.adopted.len() == PARTS;
@@ -1337,7 +1534,7 @@ impl Inner {
         if doc_changed || (whole && !self.doc_path().is_file()) {
             self.save_local(&self.doc_path(), "doc", &pending.state.doc)?;
         }
-        self.save_local(&self.state_path, "state", &pending.state)?;
+        self.save_state(&mut pending.state, Some(&pending.base))?;
         if whole {
             let _ = std::fs::remove_file(self.staged_path());
             if pending.projects.is_some() {
@@ -1347,12 +1544,33 @@ impl Inner {
         Ok(())
     }
 
+    fn switch_publisher(&self, state: &mut State) -> Result<(), SyncError> {
+        // A restored profile must see this as a peer, even when it is the
+        // only copy. Persist the successor before sending its first object.
+        let successor = State::new()?.device;
+        let previous = std::mem::replace(&mut state.device, successor.clone());
+        state.clock.change_device(successor);
+        // A restored copy can have published a later sequence. It belongs
+        // to the normal peer merge and must survive this handoff.
+        state.seen.insert(previous.clone(), state.seq);
+        state
+            .publisher_history
+            .insert(previous.clone(), Some(state.seq));
+        state.seq = 0;
+        state.stuck.clear();
+        state.previous_publisher = Some(previous);
+        state.published = false;
+        self.save_state(state, None)
+    }
+
     fn publish(&self) -> Result<(), SyncError> {
         let Some(Pending {
+            merged_at,
             mut state,
-            own_seq,
+            mut own_seq,
+            peer_failures,
             adopted,
-            forged,
+            mut forged,
             ..
         }) = self
             .pending
@@ -1378,7 +1596,18 @@ impl Inner {
                 .is_none_or(|due| now < due && due <= now.saturating_add(ECHO_DELAY_MS))
             && now.saturating_sub(state.written) < KEEPALIVE_MS
         {
+            // A pending echo may cover a predecessor only in the local merge.
+            // Wait until those records have reached the published successor.
+            if state.cleanup_due() && state.echo_due.is_none() {
+                self.retire_predecessors(&mut state, merged_at, &peer_failures)?;
+                self.save_state(&mut state, None)?;
+            }
             return Ok(());
+        }
+        if wire_schema(&state.doc) == CERTIFICATE_SCHEMA && state.previous_publisher.is_none() {
+            self.switch_publisher(&mut state)?;
+            own_seq = 0;
+            forged.clear();
         }
         // What the target planted goes first: it may hold the next name.
         // One that will not go (a folder it cannot empty) is stepped past.
@@ -1392,18 +1621,14 @@ impl Inner {
         }
         let forged: BTreeSet<String> = forged.into_iter().collect();
         // Past any object a sync cut short left behind.
-        let next = |seq: u64| {
-            seq.checked_add(1)
-                .ok_or_else(|| SyncError::Invalid("this device's object number ran out".into()))
-        };
-        state.seq = next(state.seq.max(own_seq))?;
+        state.seq = next_sequence(state.seq.max(own_seq))?;
         // Past numbers the target held forged ones at: another device may
         // have found one failed, and would not read it again soon.
         while {
             let name = object_name(&state.device, state.seq);
             forged.contains(&name) || state.stuck.contains(&name)
         } {
-            state.seq = next(state.seq)?;
+            state.seq = next_sequence(state.seq)?;
         }
         // Only those ahead need keeping: numbering passes the rest anyway.
         let seq = state.seq;
@@ -1427,7 +1652,7 @@ impl Inner {
                 Ok(()) => break,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && taken < 3 => {
                     taken += 1;
-                    state.seq = next(state.seq)?;
+                    state.seq = next_sequence(state.seq)?;
                 }
                 Err(e) => return Err(target_error(&e)),
             }
@@ -1446,12 +1671,116 @@ impl Inner {
             }
         }
         self.target.flush().map_err(|e| target_error(&e))?;
+        // The successor is durable, including on Git targets, before any
+        // credential snapshot under a predecessor's name can be retired.
+        self.retire_predecessors(&mut state, merged_at, &peer_failures)?;
         state.published = true;
         state.written = now;
         state.untold.clear();
         state.echo_due = None;
-        self.save_local(&self.state_path, "state", &state)
+        self.save_state(&mut state, None)
     }
+
+    fn retire_predecessors(
+        &self,
+        state: &mut State,
+        now: u64,
+        peer_failures: &BTreeMap<String, usize>,
+    ) -> Result<(), SyncError> {
+        if !state.cleanup_due() {
+            return Ok(());
+        }
+        let names = self.target.list().map_err(|e| target_error(&e))?;
+        let mut objects = others_objects(&state.device, &names);
+        let mut completed = Vec::new();
+        for (device, watermark) in &state.publisher_history {
+            let Some(through) = *watermark else { continue };
+            let mut candidates = objects.remove(device).unwrap_or_default();
+            candidates.retain(|(seq, _)| *seq <= through);
+            // The last local publication may still hold a deleted credential.
+            // Break ties in its favor, but let less-tried objects go first once
+            // it fails. A slow sync may find every backoff expired each time.
+            let failures = state.failed.get(device);
+            candidates.sort_unstable_by_key(|(seq, _)| {
+                let tries = failures
+                    .and_then(|f| f.get(seq))
+                    .map_or(0, |(_, tries)| *tries);
+                (tries, *seq != through, std::cmp::Reverse(*seq))
+            });
+            let mut failed = peer_failures.get(device).copied().unwrap_or_default();
+            let mut pending = false;
+            for (seq, name) in candidates {
+                if failed >= TRIES {
+                    pending = true;
+                    break;
+                }
+                if failed_lately(&state.failed, device, seq, now) {
+                    pending = true;
+                    continue;
+                }
+                let payload = match self.read_object(device, seq, &name) {
+                    Ok(payload) => payload,
+                    Err(error @ SyncError::Target(_)) => return Err(error),
+                    Err(_) => {
+                        record_failure(&mut state.failed, device, seq, now);
+                        failed += 1;
+                        pending = true;
+                        continue;
+                    }
+                };
+                if let Some(failures) = state.failed.get_mut(device) {
+                    failures.remove(&seq);
+                    if failures.is_empty() {
+                        state.failed.remove(device);
+                    }
+                }
+                if payload.covered_by(state, now) {
+                    self.target.remove(&name).map_err(|e| target_error(&e))?;
+                } else {
+                    pending = true;
+                }
+            }
+            if !pending {
+                completed.push(device.clone());
+            }
+        }
+        self.target.flush().map_err(|e| target_error(&e))?;
+        for device in completed {
+            state.publisher_history.insert(device, None);
+        }
+        Ok(())
+    }
+}
+
+impl Payload {
+    /// A restored profile may write under an old publisher. Even a valid
+    /// object within the watermark must contribute nothing to the successor.
+    fn covered_by(mut self, state: &State, now: u64) -> bool {
+        // Peer import ignores a snapshot that is itself past the retention
+        // horizon, even when some of its records are still marked live.
+        if now.saturating_sub(self.written) >= TOMBSTONE_MS {
+            return true;
+        }
+        self.doc.expire(now, TOMBSTONE_MS);
+        self.doc.merge(&state.doc);
+        if self.doc != state.doc {
+            return false;
+        }
+        let mut read = Read::default();
+        read.merge_projects(&self.device, self.documents);
+        if !read.notices.is_empty() {
+            return false;
+        }
+        read.projects.expire(now, TOMBSTONE_MS);
+        read.projects.merge(&state.projects);
+        read.projects == state.projects
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct VersionedState<T> {
+    schema: u32,
+    state: T,
 }
 
 /// The versions an object says it holds, read ahead of the rest.
@@ -1499,6 +1828,7 @@ fn unpack(packed: &[u8], limit: u64) -> Result<zeroize::Zeroizing<Vec<u8>>, Sync
 /// target's values, and each of this device's that lost is a clash; what
 /// only this device holds stays a change of its own. O(c log n).
 fn take_theirs(
+    ancestor: Option<&Flat>,
     theirs: &Doc,
     mine: &mut Doc,
     changed: &mut BTreeSet<(String, String)>,
@@ -1507,6 +1837,14 @@ fn take_theirs(
 ) {
     for (key, field) in std::mem::take(changed) {
         let cell = theirs.records.get(&key).and_then(|r| r.fields.get(&field));
+        // A first sync with a known snippet ancestor can distinguish a real
+        // local edit from a peer field that still holds the original value.
+        if let Some(original) = ancestor.and_then(|records| records.get(&key))
+            && cell.is_some_and(|old| original.get(&field) == Some(&old.value))
+        {
+            changed.insert((key, field));
+            continue;
+        }
         match (cell, mine.records.get_mut(&key)) {
             (Some(cell), Some(record)) => {
                 if let Some(lost) = record.fields.insert(field.clone(), cell.clone()) {
@@ -1537,12 +1875,25 @@ struct Read {
     notices: Vec<String>,
     seen: BTreeMap<String, u64>,
     failed: Failed,
+    /// Failed object reads during this merge, shared with retirement.
+    failure_counts: BTreeMap<String, usize>,
     /// The devices whose objects this sync read.
     from: BTreeSet<String>,
 }
 
 impl Read {
-    fn accept(&mut self, payload: Payload, device: &str, me: &str, legacy: bool) {
+    fn take_notices(&mut self, lost_base: bool) -> Vec<String> {
+        let mut notices = std::mem::take(&mut self.notices);
+        if lost_base {
+            notices.push(
+                "this device's sync state was incomplete; the sync target's values were kept"
+                    .into(),
+            );
+        }
+        notices
+    }
+
+    fn accept(&mut self, payload: Payload, device: &str, state: &State, legacy: bool) {
         if legacy {
             self.theirs.merge(&payload.doc);
         }
@@ -1553,7 +1904,11 @@ impl Read {
                 payload
                     .clashes
                     .into_iter()
-                    .filter(|c| c.loser == me)
+                    .filter(|c| {
+                        c.loser == state.device
+                            || state.previous_publisher.as_ref() == Some(&c.loser)
+                            || state.publisher_history.contains_key(&c.loser)
+                    })
                     .take(MAX_CLASHES),
             );
         }
@@ -1563,6 +1918,7 @@ impl Read {
 
 #[derive(Clone, Copy)]
 struct JoinInput<'a> {
+    ancestor: Option<&'a Flat>,
     base: &'a Doc,
     theirs: &'a Doc,
     flat: &'a Flat,
@@ -1583,6 +1939,7 @@ fn join_docs(
     notices: &mut Vec<String>,
 ) -> (Doc, Vec<Clash>, bool) {
     let JoinInput {
+        ancestor,
         base,
         theirs,
         flat,
@@ -1594,7 +1951,14 @@ fn join_docs(
     let (mut mine, mut changed) = stamp_with(base, staged, flat, clock, now, !first);
     let mut found = Vec::new();
     if first {
-        take_theirs(theirs, &mut mine, &mut changed, device, &mut found);
+        take_theirs(
+            ancestor,
+            theirs,
+            &mut mine,
+            &mut changed,
+            device,
+            &mut found,
+        );
     }
     // What clashes need of this device's side: the records it changed.
     // Each record once: `changed` holds it once per field. O(c + r·s).

@@ -3074,7 +3074,8 @@ async fn listening_ports_use_one_fixed_command_on_a_live_windows_lease() {
     let windows = r.hosts.install_lease(&r.web).await.unwrap();
     let request = crate::listeners::request(OsFamily::Windows);
     let wire = request.argv.join(" ");
-    r.conn.reply_with("powershell.exe", Reply::Out("n127.0.0.1:8080", 0));
+    r.conn
+        .reply_with("powershell.exe", Reply::Out("n127.0.0.1:8080", 0));
     assert_eq!(
         windows.run(&r.web, request.clone()).await.unwrap().stdout,
         b"n127.0.0.1:8080"
@@ -3163,6 +3164,26 @@ impl LoginSource for FlippingLogins {
     fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
         Box::pin(async move { self.login(host).await.map(|login| LiveKey::of(&login)) })
     }
+}
+
+#[tokio::test]
+async fn a_live_install_lease_uses_only_the_authorized_login_it_fingerprints() {
+    let r = rig();
+    let logins = Arc::new(FlippingLogins {
+        lookups: AtomicUsize::new(0),
+    });
+    let lease_hosts = SshHosts::new(logins.clone(), Arc::clone(&r.hosts.connections));
+    let current = login("web", "b.internal");
+    let link = r
+        .hosts
+        .connections
+        .acquire(&current, Arc::new(NoPrompts))
+        .await
+        .unwrap();
+    let lease = lease_hosts.install_lease(&r.web).await.unwrap();
+    assert_eq!(logins.lookups.load(Ordering::SeqCst), 1);
+    assert_eq!(lease.binding, crate::preflight::login_binding(&current));
+    assert!(Arc::ptr_eq(&lease.connection, &link));
 }
 
 #[tokio::test]

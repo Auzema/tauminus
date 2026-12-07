@@ -136,17 +136,36 @@ impl SnippetBook {
         &self,
         id: &SnippetId,
         values: &BTreeMap<String, String>,
+        expected_body: Option<&str>,
     ) -> Result<String, SnippetError> {
         let library = self.library.lock().await;
         let snippet = library
             .get(id)
             .ok_or_else(|| SnippetError::NoSuch(id.clone()))?;
+        if expected_body.is_some_and(|body| body != snippet.body()) {
+            return Err(SnippetError::Changed);
+        }
         snippet.command(values)
     }
 
     /// What to type for a host's startup snippets; see [`startup_text`].
     pub async fn startup(&self, ids: &[SnippetId]) -> (String, Vec<Skipped>) {
-        startup_text(&*self.library.lock().await, ids)
+        let legacy = if ids.iter().any(|id| !id.is_body_pinned()) {
+            self.store.legacy_library().await
+        } else {
+            Ok(None)
+        };
+        let library = self.library.lock().await;
+        startup_text_checked(&library, ids, |id, snippet| {
+            if id.is_body_pinned() {
+                return true;
+            }
+            match &legacy {
+                Ok(None) => true,
+                Ok(Some(old)) => old.get(id).is_some_and(|s| s.body() == snippet.body()),
+                Err(_) => false,
+            }
+        })
     }
 
     /// The library as it is now, without a copy, read-only. Holds its lock
@@ -170,13 +189,23 @@ impl SnippetBook {
 /// reason. A snippet deleted since, or with a placeholder that has no
 /// default, is skipped. O(Σ n).
 pub fn startup_text(library: &Library, ids: &[SnippetId]) -> (String, Vec<Skipped>) {
+    startup_text_checked(library, ids, |_, _| true)
+}
+
+fn startup_text_checked(
+    library: &Library,
+    ids: &[SnippetId],
+    approved: impl Fn(&SnippetId, &tauminus_domain::Snippet) -> bool,
+) -> (String, Vec<Skipped>) {
     let mut text = String::new();
     let mut skipped = Vec::new();
     for id in ids {
-        let result = library
-            .get(id)
-            .ok_or_else(|| SnippetError::NoSuch(id.clone()))
-            .and_then(|s| s.command(&BTreeMap::new()));
+        let result = match library.startup_snippet(id) {
+            Some(s) if approved(id, s) => s.command(&BTreeMap::new()),
+            Some(_) => Err(SnippetError::StartupChanged),
+            None if id.is_body_pinned() => Err(SnippetError::StartupChanged),
+            None => Err(SnippetError::NoSuch(id.clone())),
+        };
         match result {
             Ok(command) => text.push_str(&command),
             Err(error) => skipped.push(Skipped {
@@ -238,11 +267,16 @@ mod tests {
             .unwrap();
         let values = BTreeMap::from([("file".to_owned(), "/var/log/syslog".to_owned())]);
         assert_eq!(
-            book.command(&id("logs"), &values).await.unwrap(),
+            book.command(&id("logs"), &values, None).await.unwrap(),
             "tail -n 50 /var/log/syslog\r"
         );
+        assert!(matches!(
+            book.command(&id("logs"), &values, Some("previous body"))
+                .await,
+            Err(SnippetError::Changed)
+        ));
         assert_eq!(
-            book.command(&id("gone"), &values).await,
+            book.command(&id("gone"), &values, None).await,
             Err(SnippetError::NoSuch(id("gone")))
         );
     }

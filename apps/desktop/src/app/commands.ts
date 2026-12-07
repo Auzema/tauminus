@@ -511,7 +511,9 @@ export function registerCommands(shell: AppShell): void {
     ["new host", "connect", "ssh", "server", "remote"],
     () => shell.addHost(),
   );
-  dialog("vault.open", "Open the vault", ["keys", "passwords", "identities"], "vault");
+  add("vault.open", "Open the vault", "Host tools", ["keys", "passwords", "identities"], () =>
+    shell.openVault(),
+  );
   add("vault.lock", "Lock the vault", "Host tools", ["keys", "passwords"], () => {
     shell.vault.lock().catch((error: unknown) => console.warn("lock failed", error));
   });
@@ -529,8 +531,13 @@ export function registerCommands(shell: AppShell): void {
     () => shell.openHostTools(shell.focusedHost()?.id ?? null, false, "Tunnels"),
     () => missing(shell.forwards, "Port forwarding"),
   );
-  dialog("snippets.open", "Snippets", ["saved commands"], "snippets", () =>
-    missing(shell.snippets, "Snippets"),
+  add(
+    "snippets.open",
+    "Snippets",
+    "Host tools",
+    ["saved commands"],
+    () => shell.openHostTools(shell.focusedHost()?.id ?? null, false, "Terminal tools"),
+    () => missing(shell.snippets, "Snippets"),
   );
   dialog("serial.open", "Open a serial port", ["com", "tty"], "serial", () =>
     missing(shell.serial, "Serial"),

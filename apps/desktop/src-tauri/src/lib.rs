@@ -16,6 +16,7 @@ mod forwards;
 mod fs;
 mod git;
 mod history;
+mod hook_entries;
 mod host_links;
 mod host_opens;
 mod hosts;
@@ -130,6 +131,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         hosts::host_save,
         hosts::host_edit_forward,
         hosts::host_set_favourite,
+        hosts::host_set_startup_snippet,
         hosts::host_test,
         hosts::host_login,
         hosts::host_duplicate,
@@ -160,6 +162,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         projects::project_check_path,
         projects::project_connect,
         agents::agent_capabilities,
+        hook_entries::agent_hook_entries,
+        hook_entries::agent_hook_remove,
         agents::agent_start,
         agents::plain::agent_open_plain,
         agents::agent_list,
@@ -268,9 +272,11 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         vault::vault_change_password,
         vault::vault_set_keychain,
         vault::vault_set_presence,
+        vault::known_hosts_list,
+        vault::known_host_remove,
         vault::identities_list,
         vault::identity_save,
-        vault::identity_delete,
+        vault::identity_delete::<tauri::Wry>,
         ssh::identity_install,
         history::history_record,
         history::history_recent_commands,
@@ -373,8 +379,10 @@ fn manage_hosts<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::
 /// The snippet and highlight libraries, each kept as it is and reported
 /// when its file cannot be read.
 fn manage_libraries<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::Path) {
-    let store = Arc::new(JsonSnippetStore::new(config_dir.join("snippets.json")));
-    let library = tauri::async_runtime::block_on(SnippetBook::open(store));
+    let library = tauri::async_runtime::block_on(async {
+        let store = JsonSnippetStore::for_config(config_dir).await?;
+        SnippetBook::open(Arc::new(store)).await
+    });
     app.manage(match library {
         Ok(book) => snippets::Snippets::Ready(Arc::new(book)),
         Err(e) => {
@@ -557,6 +565,7 @@ fn manage_projects<R: tauri::Runtime>(
             app.manage(projects::ProjectLogins(None));
             app.manage(preflight::PreflightState(None, None));
             app.manage(runtime_install::InstallState(None));
+            app.manage(hook_entries::Hooks(None));
             app.manage(inventory::InventoryState {
                 inventory: None,
                 assignments: None,
@@ -625,6 +634,15 @@ fn manage_projects<R: tauri::Runtime>(
             Arc::clone(app.state::<Arc<tauminus_app::ProjectFiles>>().inner()),
         ),
     ))));
+    app.manage(hook_entries::Hooks(Some(
+        tauminus_agents::config_entry::ConfigEntries::new(
+            Arc::new(runtime_install::Leases {
+                saved: Arc::clone(&saved),
+                local: Arc::clone(&access.local) as Arc<dyn tauminus_app::ports::HostExec>,
+            }),
+            config_dir.join("agent-hook-receipts"),
+        ),
+    )));
     manage_host_discovery(app, &access, &saved, &store, &hosts);
     let opened = tauri::async_runtime::block_on(tauminus_app::Projects::open(
         store,
@@ -909,6 +927,7 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     // OpenSSH files are read but never written.
     let remember_in = config_dir.join("known_hosts");
     let store = HostKeyStore::new(HostKeyStore::openssh_files(home.as_deref()), remember_in);
+    app.manage(store.clone());
     let connector = RusshConnector::new(store, home.clone(), AgentSource::Environment);
     #[cfg(not(windows))]
     let connector = connector.with_security_key(Arc::new(tauminus_fido::HidSecurityKey::default()));

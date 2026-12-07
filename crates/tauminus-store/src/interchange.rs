@@ -167,6 +167,27 @@ mod tests {
         assert_eq!(snippets_from_json(&bytes).unwrap(), library);
     }
 
+    #[test]
+    fn an_old_snippet_library_keeps_version_one_until_a_description_is_written() {
+        let old = br#"{"version":1,"snippets":[{"id":"s","name":"Status","body":"pwd"}]}"#;
+        let mut library = snippets_from_json(old).unwrap();
+        let id = SnippetId::parse("s").unwrap();
+        let prior = library.get(&id).unwrap().clone();
+        assert_eq!(prior.description(), "");
+        assert_eq!(hosts_version(&snippets_to_json(&library).unwrap()), Some(1));
+        library
+            .put(prior.with_description("Working directory".into()).unwrap())
+            .unwrap();
+        let upgraded = snippets_to_json(&library).unwrap();
+        assert_eq!(hosts_version(&upgraded), Some(2));
+        let read = snippets_from_json(&upgraded).unwrap();
+        assert_eq!(read.get(&id).unwrap().description(), "Working directory");
+        assert_eq!(
+            read.get(&id).unwrap().command(&Default::default()).unwrap(),
+            "pwd\r"
+        );
+    }
+
     /// Each device numbers its own policies: the wire carries no revision,
     /// and a list read from it has every host at the first.
     #[test]

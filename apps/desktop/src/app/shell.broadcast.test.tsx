@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
-import { paneIds, paneRects } from "@/features/workspace/layout.ts";
+import { paneIds } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -494,43 +494,25 @@ describe("AppShell broadcast", () => {
     expect(typed).toHaveBeenCalledExactlyOnceWith("w");
   });
 
-  it("runs a snippet on selected hosts without enabling broadcast for later keys", async () => {
-    const hosts = fakeHosts();
-    for (let i = 0; i < 5; i += 1) {
-      // oxlint-disable-next-line no-await-in-loop -- each save returns the list so far
-      await hosts.saveHost({ label: `web${i}`, address: "prompt.test" });
-    }
-    const made = shell(hosts);
-    await made.hosts.load();
-    await made.snippets!.save({
-      id: null,
-      name: "up",
-      folder: null,
-      body: "uptime",
-    });
-    const ids = made.hosts.getSnapshot().view.hosts.map((h) => h.id);
-    await made.runSnippet("snippet-1", {}, ids);
-    const tab = made.workspace.activeTab!;
-    const panes = paneIds(tab.root);
-    expect(panes).toHaveLength(5);
-    expect(made.broadcast.getSnapshot().size).toBe(0);
-    // Three columns, two rows: no pane under a sixth of the tab.
-    const rects = [...paneRects(tab.root).values()];
-    for (const rect of rects) expect(rect.width * rect.height).toBeGreaterThan(1 / 6 - 1e-9);
-  });
-
-  it("names the hosts a full grid leaves out, with the reason", async () => {
-    const hosts = fakeHosts();
-    for (let i = 0; i < 17; i += 1) {
-      // oxlint-disable-next-line no-await-in-loop -- each save returns the list so far
-      await hosts.saveHost({ label: `web${String(i).padStart(2, "0")}`, address: "prompt.test" });
-    }
-    const made = shell(hosts);
-    await made.hosts.load();
-    await made.snippets!.save({ id: null, name: "up", folder: null, body: "uptime" });
-    const ids = made.hosts.getSnapshot().view.hosts.map((h) => h.id);
-    await made.runSnippet("snippet-1", {}, ids);
-    expect(paneIds(made.workspace.activeTab!.root)).toHaveLength(16);
-    expect(made.hosts.getSnapshot().notice).toBe("Not run on web16 (A tab holds at most 16 panes)");
+  it("a snippet sent to an open pane leaves broadcast off and the workspace intact", async () => {
+    const app = shell(fakeHosts());
+    app.workspace.newTab(HOME_TERMINAL);
+    app.workspace.split("row");
+    await show(app);
+    const targets = app.snippetTargets();
+    await vi.waitFor(() =>
+      expect(app.snippetTargets().every((target) => target.session !== undefined)).toBe(true),
+    );
+    const selected = app.snippetTargets()[0]!;
+    await app.sendSnippet(
+      selected,
+      "uptime\r",
+      false,
+      async () => true,
+      () => {},
+      () => true,
+    );
+    expect(app.snippetTargets().map((t) => t.pane)).toEqual(targets.map((t) => t.pane));
+    expect(app.broadcast.getSnapshot().size).toBe(0);
   });
 });

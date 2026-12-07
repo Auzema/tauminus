@@ -18,6 +18,8 @@ use crate::s3::{S3, S3Config};
 use crate::seal::{Kdf, SyncKey};
 use crate::target::{Folder, Target};
 
+/// Each library generation has its own Git checkout. Its pending changes
+/// and a previous process's refresh therefore cannot share a worktree.
 /// Keeps the target last opened: a git remote remembers the tip it
 /// refused, and its clone, from one sync to the next.
 pub struct Connector {
@@ -87,9 +89,9 @@ impl Connector {
                 })
                 .map_err(|e| target_error(&e))?,
             ),
-            SyncTarget::Git(url) => {
-                Arc::new(Git::new(url, self.dir.join("git")).map_err(|e| target_error(&e))?)
-            }
+            SyncTarget::Git(url) => Arc::new(
+                Git::new(url, self.dir.join("git-snippets-v2")).map_err(|e| target_error(&e))?,
+            ),
         };
         *open = Some((spec.clone(), Arc::clone(&target)));
         Ok(target)
@@ -147,10 +149,14 @@ impl SyncConnector for Connector {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&self.dir).map_err(|e| target_error(&e))?;
-        Ok(Arc::new(Remote::new(
+        Ok(Arc::new(Remote::with_library(
             self.target(target)?,
             SyncKey::from_bytes(**key),
             self.dir.join("state"),
+            self.dir
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .to_owned(),
         )))
     }
 

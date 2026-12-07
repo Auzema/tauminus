@@ -838,7 +838,7 @@ export function toInput(form: HostForm, opened?: SavedForm): HostInput {
   const changed = (...fields: (keyof HostForm)[]) => !was || fields.some((f) => form[f] !== was[f]);
   if (changed("user")) settings.user = form.user.trim() || null;
   if (changed("port")) settings.port = form.port.trim() === "" ? null : Number(form.port.trim());
-  if (authWritten(form, opened)) Object.assign(settings, authSettings(form));
+  if (authWritten(form, opened)) Object.assign(settings, authSettings(form, saved));
   if (importedCommand(saved) === undefined && changed("jump")) {
     Object.assign(settings, routeSettings(form, saved));
   }
@@ -863,7 +863,7 @@ export function toInput(form: HostForm, opened?: SavedForm): HostInput {
   };
 }
 
-function authSettings(form: HostForm): SettingsSpec {
+export function authSettings(form: HostForm, host?: HostView): SettingsSpec {
   const none = { identity: null, identityFiles: null, identitiesOnly: null };
   if (form.auth === "agent") return { ...none, methods: ["agent"] };
   // A vault identity's password, or one asked when connecting.
@@ -871,7 +871,12 @@ function authSettings(form: HostForm): SettingsSpec {
     const identity = form.identity === "" || form.identity === KEY_FILE ? null : form.identity;
     return { ...none, identity, methods: ["password", "keyboardInteractive"] };
   }
-  // Only the chosen key: no agent key or default key file in its place.
+  // A vault security key may need the host's agent to sign with the exact
+  // selected key. IdentitiesOnly and an empty file list exclude discovery.
+  const allowed = host?.settings.methods ?? host?.target?.methods;
+  const agentSigner =
+    form.auth === "fido2" && form.identity !== KEY_FILE && (allowed?.includes("agent") ?? true);
+  // Only the chosen key: no unrelated agent key or default key file in its place.
   // A vault key needs `publicKey` to be offered at all; under
   // IdentitiesOnly with no file listed, it is the only key tried.
   // Keyboard-interactive stays for a second factor after the key.
@@ -879,7 +884,9 @@ function authSettings(form: HostForm): SettingsSpec {
     identity: form.identity === KEY_FILE ? null : form.identity,
     identityFiles: form.identity === KEY_FILE ? [form.keyFile.trim()] : [],
     identitiesOnly: true,
-    methods: ["publicKey", "keyboardInteractive"],
+    methods: agentSigner
+      ? ["publicKey", "agent", "keyboardInteractive"]
+      : ["publicKey", "keyboardInteractive"],
   };
 }
 

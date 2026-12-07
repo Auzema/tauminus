@@ -31,6 +31,19 @@ pub trait KeyStore: Send + Sync + 'static {
 }
 
 const IDENTITY_PREFIX: &str = "identity-";
+const CERT_PREFIX: &str = "cert-";
+
+#[derive(Deserialize, Serialize)]
+struct CertificateRecord {
+    public_key: Option<String>,
+    private_key_digest: Option<[u8; 32]>,
+    certificate: String,
+}
+
+fn key_digest(key: Option<&String>) -> Option<[u8; 32]> {
+    use sha2::{Digest as _, Sha256};
+    key.map(|pem| Sha256::digest(pem.as_bytes()).into())
+}
 
 /// Identities as stored inside a record. Secrets are wiped when dropped.
 #[derive(Serialize, Deserialize)]
@@ -47,6 +60,8 @@ struct IdentityRecord {
     passphrase: Option<Zeroizing<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     public_key: Option<String>,
+    #[serde(default, skip_serializing)]
+    certificate: Option<String>,
     /// This device shares it through sync.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     sync: bool,
@@ -180,14 +195,16 @@ impl FileVaultBackend {
         self
     }
 
-    fn wrap(&self, vault: OpenVault) -> Box<dyn OpenPort> {
-        Box::new(Opened {
+    fn wrap(&self, vault: OpenVault) -> Result<Box<dyn OpenPort>, VaultError> {
+        let mut opened = Opened {
             vault,
             file: self.file.clone(),
             kdf: self.kdf,
             keys: Arc::clone(&self.keys),
             pending: None,
-        })
+        };
+        opened.migrate_inline_certificates()?;
+        Ok(Box::new(opened))
     }
 }
 
@@ -219,7 +236,7 @@ impl VaultBackend for FileVaultBackend {
             .file
             .create(password.as_bytes(), self.kdf)
             .map_err(port_error)?;
-        Ok(self.wrap(vault))
+        self.wrap(vault)
     }
 
     fn unlock(&self, password: &Secret) -> Result<Box<dyn OpenPort>, VaultError> {
@@ -227,7 +244,7 @@ impl VaultBackend for FileVaultBackend {
             .file
             .open_with_password(password.as_bytes())
             .map_err(port_error)?;
-        Ok(self.wrap(vault))
+        self.wrap(vault)
     }
 
     fn unlock_with_keychain(&self, presence: bool) -> Result<Box<dyn OpenPort>, VaultError> {
@@ -253,7 +270,7 @@ impl VaultBackend for FileVaultBackend {
                 ),
                 other => port_error(other),
             })?;
-        Ok(self.wrap(vault))
+        self.wrap(vault)
     }
 
     fn keychain(&self) -> KeychainState {
@@ -310,6 +327,31 @@ enum Pending {
 }
 
 impl Opened {
+    // Earlier preview builds embedded the certificate in the identity. Rewrite
+    // only those records and commit them together with their encrypted sidecars.
+    fn migrate_inline_certificates(&mut self) -> Result<(), VaultError> {
+        #[derive(Deserialize)]
+        struct Probe {
+            certificate: Option<serde::de::IgnoredAny>,
+        }
+        let ids: Vec<_> = self
+            .vault
+            .ids()
+            .filter_map(|key| {
+                let id = key.strip_prefix(IDENTITY_PREFIX)?;
+                let probe = serde_json::from_slice::<Probe>(self.vault.get(key)?).ok()?;
+                probe.certificate.map(|_| id.to_owned())
+            })
+            .collect();
+        if !ids.is_empty() {
+            for id in ids {
+                let item = self.decode(&id)?;
+                self.put_identity(&item)?;
+            }
+            self.vault.save(&self.file).map_err(port_error)?;
+        }
+        Ok(())
+    }
     /// The identity record `id`, which must exist.
     fn decode(&self, id: &str) -> Result<Identity, VaultError> {
         let bytes = self
@@ -318,6 +360,16 @@ impl Opened {
             .unwrap_or_default();
         let record: IdentityRecord = serde_json::from_slice(bytes)
             .map_err(|e| VaultError::Corrupt(format!("identity {id}: {e}")))?;
+        let certificate = match self.vault.get(&format!("{CERT_PREFIX}{id}")) {
+            Some(bytes) => {
+                let saved: CertificateRecord = serde_json::from_slice(bytes)
+                    .map_err(|e| VaultError::Corrupt(format!("identity certificate {id}: {e}")))?;
+                (saved.public_key == record.public_key
+                    && saved.private_key_digest == key_digest(record.private_key.as_deref()))
+                .then_some(saved.certificate)
+            }
+            None => record.certificate,
+        };
         Ok(Identity {
             id: id.to_owned(),
             name: record.name,
@@ -326,6 +378,7 @@ impl Opened {
             private_key: record.private_key,
             passphrase: record.passphrase,
             public_key: record.public_key,
+            certificate,
             sync: record.sync,
             references: record.references.into(),
         })
@@ -363,16 +416,32 @@ impl OpenPort for Opened {
             private_key: identity.private_key.clone(),
             passphrase: identity.passphrase.clone(),
             public_key: identity.public_key.clone(),
+            certificate: None,
             sync: identity.sync,
             references: RefsRecord::from(&identity.references),
         };
         let bytes = serde_json::to_vec(&record).map_err(|e| VaultError::Io(e.to_string()))?;
+        let certificate = identity
+            .certificate
+            .as_ref()
+            .map(|cert| {
+                serde_json::to_vec(&CertificateRecord {
+                    public_key: identity.public_key.clone(),
+                    private_key_digest: key_digest(identity.private_key.as_deref()),
+                    certificate: cert.clone(),
+                })
+            })
+            .transpose()
+            .map_err(|e| VaultError::Io(e.to_string()))?;
+        let identity_id = format!("{IDENTITY_PREFIX}{}", identity.id);
+        let cert_id = format!("{CERT_PREFIX}{}", identity.id);
         self.vault
-            .put(&format!("{IDENTITY_PREFIX}{}", identity.id), bytes)
+            .put_with_optional_record(&identity_id, bytes, &cert_id, certificate)
             .map_err(port_error)
     }
 
     fn remove_identity(&mut self, id: &str) -> bool {
+        self.vault.remove(&format!("{CERT_PREFIX}{id}"));
         self.vault.remove(&format!("{IDENTITY_PREFIX}{id}"))
     }
 

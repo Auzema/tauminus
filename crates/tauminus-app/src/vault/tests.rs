@@ -243,7 +243,7 @@ async fn a_locked_vault_gives_nothing_out() {
     );
     assert_eq!(
         vault.unlock(secret("correct horse!")).await,
-        Err(VaultError::WrongKey)
+        Err(VaultError::WrongPasswordAttempts(2))
     );
     vault.unlock(secret("correct horse")).await.unwrap();
     assert_eq!(vault.identities().await.unwrap().len(), 1);
@@ -277,6 +277,7 @@ async fn secrets_are_write_only_and_kept_unless_replaced() {
     assert_eq!(
         summary,
         &IdentitySummary {
+            certificate: None,
             id: id.clone(),
             name: "Deploy".into(),
             user: Some("deploy".into()),
@@ -1158,4 +1159,27 @@ async fn a_key_moved_to_a_password_manager_drops_the_old_public_half() {
         summary.public_key, None,
         "the old key's public half is gone"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn third_wrong_password_pauses_unlocks_until_five_minutes_pass() {
+    let (_, vault) = vault();
+    vault.create(secret("correct horse")).await.unwrap();
+    vault.lock().await;
+    for remaining in [2, 1] {
+        assert_eq!(
+            vault.unlock(secret("wrong horse")).await,
+            Err(VaultError::WrongPasswordAttempts(remaining))
+        );
+    }
+    assert_eq!(
+        vault.unlock(secret("wrong horse")).await,
+        Err(VaultError::PasswordCooldown)
+    );
+    assert_eq!(
+        vault.unlock(secret("correct horse")).await,
+        Err(VaultError::PasswordCooldown)
+    );
+    tokio::time::advance(Duration::from_mins(5)).await;
+    vault.unlock(secret("correct horse")).await.unwrap();
 }

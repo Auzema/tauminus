@@ -52,9 +52,6 @@ const DEFAULT_KEYS: &[&str] = &[
     "id_ed25519_sk",
     "id_ecdsa_sk",
 ];
-/// Named among what was tried when a FIDO2 key was passed over and
-/// nothing else signed in: the user then knows what is missing.
-const SKIPPED_FIDO: &str = "a FIDO2 key, which only ssh-agent signs with";
 /// How long a security key may take to sign when no touch is asked: a
 /// silent assertion takes well under a second.
 const NO_TOUCH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -88,10 +85,6 @@ pub(crate) struct Authenticator<'a> {
     /// The stored password was the last answer the server got, so a
     /// failure now is about it, not a later factor.
     pub(crate) stored_last: bool,
-    /// A FIDO2 key was passed over: only an agent signs with it.
-    pub(crate) skipped_fido: bool,
-    /// Why the security key last did not sign, named among what was tried.
-    pub(crate) fido_failed: Vec<&'static str>,
 }
 
 /// The identity's password once read for one sign-in, and why a password
@@ -190,11 +183,7 @@ impl Authenticator<'_> {
         let mut tried: Vec<String> = Vec::new();
         // The identity's key goes before any agent key: servers stop after
         // MaxAuthTries (6) keys, and an agent may hold more than that.
-        match self.identity_key(&user, &mut server).await? {
-            Outcome::Done => return Ok(()),
-            Outcome::Tried => tried.push(method_name(AuthMethod::PublicKey).to_owned()),
-            Outcome::Skipped => {}
-        }
+        let mut identity_pending = true;
         // The identity's password answers the first password prompt, from
         // either method, once.
         // Unless a server already turned it down: then the user is asked,
@@ -205,12 +194,27 @@ impl Authenticator<'_> {
         // manager holds, at the first method that would send it, after a
         // partial success as much as before one.
         let mut stored = None;
-        if self.credentials.password.is_some() {
-            self.take_password(&user, &mut stored).await;
-        }
         for _ in 0..MAX_PASSES {
             server.partial = false;
-            for method in self.options.methods.clone() {
+            let mut methods = self.options.methods.clone().into_iter();
+            loop {
+                // A rejection may advertise keys for the first time, even when
+                // the last configured method ran without partial success.
+                if identity_pending && server.permits(MethodKind::PublicKey) {
+                    identity_pending = false;
+                    match self.identity_key(&user, &mut server).await? {
+                        Outcome::Done => return Ok(()),
+                        Outcome::Tried => tried.push(method_name(AuthMethod::PublicKey).to_owned()),
+                        Outcome::Skipped => {}
+                    }
+                    if server.partial {
+                        break;
+                    }
+                }
+                if self.credentials.password.is_some() && !self.read.taken {
+                    self.take_password(&user, &mut stored).await;
+                }
+                let Some(method) = methods.next() else { break };
                 if !server.permits(kind(method)) {
                     continue;
                 }
@@ -223,7 +227,7 @@ impl Authenticator<'_> {
                 }
                 let outcome = match method {
                     AuthMethod::Agent => self.agent(&user, &mut server).await?,
-                    AuthMethod::PublicKey => self.key_files(&user, &mut server).await?,
+                    AuthMethod::PublicKey => self.key_files(&user, &mut server, &mut tried).await?,
                     AuthMethod::KeyboardInteractive => {
                         self.keyboard_interactive(&user, &mut server, &mut stored)
                             .await?
@@ -250,12 +254,6 @@ impl Authenticator<'_> {
                 break;
             }
         }
-        if self.skipped_fido {
-            tried.push(SKIPPED_FIDO.to_owned());
-        }
-        for reason in &self.fido_failed {
-            tried.push((*reason).to_owned());
-        }
         if let Some(error) = self.read.failed.take() {
             return Err(error.into());
         }
@@ -263,15 +261,6 @@ impl Authenticator<'_> {
             endpoint: self.endpoint.to_string(),
             tried,
         })
-    }
-
-    /// Records why a security key did not sign, once per reason.
-    fn note_fido(&mut self, reason: Option<&'static str>) {
-        if let Some(reason) = reason
-            && !self.fido_failed.contains(&reason)
-        {
-            self.fido_failed.push(reason);
-        }
     }
 
     async fn agent(&mut self, user: &str, server: &mut Server) -> Result<Outcome, ConnectError> {
@@ -316,6 +305,9 @@ impl Authenticator<'_> {
                         .await
                 }
                 AgentIdentity::Certificate { certificate, .. } => {
+                    if self.check_certificate_time(&certificate).is_err() {
+                        continue;
+                    }
                     self.handle
                         .authenticate_certificate_with(user, certificate, hash, &mut signer)
                         .await
@@ -333,6 +325,7 @@ impl Authenticator<'_> {
         &mut self,
         user: &str,
         server: &mut Server,
+        tried: &mut Vec<String>,
     ) -> Result<Outcome, ConnectError> {
         let mut outcome = Outcome::Skipped;
         for path in self.candidate_keys() {
@@ -354,8 +347,9 @@ impl Authenticator<'_> {
                 continue;
             };
             if needs_security_key(&public) && self.security_key.is_none() {
-                debug!(path = %path.display(), "skipping a FIDO2 key: only an agent signs with it");
-                self.skipped_fido = true;
+                tried.push(
+                    "a FIDO2 key, which needs its security key or a matching agent signer".into(),
+                );
                 continue;
             }
             let mut signer = KeyFileSigner {
@@ -372,13 +366,19 @@ impl Authenticator<'_> {
                 // Compare key material only: a comment does not make a different key.
                 && certificate.public_key() == public.key_data()
             {
+                if self.check_certificate_time(&certificate).is_err() {
+                    continue;
+                }
                 let result = self
                     .handle
                     .authenticate_certificate_with(user, certificate, hash, &mut signer)
                     .await
                     .map_err(SignError::into_connect_error)?;
                 outcome = Outcome::Tried;
-                self.note_fido(signer.fido_failed);
+                if let Some(reason) = signer.fido_failed {
+                    tried.push(reason.to_owned());
+                    continue;
+                }
                 if server.settle(result) {
                     return Ok(Outcome::Done);
                 }
@@ -392,7 +392,10 @@ impl Authenticator<'_> {
                 .await
                 .map_err(SignError::into_connect_error)?;
             outcome = Outcome::Tried;
-            self.note_fido(signer.fido_failed);
+            if let Some(reason) = signer.fido_failed {
+                tried.push(reason.to_owned());
+                continue;
+            }
             if server.settle(result) {
                 return Ok(Outcome::Done);
             }
@@ -552,6 +555,46 @@ impl Authenticator<'_> {
         }
     }
 
+    fn credential_needed(&self, reason: &str) -> ConnectError {
+        ConnectError::AuthFailed {
+            endpoint: self.endpoint.to_string(),
+            tried: vec![reason.to_owned()],
+        }
+    }
+
+    fn check_certificate_time(&self, cert: &Certificate) -> Result<(), ConnectError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| self.credential_needed("Check the system clock"))?
+            .as_secs();
+        if now < cert.valid_after() || now >= cert.valid_before() {
+            return Err(self.credential_needed(
+                "This user certificate is outside its validity period. Renew it and retry.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn identity_certificate(&self, key: &PrivateKey) -> Result<Option<Certificate>, ConnectError> {
+        let certificate = self
+            .credentials
+            .certificate
+            .as_deref()
+            .map(|line| {
+                Certificate::from_openssh(line).map_err(|_| {
+                    self.credential_needed("Import a valid user certificate for this identity")
+                })
+            })
+            .transpose()?;
+        if let Some(cert) = &certificate {
+            if cert.public_key() != key.public_key().key_data() {
+                return Err(self.credential_needed("Import a certificate matching this identity"));
+            }
+            self.check_certificate_time(cert)?;
+        }
+        Ok(certificate)
+    }
+
     /// The vault identity's key, decoded with its stored passphrase.
     async fn identity_key(
         &mut self,
@@ -567,11 +610,19 @@ impl Authenticator<'_> {
             .methods
             .iter()
             .any(|m| matches!(m, AuthMethod::PublicKey | AuthMethod::Agent));
+        if self.credentials.certificate.is_some() && !keys_allowed {
+            return Err(
+                self.credential_needed("Enable certificate authentication for this identity")
+            );
+        }
         if !keys_allowed || !server.permits(MethodKind::PublicKey) || server.partial {
             return Ok(Outcome::Skipped);
         }
         let Some(pem) = self.secret(SecretSlot::PrivateKey).await else {
-            return Ok(Outcome::Skipped);
+            return Err(self.read.failed.take().map_or_else(
+                || self.credential_needed("Supply the private key for this identity"),
+                Into::into,
+            ));
         };
         // A passphrase a password manager holds is read only for a key that
         // asks for one.
@@ -588,30 +639,31 @@ impl Authenticator<'_> {
             Ok(key) => Arc::new(key),
             Err(error) => {
                 debug!(%error, "the identity's key does not decode");
-                return Ok(Outcome::Skipped);
+                return Err(self.read.failed.take().map_or_else(
+                    || self.credential_needed("Unlock the private key for this identity"),
+                    Into::into,
+                ));
             }
         };
+        let certificate = self.identity_certificate(&key)?;
         if needs_security_key(key.public_key()) {
-            let Some(security_key) = self.security_key else {
-                debug!("skipping the identity's FIDO2 key: only an agent signs with it");
-                self.skipped_fido = true;
-                return Ok(Outcome::Skipped);
-            };
-            let mut signer = SecurityKeySigner {
-                security_key,
-                key: &key,
-                prompter: self.prompter,
-                shown: "the identity's key",
-                failed: None,
-            };
+            return self
+                .identity_security_key(user, server, &key, certificate)
+                .await;
+        }
+        if let Some(cert) = certificate {
             let result = self
                 .handle
-                .authenticate_publickey_with(user, key.public_key().clone(), None, &mut signer)
+                .authenticate_openssh_cert(user, key, cert)
                 .await
-                .map_err(SignError::into_connect_error)?;
-            self.note_fido(signer.failed);
+                .map_err(protocol)?;
             if server.settle(result) {
                 return Ok(Outcome::Done);
+            }
+            if !server.partial {
+                return Err(
+                    self.credential_needed("Check the certificate for this identity and retry")
+                );
             }
             return Ok(Outcome::Tried);
         }
@@ -625,6 +677,104 @@ impl Authenticator<'_> {
             return Ok(Outcome::Done);
         }
         Ok(Outcome::Tried)
+    }
+
+    /// Ask the configured agent to sign with this exact security key. The
+    /// agent can hold unrelated identities, none of which is offered here.
+    async fn security_key_agent(
+        &mut self,
+        user: &str,
+        server: &mut Server,
+        key: &PublicKey,
+        certificate: Option<Certificate>,
+    ) -> Result<Outcome, ConnectError> {
+        let missing = "Connect the security key (FIDO2) or enable its matching agent signer";
+        if !self.options.methods.contains(&AuthMethod::Agent) {
+            return Err(self.credential_needed(missing));
+        }
+        if let Some(cert) = &certificate {
+            self.check_certificate_time(cert)?;
+        }
+        let mut agent = connect_agent(self.agent)
+            .await
+            .ok_or_else(|| self.credential_needed(missing))?;
+        let keys = agent
+            .request_identities()
+            .await
+            .map_err(|_| self.credential_needed(missing))?;
+        if !keys.iter().any(|held| match held {
+            AgentIdentity::PublicKey { key: public, .. } => public.key_data() == key.key_data(),
+            AgentIdentity::Certificate { certificate, .. } => {
+                certificate.public_key() == key.key_data()
+            }
+        }) {
+            return Err(self.credential_needed(missing));
+        }
+        let mut signer = AgentSigner(agent);
+        let result = match certificate {
+            Some(cert) => {
+                self.handle
+                    .authenticate_certificate_with(user, cert, None, &mut signer)
+                    .await
+            }
+            None => {
+                self.handle
+                    .authenticate_publickey_with(user, key.clone(), None, &mut signer)
+                    .await
+            }
+        }
+        .map_err(SignError::into_connect_error)?;
+        if server.settle(result) {
+            return Ok(Outcome::Done);
+        }
+        if server.partial {
+            return Ok(Outcome::Tried);
+        }
+        Err(self.credential_needed(missing))
+    }
+
+    async fn identity_security_key(
+        &mut self,
+        user: &str,
+        server: &mut Server,
+        key: &PrivateKey,
+        certificate: Option<Certificate>,
+    ) -> Result<Outcome, ConnectError> {
+        let Some(security_key) = self.security_key else {
+            return self
+                .security_key_agent(user, server, key.public_key(), certificate)
+                .await;
+        };
+        let mut signer = SecurityKeySigner {
+            security_key,
+            key,
+            prompter: self.prompter,
+            shown: "the identity's key",
+            failed: None,
+        };
+        let result = match certificate {
+            Some(cert) => {
+                self.handle
+                    .authenticate_certificate_with(user, cert, None, &mut signer)
+                    .await
+            }
+            None => {
+                self.handle
+                    .authenticate_publickey_with(user, key.public_key().clone(), None, &mut signer)
+                    .await
+            }
+        }
+        .map_err(SignError::into_connect_error)?;
+        if let Some(reason) = signer.failed {
+            return Err(self.credential_needed(reason));
+        }
+        if server.settle(result) {
+            return Ok(Outcome::Done);
+        }
+        if server.partial {
+            return Ok(Outcome::Tried);
+        }
+        Err(self.credential_needed("Check the selected security key and retry"))
     }
 
     async fn password(
@@ -1025,10 +1175,11 @@ impl SecurityKeySigner<'_> {
             };
             result
         };
-        result.inspect_err(|error| {
+        self.failed = result.as_ref().err().map(|error| {
             debug!(%error, "the security key did not sign");
-            self.failed = Some(security_key_failure(error));
-        })
+            security_key_failure(error)
+        });
+        result
     }
 }
 

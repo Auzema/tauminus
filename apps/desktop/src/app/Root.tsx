@@ -515,10 +515,12 @@ export function Root({
       {hostTools && (
         <HostToolsDialog
           shell={shell}
+          key={hostTools.section ?? "Hosts"}
           initialHost={hostTools.host}
           initialEdit={hostTools.edit}
           initialGroup={hostTools.group}
           initialSection={hostTools.section}
+          initialSnippet={hostTools.snippet}
           tunnelProject={hostTools.tunnelProject}
           onClose={() => shell.closeHostTools()}
         />
@@ -620,7 +622,7 @@ function HostSidebar({ shell }: { shell: AppShell }) {
         dismiss();
       }}
       onDone={dismiss}
-      onOpenVault={() => shell.legacy.open("vault")}
+      onOpenVault={() => shell.openVault()}
       {...(shell.sync ? { onOpenSync: () => shell.legacy.open("sync") } : {})}
       {...(shell.files ? { onFiles: (host: HostView) => shell.openFiles(host) } : {})}
       identities={vault.identities}

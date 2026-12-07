@@ -35,6 +35,12 @@ function failure(code: ErrorCode, message: string): SessionCommandError {
 }
 
 export class FakeAgents implements AgentsClient {
+  hookEntries(): ReturnType<AgentsClient["hookEntries"]> {
+    return Promise.resolve([]);
+  }
+  removeHook(): Promise<void> {
+    return Promise.reject(new Error("No such hook entry"));
+  }
   readonly #createSession: typeof createFakeAgentSession | undefined;
   constructor(createSession?: typeof createFakeAgentSession) {
     this.#createSession = createSession;

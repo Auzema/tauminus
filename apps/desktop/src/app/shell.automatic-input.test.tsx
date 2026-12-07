@@ -1,20 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { connectedLink, reconnectingLink } from "@/features/hosts/test-support.ts";
+import { connectedLink, reconnectingLink, unreachableLink } from "@/features/hosts/test-support.ts";
+import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { afterEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
+import { SnippetsPage } from "@/features/snippets/SnippetsPage.tsx";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
+import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { fakeTriggers } from "@/ipc/fake-triggers.ts";
 import type { HostLinkClient, LinkView, SessionClient } from "@/ipc/index.ts";
 import { AppShell, specFor } from "./shell.ts";
+import { paletteCommands } from "./palette-commands.ts";
 
 const shells: AppShell[] = [];
 afterEach(() => {
@@ -26,10 +31,12 @@ function make(
   snippets = fakeSnippets(() => []),
   sessions: SessionClient = fakeSessions,
   hostLinks?: HostLinkClient,
+  projects?: ReturnType<typeof fakeProjects>,
 ) {
   const shell = new AppShell({
     sessions,
     ...(hostLinks ? { hostLinks } : {}),
+    ...(projects ? { projects } : {}),
     hosts,
     snippets,
     triggers: fakeTriggers(() => []),
@@ -56,7 +63,194 @@ async function mount(shell: AppShell) {
   );
   return controllers;
 }
+async function openSnippets(shell: AppShell, host?: ReturnType<AppShell["focusedHost"]>) {
+  await render(
+    <SnippetsPage
+      shell={shell}
+      store={shell.snippets!}
+      host={host}
+      initial={shell.getState().hostTools?.snippet}
+      onOpen={async () => {}}
+      onDirty={() => {}}
+      onEditing={() => {}}
+      onSaving={() => {}}
+      leave={(proceed) => proceed()}
+    />,
+  );
+  return page.getByRole("tabpanel", { name: "Snippets" });
+}
 const allowed = { kind: "allowed" } as const;
+
+it.each([false, true])(
+  "runs a palette snippet on the focused serial console (local shell also open: %s)",
+  async (withLocal) => {
+    const gate = vi.fn<AgentsClient["gateInput"]>(() => allowed);
+    const shell = make(gate);
+    await shell.snippets!.save({ id: null, name: "Console status", folder: null, body: "status" });
+    if (withLocal) {
+      shell.workspace.newTab(HOME_TERMINAL);
+      await mount(shell);
+    }
+    shell.workspace.newTab(HOME_TERMINAL, {
+      kind: "serial",
+      port: { path: "COM7", baud: 9600, dataBits: 8, parity: "none", stopBits: 1, flow: "none" },
+    });
+    const [serial] = await mount(shell);
+    shell.workspace.renameTab(shell.workspace.activeTab!.id, "Terminal");
+    const write = vi.spyOn(serial!, "type");
+    const library = shell.snippets!.getSnapshot().snippets;
+    const choices = paletteCommands(
+      shell,
+      "all",
+      shell.workspace.getSnapshot().tabs,
+      [],
+      [],
+      new Map(),
+      library,
+    );
+    const command = choices.find((item) => item.label === "Run snippet: Console status")!;
+    expect(command.available?.()).toBeUndefined();
+    await command.run();
+    // Focus may move while the library/picker opens. The Run command keeps its captured pane.
+    if (withLocal) shell.workspace.newTab(HOME_TERMINAL);
+    const panel = await openSnippets(shell);
+    const form = panel.getByRole("form");
+    await expect
+      .element(panel.getByText(/Run and Paste use Terminal \(serial port COM7\)/u))
+      .toBeVisible();
+    await form.getByRole("button", { name: "Run", exact: true }).click();
+    await expect.poll(() => write.mock.calls.map(([text]) => text)).toEqual(["status\r"]);
+    expect(gate.mock.calls.length).toBeGreaterThan(0);
+    await panel.getByRole("button", { name: "Close results" }).click();
+    await panel.getByRole("button", { name: "Run on sessions" }).click();
+    const port = panel.getByRole("checkbox", { name: /Terminal \(serial port COM7\)/u });
+    await expect.element(port).not.toBeChecked();
+    await port.click();
+    await panel.getByRole("form").getByRole("button", { name: "Run on sessions" }).click();
+    await expect
+      .poll(() => write.mock.calls.map(([text]) => text))
+      .toEqual(["status\r", "status\r"]);
+    await panel.getByRole("button", { name: "Close results" }).click();
+    const run = panel.getByRole("button", { name: "Run on This computer" });
+    const paste = panel.getByRole("button", { name: "Paste", exact: true });
+    expect(run.element().matches(":disabled")).toBe(!withLocal);
+    expect(paste.element().matches(":disabled")).toBe(!withLocal);
+    expect(
+      panel.getByRole("button", { name: "Open terminal on This computer" }).all(),
+    ).toHaveLength(withLocal ? 0 : 1);
+  },
+);
+
+it("switches a palette snippet from the captured host to the explicitly selected host", async () => {
+  const hosts = fakeHosts();
+  await hosts.saveHost({ label: "First", address: "first.test", protocol: "ssh" });
+  const saved = await hosts.saveHost({ label: "Second", address: "second.test", protocol: "ssh" });
+  const first = saved.hosts.find((host) => host.label === "First")!;
+  const second = saved.hosts.find((host) => host.label === "Second")!;
+  const shell = make(
+    () => allowed,
+    hosts,
+    fakeSnippets(() => []),
+    {
+      open: (_spec, size, events) =>
+        fakeSessions.open({ kind: "local", project: "home" }, size, events),
+    },
+  );
+  await shell.hosts.load();
+  await shell.snippets!.save({ id: null, name: "Where", folder: null, body: "pwd" });
+  const open = async (host: typeof first) => {
+    const spec = specFor(host);
+    if (typeof spec === "string") throw Error(spec);
+    shell.workspace.newTab({ host: host.id, project: "home", kind: "terminal" }, spec);
+    const [controller] = await mount(shell);
+    return vi.spyOn(controller!, "type");
+  };
+  const writeSecond = await open(second);
+  const writeFirst = await open(first);
+  shell.chooseSnippet(shell.snippets!.getSnapshot().snippets[0]!.id);
+  await render(
+    <HostToolsDialog
+      shell={shell}
+      initialHost={first.id}
+      initialSection="Terminal tools"
+      initialSnippet={shell.getState().hostTools!.snippet}
+      onClose={() => {}}
+    />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Host tools" });
+  await expect
+    .element(dialog.getByRole("form").getByRole("button", { name: "Run", exact: true }))
+    .toBeVisible();
+  await dialog.getByRole("combobox", { name: "Target host" }).selectOptions(second.id);
+  await dialog.getByRole("button", { name: "Run on Second" }).click();
+  await expect.poll(() => writeSecond.mock.calls.map(([text]) => text)).toEqual(["pwd\r"]);
+  expect(writeFirst).not.toHaveBeenCalled();
+});
+
+it("cancels a pending lookup before the send gate receives any command", async () => {
+  const client = fakeSnippets(() => []);
+  const shell = make(() => allowed, fakeHosts(), client);
+  await shell.snippets!.save({ id: null, name: "Current folder", folder: null, body: "pwd" });
+  shell.workspace.newTab(HOME_TERMINAL);
+  const [controller] = await mount(shell);
+  const write = vi.spyOn(controller!, "type");
+  const send = vi.spyOn(shell, "sendSnippet");
+  let finish!: (command: string) => void;
+  const pending = new Promise<string>((resolve) => {
+    finish = resolve;
+  });
+  const lookup = vi.spyOn(client, "command").mockReturnValueOnce(pending);
+  const panel = await openSnippets(shell);
+  await panel.getByRole("button", { name: "Run on sessions" }).click();
+  const form = panel.getByRole("form");
+  await form.getByRole("button", { name: "Run on sessions" }).click();
+  expect(lookup).toHaveBeenCalledOnce();
+  await form.getByRole("button", { name: "Cancel" }).click();
+  finish("pwd\r");
+  await pending;
+  expect(send).not.toHaveBeenCalled();
+  await panel.getByRole("button", { name: "Run on sessions" }).click();
+  expect(write).not.toHaveBeenCalled();
+  expect(shell.automaticInput.getSnapshot()).toEqual([]);
+});
+it("keeps the submitted targets and values visible and fixed until lookup finishes or is cancelled", async () => {
+  const client = fakeSnippets(() => []);
+  const shell = make(() => allowed, fakeHosts(), client);
+  await shell.snippets!.save({
+    id: null,
+    name: "Show value",
+    folder: null,
+    body: "echo {{value}}",
+  });
+  shell.workspace.newTab(HOME_TERMINAL);
+  shell.workspace.split("row");
+  await mount(shell);
+  let finish!: (command: string) => void;
+  const pending = new Promise<string>((resolve) => {
+    finish = resolve;
+  });
+  const lookup = vi.spyOn(client, "command").mockReturnValueOnce(pending);
+  const send = vi.spyOn(shell, "sendSnippet");
+  const panel = await openSnippets(shell);
+  await panel.getByRole("button", { name: "Run on sessions" }).click();
+  const form = panel.getByRole("form");
+  const value = form.getByRole("textbox", { name: "value" });
+  await value.fill("first");
+  await form.getByRole("button", { name: "Run on sessions" }).click();
+  expect(lookup).toHaveBeenCalledOnce();
+  for (const box of panel.getByRole("checkbox").all()) {
+    expect(box.element().matches(":disabled")).toBe(true);
+  }
+  await expect.element(value).toBeDisabled();
+  await expect.element(value).toHaveValue("first");
+  await form.getByRole("button", { name: "Cancel" }).click();
+  finish("echo first\r");
+  await pending;
+  expect(send).not.toHaveBeenCalled();
+  await panel.getByRole("button", { name: "Run on sessions" }).click();
+  await expect.element(panel.getByRole("checkbox", { name: "Include other hosts" })).toBeEnabled();
+});
+
 it("broadcasts to two peers and names the third peer that now needs input", async () => {
   let denied: number | undefined;
   const shell = make((id) =>
@@ -88,12 +282,8 @@ it("broadcasts to two peers and names the third peer that now needs input", asyn
     },
   ]);
 });
-it("reports each of four snippet targets and rechecks a single confirmation once", async () => {
+it("reports each of three snippet targets and rechecks a single confirmation once", async () => {
   const hosts = fakeHosts();
-  for (const label of ["alpha", "beta", "gamma", "delta"]) {
-    // oxlint-disable-next-line no-await-in-loop -- saves update the same list
-    await hosts.saveHost({ label, address: "reconnect.test" });
-  }
   let denied: number | undefined;
   const token = { key: { hostId: null, instance: "agent", runtimeId: "1" }, stamp: "question-1" };
   const calls: number[] = [];
@@ -129,12 +319,33 @@ it("reports each of four snippet targets and rechecks a single confirmation once
   );
   await shell.hosts.load();
   await shell.snippets!.save({ id: null, name: "up", folder: null, body: "uptime" });
-  const ids = shell.hosts.getSnapshot().view.hosts.map((h) => h.id);
-  await shell.runSnippet("snippet-1", {}, ids);
+  const first = shell.workspace.newTab(HOME_TERMINAL);
+  expect(first.ok).toBe(true);
+  for (let i = 0; i < 2; i++) shell.workspace.split("row");
   await mount(shell);
-  await vi.waitFor(() => expect(shell.automaticInput.getSnapshot()).toHaveLength(4));
+  const targets = shell.snippetTargets();
+  expect(targets).toHaveLength(3);
+  const before = shell.workspace.getSnapshot();
+  const panel = await openSnippets(shell);
+  await panel.getByRole("button", { name: "Run on sessions" }).click();
+  for (const box of panel.getByRole("checkbox", { name: /pane / }).all()) {
+    const checkbox = box.element();
+    // oxlint-disable-next-line no-await-in-loop -- each selection depends on the preceding render
+    if (checkbox instanceof HTMLInputElement && !checkbox.checked) await box.click();
+  }
+  await panel.getByRole("form").getByRole("button", { name: "Run on sessions" }).click();
+  const results = panel.getByRole("region", { name: "Snippet results" });
+  await vi.waitFor(() => expect(shell.automaticInput.getSnapshot()).toHaveLength(3));
+  for (const target of targets) {
+    const status = target.session === denied ? "skipped Waiting for an answer" : "sent";
+    expect(results.element().textContent).toContain(
+      `${target.label} (pane ${target.pane}): ${status}`,
+    );
+  }
+  expect(shell.workspace.getSnapshot().tabs.map((t) => t.id)).toEqual(before.tabs.map((t) => t.id));
+  await vi.waitFor(() => expect(shell.automaticInput.getSnapshot()).toHaveLength(3));
   const reports = shell.automaticInput.getSnapshot();
-  expect(reports.filter((r) => r.outcome === "sent")).toHaveLength(3);
+  expect(reports.filter((r) => r.outcome === "sent")).toHaveLength(2);
   const report = reports.find((r) => r.outcome === "skipped")!;
   expect(report).toMatchObject({ session: denied, action: "Snippet", count: 1, confirmable: true });
   expect(await shell.automaticInput.confirm(report.id)).toBe(true);
@@ -177,7 +388,14 @@ it("reports the current prompt when native admission refuses a snippet or its co
   shell.workspace.newTab(HOME_TERMINAL);
   await mount(shell);
   await shell.snippets!.save({ id: null, name: "status", folder: null, body: "pwd" });
-  await shell.runSnippet("snippet-1", {});
+  await shell.sendSnippet(
+    shell.snippetTargets()[0]!,
+    await shell.snippets!.client.command("snippet-1", {}),
+    false,
+    async () => true,
+    () => {},
+    () => true,
+  );
   const [waiting] = shell.automaticInput.getSnapshot();
   expect(waiting).toMatchObject({ reason: "Waiting for an answer", confirmable: true });
   expect(await shell.automaticInput.confirm(waiting!.id)).toBe(false);
@@ -188,6 +406,246 @@ it("reports the current prompt when native admission refuses a snippet or its co
   expect(await shell.automaticInput.confirm(changed!.id)).toBe(false);
   expect(admissions).toEqual([undefined, "first", "second"]);
   expect(chunks).toEqual(["pwd\r"]);
+});
+
+it.each(["ssh", "telnet", "mosh"] as const)(
+  "shows connection evidence for a second %s host before submitting a selection",
+  async (protocol) => {
+    const hosts = fakeHosts();
+    await hosts.saveHost({ label: "Primary", address: "primary.test" });
+    const saved = await hosts.saveHost({ label: "Secondary", address: "secondary.test", protocol });
+    const primary = saved.hosts.find((host) => host.label === "Primary")!;
+    const secondary = saved.hosts.find((host) => host.label === "Secondary")!;
+    const links = new Set<(id: string, state: LinkView) => void>();
+    const publish = (id: string, state: LinkView) => {
+      for (const notify of links) notify(id, state);
+    };
+    let loseSecondary!: () => void;
+    const sessions: SessionClient = {
+      async open(spec, size, events) {
+        if ("hostId" in spec && spec.hostId === secondary.id)
+          loseSecondary = () => events.onExit(null, true);
+        return fakeSessions.open({ kind: "local", project: "home" }, size, events);
+      },
+    };
+    const shell = make(
+      () => allowed,
+      hosts,
+      fakeSnippets(() => []),
+      sessions,
+      {
+        subscribe(id, listener) {
+          const forward = (changed: string, state: LinkView) => {
+            if (changed === id) listener(state);
+          };
+          links.add(forward);
+          return () => {
+            links.delete(forward);
+          };
+        },
+        reconnect: async () => {},
+        cancel: async () => {},
+        disable: async () => {},
+      },
+    );
+    await shell.hosts.load();
+    await shell.snippets!.save({ id: null, name: "Current folder", folder: null, body: "pwd" });
+    for (const host of [primary, secondary]) {
+      const spec = specFor(host);
+      if (typeof spec === "string") throw Error(spec);
+      shell.workspace.newTab({ host: host.id, project: "home", kind: "terminal" }, spec);
+      // oxlint-disable-next-line no-await-in-loop -- mount each tab while it is active
+      await mount(shell);
+    }
+    publish(primary.id, connectedLink());
+    const send = vi.spyOn(shell, "sendSnippet");
+    const panel = await openSnippets(shell, primary);
+    await panel.getByRole("button", { name: "Run on sessions" }).click();
+    expect(panel.getByRole("group", { name: /Secondary/ }).all()).toHaveLength(0);
+    await panel.getByRole("checkbox", { name: "Include other hosts" }).click();
+    const before =
+      protocol === "ssh"
+        ? "Status unknown"
+        : protocol === "telnet"
+          ? "Connected with 1 session"
+          : "Mosh client running with 1 session. Remote health unknown";
+    await expect.element(panel.getByRole("group", { name: `Secondary · ${before}` })).toBeVisible();
+    loseSecondary();
+    if (protocol === "ssh") publish(secondary.id, unreachableLink(Date.now(), "Offline"));
+    const after =
+      protocol === "ssh"
+        ? /^Secondary · Unreachable since .+: Offline$/u
+        : "Secondary · Disconnected: the connection was lost";
+    const cached = panel.getByRole("group", { name: after }).getByRole("checkbox");
+    await cached.click();
+    await expect.element(cached).toBeChecked();
+    await expect
+      .element(panel.getByRole("group", { name: "Primary · Connected" }).getByRole("checkbox"))
+      .toBeChecked();
+    expect(send).not.toHaveBeenCalled();
+  },
+);
+
+async function chooseTwoProjectSessions(production: boolean) {
+  const hosts = fakeHosts();
+  const {
+    hosts: [host],
+  } = await hosts.saveHost({
+    label: "shared",
+    address: "reconnect.test",
+    tags: production ? ["prod"] : [],
+  });
+  const targetHost = host!;
+  const paths = ["/work/api", "/work/web"];
+  const projects = fakeProjects({
+    hosts: () => [targetHost.id],
+    folders: paths.map((path) => ({ host: targetHost.id, path })),
+  });
+  const shell = make(
+    () => allowed,
+    hosts,
+    fakeSnippets(() => []),
+    fakeSessions,
+    undefined,
+    projects,
+  );
+  await shell.hosts.load();
+  await shell.projects.load();
+  await shell.snippets!.save({ id: null, name: "Working directory", folder: null, body: "pwd" });
+  const spec = specFor(targetHost);
+  if (typeof spec === "string") throw Error(spec);
+  for (const path of paths) {
+    // oxlint-disable-next-line no-await-in-loop -- mount the tab for each new project
+    const { added } = await shell.projects.add({
+      host: targetHost.id,
+      path,
+      name: path.slice(6),
+    });
+    shell.workspace.newTab({ host: targetHost.id, project: added.id, kind: "terminal" }, spec);
+    // oxlint-disable-next-line no-await-in-loop
+    await mount(shell);
+  }
+  const panel = await openSnippets(shell, targetHost);
+  expect(panel.getByText(/Run and Paste use/).element().textContent).toContain("/work/web");
+  await panel.getByRole("button", { name: "Run on sessions" }).click();
+  for (const path of paths) {
+    expect(panel.getByRole("checkbox", { name: new RegExp(path, "u") }).all()).toHaveLength(1);
+  }
+  for (const box of panel.getByRole("checkbox", { name: /pane / }).all()) {
+    const input = box.element();
+    // oxlint-disable-next-line no-await-in-loop -- wait for the current selection before the next
+    if (input instanceof HTMLInputElement && !input.checked) await box.click();
+  }
+  await panel.getByRole("form").getByRole("button", { name: "Run on sessions" }).click();
+  return { panel, paths };
+}
+
+it("shows each unguarded project's path before sending to same-titled sessions", async () => {
+  const { panel } = await chooseTwoProjectSessions(false);
+  const results = panel.getByRole("region", { name: "Snippet results" });
+  await expect
+    .poll(
+      () =>
+        results
+          .getByRole("listitem")
+          .all()
+          .filter((row) => row.element().textContent?.includes("sent")).length,
+    )
+    .toBe(2);
+});
+
+it("confirms each selected production session in its own project", async () => {
+  const { paths } = await chooseTwoProjectSessions(true);
+  const shown = [];
+  const guard = page.getByRole("dialog", { name: "Confirm production command" });
+  while (shown.length < paths.length) {
+    // oxlint-disable-next-line no-await-in-loop -- dialogs are answered one at a time
+    await expect.element(guard).toBeVisible();
+    shown.push(guard.getByTestId("paste-target").element().textContent);
+    // oxlint-disable-next-line no-await-in-loop
+    await guard.getByRole("button", { name: "Cancel" }).click();
+  }
+  for (const path of paths) expect(shown.filter((text) => text?.includes(path))).toHaveLength(1);
+});
+
+it("a clean production run asks for its host name, and declining writes no bytes", async () => {
+  const hosts = fakeHosts();
+  const {
+    hosts: [host],
+  } = await hosts.saveHost({ label: "db-prod", address: "reconnect.test", tags: ["prod"] });
+  const chunks: string[] = [];
+  const shell = make(
+    () => allowed,
+    hosts,
+    fakeSnippets(() => []),
+    {
+      async open(spec, size, events) {
+        const stream = await fakeSessions.open(spec, size, events);
+        stream.writeAutomatic = async (data) => {
+          chunks.push(data);
+          return allowed;
+        };
+        return stream;
+      },
+    },
+  );
+  await shell.hosts.load();
+  const spec = specFor(host!);
+  if (typeof spec === "string") throw Error(spec);
+  shell.workspace.newTab(HOME_TERMINAL, spec);
+  await mount(shell);
+  const target = shell.snippetTargets()[0]!;
+  const denied = vi.fn<Parameters<AppShell["sendSnippet"]>[4]>();
+  const confirm = vi.fn<Parameters<AppShell["sendSnippet"]>[3]>(async () => false);
+  await shell.sendSnippet(target, "pwd\r", false, confirm, denied, () => true);
+  expect(confirm).toHaveBeenCalledWith(
+    expect.objectContaining({ typed: true, host: "db-prod", text: "pwd\n" }),
+  );
+  expect(denied).toHaveBeenCalledWith(expect.objectContaining({ outcome: "declined" }));
+  expect(chunks).toEqual([]);
+  await shell.sendSnippet(
+    target,
+    "pwd\r",
+    false,
+    async () => true,
+    () => {},
+    () => true,
+  );
+  expect(chunks).toEqual(["pwd\r"]);
+});
+
+it("pastes printable text with no Enter and rejects multiline or control bytes at the send boundary", async () => {
+  const chunks: string[] = [];
+  const shell = make(
+    () => allowed,
+    fakeHosts(),
+    fakeSnippets(() => []),
+    {
+      async open(spec, size, events) {
+        const stream = await fakeSessions.open(spec, size, events);
+        stream.writeAutomatic = async (data) => {
+          chunks.push(data);
+          return allowed;
+        };
+        return stream;
+      },
+    },
+  );
+  shell.workspace.newTab(HOME_TERMINAL);
+  await mount(shell);
+  const target = shell.snippetTargets()[0]!;
+  for (const text of ["echo one\recho two", "one\ntwo", "echo\tinput", "\u001b", "pwd"]) {
+    // oxlint-disable-next-line no-await-in-loop -- inspect the same session after successive paste attempts
+    await shell.sendSnippet(
+      target,
+      text,
+      true,
+      async () => true,
+      () => {},
+      () => true,
+    );
+  }
+  expect(chunks).toEqual(["pwd"]);
 });
 
 it("counts trigger refusals without typing into an agent that needs input", async () => {

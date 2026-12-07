@@ -69,3 +69,46 @@
     display: inline-flex;
   }
 }
+
+.tm-keys {
+  display: grid;
+  gap: 0.75rem;
+}
+.tm-vault-card {
+  border: 1px solid var(--tm-line);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+}
+.tm-vault-card header,
+.tm-key-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.tm-vault-card header {
+  margin-bottom: 0.75rem;
+}
+.tm-vault-card header > span {
+  flex: 1;
+}
+.tm-key-row {
+  width: 100%;
+  padding: 0.65rem 0.25rem;
+  text-align: start;
+  justify-content: space-between;
+}
+.tm-key-row small {
+  display: block;
+}
+.tm-keys dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.3rem 0.75rem;
+  margin-block: 0.75rem;
+}
+.tm-keys dl > div {
+  display: contents;
+}
+.tm-keys dd {
+  overflow-wrap: anywhere;
+}

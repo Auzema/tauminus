@@ -95,3 +95,9 @@ export function byFolder(snippets: readonly SnippetView[]): Folder[] {
 export function snippetTitle(snippet: SnippetView): string {
   return snippet.folder ? `${snippet.folder} / ${snippet.name}` : snippet.name;
 }
+
+/** Only printable input can be inserted without invoking a terminal editing or submission key. */
+export function editableInput(text: string): boolean {
+  // oxlint-disable-next-line no-control-regex -- C0, DEL and C1 must never be emitted by Paste
+  return text.length > 0 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(text);
+}

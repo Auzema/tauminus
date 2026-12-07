@@ -76,6 +76,7 @@ export interface HostsClient {
   list(): Promise<HostsView>;
   saveHost(host: HostInput): Promise<HostsView>;
   editForward(id: string, edit: ForwardEditSpec): Promise<HostsView>;
+  setStartupSnippet(id: string, snippet: string, enabled: boolean): Promise<HostsView>;
   setFavourite(id: string, favourite: boolean): Promise<HostsView>;
   /**
    * Signs in to `host` once, as it would be saved, and closes the
@@ -155,6 +156,8 @@ export const tauriHosts: HostsClient = {
   list: () => unwrap(commands.hostsList()),
   saveHost: (host) => unwrap(commands.hostSave(host)),
   editForward: (id, edit) => unwrap(commands.hostEditForward(id, edit)),
+  setStartupSnippet: (id, snippet, enabled) =>
+    unwrap(commands.hostSetStartupSnippet(id, snippet, enabled)),
   setFavourite: (id, favourite) => unwrap(commands.hostSetFavourite(id, favourite)),
   test: (host, limits, replace, ask) =>
     unwrap(commands.hostTest(host, limits, replace, promptChannel(ask))),

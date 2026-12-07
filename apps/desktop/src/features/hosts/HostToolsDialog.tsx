@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
-import type { AppShell } from "@/app/shell.ts";
+import type { AppShell, SnippetTarget } from "@/app/shell.ts";
+import { SnippetsPage } from "@/features/snippets/SnippetsPage.tsx";
 import { TunnelsPage } from "@/features/forwards/TunnelsPage.tsx";
+import { KeysPage } from "@/features/vault/KeysPage.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { AnswerSpec, HostLinkClient, LinkView, PromptKind } from "@/ipc/index.ts";
 import { Dialog } from "@/design/Dialog.tsx";
@@ -14,6 +16,7 @@ import { AddHostDialog } from "./AddHostDialog.tsx";
 import { useEditorRun } from "./editor-run.ts";
 import { GroupForm, HostForm } from "./HostEditForm.tsx";
 import { inheritedConnection } from "./host-edit.ts";
+import { useHostSessions } from "./use-host-sessions.ts";
 import { hostAxes, observedAt } from "./host-axes.ts";
 import { connectionOf, knownText, runtimeFix } from "./host-status.ts";
 import { isProd } from "./hosts-store.ts";
@@ -179,14 +182,7 @@ function ReconnectHost({
 const sections = ["Hosts", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"] as const;
 type Section = (typeof sections)[number];
 const commands = {
-  "Keys & vaults": ["vault.open"],
-  "Terminal tools": [
-    "snippets.open",
-    "history.open",
-    "recordings.open",
-    "triggers.open",
-    "captures.open",
-  ],
+  "Terminal tools": ["history.open", "recordings.open", "triggers.open", "captures.open"],
 } as const;
 
 export function HostToolsDialog({
@@ -195,13 +191,15 @@ export function HostToolsDialog({
   initialEdit = false,
   initialGroup,
   initialSection = "Hosts",
+  initialSnippet,
   tunnelProject,
   onClose,
 }: {
   shell: AppShell;
   initialHost: string | null;
   initialEdit?: boolean;
-  initialSection?: "Hosts" | "Tunnels" | undefined;
+  initialSection?: Section | undefined;
+  initialSnippet?: { id: string; target: SnippetTarget } | undefined;
   tunnelProject?: string | undefined;
   /** Opens the group form: a group's id, or `null` for a new group. */
   initialGroup?: string | null | undefined;
@@ -213,10 +211,18 @@ export function HostToolsDialog({
   );
   const { projects } = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const { hostLinks, lastLive } = useSyncExternalStore(shell.subscribe, shell.getState);
+  const [originDialog] = useState(() =>
+    initialSection === "Keys & vaults" && shell.legacy.anyOpen()
+      ? (document.querySelector<HTMLDialogElement>("dialog:modal") ?? undefined)
+      : undefined,
+  );
   const [target, setTarget] = useState(initialHost ?? "");
+  const [paletteSnippet, setPaletteSnippet] = useState(initialSnippet);
   const selected = useRef(target);
   const [dirty, setDirty] = useState(false);
   const [tunnelEditing, setTunnelEditing] = useState(false);
+  const [snippetEditing, setSnippetEditing] = useState(false);
+  const [snippetSaving, setSnippetSaving] = useState(false);
   const [savingTunnel, setSavingTunnel] = useState(false);
   const leave = useRef<((then: () => void) => void) | null>(null);
   const [editing, setEditing] = useState<"add" | "edit" | "group" | undefined>(
@@ -245,6 +251,7 @@ export function HostToolsDialog({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const deleting = pendingDeletes.has(target);
   const [tag, setTag] = useState("");
+  const [terminalTab, setTerminalTab] = useState<"Snippets" | "Session logs">("Snippets");
   const [section, setSection] = useState<Section>(initialSection);
   const [newTunnelProject, setNewTunnelProject] = useState(tunnelProject);
   const [message, setMessage] = useState("");
@@ -278,23 +285,7 @@ export function HostToolsDialog({
   const hostInventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
     host ? shell.inventory?.state(host.id) : undefined,
   );
-  // Only Telnet and Mosh read their panes, and only those opened over the
-  // host's protocol now; SSH reads its link.
-  const panes = host && host.protocol !== "ssh" ? { id: host.id, over: host.protocol } : undefined;
-  const panesId = panes?.id;
-  const panesOver = panes?.over;
-  const watchSessions = useCallback(
-    (listener: () => void) =>
-      panesId === undefined || panesOver === undefined
-        ? () => {}
-        : shell.watchHostSessions(panesId, panesOver, listener),
-    [shell, panesId, panesOver],
-  );
-  const sessions = useSyncExternalStore(watchSessions, () =>
-    panesId === undefined || panesOver === undefined
-      ? undefined
-      : shell.hostSessions(panesId, panesOver),
-  );
+  const sessions = useHostSessions(shell, host);
   const scanning = hostInventory?.scanning ?? false;
   const scanReason =
     shell.inventory && host?.protocol === "ssh"
@@ -328,6 +319,7 @@ export function HostToolsDialog({
     if (editor.current(started)) finishEditing();
   };
   const changeTarget = (id: string) => {
+    if (id !== selected.current) setPaletteSnippet(undefined);
     selected.current = id;
     setTarget(id);
     setConfirmDelete(false);
@@ -389,9 +381,12 @@ export function HostToolsDialog({
     <Dialog
       size="lg"
       title="Host tools"
+      portalRoot={originDialog}
       className="tm-host-tools"
-      dirty={dirty && !savingTunnel}
-      dismissBlocked={savingTunnel ? "Saving tunnel…" : undefined}
+      dirty={dirty && !savingTunnel && !snippetSaving}
+      dismissBlocked={
+        snippetSaving ? "Saving snippet…" : savingTunnel ? "Saving tunnel…" : undefined
+      }
       leaveRef={leave}
       onClose={onClose}
     >
@@ -400,7 +395,9 @@ export function HostToolsDialog({
           Filter by tag
           <select
             className="field"
-            disabled={Boolean(editing) || tunnelEditing || Boolean(savingFavourite)}
+            disabled={
+              Boolean(editing) || tunnelEditing || snippetEditing || Boolean(savingFavourite)
+            }
             value={tag}
             onChange={(event) => {
               const value = event.target.value;
@@ -418,7 +415,7 @@ export function HostToolsDialog({
           Target host
           <select
             className="field"
-            disabled={Boolean(editing) || tunnelEditing}
+            disabled={Boolean(editing) || tunnelEditing || snippetEditing}
             value={target}
             onChange={(event) => changeTarget(event.target.value)}
           >
@@ -446,7 +443,9 @@ export function HostToolsDialog({
           <input
             type="checkbox"
             checked={onlyFavourites}
-            disabled={Boolean(editing) || tunnelEditing || Boolean(savingFavourite)}
+            disabled={
+              Boolean(editing) || tunnelEditing || snippetEditing || Boolean(savingFavourite)
+            }
             onChange={(event) => {
               setOnlyFavourites(event.target.checked);
               if (event.target.checked && host && !host.favourite) changeTarget("");
@@ -519,7 +518,7 @@ export function HostToolsDialog({
                 type="button"
                 className="btn"
                 aria-current={section === item ? "page" : undefined}
-                disabled={tunnelEditing && section !== item}
+                disabled={(tunnelEditing || snippetEditing) && section !== item}
                 key={item}
                 onClick={() => {
                   if (item !== section) setNewTunnelProject(undefined);
@@ -545,7 +544,7 @@ export function HostToolsDialog({
             >
               <button
                 className="btn tm-host-tools-back"
-                disabled={savingTunnel}
+                disabled={savingTunnel || snippetSaving}
                 onClick={() => {
                   leave.current?.(() => {
                     setLevel("sections");
@@ -646,7 +645,10 @@ export function HostToolsDialog({
                             : "No terminal of this host failed or lost its connection"
                         }
                         onClick={() => {
-                          if (!panesOver || shell.retryFailedPanes(host.id, panesOver) === 0)
+                          if (
+                            host.protocol === "ssh" ||
+                            shell.retryFailedPanes(host.id, host.protocol) === 0
+                          )
                             setMessage("No terminal of this host could be opened again.");
                         }}
                       >
@@ -745,6 +747,7 @@ export function HostToolsDialog({
                   Browse files
                 </button>
               )}
+              {section === "Keys & vaults" && <KeysPage shell={shell} host={host} />}
               {section === "Tunnels" &&
                 (shell.forwards ? (
                   <TunnelsPage
@@ -766,8 +769,45 @@ export function HostToolsDialog({
                 ) : (
                   <p>Port forwarding is unavailable.</p>
                 ))}
-              {section !== "Hosts" &&
+              {section === "Terminal tools" && (
+                <>
+                  <div role="tablist" aria-label="Terminal tools" className="flex gap-2">
+                    {(["Snippets", "Session logs"] as const).map((tab) => (
+                      <button
+                        key={tab}
+                        role="tab"
+                        aria-selected={terminalTab === tab}
+                        className="btn"
+                        disabled={snippetEditing && tab !== terminalTab}
+                        onClick={() => setTerminalTab(tab)}
+                      >
+                        {tab}
+                      </button>
+                    ))}
+                  </div>
+                  {terminalTab === "Snippets" &&
+                    (shell.snippets && !missing ? (
+                      <SnippetsPage
+                        key={target}
+                        shell={shell}
+                        store={shell.snippets}
+                        host={host}
+                        initial={paletteSnippet}
+                        onOpen={openTerminal}
+                        onEditing={setSnippetEditing}
+                        onSaving={setSnippetSaving}
+                        leave={(then) => leave.current?.(then)}
+                        onDirty={setDirty}
+                      />
+                    ) : (
+                      <p>Snippets unavailable for this target.</p>
+                    ))}
+                </>
+              )}
+              {(section !== "Terminal tools" || terminalTab === "Session logs") &&
+                section !== "Hosts" &&
                 section !== "Tunnels" &&
+                section !== "Keys & vaults" &&
                 section !== "SFTP" &&
                 commands[section].map((id) => {
                   const command = shell.commands.get(id);
