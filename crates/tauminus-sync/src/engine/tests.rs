@@ -613,6 +613,119 @@ async fn turning_scope_off_omits_values_without_tombstoning_them() {
 }
 
 #[tokio::test]
+async fn hosts_scope_reenabled_merges_edits_from_both_devices() {
+    let (a, b, _) = pair("hosts-scope-reenabled").await;
+    let hosts = |first: &str, second: &str| {
+        let mut inventory = tauminus_domain::Inventory::default();
+        inventory
+            .put_host_first(new_host("h1", first, "one.test"))
+            .unwrap();
+        inventory
+            .put_host_first(new_host("h2", second, "two.test"))
+            .unwrap();
+        inventory
+    };
+    let initial = SyncData {
+        hosts: hosts("Original one", "Original two"),
+        ..SyncData::default()
+    };
+    let mut left = sync_projects(&a.remote, initial).await.data;
+    let mut right = sync_projects(&b.remote, SyncData::default()).await.data;
+    left.preferences.hosts = false;
+    left = sync_projects(&a.remote, left).await.data;
+
+    left.hosts
+        .put_host(new_host("h1", "Edited on A", "one.test"))
+        .unwrap();
+    right
+        .hosts
+        .put_host(new_host("h2", "Edited on B", "two.test"))
+        .unwrap();
+    right = sync_projects(&b.remote, right).await.data;
+    assert!(
+        right
+            .hosts
+            .same_lists(&hosts("Original one", "Edited on B"))
+    );
+
+    // Publish an enabled record while A observes B's new object with hosts off.
+    left.snippets.put(snippet("s1", "pwd")).unwrap();
+    left = sync_projects(&a.remote, left).await.data;
+    assert!(left.hosts.same_lists(&hosts("Edited on A", "Original two")));
+    let omitted = published_scope_doc(&a);
+    assert!(omitted.records.contains_key("snippet:s1"));
+    assert!(!omitted.records.keys().any(|key| {
+        key.starts_with("host:") || key.starts_with("group:") || key == HOST_ORDER_RECORD
+    }));
+
+    left.preferences.hosts = true;
+    let left = sync_projects(&a.remote, left).await.data;
+    let expected = hosts("Edited on A", "Edited on B");
+    assert!(left.hosts.same_lists(&expected));
+    let published = lists_of(&published_scope_doc(&a)).unwrap().0;
+    assert!(published.hosts.same_lists(&expected));
+    assert_eq!(published.snippets, left.snippets);
+    let right = sync_projects(&b.remote, right).await.data;
+    assert!(right.hosts.same_lists(&expected));
+}
+
+#[tokio::test]
+async fn snippets_scope_reenabled_merges_edits_from_both_devices() {
+    let (a, b, _) = pair("snippets-scope-reenabled").await;
+    let library = |first: &str, second: &str| {
+        tauminus_domain::Library::new(vec![snippet("s1", first), snippet("s2", second)]).unwrap()
+    };
+    let initial = SyncData {
+        snippets: library("echo one", "echo two"),
+        ..SyncData::default()
+    };
+    let mut left = sync_projects(&a.remote, initial).await.data;
+    let mut right = sync_projects(&b.remote, SyncData::default()).await.data;
+    left.preferences.snippets = false;
+    left = sync_projects(&a.remote, left).await.data;
+
+    left.snippets.put(snippet("s1", "echo A")).unwrap();
+    right.snippets.put(snippet("s2", "echo B")).unwrap();
+    right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(right.snippets, library("echo one", "echo B"));
+
+    // A has read B's edit by sequence number before it re-enables snippets.
+    left.hosts
+        .put_host(new_host("h1", "Published host", "one.test"))
+        .unwrap();
+    left = sync_projects(&a.remote, left).await.data;
+    assert_eq!(left.snippets, library("echo A", "echo two"));
+    let omitted = published_scope_doc(&a);
+    assert!(omitted.records.contains_key("host:h1"));
+    assert!(
+        !omitted
+            .records
+            .keys()
+            .any(|key| key.starts_with("snippet:"))
+    );
+
+    left.preferences.snippets = true;
+    let left = sync_projects(&a.remote, left).await.data;
+    let expected = library("echo A", "echo B");
+    assert_eq!(left.snippets, expected);
+    let published = lists_of(&published_scope_doc(&a)).unwrap().0;
+    assert_eq!(published.snippets, expected);
+    assert!(published.hosts.same_lists(&left.hosts));
+    let right = sync_projects(&b.remote, right).await.data;
+    assert_eq!(right.snippets, expected);
+}
+
+fn published_scope_doc(device: &Device) -> Doc {
+    let inner = &device.remote.inner;
+    let (state, _) = inner.load().unwrap();
+    let name = object_name(&state.device, state.seq);
+    inner
+        .read_object(&state.device, state.seq, &name)
+        .unwrap()
+        .doc
+}
+
+#[tokio::test]
 async fn a_future_settings_part_skips_only_settings_and_is_reported_once() {
     use tauminus_domain::settings::{SettingsDoc, Value as Setting};
     let (a, b, root) = pair("future-settings-part").await;
