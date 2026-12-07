@@ -44,7 +44,8 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::connections::{DialPermit, Login};
 use crate::host_access::{
-    Attach, Guarded, SshHosts, attach_acknowledgement, attach_refusal, verified_tmux_attach,
+    Attach, Guarded, SshHosts, attach_acknowledgement, attach_refusal, attach_start,
+    verified_tmux_attach,
 };
 use crate::host_links::TmuxSessionIdentity;
 #[cfg(test)]
@@ -138,7 +139,7 @@ pub enum TmuxError {
     Refused(String),
     #[error("the tmux session ended")]
     Ended,
-    #[error("tmux did not start on the host: is it installed, and on the login shell's PATH?")]
+    #[error("the tmux client ended while the session was set up")]
     NotStarted,
     #[error("no such tmux pane")]
     NoSuchPane,
@@ -299,6 +300,13 @@ pub struct TmuxSessions {
     /// The keys open now, each held by one client: [`attach::Slot`].
     open: StdMutex<HashMap<SessionKey, attach::Slot>>,
     claims: AtomicU64,
+    /// The screen check of each PTY client that has one, by its session.
+    checks: StdMutex<HashMap<SessionId, Arc<screen_check::ScreenCheck>>>,
+    /// One turn at a time for the screen checks of each tmux session: a
+    /// check sets the session's title options and puts them back.
+    title_turns: StdMutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// What a screen read of each Herdr client needs, by its session.
+    herdr_reads: StdMutex<HashMap<SessionId, Arc<herdr::HerdrRead>>>,
     #[cfg(test)]
     handoff_hook: StdMutex<Option<HandoffHook>>,
 }
@@ -702,6 +710,9 @@ impl TmuxSessions {
             next: AtomicU64::new(1),
             open: StdMutex::default(),
             claims: AtomicU64::new(1),
+            checks: StdMutex::default(),
+            title_turns: StdMutex::default(),
+            herdr_reads: StdMutex::default(),
             #[cfg(test)]
             handoff_hook: StdMutex::default(),
         }
@@ -1054,6 +1065,10 @@ impl TmuxSessions {
         state.phase = Phase::Capturing;
         state.confirmed = false;
         state.behind = false;
+        // Output before the capture is in the screen it reads: the showing's
+        // first chunk is that screen.
+        state.queue.clear();
+        state.bytes = 0;
         state.epoch += 1;
         Ok((state.epoch, state.life.generation))
     }
@@ -1892,6 +1907,8 @@ impl Reader {
                         }
                     }
                     Some(TerminalEvent::Exited { .. } | TerminalEvent::Closed) | None => break (None, false),
+                    // A control channel draws no screen of its own.
+                    Some(TerminalEvent::Drawn) => {}
                     Some(TerminalEvent::Lost) => break (None, true),
                 },
                 request = requests.recv() => match request {
@@ -2491,6 +2508,9 @@ async fn forward(
     window: WindowId,
     epoch: u64,
 ) {
+    // The showing's first chunk is the screen its capture read: the view is
+    // told right after it, once.
+    let mut drawn = false;
     loop {
         let (chunk, resume, ended) = {
             let mut state = lock(&pane.state);
@@ -2541,6 +2561,12 @@ async fn forward(
         if let Some(chunk) = chunk {
             if events.send(TerminalEvent::Output(chunk)).await.is_err() {
                 return;
+            }
+            if !drawn {
+                drawn = true;
+                if events.send(TerminalEvent::Drawn).await.is_err() {
+                    return;
+                }
             }
             continue;
         }
@@ -2601,6 +2627,7 @@ async fn keys(
             TerminalInput::Pending(..) => unreachable!("delivery split above"),
             TerminalInput::Text(text) => text.into_bytes(),
             TerminalInput::Data(bytes) => bytes,
+            TerminalInput::SecretBytes(bytes) => bytes.to_vec(),
             // Hex on a command line, like any key: the bytes are wiped once
             // encoded, and the line once written.
             TerminalInput::Secret(secret) | TerminalInput::ControlLine(secret) => {
@@ -2744,8 +2771,11 @@ mod attach;
 pub(crate) mod herdr;
 pub(crate) use attach::interruptible;
 mod pane_life;
+mod screen_check;
 
-pub use attach::{AttachRequest, Attached, AttachedHow, CreateProgress, EndOutcome, HerdrOrigin};
+pub use attach::{
+    AttachRequest, Attached, AttachedHow, CreateProgress, EndOutcome, HerdrOrigin, ScreenProof,
+};
 
 #[cfg(test)]
 mod key_tests;

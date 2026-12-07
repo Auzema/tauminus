@@ -115,6 +115,26 @@ export const fakeZmodem: ZmodemClient = {
   async reveal() {},
 };
 
+/** First-screen marks held back, while tests hold them. */
+let holdingMarks = false;
+const heldMarks: (() => void)[] = [];
+
+/** Holds the first-screen marks of the shells that open, for tests. */
+export const fakeShellMarks = {
+  hold() {
+    holdingMarks = true;
+  },
+  /** Sends every mark held, and holds no more. */
+  release() {
+    holdingMarks = false;
+    for (const send of heldMarks.splice(0)) send();
+  },
+  reset() {
+    holdingMarks = false;
+    heldMarks.length = 0;
+  },
+};
+
 class FakeShell implements TerminalSession {
   readonly id: number;
   readonly #events: SessionEvents;
@@ -132,11 +152,23 @@ class FakeShell implements TerminalSession {
     return this.#marked ? `\u001b]133;A\u0007${PROMPT}\u001b]133;B\u0007` : PROMPT;
   }
 
-  constructor(id: number, size: GridSize, events: SessionEvents, banner = "") {
+  /**
+   * `drawn`: as the backend's tmux panes, an empty chunk marks that the first
+   * screen (the banner and the prompt) is complete.
+   */
+  constructor(id: number, size: GridSize, events: SessionEvents, banner = "", drawn = false) {
     this.id = id;
     this.#size = size;
     this.#events = events;
-    queueMicrotask(() => this.#print(banner + this.#prompt));
+    queueMicrotask(() => {
+      this.#print(banner + this.#prompt);
+      if (!drawn) return;
+      const mark = () => {
+        if (!this.#ended) events.onOutput(new Uint8Array(0));
+      };
+      if (holdingMarks) heldMarks.push(mark);
+      else mark();
+    });
   }
 
   async writeAutomatic(data: string) {
@@ -454,11 +486,11 @@ export const fakeSessions: SessionClient = {
     }
     if (spec.kind === "runtime" || spec.kind === "runtime-new") {
       const { fakeRuntime } = await import("./fake-runtime.ts");
-      return fakeRuntime.open(spec, size, events, (banner, record) => {
+      return fakeRuntime.open(spec, size, events, (banner, record, drawn = true) => {
         const id = nextId;
         nextId += 1;
         fakeOutputTaps.set(id, record);
-        return new FakeShell(id, size, events, banner);
+        return new FakeShell(id, size, events, banner, drawn);
       });
     }
     if (spec.kind === "plain-agent") {

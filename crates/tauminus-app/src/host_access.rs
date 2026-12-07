@@ -2963,18 +2963,19 @@ impl<L: HostFolders, S: HostFolders> HostFolders for Routed<L, S> {
 mod tests;
 
 mod helper;
-mod herdr_cli;
+pub(crate) mod herdr_cli;
 mod herdr_scan;
 mod journal_scan;
 mod tmux_scan;
 pub(crate) use herdr_cli::{
-    GATE_GO, HerdrAction, HerdrReply, HerdrRescan, HerdrStatus, herdr_attach_command, read_gate,
+    GATE_GO, HerdrAction, HerdrReply, HerdrRescan, HerdrStatus, SCREEN_WAITS, ScreenRead,
+    herdr_attach_command, read_gate,
 };
 pub use tmux_scan::PlainStaging;
 pub(crate) use tmux_scan::{AgentLink, AgentMarks};
 pub(crate) use tmux_scan::{
-    Attach, Guarded, attach_acknowledgement, attach_refusal, check_create_request,
-    verified_tmux_attach,
+    Attach, Guarded, attach_acknowledgement, attach_refusal, attach_start, check_create_request,
+    client_tty_ok, verified_tmux_attach,
 };
 #[cfg(test)]
 pub(crate) use tmux_scan::{FORMAT_PROCESS, LAUNCH_WRAPPER, agent_error};

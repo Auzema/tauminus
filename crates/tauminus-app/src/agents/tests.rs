@@ -3659,6 +3659,8 @@ mod restore_and_link {
         let (tx, rx) = watch::channel(LinkStatus::Reconnecting {
             attempt: 1,
             retry_at_ms: 0,
+            reason: "the link stopped answering".into(),
+            class: tauminus_domain::ConnectionErrorClass::Timeout,
         });
         // watch_host registers the watcher; its first poll has not happened.
         let watcher = world.agents.watch_link(id, rx);
@@ -4092,6 +4094,8 @@ mod follower_identity {
         let (_link, status) = watch::channel(LinkStatus::Reconnecting {
             attempt: 1,
             retry_at_ms: 0,
+            reason: "the link stopped answering".into(),
+            class: tauminus_domain::ConnectionErrorClass::Timeout,
         });
         let new = world.agents.watch_link(id, status);
         until(&world.agents, &key, |row| row.state.is_stale()).await;
@@ -4141,6 +4145,8 @@ mod follower_identity {
         let (link, status) = watch::channel(LinkStatus::Reconnecting {
             attempt: 1,
             retry_at_ms: 0,
+            reason: "the link stopped answering".into(),
+            class: tauminus_domain::ConnectionErrorClass::Timeout,
         });
         let key = key_on(&web, 1);
         world

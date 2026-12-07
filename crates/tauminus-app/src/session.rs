@@ -791,9 +791,10 @@ impl SessionManager {
         let interrupt = match &message {
             TerminalInput::Data(bytes) => bytes.contains(&0x03),
             TerminalInput::Text(text) => text.contains('\u{3}'),
-            TerminalInput::Secret(_) | TerminalInput::ControlLine(_) | TerminalInput::Resize(_) => {
-                false
-            }
+            TerminalInput::Secret(_)
+            | TerminalInput::SecretBytes(_)
+            | TerminalInput::ControlLine(_)
+            | TerminalInput::Resize(_) => false,
             TerminalInput::Pending(..) => unreachable!("tracking is attached below"),
         };
         if !matches!(message, TerminalInput::Resize(_)) {
@@ -1044,6 +1045,14 @@ impl<S: OutputSink> Pump<S> {
                     self.flush_output();
                     self.sink.send_lost();
                     Step::Stop
+                }
+                // In order with the output: the screen before it goes first.
+                Some(TerminalEvent::Drawn) => {
+                    let step = self.flush();
+                    if !matches!(step, Step::Stop) {
+                        self.sink.send_drawn();
+                    }
+                    step
                 }
                 // No exit report (a close, or the stream is gone): the pane shows the session
                 // as closed, as it did for an exit without a status.

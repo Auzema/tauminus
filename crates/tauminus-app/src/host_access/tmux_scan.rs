@@ -12,7 +12,7 @@ use tauminus_domain::{
 };
 
 use crate::connections::LiveKey;
-use crate::host_links::{TmuxSessionIdentity, TmuxSessionScan};
+use crate::host_links::{TmuxSessionIdentity, TmuxSessionScan, TmuxVersionRead};
 use crate::ports::{
     AdmissionFence, AgentRuntimeError, AgentTmux, AgentTmuxCreated, AgentTmuxStart, BoxFuture,
     CancelKey, ProcessCheck, ProcessTarget, ProcessVerdict,
@@ -404,6 +404,54 @@ impl SshHosts {
         }
     }
 
+    /// The host's tmux sessions, and what the version check a create runs
+    /// says, for the host's state. Listing can work where the check fails (a
+    /// wrapper that lists sessions and answers `-V` with no version); the
+    /// failure is kept, since a create fails on it. No check where tmux is
+    /// missing. Two execs of the client; neither starts a server.
+    ///
+    /// # Errors
+    /// What [`Self::scan_tmux`] fails with.
+    pub async fn scan_tmux_state(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+    ) -> Result<(TmuxSessionScan, TmuxVersionRead), ExecError> {
+        let scan = self.scan_tmux(host, connection).await?;
+        let version = if matches!(scan, TmuxSessionScan::NotInstalled) {
+            TmuxVersionRead::NotAsked
+        } else {
+            match self.tmux_client_version(host, connection).await {
+                Ok(version) => TmuxVersionRead::Read(version),
+                Err(error) => TmuxVersionRead::Failed(error.to_string()),
+            }
+        };
+        Ok((scan, version))
+    }
+
+    /// The version of the host's tmux, as `tmux -V` names it (`3.1c`): the
+    /// one a create checks against [`TmuxVersion::MIN`], so the host's status
+    /// can say why a create would be refused before the person tries. One
+    /// exec of the client; it starts no server.
+    ///
+    /// # Errors
+    /// [`TmuxError::NotInstalled`] when the login shell finds no tmux, and a
+    /// failed check when the reply is not a version.
+    pub async fn tmux_client_version(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+    ) -> Result<String, TmuxError> {
+        let output = self
+            .exec_tmux(
+                host,
+                connection,
+                &default_tmux_command(["-V"]).map_err(|e| exec_failure(&e))?,
+            )
+            .await?;
+        read_client_version(&output)
+    }
+
     /// Makes a detached session with `new-session -d`, never `-A`: an
     /// existing name fails with "duplicate session" and attaches to nothing.
     /// It is the one command here that starts a server, and only an explicit
@@ -428,25 +476,10 @@ impl SshHosts {
         if let Some(launch) = launch {
             check_launch(launch)?;
         }
-        let version = self
-            .exec_tmux(
-                host,
-                connection,
-                &default_tmux_command(["-V"]).map_err(|e| exec_failure(&e))?,
-            )
-            .await?;
-        let text = std::str::from_utf8(&version.stdout).map_err(|_| unreadable())?;
-        let found = (version.code == Some(0))
-            .then(|| text.strip_suffix('\n')?.strip_prefix("tmux "))
-            .flatten()
-            .and_then(TmuxVersion::parse);
-        match found {
-            Some(v) if v >= TmuxVersion::MIN => {}
-            Some(v) => {
-                return Err(TmuxError::TooOld(format!("{}.{}", v.major, v.minor)));
-            }
-            None if version.code == Some(127) => return Err(TmuxError::NotInstalled),
-            None => return Err(unreadable()),
+        let version = self.tmux_client_version(host, connection).await?;
+        let v = TmuxVersion::parse(&version).ok_or_else(unreadable)?;
+        if v < TmuxVersion::MIN {
+            return Err(TmuxError::TooOld(format!("{}.{}", v.major, v.minor)));
         }
         let mut args = new_session_args(name, token, folder, launch);
         let pane_command = shell.map(|(path, args)| {
@@ -588,6 +621,29 @@ impl SshHosts {
         } else {
             read_action(output.code, text)
         })
+    }
+
+    /// Which of the title options session `identity` sets itself, read in
+    /// one invocation that carries the server's and the session's identity.
+    ///
+    /// # Errors
+    /// [`TmuxError::Changed`] when the server or the session is not the one
+    /// named, and a failed check for any reply but the documented shape.
+    pub(crate) async fn title_options(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        identity: &TmuxSessionIdentity,
+    ) -> Result<TitleOptions, TmuxError> {
+        let command = guarded_command(identity, &Guarded::TitleOptions)?;
+        let output = self.exec_tmux(host, connection, &command).await?;
+        if output.truncated {
+            return Err(unreadable());
+        }
+        read_title_options(
+            output.code,
+            std::str::from_utf8(&output.stdout).unwrap_or("\u{fffd}"),
+        )
     }
 
     /// As [`exec_tmux`](Self::exec_tmux) for a command that changes something
@@ -1690,6 +1746,29 @@ pub(crate) fn guarded_command(
             format!("rename-session -t '{id}' '{}'", name.as_str()),
         ),
         Guarded::End => (format!("{id}:"), guard, format!("kill-session -t '{id}'")),
+        Guarded::TitleOptions => (
+            format!("{id}:"),
+            guard,
+            format!(
+                "show-options -t '{id}' set-titles ; show-options -t '{id}' set-titles-string ; display-message -p T"
+            ),
+        ),
+        Guarded::TitleSignal { tty, nonce, save } => {
+            if !client_tty_ok(tty)
+                || nonce.len() != 32
+                || !nonce.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(TmuxError::Refused(
+                    "the screen check names no client".into(),
+                ));
+            }
+            (
+                format!("{id}:"),
+                guard,
+                title_signal_text(&id, tty, nonce, *save),
+            )
+        }
+        Guarded::TitleRestore => (format!("{id}:"), guard, title_restore_text(&id)),
         Guarded::SendKey { key, pane, launch } => {
             if !token_ok(launch) {
                 return Err(TmuxError::Refused("the agent key is not 128 bits".into()));
@@ -2118,6 +2197,118 @@ pub(crate) enum Guarded {
         /// the pid: `<launch key>:<pid>`, as the launch wrapper wrote it.
         launch: String,
     },
+    /// Prints which of `set-titles` and `set-titles-string` the session
+    /// sets itself, one `show-options` line each, then `T`. A screen check
+    /// reads it first, to put back what it changes as it was.
+    TitleOptions,
+    /// Sets the title of this app's own tmux client, the one on terminal
+    /// `tty`, to `nonce`: the session's `set-titles` on, and its
+    /// `set-titles-string` a format that is `nonce` for that client and the
+    /// session's own title for every other one. With `save`, it first keeps
+    /// both options' values and whether the session set each one itself
+    /// (unless a check that never ended kept them already), and asks for the
+    /// client's whole screen again. tmux writes a client's title just
+    /// before a full redraw, in a pass that starts only once the client's
+    /// output buffer is empty, so the second nonce's title comes after every
+    /// byte of the redraw that followed the first's.
+    TitleSignal {
+        tty: String,
+        nonce: String,
+        save: Option<TitleOptions>,
+    },
+    /// Puts back the two options a [`Guarded::TitleSignal`] kept, as they
+    /// were: the session's own value, or none when it had none. Nothing when
+    /// none were kept.
+    TitleRestore,
+}
+
+/// Which of the title options a session sets itself, rather than taking
+/// the global value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TitleOptions {
+    pub(crate) set_titles: bool,
+    pub(crate) string: bool,
+}
+
+/// The session's user options a screen check keeps the title options in
+/// while it runs: the two values, and `l` (the session's own) or `i`
+/// (inherited) for each.
+const SAVED_TITLES: &str = "@tauminus-check-titles";
+const SAVED_SET_TITLES: &str = "@tauminus-check-set-titles";
+const SAVED_FROM: &str = "@tauminus-check-saved";
+
+/// Reads the reply of [`Guarded::TitleOptions`]: at most one `set-titles`
+/// line and one `set-titles-string` line, in that order, then `T`, and
+/// nothing else. O(n) in the text.
+fn read_title_options(code: Option<i32>, text: &str) -> Result<TitleOptions, TmuxError> {
+    match (code, text) {
+        (Some(0), "MISMATCH\n") => Err(TmuxError::Changed(Change::Mismatch)),
+        (Some(0), text) => {
+            let body = if text == "T\n" {
+                ""
+            } else {
+                text.strip_suffix("\nT\n").ok_or_else(unreadable)?
+            };
+            let lines: Vec<&str> = body.lines().collect();
+            let set_titles = lines.first().is_some_and(|l| l.starts_with("set-titles "));
+            let rest = &lines[usize::from(set_titles)..];
+            let string = rest
+                .first()
+                .is_some_and(|l| l.starts_with("set-titles-string "));
+            if rest.len() != usize::from(string) {
+                return Err(unreadable());
+            }
+            Ok(TitleOptions { set_titles, string })
+        }
+        (Some(1), text) if no_server(text.trim_end_matches('\n')) => {
+            Err(TmuxError::Changed(Change::NotRunning))
+        }
+        _ => Err(unreadable()),
+    }
+}
+
+/// The `set-titles-string` that is `nonce` for the client on `tty` and the
+/// kept string, expanded as the session's own, for any other client.
+fn title_format(tty: &str, nonce: &str) -> String {
+    format!("#{{?#{{==:#{{client_tty}},{tty}}},{nonce},#{{E:{SAVED_TITLES}}}}}")
+}
+
+/// What [`Guarded::TitleSignal`] runs on session `id`.
+fn title_signal_text(id: &str, tty: &str, nonce: &str, save: Option<TitleOptions>) -> String {
+    let set = format!(
+        "set -t '{id}' set-titles on ; set -t '{id}' set-titles-string '{}'",
+        title_format(tty, nonce)
+    );
+    let Some(save) = save else {
+        return set;
+    };
+    let from = |own: bool| if own { 'l' } else { 'i' };
+    format!(
+        "if -F '#{{==:#{{{SAVED_FROM}}},}}' {{ set -F -t '{id}' {SAVED_TITLES} '#{{set-titles-string}}' ; set -F -t '{id}' {SAVED_SET_TITLES} '#{{set-titles}}' ; set -t '{id}' {SAVED_FROM} '{}{}' }} ; {set} ; refresh-client -t '{tty}'",
+        from(save.set_titles),
+        from(save.string),
+    )
+}
+
+/// What [`Guarded::TitleRestore`] runs on session `id`.
+fn title_restore_text(id: &str) -> String {
+    format!(
+        "if -F '#{{{SAVED_FROM}}}' {{ if -F '#{{m:l?,#{{{SAVED_FROM}}}}}' {{ set -F -t '{id}' set-titles '#{{{SAVED_SET_TITLES}}}' }} {{ set -u -t '{id}' set-titles }} ; if -F '#{{m:?l,#{{{SAVED_FROM}}}}}' {{ set -F -t '{id}' set-titles-string '#{{{SAVED_TITLES}}}' }} {{ set -u -t '{id}' set-titles-string }} ; set -u -t '{id}' {SAVED_TITLES} ; set -u -t '{id}' {SAVED_SET_TITLES} ; set -u -t '{id}' {SAVED_FROM} }}"
+    )
+}
+
+/// A client terminal's path as `tty` prints it: `/dev/` and at most 64 bytes
+/// of a path's plain characters, so it goes into a tmux command between
+/// single quotes as is.
+pub(crate) fn client_tty_ok(tty: &str) -> bool {
+    tty.len() <= 64
+        && tty.strip_prefix("/dev/").is_some_and(|rest| {
+            !rest.is_empty()
+                && !rest.contains("..")
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b'-'))
+        })
 }
 
 fn unreadable() -> TmuxError {
@@ -2224,6 +2415,27 @@ pub(crate) fn read_server_version(output: &ExecOutput) -> Option<ServerVersion> 
     Some(ServerVersion::Running(version.to_owned()))
 }
 
+/// The version in `tmux -V`'s reply (`tmux 3.1c`), at most 32 characters of
+/// a version's alphabet, so the status can show it as is.
+fn read_client_version(output: &ExecOutput) -> Result<String, TmuxError> {
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
+    let found = (output.code == Some(0))
+        .then(|| text.strip_suffix('\n')?.strip_prefix("tmux "))
+        .flatten()
+        .filter(|version| {
+            version.len() <= 32
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'))
+                && TmuxVersion::parse(version).is_some()
+        });
+    match found {
+        Some(version) => Ok(version.to_owned()),
+        None if output.code == Some(127) => Err(TmuxError::NotInstalled),
+        None => Err(unreadable()),
+    }
+}
+
 fn tmux_request<'a>(wire: Wire, args: impl IntoIterator<Item = &'a str>) -> ExecRequest {
     let script = match wire {
         Wire::Listing => {
@@ -2307,10 +2519,13 @@ pub(crate) enum Attach<'a> {
     /// UTF-8. The guard prints `TAUMINUS-ATTACH <nonce>` once it passed,
     /// immediately before the attach, and the reader takes nothing else as
     /// the acknowledgement: a greeting the login shell prints cannot know it.
-    /// `agent`: the session is an agent's.
+    /// `sync` (tmux 3.2 and later) gives the client the `sync` feature, so
+    /// tmux brackets its redraw with synchronized-output marks and the reader
+    /// knows where the first screen ends. `agent`: the session is an agent's.
     Pty {
         utf8: bool,
         nonce: &'a str,
+        sync: bool,
         agent: bool,
     },
 }
@@ -2321,6 +2536,16 @@ pub(crate) enum Attach<'a> {
 /// then). Private, invisible in a terminal, and made of the attempt's nonce.
 pub(crate) fn attach_acknowledgement(nonce: &str) -> Vec<u8> {
     format!("\u{1b}]777;tauminus-ack;{nonce}\u{7}").into_bytes()
+}
+
+/// Where tmux's own client begins on this attempt's terminal: the outer
+/// shell writes it right before it runs tmux, so what comes before is the
+/// login's (a banner, a shell's startup output) and what follows is tmux's.
+/// Made of the attempt's nonce, as the acknowledgement. This is the marker's
+/// start: the shell ends it with `;`, the client's terminal as `tty` prints
+/// it, and BEL, so a screen check can name this client to tmux.
+pub(crate) fn attach_start(nonce: &str) -> Vec<u8> {
+    format!("\u{1b}]777;tauminus-start;{nonce}").into_bytes()
 }
 
 /// What this attempt prints when the guard failed and nothing attached.
@@ -2351,10 +2576,18 @@ pub(crate) fn verified_tmux_attach(
     how: Attach<'_>,
 ) -> Option<String> {
     let (id, guard) = identity_guard(identity)?;
-    let (wire, flags): (Wire, &[&str]) = match how {
-        Attach::Control { .. } => (Wire::Listing, &["-u", "-C"]),
-        Attach::Pty { utf8: true, .. } => (Wire::Client, &["-u"]),
-        Attach::Pty { utf8: false, .. } => (Wire::Client, &[]),
+    let (wire, flags): (Wire, Vec<&str>) = match how {
+        Attach::Control { .. } => (Wire::Listing, vec!["-u", "-C"]),
+        Attach::Pty { utf8, sync, .. } => {
+            let mut flags = Vec::new();
+            if utf8 {
+                flags.push("-u");
+            }
+            if sync {
+                flags.extend(["-T", "sync"]);
+            }
+            (Wire::Client, flags)
+        }
     };
     // An agent session is attached with `-E`: tmux then does not apply its
     // `update-environment` list to the session, which would overwrite the
@@ -2391,7 +2624,25 @@ pub(crate) fn verified_tmux_attach(
         .iter()
         .copied()
         .chain(["if-shell", "-F", "-t", &target, &guard, &attach, &otherwise]);
-    tmux_command(wire, args).ok()
+    let mut request = tmux_request(wire, args);
+    if let Attach::Pty { nonce, .. } = how {
+        // The start of tmux's output on this terminal, written by the outer
+        // shell right before it runs tmux. The nonce is in two parts, so the
+        // whole marker is in no echo of the command.
+        let (first, second) = nonce.split_at(nonce.len() / 2);
+        let script = request.argv.get_mut(2)?;
+        if script.matches("exec tmux").count() != 1 {
+            return None;
+        }
+        *script = script.replacen(
+            "exec tmux",
+            &format!(
+                "printf '\\033]777;tauminus-start;%s%s;%s\\007' {first} {second} \"$T\"; exec tmux"
+            ),
+            1,
+        );
+    }
+    remote_command(&request).ok()
 }
 
 fn parse(host: &HostId, output: &ExecOutput) -> Result<TmuxSessionScan, ExecError> {
@@ -5052,6 +5303,491 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_check_names_only_a_terminal_device_and_a_128_bit_hex_nonce() {
+        for tty in ["/dev/pts/7", "/dev/ttys004", "/dev/tty1"] {
+            assert!(client_tty_ok(tty), "{tty}");
+        }
+        for tty in [
+            "",
+            "pts/7",
+            "/dev/",
+            "/dev/pts/7'; kill-server; '",
+            "/dev/pts/7 ",
+            "/dev/../etc/passwd",
+            "/dev/pts/$T",
+            &format!("/dev/{}", "p".repeat(64)),
+        ] {
+            assert!(!client_tty_ok(tty), "{tty:?}");
+        }
+        let identity = TmuxSessionIdentity {
+            key: SessionKey::new(
+                HostRef::Saved(HostId::parse("web").unwrap()),
+                RuntimeInstance::tmux(4000, 1_700_000_000),
+                RuntimeId::parse("$3").unwrap(),
+            ),
+            created_seconds: 1_700_000_101,
+        };
+        let signal = |tty: &str, nonce: &str, save| {
+            guarded_command(
+                &identity,
+                &Guarded::TitleSignal {
+                    tty: tty.to_owned(),
+                    nonce: nonce.to_owned(),
+                    save,
+                },
+            )
+        };
+        // The command line quotes each word for `sh`: a quote inside one
+        // reads as `'"'"'`.
+        let quoted = |then: &str| then.replace('\'', r#"'"'"'"#);
+        let nonce = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+        let format = format!(
+            "set-titles-string '#{{?#{{==:#{{client_tty}},/dev/pts/7}},{nonce},#{{E:@tauminus-check-titles}}}}"
+        );
+        let first = signal(
+            "/dev/pts/7",
+            nonce,
+            Some(TitleOptions {
+                set_titles: true,
+                string: false,
+            }),
+        )
+        .unwrap();
+        for part in [
+            "if -F '#{==:#{@tauminus-check-saved},}' { set -F -t '$3' @tauminus-check-titles '#{set-titles-string}' ; set -F -t '$3' @tauminus-check-set-titles '#{set-titles}' ; set -t '$3' @tauminus-check-saved 'li' } ;",
+            "set -t '$3' set-titles on ;",
+            &format,
+            // The last word's closing quote is the command line's.
+            "; refresh-client -t '/dev/pts/7",
+        ] {
+            assert!(first.contains(&quoted(part)), "{part} in {first}");
+        }
+        // The second nonce: the title only, nothing kept again, no redraw
+        // asked for (setting the option redraws every client).
+        let second = signal("/dev/pts/7", nonce, None).unwrap();
+        assert!(second.contains(&quoted(&format)), "{second}");
+        assert!(!second.contains("refresh-client"), "{second}");
+        assert!(!second.contains("@tauminus-check-saved"), "{second}");
+        let restore = guarded_command(&identity, &Guarded::TitleRestore).unwrap();
+        assert!(
+            restore.contains(
+                &quoted(
+                    "if -F '#{@tauminus-check-saved}' { if -F '#{m:l?,#{@tauminus-check-saved}}' { set -F -t '$3' set-titles '#{@tauminus-check-set-titles}' } { set -u -t '$3' set-titles } ; if -F '#{m:?l,#{@tauminus-check-saved}}' { set -F -t '$3' set-titles-string '#{@tauminus-check-titles}' } { set -u -t '$3' set-titles-string } ; set -u -t '$3' @tauminus-check-titles ; set -u -t '$3' @tauminus-check-set-titles ; set -u -t '$3' @tauminus-check-saved }"
+                )
+            ),
+            "{restore}"
+        );
+        let read = guarded_command(&identity, &Guarded::TitleOptions).unwrap();
+        assert!(
+            read.contains(
+                &quoted(
+                    "show-options -t '$3' set-titles ; show-options -t '$3' set-titles-string ; display-message -p T"
+                )
+            ),
+            "{read}"
+        );
+        for (tty, nonce) in [
+            ("/dev/pts/7'", nonce),
+            ("/dev/pts/7'; kill-server", nonce),
+            ("/dev/pts/7", ""),
+            ("/dev/pts/7", "0f1e2d3c4b5a69788796a5b4c3d2e1f"),
+            ("/dev/pts/7", "0f1e2d3c4b5a69788796a5b4c3d2e1f0a"),
+            ("/dev/pts/7", "0f1e2d3c4b5a69788796a5b4c3d2e1f'"),
+            ("/dev/pts/7", "#{pane_id}0f1e2d3c4b5a69788796a5b"),
+            ("/dev/pts/7", "0f1e2d3c4b5a6978 796a5b4c3d2e1f0"),
+        ] {
+            assert!(
+                matches!(signal(tty, nonce, None), Err(TmuxError::Refused(_))),
+                "{tty:?} {nonce:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn title_options_are_read_only_from_their_documented_reply() {
+        let read = |text: &str| read_title_options(Some(0), text).unwrap();
+        let options = |set_titles, string| TitleOptions { set_titles, string };
+        assert_eq!(read("T\n"), options(false, false));
+        assert_eq!(read("set-titles on\nT\n"), options(true, false));
+        assert_eq!(
+            read("set-titles-string \"#S:#I \\\"#T\\\"\"\nT\n"),
+            options(false, true)
+        );
+        assert_eq!(
+            read("set-titles off\nset-titles-string x\nT\n"),
+            options(true, true)
+        );
+        assert!(matches!(
+            read_title_options(Some(0), "MISMATCH\n"),
+            Err(TmuxError::Changed(Change::Mismatch))
+        ));
+        assert!(matches!(
+            read_title_options(Some(1), "no server running on /tmp/tmux-1000/default\n"),
+            Err(TmuxError::Changed(Change::NotRunning))
+        ));
+        for (code, text) in [
+            (Some(0), ""),
+            (Some(0), "T"),
+            (Some(0), "set-titles on\n"),
+            (Some(0), "set-titles-string x\nset-titles on\nT\n"),
+            (Some(0), "set-titles on\nset-titles on\nT\n"),
+            (Some(0), "status off\nT\n"),
+            (Some(0), "T\nT\n"),
+            (Some(0), "set-titles onT\n"),
+            (Some(1), "invalid option: set-titles\n"),
+            (None, "T\n"),
+        ] {
+            assert!(
+                matches!(
+                    read_title_options(code, text),
+                    Err(TmuxError::CheckFailed(_))
+                ),
+                "{code:?} {text:?}"
+            );
+        }
+    }
+
+    /// The screen check on a real tmux, against the client the app's own
+    /// attach command starts on a PTY, at 80 columns and at narrow ones down
+    /// to 1: the start marker names the client's terminal; what a pane
+    /// prints (the nonces as text, the alphabet over and over, its own
+    /// titles with the nonces in them) never becomes a title tmux writes;
+    /// the first nonce's title comes before a whole redraw and the second's
+    /// after all of it; and the title options are as they were afterwards,
+    /// whether the session set them itself or not.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_real_tmux_shows_a_screen_check_s_token_after_the_redraw_it_asked_for() {
+        if tokio::process::Command::new("script")
+            .arg("--version")
+            .output()
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let Some(real) = RealTmux::new("screencheck").await else {
+            return;
+        };
+        let name = SessionName::parse("check").unwrap();
+        let args = new_session_args(&name, "0123456789abcdef0123456789abcdef", None, None);
+        let command = created_tmux_command(args.iter().map(String::as_str)).unwrap();
+        let identity = real.identity(&name, real.sh(&command, &[]).await);
+        // A split window, as the review's case: two panes and a border.
+        real.tmux(&["split-window", "-h", "-t", "check:"]);
+        // Each width with one way the session may hold the title options.
+        let id = identity.key.runtime_id.as_str().to_owned();
+        for (width, local) in [
+            (80, None),
+            (23, Some(("off", "#S %Y a,b} \"q\" 'x' ##"))),
+            (10, Some(("on", "#T"))),
+            (2, None),
+            (1, Some(("off", "x"))),
+        ] {
+            real.tmux(&["set", "-u", "-t", &id, "set-titles"]);
+            real.tmux(&["set", "-u", "-t", &id, "set-titles-string"]);
+            if let Some((on, string)) = local {
+                real.tmux(&["set", "-t", &id, "set-titles", on]);
+                real.tmux(&["set", "-t", &id, "set-titles-string", string]);
+            }
+            screen_check_at(&real, &identity, width, local.is_some()).await;
+        }
+    }
+
+    /// One client `width` columns wide and 24 rows high, one check with
+    /// fixed nonces on it, and what the client was sent, in order. `local`:
+    /// the session sets both title options itself.
+    #[cfg(unix)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one attach, one check, what the client was sent, in order, and the options after"
+    )]
+    async fn screen_check_at(
+        real: &RealTmux,
+        identity: &TmuxSessionIdentity,
+        width: u16,
+        local: bool,
+    ) {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::AsyncReadExt as _;
+        let nonce = "fedcba9876543210fedcba9876543210";
+        let attach = verified_tmux_attach(
+            identity,
+            Attach::Pty {
+                utf8: true,
+                nonce,
+                sync: false,
+                agent: false,
+            },
+        )
+        .unwrap();
+        std::fs::write(real.dir.join("attach.sh"), attach).unwrap();
+        let mut client = tokio::process::Command::new("script")
+            .args([
+                "-qfec",
+                &format!("stty rows 24 cols {width}; exec sh ./attach.sh"),
+                "/dev/null",
+            ])
+            .current_dir(&real.dir)
+            .env("TMUX_TMPDIR", &real.dir)
+            .env("TERM", "xterm-256color")
+            .env_remove("TMUX")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut stdout = client.stdout.take().unwrap();
+        let reader = tokio::spawn({
+            let seen = Arc::clone(&seen);
+            async move {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = stdout.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    seen.lock().unwrap().extend_from_slice(&chunk[..n]);
+                }
+            }
+        });
+        let bytes = || seen.lock().unwrap().clone();
+        let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+        let ack = format!("\u{1b}]777;tauminus-ack;{nonce}\u{7}").into_bytes();
+        for _ in 0..100 {
+            if find(&bytes(), &ack).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let first = bytes();
+        assert!(
+            find(&first, &ack).is_some(),
+            "{width}: no acknowledgement: {first:?}"
+        );
+        // The marker the outer shell printed names the client's terminal.
+        let start = attach_start(nonce);
+        let at =
+            find(&first, &start).unwrap_or_else(|| panic!("no start: {first:?}")) + start.len();
+        let end = at + first[at..].iter().position(|&b| b == 7).unwrap();
+        let tty = std::str::from_utf8(&first[at..end])
+            .unwrap()
+            .strip_prefix(';')
+            .unwrap()
+            .to_owned();
+        assert!(client_tty_ok(&tty), "{tty:?}");
+        let listed = real.tmux(&["list-clients", "-F", "#{client_tty}"]).1;
+        assert!(listed.lines().any(|line| line == tty), "{listed:?} {tty}");
+        // Quiet first: the attach's own redraw is over.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let id = identity.key.runtime_id.as_str();
+        let options = || real.tmux(&["show-options", "-t", id]).1;
+        let n1 = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+        let n2 = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        let title_at = |hay: &[u8], from: usize, nonce: &str| {
+            [&b"\x1b]0;"[..], b"\x1b]2;"]
+                .iter()
+                .flat_map(|start| {
+                    [&b"\x07"[..], b"\x1b\\"].map(|end| [*start, nonce.as_bytes(), end].concat())
+                })
+                .filter_map(|title| {
+                    find(&hay[from..], &title).map(|at| (from + at, from + at + title.len()))
+                })
+                .min()
+        };
+        let pane = format!("{id}:.0");
+        // What a pane prints: the alphabet over and over, both nonces as
+        // text, and its own titles that are the nonces.
+        let print = |nonce: &str| {
+            real.tmux(&[
+                "send-keys",
+                "-t",
+                &pane,
+                &format!(
+                    "for i in 1 2 3 4 5 6 7 8; do printf 0123456789abcdef; done; printf '\\033]0;{nonce}\\007\\033]2;{nonce}\\033\\\\{n1}{n2}'"
+                ),
+                "Enter",
+            ]);
+        };
+        print(n1);
+        print(n2);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        // What a plain redraw of this client sends, to compare with the
+        // check's: the screen is idle, so both draw the same panes.
+        let before = bytes().len();
+        real.tmux(&["refresh-client", "-t", &tty]);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // One redraw: tmux hides the cursor while it draws. Its panes are
+        // what comes before its last move to the status row, row 24: a line
+        // feed, or a cursor move.
+        let sent = bytes()[before..].to_vec();
+        let hidden = find(&sent, b"\x1b[?25l")
+            .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&sent)));
+        let shown_again = hidden
+            + find(&sent[hidden..], b"\x1b[?25h")
+                .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&sent)));
+        let reference = sent[hidden..shown_again].to_vec();
+        let status_row = [&b"\r\n"[..], b"\x1b[24;1H"]
+            .iter()
+            .filter_map(|mark| reference.windows(mark.len()).rposition(|w| w == *mark))
+            .max()
+            .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&reference)));
+        let panes = printed_text(&reference[..status_row]);
+        assert!(!panes.is_empty(), "{width}");
+        assert_eq!(
+            title_at(&bytes(), 0, n1).or(title_at(&bytes(), 0, n2)),
+            None,
+            "{width}: a pane's output made a title"
+        );
+
+        // The options as the session holds them, and as the check reads them.
+        let held = options();
+        let reply = real
+            .sh(
+                &guarded_command(identity, &Guarded::TitleOptions).unwrap(),
+                &[],
+            )
+            .await;
+        let parsed = read_title_options(reply.0, &reply.1).unwrap();
+        assert_eq!(
+            parsed,
+            TitleOptions {
+                set_titles: local,
+                string: local
+            },
+            "{width}: {reply:?}"
+        );
+
+        let asked = bytes().len();
+        let signal = |nonce: &str, save| {
+            guarded_command(
+                identity,
+                &Guarded::TitleSignal {
+                    tty: tty.clone(),
+                    nonce: nonce.to_owned(),
+                    save,
+                },
+            )
+            .unwrap()
+        };
+        let reply = real.sh(&signal(n1, Some(parsed)), &[]).await;
+        assert_eq!(read_action(reply.0, &reply.1), Acted::Done, "{reply:?}");
+        let mut first = None;
+        for _ in 0..100 {
+            first = title_at(&bytes(), asked, n1);
+            if first.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (_, first_end) = first.unwrap_or_else(|| {
+            panic!(
+                "{width}: no first title: {:?}",
+                String::from_utf8_lossy(&bytes()[asked..])
+            )
+        });
+        // The pane prints both nonces and sets its title to the second:
+        // still no title of tmux's.
+        print(n2);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            title_at(&bytes(), first_end, n2),
+            None,
+            "{width}: {:?}",
+            String::from_utf8_lossy(&bytes()[first_end..])
+        );
+
+        let reply = real.sh(&signal(n2, None), &[]).await;
+        assert_eq!(read_action(reply.0, &reply.1), Acted::Done, "{reply:?}");
+        let mut second = None;
+        for _ in 0..100 {
+            second = title_at(&bytes(), first_end, n2);
+            if second.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (second_at, _) = second.unwrap_or_else(|| {
+            panic!(
+                "{width}: no second title: {:?}",
+                String::from_utf8_lossy(&bytes()[first_end..])
+            )
+        });
+        // Right after the first title, a whole redraw: all a plain redraw
+        // draws of the panes, and its end (the cursor shown again), all
+        // before the second title.
+        let between = bytes()[first_end..second_at].to_vec();
+        assert!(
+            between.starts_with(b"\x1b[?25l"),
+            "{width}: {:?}",
+            String::from_utf8_lossy(&between)
+        );
+        assert!(
+            find(&between, b"\x1b[?25h").is_some(),
+            "{width}: {:?}",
+            String::from_utf8_lossy(&between)
+        );
+        let redraw = printed_text(&between);
+        assert!(
+            redraw.starts_with(&panes),
+            "{width}: {:?} is not {:?}",
+            String::from_utf8_lossy(&redraw),
+            String::from_utf8_lossy(&panes)
+        );
+
+        let reply = real
+            .sh(
+                &guarded_command(identity, &Guarded::TitleRestore).unwrap(),
+                &[],
+            )
+            .await;
+        assert_eq!(read_action(reply.0, &reply.1), Acted::Done, "{reply:?}");
+        assert_eq!(options(), held, "{width}: the options are as they were");
+        let _ = client.kill().await;
+        reader.abort();
+    }
+
+    /// The bytes a stream prints, escape sequences left out: CSI, `ESC`
+    /// with intermediates, and the strings (OSC, DCS, APC, PM, SOS) up to
+    /// BEL or ST. For tests that read a real client.
+    #[cfg(unix)]
+    fn printed_text(bytes: &[u8]) -> Vec<u8> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Vt {
+            Ground,
+            Escape,
+            Intermediate,
+            Csi,
+            Str,
+            StrEscape,
+        }
+        let mut vt = Vt::Ground;
+        let mut out = Vec::new();
+        for &byte in bytes {
+            if vt == Vt::Ground && byte != 0x1b {
+                out.push(byte);
+            }
+            vt = match (vt, byte) {
+                (Vt::Str, 0x07) | (Vt::StrEscape, b'\\') => Vt::Ground,
+                (Vt::Str | Vt::StrEscape, 0x1b) => Vt::StrEscape,
+                (Vt::Str | Vt::StrEscape, _) | (Vt::Escape, b']' | b'P' | b'_' | b'^' | b'X') => {
+                    Vt::Str
+                }
+                (_, 0x1b) => Vt::Escape,
+                (Vt::Escape, b'[') => Vt::Csi,
+                (Vt::Escape | Vt::Intermediate, 0x20..=0x2f) => Vt::Intermediate,
+                (Vt::Csi, 0x40..=0x7e) | (Vt::Escape | Vt::Intermediate | Vt::Ground, _) => {
+                    Vt::Ground
+                }
+                (Vt::Csi, _) => Vt::Csi,
+            };
+        }
+        out
+    }
+
+    #[test]
     fn an_agent_attach_never_applies_the_update_environment_list_and_a_plain_one_does() {
         let identity = TmuxSessionIdentity {
             key: SessionKey::new(
@@ -5068,6 +5804,7 @@ mod tests {
                 Attach::Pty {
                     utf8: true,
                     nonce,
+                    sync: true,
                     agent,
                 },
             )
@@ -5444,6 +6181,38 @@ mod tests {
         }
         assert!(!dir.join("pwned").exists() && !std::path::Path::new("pwned").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn client_version_names_the_version_tmux_reports() {
+        assert_eq!(
+            read_client_version(&reply("tmux 3.1c\n", Some(0))).unwrap(),
+            "3.1c"
+        );
+        assert_eq!(
+            read_client_version(&reply("tmux next-3.6\n", Some(0))).unwrap(),
+            "next-3.6"
+        );
+        assert!(matches!(
+            read_client_version(&reply("sh: tmux: not found\n", Some(127))),
+            Err(TmuxError::NotInstalled)
+        ));
+        let long = format!("tmux 3.{}\n", "1".repeat(40));
+        for (text, code) in [
+            ("tmux 3.1c", Some(0)),
+            ("tmux 3.1c\n", Some(1)),
+            ("tmux \u{1b}[31m3.1\n", Some(0)),
+            ("tmux unknown\n", Some(0)),
+            (long.as_str(), Some(0)),
+        ] {
+            assert!(
+                matches!(
+                    read_client_version(&reply(text, code)),
+                    Err(TmuxError::CheckFailed(_))
+                ),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

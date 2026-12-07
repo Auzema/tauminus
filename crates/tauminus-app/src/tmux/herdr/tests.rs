@@ -141,6 +141,8 @@ struct HostState {
     installed: bool,
     /// Whether the SSH server runs its SFTP subsystem.
     sftp: bool,
+    /// What a new observer of a terminal is painted, by the core.
+    paint: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -176,6 +178,119 @@ impl Host {
         }
         out
     }
+}
+
+impl Host {
+    /// What `hc connect` prints for the screen script's request: the hello
+    /// reply, then the observer attach's reply and the paint, framed. Reads
+    /// the request back from the command's octal format, as `printf` would.
+    fn screen(&self, command: &str) -> Vec<u8> {
+        let words = shell_words(command);
+        let at = words
+            .iter()
+            .position(|w| {
+                w.starts_with('\\')
+                    && w.split('\\')
+                        .skip(1)
+                        .all(|e| e.len() == 3 && e.bytes().all(|b| (b'0'..=b'7').contains(&b)))
+            })
+            .unwrap_or_else(|| panic!("the request: {command}"));
+        let request: Vec<u8> = words[at]
+            .split('\\')
+            .skip(1)
+            .map(|octal| u8::from_str_radix(octal, 8).unwrap())
+            .collect();
+        let wait = &words[at + 1];
+        self.state().seen.push(format!("screen {wait}"));
+        let mut out = b"#client herdr-core\n".to_vec();
+        out.extend(self.viewer_reply(&request, true));
+        out
+    }
+
+    fn hello(state: &HostState) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(
+            format!(
+                r#"{{"jsonrpc":"2.0","id":0,"result":{{"generation":1,"version":"{}","core":{{"id":"{}","name":"db"}},"framed":true,"methods":[],"features":[]}}}}"#,
+                state.core.version, state.core.id
+            )
+            .bytes(),
+        );
+        out.push(b'\n');
+        out
+    }
+
+    fn viewer_reply(&self, request: &[u8], observe: bool) -> Vec<u8> {
+        let state = self.state();
+        let line = request.iter().position(|&b| b == b'\n').unwrap();
+        let hello: serde_json::Value = serde_json::from_slice(&request[..line]).unwrap();
+        assert_eq!(hello["params"]["framed"], true);
+        let attach: serde_json::Value = serde_json::from_slice(&request[line + 1 + 9..]).unwrap();
+        assert_eq!(
+            attach["params"]["observe"], observe,
+            "the requested viewer type"
+        );
+        let mut out = Vec::new();
+        out.extend(Self::hello(&state));
+        let address = attach["params"]["terminal"].as_str().unwrap();
+        let (status, record) = state.core.get(address);
+        let reply = if status == 0 {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":1,"result":{{"channel":3,"resize_notifications":false,"automatic_input":true,"terminal":{record}}}}}"#
+            )
+        } else {
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"not_found","data":{"kind":"not_found"}}}"#.to_owned()
+        };
+        let frame = |channel: u32, payload: &[u8]| {
+            let mut f = channel.to_le_bytes().to_vec();
+            f.push(0);
+            f.extend(u32::try_from(payload.len()).unwrap().to_le_bytes());
+            f.extend(payload);
+            f
+        };
+        out.extend(frame(0, reply.as_bytes()));
+        out.extend(frame(3, &state.paint));
+        out
+    }
+}
+
+/// The words of a command the app built, as `sh` reads them: single quotes,
+/// double quotes and backslashes outside them.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut chars = command.chars();
+    let mut started = false;
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            '\'' => {
+                started = true;
+                word.extend(chars.by_ref().take_while(|&c| c != '\''));
+            }
+            '"' => {
+                started = true;
+                word.extend(chars.by_ref().take_while(|&c| c != '"'));
+            }
+            '\\' => {
+                started = true;
+                word.extend(chars.next());
+            }
+            c => {
+                started = true;
+                word.push(c);
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
 }
 
 /// The last word of a command the app built, unquoted: the terminal address
@@ -222,6 +337,10 @@ impl ControlChannel for ExecChannel {
         // fixed Herdr script.
         let text = if command.contains("id -ru") {
             "/home/u\0/run/user/1000\0\0\x001000\n".to_owned()
+        } else if command.contains(" connect ") {
+            // The screen script: bytes, framed.
+            let bytes = self.0.screen(&command);
+            return exec_stream(bytes);
         } else if command.contains("ls -ldn") {
             // What `ls -ldn` shows of each path the listing names.
             listed_paths(&command)
@@ -231,19 +350,7 @@ impl ControlChannel for ExecChannel {
         } else {
             self.0.answer(&script_words(&command))
         };
-        let (to_app, events) = mpsc::channel(8);
-        let (input, _inputs) = mpsc::channel(1);
-        to_app
-            .try_send(TerminalEvent::Output(text.into_bytes()))
-            .unwrap();
-        to_app
-            .try_send(TerminalEvent::Exited { code: Some(0) })
-            .unwrap();
-        TerminalStream {
-            input,
-            events,
-            terminator: Box::new(attach::NoTerminator),
-        }
+        exec_stream(text.into_bytes())
     }
 
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -251,7 +358,41 @@ impl ControlChannel for ExecChannel {
     }
 }
 
+/// An exec channel that prints `bytes` and exits 0.
+fn exec_stream(bytes: Vec<u8>) -> TerminalStream {
+    let (to_app, events) = mpsc::channel(8);
+    let (input, _inputs) = mpsc::channel(1);
+    to_app.try_send(TerminalEvent::Output(bytes)).unwrap();
+    to_app
+        .try_send(TerminalEvent::Exited { code: Some(0) })
+        .unwrap();
+    TerminalStream {
+        input,
+        events,
+        terminator: Box::new(attach::NoTerminator),
+    }
+}
+
+pub(super) struct Utf8;
+
+impl crate::ports::TerminalCodec for Utf8 {
+    fn decode(&mut self, bytes: &[u8], _last: bool) -> Vec<u8> {
+        bytes.to_vec()
+    }
+    fn encode(&self, text: &str) -> Vec<u8> {
+        text.as_bytes().to_vec()
+    }
+}
+
 impl SshConnection for Host {
+    fn terminal_codec(
+        &self,
+        encoding: Encoding,
+    ) -> Result<Box<dyn crate::ports::TerminalCodec>, ConnectError> {
+        assert_eq!(encoding, Encoding::Utf8);
+        Ok(Box::new(Utf8))
+    }
+
     fn open_shell<'a>(
         &'a self,
         _size: TerminalSize,
@@ -297,40 +438,39 @@ impl SshConnection for Host {
                     let _ = to_app.send(TerminalEvent::Exited { code: Some(3) }).await;
                     return;
                 }
-                let live = {
+                {
                     let mut state = host.state();
                     state.seen.push(format!("attach {address}"));
-                    let state = &mut *state;
-                    let core = &mut state.core;
-                    core.ensure();
-                    let n: u32 = address[1..].parse().unwrap();
-                    core.terminals.iter().any(|t| t.0 == n && t.2)
-                };
-                if live {
-                    // The client asks the display first, then writes its proof
-                    // once the core accepted, here split across two reads.
-                    to_app
-                        .send(TerminalEvent::Output(
-                            b"\x1b]11;?\x07\x1b[c\x1b[?10".to_vec(),
-                        ))
-                        .await
-                        .unwrap();
-                    to_app
-                        .send(TerminalEvent::Output(b"04h\x1b[H$ screen".to_vec()))
-                        .await
-                        .unwrap();
-                    while inputs.recv().await.is_some() {}
-                    drop(to_app);
-                } else {
-                    to_app
-                        .send(TerminalEvent::Output(
-                            format!("\x1b[31merror: no terminal {address}\x1b[0m\r\nhint: pass an address like t7\r\n")
-                                .into_bytes(),
-                        ))
-                        .await
-                        .unwrap();
-                    let _ = to_app.send(TerminalEvent::Exited { code: Some(1) }).await;
+                    state.core.ensure();
                 }
+                let Some(TerminalInput::Data(mut request)) = inputs.recv().await else {
+                    return;
+                };
+                let hello = Host::hello(&host.state());
+                if to_app
+                    .send(TerminalEvent::Output(hello.clone()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let Some(TerminalInput::Data(attach)) = inputs.recv().await else {
+                    return;
+                };
+                request.extend(attach);
+                let reply = host.viewer_reply(&request, false);
+                let reply = &reply[hello.len()..];
+                let split = reply.len() / 2;
+                for bytes in [&reply[..split], &reply[split..]] {
+                    if to_app
+                        .send(TerminalEvent::Output(bytes.to_vec()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                while inputs.recv().await.is_some() {}
             });
             Ok(TerminalStream {
                 input,
@@ -576,6 +716,7 @@ impl LoginSource for NoLogins {
 
 struct Rig {
     host: Host,
+    sessions: Arc<SessionManager>,
     tmuxes: TmuxSessions,
     connections: Arc<Connections>,
     access: SshHosts,
@@ -594,6 +735,7 @@ fn rig(core: Core) -> Rig {
         leaf_after_rescan: None,
         pty_env: Vec::new(),
         installed: true,
+        paint: b"\x18\x1b[H\x1b[2J$ screen\x1b[?9001l".to_vec(),
     })));
     // The host has a saved variable that would point Herdr at another core.
     let mut login = login("db", "db.example");
@@ -602,7 +744,8 @@ fn rig(core: Core) -> Rig {
     let connections = Arc::new(Connections::new(Arc::new(Connector(host.clone()))));
     Rig {
         access: SshHosts::new(Arc::new(NoLogins), Arc::clone(&connections)),
-        tmuxes: TmuxSessions::new(sessions),
+        tmuxes: TmuxSessions::new(Arc::clone(&sessions)),
+        sessions,
         connections,
         login,
         host,
@@ -703,7 +846,8 @@ async fn a_verified_terminal_attaches_after_the_three_steps_and_shows_its_screen
     // What the client drew from its proof on reaches the view; its
     // questions to the display before it do not.
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(sink.bytes(), b"[?1004h[H$ screen");
+    assert_eq!(sink.bytes(), b"\x18\x1b[H\x1b[2J$ screen");
+    assert_eq!(sink.drawn(), vec![sink.bytes().len()]);
     assert!(rig.tmuxes.is_open(&key));
     // A second attach of the open key is refused before anything runs.
     assert!(matches!(
@@ -712,6 +856,67 @@ async fn a_verified_terminal_attaches_after_the_three_steps_and_shows_its_screen
     ));
     assert_eq!(rig.seen().len(), 3);
     assert_eq!(rig.starts(), 0);
+}
+
+/// The screen a view compares its own with: a new observer's paint, read
+/// on the pinned socket, bound to the attach's core and terminal, waiting
+/// longer on each read. A partial paint is no screen.
+#[tokio::test]
+async fn an_attached_terminal_s_screen_is_read_as_its_core_paints_a_new_observer() {
+    let rig = rig(Core::live());
+    let key = rig.key("core-1", "t1");
+    let attached = rig.attach(&key, Some(1_700_000_000_123)).await.unwrap();
+    assert!(attached.first_screen_mark);
+    assert_eq!(attached.proof, ScreenProof::None);
+    let AttachedHow::Pty(session) = attached.how else {
+        panic!("a PTY");
+    };
+    let connection: Arc<dyn SshConnection> = Arc::new(rig.host.clone());
+    let read = || {
+        rig.tmuxes
+            .read_herdr_screen(&connection, &rig.login, session, &rig.access)
+    };
+    let screen = read().await.unwrap();
+    assert_eq!((screen.cols, screen.rows), (80, 24));
+    assert_eq!(screen.paint, b"\x18\x1b[H\x1b[2J$ screen\x1b[?9001l");
+    let last = rig.host.state().commands.last().cloned().unwrap();
+    assert!(last.contains(PINNED), "{last}");
+    // A paint cut before its end is no screen, and the next read waits longer.
+    rig.host.state().paint = b"\x18\x1b[H\x1b[2J$ scr".to_vec();
+    assert!(matches!(read().await, Err(HerdrError::CheckFailed(_))));
+    for _ in 0..2 {
+        let _ = read().await;
+    }
+    let waits: Vec<String> = rig
+        .seen()
+        .into_iter()
+        .filter(|s| s.starts_with("screen"))
+        .collect();
+    assert_eq!(waits, ["screen 1", "screen 2", "screen 4", "screen 4"]);
+    // A reset core, or a terminal made again at the address, is a change.
+    rig.host.state().paint = b"\x18$\x1b[?9001h".to_vec();
+    rig.host.state().core.terminals[0].1 += 1;
+    assert!(matches!(
+        read().await,
+        Err(HerdrError::Changed(HerdrChange::WitnessChanged))
+    ));
+    rig.host.state().core.id = "core-2".into();
+    assert!(matches!(
+        read().await,
+        Err(HerdrError::Changed(HerdrChange::Reset))
+    ));
+    // Another host's login reads nothing, and neither does a closed session.
+    let other = login("web", "web.example");
+    assert!(matches!(
+        rig.tmuxes
+            .read_herdr_screen(&connection, &other, session, &rig.access)
+            .await,
+        Err(HerdrError::WrongHost)
+    ));
+    rig.sessions.close(session).unwrap();
+    let before = rig.seen().len();
+    assert!(matches!(read().await, Err(HerdrError::Refused(_))));
+    assert_eq!(rig.seen().len(), before);
 }
 
 #[tokio::test]
@@ -858,7 +1063,7 @@ async fn a_core_that_exits_after_the_gate_fails_at_step_2_and_counts_one_start()
     let key = rig.key("core-1", "t1");
     let error = rig.attach(&key, Some(1_700_000_000_123)).await.unwrap_err();
     assert!(
-        matches!(&error, HerdrError::AttachFailed { step: 2, cause } if cause == "no terminal t1"),
+        matches!(&error, HerdrError::Changed(HerdrChange::Gone)),
         "{error}"
     );
     assert_eq!(rig.starts(), 1, "exactly one start, from the attach");
@@ -1053,10 +1258,51 @@ fn sampled_then_delayed(pid: u32, uptime_ms: u64, delay: Duration) -> impl FnOnc
     }
 }
 
+async fn confirm_herdr<F>(
+    stream: TerminalStream,
+    opened: Instant,
+    check: impl FnOnce() -> F,
+    answered: Instant,
+    rescanned: &HerdrStatus,
+) -> Result<TerminalStream, HerdrError>
+where
+    F: Future<Output = (Instant, Result<HerdrReply, HerdrError>)>,
+{
+    confirm_viewer(
+        stream,
+        opened,
+        check,
+        answered,
+        rescanned,
+        ViewerTarget {
+            terminal: &RuntimeId::parse("t1").unwrap(),
+            witness: 1_700_000_000_123,
+            size: TerminalSize::new(80, 24).unwrap(),
+            chord: b'\\',
+            input_codec: Box::new(Utf8),
+            output_codec: Box::new(Utf8),
+        },
+    )
+    .await
+}
+
+fn accepted() -> Vec<u8> {
+    let rig = rig(Core::live());
+    rig.host.viewer_reply(
+        &crate::host_access::herdr_cli::screen::viewer_request(
+            &RuntimeId::parse("t1").unwrap(),
+            80,
+            24,
+            false,
+        ),
+        false,
+    )
+}
+
 fn attached_stream(gate: &HerdrStatus) -> (TerminalStream, Hand) {
     let (stream, hand) = hand_stream(gate);
     hand.to_app
-        .try_send(TerminalEvent::Output(ATTACHED.to_vec()))
+        .try_send(TerminalEvent::Output(accepted()))
         .unwrap();
     (stream, hand)
 }
@@ -1201,7 +1447,7 @@ async fn the_gate_lets_the_client_run_only_for_the_rescans_core_and_process() {
     let (input, mut inputs) = mpsc::channel(4);
     let frame = gate_frame(&status(7, 60_005));
     let (head, tail) = frame.split_at(9);
-    for bytes in [b"motd\r\n".as_slice(), head, tail, ATTACHED] {
+    for bytes in [b"motd\r\n".as_slice(), head, tail, &accepted()] {
         to_app
             .try_send(TerminalEvent::Output(bytes.to_vec()))
             .unwrap();
@@ -1219,7 +1465,7 @@ async fn the_gate_lets_the_client_run_only_for_the_rescans_core_and_process() {
     // Nothing of the login or the gate reaches the view.
     assert!(matches!(
         stream.events.recv().await,
-        Some(TerminalEvent::Output(bytes)) if bytes == ATTACHED
+        Some(TerminalEvent::Output(bytes)) if bytes.starts_with(&[0x18])
     ));
     drop(to_app);
 }

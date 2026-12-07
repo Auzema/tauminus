@@ -14,7 +14,7 @@ export type { FakeSession, FakeWindow } from "./fake-seed.ts";
 import type { MigrationNoticeClient } from "./migration-notice.ts";
 import { fakeHostAddress } from "./fake-hosts.ts";
 import { FAKE_SESSIONS, OUTSIDE, registerFakeRuntimeInventory } from "./fake-inventory.ts";
-import { fakeHostAuth } from "./fake.ts";
+import { fakeHostAuth, fakeShellMarks } from "./fake.ts";
 import {
   type EndView,
   type GridSize,
@@ -246,7 +246,12 @@ export const fakeRuntimeControls = {
     resolveWaiters.length = 0;
     endOverride = null;
     nextControl = 1;
+    fakeShellMarks.reset();
   },
+  /** Panes that open from here on hold their first screen's mark. */
+  holdMarks: () => fakeShellMarks.hold(),
+  /** The marks held go out, in the order the panes drew. */
+  releaseMarks: () => fakeShellMarks.release(),
   /** The host runs a Herdr core with `terminals`; its instance is `herdr:core`. */
   herdr(hostId: string, terminals: FakeHerdrTerminal[]) {
     herdrCores.set(hostId, { instance: "herdr:core", terminals: terminals.map((t) => ({ ...t })) });
@@ -555,7 +560,12 @@ async function paneFree(client: Client, window: number): Promise<void> {
 }
 
 /** A shell the fake draws a window in, by the fake shell factory of `fake.ts`. */
-export type NewShell = (banner: string, record: (text: string) => void) => TerminalSession;
+/** `drawn`: the shell marks its first screen, as tmux panes do; a Herdr one does not. */
+export type NewShell = (
+  banner: string,
+  record: (text: string) => void,
+  drawn?: boolean,
+) => TerminalSession;
 
 async function showWindow(
   hostId: string,
@@ -682,7 +692,7 @@ function herdrAttach(
   }
   const key = keyOf(spec.hostId, core.instance, found.id);
   if (held.has(key)) throw fail("already_exists", "this session is already open");
-  const shell = newShell(`[herdr ${found.name}]\r\n`, () => {});
+  const shell = newShell(`[herdr ${found.name}]\r\n`, () => {}, false);
   let live = true;
   const end = () => {
     live = false;
@@ -707,6 +717,7 @@ function herdrAttach(
       session: found.name,
       ...(found.space === undefined ? {} : { space: found.space }),
     },
+    firstScreenMark: false,
   });
   return shell;
 }
@@ -848,7 +859,15 @@ export const fakeRuntime = {
         if (live) end();
         await close();
       };
-      events.runtime?.attached({ path: "pty", ...info });
+      events.runtime?.attached({
+        path: "pty",
+        ...info,
+        firstScreenMark: true,
+        // tmux draws the screen again, then marks it.
+        checkScreen: async () => {
+          if (live) events.onOutput(new Uint8Array(0));
+        },
+      });
       return shell;
     }
     const control = nextControl;

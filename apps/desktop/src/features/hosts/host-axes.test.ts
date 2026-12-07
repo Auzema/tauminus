@@ -7,6 +7,14 @@ import type { LinkView, SessionInventoryView } from "@/ipc/index.ts";
 
 import { hostAxes, observedAt } from "./host-axes.ts";
 import type { HostInventory } from "./inventory-store.ts";
+import {
+  connectedLink,
+  connectingLink,
+  needsUpdateLink,
+  reconnectingLink,
+  stateUnavailableLink,
+  unreachableLink,
+} from "./test-support.ts";
 
 const at = (hours: number, minutes: number) => new Date(2026, 11, 6, hours, minutes).getTime();
 const nowMs = at(15, 0);
@@ -46,7 +54,7 @@ describe("hostAxes", () => {
   it("keeps the runtime and its read time after a disconnect, as Unverifiable and Cached", () => {
     const live = hostAxes({
       protocol: "ssh",
-      link: { kind: "connected", runtimes: ["herdr", "tmux"], observedMs: at(14, 32) },
+      link: connectedLink(["herdr", "tmux"], at(14, 32)),
       nowMs,
     });
     expect(live).toEqual({
@@ -56,7 +64,7 @@ describe("hostAxes", () => {
     });
     const lost = hostAxes({
       protocol: "ssh",
-      link: { kind: "unreachable", sinceMs: at(14, 40), reason: "Connection refused" },
+      link: unreachableLink(at(14, 40), "Connection refused"),
       lastLive: { observedMs: at(14, 32), runtimes: ["herdr"] },
       nowMs,
     });
@@ -75,14 +83,16 @@ describe("hostAxes", () => {
     } as const;
     const first = hostAxes({
       ...base,
-      link: { kind: "reconnecting", attempt: 1, retryAtMs: null },
+      link: reconnectingLink(1, null),
     });
     const second = hostAxes({
       ...base,
-      link: { kind: "reconnecting", attempt: 2, retryAtMs: at(14, 45) },
+      link: reconnectingLink(2, at(14, 45)),
     });
-    expect(first.connection).toBe("Reconnecting, attempt 1");
-    expect(second.connection).toBe("Reconnecting, attempt 2, next try 14:45");
+    expect(first.connection).toBe("Reconnecting, attempt 1: The SSH link stopped answering");
+    expect(second.connection).toBe(
+      "Reconnecting, attempt 2, next try 14:45: The SSH link stopped answering",
+    );
     expect(second.runtime).toBe(first.runtime);
     expect(second.freshness).toBe(first.freshness);
   });
@@ -91,7 +101,7 @@ describe("hostAxes", () => {
     expect(
       hostAxes({
         protocol: "ssh",
-        link: { kind: "stateUnavailable", reason: "Current remote state is unavailable." },
+        link: stateUnavailableLink("Current remote state is unavailable."),
         lastLive: { observedMs: at(9, 5), runtimes: ["tmux"] },
         nowMs,
       }),
@@ -104,7 +114,7 @@ describe("hostAxes", () => {
   });
 
   it("reads a Rescan on the link while the host state stays unreadable", () => {
-    const link: LinkView = { kind: "stateUnavailable", reason: "The agent journal is malformed." };
+    const link: LinkView = stateUnavailableLink("The agent journal is malformed.");
     const rescan: HostInventory = {
       ...scanned(at(14, 50), [herdr("absent"), tmux("running")]),
       confirmedScanMs: at(14, 50),
@@ -132,7 +142,7 @@ describe("hostAxes", () => {
   it("reports a runtime that needs an update on a connected host", () => {
     const axes = hostAxes({
       protocol: "ssh",
-      link: { kind: "connected", runtimes: [], herdrNeedsUpdate: "Herdr 0.1.20 needs an update." },
+      link: needsUpdateLink("herdr", "0.1.20", "Herdr 0.1.20 needs an update."),
       nowMs,
     });
     expect(axes).toEqual({
@@ -142,10 +152,29 @@ describe("hostAxes", () => {
     });
   });
 
+  it("reports a tmux the live runtime axis says needs an update or cannot start sessions", () => {
+    const old = hostAxes({ protocol: "ssh", link: needsUpdateLink("tmux", "2.9", null), nowMs });
+    expect(old.runtime).toBe("tmux 2.9 needs an update");
+    const live = connectedLink([], at(14, 32));
+    if (live.kind !== "status") throw new Error("expected a status");
+    const failed: LinkView = {
+      ...live,
+      runtime: {
+        kind: "checkFailed",
+        reason: "tmux sessions are listed, but new ones cannot start",
+      },
+    };
+    expect(hostAxes({ protocol: "ssh", link: failed, nowMs })).toEqual({
+      connection: "Connected",
+      runtime: "tmux sessions are listed, but new ones cannot start",
+      freshness: "Live, read at 14:32",
+    });
+  });
+
   it("prefers a session scan newer than the last live snapshot after a disconnect", () => {
     const axes = hostAxes({
       protocol: "ssh",
-      link: { kind: "idle" },
+      link: connectingLink(),
       lastLive: { observedMs: at(10, 0), runtimes: ["herdr"] },
       inventory: scanned(at(11, 0), [tmux("running"), herdr("absent")]),
       nowMs,
@@ -157,24 +186,20 @@ describe("hostAxes", () => {
   it("prefers a live snapshot newer than an older scan after a disconnect", () => {
     const axes = hostAxes({
       protocol: "ssh",
-      link: { kind: "idle" },
+      link: connectingLink(),
       lastLive: { observedMs: at(12, 0), runtimes: [] },
       inventory: scanned(at(11, 0), [herdr("running")]),
       nowMs,
     });
     expect(axes).toEqual({
-      connection: "Not connected",
+      connection: "Connecting",
       runtime: "Unverifiable",
       freshness: "Cached at 12:00",
     });
   });
 
   it("follows a Rescan on the current link that finds Herdr gone while tmux stays", () => {
-    const link: LinkView = {
-      kind: "connected",
-      runtimes: ["herdr", "tmux"],
-      observedMs: at(14, 32),
-    };
+    const link: LinkView = connectedLink(["herdr", "tmux"], at(14, 32));
     const rescan = scanned(at(14, 50), [herdr("absent"), tmux("running")]);
     expect(hostAxes({ protocol: "ssh", link, inventory: rescan, nowMs })).toEqual({
       connection: "Connected",
@@ -199,7 +224,7 @@ describe("hostAxes", () => {
   it("keeps the current snapshot over a scan kept from an earlier link", () => {
     const axes = hostAxes({
       protocol: "ssh",
-      link: { kind: "connected", runtimes: ["tmux"], observedMs: at(14, 32) },
+      link: connectedLink(["tmux"], at(14, 32)),
       inventory: scanned(at(9, 0), [herdr("running"), tmux("running")]),
       nowMs,
     });
@@ -219,7 +244,7 @@ describe("hostAxes", () => {
     ]);
     const axes = hostAxes({
       protocol: "ssh",
-      link: { kind: "connected", runtimes: ["herdr", "tmux"], observedMs: at(14, 30) },
+      link: connectedLink(["herdr", "tmux"], at(14, 30)),
       inventory: view,
       nowMs,
     });
@@ -231,8 +256,8 @@ describe("hostAxes", () => {
   });
 
   it("says nothing was read for a host never connected", () => {
-    expect(hostAxes({ protocol: "ssh", link: { kind: "idle" }, nowMs })).toEqual({
-      connection: "Not connected",
+    expect(hostAxes({ protocol: "ssh", link: connectingLink(), nowMs })).toEqual({
+      connection: "Connecting",
       runtime: "Not checked yet",
       freshness: "Not read yet",
     });
@@ -284,11 +309,11 @@ describe("hostAxes", () => {
     expect(
       hostAxes({
         protocol: "ssh",
-        link: { kind: "idle" },
+        link: connectingLink(),
         sessions: { live: 1, opening: 0, lost: false, failed: false, retryable: 0 },
         nowMs,
       }).connection,
-    ).toBe("Not connected");
+    ).toBe("Connecting");
   });
 
   it("dates a time from another day", () => {

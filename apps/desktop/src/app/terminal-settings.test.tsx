@@ -10,6 +10,14 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
+import {
+  connectedLink,
+  connectingLink,
+  needsUpdateLink,
+  reconnectingLink,
+  stateUnavailableLink,
+  unreachableLink,
+} from "@/features/hosts/test-support.ts";
 import { AppShell } from "@/app/shell.ts";
 import { observedAt } from "@/features/hosts/host-axes.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
@@ -133,7 +141,7 @@ function linkHub() {
     subscribe: (id, listener) => {
       const set = listeners.get(id) ?? new Set();
       listeners.set(id, set.add(listener));
-      listener({ kind: "idle" });
+      listener(connectingLink());
       return () => set.delete(listener);
     },
     reconnect: async () => {},
@@ -282,6 +290,46 @@ describe("Terminal settings in the dialog", () => {
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
     expect(app.settings.controller.request).toBeUndefined();
     expect(page.getByRole("dialog", { name: "Settings" }).elements()).toHaveLength(0);
+  });
+
+  it("shows the host's connection with its reason and survival in Host tools", async () => {
+    const links = linkHub();
+    const { app, web } = await start(async () => {}, { hostLinks: links.client });
+    const retryAt = todayAt(23, 59);
+    app.openHostTools(web);
+    const dialog = page.getByRole("dialog", { name: "Host tools" });
+    links.emit(web, reconnectingLink(3, retryAt));
+    await statusAxes(dialog)(
+      `Reconnecting, attempt 3, next try ${observedAt(retryAt, Date.now())}: The SSH link stopped answering`,
+      "Not checked yet",
+      "Not read yet",
+    );
+    const status = dialog.getByRole("definition").elements();
+    expect(status.slice(3, 5).map((dd) => dd.textContent)).toEqual(["Unknown", "Unknown"]);
+  });
+
+  it("offers Open updates in Host tools for a connected host whose runtime needs an update", async () => {
+    const links = linkHub();
+    const { app, web } = await start(async () => {}, { hostLinks: links.client });
+    app.openHostTools(web);
+    const dialog = page.getByRole("dialog", { name: "Host tools" });
+    const update = dialog.getByRole("button", { name: "Open updates" });
+    links.emit(web, connectedLink(["tmux"], todayAt(14, 32)));
+    await statusAxes(dialog)("Connected", "Running tmux", "Live, read at 14:32");
+    expect(update.elements()).toHaveLength(0);
+    // The shape the backend sends for a Herdr core that is too old.
+    links.emit(
+      web,
+      needsUpdateLink(
+        "herdr",
+        "0.1.20",
+        "Herdr 0.1.20 needs an update. Tauminus supports Herdr core protocol generation 1, version 0.1.22 or later",
+        todayAt(14, 40),
+      ),
+    );
+    await update.click();
+    expect(app.settings.controller.request).toEqual({ group: "updates", host: web });
+    expect(app.getState().hostTools).toBeUndefined();
   });
 
   it("opens a group's form inside Host tools, and a new group's, closing Settings", async () => {
@@ -473,18 +521,18 @@ describe("Terminal settings in the dialog", () => {
     const dbCard = tools.getByRole("listitem", { name: "database relay", exact: true });
     await expect.element(webCard.getByText("Project · API service", { exact: true })).toBeVisible();
     await expect.element(dbCard.getByText("No project", { exact: true })).toBeVisible();
-    links.emit(web, { kind: "connected", runtimes: [], observedMs: null });
+    links.emit(web, connectedLink([], null));
     await expect
       .element(webCard.getByText("SSH host web · Connected", { exact: true }))
       .toBeVisible();
     await expect
-      .element(dbCard.getByText("SSH host db · Not connected", { exact: true }))
+      .element(dbCard.getByText("SSH host db · Connecting", { exact: true }))
       .toBeVisible();
     await webCard.getByText("More", { exact: true }).click();
     await webCard.getByRole("button", { name: "Edit", exact: true }).click();
     const form = tools.getByRole("form", { name: "Edit tunnel" });
     await expect.element(form.getByText("SSH host web · Connected", { exact: true })).toBeVisible();
-    links.emit(web, { kind: "connecting" });
+    links.emit(web, connectingLink());
     await expect
       .element(form.getByText("SSH host web · Connecting", { exact: true }))
       .toBeVisible();
@@ -533,7 +581,8 @@ describe("Terminal settings in the dialog", () => {
       app.openHostTools(null, false, "Tunnels");
       const tools = page.getByRole("dialog", { name: "Host tools" });
       const card = tools.getByRole("listitem", { name: "relay", exact: true });
-      const fallback = protocol === "mosh" ? "Status unknown" : "Not connected";
+      // A link nothing has connected yet reads as connecting.
+      const fallback = protocol === "mosh" ? "Status unknown" : "Connecting";
       await expect
         .element(card.getByText("SSH host web · " + fallback, { exact: true }))
         .toBeVisible();
@@ -930,7 +979,7 @@ describe("Terminal settings in the dialog", () => {
     const { app, web } = await start(async () => {}, {
       hostLinks: {
         subscribe: (_id, emit) => {
-          emit({ kind: "idle" });
+          emit(connectingLink());
           return () => {};
         },
         reconnect,
@@ -1286,15 +1335,15 @@ describe("Terminal settings in the dialog", () => {
     app.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
-    await axes("Not connected", "Not checked yet", "Not read yet");
+    await axes("Connecting", "Not checked yet", "Not read yet");
     await expect
       .element(
         dialog.getByText(`tmux 3.4, seen at ${factsSeen}. Latest check failed: ssh: timed out`),
       )
       .toBeVisible();
-    emit({ kind: "connected", runtimes: ["tmux"], observedMs: readAt });
+    emit(connectedLink(["tmux"], readAt));
     await axes("Connected", "Running tmux", "Live, read at 14:32");
-    emit({ kind: "unreachable", sinceMs: readAt + 60_000, reason: "Connection refused" });
+    emit(unreachableLink(readAt + 60_000, "Connection refused"));
     await axes(
       "Unreachable since 14:33: Connection refused",
       "Unverifiable, last seen running tmux",
@@ -1303,7 +1352,7 @@ describe("Terminal settings in the dialog", () => {
     await expect
       .element(dialog.getByText("Unreachable since 14:33: Connection refused").first())
       .toBeVisible();
-    emit({ kind: "stateUnavailable", reason: "Current remote state is unavailable." });
+    emit(stateUnavailableLink("Current remote state is unavailable."));
     await axes("Connected", "Unverifiable, last seen running tmux", "Cached at 14:32");
     await expect
       .element(dialog.getByText("Could not be read: Current remote state is unavailable."))
@@ -1324,7 +1373,7 @@ describe("Terminal settings in the dialog", () => {
     app.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
-    links.emit(web, { kind: "connected", runtimes: ["herdr", "tmux"], observedMs: readAt });
+    links.emit(web, connectedLink(["herdr", "tmux"], readAt));
     // The scan after connecting confirms both.
     await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
     await axes("Connected", "Running Herdr and tmux", "Live, read at 14:33");
@@ -1347,11 +1396,11 @@ describe("Terminal settings in the dialog", () => {
     app.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
-    links.emit(web, { kind: "connected", runtimes: ["herdr", "tmux"], observedMs: readAt });
+    links.emit(web, connectedLink(["herdr", "tmux"], readAt));
     await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
     await axes("Connected", "Running Herdr and tmux", "Live, read at 14:33");
     const journal = "The agent journal is malformed.";
-    links.emit(web, { kind: "stateUnavailable", reason: journal });
+    links.emit(web, stateUnavailableLink(journal));
     await axes("Connected", "Unverifiable, last seen running Herdr and tmux", "Cached at 14:33");
     const state = dialog.getByText(`Could not be read: ${journal}`, { exact: true });
     await expect.element(state).toBeVisible();

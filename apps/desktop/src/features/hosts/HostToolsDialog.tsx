@@ -6,7 +6,7 @@ import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore }
 import type { AppShell } from "@/app/shell.ts";
 import { TunnelsPage } from "@/features/forwards/TunnelsPage.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
-import type { AnswerSpec, HostLinkClient, PromptKind } from "@/ipc/index.ts";
+import type { AnswerSpec, HostLinkClient, LinkView, PromptKind } from "@/ipc/index.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import type { InventoryView, PreflightClient } from "@/ipc/preflight.ts";
 
@@ -15,6 +15,7 @@ import { useEditorRun } from "./editor-run.ts";
 import { GroupForm, HostForm } from "./HostEditForm.tsx";
 import { inheritedConnection } from "./host-edit.ts";
 import { hostAxes, observedAt } from "./host-axes.ts";
+import { connectionOf, knownText, runtimeFix } from "./host-status.ts";
 import { isProd } from "./hosts-store.ts";
 import { rescanReason } from "./inventory-store.ts";
 
@@ -29,6 +30,10 @@ function subscribeCompact(update: () => void) {
 }
 
 const noSubscribe = () => () => {};
+
+/** The runtime axis's fix of a saved SSH host's link, if its runtime has one. */
+const runtimeFixOf = (link: LinkView | undefined) =>
+  link?.kind === "status" ? runtimeFix(link.runtime) : undefined;
 
 function HostEnvironment({
   client,
@@ -269,6 +274,7 @@ export function HostToolsDialog({
     .filter((item) => (!tag || item.tags.includes(tag)) && (!onlyFavourites || item.favourite));
   const tags = [...new Set(view.hosts.flatMap((item) => item.tags))].toSorted();
   const link = host ? hostLinks.get(host.id) : undefined;
+  const hostDisabled = connectionOf(link)?.kind === "disabled";
   const hostInventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
     host ? shell.inventory?.state(host.id) : undefined,
   );
@@ -581,6 +587,14 @@ export function HostToolsDialog({
                       <dd>{axes.runtime}</dd>
                       <dt>Freshness</dt>
                       <dd>{axes.freshness}</dd>
+                      {link?.kind === "status" && (
+                        <>
+                          <dt>Survives logout</dt>
+                          <dd>{knownText(link.survivesLogout)}</dd>
+                          <dt>Survives reboot</dt>
+                          <dd>{knownText(link.survivesReboot)}</dd>
+                        </>
+                      )}
                       {axes.state !== undefined && (
                         <>
                           <dt>Host state</dt>
@@ -615,7 +629,7 @@ export function HostToolsDialog({
                         key={host.id}
                         client={shell.hostLinks}
                         host={host.id}
-                        disabled={link?.kind === "disabled"}
+                        disabled={hostDisabled}
                         report={setMessage}
                       />
                     ) : (
@@ -639,6 +653,20 @@ export function HostToolsDialog({
                         Reconnect
                       </button>
                     ))}
+                  {host && runtimeFixOf(link) && (
+                    // The runtime axis's fix (spec 2.4-R3): Updates and
+                    // dependencies installs and updates tmux and Herdr Core.
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        onClose();
+                        shell.settings.open({ group: "updates", host: host.id });
+                      }}
+                    >
+                      {runtimeFixOf(link)?.label}
+                    </button>
+                  )}
                   {host &&
                     (confirmDelete ? (
                       <div>
@@ -687,7 +715,7 @@ export function HostToolsDialog({
                       <button
                         className="btn"
                         type="button"
-                        disabled={link?.kind === "disabled"}
+                        disabled={hostDisabled}
                         onClick={() => void openTerminal()}
                       >
                         Open terminal

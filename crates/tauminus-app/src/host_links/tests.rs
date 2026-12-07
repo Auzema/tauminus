@@ -74,6 +74,7 @@ impl LinkSource for Source {
                     .await
                     .map_err(|error| LinkFailure {
                         kind: Failure::SignInRequired,
+                        class: ConnectionErrorClass::Authentication,
                         reason: error.to_string(),
                     })
             });
@@ -125,6 +126,7 @@ impl LinkSource for Source {
                 Snapshot::Fresh => Ok(CheckedSnapshot::new(
                     Ok(HostSnapshot {
                         tmux: TmuxSessionScan::NotRunning,
+                        tmux_version: TmuxVersionRead::NotAsked,
                         herdr: HerdrScan::Absent,
                         journal: Some(JournalCursor {
                             generation: 1,
@@ -622,6 +624,55 @@ async fn heartbeat_probes_after_five_seconds_and_loses_a_silent_link_ten_seconds
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_link_keeps_its_last_fresh_state_for_late_subscribers() {
+    let mut rig = Rig::new(Snapshot::Fresh);
+    let mut last = rig.links.watch(&rig.host);
+    assert!(last.current().1.at_ms.is_none());
+    assert!(last.current().1.snapshot.is_none());
+    let connection = rig.online().await;
+    let read_at = last.current().1.at_ms;
+    assert!(read_at.is_some());
+    // Some time after the read, by the wall clock the record keeps, the
+    // link is lost.
+    while SystemClock.unix_ms() <= read_at.unwrap() {
+        tokio::task::yield_now().await;
+    }
+    connection.disconnect();
+    rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
+        .await;
+    // Down, the link still has the state it read and the time it read it,
+    // not the time of the loss; a handle taken now reads the same.
+    let late = rig.links.watch(&rig.host).current().1;
+    assert!(late.snapshot.is_some());
+    assert_eq!(late.at_ms, read_at);
+    assert_eq!(late.at_ms, last.current().1.at_ms);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connected_status_is_read_with_the_time_of_its_own_snapshot() {
+    let mut rig = Rig::new(Snapshot::Fresh);
+    let mut view = rig.links.watch(&rig.host);
+    let mut read = Vec::new();
+    // Two reads of the host, one per connection: each connected status is
+    // read with the record of that very snapshot.
+    for _ in 0..2 {
+        let connection = rig.online().await;
+        let (status, fresh) = view.current();
+        let LinkStatus::Connected(snapshot) = &status else {
+            panic!("connected: {status:?}");
+        };
+        let recorded = fresh.snapshot.expect("a connected status has its record");
+        assert!(Arc::ptr_eq(snapshot, &recorded));
+        assert!(fresh.at_ms.is_some());
+        read.push(recorded);
+        connection.disconnect();
+        rig.wait_for(|status| matches!(status, LinkStatus::Reconnecting { .. }))
+            .await;
+    }
+    assert!(!Arc::ptr_eq(&read[0], &read[1]));
+}
+
+#[tokio::test(start_paused = true)]
 async fn manual_reconnect_skips_backoff_and_cancel_leaves_the_failure_visible() {
     let mut rig = Rig::new(Snapshot::Fresh);
     rig.online().await.disconnect();
@@ -987,7 +1038,8 @@ async fn an_automatic_password_prompt_needs_attention_without_an_answer_or_retry
             .await,
         LinkStatus::NeedsAttention {
             reason: "Sign-in needs you".into(),
-            retry_at_ms: None
+            retry_at_ms: None,
+            class: ConnectionErrorClass::Authentication,
         }
     );
     rig.links.wake();
@@ -1684,6 +1736,74 @@ async fn a_login_reads_the_identity_it_asked_the_gate_about_when_the_default_cha
     // The gate was asked about the identity the credentials were read for, and no other.
     assert_eq!(*gate.seen.lock().unwrap(), [Some(first.clone())]);
     assert_eq!(login.identity, Some(first));
+}
+
+#[test]
+fn connect_errors_map_to_the_eight_classes() {
+    use std::io::{Error, ErrorKind};
+    let cases = [
+        (
+            ConnectError::Resolve { host: "db".into() },
+            ConnectionErrorClass::NetworkOrDns,
+        ),
+        (
+            ConnectError::Refused {
+                host: "db".into(),
+                port: 22,
+            },
+            ConnectionErrorClass::NetworkOrDns,
+        ),
+        (
+            ConnectError::Timeout {
+                host: "db".into(),
+                port: 22,
+                seconds: 10,
+            },
+            ConnectionErrorClass::Timeout,
+        ),
+        (
+            ConnectError::Io(Error::from(ErrorKind::TimedOut)),
+            ConnectionErrorClass::Timeout,
+        ),
+        (
+            ConnectError::Proxy("jump closed".into()),
+            ConnectionErrorClass::ProxyOrJump,
+        ),
+        (
+            ConnectError::HostKeyRejected {
+                host: "db".into(),
+                port: 22,
+            },
+            ConnectionErrorClass::HostKey,
+        ),
+        (
+            ConnectError::AuthFailed {
+                endpoint: "db".into(),
+                tried: vec![],
+            },
+            ConnectionErrorClass::Authentication,
+        ),
+        (
+            ConnectError::HostDisabled,
+            ConnectionErrorClass::MissingPermission,
+        ),
+        (
+            ConnectError::Io(Error::from(ErrorKind::PermissionDenied)),
+            ConnectionErrorClass::MissingPermission,
+        ),
+    ];
+    for (error, class) in cases {
+        let failure = LinkFailure::from(error);
+        assert_eq!(failure.class, class, "{}", failure.reason);
+        // A passing class is retried by itself; every other class waits
+        // for the user.
+        assert_eq!(
+            failure.kind == Failure::Passing,
+            class.is_passing(),
+            "{}",
+            failure.reason
+        );
+    }
 }
 
 /// An agent runtime that makes the sessions `$1`, `$2`, … on the host asked

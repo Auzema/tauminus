@@ -1029,6 +1029,8 @@ async fn feeds_run(sequence: &[Fe]) -> Result<(), String> {
                 link.send_replace(LinkStatus::Reconnecting {
                     attempt: 1,
                     retry_at_ms: 0,
+                    reason: "the link stopped answering".into(),
+                    class: tauminus_domain::ConnectionErrorClass::Timeout,
                 });
                 link.send_replace(LinkStatus::StateUnavailable(IncompleteState {
                     reason: "state is being read".into(),
@@ -1051,6 +1053,8 @@ async fn feeds_run(sequence: &[Fe]) -> Result<(), String> {
                     LinkStatus::Reconnecting {
                         attempt: 1,
                         retry_at_ms: 0,
+                        reason: "the link stopped answering".into(),
+                        class: tauminus_domain::ConnectionErrorClass::Timeout,
                     }
                 });
                 if !up {

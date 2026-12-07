@@ -13,6 +13,7 @@ import {
   type CommandError,
   type EndpointSpec,
   type EndView,
+  type ErrorClassView,
   type ErrorCode,
   type GridSize,
   type HostOpenKind,
@@ -156,6 +157,12 @@ export interface WindowPage {
   windows: TabWindowView[];
 }
 
+/**
+ * A Herdr terminal's screen as its core painted it for a new observer: its
+ * size, and the paint from its start to the mode that ends it.
+ */
+export type HerdrScreen = { cols: number; rows: number; paint: Uint8Array };
+
 /** How a session reached the view, once the backend confirmed its key. */
 export type RuntimeAttached = {
   key: SessionKeyView;
@@ -165,6 +172,28 @@ export type RuntimeAttached = {
       path: "pty";
       /** A Herdr terminal's name and space, from the record its check read. */
       herdr?: { session: string; space?: string };
+      /**
+       * The stream marks where its first screen is complete. Not for tmux
+       * before 3.2, a client whose terminal-overrides took `Sync` away, or a
+       * Herdr client, which say nowhere where it ends.
+       */
+      firstScreenMark: boolean;
+      /**
+       * Asks tmux to draw this client's whole screen again and to mark the
+       * stream once it has: the empty chunk on `onOutput`, after every byte
+       * of that redraw. It resolves when tmux took the request; a mark that
+       * never comes is a check to ask again. Only for tmux's own client
+       * whose terminal the backend knows, never for Herdr.
+       */
+      checkScreen?: () => Promise<void>;
+      /**
+       * Reads a Herdr terminal's screen as its core paints it for a new
+       * observer now: a request made after the call, bound to the core,
+       * terminal and creation time the attach verified. It rejects when the
+       * paint did not arrive whole. A view whose own screen matches it has a
+       * whole screen. Only for a Herdr client.
+       */
+      readScreen?: () => Promise<HerdrScreen>;
     }
   | {
       path: "control";
@@ -228,11 +257,14 @@ export function promptChannel(ask: PromptHandler | undefined): Channel<PromptReq
 /** A failed session command, carrying the stable code from the backend. */
 export class SessionCommandError extends Error {
   readonly code: ErrorCode;
+  /** For a failed connect, its class of spec 4.3, which the code alone does not tell. */
+  readonly errorClass: ErrorClassView | undefined;
 
   constructor(error: CommandError) {
     super(error.message);
     this.name = "SessionCommandError";
     this.code = error.code;
+    this.errorClass = error.class ?? undefined;
   }
 }
 
@@ -520,7 +552,8 @@ async function openRuntime(
             if (result.status === "ok") return result;
             // The host made the session before this failed: the tab keeps
             // its key, so a retry attaches it and never creates another.
-            const { created, ...error } = result.error;
+            const { created, ...rest } = result.error;
+            const error: CommandError = rest;
             if (created && created.witness !== null) {
               runtime?.created({ key: created.key, witness: created.witness });
             }
@@ -544,6 +577,18 @@ async function openRuntime(
       path: "pty",
       key: view.key,
       witness: view.witness ?? 0,
+      firstScreenMark: view.firstScreenMark,
+      ...(view.screenCheck
+        ? { checkScreen: () => done(commands.runtimeScreenCheck(spec.hostId, view.session)) }
+        : {}),
+      ...(view.screenRead
+        ? {
+            readScreen: async () => {
+              const screen = await unwrap(commands.runtimeHerdrScreen(spec.hostId, view.session));
+              return { cols: screen.cols, rows: screen.rows, paint: Uint8Array.from(screen.paint) };
+            },
+          }
+        : {}),
       ...(herdr
         ? {
             herdr: {

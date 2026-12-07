@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
+import { connectedLink } from "@/features/hosts/test-support.ts";
 import type { HostInventory } from "@/features/hosts/inventory-store.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
 import type { HostView, LinkView, SessionInventoryView, SessionSpec } from "@/ipc/index.ts";
@@ -56,7 +57,7 @@ const unconfirmed: HerdrFact = {
 function impact(
   herdr: HerdrFact,
   {
-    link = { kind: "connected", observedMs: 1 },
+    link = connectedLink([], 1),
     sessions = [terminal("t1"), terminal("t2")],
     failure = null,
     scanning = false,
@@ -115,11 +116,7 @@ describe("a Herdr core whose last read failed", () => {
 
 describe("a Herdr read newer than the connection snapshot", () => {
   // Connected while Herdr ran: the snapshot still lists it, and it is older than the scan.
-  const connectedWithHerdr: LinkView = {
-    kind: "connected",
-    runtimes: ["herdr"],
-    observedMs: SCANNED_MS - 1,
-  };
+  const connectedWithHerdr: LinkView = connectedLink(["herdr"], SCANNED_MS - 1);
 
   it("that failed outranks the snapshot; the rows stay last-known", () => {
     const failed = impact(unconfirmed, { link: connectedWithHerdr });
@@ -137,7 +134,7 @@ describe("a Herdr read newer than the connection snapshot", () => {
   });
 
   it("is outranked by a snapshot taken after it", () => {
-    const later: LinkView = { ...connectedWithHerdr, observedMs: SCANNED_MS + 1 };
+    const later: LinkView = connectedLink(["herdr"], SCANNED_MS + 1);
     const failed = impact(unconfirmed, { link: later });
     expect(failed.keeping).toEqual([{ hostId: "gpu", hostName: "gpu", runtime: "herdr" }]);
   });
@@ -159,7 +156,7 @@ describe("a Herdr core replaced by one that needs an update", () => {
 
   it("outranks an older snapshot that listed Herdr", () => {
     const replaced = impact(needsUpdate, {
-      link: { kind: "connected", runtimes: ["herdr"], observedMs: SCANNED_MS - 1 },
+      link: connectedLink(["herdr"], SCANNED_MS - 1),
     });
     expect(replaced.keeping).toEqual([]);
     expect(replaced.unknown).toEqual(unknownHerdr);
@@ -178,11 +175,7 @@ describe("a Herdr read beside a failed tmux read", () => {
   // rescan is dated on its own fact.
   const rescanMs = SCANNED_MS + 10;
   const tmuxFailed = { message: "The scan timed out", atMs: rescanMs };
-  const connectedWithHerdr: LinkView = {
-    kind: "connected",
-    runtimes: ["herdr"],
-    observedMs: SCANNED_MS + 5,
-  };
+  const connectedWithHerdr: LinkView = connectedLink(["herdr"], SCANNED_MS + 5);
 
   it("that failed outranks the older snapshot; the rows stay last-known", () => {
     const failed = impact(
@@ -237,7 +230,7 @@ describe("a Herdr core while a rescan is pending", () => {
 
   it("listed by the connection snapshot is unknown until the rescan says", () => {
     const pending = impact(running, {
-      link: { kind: "connected", runtimes: ["herdr"], observedMs: SCANNED_MS + 1 },
+      link: connectedLink(["herdr"], SCANNED_MS + 1),
       scanning: true,
     });
     expect(pending.keeping).toEqual([]);

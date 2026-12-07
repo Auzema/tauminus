@@ -322,6 +322,7 @@ export {
   type SshTargetSpec,
   type TabWindowView,
   type TerminalSession,
+  type HerdrScreen,
   type RuntimeAttached,
   type RuntimeClient,
   type WindowPage,
@@ -362,7 +363,15 @@ export async function agentsClient(): Promise<AgentsClient> {
   return (await import("./agents.ts")).tauriAgents;
 }
 
-export type { HostLinkClient, LinkView } from "./host-links.ts";
+export type {
+  ConnectionView,
+  ErrorClassView,
+  FreshnessView,
+  HostLinkClient,
+  KnownView,
+  LinkView,
+  HostRuntimeView,
+} from "./host-links.ts";
 
 export async function hostLinksClient(): Promise<HostLinkClient> {
   if (import.meta.env.MODE === "e2e") {

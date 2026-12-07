@@ -218,6 +218,7 @@ impl FakeTmux {
             };
             let text = match input {
                 TerminalInput::Data(bytes) => String::from_utf8(bytes).unwrap(),
+                TerminalInput::SecretBytes(bytes) => String::from_utf8(bytes.to_vec()).unwrap(),
                 TerminalInput::Secret(secret) | TerminalInput::ControlLine(secret) => {
                     secret.as_str().to_owned()
                 }
@@ -430,6 +431,8 @@ impl Topology {
 pub(super) struct Sink {
     output: Arc<StdMutex<Vec<u8>>>,
     exits: Arc<StdMutex<Vec<Option<u32>>>>,
+    /// The output's length at each mark that the first screen was complete.
+    drawn: Arc<StdMutex<Vec<usize>>>,
 }
 
 impl OutputSink for Sink {
@@ -441,9 +444,19 @@ impl OutputSink for Sink {
     fn send_exit(&self, code: Option<u32>) {
         lock(&self.exits).push(code);
     }
+
+    fn send_drawn(&self) {
+        let at = lock(&self.output).len();
+        lock(&self.drawn).push(at);
+    }
 }
 
 impl Sink {
+    /// The output's length at each mark that the first screen was complete.
+    pub(super) fn drawn(&self) -> Vec<usize> {
+        lock(&self.drawn).clone()
+    }
+
     pub(super) fn bytes(&self) -> Vec<u8> {
         lock(&self.output).clone()
     }
@@ -643,8 +656,14 @@ async fn a_shown_pane_draws_its_screen_then_streams_and_takes_keys() {
         sink.text()
     );
     assert!(!sink.text().contains("OLD"));
+    // The view is told the first screen is complete right after it.
+    until("the mark", || !lock(&sink.drawn).is_empty()).await;
+    let screen = sink.bytes().len();
+    assert_eq!(*lock(&sink.drawn), [screen]);
     world.tmux.emit(b"%output %1 hi\\015\\012\n").await;
     until("the output", || sink.text().ends_with("hi\r\n")).await;
+    // Output after it marks nothing more.
+    assert_eq!(*lock(&sink.drawn), [screen]);
     world.sessions.write(id, "pwd\r".into()).await.unwrap();
     until("the keys", || {
         world
@@ -3236,6 +3255,7 @@ mod real {
                     };
                     let bytes = match input {
                         TerminalInput::Data(bytes) => bytes,
+                        TerminalInput::SecretBytes(bytes) => bytes.to_vec(),
                         TerminalInput::Secret(secret) | TerminalInput::ControlLine(secret) => {
                             secret.as_bytes().to_vec()
                         }

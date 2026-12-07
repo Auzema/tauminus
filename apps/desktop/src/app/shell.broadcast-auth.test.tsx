@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Broadcast at authentication prompts, against the fake shell's real screens:
 // no getter is mocked, so each test proves one rule of ADR 0012 on its own.
+import { connectedLink, reconnectingLink } from "@/features/hosts/test-support.ts";
 import "@/app/styles.css";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
@@ -447,6 +448,8 @@ describe("broadcast at authentication prompts", () => {
             } else writes.push(data);
             return { kind: "allowed" };
           };
+          // A reattach's client marks its first screen, which opens a cached pane.
+          if (spec.kind === "runtime") setTimeout(() => events.onOutput(new Uint8Array(0)), 0);
           return stream;
         },
       };
@@ -471,8 +474,8 @@ describe("broadcast at authentication prompts", () => {
       await vi.waitFor(() => expect(awaitingReply).toBe(true));
       if (recovered) {
         drop!();
-        status!({ kind: "reconnecting", attempt: 1, retryAtMs: Date.now() });
-        status!({ kind: "connected" });
+        status!(reconnectingLink(1, Date.now()));
+        status!(connectedLink());
       }
       await vi.waitFor(() => expect(one.getStatus().kind).toBe("running"));
       expect(one.sessionId === sourceId).toBe(!recovered);

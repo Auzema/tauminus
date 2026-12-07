@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { ErrorCode } from "@/ipc/index.ts";
+import { ERROR_CLASSES, errorClassOf } from "@/features/hosts/host-status.ts";
+import type { ErrorClassView, ErrorCode } from "@/ipc/index.ts";
 
-interface ConnectFailureProps {
+interface PaneFailureProps {
   target: string;
   code: ErrorCode | undefined;
+  /** The class the backend named; without it, the code's usual class. */
+  errorClass?: ErrorClassView | undefined;
   message: string;
   onRetry: () => void;
   docked?: boolean;
@@ -18,16 +21,30 @@ interface ConnectFailureProps {
   /** Reads the host's sessions again, to see what an unconfirmed request did. */
   onRescan?: () => void;
   /**
+   * Opens where the host's runtime is installed or updated: for a tmux that
+   * is missing or too old to use.
+   */
+  onFixRuntime?: () => void;
+  /**
+   * The pane attaches a session already on the host, which a failed tmux
+   * client leaves there, and does not create one.
+   */
+  sessionOnHost?: boolean;
+  /**
    * The session is a Herdr one: its check ran the Herdr command, which starts
    * a stopped core, and a new session in its place is a tmux one.
    */
   herdr?: boolean;
 }
 
-/** Why an SSH connect failed, and what to do next. */
-export function ConnectFailure({
+/**
+ * Why a pane's connection failed, by error class (spec 4.3), and what to do
+ * next. A changed or revoked host key offers no way around it.
+ */
+export function PaneFailure({
   target,
   code,
+  errorClass,
   message,
   onRetry,
   docked = false,
@@ -35,9 +52,12 @@ export function ConnectFailure({
   onUnlockVault,
   onReview,
   onRescan,
+  onFixRuntime,
+  sessionOnHost = false,
   herdr = false,
-}: ConnectFailureProps) {
-  const danger = code === "host_key_changed" || code === "host_key_revoked";
+}: PaneFailureProps) {
+  const klass = errorClass ?? errorClassOf(code);
+  const danger = klass === "hostKey";
   // A session that is gone cannot be attached by trying again.
   const gone = code === "session_changed" || code === "session_gone";
   // A request was sent and its result is not known: it is never sent again by
@@ -53,12 +73,16 @@ export function ConnectFailure({
     >
       <div
         role="alert"
+        data-class={klass}
         className={`w-[min(560px,100%)] rounded-lg border p-4 text-sm ${
           danger ? "border-red-500/60 bg-red-500/10" : "border-current/15"
         }`}
       >
-        <h2 className="mb-2 font-semibold">{heading(code, target)}</h2>
-        <p className="mb-2 opacity-80">{(herdr && herdrAdvice(code)) || advice(code)}</p>
+        <h2 className="mb-2 font-semibold">{heading(code, klass, target, sessionOnHost)}</h2>
+        {klass && <p className="mb-2">{ERROR_CLASSES[klass].message}</p>}
+        <p className="mb-2 opacity-80">
+          {(herdr && herdrAdvice(code)) || advice(code, klass, sessionOnHost)}
+        </p>
         <p className="mb-4 font-mono text-xs break-words opacity-70">{message}</p>
         {code === "vault_locked" && onUnlockVault && (
           <button
@@ -72,6 +96,16 @@ export function ConnectFailure({
         {code === "needs_review" && onReview && (
           <button type="button" onClick={() => onReview(onRetry)} className="btn btn-primary mr-2">
             Review the change
+          </button>
+        )}
+        {klass === "runtimeNeedsUpdate" && onFixRuntime && (
+          <button type="button" onClick={onFixRuntime} className="btn btn-primary mr-2">
+            Update the runtime
+          </button>
+        )}
+        {code === "runtime_missing" && onFixRuntime && (
+          <button type="button" onClick={onFixRuntime} className="btn btn-primary mr-2">
+            Install tmux
           </button>
         )}
         {unconfirmed && onRescan && (
@@ -94,7 +128,18 @@ export function ConnectFailure({
   );
 }
 
-function heading(code: ErrorCode | undefined, target: string): string {
+function heading(
+  code: ErrorCode | undefined,
+  klass: ErrorClassView | undefined,
+  target: string,
+  sessionOnHost: boolean,
+): string {
+  // One code covers several classes: the class names the cause.
+  if (code === "connect_failed" && klass === "timeout") return `Timed out connecting to ${target}`;
+  if (code === "connect_failed" && klass === "proxyOrJump") {
+    return `Could not reach ${target} through its jump host`;
+  }
+  if (klass === "runtimeNeedsUpdate") return `The runtime on ${target} needs an update`;
   switch (code) {
     case "host_key_changed":
       return `Warning: the host key for ${target} has changed`;
@@ -120,6 +165,14 @@ function heading(code: ErrorCode | undefined, target: string): string {
       return `Cannot check the sessions on ${target}`;
     case "unconfirmed":
       return `Not confirmed on ${target}`;
+    case "runtime_missing":
+      return `tmux is not installed on ${target}`;
+    case "runtime_failed":
+      return sessionOnHost
+        ? `tmux on ${target} did not attach this session`
+        : `tmux on ${target} did not start this session`;
+    case "unsupported":
+      return `${target} cannot open this session here`;
     default:
       return `Could not connect to ${target}`;
   }
@@ -144,7 +197,20 @@ function herdrAdvice(code: ErrorCode | undefined): string | undefined {
   }
 }
 
-function advice(code: ErrorCode | undefined): string {
+function advice(
+  code: ErrorCode | undefined,
+  klass: ErrorClassView | undefined,
+  sessionOnHost: boolean,
+): string {
+  if (code === "connect_failed" && klass === "timeout") {
+    return "Check your network connection and the host address, then try again.";
+  }
+  if (code === "connect_failed" && klass === "proxyOrJump") {
+    return "A jump host or proxy refused to pass the connection on. Check the jump hosts in this host's settings.";
+  }
+  if (klass === "runtimeNeedsUpdate") {
+    return "The host's tmux is older than Tauminus supports. Nothing was attached or created. Update it on the host, then try again.";
+  }
   switch (code) {
     case "host_key_changed":
       return (
@@ -174,6 +240,14 @@ function advice(code: ErrorCode | undefined): string {
       return "The tab stays here with what it showed. Nothing was attached or created; try the check again.";
     case "unconfirmed":
       return "The request was sent, and the link ended before the host answered, so it may have run. Nothing is sent again. Rescan the sessions to see what the host has.";
+    case "runtime_missing":
+      return "Sessions on this host run in tmux, which is missing or not on the login shell's PATH. Nothing was attached or created. Install tmux 3.2 or later on the host, then try again.";
+    case "runtime_failed":
+      return sessionOnHost
+        ? "tmux is installed there, but its client ended while the session was set up. The session is on the host: Try again attaches it, and creates nothing."
+        : "tmux is installed there, but its client ended while the session was set up. Nothing was created; Try again starts it again.";
+    case "unsupported":
+      return "Nothing was attached or created. The reason is below.";
     default:
       return "The server or a proxy ended the connection unexpectedly.";
   }

@@ -17,6 +17,7 @@ import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
+import { connectionOf } from "@/features/hosts/host-status.ts";
 import { isProd, messageOf } from "@/features/hosts/hosts-store.ts";
 import { type Action, displayChord } from "@/features/keymap/keymap.ts";
 import { SettingsMount } from "@/features/settings-dialog/controller.tsx";
@@ -44,6 +45,7 @@ import { statusHostOf } from "./frame.ts";
 import { Icon } from "./icons.tsx";
 import { LegacyDialogs } from "./LegacyDialogs.tsx";
 import { type AppShell, paneProjectPath, sessionHost } from "./shell.ts";
+import { ConnectionCounts } from "@/features/hosts/ConnectionCounts.tsx";
 
 /**
  * The window's content: the frame, its sidebar, the tab bar and panes in the
@@ -182,13 +184,20 @@ export function Root({
   });
   const watchRestartImpact = useCallback(() => shell.watchQuitImpact(), [shell]);
 
+  const sshHosts = useMemo(
+    () =>
+      hostSnapshot.view.hosts
+        .filter((h) => h.protocol === "ssh")
+        .map((h) => ({ id: h.id, name: h.label })),
+    [hostSnapshot.view.hosts],
+  );
   const settingsHosts = useMemo(
     () =>
       hostSnapshot.view.hosts.map((h) => ({
         id: h.id,
         name: h.label,
         ssh: h.protocol === "ssh",
-        online: hostLinks.get(h.id)?.kind === "connected",
+        online: connectionOf(hostLinks.get(h.id))?.kind === "connected",
         endpoint: JSON.stringify([h.protocol, h.target, h.guarded]),
       })),
     [hostSnapshot.view.hosts, hostLinks],
@@ -213,62 +222,61 @@ export function Root({
       <Frame
         status={statusHostOf(focusedSpec)}
         statusExtra={
-          (clipboardSkipped || clipboardBlocked || shell.updates) && (
-            <>
-              {shell.updates && (
-                <UpdateStatusMark
-                  store={shell.updates}
-                  onOpenUpdates={() => shell.settings.open({ group: "updates" })}
-                />
-              )}
-              {clipboardSkipped && (
-                <output>
-                  Skipped {clipboardSkipped.count} older clipboard
-                  {clipboardSkipped.count === 1 ? "write" : "writes"}
-                </output>
-              )}
-              {clipboardBlocked && focusedController ? (
-                <span
-                  data-testid="clipboard-blocked"
-                  className="flex items-center gap-2 text-[11px] text-muted"
+          <>
+            {shell.updates && (
+              <UpdateStatusMark
+                store={shell.updates}
+                onOpenUpdates={() => shell.settings.open({ group: "updates" })}
+              />
+            )}
+            <ConnectionCounts client={shell.hostLinks} hosts={sshHosts} />
+            {clipboardSkipped && (
+              <output>
+                Skipped {clipboardSkipped.count} older clipboard
+                {clipboardSkipped.count === 1 ? "write" : "writes"}
+              </output>
+            )}
+            {clipboardBlocked && focusedController ? (
+              <span
+                data-testid="clipboard-blocked"
+                className="flex items-center gap-2 text-[11px] text-muted"
+              >
+                <span>Clipboard write blocked</span>
+                <button
+                  type="button"
+                  className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
+                  onClick={() => {
+                    void focusedController
+                      .allowClipboard("session")
+                      .catch((error: unknown) => shell.toast(messageOf(error)));
+                  }}
                 >
-                  <span>Clipboard write blocked</span>
+                  Allow for this session
+                </button>
+                {clipboardBlocked.hostId !== null ? (
                   <button
                     type="button"
                     className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
                     onClick={() => {
                       void focusedController
-                        .allowClipboard("session")
+                        .allowClipboard("host")
                         .catch((error: unknown) => shell.toast(messageOf(error)));
                     }}
                   >
-                    Allow for this session
+                    Allow for this host
                   </button>
-                  {clipboardBlocked.hostId !== null ? (
-                    <button
-                      type="button"
-                      className="underline decoration-line-strong underline-offset-2 hover:text-foreground"
-                      onClick={() => {
-                        void focusedController
-                          .allowClipboard("host")
-                          .catch((error: unknown) => shell.toast(messageOf(error)));
-                      }}
-                    >
-                      Allow for this host
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    aria-label="Dismiss clipboard notice"
-                    className="hover:text-foreground"
-                    onClick={() => focusedController.dismissClipboardNotice()}
-                  >
-                    ×
-                  </button>
-                </span>
-              ) : undefined}
-            </>
-          )
+                ) : null}
+                <button
+                  type="button"
+                  aria-label="Dismiss clipboard notice"
+                  className="hover:text-foreground"
+                  onClick={() => focusedController.dismissClipboardNotice()}
+                >
+                  ×
+                </button>
+              </span>
+            ) : undefined}
+          </>
         }
         sidebarLayout={sidebar}
         onSidebarLayoutChange={(next) => shell.setSidebar(next)}
@@ -421,6 +429,7 @@ export function Root({
                       onSpace={shell.setWorkArea}
                       projectOf={projectOf}
                       onUnlockVault={(retry) => shell.unlockVaultThen(retry)}
+                      onFixRuntime={(host) => shell.openHostSettings(host ?? null)}
                       {...(shell.sync
                         ? {
                             onReview: (retry: () => void, host: string | undefined) =>

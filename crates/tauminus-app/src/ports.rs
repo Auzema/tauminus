@@ -36,6 +36,8 @@ pub enum TerminalInput {
     Data(Vec<u8>),
     /// A password from the vault, typed as text is; wiped once sent.
     Secret(Secret),
+    /// Already encoded sensitive bytes, including any transport framing.
+    SecretBytes(Zeroizing<Vec<u8>>),
     /// One line of tmux's control protocol, wiped once sent. A conditional
     /// one is handed off whole or not at all: tmux acts on a line only once
     /// its end arrives, so a prefix sent on one decision would run on a
@@ -52,7 +54,7 @@ impl fmt::Debug for TerminalInput {
         match self {
             Self::Text(text) => f.debug_tuple("Text").field(text).finish(),
             Self::Data(bytes) => f.debug_tuple("Data").field(bytes).finish(),
-            Self::Secret(_) => f.write_str("Secret(..)"),
+            Self::Secret(_) | Self::SecretBytes(_) => f.write_str("Secret(..)"),
             Self::ControlLine(_) => f.write_str("ControlLine(..)"),
             Self::Resize(size) => f.debug_tuple("Resize").field(size).finish(),
             Self::Pending(_, _) => f.write_str("Pending(..)"),
@@ -67,7 +69,7 @@ impl fmt::Debug for TerminalInput {
 /// write is refused as busy and the caller, which knows its target, decides
 /// again before it retries.
 #[derive(Clone)]
-pub struct InputDelivery(Arc<DeliveryState>);
+pub struct InputDelivery(Arc<DeliveryState>, Option<usize>);
 
 /// The check runs once under the agent record lock. The first write
 /// returns Pending when busy, or Ready with whether it sent anything.
@@ -165,17 +167,33 @@ impl InputDelivery {
         } else {
             pending.fetch_add(1, Ordering::AcqRel);
         }
-        Some(Self(Arc::new(DeliveryState {
-            pending: Arc::clone(pending),
-            nonblocking,
-            decision: check.map(|(check, report)| {
-                Arc::new(WriteDecision {
-                    check: std::sync::Mutex::new(Some(check)),
-                    report: std::sync::Mutex::new(Some(report)),
-                    allowed: std::sync::OnceLock::new(),
-                })
+        Some(Self(
+            Arc::new(DeliveryState {
+                pending: Arc::clone(pending),
+                nonblocking,
+                decision: check.map(|(check, report)| {
+                    Arc::new(WriteDecision {
+                        check: std::sync::Mutex::new(Some(check)),
+                        report: std::sync::Mutex::new(Some(report)),
+                        allowed: std::sync::OnceLock::new(),
+                    })
+                }),
             }),
-        })))
+            None,
+        ))
+    }
+
+    /// A framed viewer admits the first complete protocol frame in its prompt decision.
+    /// A header alone cannot deliver input to the remote terminal.
+    #[must_use]
+    pub fn with_first_frame(mut self, len: usize) -> Self {
+        self.1 = Some(len);
+        self
+    }
+
+    /// Size of the first complete frame required at handoff, if the input is framed.
+    pub fn first_frame(&self) -> Option<usize> {
+        self.1
     }
 
     /// Whether the first transport handoff needs a fresh prompt decision.
@@ -389,6 +407,11 @@ impl TerminalInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
     Output(Vec<u8>),
+    /// The screen the session starts from is complete in the output before
+    /// this; what follows is new output. A stream that draws a screen when it
+    /// attaches (a tmux pane) sends it once, right after that screen, so the
+    /// view can tell its first screen from what a program prints next.
+    Drawn,
     /// The remote side reported that the program ended. `code` is `None` when the platform
     /// reports no exit status, for example after a signal. A stream that carries a remote
     /// exit report (an SSH channel) sends this only for a report the server made.
@@ -494,6 +517,9 @@ pub trait OutputSink: Send + Sync + 'static {
     fn send_lost(&self) {
         self.send_exit(None);
     }
+    /// The session's first screen is complete in the output sent before
+    /// this. A view that does not tell screens apart ignores it.
+    fn send_drawn(&self) {}
 }
 
 /// A future the adapter returns from an object-safe trait. SSH connects and
@@ -944,6 +970,7 @@ impl ExecChannelStream {
                     TerminalEvent::Exited { code } => ExecEvent::Exited { code },
                     TerminalEvent::Closed => break,
                     TerminalEvent::Lost => ExecEvent::Lost,
+                    TerminalEvent::Drawn => continue,
                 };
                 ended |= matches!(event, ExecEvent::Exited { .. } | ExecEvent::Lost);
                 let _ = tx.send(event).await;
@@ -994,9 +1021,26 @@ pub trait SshLink: Send + Sync {
     fn disconnect(&self);
 }
 
+/// Converts only terminal payloads. An output decoder retains incomplete
+/// characters between chunks and flushes them when `last` is true.
+pub trait TerminalCodec: Send + 'static {
+    fn decode(&mut self, bytes: &[u8], last: bool) -> Vec<u8>;
+    fn encode(&self, text: &str) -> Vec<u8>;
+}
+
 /// One login to a host, shared by the shell, SFTP, and forwards that use
 /// it. It closes when the last of them drops it.
 pub trait SshConnection: Send + Sync + 'static {
+    /// An independent codec for one direction of a framed terminal.
+    fn terminal_codec(
+        &self,
+        _encoding: tauminus_domain::Encoding,
+    ) -> Result<Box<dyn TerminalCodec>, ConnectError> {
+        Err(ConnectError::Protocol(
+            "framed terminal conversion unavailable".into(),
+        ))
+    }
+
     fn link(&self) -> Option<&dyn SshLink> {
         None
     }

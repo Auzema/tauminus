@@ -181,7 +181,9 @@ export function fakeWorkspace(options: FakeWorkspaceOptions = {}): FakeWorkspace
     async loadNamed(id) {
       const found = named.find((w) => w.id === id);
       if (!found) throw new Error("No such named workspace.");
-      const copy = fakeWorkspace(options.missingHosts ? { missingHosts: options.missingHosts } : {});
+      const copy = fakeWorkspace(
+        options.missingHosts ? { missingHosts: options.missingHosts } : {},
+      );
       await copy.save(found.workspace);
       return copy.load();
     },

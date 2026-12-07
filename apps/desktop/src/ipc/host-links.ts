@@ -3,10 +3,19 @@
 
 import { Channel } from "@tauri-apps/api/core";
 
-import { type CommandError, type LinkView, commands } from "./bindings.ts";
+import {
+  type CommandError,
+  type ConnectionView,
+  type ErrorClassView,
+  type FreshnessView,
+  type KnownView,
+  type LinkView,
+  type HostRuntimeView,
+  commands,
+} from "./bindings.ts";
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
-export type { LinkView };
+export type { ConnectionView, ErrorClassView, FreshnessView, HostRuntimeView, KnownView, LinkView };
 
 export interface HostLinkClient {
   subscribe(

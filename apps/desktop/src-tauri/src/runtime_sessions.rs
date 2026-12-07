@@ -17,7 +17,7 @@ use specta::Type;
 use tauminus_app::ports::SinkClosed;
 use tauminus_app::{
     AttachRequest, AttachedHow, Change, ControlId, EndOutcome, HerdrChange, HerdrError,
-    SshOpenError, TabWindow, TmuxError, TmuxSessions, TopologyEvent, TopologySink,
+    ScreenProof, SshOpenError, TabWindow, TmuxError, TmuxSessions, TopologyEvent, TopologySink,
 };
 use tauminus_domain::workspace::MAX_WITNESS;
 use tauminus_domain::{
@@ -26,6 +26,7 @@ use tauminus_domain::{
 use tauri::State;
 use tauri::ipc::Channel;
 
+use crate::host_links::ErrorClassView;
 use crate::host_opens::{HostOpenKind, PendingOpens, check_saved_host, parse_host};
 use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
@@ -67,11 +68,17 @@ impl From<TmuxError> for CommandError {
             }
             TmuxError::CheckFailed(_) => ErrorCode::CheckFailed,
             TmuxError::Unconfirmed => ErrorCode::Unconfirmed,
-            TmuxError::NotInstalled
-            | TmuxError::TooOld(_)
-            | TmuxError::Version(_)
-            | TmuxError::Split
-            | TmuxError::NotStarted => ErrorCode::Unsupported,
+            // An old tmux core is fixed by updating it, not a platform limit.
+            TmuxError::TooOld(_) | TmuxError::Version(_) => {
+                return Self::new(ErrorCode::Unsupported, message)
+                    .with_class(ErrorClassView::RuntimeNeedsUpdate);
+            }
+            // A missing tmux is installed on the host; the platform is fine.
+            TmuxError::NotInstalled => ErrorCode::RuntimeMissing,
+            // tmux ran and its client ended during the setup: no install
+            // fixes that, and a create says apart whether it made the session.
+            TmuxError::NotStarted => ErrorCode::RuntimeFailed,
+            TmuxError::Split => ErrorCode::Unsupported,
             TmuxError::Refused(_) => ErrorCode::ProtocolError,
             TmuxError::WindowGone => ErrorCode::WindowGone,
             TmuxError::WindowChanged => ErrorCode::WindowChanged,
@@ -132,6 +139,9 @@ impl From<HerdrError> for CommandError {
 pub(crate) struct RuntimeCreateError {
     pub(crate) code: ErrorCode,
     pub(crate) message: String,
+    /// The failure's class of spec 4.3, as a [`CommandError`] carries it.
+    #[specta(optional)]
+    pub(crate) class: Option<ErrorClassView>,
     pub(crate) created: Option<CreatedSessionView>,
 }
 
@@ -140,6 +150,7 @@ impl From<CommandError> for RuntimeCreateError {
         Self {
             code: error.code,
             message: error.message,
+            class: error.class,
             created: None,
         }
     }
@@ -310,7 +321,31 @@ pub(crate) enum RuntimeAttachedView {
         session: SessionHandle,
         /// A Herdr terminal's name and space, from the record its check read.
         herdr: Option<HerdrOriginView>,
+        /// The stream may send an empty chunk where its first screen is
+        /// complete. Without it (tmux before 3.2, a Herdr client) nothing
+        /// says so. With it the chunk may still never come (tmux set not to
+        /// write synchronized output). A pane waiting for a fresh screen opens
+        /// input only on the chunk, the first screen's or a screen check's.
+        first_screen_mark: bool,
+        /// `runtime_screen_check` can ask tmux to draw this client's whole
+        /// screen again: the stream then sends the empty chunk after that
+        /// redraw. Not for a Herdr client.
+        screen_check: bool,
+        /// `runtime_herdr_screen` can read this Herdr client's screen as its
+        /// core paints it for a new observer: a view whose screen matches it
+        /// has a whole screen.
+        screen_read: bool,
     },
+}
+
+/// A Herdr terminal's screen as its core painted it for a new observer: the
+/// terminal's size, and the paint from its start to the mode that ends it.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HerdrScreenView {
+    cols: u16,
+    rows: u16,
+    paint: Vec<u8>,
 }
 
 /// A Herdr terminal's name, and the space its label names.
@@ -427,6 +462,9 @@ fn attached_view(attached: tauminus_app::Attached) -> Result<RuntimeAttachedView
                 session: origin.session,
                 space: origin.space,
             }),
+            first_screen_mark: attached.first_screen_mark,
+            screen_check: attached.proof == ScreenProof::Check,
+            screen_read: attached.proof == ScreenProof::Read,
         },
     })
 }
@@ -640,48 +678,48 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
     let monitor = crate::host_links::start_after_open(&hosts, &links, &host).await;
     let created = std::sync::Mutex::new(None);
     let progress = tauminus_app::CreateProgress::default();
-    let attached = opening
-        .run(
-            async {
-                check_saved_host(&hosts, &host).await?;
-                let dial = connections
-                    .reserve_dial(&host)
-                    .await
-                    .map_err(SshOpenError::from)?;
-                let mut login = login(&hosts, &vault, &gate, &id).await?;
-                login.target.session.shell = app
-                    .state::<crate::preflight::PreflightState>()
-                    .saved_shell(&login)
-                    .await;
-                let access = ssh_hosts(&app)?;
-                let sink = ChannelSink {
-                    output: on_output,
-                    exit: on_exit,
-                };
-                tmux.create(
-                    dial,
-                    &login,
-                    &name,
-                    folder.as_deref(),
-                    &token,
-                    size,
-                    prompter(&broker, on_prompt),
-                    ChannelTopology(on_topology),
-                    sink,
-                    &access,
-                    &progress,
-                )
+    // Boxed: the attach's future is too large to keep on the stack.
+    let attached = Box::pin(opening.run(
+        async {
+            check_saved_host(&hosts, &host).await?;
+            let dial = connections
+                .reserve_dial(&host)
                 .await
-                .map_err(|error| {
-                    if let Some(view) = created_of(&error) {
-                        *created.lock().unwrap_or_else(PoisonError::into_inner) = Some(view);
-                    }
-                    CommandError::from(error)
-                })
-            },
-            |attached| close_attached(&tmux, &sessions, attached),
-        )
-        .await;
+                .map_err(SshOpenError::from)?;
+            let mut login = login(&hosts, &vault, &gate, &id).await?;
+            login.target.session.shell = app
+                .state::<crate::preflight::PreflightState>()
+                .saved_shell(&login)
+                .await;
+            let access = ssh_hosts(&app)?;
+            let sink = ChannelSink {
+                output: on_output,
+                exit: on_exit,
+            };
+            tmux.create(
+                dial,
+                &login,
+                &name,
+                folder.as_deref(),
+                &token,
+                size,
+                prompter(&broker, on_prompt),
+                ChannelTopology(on_topology),
+                sink,
+                &access,
+                &progress,
+            )
+            .await
+            .map_err(|error| {
+                if let Some(view) = created_of(&error) {
+                    *created.lock().unwrap_or_else(PoisonError::into_inner) = Some(view);
+                }
+                CommandError::from(error)
+            })
+        },
+        |attached| close_attached(&tmux, &sessions, attached),
+    ))
+    .await;
     if let Some(monitor) = monitor {
         let _ = monitor.await;
     }
@@ -844,6 +882,74 @@ pub(crate) async fn runtime_detach(
     control: u32,
 ) -> Result<(), CommandError> {
     Ok(tmux.detach(control_id(control))?)
+}
+
+/// Asks tmux to draw the whole screen of `session`, tmux's own client of a
+/// session on saved host `id`, again, and to mark it on the stream once
+/// drawn: the empty chunk on `on_output`. Runs on the host's live connection
+/// only, and never asks the person anything: with no live connection the
+/// check fails as `unavailable`, and the view asks again later. A check whose
+/// mark never comes leaves the pane as it was.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn runtime_screen_check<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    id: String,
+    session: SessionHandle,
+) -> Result<(), CommandError> {
+    use tauri::Manager as _;
+    let host = parse_host(&id)?;
+    check_saved_host(&app.state::<crate::hosts::Hosts>(), &host).await?;
+    let connections = app.state::<Arc<tauminus_app::Connections>>();
+    let tmux = app.state::<Arc<TmuxSessions>>();
+    let hosts = app.state::<crate::hosts::Hosts>();
+    let vault = app.state::<Arc<tauminus_app::vault::Vault>>();
+    let gate = app.state::<crate::sync::Gate>();
+    let login = login(&hosts, &vault, &gate, &id).await?;
+    let connection = connections
+        .live(&login)
+        .ok_or_else(|| CommandError::new(ErrorCode::Unavailable, "The host is not connected."))?;
+    let access = ssh_hosts(&app)?;
+    Ok(tmux
+        .check_screen(&connection, &login, session.into(), &access)
+        .await?)
+}
+
+/// Reads the screen of `session`, a Herdr client of a terminal on saved
+/// host `id`, as the terminal's core paints it for a new observer now, on
+/// the socket and for the core, terminal and creation time the attach
+/// verified. Runs on the host's live connection only, and never asks the
+/// person anything: with no live connection it fails as `unavailable`, and
+/// the view asks again later. A paint that did not arrive whole fails as
+/// `check_failed`.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn runtime_herdr_screen<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    id: String,
+    session: SessionHandle,
+) -> Result<HerdrScreenView, CommandError> {
+    use tauri::Manager as _;
+    let host = parse_host(&id)?;
+    check_saved_host(&app.state::<crate::hosts::Hosts>(), &host).await?;
+    let connections = app.state::<Arc<tauminus_app::Connections>>();
+    let tmux = app.state::<Arc<TmuxSessions>>();
+    let hosts = app.state::<crate::hosts::Hosts>();
+    let vault = app.state::<Arc<tauminus_app::vault::Vault>>();
+    let gate = app.state::<crate::sync::Gate>();
+    let login = login(&hosts, &vault, &gate, &id).await?;
+    let connection = connections
+        .live(&login)
+        .ok_or_else(|| CommandError::new(ErrorCode::Unavailable, "The host is not connected."))?;
+    let access = ssh_hosts(&app)?;
+    let screen = tmux
+        .read_herdr_screen(&connection, &login, session.into(), &access)
+        .await?;
+    Ok(HerdrScreenView {
+        cols: screen.cols,
+        rows: screen.rows,
+        paint: screen.paint,
+    })
 }
 
 /// Renames the session in the server that holds it, which checks the key and

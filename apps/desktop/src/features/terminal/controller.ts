@@ -14,12 +14,14 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { snapshot } from "@/features/recording/snapshot.ts";
 import type { RecordingView } from "@/ipc/recordings.ts";
 import { describePort } from "@/ipc/serial.ts";
+import { connectionOf } from "@/features/hosts/host-status.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import {
   type AgentStartView,
   type AnswerSpec,
   type ClipboardAccess,
   type ClipboardGateClient,
+  type ErrorClassView,
   type ErrorCode,
   type GridSize,
   type HostLinkClient,
@@ -153,7 +155,21 @@ import { type FiredBatch, type TriggerSource, TriggerWatcher } from "./trigger-w
 
 /** Delay before retrying an acknowledgement whose IPC call failed. */
 const ACK_RETRY_MS = 100;
-
+/**
+ * How long a marked attach over a cached screen waits for its first
+ * screen's mark, in ms. tmux writes none to a client whose
+ * terminal-overrides take `Sync` away; past this, the pane asks tmux to
+ * draw the screen again and mark it (`checkScreen`). A client that cannot
+ * be asked stays read only, and the bar says the mark may never come.
+ */
+const MARK_WAIT_MS = 2000;
+/**
+ * The first wait for a screen check's mark before asking again, in ms. It
+ * doubles on each attempt up to `CHECK_MAX_MS`: a mark lost to a slow
+ * terminal is asked for again with a longer message time on the host.
+ */
+const CHECK_RETRY_MS = 1500;
+const CHECK_MAX_MS = 12_000;
 /**
  * What happened in a pane while no one looked at it, most urgent last:
  * output arrived, the shell asked for input (a new prompt or a bell), or
@@ -181,6 +197,8 @@ export type TerminalStatus =
       kind: "failed";
       message: string;
       code: ErrorCode | undefined;
+      /** For a failed connect, its class of spec 4.3 as the backend named it. */
+      errorClass?: ErrorClassView;
       /** The screen holds the lost session's work. */
       afterLoss?: boolean;
       /**
@@ -195,6 +213,17 @@ export type TerminalStatus =
        */
       agentLost?: true;
     };
+
+/**
+ * A reattach over a cached screen, as the Cached bar shows it: `offered`
+ * (a client that marks no first screen and cannot be asked to: Show live
+ * session), `marking` (the live screen of a marked attach, waiting for
+ * its mark), `checking` (tmux was asked to draw the screen again and mark
+ * it: input opens on that mark), `unmarked` (the live screen of a client
+ * that marks no first screen and cannot be asked to, or whose mark is
+ * overdue: read only, since nothing verifies that its screen is complete).
+ */
+export type LiveSessionStep = "offered" | "marking" | "checking" | "unmarked";
 
 /** An inaccessible project folder prevents starting a restored pane in another directory. */
 export class RestoreFolderError extends Error {}
@@ -252,7 +281,7 @@ function withOrigin<T extends { session?: string; space?: string }>(
 
 /** A link on which a session can attach: SSH is up, with or without the host state. */
 function linkIsUp(link: LinkView | undefined): boolean {
-  return link?.kind === "connected" || link?.kind === "stateUnavailable";
+  return connectionOf(link)?.kind === "connected";
 }
 
 /**
@@ -266,6 +295,18 @@ function linkIsUp(link: LinkView | undefined): boolean {
  * Output bytes go from the session channel straight into xterm.js. Only the
  * coarse status is observable state.
  */
+/**
+ * Ends a stream's escape and link, leaves the alternate screen, and turns
+ * off the modes a session sets: soft reset (margins, origin, insert mode),
+ * mouse reports, application cursor keys and bracketed paste.
+ */
+function plainModes(terminal: Terminal): string {
+  // Leaving the alternate screen also restores the cursor saved on
+  // entering it; on the normal screen that would jump to the top.
+  const alternate = terminal.buffer.active.type === "alternate" ? "\u001b[?1049l" : "";
+  return `\u0018\u001b]8;;\u0007${alternate}\u001b[!p\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1l\u001b[?2004l`;
+}
+
 export class TerminalController {
   readonly terminal: Terminal;
   /** What the session opens: the runtime spec of a created session once it is attached. */
@@ -336,6 +377,83 @@ export class TerminalController {
   #openingAbort: AbortController | undefined;
   /** The open in progress follows a lost session, whose screen stays. */
   #afterLoss = false;
+  /**
+   * The screen is a cached one: input stays locked until a session sends a
+   * fresh screen, even once it is attached again (spec 4.6-R7).
+   */
+  #staleScreen = false;
+  /** Bytes of the current session given to xterm, and those it parsed. */
+  #sessionWritten = 0;
+  #sessionParsed = 0;
+  /**
+   * Where the current session's first screen ends: the bytes written before
+   * the backend's mark that it was complete. `undefined` before the mark.
+   */
+  #drawnAt: number | undefined;
+  /** xterm has applied the current session's first screen. */
+  #screenDrawn = false;
+  /**
+   * The current attach is a client on a PTY (tmux's own, or Herdr's). One
+   * that cannot mark its first screen and cannot be asked to (`#unmarked`: a
+   * Herdr client) gives no boundary to wait for: its output is held, the
+   * cached screen stays, and the person may show the live session, read
+   * only.
+   */
+  #ptyAttach = false;
+  #unmarked = false;
+  /** The current attach's client marks no first screen (tmux before 3.2). */
+  #markless = false;
+  /**
+   * Asks tmux to draw the current attach's whole screen again and mark the
+   * stream after it: the same empty chunk as a first screen's mark. Only for
+   * tmux's own client on a PTY; a Herdr client cannot be asked.
+   */
+  #checkScreen: (() => Promise<void>) | undefined;
+  /** Screen checks run for the current attach, until its screen is fresh. */
+  #checking = false;
+  #checkTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #checkRetryMs: number;
+  /**
+   * The output of an attach that opens over a cached screen, held until the
+   * attach resolves and says whether it marks its first screen: only then is
+   * it known whether the cached screen stays on show or goes first.
+   */
+  #held: Uint8Array[] | undefined;
+  /** The next attach sets the cached screen aside, as the person asked. */
+  #setAsideCache = false;
+  /**
+   * This attach moved the cached screen to the scrollback before its own
+   * output: the screen holds only what the attach drew (the backend drops
+   * what a login printed before the client ran).
+   */
+  #cacheAside = false;
+  /**
+   * Moves the cached screen aside once xterm has parsed every byte of the
+   * streams before this attach. Old output may still wait in the output
+   * lane: a reset written before it would leave that output on the screen
+   * the person takes input over.
+   */
+  #asidePending: (() => void) | undefined;
+  /**
+   * xterm applied the reset that moved the cached screen aside: only from
+   * then does the bar say the screen is the session's own. Until then the
+   * old screen may still show, and the bar keeps its cached time.
+   */
+  #asideShown = false;
+  /** The person asked to discard the cached screen and show the live session. */
+  #discarding = false;
+  /**
+   * xterm applied the reset that discarded the cached screen: from then on
+   * the screen holds only what the attach wrote, read only, and the bar says
+   * so.
+   */
+  #discardShown = false;
+  /** The live screen of a marked attach waited `#markWaitMs` for its mark in vain. */
+  #markOverdue = false;
+  #markTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #markWaitMs: number;
+  /** When the screen was cached, for the Cached bar. */
+  #cachedSince: number | undefined;
   /**
    * The request this pane's plain agent was started with. Kept here, never in
    * the spec a split or a retry copies, for an explicit fresh launch only.
@@ -533,11 +651,17 @@ export class TerminalController {
       ring?: () => void;
       /** Backend-enforced OSC 52 clipboard policy gate. */
       clipboardGate?: ClipboardGateClient;
+      /** How long a marked live screen waits for its mark; `MARK_WAIT_MS` by default. */
+      markWaitMs?: number;
+      /** The first wait for a screen check's mark; `CHECK_RETRY_MS` by default. */
+      checkRetryMs?: number;
       /** Called after a per-host clipboard allow persists updated host settings. */
       onClipboardHostAllowed?: (hostId: string, settings: readonly SettingView[]) => void;
     } = {},
   ) {
     this.#sessions = sessions;
+    this.#markWaitMs = options.markWaitMs ?? MARK_WAIT_MS;
+    this.#checkRetryMs = options.checkRetryMs ?? CHECK_RETRY_MS;
     this.#zmodem = options.zmodem;
     this.#stopZmodem = options.zmodem?.subscribe(() => this.#notify());
     this.#spec = options.spec ?? LOCAL;
@@ -595,10 +719,15 @@ export class TerminalController {
       },
       (bytes) => {
         const first = this.#outputEpochs[0];
+        if (first?.epoch === this.#openEpoch) {
+          this.#sessionParsed += bytes;
+          this.#checkDrawn();
+        }
         if (first) {
           first.bytes -= bytes;
           if (!first.bytes) this.#outputEpochs.shift();
         }
+        if (this.#asidePending && this.#onlyCurrentOutput()) this.#asidePending();
         this.#parsedBytes += bytes;
         const ready = this.#acks.add(bytes);
         if (ready > 0) {
@@ -845,7 +974,8 @@ export class TerminalController {
    * and never `new-session`. The host is asked first, so a server that
    * restarted shows its error, with New session, and not a stale screen.
    * Only a link seen down since the pane was cached counts, or a reconnect
-   * the user asked for.
+   * the user asked for. Input stays locked until the session sends a fresh
+   * screen (spec 4.6-R7).
    */
   #linkChanged(link: LinkView): void {
     const spec = this.#spec;
@@ -859,12 +989,263 @@ export class TerminalController {
       this.#reattach?.();
       return;
     }
-    // The screen is the user's work: it stays, as after any lost connection.
+    // The screen is the user's work: it stays, as after any lost connection,
+    // and so do the Cached bar and the lock until the fresh screen is in.
     this.#afterLoss = true;
     // A Herdr session runs no Herdr command by itself: it waits.
     if (isHerdr(spec)) this.#setSpec({ ...spec, waiting: true });
-    this.#setStatus({ kind: "starting" });
     this.#open();
+  }
+
+  /**
+   * Keeps input locked until this pane's session has sent a fresh screen:
+   * for a pane that takes the place of a cached one, whose keys must not
+   * reach the session before it shows what is there (spec 4.6-R7).
+   */
+  lockUntilFreshScreen(): void {
+    this.#staleScreen = true;
+    this.terminal.options.disableStdin = this.#inputLocked();
+  }
+
+  /** Input waits for this pane's session to send a fresh screen. */
+  get awaitingFreshScreen(): boolean {
+    return this.#staleScreen;
+  }
+
+  /** The current session's first screen is in once xterm parsed up to its mark. */
+  #checkDrawn(): void {
+    if (this.#screenDrawn || this.#drawnAt === undefined) return;
+    if (this.#sessionParsed < this.#drawnAt) return;
+    this.#screenDrawn = true;
+    this.#maybeFresh();
+  }
+
+  /**
+   * A stale screen counts as fresh once the open after it resolved and xterm
+   * applied that session's first screen up to the backend's mark. The pane's
+   * own session is the authority for its screen: the host's inventory may
+   * still be cached or unreadable, which its row says, and that keeps no
+   * keys from a pane that shows what is there. What the session prints after
+   * the mark does not matter.
+   */
+  #maybeFresh(): void {
+    if (!this.#staleScreen || !this.#session || !this.#screenDrawn) return;
+    this.#screenFresh();
+  }
+
+  /**
+   * The attach is live on a PTY and its first screen's mark has not come:
+   * the person may set the cached screen aside and attach again, to the live
+   * screen alone. Input never opens over the cached screen without the mark.
+   */
+  get canShowLive(): boolean {
+    return (
+      !this.#disposed &&
+      this.#staleScreen &&
+      this.#ptyAttach &&
+      !this.#unmarked &&
+      !this.#cacheAside &&
+      this.#session !== undefined &&
+      !this.#opening
+    );
+  }
+
+  /**
+   * The person set the cached screen aside: it is in the scrollback, and the
+   * screen shows this attach's output, read only until its first screen's
+   * mark.
+   */
+  get liveReadOnly(): boolean {
+    return (
+      !this.#disposed &&
+      this.#staleScreen &&
+      this.#asideShown &&
+      this.#session !== undefined &&
+      !this.#opening
+    );
+  }
+
+  /**
+   * Attached again by a client that marks no first screen and cannot be
+   * asked to (a tmux client whose terminal the backend could not name). Nothing says when its screen is complete, so
+   * the cached screen stays, input stays locked and the attach's output is
+   * held, unparsed and unacknowledged, so the backend's flow control bounds
+   * it. The person may discard the cached screen and show the session.
+   */
+  get canShowLiveSession(): boolean {
+    return (
+      !this.#disposed &&
+      this.#staleScreen &&
+      this.#unmarked &&
+      !this.#discarding &&
+      this.#held !== undefined &&
+      this.#session !== undefined &&
+      !this.#opening
+    );
+  }
+
+  /**
+   * Discards the cached screen, its scrollback too, and shows the session's
+   * output from the attach's start: a full reset, then every byte the attach
+   * wrote. The reset waits for the streams before this attach to be parsed,
+   * so none of their output lands after it. Input stays locked: the client
+   * says nowhere when its screen is complete, and a redraw may still be on
+   * its way, so nothing verifies a fresh screen to open it over (spec
+   * 4.6-R7, 4.6-R10).
+   */
+  showLiveSession(): void {
+    if (!this.canShowLiveSession) return;
+    this.#discarding = true;
+    const epoch = this.#openEpoch;
+    const apply = () => {
+      this.#asidePending = undefined;
+      if (this.#disposed || epoch !== this.#openEpoch) return;
+      this.terminal.write("\u001bc\u001b[3J", () => {
+        if (epoch !== this.#openEpoch) return;
+        this.#discardShown = true;
+        this.#notify();
+      });
+      const waiting = this.#held ?? [];
+      this.#held = undefined;
+      for (const data of waiting) this.#write(data);
+    };
+    if (this.#onlyCurrentOutput()) apply();
+    else this.#asidePending = apply;
+    this.#notify();
+    this.focus();
+  }
+
+  /**
+   * A marked attach starts waiting for its mark. Past the bound the mark may
+   * never come (a `Sync` that terminal-overrides took away): the pane asks
+   * tmux for a screen check, or, for a client that cannot be asked, the bar
+   * says the mark may never come. Input stays locked, and the mark still
+   * opens it if it comes.
+   */
+  #waitForMark(): void {
+    clearTimeout(this.#markTimer);
+    const epoch = this.#openEpoch;
+    this.#markTimer = setTimeout(() => {
+      this.#markTimer = undefined;
+      if (this.#disposed || !this.#staleScreen || epoch !== this.#openEpoch) return;
+      this.#markOverdue = true;
+      this.#startChecks();
+      this.#notify();
+    }, this.#markWaitMs);
+  }
+
+  /**
+   * Asks tmux to draw the attach's whole screen again and to mark the stream
+   * after it, and asks again until the screen is fresh. The host makes a new
+   * token for each request, after this attach's output so far, and strips
+   * it from the stream: the mark that comes is the redraw's end, and nothing
+   * the pane printed before the request can stand for it. A request that
+   * fails, or whose mark is lost to a slow terminal, is asked again later,
+   * the wait doubling up to `CHECK_MAX_MS`.
+   */
+  #startChecks(): void {
+    const check = this.#checkScreen;
+    if (!check || this.#checking) return;
+    this.#checking = true;
+    const epoch = this.#openEpoch;
+    let wait = this.#checkRetryMs;
+    const ask = () => {
+      this.#checkTimer = undefined;
+      if (this.#disposed || epoch !== this.#openEpoch || !this.#staleScreen) return;
+      if (this.#screenDrawn) return;
+      void check()
+        .catch(() => {
+          // No live link, or the client went: the next attempt asks again.
+        })
+        .finally(() => {
+          if (this.#disposed || epoch !== this.#openEpoch || !this.#staleScreen) return;
+          this.#checkTimer = setTimeout(ask, wait);
+          wait = Math.min(wait * 2, CHECK_MAX_MS);
+        });
+    };
+    ask();
+  }
+
+  /**
+   * The cached screen was discarded and the screen shows the session's own
+   * output, read only: its client never says when its screen is complete.
+   */
+  get liveSessionReadOnly(): boolean {
+    return (
+      !this.#disposed &&
+      this.#staleScreen &&
+      this.#discarding &&
+      this.#discardShown &&
+      this.#session !== undefined &&
+      !this.#opening
+    );
+  }
+
+  /** Every byte xterm still has to parse is the current attach's. */
+  #onlyCurrentOutput(): boolean {
+    return this.#outputEpochs.every((queued) => queued.epoch === this.#openEpoch);
+  }
+
+  /**
+   * Attaches the session again with the cached screen moved to the
+   * scrollback first, so all the pane shows is what the new attach draws.
+   */
+  showLive(): void {
+    if (!this.canShowLive) return;
+    const session = this.#session;
+    this.#session = undefined;
+    // The new attach waits for this one's close, as a replacement does.
+    this.#openGate = session?.close().catch(ignoreEndedSession);
+    this.#setAsideCache = true;
+    this.#open();
+    // The bar's button goes; keys wait here, locked, for the new attach.
+    this.focus();
+  }
+
+  /**
+   * Moves the cached screen into the scrollback, where it stays readable,
+   * and leaves an empty screen for the live one. Old output parsed after
+   * the loss may have entered the alternate screen, set scroll margins or
+   * turned modes on again: the normal screen with its full height is
+   * restored first, or line feeds would scroll only a region of it and
+   * leave old rows on the screen.
+   */
+  #setCacheAside(applied: () => void): void {
+    const rows = this.terminal.rows;
+    this.terminal.write(
+      `${plainModes(this.terminal)}\u001b[r\u001b[${rows};1H${"\n".repeat(rows)}\u001b[H`,
+      applied,
+    );
+  }
+
+  /** Shows the Cached bar again over the stale screen, or brings it up to date. */
+  #showCached(): void {
+    if (this.#status.kind === "cached") {
+      // A new status, so the view draws the bar again with Show live screen.
+      this.#setStatus({ ...this.#status });
+      return;
+    }
+    this.#setStatus({
+      kind: "cached",
+      since: this.#cachedSince ?? Date.now(),
+      link: this.#link,
+      error: this.#linkError,
+    });
+  }
+
+  #screenFresh(): void {
+    if (this.#disposed || !this.#staleScreen || !this.#session) return;
+    this.#staleScreen = false;
+    clearTimeout(this.#markTimer);
+    this.#markTimer = undefined;
+    clearTimeout(this.#checkTimer);
+    this.#checkTimer = undefined;
+    if (this.#status.kind === "cached") {
+      this.#setStatus({ kind: "running" });
+    } else {
+      this.terminal.options.disableStdin = this.#inputLocked();
+      this.#notify();
+    }
   }
 
   /**
@@ -878,6 +1259,7 @@ export class TerminalController {
     if (this.#status.kind !== "failed" || this.#status.waiting !== true) return;
     if (spec.kind !== "runtime") return;
     this.#setSpec({ ...(origin ? withOrigin(spec, origin) : spec), waiting: false });
+    // Keep the cached screen locked until the new viewer parses its first paint.
     this.retry();
   }
 
@@ -942,6 +1324,12 @@ export class TerminalController {
   #attached(info: RuntimeAttached): void {
     if (this.#disposed) return;
     this.#controlPane = info.path === "control";
+    this.#ptyAttach = info.path === "pty";
+    this.#checkScreen = info.path === "pty" ? info.checkScreen : undefined;
+    // A client tmux can be asked to mark a redraw of is never unmarked: the
+    // screen check marks what its first screen does not.
+    this.#unmarked = info.path === "pty" && !info.firstScreenMark && !info.checkScreen;
+    this.#markless = info.path === "pty" && !info.firstScreenMark;
     const spec = this.#spec;
     if (spec.kind === "runtime-new") {
       this.#setSpec({
@@ -1002,7 +1390,7 @@ export class TerminalController {
   }
 
   #inputLocked(): boolean {
-    return this.#afterLoss || this.#status.kind === "cached";
+    return this.#afterLoss || this.#staleScreen || this.#status.kind === "cached";
   }
 
   /** Hears what the user types here, for broadcast input. */
@@ -1805,6 +2193,11 @@ export class TerminalController {
     return this.#status;
   }
 
+  /** The saved host's link status once this pane watches it: the source of host state. */
+  get hostLink(): LinkView | undefined {
+    return this.#link;
+  }
+
   /** The backend's id for the session running now, if one is. */
   get sessionId(): number | undefined {
     return this.#session?.id;
@@ -2062,6 +2455,19 @@ export class TerminalController {
   };
 
   getStatus = (): TerminalStatus => this.#status;
+
+  /**
+   * Where a reattach over a cached screen stands for the Cached bar, as a
+   * primitive for `useSyncExternalStore`. The view reads it through the
+   * store, since a getter read in memoized JSX goes stale.
+   */
+  getLiveSession = (): LiveSessionStep | undefined => {
+    if (this.canShowLiveSession) return "offered";
+    if (this.liveSessionReadOnly) return "unmarked";
+    if (this.#checking && this.#staleScreen && this.#session && !this.#opening) return "checking";
+    if (!this.liveReadOnly) return undefined;
+    return this.#markOverdue ? "unmarked" : "marking";
+  };
 
   /** The question waiting for the user, if any. For `useSyncExternalStore`. */
   getPrompt = (): PromptKind | undefined => this.#prompts[0]?.prompt;
@@ -2352,6 +2758,8 @@ export class TerminalController {
       return;
     }
     this.#disposed = true;
+    clearTimeout(this.#markTimer);
+    clearTimeout(this.#checkTimer);
     this.#accepting = undefined;
     this.#stopSuggestions?.();
     this.#clearGhost();
@@ -2455,6 +2863,28 @@ export class TerminalController {
     // The backend counts output per session, from its first byte, which
     // may be parsed before `open` returns.
     this.#parsedBytes = 0;
+    // The new session's first screen is its own to mark.
+    this.#sessionWritten = 0;
+    this.#sessionParsed = 0;
+    this.#drawnAt = undefined;
+    this.#screenDrawn = false;
+    this.#ptyAttach = false;
+    this.#unmarked = false;
+    this.#markless = false;
+    this.#checkScreen = undefined;
+    this.#checking = false;
+    clearTimeout(this.#checkTimer);
+    this.#checkTimer = undefined;
+    this.#cacheAside = false;
+    this.#asidePending = undefined;
+    this.#asideShown = false;
+    this.#discarding = false;
+    this.#discardShown = false;
+    this.#markOverdue = false;
+    clearTimeout(this.#markTimer);
+    this.#markTimer = undefined;
+    // Over a cached screen, this attach's output waits for its answer.
+    this.#held = this.#staleScreen ? [] : undefined;
     // A pane that took the place of another waits for that one's session to
     // close first, so the two never hold the session limit at once.
     const gate = this.#openGate;
@@ -2519,6 +2949,10 @@ export class TerminalController {
           return opened.close().catch(ignoreEndedSession);
         }
         this.#opening = false;
+        const held = this.#held ?? [];
+        this.#held = undefined;
+        const setAside = this.#setAsideCache;
+        this.#setAsideCache = false;
         if (ended) {
           this.#startupClipboard = [];
           this.#startupClipboardBytes = 0;
@@ -2552,7 +2986,54 @@ export class TerminalController {
           this.terminal.write("\u001b[2m[connected again]\u001b[0m\r\n");
           this.#afterLoss = false;
         }
-        this.#setStatus({ kind: "running" });
+        if (this.#staleScreen && this.#ptyAttach && this.#unmarked) {
+          // Attached again by a client that marks no first screen and
+          // cannot be asked to: nothing says when its screen is complete.
+          // The cached screen stays, input stays locked and the output stays
+          // held until the person shows the live session
+          // (`showLiveSession`), which stays read only.
+          this.#held = held;
+          this.#showCached();
+        } else if (this.#staleScreen && this.#ptyAttach && setAside) {
+          // Attached again by a client with no first screen to wait for, or
+          // the person set the cached screen aside: it goes to the
+          // scrollback, and the screen shows the session's own output alone.
+          // Input stays locked until the mark. The output stays held until
+          // the streams before this one are parsed, so none of theirs lands
+          // after the cached screen went.
+          this.#cacheAside = true;
+          this.#held = held;
+          this.#asidePending = () => {
+            this.#asidePending = undefined;
+            if (!current()) return;
+            const waiting = this.#held ?? [];
+            this.#held = undefined;
+            this.#setCacheAside(() => {
+              if (!current()) return;
+              this.#asideShown = true;
+              this.#waitForMark();
+              this.#showCached();
+            });
+            for (const data of waiting) this.#write(data);
+          };
+          this.#showCached();
+          if (this.#onlyCurrentOutput()) this.#asidePending();
+        } else if (this.#staleScreen) {
+          // Attached again: the Cached bar and the lock stay until the
+          // session's own screen is in.
+          for (const data of held) this.#write(data);
+          if (this.#cachedSince !== undefined || this.#status.kind === "cached") this.#showCached();
+          else this.#setStatus({ kind: "running" });
+          this.#maybeFresh();
+          if (this.#staleScreen && this.#ptyAttach) {
+            // A client that marks no first screen is asked at once; a marked
+            // one only once its mark is overdue.
+            if (this.#markless) this.#startChecks();
+            else this.#waitForMark();
+          }
+        } else {
+          this.#setStatus({ kind: "running" });
+        }
         this.#flushAcknowledgements();
         // The grid may have changed while the session was opening.
         this.#resizeSession();
@@ -2562,6 +3043,8 @@ export class TerminalController {
         release();
         if (!current()) return undefined;
         this.#opening = false;
+        this.#held = undefined;
+        this.#setAsideCache = false;
         this.#startupClipboard = [];
         this.#startupClipboardBytes = 0;
         this.#coalescedClipboard = 0;
@@ -2569,11 +3052,13 @@ export class TerminalController {
         // Questions the connect left unanswered no longer matter.
         for (const pending of this.#prompts.splice(0)) pending.resolve(CANCEL);
         const code = error instanceof SessionCommandError ? error.code : undefined;
+        const errorClass = error instanceof SessionCommandError ? error.errorClass : undefined;
         const message = errorMessage(error);
         this.#setStatus({
           kind: "failed",
           message,
           code,
+          ...(errorClass ? { errorClass } : {}),
           ...(error instanceof RestoreFolderError || code === "folder_unavailable"
             ? { projectFolder: true }
             : {}),
@@ -2590,13 +3075,7 @@ export class TerminalController {
 
   /** Keep the screen and close terminal modes and pending work from the old stream. */
   #lost(): void {
-    // Leaving the alternate screen also restores the cursor saved on
-    // entering it; on the normal screen that would jump to the top.
-    const alternate = this.terminal.buffer.active.type === "alternate" ? "\u001b[?1049l" : "";
-    this.terminal.write(
-      `\u0018\u001b]8;;\u0007${alternate}\u001b[!p\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?1l\u001b[?2004l` +
-        "\r\n\u001b[2m[connection lost]\u001b[0m\r\n",
-    );
+    this.terminal.write(`${plainModes(this.terminal)}\r\n\u001b[2m[connection lost]\u001b[0m\r\n`);
     this.#guardRequest?.resolve(false);
     this.#guardRequest = undefined;
     this.#clearPasteQueue();
@@ -2608,6 +3087,8 @@ export class TerminalController {
     if (this.#savedLinkHost) {
       this.#watchLink();
       if (!linkIsUp(this.#link)) this.#linkWasDown = true;
+      this.lockUntilFreshScreen();
+      this.#cachedSince = now;
       this.#setStatus({ kind: "cached", since: now, link: this.#link, error: this.#linkError });
       // The link may have gone down and come back before this loss arrived.
       if (this.#link) this.#linkChanged(this.#link);
@@ -2718,6 +3199,18 @@ export class TerminalController {
     if (this.#disposed) {
       return;
     }
+    if (this.#held) {
+      this.#held.push(data);
+      return;
+    }
+    // An empty chunk is the backend's mark that the session's first screen
+    // is complete in what came before it (a tmux pane's redraw).
+    if (data.byteLength === 0) {
+      this.#drawnAt ??= this.#sessionWritten;
+      this.#checkDrawn();
+      return;
+    }
+    this.#sessionWritten += data.byteLength;
     if (this.#controlPane) {
       // A query may straddle two chunks: the end of the last goes first.
       const seen = new Uint8Array(this.#queryTail.length + data.length);

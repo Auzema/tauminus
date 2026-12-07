@@ -4,17 +4,19 @@
 /**
  * The Hosts page status of one host on three separate axes (spec 2.4-R1).
  *
- * Connection reads the link alone; Telnet and Mosh hosts keep no link, so
- * theirs reads the panes open on them. Runtime takes each persistent runtime
- * from its newest observation, the link snapshot or a session scan, and
- * while the link is down reads the last known one as Unverifiable. Freshness
- * says whether the facts are live or when they were last read, so cached
- * facts after a disconnect carry their time. A host state the link could not
- * read (an unreadable agent journal) is reported on its own line.
+ * Connection reads the link's connection axis alone; Telnet and Mosh hosts
+ * keep no link, so theirs reads the panes open on them. Runtime takes each
+ * persistent runtime from its newest observation, the live link snapshot or
+ * a session scan, and while the link is down reads the last known one as
+ * Unverifiable. Freshness says whether the facts are live or when they were
+ * last read, so cached facts after a disconnect carry their time. A host
+ * state the link could not read (an unreadable agent journal: Connected, a
+ * failed runtime check and no live freshness) is reported on its own line.
  */
 
-import type { LinkView } from "@/ipc/index.ts";
+import type { HostRuntimeView, LinkView } from "@/ipc/index.ts";
 
+import { liveState } from "./host-status.ts";
 import type { HostInventory } from "./inventory-store.ts";
 
 export interface HostAxes {
@@ -66,33 +68,27 @@ function runtimeList(names: readonly string[]): string {
 }
 
 export function sshConnectionText(link: LinkView | undefined, nowMs: number): string {
-  switch (link?.kind) {
-    case "idle":
-      return "Not connected";
+  if (link?.kind === "removed") return "Saved host removed";
+  if (link === undefined) return "Status unknown";
+  const { connection } = link;
+  switch (connection.kind) {
     case "connecting":
-      return "Connecting";
-    case "syncing":
-      return "Connecting, reading host state";
+      return connection.syncing ? "Connecting, reading host state" : "Connecting";
     case "connected":
-    case "stateUnavailable":
-      // SSH is up either way; a state that cannot be read is a runtime issue.
+      // SSH is up even when the state could not be read: that is a runtime issue.
       return "Connected";
     case "reconnecting":
-      return `Reconnecting, attempt ${link.attempt}${
-        link.retryAtMs === null ? "" : `, next try ${observedAt(link.retryAtMs, nowMs)}`
-      }`;
+      return `Reconnecting, attempt ${connection.attempt}${
+        connection.retryAtMs === null ? "" : `, next try ${observedAt(connection.retryAtMs, nowMs)}`
+      }: ${connection.reason}`;
     case "needsAttention":
-      return `Needs attention: ${link.reason}`;
+      return `Needs attention: ${connection.reason}`;
     case "unreachable":
       return `Unreachable${
-        link.sinceMs === null ? "" : ` since ${observedAt(link.sinceMs, nowMs)}`
-      }: ${link.reason}`;
-    case "disabled":
-      return "Disabled";
-    case "removed":
-      return "Saved host removed";
+        connection.sinceMs === null ? "" : ` since ${observedAt(connection.sinceMs, nowMs)}`
+      }: ${connection.reason}`;
     default:
-      return "Status unknown";
+      return "Disabled";
   }
 }
 
@@ -134,16 +130,29 @@ function sessionConnection(protocol: string, sessions: HostSessions | undefined)
 export interface LiveSnapshot {
   readonly observedMs: number | null;
   readonly runtimes: readonly string[];
-  readonly herdrNeedsUpdate?: string | null | undefined;
+  /** The runtime axis's issue on that snapshot, and the runtime it is about. */
+  readonly issue?: { readonly runtime: string; readonly text: string } | undefined;
 }
 
-/** The snapshot a connected link value carries. */
-export function snapshotOf(link: Extract<LinkView, { kind: "connected" }>): LiveSnapshot {
-  return {
-    observedMs: link.observedMs ?? null,
-    runtimes: link.runtimes ?? [],
-    herdrNeedsUpdate: link.herdrNeedsUpdate ?? null,
-  };
+/**
+ * The issue a live runtime axis reports: an update one runtime needs, or a
+ * tmux version check that failed while its sessions list.
+ */
+function runtimeIssue(runtime: HostRuntimeView): LiveSnapshot["issue"] {
+  if (runtime.kind === "needsUpdate") {
+    const name = RUNTIME_NAMES[runtime.name] ?? runtime.name;
+    const version = runtime.version ? ` ${runtime.version}` : "";
+    return { runtime: runtime.name, text: runtime.reason ?? `${name}${version} needs an update` };
+  }
+  return runtime.kind === "checkFailed" ? { runtime: "tmux", text: runtime.reason } : undefined;
+}
+
+/** The snapshot of a connected link whose state is live; `undefined` otherwise. */
+export function snapshotOf(link: LinkView | undefined): LiveSnapshot | undefined {
+  const live = liveState(link);
+  if (!live || link?.kind !== "status") return undefined;
+  const issue = runtimeIssue(link.runtime);
+  return { observedMs: live.atMs, runtimes: live.runtimes, ...(issue ? { issue } : {}) };
 }
 
 interface Evidence {
@@ -186,7 +195,7 @@ function runtimeEvidence(
     } else if (snapshot) {
       if (snapshotMs !== null) times.push(snapshotMs);
       if (snapshot.runtimes.includes(kind)) running.push(kind);
-      if (kind === "herdr" && snapshot.herdrNeedsUpdate) issues.push(snapshot.herdrNeedsUpdate);
+      if (snapshot.issue?.runtime === kind) issues.push(snapshot.issue.text);
     }
   }
   return {
@@ -232,11 +241,18 @@ export function hostAxes(input: HostAxesInput): HostAxes {
     };
   }
   const connection = sshConnectionText(link, nowMs);
+  const snapshot = snapshotOf(link);
   // SSH is up but the host state did not read: a session scan still can.
-  const unread = link?.kind === "stateUnavailable";
-  const state = unread ? { state: `Could not be read: ${link.reason}` } : {};
-  if (link?.kind === "connected" || (unread && confirmedOnLink(inventory))) {
-    const snapshot = link?.kind === "connected" ? snapshotOf(link) : undefined;
+  const unreadReason =
+    link?.kind === "status" &&
+    link.connection.kind === "connected" &&
+    link.freshness.kind !== "live" &&
+    link.runtime.kind === "checkFailed"
+      ? link.runtime.reason
+      : undefined;
+  const unread = unreadReason !== undefined;
+  const state = unread ? { state: `Could not be read: ${unreadReason}` } : {};
+  if (snapshot || (unread && confirmedOnLink(inventory))) {
     const { running, issues, readMs } = runtimeEvidence(snapshot, inventory);
     const parts = running.length > 0 ? [`Running ${runtimeList(running)}`, ...issues] : issues;
     const runtime = parts.length > 0 ? parts.join(". ") : "No tmux or Herdr running";

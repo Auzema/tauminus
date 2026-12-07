@@ -39,6 +39,8 @@ const COMMANDS: &[&str] = &[
     "runtime_window_resolve",
     "runtime_detach",
     "runtime_rename",
+    "runtime_screen_check",
+    "runtime_herdr_screen",
     "runtime_end",
     "runtime_herdr_start",
     "zmodem_listen",
