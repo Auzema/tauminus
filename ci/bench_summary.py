@@ -38,6 +38,12 @@ SCENARIOS = [BLANK, IDLE, TEXT, SPINNER, *ROUNDS]
 def main(directory, system=None):
     out = Path(directory)
     report = json.loads((out / "report.json").read_text())
+    if "error" in report:
+        failure = f"Benchmark stopped: {report['error']}"
+        (out / "summary.json").write_text(json.dumps({"failures": [failure]}), encoding="utf-8")
+        (out / "summary.md").write_text(failure + "\n", encoding="utf-8")
+        print(failure)
+        return 1
     launched = int((out / "launched_ms").read_text().strip())
     system = system or platform.system()
     samples = []
@@ -61,6 +67,7 @@ def main(directory, system=None):
         "coldStartMs": round(report["firstOutputAt"] - launched),
         "grid": report["grid"],
         "platform": system,
+        "spinnerMode": report.get("spinnerMode"),
         "scenarios": [],
         "failures": [],
     }
@@ -133,6 +140,8 @@ def main(directory, system=None):
         f"- Cold start, exec to first shell output: {summary['coldStartMs']} ms",
         f"- Pane grid: {summary['grid']['cols']} x {summary['grid']['rows']}",
     ]
+    if summary["spinnerMode"]:
+        lines.append(f"- Busy spinner beside the terminal: {summary['spinnerMode']}")
     if "idle" in summary:
         idle = summary["idle"]
         lines.append(

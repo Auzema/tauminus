@@ -40,6 +40,13 @@ class BudgetGate(unittest.TestCase):
             code = main(self.out, system)
         return code, (self.out / "summary.md").read_text()
 
+    def test_fatal_setup_report_fails_even_without_measurements(self):
+        (self.out / "report.json").write_text(json.dumps({"error": "The benchmark needs four ready terminals"}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(self.out), 1)
+        self.assertIn("four ready terminals", (self.out / "summary.md").read_text())
+        self.assertIn("failures", json.loads((self.out / "summary.json").read_text()))
+
     def test_thresholds_use_unrounded_values(self):
         self.scenarios[2]["droppedShare"] = 0.04999
         self.scenarios[3]["latencyMs"]["p99"] = 49.999

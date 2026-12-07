@@ -270,3 +270,24 @@ Against the targets, on all three webviews:
   20 s after each run on Linux and macOS, and RSS after a round stays
   within 50 MiB of the round before on every platform. WebView2 gives
   memory back after a flood, so its samples fall in that window.
+
+## 2026-12-07: terminal acceptance in the full desktop frame
+
+The four-pane benchmark opened Hosts, Agents and the Project Inspector. For the
+500 MiB workload it measured both a plain pane and a busy indicator beside the
+pane. Afterward, three panes ran the 60-second output workload concurrently for
+three rounds. Percentages below are rounded for display. Each limit uses the
+unrounded measurement. [Run 47900883046](https://github.com/hofang42/tauminus/actions/runs/47900883046) · [Commit e7e844b0](https://github.com/hofang42/tauminus/commit/e7e844b0a98ceb045baa5c4853ca32ffab7a622a)
+
+| Platform and renderer | Idle dropped | Plain 500 MiB dropped / p99 | Spinner 500 MiB dropped / p99 | Three flood rounds, worst dropped / p99 | Post-round webview RSS (MiB) | Gate |
+|---|---:|---:|---:|---:|---:|---|
+| Linux, auto | 0% | 0.2% / 22 ms | 0.1% / 23 ms | 0.6% / 39 ms | 393, 391, 400 | Passed |
+| Windows, auto | — | 0% / 29 ms | — | — | — | Incomplete |
+| macOS, auto | — | 2.7% / 65 ms | — | — | — | Incomplete |
+| macOS, DOM | — | 2.3% / 42 ms | — | — | — | Incomplete |
+
+Linux completed all seven scenarios. On Windows and both macOS renderers the
+last written measurement was the plain 500 MiB flood. Each runner then reached
+its deadline without a final report. Dashes indicate measurements the artifacts
+did not publish. The macOS auto renderer's recorded p99 exceeded the 50 ms
+limit on the plain flood.

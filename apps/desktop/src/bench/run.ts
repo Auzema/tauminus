@@ -178,6 +178,18 @@ export async function scenario(
 }
 
 export async function runBenchmark(shell: AppShell): Promise<void> {
+  try {
+    await measure(shell);
+  } catch (error) {
+    const tab = shell.workspace.activeTab;
+    const pane = tab && shell.workspace.terminal(tab.focused);
+    if (!pane || pane.spec.kind !== "local") throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    type(pane, `xtask flood report ${toHex(JSON.stringify({ error: message }))}`);
+  }
+}
+
+async function measure(shell: AppShell): Promise<void> {
   shell.closeStart(false);
   shell.setSidebarForm("tree");
   shell.agentSessions?.setCollapsed(false);
@@ -319,10 +331,21 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
   const host = document.createElement("div");
   document.querySelector('section[aria-label="Project Inspector"]')!.prepend(host);
   const spinner = createRoot(host);
+  const reducedMotion =
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+    document.documentElement.getAttribute("data-motion") === "reduced";
+  const spinnerMode = reducedMotion ? "static (reduced motion)" : "animated";
+  note(quiet, `showing the busy spinner: ${spinnerMode}`);
   spinner.render(createElement(Spinner));
   try {
-    if (!(await waitFor(() => isVisible(host.querySelector(".tm-spinner-arc")), 3000))) {
-      throw new Error("The busy spinner did not render beside the terminal");
+    const symbol = reducedMotion ? ".tm-spinner-mark" : ".tm-spinner-arc";
+    if (
+      !(await waitFor(
+        () => isVisible(host.querySelector(".tm-spinner")) && isVisible(host.querySelector(symbol)),
+        3000,
+      ))
+    ) {
+      throw new Error(`The ${spinnerMode} busy spinner did not appear in the Inspector`);
     }
     results.push(
       await scenario(
@@ -365,6 +388,7 @@ export async function runBenchmark(shell: AppShell): Promise<void> {
     idleUntil,
     textSeconds: textSeconds ? Number(textSeconds) : null,
     grid: { cols: quiet.terminal.cols, rows: quiet.terminal.rows },
+    spinnerMode,
     scenarios: results,
     finishedAt: epoch(),
   };
