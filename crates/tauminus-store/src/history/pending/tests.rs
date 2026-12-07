@@ -13,6 +13,8 @@ fn log(name: &str) -> PendingLog {
 fn entry(command: &str) -> HistoryEntry {
     HistoryEntry {
         host: Some("web".into()),
+        project: None,
+        session: None,
         label: "web".into(),
         at_ms: 42,
         command: command.into(),

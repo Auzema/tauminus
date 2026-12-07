@@ -78,6 +78,8 @@ impl HistoryKeyPair {
 #[serde(rename_all = "camelCase")]
 struct EntryRecord {
     host: Option<String>,
+    project: Option<String>,
+    session: Option<String>,
     label: String,
     at_ms: i64,
     command: String,
@@ -139,6 +141,8 @@ impl PendingLog {
         let entry = entry.clone().bounded();
         let record = EntryRecord {
             host: entry.host,
+            project: entry.project,
+            session: entry.session,
             label: entry.label,
             at_ms: entry.at_ms,
             command: entry.command,
@@ -400,6 +404,8 @@ fn open_frames(bytes: &[u8], keys: &[&HistoryKeyPair]) -> Pending {
         match serde_json::from_slice::<EntryRecord>(&plain) {
             Ok(r) => entries.push(HistoryEntry {
                 host: r.host,
+                project: r.project,
+                session: r.session,
                 label: r.label,
                 at_ms: r.at_ms,
                 command: r.command,

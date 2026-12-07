@@ -60,6 +60,8 @@ impl HistoryStore for Rows {
             .map(|(id, e)| HistoryHit {
                 id: i64::try_from(id).unwrap(),
                 host: e.host.clone(),
+                project: e.project.clone(),
+                session: e.session.clone(),
                 label: e.label.clone(),
                 at_ms: e.at_ms,
                 exit: e.exit,
@@ -97,6 +99,13 @@ impl HistoryStore for Rows {
         let mut rows = self.0.lock().unwrap();
         let before = rows.len();
         rows.retain(|e| host.is_some_and(|h| e.host.as_deref() != Some(h)));
+        Ok((before - rows.len()) as u64)
+    }
+
+    fn clear_session(&self, session: &str) -> Result<u64, HistoryError> {
+        let mut rows = self.0.lock().unwrap();
+        let before = rows.len();
+        rows.retain(|entry| entry.session.as_deref() != Some(session));
         Ok((before - rows.len()) as u64)
     }
 }
@@ -144,6 +153,8 @@ impl HistoryBackend for Arc<Memory> {
 fn entry(command: &str) -> HistoryEntry {
     HistoryEntry {
         host: Some("web".into()),
+        project: None,
+        session: None,
         label: "web".into(),
         at_ms: 1,
         command: command.into(),

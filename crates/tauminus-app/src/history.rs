@@ -84,6 +84,7 @@ pub trait HistoryStore: Send + Sync {
         open: &dyn Fn() -> bool,
     ) -> Result<u64, HistoryError>;
     fn clear(&self, host: Option<&str>) -> Result<u64, HistoryError>;
+    fn clear_session(&self, session: &str) -> Result<u64, HistoryError>;
 }
 
 /// Where the history lives: the database and the pending file.
@@ -121,7 +122,7 @@ struct State {
 pub struct History {
     backend: Arc<dyn HistoryBackend>,
     vault: Arc<Vault>,
-    retention: Retention,
+    retention: Arc<std::sync::Mutex<Retention>>,
     state: Mutex<State>,
     /// The vault's open state, updated as the vault locks: every use checks
     /// it, so nothing goes into the database after a lock even before the
@@ -158,7 +159,7 @@ impl History {
         let history = Arc::new(Self {
             backend,
             vault: Arc::clone(&vault),
-            retention,
+            retention: Arc::new(std::sync::Mutex::new(retention)),
             state: Mutex::new(State {
                 db: None,
                 failed: None,
@@ -263,6 +264,15 @@ impl History {
         blocking(move || db.clear(host.as_deref())).await
     }
 
+    /// Forgets commands for an exact terminal session. Other panes keep their history.
+    pub async fn clear_session(&self, session: String) -> Result<u64, HistoryError> {
+        if session.is_empty() || session.len() > 256 {
+            return Err(HistoryError::Invalid("invalid history session".into()));
+        }
+        let db = self.db().await?;
+        blocking(move || db.clear_session(&session)).await
+    }
+
     async fn db(&self) -> Result<Arc<dyn HistoryStore>, HistoryError> {
         let mut state = self.state.lock().await;
         self.open_locked(&mut state)
@@ -345,6 +355,24 @@ impl History {
         Ok(Some(db))
     }
 
+    /// Applies a changed policy to the open store and future vault unlocks.
+    pub async fn set_retention(&self, policy: Retention) {
+        {
+            let mut current = self
+                .retention
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *current == policy {
+                return;
+            }
+            *current = policy;
+        }
+        let state = self.state.lock().await;
+        if let Some((_, db)) = &state.db {
+            self.prune(Arc::clone(db));
+        }
+    }
+
     /// Applies the retention in the background: it may take seconds on a
     /// large history, and records and searches take turns with it. One at
     /// a time.
@@ -358,7 +386,7 @@ impl History {
             pruning.running = true;
         }
         let pruning = Arc::clone(&self.pruning);
-        let retention = self.retention;
+        let retention = Arc::clone(&self.retention);
         let backend = Arc::clone(&self.backend);
         // A lock stops it between chunks, so its connection to the
         // database, and the key, do not outlive the lock by more than one.
@@ -366,7 +394,8 @@ impl History {
         tokio::task::spawn_blocking(move || {
             let mut db = db;
             loop {
-                match db.prune(retention, backend.now_ms(), &|| *unlocked.borrow()) {
+                let policy = *retention.lock().unwrap_or_else(PoisonError::into_inner);
+                match db.prune(policy, backend.now_ms(), &|| *unlocked.borrow()) {
                     Ok(0) => {}
                     Ok(removed) => tracing::info!(removed, "history pruned"),
                     Err(e) => tracing::warn!(error = %e, "history prune failed"),

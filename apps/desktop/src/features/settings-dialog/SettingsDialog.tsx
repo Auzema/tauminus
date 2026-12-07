@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { HistoryStorage } from "./HistoryStorage.tsx";
+import type { AppShell } from "@/app/shell.ts";
 import { HookEntries } from "./HookEntries.tsx";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -67,6 +69,7 @@ export interface SettingsDialogProps {
   /** What the Keyboard shortcuts group needs; without it the group is empty. */
   shortcuts?: ShortcutsSetup | undefined;
   /** Reads and changes the per-host inventory; without it the Terminal group has no shell choice. */
+  historyShell?: AppShell | undefined;
   preflight?: PreflightClient | undefined;
   agents?: (() => Promise<AgentsClient>) | undefined;
   /** Inventory and explicit checks for the selected host. */
@@ -159,6 +162,7 @@ export function SettingsDialog({
   fontAvailable = fontInstalled,
   root,
   shortcuts,
+  historyShell,
   preflight,
   agents,
   installs,
@@ -719,6 +723,9 @@ export function SettingsDialog({
             )
           ) : null}
         </div>
+        {group === "history" && historyShell && (
+          <HistoryStorage key={hostId ?? ""} shell={historyShell} hostId={hostId} />
+        )}
         {group === "agents" && (
           <>
             <p className="tm-set-note">Tauminus starts an agent only from New tab.</p>

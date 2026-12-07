@@ -113,7 +113,7 @@ function setup(prompt = PROMPT) {
   const recorder = new CommandRecorder({
     screen: () => screen.screen(),
     mark: () => screen.mark(),
-    record: (entry) => {
+    beginRecord: () => (entry) => {
       recorded.push(entry);
     },
     now: () => now,

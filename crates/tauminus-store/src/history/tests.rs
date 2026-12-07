@@ -41,6 +41,8 @@ fn entry(
 ) -> HistoryEntry {
     HistoryEntry {
         host: host.map(Into::into),
+        project: None,
+        session: None,
         label: host.unwrap_or("local").into(),
         at_ms,
         command: command.into(),
@@ -93,6 +95,43 @@ fn sample(db: &HistoryDb) {
 }
 
 #[test]
+fn version_one_history_keeps_rows_and_search_index_on_upgrade() {
+    let dir = Dir::new("migration");
+    let key = SecretKey::random().unwrap();
+    std::fs::create_dir(&dir.0).unwrap();
+    {
+        let old = connect(&dir.db(), &key).unwrap();
+        create_entries(&old).unwrap();
+        old.execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO entries (host,label,at,exit,command,output,size,meta,recorded)
+             VALUES ('web','Web',1,0,'echo before','retained output',26,'h776562 xok',1);",
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        let db = HistoryDb::open(&dir.db(), &key).unwrap();
+        assert_eq!(
+            commands(&db.search(&query("retained")).unwrap()),
+            ["echo before"]
+        );
+        let conn = db.lock();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let scope: (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT project, session FROM entries WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(scope, (None, None));
+    }
+}
+
+#[test]
 fn what_is_recorded_is_found_and_the_file_holds_no_text() {
     let dir = Dir::new("round");
     let key = SecretKey::random().unwrap();
@@ -134,6 +173,42 @@ fn what_is_recorded_is_found_and_the_file_holds_no_text() {
             assert!(!text.contains(word), "{word} is readable on disk");
         }
     }
+}
+
+#[test]
+fn project_and_session_filters_intersect_with_text_host_and_exit() {
+    let dir = Dir::new("scope");
+    let db = HistoryDb::open(&dir.db(), &SecretKey::random().unwrap()).unwrap();
+    let mut rows = Vec::new();
+    for (host, project, session, command, exit) in [
+        ("web", "prod/a", "one", "wanted", 0),
+        ("web", "prod/a", "one", "failed", 1),
+        ("web", "prod/a", "one-more", "other-session", 0),
+        ("web", "prod-a", "one", "other-project", 0),
+        ("db", "prod/a", "one", "other-host", 0),
+    ] {
+        let mut row = entry(Some(host), NOW, command, "deploy", Some(exit));
+        row.project = Some(project.into());
+        row.session = Some(session.into());
+        rows.push(row);
+    }
+    db.insert(&rows, NOW).unwrap();
+    let mut search = query("deploy");
+    search.project = Some("prod/a".into());
+    assert_eq!(db.search(&search).unwrap().len(), 4);
+    search.session = Some("one".into());
+    assert_eq!(db.search(&search).unwrap().len(), 3);
+    search.host = Some("web".into());
+    search.exit = ExitFilter::Success;
+    let hits = db.search(&search).unwrap();
+    assert_eq!(commands(&hits), ["wanted"]);
+    assert_eq!(hits[0].project, search.project);
+    assert_eq!(hits[0].session, search.session);
+    assert_eq!(db.clear_session("one").unwrap(), 4);
+    assert_eq!(
+        commands(&db.search(&query("deploy")).unwrap()),
+        ["other-session"]
+    );
 }
 
 #[test]

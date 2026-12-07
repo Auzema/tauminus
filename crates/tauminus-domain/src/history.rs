@@ -25,6 +25,8 @@ const MAX_QUERY: usize = 512;
 pub struct HistoryEntry {
     /// The saved host's id; `None` for a local shell or an ad hoc connect.
     pub host: Option<String>,
+    pub project: Option<String>,
+    pub session: Option<String>,
     /// What the user saw on the tab, for showing results.
     pub label: String,
     /// Milliseconds since the Unix epoch.
@@ -57,12 +59,18 @@ impl HistoryEntry {
             MAX_OUTPUT,
         );
         self.label = clean(&self.label, 256);
+        self.project = self.project.filter(|id| !id.is_empty() && id.len() <= 256);
+        self.session = self.session.filter(|id| !id.is_empty() && id.len() <= 256);
         self
     }
 
     /// Bytes this entry counts against the size cap.
     pub fn size(&self) -> u64 {
-        (self.command.len() + self.output.len() + self.label.len()) as u64
+        (self.command.len()
+            + self.output.len()
+            + self.label.len()
+            + self.project.as_deref().unwrap_or("").len()
+            + self.session.as_deref().unwrap_or("").len()) as u64
     }
 }
 
@@ -144,6 +152,8 @@ fn clean(text: &str, max: usize) -> String {
 pub struct HistoryHit {
     pub id: i64,
     pub host: Option<String>,
+    pub project: Option<String>,
+    pub session: Option<String>,
     pub label: String,
     pub at_ms: i64,
     pub exit: Option<i32>,
@@ -174,6 +184,8 @@ pub struct HistoryQuery {
     pub text: String,
     /// Only this saved host; `Some("")` means local and ad hoc sessions.
     pub host: Option<String>,
+    pub project: Option<String>,
+    pub session: Option<String>,
     pub from_ms: Option<i64>,
     pub to_ms: Option<i64>,
     pub exit: ExitFilter,
@@ -189,6 +201,13 @@ impl HistoryQuery {
     pub fn check(&self) -> Result<(), HistoryQueryError> {
         if self.text.len() > MAX_QUERY {
             return Err(HistoryQueryError("the search text is over 512 bytes"));
+        }
+        if [&self.project, &self.session]
+            .into_iter()
+            .flatten()
+            .any(|id| id.is_empty() || id.len() > 256)
+        {
+            return Err(HistoryQueryError("invalid history scope"));
         }
         if self.limit == 0 || self.limit > MAX_RESULTS {
             return Err(HistoryQueryError("ask for 1 to 500 results"));

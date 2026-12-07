@@ -476,7 +476,8 @@ export async function syncClient(): Promise<SyncClient> {
 /** The command history; the `e2e` build keeps one in memory. */
 export async function historyClient(): Promise<HistoryClient> {
   if (import.meta.env.MODE === "e2e") {
-    return (await import("./fake-history.ts")).fakeHistory();
+    const { fakeHistoryEnabled } = await import("./fake-settings.ts");
+    return (await import("./fake-history.ts")).fakeHistory(() => fakeHistoryEnabled(localStorage));
   }
   return (await import("./history.ts")).tauriHistory;
 }

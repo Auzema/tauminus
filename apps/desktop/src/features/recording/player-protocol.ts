@@ -4,7 +4,7 @@
 // Messages between the player and its worker.
 
 import type { CastHeader } from "./cast.ts";
-import type { Frame, Hit, PlayEvent } from "./player-core.ts";
+import type { Frame, SearchResult, PlayEvent } from "./player-core.ts";
 
 export type Request =
   /** `bytes` is transferred, not copied. `complete`: the recording ended cleanly. */
@@ -28,5 +28,5 @@ export type Reply =
   | { type: "built"; checkpoints: string }
   | { type: "frame"; id: number; frame: Frame }
   | { type: "events"; id: number; events: PlayEvent[] }
-  | { type: "found"; id: number; hits: Hit[] }
+  | { type: "found"; id: number; result: SearchResult }
   | { type: "failed"; id: number; message: string };

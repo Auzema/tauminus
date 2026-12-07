@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { AppShell } from "@/app/shell.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { useSyncExternalStore } from "react";
 
@@ -61,6 +62,7 @@ export interface SettingsMountProps {
   /** What the Keyboard shortcuts group needs. */
   shortcuts?: ShortcutsSetup;
   /** The inventory client for the Terminal group. */
+  historyShell?: AppShell | undefined;
   preflight?: PreflightClient | undefined;
   agents?: (() => Promise<AgentsClient>) | undefined;
   /** Inventory and explicit checks for the selected host. */
@@ -87,6 +89,7 @@ export function SettingsMount({
   hosts,
   onChange,
   shortcuts,
+  historyShell,
   preflight,
   agents,
   installs,
@@ -108,6 +111,7 @@ export function SettingsMount({
       host={request.host}
       onClose={() => controller.close()}
       shortcuts={shortcuts}
+      historyShell={historyShell}
       preflight={preflight}
       agents={agents}
       dependencies={dependencies}

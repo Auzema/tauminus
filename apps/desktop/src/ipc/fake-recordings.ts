@@ -72,6 +72,8 @@ export function fakeRecordings(locked: () => boolean): FakeRecordings {
           id,
           title,
           host: null,
+          project: null,
+          session: null,
           startedMs: Date.now(),
           durationMs: seconds * 1000,
           bytes: cast.length,
@@ -91,6 +93,8 @@ export function fakeRecordings(locked: () => boolean): FakeRecordings {
       title: string,
       host: string | null,
       initial: string | null,
+      project = null,
+      sessionKey = null,
     ) {
       if (active.has(session)) {
         throw new SessionCommandError({
@@ -115,6 +119,8 @@ export function fakeRecordings(locked: () => boolean): FakeRecordings {
         id,
         title,
         host,
+        project,
+        session: sessionKey,
         startedMs: started,
         durationMs: 0,
         bytes: 0,
@@ -170,6 +176,22 @@ export function fakeRecordings(locked: () => boolean): FakeRecordings {
       }
       get(id);
       kept.delete(id);
+    },
+    async removeScope(scope) {
+      const sessions = scope.kind === "sessions" ? new Set(scope.sessions) : null;
+      const writing = new Set(active.values());
+      const result = { deleted: 0, active: 0, unclassified: 0 };
+      for (const [id, { view }] of kept) {
+        if (scope.kind === "host" && view.host !== scope.host) continue;
+        if (sessions && (view.session === null || !sessions.has(view.session))) continue;
+        if (writing.has(id)) {
+          result.active += 1;
+        } else {
+          kept.delete(id);
+          result.deleted += 1;
+        }
+      }
+      return result;
     },
   };
 }

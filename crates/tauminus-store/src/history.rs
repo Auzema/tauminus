@@ -31,7 +31,7 @@ mod pending;
 
 pub use pending::{HistoryKeyPair, Pending, PendingLog};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, thiserror::Error)]
@@ -77,25 +77,13 @@ impl HistoryDb {
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
             builder.create(dir)?;
         }
-        let conn = connect(path, key)?;
+        let mut conn = connect(path, key)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         }
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        match version {
-            0 => create(&conn)?,
-            // A clear cut short may have left word-by-word deletion off.
-            SCHEMA_VERSION => conn.execute_batch(
-                "INSERT INTO entries_fts (entries_fts, rank) VALUES ('secure-delete', 1);",
-            )?,
-            other => {
-                return Err(HistoryError::Corrupt(format!(
-                    "it is version {other}; update Tauminus"
-                )));
-            }
-        }
+        initialize(&mut conn)?;
         let reader = connect(path, key)?;
         reader.execute_batch("PRAGMA query_only = ON;")?;
         Ok(Self {
@@ -156,8 +144,8 @@ impl HistoryDb {
                 tx.query_row("SELECT max(recorded) FROM entries", [], |r| r.get(0))?;
             let mut recorded = now_ms.max(last.unwrap_or(i64::MIN));
             let mut add = tx.prepare_cached(
-                "INSERT INTO entries (host, label, at, exit, command, output, size, meta, recorded)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO entries (host, label, at, exit, command, output, size, meta, recorded, project, session)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for entry in entries {
                 let entry = entry.clone().bounded();
@@ -166,6 +154,13 @@ impl HistoryDb {
                 }
                 let host = entry.host.as_deref().unwrap_or("");
                 recorded = recorded.max(entry.at_ms);
+                let mut meta = format!("{} {}", scope_token('h', host), exit_token(entry.exit));
+                for (kind, value) in [('p', &entry.project), ('s', &entry.session)] {
+                    if let Some(value) = value {
+                        meta.push(' ');
+                        meta.push_str(&scope_token(kind, value));
+                    }
+                }
                 add.execute(params![
                     host,
                     entry.label,
@@ -174,8 +169,10 @@ impl HistoryDb {
                     entry.command,
                     entry.output,
                     i64::try_from(entry.size()).unwrap_or(i64::MAX),
-                    format!("{} {}", host_token(host), exit_token(entry.exit)),
+                    meta,
                     recorded,
+                    entry.project,
+                    entry.session,
                 ])?;
             }
         }
@@ -210,6 +207,8 @@ impl HistoryDb {
             let hit = HistoryHit {
                 id: r.get(0)?,
                 host: (!host.is_empty()).then_some(host),
+                project: r.get(7)?,
+                session: r.get(8)?,
                 label: r.get(2)?,
                 at_ms: r.get(3)?,
                 exit: r.get(4)?,
@@ -229,7 +228,7 @@ impl HistoryDb {
         let hits = if let Some(fts) = fts_match(query) {
             let mut statement = conn.prepare_cached(
                 "SELECT e.id, e.host, e.label, e.at, e.exit, e.command,
-                        substr(e.output, 1, ?7)
+                        substr(e.output, 1, ?7), e.project, e.session
                  FROM entries_fts JOIN entries e ON e.id = entries_fts.rowid
                  WHERE entries_fts MATCH ?1
                    AND entries_fts.rowid BETWEEN ?2 AND ?3
@@ -252,7 +251,7 @@ impl HistoryDb {
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             let mut statement = conn.prepare_cached(
-                "SELECT e.id, e.host, e.label, e.at, e.exit, e.command, ''
+                "SELECT e.id, e.host, e.label, e.at, e.exit, e.command, '', e.project, e.session
                  FROM entries e
                  WHERE e.id BETWEEN ?1 AND ?2 AND e.at BETWEEN ?3 AND ?4
                  ORDER BY e.id DESC LIMIT ?5",
@@ -371,7 +370,23 @@ impl HistoryDb {
     /// and then the index is merged, which drops their words; everything
     /// goes at once, with one reset of the index.
     pub fn clear(&self, host: Option<&str>) -> Result<u64, HistoryError> {
-        let removed = if let Some(host) = host {
+        self.clear_where(host.map(|id| {
+            (
+                "SELECT id FROM entries INDEXED BY entries_host WHERE host = ?1 LIMIT ?2",
+                id,
+            )
+        }))
+    }
+
+    pub fn clear_session(&self, session: &str) -> Result<u64, HistoryError> {
+        self.clear_where(Some((
+            "SELECT id FROM entries WHERE session = ?1 LIMIT ?2",
+            session,
+        )))
+    }
+
+    fn clear_where(&self, selection: Option<(&str, &str)>) -> Result<u64, HistoryError> {
+        let removed = if let Some((select, value)) = selection {
             // Row by row, secure-delete rewrites index pages for each row;
             // in bulk it is cheaper to leave tombstones and then merge the
             // whole index below, which drops the deleted words with them.
@@ -379,9 +394,8 @@ impl HistoryDb {
                 "INSERT INTO entries_fts (entries_fts, rank) VALUES ('secure-delete', 0);",
             )?;
             let removed = self.delete_chunks(
-                "DELETE FROM entries WHERE id IN (
-                     SELECT id FROM entries INDEXED BY entries_host WHERE host = ?1 LIMIT ?2)",
-                host,
+                &format!("DELETE FROM entries WHERE id IN ({select})"),
+                value,
                 &|| true,
             );
             // Whatever happened, word-by-word deletion comes back on and the
@@ -537,8 +551,14 @@ fn fts_match(query: &HistoryQuery) -> Option<String> {
     if let Some(words) = query.fts_query() {
         parts.push(format!("{{command output}} : ({})", fold(&words)));
     }
-    if let Some(host) = &query.host {
-        parts.push(format!("meta : {}", host_token(host)));
+    for (kind, value) in [
+        ('h', &query.host),
+        ('p', &query.project),
+        ('s', &query.session),
+    ] {
+        if let Some(value) = value {
+            parts.push(format!("meta : {}", scope_token(kind, value)));
+        }
     }
     match query.exit {
         ExitFilter::Any => {}
@@ -548,11 +568,11 @@ fn fts_match(query: &HistoryQuery) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" AND "))
 }
 
-/// A host as one token: hex keeps `-` and `.` from splitting it.
-fn host_token(host: &str) -> String {
-    let mut token = String::with_capacity(1 + host.len() * 2);
-    token.push('h');
-    for b in host.bytes() {
+/// One exact metadata token per scope. Hex keeps punctuation out of FTS syntax.
+fn scope_token(kind: char, id: &str) -> String {
+    let mut token = String::with_capacity(1 + id.len() * 2);
+    token.push(kind);
+    for b in id.bytes() {
         let _ = write!(token, "{b:02x}");
     }
     token
@@ -580,10 +600,39 @@ const REMOVED_TRIGGER: &str = "CREATE TRIGGER entries_removed AFTER DELETE ON en
              old.meta);
  END;";
 
-fn create(conn: &Connection) -> Result<(), HistoryError> {
+fn initialize(conn: &mut Connection) -> Result<(), HistoryError> {
+    // Another app instance can open the same vault while it is upgrading.
+    // Read the version after taking the writer lock so both see the committed schema.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if !(0..=SCHEMA_VERSION).contains(&version) {
+        return Err(HistoryError::Corrupt(format!(
+            "it is version {version}; update Tauminus"
+        )));
+    }
+    if version == 0 {
+        create_entries(&tx)?;
+    }
+    if version < 2 {
+        // Older commands have no reliable association with a project or session.
+        tx.execute_batch(
+            "ALTER TABLE entries ADD COLUMN project TEXT;
+             ALTER TABLE entries ADD COLUMN session TEXT;",
+        )?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS entries_session ON entries(session) WHERE session IS NOT NULL;",
+    )?;
+    // A clear cut short may have left word-by-word deletion off.
+    tx.execute_batch("INSERT INTO entries_fts (entries_fts, rank) VALUES ('secure-delete', 1);")?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn create_entries(conn: &Connection) -> Result<(), HistoryError> {
     conn.execute_batch(&format!(
-        "BEGIN;
-         CREATE TABLE entries (
+        "CREATE TABLE entries (
              id INTEGER PRIMARY KEY,
              host TEXT NOT NULL,
              label TEXT NOT NULL,
@@ -614,7 +663,6 @@ fn create(conn: &Connection) -> Result<(), HistoryError> {
          CREATE TRIGGER entries_counted_out AFTER DELETE ON entries BEGIN
              UPDATE stats SET bytes = bytes - old.size;
          END;
-         INSERT INTO entries_fts (entries_fts, rank) VALUES ('secure-delete', 1);
          -- The index takes text with đ folded; snippets read the stored text.
          CREATE TRIGGER entries_added AFTER INSERT ON entries BEGIN
              INSERT INTO entries_fts (rowid, command, output, meta)
@@ -623,9 +671,7 @@ fn create(conn: &Connection) -> Result<(), HistoryError> {
                      replace(replace(new.output, 'đ', 'd'), 'Đ', 'D'),
                      new.meta);
          END;
-         {REMOVED_TRIGGER}
-         PRAGMA user_version = {SCHEMA_VERSION};
-         COMMIT;"
+         {REMOVED_TRIGGER}"
     ))?;
     Ok(())
 }

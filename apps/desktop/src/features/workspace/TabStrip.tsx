@@ -287,6 +287,10 @@ function TabItem({
     },
     [workspace, tab.root],
   );
+  const recording = useSyncExternalStore(subscribePanes, () =>
+    paneIds(tab.root).some((pane) => !!workspace.terminal(pane)?.getRecording()),
+  );
+  const recordingId = `tab-recording-${tab.id}`;
   const activity = useSyncExternalStore(subscribePanes, () =>
     mostUrgent(paneIds(tab.root).map((id) => workspace.terminal(id)?.getActivity() ?? "idle")),
   );
@@ -363,6 +367,7 @@ function TabItem({
   const lifecycle = tabLifecycleOf(paneIds(tab.root).map((id) => workspace.terminal(id)?.spec));
   // The tab's name overrides what it holds, so the marks describe it.
   const described = [
+    recording ? recordingId : undefined,
     agentSession ? agentStatusId : undefined,
     origin ? originId : undefined,
     guarded ? prodId : undefined,
@@ -470,6 +475,11 @@ function TabItem({
             className={cx("size-3.5 shrink-0", selected ? "text-accent" : "text-faint")}
           />
           <span className="min-w-0 flex-1 truncate">{name}</span>
+          {recording && (
+            <span id={recordingId} className="text-xs text-error">
+              Recording
+            </span>
+          )}
           {agentSession === PENDING_AGENT ? (
             <span id={agentStatusId} className="shrink-0 text-xs text-muted">
               Starting

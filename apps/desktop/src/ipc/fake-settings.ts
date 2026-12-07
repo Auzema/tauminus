@@ -183,6 +183,24 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     device: true,
   },
   {
+    id: "history.enabled",
+    group: "history",
+    kind: { type: "bool" },
+    default: true,
+    apply: "now",
+    host: false,
+    device: true,
+  },
+  {
+    id: "history.retentionDays",
+    group: "history",
+    kind: { type: "int", min: 0, max: 3650 },
+    default: 365,
+    apply: "now",
+    host: false,
+    device: true,
+  },
+  {
     id: "files.historyKeep",
     group: "files",
     kind: { type: "int", min: 0, max: 200 },
@@ -498,6 +516,10 @@ function load(storage: Storage | undefined): State {
     // An unreadable copy starts empty; this is a test fake.
     return { app: {}, hosts: {}, imported: {} };
   }
+}
+
+export function fakeHistoryEnabled(storage: Storage): boolean {
+  return load(storage).app["history.enabled"] !== false;
 }
 
 /** A promise for the outcome of `work`, rejected when it throws. */

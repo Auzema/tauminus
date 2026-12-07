@@ -35,6 +35,10 @@ pub(crate) struct HistoryRecordSpec {
     /// The saved host, or `null` for a local shell or an ad hoc connect.
     #[serde(default)]
     pub(crate) host: Option<String>,
+    #[serde(default)]
+    pub(crate) project: Option<String>,
+    #[serde(default)]
+    pub(crate) session: Option<String>,
     pub(crate) label: String,
     pub(crate) command: String,
     #[serde(default)]
@@ -74,6 +78,10 @@ pub(crate) struct HistoryQuerySpec {
     #[serde(default)]
     pub(crate) host: Option<String>,
     #[serde(default)]
+    pub(crate) project: Option<String>,
+    #[serde(default)]
+    pub(crate) session: Option<String>,
+    #[serde(default)]
     pub(crate) from_ms: Option<f64>,
     #[serde(default)]
     pub(crate) to_ms: Option<f64>,
@@ -88,6 +96,8 @@ pub(crate) struct HistoryHitSpec {
     /// Pass to `history_output` for the full output.
     pub(crate) id: u32,
     pub(crate) host: Option<String>,
+    pub(crate) project: Option<String>,
+    pub(crate) session: Option<String>,
     pub(crate) label: String,
     /// Seconds since the Unix epoch.
     pub(crate) at: u32,
@@ -104,6 +114,8 @@ impl From<HistoryHit> for HistoryHitSpec {
             // of commands at any typing speed.
             id: u32::try_from(hit.id).unwrap_or(u32::MAX),
             host: hit.host,
+            project: hit.project,
+            session: hit.session,
             label: hit.label,
             at: u32::try_from(hit.at_ms / 1000).unwrap_or(u32::MAX),
             exit: hit.exit,
@@ -138,15 +150,33 @@ fn now_ms() -> i64 {
 
 type HistoryState<'a> = State<'a, Arc<History>>;
 
+pub(crate) fn retention(book: &tauminus_app::settings::SettingsBook) -> tauminus_domain::Retention {
+    let mut policy = tauminus_domain::Retention::default();
+    if let Ok((tauminus_domain::settings::Value::Int(days), _)) =
+        book.get("history.retentionDays", None)
+        && let Ok(days) = u32::try_from(days)
+    {
+        policy.max_days = days;
+    }
+    policy
+}
+
 /// Keeps a command, unless its host has history turned off.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn history_record(
     history: HistoryState<'_>,
     hosts: State<'_, crate::hosts::Hosts>,
+    settings: State<'_, crate::settings::Settings>,
     gate: State<'_, crate::sync::Gate>,
     entry: HistoryRecordSpec,
 ) -> Result<RecordedSpec, CommandError> {
+    if !matches!(
+        settings.book()?.get("history.enabled", None),
+        Ok((tauminus_domain::settings::Value::Bool(true), _))
+    ) {
+        return Ok(RecordedSpec::Dropped);
+    }
     if let Some(host) = &entry.host {
         let id = tauminus_domain::HostId::parse(host)
             .map_err(|e| CommandError::new(ErrorCode::InvalidArgument, e.to_string()))?;
@@ -163,6 +193,8 @@ pub(crate) async fn history_record(
     let recorded = history
         .record(HistoryEntry {
             host: entry.host,
+            project: entry.project,
+            session: entry.session,
             label: entry.label,
             at_ms,
             command: entry.command,
@@ -197,6 +229,8 @@ pub(crate) async fn history_search(
     let query = HistoryQuery {
         text: query.text,
         host: query.host,
+        project: query.project,
+        session: query.session,
         from_ms: millis(query.from_ms),
         to_ms: millis(query.to_ms),
         exit: match query.exit {
@@ -234,6 +268,23 @@ pub(crate) async fn history_clear(
 ) -> Result<u32, CommandError> {
     let removed = history.clear(host).await?;
     Ok(u32::try_from(removed).unwrap_or(u32::MAX))
+}
+
+/// Deletes only this session's commands, including its indexed output.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn history_clear_session(
+    history: HistoryState<'_>,
+    session: String,
+) -> Result<u32, CommandError> {
+    Ok(u32::try_from(history.clear_session(session).await?).unwrap_or(u32::MAX))
+}
+
+/// Directory on this device containing history.db and the recordings directory.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn history_storage(paths: State<'_, crate::Paths>) -> String {
+    paths.config_dir.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]

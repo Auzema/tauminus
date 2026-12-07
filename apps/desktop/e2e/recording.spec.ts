@@ -4,11 +4,12 @@
 // Recording a pane and playing it back, against the in-memory recordings
 // in `src/ipc/fake-recordings.ts`, sealed to the shared fake vault.
 
+import { readFile } from "node:fs/promises";
 import { type Page, expect, test } from "@playwright/test";
 import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
 const vault = (page: Page) => dialogs(page).vault;
-const recordings = (page: Page) => dialogs(page).named("Recordings");
+const recordings = (page: Page) => page.getByRole("tabpanel", { name: "Session logs" });
 const screen = (page: Page) => frame(page).focusedScreen;
 
 async function palette(page: Page, command: string) {
@@ -47,20 +48,33 @@ test("records a pane from what it shows, then plays it back, searches, and bookm
   await palette(page, "Record this pane, or stop recording it");
   await expect(page.getByTestId("recording-status")).toBeVisible();
   await run(page, "echo during recording");
+  await run(page, "sudo test");
+  await expect(screen(page)).toContainText("password for me");
+  await page.keyboard.type("hidden-input-marker");
+  await page.keyboard.press("Enter");
+  await expect(screen(page)).toContainText("sudo: ok");
   await run(page, "echo the needle");
   await palette(page, "Record this pane, or stop recording it");
   await expect(page.getByTestId("recording-status")).toHaveCount(0);
 
   await palette(page, "Recordings: play back recorded sessions");
   const dialog = recordings(page);
+  const exported = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: /^Export /u }).click();
+  const file = await exported;
+  expect(file.suggestedFilename()).toMatch(/\.cast$/u);
+  const contents = await readFile(await file.path(), "utf8");
+  expect(contents).toContain("during recording");
+  expect(contents).not.toContain("hidden-input-marker");
   await dialog.getByRole("button", { name: /^Play / }).click();
   const player = dialog.getByTestId("player-screen");
   // It starts from the screen as it was when recording began.
   await expect(player).toContainText("before recording");
-  await dialog.getByRole("button", { name: "Play" }).click();
+  await dialog.getByRole("button", { name: "Play", exact: true }).click();
   await expect(player).toContainText("the needle", { timeout: 10_000 });
 
-  await dialog.getByLabel("Search the recording").fill("needle");
+  await dialog.getByLabel("Search log").fill("needle");
+  await expect(dialog.getByRole("status")).toHaveText(/\d+ of \d+ lines/u);
   const hit = dialog.getByRole("list", { name: "Search results" }).getByRole("button").first();
   await expect(hit).toContainText("the needle");
   const pause = dialog.getByRole("button", { name: "Pause" });
@@ -102,9 +116,11 @@ test("skip idle plays a long pause short", async ({ page }) => {
   await palette(page, "Recordings: play back recorded sessions");
   const dialog = recordings(page);
   await dialog.getByRole("button", { name: "Play a long pause" }).click();
+  await dialog.getByLabel("Search log").fill("after");
+  await expect(dialog.getByRole("status")).toHaveText("1 of 2 lines");
   const player = dialog.getByTestId("player-screen");
   await expect(dialog.getByTestId("player")).toBeVisible();
-  await dialog.getByRole("button", { name: "Play" }).click();
+  await dialog.getByRole("button", { name: "Play", exact: true }).click();
   await expect(player).toContainText("first line");
   await expect(player).toContainText("after the pause", { timeout: 8000 });
 });
@@ -178,11 +194,10 @@ test("shows the recording badge beside the broadcast one", async ({ page }) => {
   expect(apart).toBe(true);
 });
 
-test("sizes the recordings dialog to its content while it has none", async ({ page }) => {
+test("shows the empty Session logs tab for this host", async ({ page }) => {
   await palette(page, "Recordings: play back recorded sessions");
   await expect(recordings(page)).toContainText("No recordings yet");
-  const box = await recordings(page).boundingBox();
-  expect(box?.height ?? 0).toBeLessThan(200);
+  await expect(recordings(page).getByRole("button", { name: /^Export /u })).toHaveCount(0);
 });
 
 test("records terminal output while a history decoration is visible and accepts it through broadcast", async ({
@@ -217,7 +232,7 @@ test("records terminal output while a history decoration is visible and accepts 
   await dialog.getByRole("button", { name: "Play", exact: true }).click();
   await expect(dialog.getByTestId("player-screen")).toContainText("echo sug", { timeout: 10000 });
   await expect(dialog.getByTestId("player-screen")).not.toContainText("gestion-needle");
-  await dialog.getByLabel("Search the recording").fill("gestion-needle");
+  await dialog.getByLabel("Search log").fill("gestion-needle");
   await expect(
     dialog.getByRole("list", { name: "Search results" }).getByRole("button"),
   ).toHaveCount(0);

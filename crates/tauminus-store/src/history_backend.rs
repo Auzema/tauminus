@@ -85,6 +85,10 @@ impl HistoryStore for Open {
     fn clear(&self, host: Option<&str>) -> Result<u64, HistoryError> {
         self.0.clear(host).map_err(store_error)
     }
+
+    fn clear_session(&self, session: &str) -> Result<u64, HistoryError> {
+        self.0.clear_session(session).map_err(store_error)
+    }
 }
 
 impl HistoryBackend for FileHistoryBackend {

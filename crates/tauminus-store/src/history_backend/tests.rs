@@ -32,6 +32,8 @@ impl KeyStore for NoKeychain {
 fn entry(command: &str, output: &str) -> HistoryEntry {
     HistoryEntry {
         host: Some("web".into()),
+        project: Some("project-A".into()),
+        session: Some("session-A".into()),
         label: "web".into(),
         // Now: anything over a year old is pruned on open.
         at_ms: FileHistoryBackend::new(Path::new("")).now_ms(),
@@ -96,7 +98,14 @@ async fn commands_recorded_locked_and_open_are_all_found_and_never_plain_on_disk
         }
     }
     vault.unlock(password()).await.unwrap();
-    let hits = history.search(all).await.unwrap();
+    let hits = history
+        .search(HistoryQuery {
+            project: Some("project-A".into()),
+            session: Some("session-A".into()),
+            ..all
+        })
+        .await
+        .unwrap();
     let commands: Vec<_> = hits.iter().map(|h| h.command.as_str()).collect();
     assert_eq!(commands, ["psql -c 'drop table x'", "kubectl get pods"]);
     assert_eq!(

@@ -52,6 +52,18 @@ export function tabActions(
         : { reason: ONE_PANE_CLOSE }),
     },
     { label: "Share session…", icon: <Share />, reason: NO_RELAY },
+    ...(shell.recordings && tab.kind !== "diff" && tab.kind !== "preview"
+      ? [
+          {
+            label: shell.workspace.terminal(tab.focused)?.getRecording()
+              ? "Stop recording"
+              : "Start recording",
+            ...(shell.workspace.terminal(tab.focused)?.getStatus().kind === "running"
+              ? { run: () => void shell.toggleRecording(tab.focused) }
+              : { reason: "Only a running session can be recorded" }),
+          },
+        ]
+      : []),
     { label: "Session info", icon: <Info />, run: () => shell.showSessionInfo(tab.id) },
     { label: "Rename tab", icon: <Pencil />, hint: "F2", run: onRename },
     "sep",

@@ -4,7 +4,7 @@
 /** The page's side of the player worker: requests as promises. */
 
 import type { CastHeader } from "./cast.ts";
-import type { Frame, Hit, PlayEvent } from "./player-core.ts";
+import type { Frame, SearchResult, PlayEvent } from "./player-core.ts";
 import type { Reply, Request } from "./player-protocol.ts";
 
 export interface Loaded {
@@ -105,10 +105,10 @@ export class PlayerEngine {
     return reply.events;
   }
 
-  async search(query: string): Promise<Hit[]> {
+  async search(query: string): Promise<SearchResult> {
     const reply = await this.#ask({ type: "search", id: this.#id(), query });
     if (reply.type !== "found") throw new Error("the player did not search");
-    return reply.hits;
+    return reply.result;
   }
 
   dispose(): void {

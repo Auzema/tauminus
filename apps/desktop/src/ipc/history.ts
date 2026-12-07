@@ -20,6 +20,8 @@ export interface HistoryClient {
   search(query: HistoryQuerySpec): Promise<HistoryHitSpec[]>;
   output(id: number): Promise<string | null>;
   clear(host: string | null): Promise<number>;
+  clearSession(session: string): Promise<number>;
+  storage(): Promise<string>;
 }
 
 type Result<T> = Promise<
@@ -39,4 +41,6 @@ export const tauriHistory: HistoryClient = {
   search: (query) => unwrap(commands.historySearch(query)),
   output: (id) => unwrap(commands.historyOutput(id)),
   clear: (host) => unwrap(commands.historyClear(host)),
+  clearSession: (session) => unwrap(commands.historyClearSession(session)),
+  storage: () => commands.historyStorage(),
 };

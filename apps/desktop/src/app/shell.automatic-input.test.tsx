@@ -81,6 +81,31 @@ async function openSnippets(shell: AppShell, host?: ReturnType<AppShell["focused
 }
 const allowed = { kind: "allowed" } as const;
 
+it("history insert checks admission and does not write after the destination changes", async () => {
+  let release!: (decision: typeof allowed) => void;
+  const held = new Promise<typeof allowed>((resolve) => {
+    release = resolve;
+  });
+  const gate = vi.fn<AgentsClient["gateInput"]>(() => held);
+  const shell = make(gate);
+  shell.workspace.newTab(HOME_TERMINAL);
+  const [source] = await mount(shell);
+  const pane = shell.workspace.activeTab!.focused;
+  const write = vi.spyOn(source!, "type");
+  shell.putHistoryOnInput(pane, source!.sessionId, "echo previous");
+  await vi.waitFor(() => expect(gate).toHaveBeenCalled());
+  shell.workspace.newTab(HOME_TERMINAL);
+  release(allowed);
+  await vi.waitFor(() =>
+    expect(shell.automaticInput.getSnapshot()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ action: "Put on input line", outcome: "skipped" }),
+      ]),
+    ),
+  );
+  expect(write).not.toHaveBeenCalled();
+});
+
 it.each([false, true])(
   "runs a palette snippet on the focused serial console (local shell also open: %s)",
   async (withLocal) => {

@@ -338,6 +338,14 @@ export class SettingsHub {
   get showAvatars() {
     return this.#read && readShowAvatars(this.#views);
   }
+  /** A configured store must supply its opt-in before terminal history can be captured. */
+  get recordHistory(): boolean {
+    return (
+      this.client === undefined ||
+      this.#views.find((view) => view.id === "history.enabled")?.value.bool === true
+    );
+  }
+
   get agentsRegion() {
     return readAgentsRegion(this.#views);
   }

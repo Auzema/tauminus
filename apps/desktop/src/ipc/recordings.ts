@@ -7,6 +7,8 @@ import {
   type ActiveRecording,
   type BookmarkSpec,
   type GridSize,
+  type RecordingDeleteResult,
+  type RecordingDeleteScope,
   type RecordingView,
   commands,
 } from "./bindings.ts";
@@ -27,6 +29,8 @@ export interface RecordingsClient {
     title: string,
     host: string | null,
     initial: string | null,
+    project?: string | null,
+    sessionKey?: string | null,
   ): Promise<RecordingView>;
   stop(session: number): Promise<RecordingView | null>;
   active(): Promise<ActiveRecording[]>;
@@ -39,6 +43,7 @@ export interface RecordingsClient {
   bookmarks(id: string): Promise<BookmarkSpec[]>;
   saveBookmarks(id: string, bookmarks: BookmarkSpec[]): Promise<void>;
   remove(id: string): Promise<void>;
+  removeScope(scope: RecordingDeleteScope): Promise<RecordingDeleteResult>;
 }
 
 type Result<T> = Promise<
@@ -55,8 +60,18 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 const decoder = new TextDecoder();
 
 export const tauriRecordings: RecordingsClient = {
-  start: (session, size, title, host, initial) =>
-    unwrap(commands.recordingStart(session, size, title, host, initial)),
+  start: (session, size, title, host, initial, project, sessionKey) =>
+    unwrap(
+      commands.recordingStart(
+        session,
+        size,
+        title,
+        host,
+        initial,
+        project ?? null,
+        sessionKey ?? null,
+      ),
+    ),
   stop: async (session) => commands.recordingStop(session),
   active: async () => commands.recordingsActive(),
   list: () => unwrap(commands.recordingsList()),
@@ -85,4 +100,5 @@ export const tauriRecordings: RecordingsClient = {
   remove: async (id) => {
     await unwrap(commands.recordingDelete(id));
   },
+  removeScope: (scope) => unwrap(commands.recordingsDeleteScope(scope)),
 };

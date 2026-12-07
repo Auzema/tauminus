@@ -6,8 +6,6 @@
 
 import { useSyncExternalStore } from "react";
 
-import { HistoryDialog } from "@/features/history/HistoryDialog.tsx";
-import { RecordingsDialog } from "@/features/recording/RecordingsDialog.tsx";
 import { SerialDialog } from "@/features/serial/SerialDialog.tsx";
 import { SyncDialog } from "@/features/sync/SyncDialog.tsx";
 import { CapturesDialog } from "@/features/triggers/CapturesDialog.tsx";
@@ -19,34 +17,15 @@ import type { AppShell } from "./shell.ts";
 export function LegacyDialogs({ shell }: { shell: AppShell }) {
   const { legacy } = shell;
   const { open } = useSyncExternalStore(legacy.subscribe, legacy.getState);
-  const savedHosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot).view
-    .hosts;
   const close = (dialog: Parameters<typeof legacy.close>[0]) => () => legacy.close(dialog);
 
   return (
     <>
-      {open.has("history") && shell.history && (
-        <HistoryDialog
-          client={shell.history}
-          hosts={savedHosts}
-          onClose={close("history")}
-          onInsert={(command) => shell.insertText(command)}
-          onCopy={(text) => shell.copyText(text)}
-          onUnlock={(retry) => shell.unlockVaultThen(retry)}
-        />
-      )}
       {open.has("serial") && shell.serial && (
         <SerialDialog
           client={shell.serial}
           onOpen={(port) => shell.openSerial(port)}
           onClose={close("serial")}
-        />
-      )}
-      {open.has("recordings") && shell.recordings && (
-        <RecordingsDialog
-          client={shell.recordings}
-          onClose={close("recordings")}
-          onUnlock={(retry) => shell.unlockVaultThen(retry)}
         />
       )}
       {open.has("triggers") && shell.triggers && (

@@ -43,6 +43,8 @@ fn queries_are_bounded() {
 fn entries_are_cut_to_their_limits_without_breaking_characters() {
     let entry = HistoryEntry {
         host: None,
+        project: None,
+        session: None,
         label: "local".into(),
         at_ms: 1,
         command: format!("  echo {}  ", "é".repeat(MAX_COMMAND)),
@@ -65,6 +67,8 @@ fn entries_are_cut_to_their_limits_without_breaking_characters() {
 fn a_command_keeps_no_newline_that_would_run_it() {
     let entry = HistoryEntry {
         host: None,
+        project: None,
+        session: None,
         label: String::new(),
         at_ms: 0,
         command: "echo a\nrm -rf ~\tx".into(),

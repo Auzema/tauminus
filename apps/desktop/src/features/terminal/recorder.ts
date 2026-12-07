@@ -23,7 +23,8 @@ export interface RecorderHost {
   screen(): Screen;
   /** Marks the cursor's row. */
   mark(): Marker | undefined;
-  record(entry: RecordedCommand): void;
+  /** Captures the destination before a session can exit or a pane can be removed. */
+  beginRecord(): ((entry: RecordedCommand) => void) | undefined;
   now(): number;
 }
 
@@ -77,6 +78,7 @@ interface Cut {
 }
 
 interface Running {
+  record: (entry: RecordedCommand) => void;
   command: string;
   /** The command's last row: output starts on the row after it. */
   marker: Marker | undefined;
@@ -232,6 +234,11 @@ export class CommandRecorder {
 
   dispose(): void {
     this.#disposed = true;
+    this.discard();
+  }
+
+  /** Forget unsubmitted input and pending output as soon as capture is disabled. */
+  discard(): void {
     this.#forget();
     this.#drop(this.#running);
     this.#running = undefined;
@@ -386,7 +393,10 @@ export class CommandRecorder {
   }
 
   #start(command: string, screen: Screen): void {
+    const record = this.#host.beginRecord();
+    if (!record) return;
     this.#running = {
+      record,
       command,
       marker: this.#host.mark(),
       rowsAfter: lineEnd(screen) - (screen.baseY + screen.cursorY),
@@ -444,7 +454,7 @@ export class CommandRecorder {
     if (!running) return;
     this.#running = undefined;
     this.#drop(running);
-    this.#host.record({
+    running.record({
       command: running.command,
       output: "",
       exit: running.exit,
@@ -496,7 +506,7 @@ export class CommandRecorder {
       if (row.isWrapped && rows.length > 0 && cut === undefined) rows[rows.length - 1] += text;
       else rows.push(text);
     }
-    this.#host.record({
+    running.record({
       command: running.command,
       output: rows.join("\n").trimEnd().slice(0, MAX_OUTPUT_CHARS),
       exit: running.exit,

@@ -534,12 +534,14 @@ export const commands = {
 	 *  locked once the recordings key exists; the very first recording needs
 	 *  the vault open (`vault_locked` otherwise).
 	 */
-	recordingStart: (session: SessionHandle, size: GridSize, title: string, host: string | null, initial: string | null) => typedError<RecordingView, CommandError>(__TAURI_INVOKE("recording_start", { session, size, title, host, initial })),
+	recordingStart: (session: SessionHandle, size: GridSize, title: string, host: string | null, initial: string | null, project: string | null, sessionKey: string | null) => typedError<RecordingView, CommandError>(__TAURI_INVOKE("recording_start", { session, size, title, host, initial, project, sessionKey })),
 	/**  Stops recording a pane; `null` when it was not recording. */
 	recordingStop: (session: SessionHandle) => __TAURI_INVOKE<{
 	id: string,
 	title: string,
 	host: string | null,
+	project: string | null,
+	session: string | null,
 	/**  Milliseconds since the Unix epoch, as a JavaScript `Date` takes. */
 	startedMs: number | null,
 	durationMs: number | null,
@@ -574,6 +576,8 @@ export const commands = {
 	recordingSaveBookmarks: (id: string, bookmarks: BookmarkSpec[]) => typedError<null, CommandError>(__TAURI_INVOKE("recording_save_bookmarks", { id, bookmarks })),
 	/**  Deletes recording `id` and everything that goes with it. */
 	recordingDelete: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("recording_delete", { id })),
+	/**  Deletes recordings in the confirmed scope, including those outside the display list. */
+	recordingsDeleteScope: (scope: RecordingDeleteScope_Deserialize) => typedError<RecordingDeleteResult, CommandError>(__TAURI_INVOKE("recordings_delete_scope", { scope })),
 	/**  The ports attached now, and the speeds offered. */
 	serialPorts: () => typedError<SerialPortsView, CommandError>(__TAURI_INVOKE("serial_ports")),
 	/**
@@ -861,6 +865,10 @@ export const commands = {
 	 *  Returns how many went.
 	 */
 	historyClear: (host: string | null) => typedError<number, CommandError>(__TAURI_INVOKE("history_clear", { host })),
+	/**  Deletes only this session's commands, including its indexed output. */
+	historyClearSession: (session: string) => typedError<number, CommandError>(__TAURI_INVOKE("history_clear_session", { session })),
+	/**  Directory on this device containing history.db and the recordings directory. */
+	historyStorage: () => __TAURI_INVOKE<string>("history_storage"),
 	syncStatus: () => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_status")),
 	/**  Where each scheduled run's status goes; called once. */
 	syncListen: (onStatus: Channel<SyncStatusView>) => __TAURI_INVOKE<void>("sync_listen", { onStatus }),
@@ -2096,6 +2104,8 @@ export type HistoryHitSpec = {
 	/**  Pass to `history_output` for the full output. */
 	id: number,
 	host: string | null,
+	project: string | null,
+	session: string | null,
 	label: string,
 	/**  Seconds since the Unix epoch. */
 	at: number,
@@ -2109,6 +2119,8 @@ export type HistoryQuerySpec = {
 	text?: string,
 	/**  A saved host's id; `""` for local and ad hoc sessions; `null` for all. */
 	host?: string | null,
+	project?: string | null,
+	session?: string | null,
 	fromMs?: number | null,
 	toMs?: number | null,
 	exit?: ExitFilterSpec,
@@ -2119,6 +2131,8 @@ export type HistoryQuerySpec = {
 export type HistoryRecordSpec = {
 	/**  The saved host, or `null` for a local shell or an ad hoc connect. */
 	host?: string | null,
+	project?: string | null,
+	session?: string | null,
 	label: string,
 	command: string,
 	output?: string,
@@ -3034,11 +3048,25 @@ export type ReadyUpdateView = {
 
 export type RecordedSpec = "stored" | "sealed" | "dropped";
 
+export type RecordingDeleteResult = {
+	deleted: number,
+	active: number,
+	unclassified: number,
+};
+
+export type RecordingDeleteScope = RecordingDeleteScope_Serialize | RecordingDeleteScope_Deserialize;
+
+export type RecordingDeleteScope_Deserialize = ({ kind: "all" }) & { host?: never; sessions?: never } | ({ kind: "host"; host: string | null }) & { sessions?: never } | ({ kind: "sessions"; sessions: string[] }) & { host?: never };
+
+export type RecordingDeleteScope_Serialize = ({ kind: "all" }) & { host?: never; sessions?: never } | ({ kind: "host"; host: string | null }) & { sessions?: never } | ({ kind: "sessions"; sessions: string[] }) & { host?: never };
+
 /**  A recording, as the list shows it. */
 export type RecordingView = {
 	id: string,
 	title: string,
 	host: string | null,
+	project: string | null,
+	session: string | null,
 	/**  Milliseconds since the Unix epoch, as a JavaScript `Date` takes. */
 	startedMs: number | null,
 	durationMs: number | null,

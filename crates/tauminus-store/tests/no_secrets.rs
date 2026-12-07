@@ -134,6 +134,8 @@ async fn no_secret_reaches_a_file_or_a_log() {
         .as_millis();
     let entry = HistoryEntry {
         host: Some("db".into()),
+        project: None,
+        session: None,
         label: "db".into(),
         at_ms: i64::try_from(now).unwrap(),
         command: COMMAND.into(),

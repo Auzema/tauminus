@@ -520,8 +520,13 @@ export function registerCommands(shell: AppShell): void {
   dialog("sync.open", "Sync hosts and snippets with other devices", ["devices"], "sync", () =>
     missing(shell.sync, "Sync"),
   );
-  dialog("history.open", "Search the command history", ["commands", "past"], "history", () =>
-    missing(shell.history, "History"),
+  add(
+    "history.open",
+    "Search the command history",
+    "Host tools",
+    ["commands", "past"],
+    () => shell.openTerminalTools("History"),
+    () => missing(shell.history, "History"),
   );
   add(
     "forwards.open",
@@ -542,11 +547,12 @@ export function registerCommands(shell: AppShell): void {
   dialog("serial.open", "Open a serial port", ["com", "tty"], "serial", () =>
     missing(shell.serial, "Serial"),
   );
-  dialog(
+  add(
     "recordings.open",
     "Recordings: play back recorded sessions",
+    "Host tools",
     ["replay"],
-    "recordings",
+    () => shell.openTerminalTools("Session logs"),
     () => missing(shell.recordings, "Recordings"),
   );
   dialog("triggers.open", "Highlight sets and triggers", ["highlight", "rules"], "triggers", () =>

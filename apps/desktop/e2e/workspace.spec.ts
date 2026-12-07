@@ -280,6 +280,7 @@ test("opens the tab menu from the keyboard, with Share session disabled and why"
     /Maximise pane/u,
     /Close pane/u,
     /Share session…/u,
+    /Start recording/u,
     /Session info/u,
     /Rename tab/u,
     /Close tab…/u,

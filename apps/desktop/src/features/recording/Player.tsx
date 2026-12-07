@@ -6,7 +6,7 @@ import { memo, useEffect, useId, useRef, useState, useSyncExternalStore } from "
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { BookmarkSpec, RecordingView, RecordingsClient } from "@/ipc/index.ts";
 
-import type { Hit } from "./player-core.ts";
+import type { SearchResult } from "./player-core.ts";
 import { PlayerController } from "./player-controller.ts";
 import type { PlayerEngine } from "./engine.ts";
 
@@ -46,7 +46,10 @@ export function Player({ recording, client, onUnlock, onBack, engine }: PlayerPr
   if (status.kind === "locked") {
     return (
       <div className="p-4">
-        <p className="mb-2">Recordings are sealed to the vault: unlock it to play one.</p>
+        <p className="mb-2">
+          Unlock the vault to search, replay, or export this log. Recording can continue while the
+          vault is locked once its key has been created.
+        </p>
         <button
           type="button"
           className={BUTTON}
@@ -69,7 +72,7 @@ export function Player({ recording, client, onUnlock, onBack, engine }: PlayerPr
     <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="player">
       <div className="flex items-center gap-2">
         <button type="button" className={BUTTON} onClick={onBack}>
-          ← Recordings
+          ← Session logs
         </button>
         <span className="min-w-0 flex-1 truncate font-medium">{recording.title}</span>
         {state.built < 1 && (
@@ -143,16 +146,18 @@ export function Player({ recording, client, onUnlock, onBack, engine }: PlayerPr
 /** Re-rendered by its own input only, not by the clock. */
 const Search = memo(function Search({ controller }: { controller: PlayerController }) {
   const [query, setQuery] = useState("");
-  const [found, setFound] = useState<{ query: string; hits: Hit[] } | undefined>(undefined);
-  const hits = query.trim() !== "" && found?.query === query ? found.hits : undefined;
+  const [found, setFound] = useState<{ query: string; result: SearchResult } | undefined>(
+    undefined,
+  );
+  const result = found?.query === query ? found.result : undefined;
+  const hits = result?.hits;
   useEffect(() => {
-    if (query.trim() === "") return undefined;
     let current = true;
     const timer = setTimeout(() => {
       controller
         .search(query)
-        .then((result) => {
-          if (current) setFound({ query, hits: result });
+        .then((matches) => {
+          if (current) setFound({ query, result: matches });
         })
         .catch(() => {});
     }, 150);
@@ -165,17 +170,23 @@ const Search = memo(function Search({ controller }: { controller: PlayerControll
     <div className="flex min-h-0 flex-col gap-1">
       <input
         type="search"
-        aria-label="Search the recording"
+        aria-label="Search log"
         placeholder="Search the output"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         spellCheck={false}
         className={FIELD}
       />
+      {result && (
+        <output className="text-xs text-muted">
+          {query ? `${result.matched} of ${result.total} lines` : `${result.total} lines`}
+          {result.matched > result.hits.length && `; first ${result.hits.length} shown`}
+        </output>
+      )}
       <ul className="min-h-0 flex-1 overflow-auto text-xs" aria-label="Search results">
-        {hits?.length === 0 && <li className="text-faint">Not found</li>}
+        {query && hits?.length === 0 && <li className="text-faint">Not found</li>}
         {hits?.map((hit) => (
-          <li key={hit.event}>
+          <li key={hit.line}>
             <button
               type="button"
               className="w-full truncate rounded px-1 text-left hover:bg-surface-2"

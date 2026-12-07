@@ -15,7 +15,7 @@ import { type RecordingView, type RecordingsClient, SessionCommandError } from "
 
 import { OUTPUT, RESIZE, parseSize } from "./cast.ts";
 import { type Loaded, PlayerEngine, eventAt } from "./engine.ts";
-import type { Hit, PlayEvent } from "./player-core.ts";
+import type { SearchResult, PlayEvent } from "./player-core.ts";
 import { hardenParser } from "@/features/terminal/repeat-guard.ts";
 
 import { CHECKPOINT_SCROLLBACK } from "./snapshot.ts";
@@ -249,8 +249,10 @@ export class PlayerController {
     this.#set({ skipIdle: skip });
   }
 
-  search(query: string): Promise<Hit[]> {
-    return this.#engine ? this.#engine.search(query) : Promise.resolve([]);
+  search(query: string): Promise<SearchResult> {
+    return this.#engine
+      ? this.#engine.search(query)
+      : Promise.reject(new Error("Recording is not open"));
   }
 
   /** Writes events as the clock reaches them, one animation frame a step. */

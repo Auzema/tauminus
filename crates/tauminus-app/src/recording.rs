@@ -10,7 +10,7 @@
 //! never waits on the disk: when the writer falls that far behind, or the
 //! recording reaches [`MAX_BYTES`], the recording stops there and says so.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -67,6 +67,32 @@ pub trait RecordingSink: Send + 'static {
     fn finish(self: Box<Self>, meta: &RecordingMeta) -> Result<(), String>;
 }
 
+/// The confirmed scope of a storage deletion.
+#[derive(Debug)]
+pub enum RecordingScope {
+    All,
+    Host(Option<String>),
+    Sessions(HashSet<String>),
+}
+
+impl RecordingScope {
+    pub fn matches(&self, host: Option<&str>, session: Option<&str>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Host(selected) => selected.as_deref() == host,
+            Self::Sessions(selected) => session.is_some_and(|key| selected.contains(key)),
+        }
+    }
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct RecordingDeletion {
+    pub deleted: usize,
+    pub active: usize,
+    /// Retained by a host or session deletion because the manifest is missing.
+    pub unclassified: usize,
+}
+
 /// Where recordings are kept. Calls block on the disk: callers run them
 /// off the async workers.
 pub trait RecordingStore: Send + Sync + 'static {
@@ -88,6 +114,8 @@ pub trait RecordingStore: Send + Sync + 'static {
         each: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<bool, String>;
     fn delete(&self, id: &str) -> Result<bool, String>;
+    /// Removes every matching recording except those with an unfinished writer.
+    fn delete_scope(&self, scope: &RecordingScope) -> Result<RecordingDeletion, String>;
     /// Replaces the recording's seek checkpoints, sealed like it.
     fn save_checkpoints(
         &self,
@@ -168,6 +196,20 @@ impl Recordings {
         host: Option<String>,
         initial: Option<String>,
     ) -> Result<RecordingMeta, RecordingError> {
+        self.start_scoped(session, size, title, host, initial, (None, None))
+            .await
+    }
+
+    /// Captures the originating project and stable session key in the recording metadata.
+    pub async fn start_scoped(
+        &self,
+        session: SessionId,
+        size: TerminalSize,
+        title: String,
+        host: Option<String>,
+        initial: Option<String>,
+        scope: (Option<String>, Option<String>),
+    ) -> Result<RecordingMeta, RecordingError> {
         if initial.as_ref().is_some_and(|i| i.len() > MAX_INITIAL) {
             return Err(RecordingError::TooLarge);
         }
@@ -181,6 +223,8 @@ impl Recordings {
             id: store.new_id(),
             title,
             host,
+            project: scope.0,
+            session: scope.1,
             started_ms,
             duration_ms: 0,
             bytes: 0,
@@ -311,6 +355,18 @@ impl Recordings {
         let public = self.public().await?;
         let store = Arc::clone(&self.store);
         tokio::task::spawn_blocking(move || store.save_bookmarks(&id, &public, &bookmarks))
+            .await
+            .map_err(|e| RecordingError::Store(e.to_string()))?
+            .map_err(RecordingError::Store)
+    }
+
+    /// Deletes matching recordings, including those beyond the display list.
+    pub async fn delete_scope(
+        &self,
+        scope: RecordingScope,
+    ) -> Result<RecordingDeletion, RecordingError> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.delete_scope(&scope))
             .await
             .map_err(|e| RecordingError::Store(e.to_string()))?
             .map_err(RecordingError::Store)

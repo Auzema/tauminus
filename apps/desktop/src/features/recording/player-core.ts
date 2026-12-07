@@ -58,7 +58,14 @@ export interface PlayEvent {
   readonly data: string;
 }
 
+export interface SearchResult {
+  hits: Hit[];
+  matched: number;
+  total: number;
+}
+
 export interface Hit {
+  readonly line: number;
   readonly event: number;
   readonly time: number;
   readonly preview: string;
@@ -384,48 +391,54 @@ export class PlayerCore {
     return out;
   }
 
-  /**
-   * Where `query` shows in the output, case aside, first at most `limit`.
-   * A match across two events counts, in the later one. O(n).
-   */
+  /** Counts logical output lines, including matches spanning adjacent events. */
   async search(
     query: string,
     limit = 500,
     stale: () => boolean = () => false,
-  ): Promise<Hit[] | undefined> {
+  ): Promise<SearchResult | undefined> {
     const needle = query.toLowerCase();
-    if (needle.length === 0) return [];
-    const hits: Hit[] = [];
-    // The text just before, for matches across events and for context.
-    let recent = "";
+    const result: SearchResult = { hits: [], matched: 0, total: 0 };
+    let tail = "";
+    let matched = false;
+    let hasText = false;
     let slice = performance.now();
-    for (let i = 0; i < this.cast.count && hits.length < limit; i += 1) {
-      // A slice at a time: seeks go in between, and a newer search ends this.
+    for (let event = 0; event < this.cast.count; event += 1) {
       if (performance.now() - slice > 8) {
-        // oxlint-disable-next-line no-await-in-loop -- yields to waiting work
+        // oxlint-disable-next-line no-await-in-loop -- let seeks and superseding searches run
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (stale()) return undefined;
         slice = performance.now();
       }
-      if (this.cast.kinds[i] !== OUTPUT) continue;
-      const text = plain(this.cast.data(i, this.#decoder));
-      const joined = recent + text;
-      // Counted where it ends, so a match is found once.
-      const from = Math.max(0, recent.length - needle.length + 1);
-      const found = joined.toLowerCase().indexOf(needle, from);
-      if (found >= 0) {
-        const start = Math.max(0, found - CONTEXT);
-        hits.push({
-          event: i,
-          time: this.cast.times[i] ?? 0,
-          preview: joined
-            .slice(start, found + needle.length + CONTEXT)
-            .replace(/\s+/gu, " ")
-            .trim(),
-        });
+      if (this.cast.kinds[event] !== OUTPUT) continue;
+      const parts = plain(this.cast.data(event, this.#decoder)).split("\n");
+      for (const [index, part] of parts.entries()) {
+        hasText ||= part.length > 0;
+        if (needle && !matched) {
+          const text = tail + part;
+          const at = text.toLowerCase().indexOf(needle);
+          if (at >= 0) {
+            matched = true;
+            result.matched++;
+            if (result.hits.length < limit)
+              result.hits.push({
+                event,
+                line: result.total + 1,
+                time: this.cast.times[event] ?? 0,
+                preview: text.slice(Math.max(0, at - CONTEXT), at + needle.length + CONTEXT).trim(),
+              });
+          }
+          tail = text.slice(-Math.max(CONTEXT, needle.length - 1));
+        }
+        if (index < parts.length - 1) {
+          result.total++;
+          matched = false;
+          tail = "";
+          hasText = false;
+        }
       }
-      recent = joined.slice(-Math.max(CONTEXT, needle.length - 1));
     }
-    return hits;
+    if (hasText) result.total++;
+    return result;
   }
 }

@@ -14,7 +14,7 @@ export const GROUPS = [
   { id: "notifications", label: "Notifications", fills: "M5 Agents and the Agents list" },
   { id: "shortcuts", label: "Keyboard shortcuts", fills: null },
   { id: "security", label: "Security, vault & sync", fills: "M9 Host tools, Settings and updates" },
-  { id: "history", label: "History & recordings", fills: "M9 Host tools, Settings and updates" },
+  { id: "history", label: "History & recordings", fills: null },
   { id: "updates", label: "Updates & dependencies", fills: "M9 Host tools, Settings and updates" },
   { id: "about", label: "About & diagnostics", fills: "M9 Host tools, Settings and updates" },
 ] as const;
@@ -355,6 +355,22 @@ export const CATALOG: readonly Entry[] = [
       "How many transfers run at once on this device, from 1 to 8. Each uses a session of its own on the host, and a server allows only so many. Lowering it interrupts nothing.",
     keywords: "queue parallel upload download sftp",
     unit: "transfers",
+  },
+  {
+    id: "history.enabled",
+    group: "history",
+    label: "Record command history",
+    description:
+      "Save commands and their output on this computer. Each host can also turn history off.",
+    keywords: "record commands history",
+  },
+  {
+    id: "history.retentionDays",
+    group: "history",
+    label: "Command history retention (days)",
+    description:
+      "Keep commands for this many days. Zero keeps them until the storage limit is reached.",
+    keywords: "prune keep days retention",
   },
   {
     id: "files.historyKeep",

@@ -1457,7 +1457,7 @@ describe("TerminalController with the prod guard", () => {
     const { sessions, controller } = setup({
       spec: HOST,
       guard: source,
-      ...(record ? { record } : {}),
+      ...(record ? { beginRecord: () => record } : {}),
     });
     // The shell echoes what it is sent, as a remote one does.
     sessions.session.write.mockImplementation(async (data) => {
@@ -1756,7 +1756,7 @@ async function withFill(
   const recorded: RecordedCommand[] = [];
   const { sessions, controller } = setup({
     spec: sshTo("db.example"),
-    record: (entry) => recorded.push(entry),
+    beginRecord: () => (entry) => recorded.push(entry),
   });
   const fillOffer = vi.fn<NonNullable<TerminalSession["fillOffer"]>>(async () => offer);
   const fillPassword = vi.fn<NonNullable<TerminalSession["fillPassword"]>>(async () => {});

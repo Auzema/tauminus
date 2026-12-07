@@ -52,6 +52,8 @@ fn entry(command: &str) -> HistoryEntry {
         .as_millis();
     HistoryEntry {
         host: None,
+        project: None,
+        session: None,
         label: "local".into(),
         at_ms: i64::try_from(now).unwrap(),
         command: command.into(),

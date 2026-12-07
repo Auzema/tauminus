@@ -18,6 +18,8 @@ pub struct RecordingMeta {
     pub title: String,
     /// The saved host, when it was one.
     pub host: Option<String>,
+    pub project: Option<String>,
+    pub session: Option<String>,
     /// Milliseconds since the Unix epoch.
     pub started_ms: i64,
     pub duration_ms: u64,

@@ -83,9 +83,9 @@ async function handle(request: Request): Promise<void> {
     case "search": {
       if (!core) return;
       latestSearch = request.id;
-      const hits = await core.search(request.query, 500, () => latestSearch !== request.id);
+      const result = await core.search(request.query, 500, () => latestSearch !== request.id);
       // A newer search answers for this one.
-      post({ type: "found", id: request.id, hits: hits ?? [] });
+      post({ type: "found", id: request.id, result: result ?? { hits: [], matched: 0, total: 0 } });
       return;
     }
   }

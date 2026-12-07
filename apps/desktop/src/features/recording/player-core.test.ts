@@ -135,11 +135,12 @@ describe("PlayerCore", () => {
       JSON.stringify([2.0, "o", "all good\r\n"]),
     ].join("\n");
     const core = new PlayerCore(encoder.encode(cast));
-    const hits = (await core.search("DISK FULL")) ?? [];
+    const hits = (await core.search("DISK FULL"))!.hits;
     expect(hits.map((h) => h.time)).toEqual([1]);
     expect(hits[0]?.preview).toContain("disk full");
-    expect(((await core.search("good")) ?? []).map((h) => h.event)).toEqual([2]);
-    expect(await core.search("")).toEqual([]);
+    expect((await core.search("good"))!.hits.map((h) => h.event)).toEqual([2]);
+    expect(await core.search("")).toEqual({ hits: [], matched: 0, total: 2 });
+    expect(await core.search("good", 0)).toEqual({ hits: [], matched: 1, total: 2 });
   });
 
   it("reads a cast with lines that are not events, and a resize", () => {
