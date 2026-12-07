@@ -35,6 +35,7 @@ pub mod project_files;
 pub mod reconnect;
 mod recording;
 mod runtime;
+mod secret_prompt;
 mod secret_ref;
 mod serial;
 mod session;
@@ -99,6 +100,7 @@ pub use runtime::{
     AgentRef, MAX_AGENT_REF, RuntimeError, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey,
     herdr_terminal_number,
 };
+pub use secret_prompt::{at_secret_prompt, secret_prompt};
 pub use secret_ref::{SecretCommand, SecretRef, SecretRefError, SecretSlot};
 pub use serial::{
     BAUD_RATES, Parity, SerialError, SerialFlow, SerialPortInfo, SerialSettings, StopBits,

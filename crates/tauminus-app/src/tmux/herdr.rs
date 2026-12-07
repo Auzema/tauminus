@@ -287,6 +287,7 @@ impl TmuxSessions {
                 // client: neither flag applies to it, and its fill is what it was.
                 agent: false,
                 tmux_client: false,
+                software_flow: false,
             },
         );
         Ok(Attached {

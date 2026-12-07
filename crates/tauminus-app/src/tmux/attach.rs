@@ -652,6 +652,7 @@ impl TmuxSessions {
                 // Whatever the attach found, this client shows whichever pane is
                 // active later: see `SessionMeta::tmux_client`.
                 tmux_client: true,
+                software_flow: false,
             },
         );
         Ok(attached(AttachedHow::Pty(session)))

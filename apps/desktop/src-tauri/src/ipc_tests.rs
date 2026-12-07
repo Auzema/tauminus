@@ -228,6 +228,52 @@ fn pending_saved_host_commands_share_admission_and_settle_without_a_prompt() {
 }
 
 #[test]
+fn agent_input_gate_refuses_a_vanished_stream_over_ipc() {
+    let (app, _dir) = app("agent-gate-input");
+    let skipped = call(
+        &app,
+        "agent_gate_input",
+        json!({"session": 999_999,"confirmed": null}),
+    )
+    .unwrap();
+    assert_eq!(
+        skipped,
+        json!({"kind":"skipped", "reason":"the terminal session is no longer open","confirmation":null,"busy":false})
+    );
+}
+
+#[test]
+fn agent_input_guards_cross_ipc_and_a_bad_output_count_is_refused() {
+    let (app, _dir) = app("agent-input-guards");
+    assert_eq!(
+        call(
+            &app,
+            "agent_input_changed",
+            json!({"session": 999_999, "epoch": 3}),
+        ),
+        Ok(json!(null))
+    );
+    let guarded = json!({"session": 999_999, "epoch": 3, "seen": 12});
+    let gone = call(
+        &app,
+        "agent_write_input",
+        json!({"session": 999_999, "data": "ls\r", "confirmed": null, "guards": [guarded]}),
+    )
+    .unwrap_err();
+    assert_eq!(gone["code"], "not_found");
+    for seen in [json!(-1), json!(1.5)] {
+        let bad = json!({"session": 999_999, "epoch": 3, "seen": seen});
+        let error = call(
+            &app,
+            "agent_write_input",
+            json!({"session": 999_999, "data": "ls\r", "confirmed": null, "guards": [bad]}),
+        )
+        .unwrap_err();
+        assert_eq!(error["code"], "invalid_argument", "{seen}");
+    }
+}
+
+#[test]
 fn hosts_commands_run_against_the_managed_state() {
     let (app, _dir) = app("hosts");
     assert_eq!(call(&app, "ssh_config_aliases", json!({})), Ok(json!(0)));
