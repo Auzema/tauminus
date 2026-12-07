@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AgentListEventView, AgentRowView } from "@/ipc/agents.ts";
 import { FakeAgents, fakeStartOrder } from "@/ipc/fake-agents.ts";
@@ -59,6 +59,7 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
     changedMs: 1,
     attached: false,
     unseen: false,
+    cancelReport: 0,
     conversation: null,
     tracked: "hook",
     pane: null,
@@ -67,6 +68,69 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
 }
 
 describe("AgentsStore", () => {
+  it("keeps a cancel local until fresh evidence, even before the send returns", async () => {
+    const client = new FakeAgents();
+    const desktop = new AgentsStore(client);
+    const phone = new AgentsStore(client);
+    desktop.start();
+    phone.start();
+    const { key } = session("$1", 1);
+    client.restore(key, "claude-code");
+    client.report(key, { activity: "needsInput", inputKind: "permission" });
+    const id = agentKeyId(key);
+    let delivered!: () => void;
+    const deliver = client.cancel.bind(client);
+    const send = vi.spyOn(client, "cancel").mockImplementation(async (key) => {
+      await deliver(key);
+      await new Promise<void>((resolve) => {
+        delivered = resolve;
+      });
+    });
+    const error = vi.fn();
+    const pending = desktop.cancel(key, error);
+    await desktop.cancel(key, error);
+    client.attach(key);
+    await client.seen(key);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(desktop.getSnapshot().groups.map((group) => group.id)).toEqual(["progress"]);
+    expect(desktop.isCancelling(id)).toBe(true);
+    expect(desktop.getSnapshot().needsInput).toBe(0);
+    expect(phone.isCancelling(id)).toBe(false);
+    expect(phone.getSnapshot().needsInput).toBe(1);
+    // A fresh confirmation can repeat the permission prompt at the same timestamp.
+    client.report(key, { activity: "needsInput", inputKind: "permission" });
+    expect(desktop.isCancelling(id)).toBe(false);
+    delivered();
+    await pending;
+    expect(desktop.getSnapshot().needsInput).toBe(1);
+    expect(error).not.toHaveBeenCalled();
+    desktop.dispose();
+    phone.dispose();
+  });
+
+  it("explains a cancel timeout and restores the evidenced status", async () => {
+    vi.useFakeTimers();
+    const client = new FakeAgents();
+    const store = new AgentsStore(client);
+    try {
+      store.start();
+      const { key } = session("$1", 1);
+      client.restore(key, "claude-code");
+      client.report(key, { activity: "needsInput", inputKind: "permission" });
+      const reason = vi.fn();
+      await store.cancel(key, reason);
+      vi.advanceTimersByTime(9_999);
+      expect(store.isCancelling(agentKeyId(key))).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(store.isCancelling(agentKeyId(key))).toBe(false);
+      expect(store.getSnapshot().rows[0]).toMatchObject({ activity: "needsInput", result: null });
+      expect(reason).toHaveBeenCalledWith("No confirmation from the agent within 10 seconds");
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("takes every row the fake streams and groups them", async () => {
     const fake = new FakeAgents();
     const store = new AgentsStore(fake);
@@ -226,6 +290,7 @@ describe("AgentsStore", () => {
       changedMs: 1,
       attached: false,
       unseen: false,
+      cancelReport: 0,
       conversation: null,
       tracked: "hook",
       pane: null,

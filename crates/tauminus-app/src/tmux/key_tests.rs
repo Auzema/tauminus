@@ -3772,12 +3772,15 @@ mod agent {
             &self,
             start: &AgentTmuxStart,
         ) -> Result<TmuxSessionIdentity, TmuxError> {
-            let (identity, pane) = self
+            let made = self
                 .access
                 .start_on(&self.agent_link().await, start)
                 .await?;
-            *lock(&self.pane) = pane;
-            Ok(identity)
+            *lock(&self.pane) = made.pane;
+            Ok(TmuxSessionIdentity {
+                key: made.key,
+                created_seconds: made.witness,
+            })
         }
 
         async fn send(&self, key: &SessionKey, cancel: CancelKey) -> Result<(), TmuxError> {

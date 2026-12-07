@@ -89,6 +89,7 @@ impl AgentRuntime for Fixed {
                 conversation: None,
                 pane: Some(pane_b()),
                 witness: 0,
+                created_millis: 0,
             })
         })
     }

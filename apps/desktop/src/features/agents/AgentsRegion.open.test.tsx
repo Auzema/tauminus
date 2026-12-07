@@ -530,12 +530,22 @@ describe("opening a plain agent's row", () => {
     expect(app.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
     const agentTab = app.workspace.activeTab!.id;
     await show(app);
-    await plainAgentRunning(app, agentTab);
+    const pane = await plainAgentRunning(app, agentTab);
+    const spec = app.workspace.terminal(pane)?.spec;
+    if (spec?.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
     // The person moves to another tab while the agent keeps running.
     app.workspace.newTab(HOME_TERMINAL);
     await settle();
     expect(app.workspace.activeTab?.id).not.toBe(agentTab);
+    expect(spec.key.hostId).toBe(null);
+    fakeAgents.report(spec.key, { activity: "idle", result: "completed", unseen: true });
+    expect(fakeAgents.seenCalls).toEqual([]);
     await clickRowOwnPane(app, agentTab);
+    await settle();
+    expect(fakeAgents.seenCalls).toEqual([spec.key]);
+    expect(
+      app.agentSessions!.backendRows().find((row) => row.key.runtimeId === "pty")?.unseen,
+    ).toBe(false);
   });
 
   it("focuses a running saved host's plain agent's pane while another tab is active", async () => {
@@ -547,11 +557,21 @@ describe("opening a plain agent's row", () => {
     ).toBe(true);
     const agentTab = app.workspace.activeTab!.id;
     await show(app);
-    await plainAgentRunning(app, agentTab);
+    const pane = await plainAgentRunning(app, agentTab);
+    const spec = app.workspace.terminal(pane)?.spec;
+    if (spec?.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
     app.workspace.newTab(HOME_TERMINAL);
     await settle();
     expect(app.workspace.activeTab?.id).not.toBe(agentTab);
+    expect(spec.key.hostId).toBe(host.id);
+    fakeAgents.report(spec.key, { activity: "idle", result: "failed", unseen: true });
+    expect(fakeAgents.seenCalls).toEqual([]);
     await clickRowOwnPane(app, agentTab);
+    await settle();
+    expect(fakeAgents.seenCalls).toEqual([spec.key]);
+    expect(
+      app.agentSessions!.backendRows().find((row) => row.key.runtimeId === "pty")?.unseen,
+    ).toBe(false);
   });
 
   it("focuses the plain agent's own pane when a sibling pane of its tab had the focus", async () => {
@@ -877,7 +897,13 @@ describe("the row menu", () => {
     await expect.element(cancel).not.toHaveAttribute("aria-disabled", "true");
     await cancel.click();
     await settle();
-    expect(agents.cancels).toHaveLength(1);
+    expect(agents.cancels).toEqual([key]);
+    await expect.element(region().getByRole("img", { name: "Cancelling…" })).toBeVisible();
+    await more.click();
+    await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Escape}");
+    agents.report(key, { activity: "idle", result: "cancelled" });
+    await expect.element(region().getByRole("img", { name: "Cancelled" })).toBeVisible();
   });
 
   it("disables Cancel task with a reason when idle and when not connected", async () => {

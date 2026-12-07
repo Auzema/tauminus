@@ -338,6 +338,7 @@ impl TmuxAgentRuntime {
                         conversation: attempt.tokens.conversation,
                         pane: created.pane,
                         witness: created.witness,
+                        created_millis: 0,
                     }));
                 }
                 Ok(Some(_)) => {
@@ -412,6 +413,7 @@ impl TmuxAgentRuntime {
                             conversation: attempt.tokens.conversation.or(attempt.key.resume),
                             pane: created.pane,
                             witness: created.witness,
+                            created_millis: 0,
                         },
                     }));
                 }
@@ -622,6 +624,7 @@ impl TmuxAgentRuntime {
             conversation: conversation.or_else(|| start.resume.clone()),
             pane: created.pane,
             witness: created.witness,
+            created_millis: created.created_millis,
         })
     }
 }

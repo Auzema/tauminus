@@ -165,6 +165,7 @@ mod sessions {
                     "changedMs": 1_700_000_000_500.0,
                     "attached": false,
                     "unseen": false,
+                    "cancelReport": 0,
                     "conversation": null,
                     "tracked": "Hook events are read; its screen is read only through a pane stream (a full tmux view shows whichever window is selected); process exits are not checked now",
                     "pane": null,
@@ -341,6 +342,7 @@ mod runtime {
                         RuntimeId::parse(&format!("${id}")).unwrap(),
                     ),
                     witness: 1_700_000_100,
+                    created_millis: 0,
                     // Each session has a pane of its own: `%10`, `%20`, ...
                     pane: (!self.no_pane.load(Ordering::Relaxed))
                         .then_some(launch_pane(u32::from(id) * 10)),
@@ -2821,6 +2823,7 @@ mod runtime {
                 conversation: None,
                 pane: Some(launch_pane(610)),
                 witness: 0,
+                created_millis: 0,
             })),
             Arc::clone(&manager),
             || HostTime(1_700_000_000_000),

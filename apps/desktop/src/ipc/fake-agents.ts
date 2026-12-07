@@ -48,6 +48,7 @@ export class FakeAgents implements AgentsClient {
   /** Every start asked for, in order, and every cancel. */
   readonly starts: AgentStartView[] = [];
   readonly cancels: AgentKeyView[] = [];
+  readonly #awaitingReport = new Set<string>();
   /** Every key this device was told it showed, in order. */
   readonly seenCalls: AgentKeyView[] = [];
   capabilityRows: AgentCapabilitiesView[] = [];
@@ -64,6 +65,7 @@ export class FakeAgents implements AgentsClient {
     this.#next = 0;
     this.starts.length = 0;
     this.cancels.length = 0;
+    this.#awaitingReport.clear();
     this.seenCalls.length = 0;
   }
 
@@ -92,6 +94,7 @@ export class FakeAgents implements AgentsClient {
   cancel(key: AgentKeyView): Promise<void> {
     this.#row(key);
     this.cancels.push(key);
+    this.#awaitingReport.add(agentKeyId(key));
     return Promise.resolve();
   }
 
@@ -128,7 +131,13 @@ export class FakeAgents implements AgentsClient {
 
   /** Evidence arrived for `key`: the fields it changed. */
   report(key: AgentKeyView, patch: Partial<AgentRowView>): void {
-    this.#change(key, { stale: false, changedMs: this.now, ...patch });
+    this.#change(key, {
+      stale: false,
+      changedMs: this.now,
+      cancelReport:
+        this.#row(key).cancelReport + Number(this.#awaitingReport.delete(agentKeyId(key))),
+      ...patch,
+    });
   }
 
   /** The link to `hostId` was lost: its rows are stale, and none goes. */
@@ -161,6 +170,7 @@ export class FakeAgents implements AgentsClient {
   remove(key: AgentKeyView): void {
     this.#row(key);
     this.#rows.delete(agentKeyId(key));
+    this.#awaitingReport.delete(agentKeyId(key));
     this.#emit({ kind: "removed", key });
   }
 
@@ -229,6 +239,7 @@ export class FakeAgents implements AgentsClient {
       changedMs: this.now,
       attached: plain,
       unseen: false,
+      cancelReport: 0,
       conversation,
       tracked: hooks ? HOOKS_TRACKED : NOTHING_TRACKED,
       pane,

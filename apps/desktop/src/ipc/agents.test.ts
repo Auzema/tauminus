@@ -59,6 +59,7 @@ function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView
     changedMs: 0,
     attached: false,
     unseen: false,
+    cancelReport: 0,
     conversation: null,
     tracked: "Hook events report status on this host",
     pane: null,

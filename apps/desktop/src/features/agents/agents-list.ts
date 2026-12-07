@@ -30,6 +30,10 @@ export const AGENT_GROUPS: readonly AgentGroup[] = [
   { id: "unknown", heading: "Unknown", colourToken: "--tm-status-idle" },
 ];
 
+/** A backend row with the requesting device's pending cancel, when present. */
+export type ListedAgent = AgentRowView & { readonly cancelling?: true };
+type Status = Pick<ListedAgent, "activity" | "result" | "cancelling">;
+
 type Result = AgentRowView["result"];
 
 /** Every exact word a row's status icon can carry (9.2-R5). */
@@ -37,6 +41,7 @@ export type StatusWord =
   | "Needs input"
   | "Starting"
   | "Working"
+  | "Cancelling…"
   | "Unknown"
   | "Completed"
   | "Failed"
@@ -51,7 +56,8 @@ export type StatusWord =
  * then Starting or Working; then an Idle row by its result. Unknown never
  * falls under Idle. O(1).
  */
-export function groupOf(row: Pick<AgentRowView, "activity" | "result">): AgentGroupId {
+export function groupOf(row: Status): AgentGroupId {
+  if (row.cancelling) return "progress";
   const { activity, result } = row;
   if (activity === "needsInput" || result === "failed" || result === "interrupted") {
     return "attention";
@@ -82,10 +88,10 @@ const IDLE_WORD: Record<NonNullable<Result>, StatusWord> = {
 /**
  * The exact status word of `row`, for its icon's accessible name and
  * tooltip (9.2-R5). The current activity wins; an Idle row shows its last
- * result, or "No result" when there is none. There is no Cancelling…
- * activity in the backend yet, so this never says it.
+ * result, or "No result" when there is none. A pending cancel takes precedence.
  */
-export function statusWord(row: Pick<AgentRowView, "activity" | "result">): StatusWord {
+export function statusWord(row: Status): StatusWord {
+  if (row.cancelling) return "Cancelling…";
   if (row.activity === "idle") {
     return row.result === null ? "No result" : IDLE_WORD[row.result];
   }
@@ -120,7 +126,7 @@ export function cliName(cli: string | null): string {
 
 /** One non-empty group with its rows, sorted by {@link groupRows}. */
 export interface AgentGroupRows extends AgentGroup {
-  readonly rows: AgentRowView[];
+  readonly rows: ListedAgent[];
 }
 
 /**
@@ -142,8 +148,8 @@ function compareRows(a: AgentRowView, b: AgentRowView): number {
  * then by oldest start (9.2-R8). A row reported again without a change of
  * group or unseen mark keeps its place. O(n log n) for n rows.
  */
-export function groupRows(rows: readonly AgentRowView[]): AgentGroupRows[] {
-  const byGroup: Record<AgentGroupId, AgentRowView[]> = {
+export function groupRows(rows: readonly ListedAgent[]): AgentGroupRows[] {
+  const byGroup: Record<AgentGroupId, ListedAgent[]> = {
     attention: [],
     progress: [],
     completed: [],
@@ -158,6 +164,6 @@ export function groupRows(rows: readonly AgentRowView[]): AgentGroupRows[] {
 }
 
 /** The number the rail badge shows: sessions waiting for input (7.4-R6). O(n). */
-export function needsInputCount(rows: readonly AgentRowView[]): number {
-  return rows.filter((row) => row.activity === "needsInput").length;
+export function needsInputCount(rows: readonly ListedAgent[]): number {
+  return rows.filter((row) => !row.cancelling && row.activity === "needsInput").length;
 }

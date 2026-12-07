@@ -490,6 +490,7 @@ pub struct AgentState {
     source: Option<Source>,
     changed_at: HostTime,
     confirmed_at: HostTime,
+    confirmation_revision: u32,
     stale: Option<Stale>,
     /// Bit set over [`Source::index`] of the hook, OSC 7501 and screen
     /// sources that hold precedence in this run.
@@ -530,6 +531,7 @@ impl AgentState {
             source: None,
             changed_at: at,
             confirmed_at: at,
+            confirmation_revision: 0,
             stale: None,
             live: 0,
             last_seq: [None; Source::ALL.len()],
@@ -607,6 +609,11 @@ impl AgentState {
     /// When a report last changed or repeated the current status.
     pub const fn confirmed_at(&self) -> HostTime {
         self.confirmed_at
+    }
+
+    /// Changes on every confirmation, including equal reports with the same timestamp.
+    pub const fn confirmation_revision(&self) -> u32 {
+        self.confirmation_revision
     }
 
     /// Whether evidence may have been missed: a lost connection or a journal
@@ -916,6 +923,7 @@ impl AgentState {
             self.changed_at = self.changed_at.max(at);
         }
         self.confirmed_at = self.confirmed_at.max(at);
+        self.confirmation_revision = self.confirmation_revision.wrapping_add(1);
         self.source = Some(source);
     }
 }

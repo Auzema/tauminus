@@ -76,6 +76,7 @@ impl AgentRuntime for FakeRuntime {
                 pane: (!self.no_pane.load(Ordering::Relaxed))
                     .then_some(launch_pane(u32::from(n) * 10)),
                 witness: 0,
+                created_millis: 0,
             })
         })
     }
@@ -353,6 +354,7 @@ async fn a_full_host_is_reconciled_then_the_start_goes_on_or_is_refused() {
                 conversation: None,
                 pane: Some(launch_pane(5)),
                 witness: 0,
+                created_millis: 0,
             },
         });
     let started = world.agents.start(request(&web)).await.unwrap();
@@ -1918,6 +1920,27 @@ async fn the_65th_attached_stream_is_refused_with_the_cap_while_detached_records
     ));
 }
 
+#[tokio::test]
+async fn cancel_publishes_the_first_new_confirmation_even_if_the_status_repeats() {
+    let world = world();
+    let web = host("web");
+    let key = idle_agent(&world, &web, 1).await;
+    world.agents.journal(&web, hook(1, 2, HookReport::Working));
+    let mut list = world.agents.subscribe();
+    assert!(matches!(list.next().await, Some(ListEvent::Rows(_))));
+    world.agents.cancel(&key).await.unwrap();
+    world.agents.journal(&web, hook(1, 2, HookReport::Working));
+    assert_eq!(row(&world.agents, &key).cancel_report, 0);
+    world.agents.journal(&web, hook(1, 3, HookReport::Working));
+    let Some(ListEvent::Change(AgentChange::Row(confirmed))) = list.next().await else {
+        panic!("expected a fresh report after Cancel");
+    };
+    assert_eq!(confirmed.cancel_report, 1);
+    assert_eq!(confirmed.state.activity(), Activity::Working);
+    world.agents.journal(&web, hook(1, 4, HookReport::Working));
+    assert_eq!(row(&world.agents, &key).cancel_report, 1);
+}
+
 /// A hook line that shows nothing new publishes nothing: a program that holds
 /// the launch key can write lines as fast as it likes, and each would otherwise
 /// reach every subscriber of the list. Only a line that changes what the list
@@ -2163,13 +2186,13 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
         asks: tokio::sync::Mutex::new(asks),
     });
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let second = 1_800_000_000u64;
     let agents = Arc::new(AgentSessions::new(
         runtime as Arc<dyn AgentRuntime>,
         sessions,
-        || HostTime(7),
+        move || HostTime(second * 1000 + 500),
     ));
     let web = host("web");
-    let second = 1_800_000_000u64;
 
     let first = tokio::spawn({
         let agents = Arc::clone(&agents);
@@ -2177,6 +2200,18 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
         async move { agents.start(request(&web)).await }
     });
     let reply_older = asked.recv().await.expect("the first start asks");
+    // A plain PTY opened at .500. The older tmux create was observed at
+    // .100 but its verification is still outstanding; the next is at .900.
+    let local = HostRef::Local;
+    let plain_token = token(3);
+    let plain = SessionKey::new(
+        local.clone(),
+        RuntimeInstance::plain_agent(&plain_token),
+        RuntimeId::parse("pty").unwrap(),
+    );
+    agents
+        .record_plain(request(&local), plain.clone(), plain_token)
+        .unwrap();
     let second_start = tokio::spawn({
         let agents = Arc::clone(&agents);
         let web = web.clone();
@@ -2194,6 +2229,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
             conversation: None,
             pane: Some(launch_pane(20)),
             witness: second,
+            created_millis: 900,
         })
         .expect("the second start waits for its answer");
     let younger = second_start.await.unwrap().unwrap();
@@ -2204,6 +2240,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
             conversation: None,
             pane: Some(launch_pane(10)),
             witness: second,
+            created_millis: 100,
         })
         .expect("the first start waits for its answer");
 
@@ -2212,9 +2249,10 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     assert_eq!(younger, key_on(&web, 2));
     let older_order = row(&agents, &older).order;
     let younger_order = row(&agents, &younger).order;
+    let plain_order = row(&agents, &plain).order;
     assert!(
-        older_order < younger_order,
-        "the record made last is the older session: {older_order:?} vs {younger_order:?}"
+        older_order < plain_order && plain_order < younger_order,
+        "expected tmux .100 < plain .500 < tmux .900: {older_order}, {plain_order}, {younger_order}"
     );
 }
 
@@ -2234,18 +2272,19 @@ fn start_order_compares_creation_times_across_sources_and_scopes_tmux_numbers_to
         RuntimeInstance::plain_agent(&token(2)),
         RuntimeId::parse("pty").unwrap(),
     );
-    let remote = order_of(&tmux(web.clone(), 42, "$100"), second, HostTime(0), 1);
-    let before = order_of(&plain, 0, HostTime(second * 1000 - 1), 1);
-    let after = order_of(&plain, 0, HostTime(second * 1000 + 1), 2);
+    let remote = order_of(&tmux(web.clone(), 42, "$100"), second, 0, HostTime(0), 1);
+    let before = order_of(&plain, 0, 0, HostTime(second * 1000 - 1), 1);
+    let after = order_of(&plain, 0, 0, HostTime(second * 1000 + 1), 2);
     assert!(before < remote && remote < after);
 
     // With identical timestamps, changing another server's session number
     // must never move its rows across this server's row.
     for (host, pid) in [(host("db"), 42), (web, 43)] {
-        let first = order_of(&tmux(host.clone(), pid, "$1"), second, HostTime(0), 2);
+        let first = order_of(&tmux(host.clone(), pid, "$1"), second, 0, HostTime(0), 2);
         let last = order_of(
             &tmux(host, pid, "$18446744073709551615"),
             second,
+            0,
             HostTime(0),
             3,
         );
@@ -2485,6 +2524,7 @@ impl AgentRuntime for FakeRuntimeAnswer {
                 conversation: None,
                 pane: None,
                 witness: 0,
+                created_millis: 0,
             })
         })
     }

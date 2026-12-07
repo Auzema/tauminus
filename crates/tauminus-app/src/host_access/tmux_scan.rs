@@ -952,7 +952,7 @@ impl SshHosts {
         start: &AgentTmuxStart,
         sent: &Arc<AtomicBool>,
         fence: &AdmissionFence,
-    ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>), TmuxError> {
+    ) -> Result<AgentTmuxCreated, TmuxError> {
         check_create_request(start.session.as_str(), start.folder.as_deref())?;
         // The words are checked before the host is asked anything. The tmux
         // path then comes from the host, and is checked with them again
@@ -984,8 +984,16 @@ impl SshHosts {
             .await;
         // `named`: the pane and process the reply that made the session gave.
         // A session found by its token has none, and its pane is read.
-        let (identity, named) = match created {
-            Ok(made) => made,
+        let (identity, named, created_millis) = match created {
+            Ok((identity, named)) => {
+                // Observe the create reply before waiting for the pane's tag and liveness.
+                let millis = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .filter(|at| at.as_secs() == identity.created_seconds)
+                    .map_or(0, |at| at.subsec_millis());
+                (identity, named, millis)
+            }
             // Nothing was sent before the request reached the channel, so
             // there is nothing to look for: a refusal or a failed version
             // check stands.
@@ -995,6 +1003,7 @@ impl SshHosts {
             ) if sent.load(std::sync::atomic::Ordering::SeqCst) => (
                 self.settle_start(host, connection, start, error).await?,
                 None,
+                0,
             ),
             Err(other) => return Err(other),
         };
@@ -1010,7 +1019,12 @@ impl SshHosts {
         // session is still there.
         self.confirm_launch_pane(host, connection, &identity, launch.agent, pane)
             .await?;
-        Ok((identity, pane))
+        Ok(AgentTmuxCreated {
+            key: identity.key,
+            witness: identity.created_seconds,
+            created_millis,
+            pane,
+        })
     }
 
     /// Reads the session's panes once, in one invocation that runs only where
@@ -1325,7 +1339,7 @@ impl SshHosts {
         &self,
         link: &AgentLink,
         start: &AgentTmuxStart,
-    ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>), TmuxError> {
+    ) -> Result<AgentTmuxCreated, TmuxError> {
         // The decision whether the host takes an agent is made here, for this
         // start, before the host is touched. The fence it returns is what
         // queues the create: the check that the saved hosts have not changed
@@ -1679,12 +1693,7 @@ impl AgentTmux for SshHosts {
     ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>> {
         Box::pin(async move {
             let link = self.launch_lease(host, expected).await?;
-            let (made, pane) = self.start_on(&link, start).await.map_err(agent_error)?;
-            Ok(AgentTmuxCreated {
-                key: made.key,
-                witness: made.created_seconds,
-                pane,
-            })
+            self.start_on(&link, start).await.map_err(agent_error)
         })
     }
 
@@ -1752,6 +1761,7 @@ impl AgentTmux for SshHosts {
             Ok(found.map(|(identity, pane)| AgentTmuxCreated {
                 key: identity.key,
                 witness: identity.created_seconds,
+                created_millis: 0,
                 pane,
             }))
         })

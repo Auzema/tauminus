@@ -1084,6 +1084,8 @@ export type AgentRowView = {
 	attached: boolean,
 	/**  A Completed or Failed result this device has not shown. */
 	unseen: boolean,
+	/**  Changes on fresh status evidence after a local cancel request. */
+	cancelReport: number,
 	/**  The agent CLI's conversation id, to resume it; never the identity. */
 	conversation: string | null,
 	/**  What reports status on the session's host. */

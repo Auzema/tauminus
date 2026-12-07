@@ -50,7 +50,13 @@ import { HerdrAttachDialog } from "@/features/hosts/HerdrAttachDialog.tsx";
 import { type SessionRef, sessionAttachReason } from "@/features/hosts/session-rows.ts";
 import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 
-import { cliName, inputKindText, type StatusWord, statusWord } from "./agents-list.ts";
+import {
+  cliName,
+  inputKindText,
+  type ListedAgent,
+  type StatusWord,
+  statusWord,
+} from "./agents-list.ts";
 import { AGENTS_DEFAULT, type AgentsStore } from "./agents-store.ts";
 
 export { AGENTS_DEFAULT };
@@ -154,6 +160,7 @@ const STATUS_ICON: Record<StatusWord, (props: { className?: string }) => React.J
   Interrupted: Interrupted,
   Starting: Starting,
   Working: Working,
+  "Cancelling…": Working,
   Completed: CheckCircle,
   Cancelled: Cancelled,
   "No result": NoResult,
@@ -161,8 +168,9 @@ const STATUS_ICON: Record<StatusWord, (props: { className?: string }) => React.J
   Unknown: Unknown,
 };
 
-function StatusIcon({ row }: { row: AgentRowView }) {
-  const kind = row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
+function StatusIcon({ row }: { row: ListedAgent }) {
+  const kind =
+    !row.cancelling && row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
   const word = statusWord(row);
   const label = `${kind === null ? word : `${word}: ${kind}`}${row.stale ? " (last known)" : ""}`;
   const Icon = STATUS_ICON[word];
@@ -181,7 +189,10 @@ function StatusIcon({ row }: { row: AgentRowView }) {
       className="inline-flex shrink-0 items-center gap-1"
     >
       <Icon className={`size-3 ${colour}`} aria-hidden />
-      <span aria-hidden="true" className="hidden text-muted any-pointer-coarse:inline">
+      <span
+        aria-hidden="true"
+        className={row.cancelling ? "text-muted" : "hidden text-muted any-pointer-coarse:inline"}
+      >
         {word}
       </span>
     </span>
@@ -393,7 +404,7 @@ function AgentRow({
   opening,
   menuId,
 }: {
-  row: AgentRowView;
+  row: ListedAgent;
   labels: Labels;
   now: number;
   shell: AppShell;
@@ -410,7 +421,8 @@ function AgentRow({
   const session = listed?.name ?? row.key.runtimeId;
   const when = relativeTime(row.changedMs, now);
   const cli = cliName(row.cli);
-  const kind = row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
+  const kind =
+    !row.cancelling && row.activity === "needsInput" ? inputKindText(row.inputKind) : null;
   const id = agentKeyId(row.key);
   const isOpening = opening === id;
   const target: OpenRow = { row, session, place };
@@ -446,8 +458,9 @@ function AgentRow({
   const link = useSyncExternalStore(shell.subscribe, () =>
     hostId === null ? undefined : shell.getState().hostLinks.get(hostId),
   );
-  const cancelReason =
-    row.activity === "starting" || row.activity === "working" || row.activity === "needsInput"
+  const cancelReason = row.cancelling
+    ? "Waiting for confirmation from the agent"
+    : row.activity === "starting" || row.activity === "working" || row.activity === "needsInput"
       ? row.stale || !linkIsUp(link)
         ? `${host} is not connected`
         : undefined
@@ -483,8 +496,8 @@ function AgentRow({
           icon: <Power />,
           danger: true,
           run: () => {
-            void store.client.cancel(row.key).catch((error: unknown) => {
-              shell.toast(`Could not cancel ${session}: ${messageOf(error)}`);
+            void store.cancel(row.key, (reason) => {
+              shell.toast(`Cancel task for ${session}: ${reason}`);
             });
           },
         }

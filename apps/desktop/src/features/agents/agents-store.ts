@@ -20,14 +20,20 @@ import {
 } from "@/ipc/agents.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
-import { type AgentGroupRows, groupOf, groupRows, needsInputCount } from "./agents-list.ts";
+import {
+  type AgentGroupRows,
+  type ListedAgent,
+  groupOf,
+  groupRows,
+  needsInputCount,
+} from "./agents-list.ts";
 
 /** The Agents share on a device that saved none. */
 export const AGENTS_DEFAULT = 35;
 
 /** One reading of the Agents list: the rows, their groups, and the input badge. */
 export interface AgentsSnapshot {
-  readonly rows: AgentRowView[];
+  readonly rows: ListedAgent[];
   readonly groups: AgentGroupRows[];
   readonly needsInput: number;
   /** The stream has delivered at least one event; before that the list is still opening. */
@@ -58,7 +64,7 @@ const EMPTY: AgentsSnapshot = {
  * one whose group or unseen mark changed. A change of `changedMs` or `stale`
  * alone keeps every place. O(n).
  */
-function needsRegroup(before: readonly AgentRowView[], rows: readonly AgentRowView[]): boolean {
+function needsRegroup(before: readonly ListedAgent[], rows: readonly ListedAgent[]): boolean {
   if (before.length !== rows.length) return true;
   const old = new Map(before.map((row) => [agentKeyId(row.key), row]));
   for (const row of rows) {
@@ -75,7 +81,7 @@ function needsRegroup(before: readonly AgentRowView[], rows: readonly AgentRowVi
  */
 function reuseGroups(
   groups: readonly AgentGroupRows[],
-  rows: readonly AgentRowView[],
+  rows: readonly ListedAgent[],
 ): AgentGroupRows[] {
   const fresh = new Map(rows.map((row) => [agentKeyId(row.key), row]));
   return groups.map((group) => ({
@@ -100,6 +106,10 @@ export class AgentsStore {
   #chrome: AgentsChrome = { share: AGENTS_DEFAULT, collapsed: false };
   #stop: (() => void) | undefined;
   #disposed = false;
+  readonly #cancels = new Map<
+    string,
+    { row: AgentRowView; timer: ReturnType<typeof setTimeout> }
+  >();
   /**
    * Rows the user marked unread on this device. The backend has no unread
    * call (a seen mark never decreases), so this is a memory-only override:
@@ -189,6 +199,8 @@ export class AgentsStore {
   /** Closes the stream; events after this are ignored. */
   dispose(): void {
     this.#disposed = true;
+    for (const { timer } of this.#cancels.values()) clearTimeout(timer);
+    this.#cancels.clear();
     this.#stop?.();
     this.#stop = undefined;
   }
@@ -197,6 +209,21 @@ export class AgentsStore {
     if (this.#disposed) return;
     const before = this.#snapshot.rows;
     this.#rows = applyAgentEvent(this.#rows, event);
+    for (const [id, { row: previous }] of this.#cancels) {
+      const next = this.#rows.get(id);
+      if (
+        !next ||
+        next.activity !== previous.activity ||
+        next.result !== previous.result ||
+        next.inputKind !== previous.inputKind ||
+        next.source !== previous.source ||
+        next.changedMs !== previous.changedMs ||
+        next.cancelReport !== previous.cancelReport ||
+        (previous.stale && !next.stale)
+      ) {
+        this.#endCancel(id);
+      }
+    }
     // A row whose activity or result changed since it was marked unread drops
     // the override; a row that only reported again keeps it.
     for (const [id, mark] of this.#unread) {
@@ -206,7 +233,7 @@ export class AgentsStore {
       }
     }
     this.#rawRows = [...this.#rows.values()];
-    const rows = this.#withUnread(this.#rawRows);
+    const rows = this.#viewRows(this.#rawRows);
     const groups = needsRegroup(before, rows)
       ? groupRows(rows)
       : reuseGroups(this.#snapshot.groups, rows);
@@ -221,14 +248,46 @@ export class AgentsStore {
   }
 
   /**
-   * The rows with the memory-only unread override applied: a row the user
-   * marked unread shows as unseen. O(n).
+   * Apply device-local presentation to the backend's rows. O(n).
    */
-  #withUnread(rows: AgentRowView[]): AgentRowView[] {
-    if (this.#unread.size === 0) return rows;
-    return rows.map((row) =>
-      this.#unread.has(agentKeyId(row.key)) && !row.unseen ? { ...row, unseen: true } : row,
-    );
+  #viewRows(rows: AgentRowView[]): ListedAgent[] {
+    if (this.#unread.size === 0 && this.#cancels.size === 0) return rows;
+    return rows.map((row) => {
+      const id = agentKeyId(row.key);
+      const unseen = row.unseen || this.#unread.has(id);
+      if (this.isCancelling(id)) return { ...row, unseen, cancelling: true };
+      return unseen === row.unseen ? row : { ...row, unseen };
+    });
+  }
+
+  isCancelling(id: string): boolean {
+    return this.#cancels.has(id);
+  }
+
+  #endCancel(id: string): void {
+    clearTimeout(this.#cancels.get(id)?.timer);
+    this.#cancels.delete(id);
+  }
+
+  async cancel(key: AgentKeyView, onError: (reason: string) => void): Promise<void> {
+    const id = agentKeyId(key);
+    const row = this.#rows.get(id);
+    if (this.#disposed || !row || this.isCancelling(id)) return;
+    const timer = setTimeout(() => {
+      this.#endCancel(id);
+      this.#rebuild();
+      onError("No confirmation from the agent within 10 seconds");
+    }, 10_000);
+    this.#cancels.set(id, { row, timer });
+    this.#rebuild();
+    try {
+      await this.#client.cancel(key);
+    } catch (error) {
+      if (this.#cancels.get(id)?.timer !== timer) return;
+      this.#endCancel(id);
+      this.#rebuild();
+      onError(messageOf(error));
+    }
   }
 
   /**
@@ -267,10 +326,10 @@ export class AgentsStore {
     this.#rebuild();
   }
 
-  /** Regroups the current rows after an unread override changed. O(n log n). */
+  /** Regroups the current rows after a device-local change. O(n log n). */
   #rebuild(): void {
     if (this.#disposed) return;
-    const rows = this.#withUnread(this.#rawRows);
+    const rows = this.#viewRows(this.#rawRows);
     this.#set({
       ...this.#snapshot,
       rows,

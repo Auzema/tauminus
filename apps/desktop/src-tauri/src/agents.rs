@@ -1365,6 +1365,8 @@ pub(crate) struct AgentRowView {
     pub(crate) attached: bool,
     /// A Completed or Failed result this device has not shown.
     pub(crate) unseen: bool,
+    /// Changes on fresh status evidence after a local cancel request.
+    pub(crate) cancel_report: u32,
     /// The agent CLI's conversation id, to resume it; never the identity.
     pub(crate) conversation: Option<String>,
     /// What reports status on the session's host.
@@ -1419,6 +1421,7 @@ impl From<&AgentRow> for AgentRowView {
             changed_ms,
             attached: row.attached.is_some(),
             unseen: row.unseen,
+            cancel_report: row.cancel_report,
             conversation: row.conversation.as_ref().map(|c| c.as_str().to_owned()),
             tracked: row.tracking.describe(),
             pane: row.pane.map(|pane| pane.0),

@@ -135,7 +135,7 @@ import { CommandRegistry, registerCommands } from "./commands.ts";
 import { LatestSave } from "./latest-save.ts";
 import { LegacyBridge } from "./legacy-bridge.ts";
 import { MigrationNoticeStore } from "./migration-notice-store.ts";
-import { RuntimeTabs, keyText } from "./runtime-tabs.ts";
+import { RuntimeTabs } from "./runtime-tabs.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
 import {
   type EffectiveCloseBehavior,
@@ -3126,6 +3126,14 @@ export class AppShell {
     return true;
   }
 
+  #livePlainAgentKey(pane: PaneId): AgentKeyView | undefined {
+    const terminal = this.workspace.terminal(pane);
+    const spec = terminal?.spec;
+    return spec?.kind === "plain-agent" && isLive(terminal?.getStatus().kind)
+      ? spec.key
+      : undefined;
+  }
+
   /**
    * Shows the open tab of a plain agent whose pane carries `key` and focuses
    * that pane, whichever pane of the tab had focus. False when no live pane
@@ -3135,10 +3143,8 @@ export class AppShell {
     const id = agentKeyId(key);
     for (const tab of this.workspace.getSnapshot().tabs) {
       for (const pane of paneIds(tab.root)) {
-        const terminal = this.workspace.terminal(pane);
-        const spec = terminal?.spec;
-        if (spec?.kind !== "plain-agent" || !spec.key || agentKeyId(spec.key) !== id) continue;
-        if (!isLive(terminal?.getStatus().kind)) continue;
+        const plain = this.#livePlainAgentKey(pane);
+        if (!plain || agentKeyId(plain) !== id) continue;
         this.showTab(tab.id);
         this.workspace.focusPane(pane);
         return true;
@@ -4184,17 +4190,23 @@ export class AppShell {
     const shownKey = (): string | undefined => {
       const tab = this.workspace.activeTab;
       if (!tab) return undefined;
-      const live = (pane: PaneId): boolean =>
-        this.runtimeTabs.runtimeInfo(pane)?.attachState === "Attached";
+      const liveKey = (pane: PaneId): string | undefined => {
+        const plain = this.#livePlainAgentKey(pane);
+        if (plain) return agentKeyId(plain);
+        const runtime = this.runtimeTabs.runtimeInfo(pane);
+        return runtime?.attachState === "Attached"
+          ? agentKeyId({ hostId: runtime.hostId, ...runtime.key })
+          : undefined;
+      };
       // The focused pane first; a tab that shows several panes falls back to
       // the others when the focused one holds no session.
       const focused = tab.focused;
-      const focusedKey = this.runtimeTabs.sessionKeyOf(focused);
-      if (focusedKey !== undefined && live(focused)) return focusedKey;
+      const focusedKey = liveKey(focused);
+      if (focusedKey !== undefined) return focusedKey;
       for (const pane of paneIds(tab.root)) {
         if (pane === focused) continue;
-        const text = this.runtimeTabs.sessionKeyOf(pane);
-        if (text !== undefined && live(pane)) return text;
+        const text = liveKey(pane);
+        if (text !== undefined) return text;
       }
       return undefined;
     };
@@ -4236,9 +4248,7 @@ export class AppShell {
           this.#watchShownKey = text;
           this.#seenBlocked.clear();
           if (text !== undefined) {
-            const row = agents
-              .backendRows()
-              .find((r) => r.key.hostId !== null && keyText(r.key.hostId, r.key) === text);
+            const row = agents.backendRows().find((r) => agentKeyId(r.key) === text);
             if (row) agents.clearUnread(row.key);
           }
         }
@@ -4246,9 +4256,8 @@ export class AppShell {
         if (text === undefined) return;
         for (const row of agents.backendRows()) {
           if (!row.unseen || (row.result !== "completed" && row.result !== "failed")) continue;
-          if (row.key.hostId === null) continue;
-          if (keyText(row.key.hostId, row.key) !== text) continue;
           const id = agentKeyId(row.key);
+          if (id !== text) continue;
           if (
             this.#seenPending.has(id) ||
             (this.#seenBlocked.has(id) && this.#seenBlocked.get(id) === row.changedMs)
