@@ -218,15 +218,24 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
 
     // The prompt proves that the shell has started and the first screen reached
     // the SSH client. Attaching to the same target can never create a new shell.
-    isolated
-        .run(&[
+    let started = tokio::process::Command::from(isolated.command())
+        .env("HOME", home)
+        .env("SHELL", "/bin/sh")
+        .env_remove("ENV")
+        .args([
             "new-session",
             "-d",
             "-s",
             "work",
-            "env PS1=demo-ready /bin/sh -i",
+            "-e",
+            "PS1=demo-ready",
+            "/bin/sh",
+            "-i",
         ])
-        .await;
+        .output()
+        .await
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
     let connection = connections.live(&login).unwrap();
     let mut first = connection
         .open_shell(SIZE(), &login.target.session)
@@ -276,7 +285,14 @@ async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
     // A change made directly on the fixture while the client cannot reach it
     // distinguishes a new remote snapshot from the initial cached one.
     isolated
-        .run(&["new-session", "-d", "-s", "during-outage"])
+        .run(&[
+            "new-session",
+            "-d",
+            "-s",
+            "during-outage",
+            "/bin/sleep",
+            "120",
+        ])
         .await;
     tokio::time::sleep_until(cut + Duration::from_secs(30)).await;
     proxy.set_cut(false);

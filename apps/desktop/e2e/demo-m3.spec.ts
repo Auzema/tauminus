@@ -81,7 +81,7 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
     const runtime = window.tauminusFakeRuntime;
     if (!runtime) throw new Error("The fake runtime is unavailable");
     runtime.holdMarks();
-    runtime.loseLink(hostId);
+    runtime.loseLink(hostId, "\r\noutput produced offline\r\n");
     return {
       cut: new Date().toLocaleTimeString(),
       retry: new Date(Date.now() + 30_000).toLocaleTimeString(),
@@ -110,7 +110,8 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await openStatus();
   await expect(value("Connection")).toContainText("Reconnecting, attempt 1, next try");
   await expect(value("Runtime")).toHaveText("Unverifiable, last seen running tmux");
-  await expect(value("Freshness")).toHaveText(/^Cached at \d{2}:\d{2}$/u);
+  // Host tools includes the date when the last observation was on the previous day.
+  await expect(value("Freshness")).toHaveText(/^Cached at (?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}$/u);
   await page.keyboard.press("Escape");
   await expect(tools).toHaveCount(0);
   await ui.terminalInput.focus();
@@ -119,6 +120,7 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await page.clock.fastForward(29_999);
   await expect(rowStatus).toBeVisible();
   await expect(ui.focusedScreen).not.toContainText("during-outage");
+  await expect(ui.focusedScreen).not.toContainText("output produced offline");
 
   await page.clock.runFor(100);
   await expect(host.locator("[data-status=connected]")).toBeVisible();
@@ -131,6 +133,8 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await page.evaluate(() => window.tauminusFakeRuntime?.releaseMarks());
   await page.clock.resume();
   await expect(cached).toHaveCount(0);
+  await expect(ui.focusedScreen).toContainText("before-cut$");
+  await expect(ui.focusedScreen).toContainText("output produced offline");
   await expect(originalTab).toHaveAttribute("aria-selected", "true");
   expect(await ui.focusedPaneId()).toBe(paneId);
   await ui.terminalInput.focus();
@@ -141,5 +145,7 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await openStatus();
   await expect(value("Connection")).toHaveText("Connected");
   await expect(value("Runtime")).toHaveText("Running tmux");
-  await expect(value("Freshness")).toHaveText(/^Live, read at \d{2}:\d{2}/u);
+  await expect(value("Freshness")).toHaveText(
+    /^Live, read at (?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}$/u,
+  );
 });

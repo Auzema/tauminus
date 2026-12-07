@@ -15,7 +15,7 @@ declare global {
       restartAll(): void;
       commands(): string[];
       holdMarks(): void;
-      loseLink(hostId: string): void;
+      loseLink(hostId: string, offlineOutput?: string): void;
       releaseMarks(): void;
     };
   }
