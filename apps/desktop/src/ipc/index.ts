@@ -4,6 +4,7 @@
 // The only entry point to the backend. Lint forbids importing @tauri-apps/*
 // anywhere else, so every IPC call goes through a typed port here.
 import type { AgentsClient } from "./agents.ts";
+import type { GuardClient } from "./guard.ts";
 import type { InspectorClient } from "./inspector.ts";
 import type { HostLinkClient } from "./host-links.ts";
 import type { ClipboardGateClient, TextClipboard } from "./clipboard.ts";
@@ -240,6 +241,25 @@ export {
   applyAgentEvent,
   tauriAgents,
 } from "./agents.ts";
+export {
+  type ApprovalView,
+  type CheckedLoginView,
+  type GuardApprovalEventView,
+  type GuardClient,
+  type GuardDecisionView,
+  type GuardHelperStatusView,
+  type GuardInstallResultView,
+  type GuardReplyView,
+  type HostActionView,
+  type InstallOfferView,
+  type InstallRequestView,
+  type RemoveStepView,
+  applyApprovalEvent,
+  approvalId,
+  installRequest,
+  replyTo,
+  tauriGuard,
+} from "./guard.ts";
 export { type RecentsClient, tauriRecents } from "./recents.ts";
 export {
   type SkippedView,
@@ -361,6 +381,14 @@ export async function agentsClient(): Promise<AgentsClient> {
     return (await import("./fake-agents.ts")).fakeAgents;
   }
   return (await import("./agents.ts")).tauriAgents;
+}
+
+/** The guard client for this build; the `e2e` build keeps the guard in memory. */
+export async function guardClient(): Promise<GuardClient> {
+  if (import.meta.env.MODE === "e2e") {
+    return (await import("./fake-guard.ts")).fakeGuard;
+  }
+  return (await import("./guard.ts")).tauriGuard;
 }
 
 export type {

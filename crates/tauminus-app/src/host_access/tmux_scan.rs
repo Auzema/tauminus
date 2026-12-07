@@ -725,7 +725,7 @@ impl SshHosts {
                 PROBE_OUTPUT,
                 SCAN_TIMEOUT,
                 sent,
-                admission,
+                admission.map(|fence| fence as &dyn crate::ports::QueueFence),
             ),
         )
         .await

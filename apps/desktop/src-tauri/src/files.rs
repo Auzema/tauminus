@@ -40,6 +40,8 @@ pub(crate) enum EntryKindSpec {
     Link,
     Other,
     NoAccess,
+    /// The server left the type out.
+    Unknown,
 }
 
 impl From<EntryKind> for EntryKindSpec {
@@ -50,6 +52,7 @@ impl From<EntryKind> for EntryKindSpec {
             EntryKind::Link => Self::Link,
             EntryKind::Other => Self::Other,
             EntryKind::NoAccess => Self::NoAccess,
+            EntryKind::Unknown => Self::Unknown,
         }
     }
 }

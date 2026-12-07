@@ -10,8 +10,8 @@ use tauminus_domain::project_files::{
 use tauminus_domain::{HostPath, HostRef, OsFamily};
 
 use crate::ports::{
-    Admission, BoxFuture, DecodedFileText, EntryKind, FileCodec, FsError, FsStat, HostFs,
-    ProjectFs, ProjectReadHandle, ProjectStage, PublishTarget, RemoteEntry,
+    Admission, BoxFuture, DecodedFileText, EntryKind, FileCodec, FsError, FsStat, HostAction,
+    HostFs, ProjectFs, ProjectReadHandle, ProjectStage, PublishTarget, RemoteEntry,
 };
 use crate::project_files::{
     Baseline, CreateKind, Expected, FsEntry, MetadataReason, ProjectFiles, ProjectFilesError,
@@ -340,6 +340,15 @@ impl ProjectFs for FakeFs {
 
     fn probe_writable<'a>(&'a self, _path: &'a str) -> BoxFuture<'a, Result<(), FsError>> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn staged_write_actions(
+        &self,
+        _staged_path: &str,
+        _size: u64,
+        _mode: Option<u32>,
+    ) -> Vec<HostAction> {
+        Vec::new()
     }
 
     fn write_staged<'a>(

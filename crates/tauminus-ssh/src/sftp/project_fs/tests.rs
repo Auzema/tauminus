@@ -700,6 +700,108 @@ async fn no_replace_rename_keeps_a_destination_that_appears_during_publication()
 }
 
 #[tokio::test]
+async fn linked_publish_creates_the_file_and_removes_the_staged_name() {
+    let mut peer = acl_peer();
+    peer.extensions.hardlink = true;
+    let removes = Arc::clone(&peer.remove_calls);
+    let renames = Arc::clone(&peer.rename_calls);
+    let modes = Arc::clone(&peer.mode_changes);
+    let fs = connect(peer).await;
+    let stage = fs
+        .write_staged("/project/staged", b"private", Some(0o700))
+        .await
+        .unwrap();
+    let before = removes.load(Ordering::SeqCst);
+    assert!(stage.publish_linked("/project/new").await.unwrap());
+    // The staged name is removed before the publish returns, and nothing is
+    // left for a cleanup, which would reset the mode of the published file
+    // through its other name.
+    assert_eq!(removes.load(Ordering::SeqCst), before + 1);
+    let changed = modes.lock().unwrap().len();
+    tokio::task::yield_now().await;
+    assert_eq!(read_file(&fs, "/project/new").await, b"private");
+    assert_eq!(removes.load(Ordering::SeqCst), before + 1);
+    assert_eq!(modes.lock().unwrap().len(), changed);
+    assert_eq!(
+        fs.lstat("/project/new").await.unwrap().entry.mode,
+        Some(0o700)
+    );
+    assert!(matches!(
+        fs.lstat("/project/staged").await,
+        Err(FsError::NotFound(_))
+    ));
+    // Published by the link alone: no rename, whose OpenSSH fallback checks
+    // and renames in two steps.
+    assert_eq!(renames.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn linked_publish_keeps_a_destination_that_appears_and_removes_the_stage() {
+    let mut peer = acl_peer();
+    peer.extensions.hardlink = true;
+    peer.failure = Some(PeerFailure::DestinationAppears);
+    let fs = connect(peer).await;
+    let stage = fs
+        .write_staged("/project/staged", b"private", None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        stage.publish_linked("/project/new").await,
+        Err(FsError::AlreadyExists(_))
+    ));
+    assert_eq!(
+        read_file(&fs, "/project/new").await,
+        b"existing destination"
+    );
+    assert!(matches!(
+        fs.lstat("/project/staged").await,
+        Err(FsError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn linked_publish_without_hardlink_is_refused_and_removes_the_stage() {
+    let fs = connect(acl_peer()).await;
+    assert!(!fs.publishes_linked());
+    let stage = fs
+        .write_staged("/project/staged", b"private", None)
+        .await
+        .unwrap();
+    let error = stage.publish_linked("/project/new").await.unwrap_err();
+    assert!(
+        matches!(&error, FsError::Unsupported(text) if text.contains("hardlink@openssh.com")),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains(STAGE_MAY_REMAIN), "{error}");
+    for path in ["/project/new", "/project/staged"] {
+        assert!(matches!(fs.lstat(path).await, Err(FsError::NotFound(_))));
+    }
+    let mut peer = Peer::new(true, false);
+    peer.extensions.hardlink = true;
+    assert!(connect(peer).await.publishes_linked());
+}
+
+#[tokio::test]
+async fn linked_publish_without_hardlink_stays_unsupported_when_the_stage_remains() {
+    let mut peer = acl_peer();
+    peer.deny_remove = true;
+    let fs = connect(peer).await;
+    let staged = "/project/staged";
+    let stage = fs.write_staged(staged, b"private", None).await.unwrap();
+    let error = stage.publish_linked("/project/new").await.unwrap_err();
+    assert!(
+        matches!(&error, FsError::Unsupported(text)
+            if text.contains("hardlink@openssh.com")
+                && text.contains(&format!("{STAGE_MAY_REMAIN} {staged}"))),
+        "{error:?}"
+    );
+    assert!(matches!(
+        fs.lstat("/project/new").await,
+        Err(FsError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
 async fn publish_refuses_permissions_tightened_after_staging() {
     let mut peer = Peer::new(true, false);
     peer.original();
@@ -1663,7 +1765,7 @@ async fn failed_rename_leaves_a_replacement_at_the_staged_path_untouched() {
         };
         let error = result.unwrap_err().to_string();
         assert!(
-            error.contains(&format!("staged file may remain at {staged}")),
+            error.contains(&format!("{STAGE_MAY_REMAIN} {staged}")),
             "{error}"
         );
         assert_eq!(*mode_changes.lock().unwrap(), [0o644]);
@@ -2340,6 +2442,9 @@ struct PeerExtensions {
     copy_data: Option<bool>,
     posix_rename: bool,
     fsync: bool,
+    /// `hardlink@openssh.com`, as OpenSSH runs it: one `link(2)`, refused
+    /// when anything is at the new name. A link here copies the node.
+    hardlink: bool,
 }
 
 struct Peer {
@@ -2391,6 +2496,7 @@ impl Peer {
                 copy_data: None,
                 posix_rename,
                 fsync,
+                hardlink: false,
             },
             syncs: Arc::default(),
             failure: None,
@@ -2556,6 +2662,11 @@ impl Handler for Peer {
         }
         if self.extensions.posix_rename {
             version.extensions.insert(POSIX_RENAME.into(), "1".into());
+        }
+        if self.extensions.hardlink {
+            version
+                .extensions
+                .insert(russh_sftp::extensions::HARDLINK.into(), "1".into());
         }
         if self.extensions.fsync {
             version
@@ -2990,13 +3101,16 @@ impl Handler for Peer {
         &mut self,
         id: u32,
         path: String,
-        _: FileAttributes,
+        attrs: FileAttributes,
     ) -> Result<Status, Self::Error> {
         self.record("mkdir");
         if self.files.contains_key(&path) {
             return Err(StatusCode::Failure.into());
         }
-        self.files.insert(path, Node::new(0o040_755));
+        self.files.insert(
+            path,
+            Node::new(0o040_000 | attrs.permissions.unwrap_or(0o755)),
+        );
         Ok(ok(id))
     }
 
@@ -3073,6 +3187,20 @@ impl Handler for Peer {
                     release.notified().await;
                 }
             }
+            russh_sftp::extensions::HARDLINK if self.extensions.hardlink => {
+                let from = take_string(&mut data);
+                let to = take_string(&mut data);
+                if self.failure == Some(PeerFailure::DestinationAppears) {
+                    let mut destination = Node::new(0o100_640);
+                    destination.data = b"existing destination".to_vec();
+                    self.files.insert(to.clone(), destination);
+                }
+                if self.files.contains_key(&to) {
+                    return Err(StatusCode::Failure.into());
+                }
+                let node = self.files.get(&from).ok_or(StatusCode::NoSuchFile)?.clone();
+                self.files.insert(to, node);
+            }
             russh_sftp::extensions::FSYNC if self.extensions.fsync => {
                 let handle = take_string(&mut data);
                 self.file_handle(&handle, OpenFlags::WRITE)?;
@@ -3124,4 +3252,318 @@ async fn copy_data_without_source_size_cleans_up_after_destination_stat_failure(
     let original = fs.open_read("/project/original").await.unwrap();
     assert_eq!(original.read_at(0, 64).await.unwrap(), b"original bytes");
     original.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn permissions_applied_before_publication_make_the_staged_file_runnable_and_publish_still_works()
+ {
+    let peer = Peer::new(true, false);
+    let fs = connect(peer).await;
+    let mut stage = fs
+        .write_staged("/project/staged", b"program", Some(0o700))
+        .await
+        .unwrap();
+    // Until they are applied the stage is private and not runnable.
+    assert_eq!(stage.stat().entry.mode, Some(0o600));
+    assert_eq!(
+        fs.lstat("/project/staged").await.unwrap().entry.mode,
+        Some(0o600)
+    );
+    stage.apply_permissions().await.unwrap();
+    assert_eq!(stage.stat().entry.mode, Some(0o700));
+    assert_eq!(
+        fs.lstat("/project/staged").await.unwrap().entry.mode,
+        Some(0o700)
+    );
+    // Twice is once, and publication keeps the mode.
+    stage.apply_permissions().await.unwrap();
+    stage.publish_no_replace("/project/program").await.unwrap();
+    assert_eq!(
+        fs.lstat("/project/program").await.unwrap().entry.mode,
+        Some(0o700)
+    );
+    assert!(fs.lstat("/project/staged").await.is_err());
+}
+
+#[tokio::test]
+async fn a_stage_whose_permissions_were_applied_is_still_removed_by_a_discard() {
+    let peer = Peer::new(true, false);
+    let fs = connect(peer).await;
+    let mut stage = fs
+        .write_staged("/project/staged", b"program", Some(0o700))
+        .await
+        .unwrap();
+    stage.apply_permissions().await.unwrap();
+    stage.discard().await.unwrap();
+    assert!(fs.lstat("/project/staged").await.is_err());
+}
+
+#[tokio::test]
+async fn a_folder_made_with_a_mode_is_created_with_it_and_a_plain_one_keeps_the_default() {
+    let peer = Peer::new(true, false);
+    let fs = connect(peer).await;
+    fs.mkdir_with_mode("/project/private", 0o700).await.unwrap();
+    assert_eq!(
+        fs.lstat("/project/private").await.unwrap().entry.mode,
+        Some(0o700)
+    );
+    fs.mkdir("/project/plain").await.unwrap();
+    assert_eq!(
+        fs.lstat("/project/plain").await.unwrap().entry.mode,
+        Some(0o755)
+    );
+    // Never over what is there.
+    assert!(matches!(
+        fs.mkdir_with_mode("/project/private", 0o700).await,
+        Err(FsError::AlreadyExists(_))
+    ));
+}
+
+/// A session's fence: open, its changes go out; shut, each is withheld.
+struct Gate(AtomicBool);
+
+impl QueueFence for Gate {
+    fn hold(&self, queue: &mut dyn FnMut()) -> Result<(), tauminus_app::ports::Withheld> {
+        if !self.0.load(Ordering::SeqCst) {
+            return Err(tauminus_app::ports::Withheld::Stale);
+        }
+        queue();
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_fenced_session_sends_no_change_its_fence_withholds_and_still_removes_its_stage() {
+    let gate = Arc::new(Gate(AtomicBool::new(true)));
+    let fs = connect(Peer::new(true, false))
+        .await
+        .fenced(Arc::clone(&gate) as Arc<dyn QueueFence>);
+    let stage = fs
+        .write_staged("/project/staged", b"program", Some(0o700))
+        .await
+        .unwrap();
+    gate.0.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        fs.mkdir("/project/made").await,
+        Err(FsError::NotAdmitted(_))
+    ));
+    assert!(matches!(
+        fs.mkdir_with_mode("/project/private", 0o700).await,
+        Err(FsError::NotAdmitted(_))
+    ));
+    assert!(matches!(
+        fs.write_staged("/project/other", b"x", None).await,
+        Err(FsError::NotAdmitted(_))
+    ));
+    assert!(matches!(
+        stage.publish_no_replace("/project/new").await,
+        Err(FsError::NotAdmitted(_))
+    ));
+    for path in [
+        "/project/made",
+        "/project/private",
+        "/project/other",
+        "/project/new",
+    ] {
+        assert!(
+            matches!(fs.lstat(path).await, Err(FsError::NotFound(_))),
+            "{path} reached the host"
+        );
+    }
+    // The staged file this session wrote is taken back past the fence.
+    assert!(matches!(
+        fs.lstat("/project/staged").await,
+        Err(FsError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_stage_whose_writer_was_finished_early_is_still_published_and_discarded_by_its_path() {
+    let peer = Peer::new(true, false);
+    let fs = connect(peer).await;
+    let mut stage = fs
+        .write_staged("/project/staged", b"program", Some(0o700))
+        .await
+        .unwrap();
+    stage.apply_permissions().await.unwrap();
+    stage.finish_writing().await.unwrap();
+    // Twice is once.
+    stage.finish_writing().await.unwrap();
+    assert_eq!(
+        fs.lstat("/project/staged").await.unwrap().entry.mode,
+        Some(0o700)
+    );
+    stage.publish_no_replace("/project/program").await.unwrap();
+    assert_eq!(read_file(&fs, "/project/program").await, b"program");
+    assert!(fs.lstat("/project/staged").await.is_err());
+    // A discard after the writer was closed removes the file by its path.
+    let mut stage = fs
+        .write_staged("/project/staged", b"program", Some(0o700))
+        .await
+        .unwrap();
+    stage.apply_permissions().await.unwrap();
+    stage.finish_writing().await.unwrap();
+    stage.discard().await.unwrap();
+    assert!(fs.lstat("/project/staged").await.is_err());
+}
+
+#[tokio::test]
+async fn permissions_cannot_be_applied_after_the_writer_was_closed() {
+    let peer = Peer::new(true, false);
+    let fs = connect(peer).await;
+    let mut stage = fs
+        .write_staged("/project/staged", b"program", Some(0o700))
+        .await
+        .unwrap();
+    stage.finish_writing().await.unwrap();
+    assert!(stage.apply_permissions().await.is_err());
+    stage.discard().await.unwrap();
+    assert!(fs.lstat("/project/staged").await.is_err());
+}
+
+/// Answers a stage's privacy check as a host of `os` with no ACL, and keeps
+/// each command it was sent.
+struct Recording {
+    os: &'static str,
+    ran: std::sync::Mutex<Vec<String>>,
+}
+
+impl StageExec for Recording {
+    fn exec<'a>(&'a self, command: &'a str) -> BoxFuture<'a, Result<ExecCapture, String>> {
+        Box::pin(async move {
+            self.ran.lock().unwrap().push(command.to_owned());
+            Ok(if command == REMOTE_OS_COMMAND {
+                os_capture(self.os)
+            } else {
+                acl_capture("OK_ABSENT")
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_staged_write_runs_the_commands_it_says_it_runs_and_no_other() {
+    use super::stage_privacy::ACL_SCRIPT;
+    let path = "/project/stage-file";
+    for os in ["Linux", "Darwin"] {
+        let peer = acl_peer();
+        let creates = Arc::clone(&peer.creates);
+        let writes = Arc::clone(&peer.writes);
+        let nonce_writes = Arc::clone(&peer.nonce_writes);
+        let nonce_expected = Arc::clone(&peer.nonce_expected);
+        let recording = Arc::new(Recording {
+            os,
+            ran: std::sync::Mutex::default(),
+        });
+        let fs = Arc::new(
+            SftpProjectFs::open(
+                connect_sftp(peer).await,
+                false,
+                Some(Arc::new(PeerExec {
+                    exec: Arc::clone(&recording) as Arc<dyn StageExec>,
+                    nonce_expected,
+                })),
+            )
+            .await,
+        );
+        let bound = fs.clone().bind_root("/project").await.unwrap();
+        let shown = bound.staged_write_actions(path, 5, Some(0o700));
+        let stage = bound
+            .write_staged(path, b"bytes", Some(0o700))
+            .await
+            .unwrap();
+        stage.discard().await.unwrap();
+        // A command as the list spells it: the script and the hex arguments
+        // named, the path's before its folder's, which is a prefix of it.
+        let spelled = |command: &str| {
+            let mut command = command
+                .replace(&hex(ACL_SCRIPT.as_bytes()), "<stage_acl.py as hex>")
+                .replace(&hex(path.as_bytes()), &format!("<{path} as hex>"))
+                .replace(&hex(b"/project"), "</project as hex>");
+            if command.contains(" stage ") {
+                let (head, _nonce) = command.rsplit_once(' ').unwrap();
+                command = format!("{head} <the random bytes as hex>");
+            }
+            command
+        };
+        let ran: Vec<String> = recording
+            .ran
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|command| spelled(command))
+            .collect();
+        // Each command that ran is the next SSH exec step of the list; a step
+        // passed over is one shown with its case, and the case is macOS.
+        let mut next = ran.iter().peekable();
+        for step in shown
+            .iter()
+            .filter(|step| step.transport == Transport::Exec)
+        {
+            if next.peek() == Some(&&step.action) {
+                next.next();
+            } else {
+                assert_eq!(os, "Linux", "{} did not run", step.action);
+                assert_eq!(step.when.as_deref(), Some("only on a macOS host"));
+            }
+        }
+        assert_eq!(next.next(), None, "{os}: a command the list does not show");
+        // SFTP: one exclusive create, one write of the bytes, and on macOS the
+        // check token's write the list shows for it.
+        assert_eq!(creates.load(Ordering::SeqCst), 1);
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        let token = shown
+            .iter()
+            .filter(|step| {
+                step.transport == Transport::Sftp
+                    && step.action.ends_with("random bytes to /project/stage-file")
+            })
+            .count();
+        assert_eq!(token, 1);
+        assert_eq!(
+            nonce_writes.load(Ordering::SeqCst),
+            usize::from(os == "Darwin")
+        );
+        assert_eq!(
+            shown.first().map(|step| step.action.as_str()),
+            Some(REMOTE_OS_COMMAND),
+            "the system lookup comes first"
+        );
+        // Asked again, the session knows the system: its lookup is not shown.
+        let again = bound.staged_write_actions(path, 5, Some(0o700));
+        assert!(again.iter().all(|step| step.action != REMOTE_OS_COMMAND));
+    }
+}
+
+/// The guard's stat keeps every absence: no permissions is an unknown type
+/// with no mode, and no size is no known size, never an empty file.
+#[test]
+fn a_stat_keeps_each_attribute_the_server_left_out() {
+    let full = FileAttributes {
+        size: Some(12),
+        uid: Some(1000),
+        user: None,
+        gid: Some(100),
+        group: None,
+        permissions: Some(0o100_700),
+        atime: None,
+        mtime: Some(1_700_000_000),
+    };
+    let stat = SftpProjectFs::fs_stat("/home/dev/a", &full);
+    assert_eq!(stat.entry.name, "a");
+    assert_eq!(stat.entry.kind, EntryKind::File);
+    assert_eq!(stat.known_size, Some(12));
+    let empty = SftpProjectFs::fs_stat("/home/dev/a", &FileAttributes::empty());
+    assert_eq!(empty.entry.kind, EntryKind::Unknown);
+    assert_eq!(
+        (
+            empty.known_size,
+            empty.entry.mode,
+            empty.entry.uid,
+            empty.entry.gid,
+            empty.entry.modified,
+            empty.hard_links,
+        ),
+        (None, None, None, None, None, None)
+    );
 }

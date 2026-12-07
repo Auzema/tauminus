@@ -380,3 +380,95 @@ fn property_the_parser_survives_mutated_frames() {
         let _ = read_frame(&mut bytes.as_slice(), 64);
     }
 }
+
+/// The frames of `tests/golden/desktop-link.jsonl` are the contract of the
+/// desktop link. The desktop side (`tauminus-app`, `guard_broker::wire`) runs
+/// against the same file: it writes the `to-broker` lines and reads the
+/// `from-broker` lines. Here every `to-broker` line parses as a frame from the
+/// desktop and every `from-broker` line is what the broker writes.
+#[test]
+fn the_golden_frames_of_the_desktop_link_hold() {
+    const GOLDEN: &str = include_str!("../../tests/golden/desktop-link.jsonl");
+    let key = |text: &str| Key::new(text).unwrap();
+    let agent = key(AGENT);
+    let epoch = key("fedcba9876543210fedcba9876543210");
+    let call = CallFields {
+        id: 7,
+        revision: 3,
+        agent: agent.clone(),
+        session: None,
+        cwd: "/srv/app".into(),
+        command: "rm -rf build".into(),
+        findings: vec![WireFinding {
+            rule: "recursive-delete",
+            command: "rm -rf build".into(),
+        }],
+    };
+    let written: Vec<String> = [
+        ToDesktop::Hello {
+            protocol: 1,
+            version: "0.0.0",
+            os: "linux",
+            arch: "x86_64",
+            spool: "/home/a/.local/state/tauminus/agents/spool".into(),
+            helper: HelperId {
+                inode: "123".into(),
+                mtime: "456".into(),
+                sha256: "0".repeat(64),
+            },
+        },
+        ToDesktop::Bound {
+            socket: "/run/user/1000/tauminus/guard/aaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb.sock".into(),
+        },
+        ToDesktop::Applied { revision: 3 },
+        ToDesktop::Registered {
+            agent: agent.clone(),
+        },
+        ToDesktop::RegisterRefused {
+            agent: agent.clone(),
+            reason: "too-many-agents",
+        },
+        ToDesktop::Heartbeat { seq: 4 },
+        ToDesktop::Held(call.clone()),
+        ToDesktop::Cancelled {
+            id: 7,
+            reason: "policy-changed",
+        },
+        ToDesktop::Call {
+            call: CallFields {
+                command: "ls".into(),
+                findings: Vec::new(),
+                ..call
+            },
+            outcome: Outcome::Allowed,
+            reason: "",
+        },
+        ToDesktop::Probe { agent },
+        ToDesktop::Spooled {
+            epoch,
+            records: Vec::new(),
+            dropped: None,
+            upto: 0,
+        },
+        ToDesktop::Error {
+            code: "folder-unsafe",
+        },
+    ]
+    .iter()
+    .map(|frame| serde_json::to_string(frame).unwrap())
+    .collect();
+    let golden_from: Vec<&str> = GOLDEN
+        .lines()
+        .filter_map(|line| line.strip_prefix("from-broker "))
+        .collect();
+    assert_eq!(written, golden_from);
+    let mut to_broker = 0;
+    for line in GOLDEN
+        .lines()
+        .filter_map(|line| line.strip_prefix("to-broker "))
+    {
+        parse::<FromDesktop>(line.as_bytes()).unwrap();
+        to_broker += 1;
+    }
+    assert_eq!(to_broker, 8);
+}

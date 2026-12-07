@@ -27,6 +27,38 @@ async fn an_install_lease_never_logs_in_and_needs_a_connection_that_is_open() {
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), logins);
 }
 
+/// The helper's link on a connection with no family known yet reads it over
+/// SFTP. A refused SFTP channel there leaves the helper unchecked while the SSH
+/// connection is up, and the next link over the same connection works; once
+/// the connection closes, the host has no link.
+#[tokio::test]
+async fn a_failed_family_read_on_a_live_connection_is_unchecked_and_retries() {
+    use crate::guard_broker::{InstallLinks, Unavailable};
+    let r = connected().await;
+    let id = match &r.web {
+        HostRef::Saved(id) => id.clone(),
+        HostRef::Local => unreachable!(),
+    };
+    r.hosts.families.lock().unwrap().clear();
+    r.conn.refuse_next_sftp.store(true, Ordering::SeqCst);
+    let logins = r.connector.logins.load(Ordering::SeqCst);
+    let refused = InstallLinks::link(&r.hosts, &id).await.err();
+    assert_eq!(refused, Some(Unavailable::Unchecked));
+    let link = InstallLinks::link(&r.hosts, &id).await.ok().unwrap();
+    assert_eq!(link.family(), OsFamily::Posix);
+    assert!(link.is_open());
+    assert_eq!(
+        r.connector.logins.load(Ordering::SeqCst),
+        logins,
+        "no login was made"
+    );
+    r.hosts.families.lock().unwrap().clear();
+    r.conn.refuse_next_sftp.store(true, Ordering::SeqCst);
+    r.conn.ended.store(true, Ordering::SeqCst);
+    let closed = InstallLinks::link(&r.hosts, &id).await.err();
+    assert_eq!(closed, Some(Unavailable::NoLink));
+}
+
 #[tokio::test]
 async fn the_command_the_channel_gets_ends_with_the_text_the_dialog_showed() {
     let r = connected().await;
@@ -377,4 +409,55 @@ async fn a_send_that_waits_for_queue_room_with_nothing_changed_is_written() {
     .await;
     assert!(matches!(run, crate::ports::Run::Finished(_)), "{run:?}");
     assert_eq!(r.conn.commands.lock().unwrap().len(), 1);
+}
+
+/// A saved address that changes after every lookup: odd lookups see `b.internal`.
+struct MovingLogins {
+    lookups: AtomicUsize,
+}
+impl LoginSource for MovingLogins {
+    fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
+        let odd = self.lookups.fetch_add(1, Ordering::SeqCst) % 2 == 1;
+        let id = host.to_string();
+        Box::pin(async move { Ok(login(&id, if odd { "b.internal" } else { "a.internal" })) })
+    }
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        Box::pin(async move { self.login(host).await.map(|login| LiveKey::of(&login)) })
+    }
+}
+
+#[tokio::test]
+async fn an_install_lease_never_serves_one_login_over_the_connection_of_another() {
+    let connector = Arc::new(FakeSsh {
+        conn: StdMutex::new(Arc::new(FakeConn::default())),
+        logins: AtomicUsize::new(0),
+        asks: AtomicBool::new(false),
+        prompt: StdMutex::default(),
+        stall_after_decline: AtomicBool::new(false),
+        answers: AtomicUsize::new(0),
+        refuse: AtomicBool::new(false),
+    });
+    let logins = Arc::new(MovingLogins {
+        lookups: AtomicUsize::new(0),
+    });
+    let hosts = SshHosts::new(
+        Arc::clone(&logins) as Arc<dyn LoginSource>,
+        Arc::new(Connections::new(connector as Arc<dyn SshConnector>)),
+    );
+    let web = HostRef::Saved(HostId::parse("web").unwrap());
+    // Lookup 0 opens the connection to endpoint A.
+    hosts.connect(&web, Arc::new(NoPrompts)).await.unwrap();
+    // Lookup 1 sees endpoint B. A second lookup would see A again and find its connection, so
+    // a lease that looked up twice would carry B's binding over A's connection.
+    let failure = hosts.install_lease(&web).await.unwrap_err();
+    assert_eq!(failure.reason, crate::preflight::Reason::NotConnected);
+    assert_eq!(
+        failure.binding,
+        Some(crate::preflight::login_binding(&login("web", "b.internal")))
+    );
+    assert_eq!(
+        logins.lookups.load(Ordering::SeqCst),
+        2,
+        "one lookup per lease"
+    );
 }

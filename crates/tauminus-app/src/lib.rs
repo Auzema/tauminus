@@ -20,6 +20,7 @@ mod files;
 mod fill;
 mod forwards;
 mod git_changes;
+pub mod guard_broker;
 #[cfg(any(test, feature = "testing"))]
 pub mod helper_host;
 pub mod history;
@@ -28,9 +29,9 @@ pub mod host_install;
 pub mod host_links;
 mod hosts;
 pub mod inventory;
-pub mod listeners;
 pub mod layout;
 pub mod link_settings;
+pub mod listeners;
 mod local;
 mod mosh;
 pub mod ports;
@@ -70,7 +71,9 @@ pub use forwards::{
 pub use git_changes::{
     CachedGitStatus, CommitResult, GitChanges, GitError, ProjectScopeFence, ScopeFenceGuard,
 };
-pub use host_access::{BookLogins, HostLoginError, LoginSource, PlainStaging, Routed, SshHosts};
+pub use host_access::{
+    BookLogins, HostLoginError, LoginSource, PlainStaging, Routed, SshBroker, SshHosts,
+};
 pub use hosts::{
     ConfigState, Duplicated, ForwardEdit, HostBook, HostBookError, IMPORT_GROUP, ImportReport,
     PolicyMarks, Reading, config_states_in,

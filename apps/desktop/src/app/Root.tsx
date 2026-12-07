@@ -15,6 +15,7 @@ import { layerOpen } from "@/design/focus.ts";
 import { AutoInputReport } from "@/features/terminal/AutoInputReport.tsx";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
+import { HostGuardHelperDialog, loginWatch } from "@/features/hosts/GuardHelper.tsx";
 import { HostToolsDialog } from "@/features/hosts/HostToolsDialog.tsx";
 import { HostsPanel } from "@/features/hosts/HostsPanel.tsx";
 import {
@@ -96,6 +97,7 @@ export function Root({
     pickedHost,
     workspaceAction,
     hostTools,
+    guardHelper,
     quitDialogOpen,
     quitTransfers,
     hostLinks,
@@ -166,6 +168,7 @@ export function Root({
   }, [shell]);
 
   const hostSnapshot = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
+  const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
   // The production cue follows the host list: the focused pane's saved host
   // carries the prod tag (ADR 0006, D30). O(H).
   const focusedHost = sessionHost(focusedSpec)?.id;
@@ -523,6 +526,20 @@ export function Root({
           initialSnippet={hostTools.snippet}
           tunnelProject={hostTools.tunnelProject}
           onClose={() => shell.closeHostTools()}
+        />
+      )}
+      {guardHelper && (
+        <HostGuardHelperDialog
+          key={guardHelper}
+          client={shell.guard}
+          hostId={guardHelper}
+          label={hostSnapshot.view.hosts.find((h) => h.id === guardHelper)?.label ?? ""}
+          watch={loginWatch(
+            hostSnapshot.view.hosts.find((h) => h.id === guardHelper),
+            hostLinks.get(guardHelper),
+            vault.identities,
+          )}
+          onClose={() => shell.closeGuardHelper()}
         />
       )}
       {workspaceAction && (

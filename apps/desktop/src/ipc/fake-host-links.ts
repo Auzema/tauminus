@@ -98,6 +98,11 @@ export const fakeHostLinks: HostLinkClient = {
   },
 };
 
+/** Publishes `connection` as the link state of host `id`, as the tracker does. */
+export function setFakeLink(id: string, connection: ConnectionView): void {
+  publish(linkFor(id), connection);
+}
+
 export function observeFakeSessions(sessions: SessionClient): SessionClient {
   return {
     ...sessions,

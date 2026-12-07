@@ -1,0 +1,20 @@
+to-broker {"type":"hello","protocol":1}
+to-broker {"type":"policy","revision":3,"active":true,"allow":["ls *"],"deny":["rm -rf *"]}
+to-broker {"type":"heartbeat","seq":4,"revision":3}
+to-broker {"type":"register","agent":"0123456789abcdef0123456789abcdef","session":null,"name":"Claude Code"}
+to-broker {"type":"register","agent":"0123456789abcdef0123456789abcdef","session":"fedcba9876543210fedcba9876543210","name":"Claude Code"}
+to-broker {"type":"unregister","agent":"0123456789abcdef0123456789abcdef"}
+to-broker {"type":"answer","id":7,"revision":3,"decision":"allow"}
+to-broker {"type":"answer","id":8,"revision":3,"decision":"deny"}
+from-broker {"type":"hello","protocol":1,"version":"0.0.0","os":"linux","arch":"x86_64","spool":"/home/a/.local/state/tauminus/agents/spool","helper":{"inode":"123","mtime":"456","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}
+from-broker {"type":"bound","socket":"/run/user/1000/tauminus/guard/aaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb.sock"}
+from-broker {"type":"applied","revision":3}
+from-broker {"type":"registered","agent":"0123456789abcdef0123456789abcdef"}
+from-broker {"type":"register-refused","agent":"0123456789abcdef0123456789abcdef","reason":"too-many-agents"}
+from-broker {"type":"heartbeat","seq":4}
+from-broker {"type":"held","id":7,"revision":3,"agent":"0123456789abcdef0123456789abcdef","session":null,"cwd":"/srv/app","command":"rm -rf build","findings":[{"rule":"recursive-delete","command":"rm -rf build"}]}
+from-broker {"type":"cancelled","id":7,"reason":"policy-changed"}
+from-broker {"type":"call","id":7,"revision":3,"agent":"0123456789abcdef0123456789abcdef","session":null,"cwd":"/srv/app","command":"ls","findings":[],"outcome":"allowed","reason":""}
+from-broker {"type":"probe","agent":"0123456789abcdef0123456789abcdef"}
+from-broker {"type":"spooled","epoch":"fedcba9876543210fedcba9876543210","records":[],"dropped":null,"upto":0}
+from-broker {"type":"error","code":"folder-unsafe"}

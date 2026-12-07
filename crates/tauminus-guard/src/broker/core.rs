@@ -708,4 +708,6 @@ fn fields(id: u64, call: &Call) -> CallFields {
 }
 
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod tests;

@@ -15,6 +15,7 @@ use tauminus_app::HostBook;
 use tauminus_app::agents::{
     AgentChange, AgentError, AgentRow, AgentSessions, ListEvent, StartRequest,
 };
+use tauminus_app::guard_broker::LaunchGuard;
 use tauminus_app::ports::{
     AgentEventSource, AgentInventory, AgentRuntime, AgentRuntimeError, AgentStart, AgentStarted,
     BoxFuture, EventSourceError, FoundAgent, HelperLocator, InventoryError, ProcessCheck,
@@ -1109,24 +1110,38 @@ impl HostGuards for HostBook {
     }
 }
 
-/// Starts nothing on a guarded host (ADR 0006, ADR 0038): an agent with no
-/// pre-tool check does not run where the prod guard is on, and the guard
-/// broker that would check its tool calls does not exist yet. A host whose
-/// guard state cannot be read counts as guarded. Every start goes through
-/// here, a resume included, since both are [`AgentRuntime::start`]; a cancel
-/// stops a turn the user already runs and passes.
+/// Starts an agent on a guarded host only through the guard (ADR 0006,
+/// ADR 0038): the launch asks the guard broker of the host, and the refusal
+/// carries the broker's reason. Without a broker (a build whose state database
+/// did not open) a guarded host starts nothing. A host whose guard state cannot
+/// be read counts as guarded, and is refused before the broker is asked. Every
+/// start goes through here, a resume included, since both are
+/// [`AgentRuntime::start`]; a cancel stops a turn the user already runs and
+/// passes.
 ///
-/// Remove this wrapper when the guard check is part of the launch plan
-/// (M6-06 for Claude Code, M6-07 for Codex and the others): then the plan
+/// [`LaunchGuard`] admits nothing until the launch plan carries the pre-tool
+/// hook (M6-06 for Claude Code, M6-07 for Codex and the others): then the plan
 /// decides per agent, and a custom command stays refused on a guarded host.
+/// Remove this wrapper's refusal for a missing broker when that lands.
 pub(crate) struct GuardedHostGate {
     inner: Arc<dyn AgentRuntime>,
     guards: Arc<dyn HostGuards>,
+    launch: Option<Arc<LaunchGuard>>,
 }
 
 impl GuardedHostGate {
     pub(crate) fn new(inner: Arc<dyn AgentRuntime>, guards: Arc<dyn HostGuards>) -> Self {
-        Self { inner, guards }
+        Self {
+            inner,
+            guards,
+            launch: None,
+        }
+    }
+
+    /// Asks `launch` for the broker of a guarded host before it starts.
+    pub(crate) fn with_launch(mut self, launch: Arc<LaunchGuard>) -> Self {
+        self.launch = Some(launch);
+        self
     }
 }
 
@@ -1142,12 +1157,21 @@ impl AgentRuntime for GuardedHostGate {
     ) -> BoxFuture<'a, Result<AgentStarted, AgentRuntimeError>> {
         Box::pin(async move {
             // This computer has no prod guard.
-            if let HostRef::Saved(id) = &start.host
-                && self.guards.guarded(id).await.unwrap_or(true)
-            {
-                return Err(guarded_start());
+            let HostRef::Saved(id) = &start.host else {
+                return self.inner.start(start).await;
+            };
+            match self.guards.guarded(id).await {
+                Ok(false) => self.inner.start(start).await,
+                Ok(true) => match &self.launch {
+                    Some(launch) => {
+                        launch
+                            .start_guarded(id, start.cli.name(), self.inner.start(start))
+                            .await
+                    }
+                    None => Err(guarded_start()),
+                },
+                Err(_) => Err(guarded_start()),
             }
-            self.inner.start(start).await
         })
     }
 
@@ -1185,6 +1209,9 @@ impl AgentRuntime for GuardedHostGate {
     /// host: the wrapper hides the runtime from the link watcher, so it
     /// passes the removal on.
     fn host_removed(&self, host: &HostRef) {
+        if let (HostRef::Saved(id), Some(launch)) = (host, &self.launch) {
+            launch.host_removed(id);
+        }
         self.inner.host_removed(host);
     }
 }

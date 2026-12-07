@@ -5,10 +5,13 @@
 //! connection of `helper_host`: a host with a helper in its place, with none,
 //! and with one that is not this app's.
 
+use std::sync::Arc;
+
 use tauminus_domain::HostRef;
 use tauminus_domain::agent_journal::{HELPER_PROTOCOL, HELPER_VERSION, Position};
 
 use super::*;
+use crate::SshBroker;
 use crate::helper_host::{HelperHosts, helper_hosts};
 use crate::ports::{AgentEventSource, EntryKind, HelperLocator, TerminalEvent};
 
@@ -46,6 +49,44 @@ async fn a_helper_in_its_place_with_this_apps_version_is_verified_once() {
         Some(hosts.host.helper_path())
     );
     assert_eq!(version_runs(&hosts), 1, "the verdict was kept");
+}
+
+/// A look that began before the host's verdict was forgotten (an install ended
+/// there while the helper was being run) answers its caller and keeps nothing:
+/// the next look asks the host again.
+#[tokio::test]
+async fn a_look_that_began_before_a_forget_keeps_no_verdict() {
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    let host = reference(&hosts);
+    let locator = Arc::clone(&hosts.hosts);
+    let forgotten = host.clone();
+    hosts
+        .host
+        .on_version(move || HelperLocator::forget(&*locator, &forgotten));
+    assert_eq!(
+        HelperLocator::path(&*hosts.hosts, &host).await,
+        Some(hosts.host.helper_path())
+    );
+    assert_eq!(version_runs(&hosts), 1);
+    assert_eq!(
+        HelperLocator::path(&*hosts.hosts, &host).await,
+        Some(hosts.host.helper_path())
+    );
+    assert_eq!(
+        version_runs(&hosts),
+        2,
+        "a verdict from before the forget was kept"
+    );
+    assert_eq!(
+        HelperLocator::path(&*hosts.hosts, &host).await,
+        Some(hosts.host.helper_path())
+    );
+    assert_eq!(
+        version_runs(&hosts),
+        2,
+        "a look after the forget keeps its verdict"
+    );
 }
 
 /// With no helper nothing is run on the host and the answer is none; a host
@@ -125,6 +166,12 @@ async fn a_file_that_is_not_a_trusted_helper_is_never_run() {
             None,
             "{name}"
         );
+        // Ruled out by what the server reported, never "none".
+        assert_eq!(
+            HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+            Located::Unusable,
+            "{name}"
+        );
         assert_eq!(version_runs(&hosts), 0, "{name}: it was run");
     }
 }
@@ -157,6 +204,16 @@ async fn a_folder_on_the_way_that_others_could_change_leaves_no_helper() {
                 "{name} at {n}: {folder}"
             );
             assert_eq!(version_runs(&hosts), 0, "{name} at {n}: it was run");
+            let said = if *name == "no mode" {
+                Located::Inconclusive
+            } else {
+                Located::Unusable
+            };
+            assert_eq!(
+                HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+                said,
+                "{name} at {n}"
+            );
         }
     }
     // A folder that is missing.
@@ -172,8 +229,8 @@ async fn a_folder_on_the_way_that_others_could_change_leaves_no_helper() {
 
 /// A file replaced by one of the same size and mode, only with another
 /// modification time, is not the file that was verified: it is not run, and the
-/// verdict is forgotten. A file with no modification time cannot be told apart
-/// and is not used.
+/// verdict is forgotten. A file with no modification time is verified by its
+/// `version` run each time, since no kept verdict could tell it apart.
 #[tokio::test]
 async fn a_replaced_file_with_the_same_size_and_mode_is_not_run() {
     let hosts = helper_hosts("web").await;
@@ -205,9 +262,174 @@ async fn a_replaced_file_with_the_same_size_and_mode_is_not_run() {
     hosts.host.change_file(|m| m.mtime = None);
     assert_eq!(
         HelperLocator::path(&*hosts.hosts, &reference(&hosts)).await,
-        None
+        Some(hosts.host.helper_path())
+    );
+    assert_eq!(version_runs(&hosts), 1);
+}
+
+/// The review's case: a server that leaves the modification time out, over an
+/// intact helper. The locator runs `version`, says verified, and keeps
+/// nothing, so the next look runs it again. The same file saying another
+/// version is ruled out only because the run ended so; a run with no exit
+/// status is no verdict.
+#[tokio::test]
+async fn an_intact_helper_with_no_modification_time_is_verified_by_its_run_and_not_kept() {
+    use crate::ports::Located;
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    hosts.host.change_file(|m| m.mtime = None);
+    let host = reference(&hosts);
+    for runs in 1..=2 {
+        assert_eq!(
+            HelperLocator::locate(&*hosts.hosts, &host).await,
+            Located::Verified(hosts.host.helper_path())
+        );
+        assert_eq!(version_runs(&hosts), runs, "a verdict was kept");
+    }
+    // The broker runs it, checked right before as any helper is.
+    let _feed = hosts.host.next_journal();
+    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
+    assert!(
+        crate::guard_broker::BrokerTransport::open(&broker, &hosts.id)
+            .await
+            .is_ok()
+    );
+
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    hosts.host.change_file(|m| m.mtime = None);
+    hosts.host.say_version("tauminus-guard 9.9.9 protocol 1\n");
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+        Located::Unusable
+    );
+    assert_eq!(version_runs(&hosts), 1, "ruled out without a run");
+
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    hosts.host.change_file(|m| m.mtime = None);
+    hosts.host.set_version_unreported(true);
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+        Located::Unknown
+    );
+}
+
+/// A file or folder whose owner, mode or size the server left out cannot be
+/// checked: the locator says inconclusive, runs nothing, and keeps nothing.
+/// It is never "none", which only the server's "no such file" is.
+#[tokio::test]
+async fn an_attribute_left_out_is_inconclusive_and_never_none() {
+    use crate::ports::Located;
+    type Change = Box<dyn Fn(&mut RemoteMetadata)>;
+    // "no type" is the SFTP adapter's shape for permissions left out.
+    let file: [(&str, Change); 4] = [
+        ("no owner", Box::new(|m| m.owner = None)),
+        ("no mode", Box::new(|m| m.mode = None)),
+        ("no size", Box::new(|m| m.len = None)),
+        (
+            "no type",
+            Box::new(|m| {
+                m.kind = EntryKind::Unknown;
+                m.mode = None;
+            }),
+        ),
+    ];
+    for (name, change) in file {
+        let hosts = helper_hosts("web").await;
+        hosts.host.install_helper();
+        hosts.host.change_file(change);
+        let host = reference(&hosts);
+        assert_eq!(
+            HelperLocator::locate(&*hosts.hosts, &host).await,
+            Located::Inconclusive,
+            "{name}"
+        );
+        assert_eq!(version_runs(&hosts), 0, "{name}: it was run");
+        // Not kept: put right, the next look verifies it.
+        hosts.host.install_helper();
+        assert_eq!(
+            HelperLocator::locate(&*hosts.hosts, &host).await,
+            Located::Verified(hosts.host.helper_path()),
+            "{name}"
+        );
+    }
+    let folder: [(&str, Change); 3] = [
+        ("no owner", Box::new(|m| m.owner = None)),
+        ("no mode", Box::new(|m| m.mode = None)),
+        (
+            "no type",
+            Box::new(|m| {
+                m.kind = EntryKind::Unknown;
+                m.mode = None;
+            }),
+        ),
+    ];
+    for (name, change) in folder {
+        let hosts = helper_hosts("web").await;
+        hosts.host.install_helper();
+        let folders = hosts.host.helper_folders();
+        hosts.host.change_path(&folders[2], change);
+        assert_eq!(
+            HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+            Located::Inconclusive,
+            "{name}"
+        );
+        assert_eq!(version_runs(&hosts), 0, "{name}: it was run");
+    }
+}
+
+/// Each way the locator says "none" is the server's "no such file": for the
+/// helper's file, and for each folder on the way to it.
+#[tokio::test]
+async fn none_is_only_a_file_or_folder_the_server_says_is_not_there() {
+    use crate::ports::Located;
+    let hosts = helper_hosts("web").await;
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+        Located::None
+    );
+    let probe = helper_hosts("web").await;
+    let folders = probe.host.helper_folders();
+    for (n, folder) in folders.iter().enumerate() {
+        let hosts = helper_hosts("web").await;
+        hosts.host.install_helper();
+        hosts.host.remove_path(folder);
+        assert_eq!(
+            HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+            Located::None,
+            "{n}: {folder}"
+        );
+    }
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    hosts.host.remove_path(&hosts.host.helper_path());
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+        Located::None
     );
     assert_eq!(version_runs(&hosts), 0);
+}
+
+/// A "none" kept from before another desktop installed the helper does not
+/// park the broker as having none: the file found there drops the verdict, the
+/// open is a retried failure, and the next open runs the helper.
+#[tokio::test]
+async fn a_kept_none_contradicted_by_a_file_is_dropped_and_never_parks_the_broker() {
+    use crate::guard_broker::{BrokerTransport, OpenError};
+    let hosts = helper_hosts("web").await;
+    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
+    assert_eq!(
+        broker.open(&hosts.id).await.err(),
+        Some(OpenError::NoHelper)
+    );
+    hosts.host.install_helper();
+    assert!(matches!(
+        broker.open(&hosts.id).await.err(),
+        Some(OpenError::Failed(_))
+    ));
+    let _feed = hosts.host.next_journal();
+    assert!(broker.open(&hosts.id).await.is_ok());
 }
 
 /// A helper found is trusted for 30 s and no longer: past it the planning of a
@@ -257,6 +479,12 @@ async fn a_home_that_is_not_a_plain_path_has_no_helper() {
             "{home}"
         );
         assert_eq!(version_runs(&hosts), 0, "{home}");
+        // Nothing was looked at: no verdict on any file.
+        assert_eq!(
+            HelperLocator::locate(&*hosts.hosts, &reference(&hosts)).await,
+            Located::Inconclusive,
+            "{home}"
+        );
         let none = AgentEventSource::open(&*hosts.hosts, &reference(&hosts), None).await;
         assert!(matches!(none, Err(EventSourceError::Refused(_))), "{home}");
         assert!(hosts.host.record(|s| s.journals.is_empty()), "{home}");
@@ -462,4 +690,215 @@ async fn the_journal_stream_ends_when_the_host_is_disabled() {
         "{:?}",
         refused.err()
     );
+}
+
+/// The broker's channel: the verified helper's `broker --socket <path>`, one
+/// channel, a socket named by digests of the device and the host.
+#[tokio::test]
+async fn the_broker_runs_the_verified_helper_with_a_socket_named_by_digests() {
+    use crate::guard_broker::BrokerTransport;
+    use sha2::Digest as _;
+    let digest =
+        |text: &str| crate::guard_broker::ports::hex(&sha2::Sha256::digest(text.as_bytes())[..8]);
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    let path = hosts.host.helper_path();
+    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
+    let feed = hosts.host.next_journal();
+    let mut stream = broker.open(&hosts.id).await.unwrap();
+    let commands = hosts.host.record(|s| s.journals.clone());
+    assert_eq!(commands.len(), 1);
+    let socket = format!(
+        "/home/dev/.local/state/tauminus/guard/{}-{}.sock",
+        digest("device-a"),
+        digest("web")
+    );
+    assert!(commands[0].contains(&path), "{}", commands[0]);
+    assert!(
+        commands[0].contains(&format!("'broker' '--socket' '{socket}'")),
+        "{}",
+        commands[0]
+    );
+    // The channel carries the helper's frames and ends with the link.
+    feed.send(TerminalEvent::Output(b"x".to_vec()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream.stream.events.recv().await,
+        Some(TerminalEvent::Output(_))
+    ));
+    // Another device gets another socket on the same host.
+    let other = SshBroker::new(Arc::clone(&hosts.hosts), "device-b");
+    let _second = hosts.host.next_journal();
+    drop(other.open(&hosts.id).await.unwrap());
+    let commands = hosts.host.record(|s| s.journals.clone());
+    assert!(commands[1].contains(&digest("device-b")), "{}", commands[1]);
+    assert!(!commands[1].contains(&digest("device-a")));
+    // Dropping the stream's terminator asks the helper to stop.
+    let before = hosts.host.record(|s| s.terminated);
+    drop(stream);
+    assert!(hosts.host.record(|s| s.terminated) > before);
+}
+
+/// No broker without a verified helper, or when it changed since it was
+/// verified, or when the host is not connected.
+#[tokio::test]
+async fn no_broker_channel_opens_without_a_verified_helper() {
+    use crate::guard_broker::{BrokerTransport, OpenError};
+    let hosts = helper_hosts("web").await;
+    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
+    assert_eq!(
+        broker.open(&hosts.id).await.err(),
+        Some(OpenError::NoHelper)
+    );
+    assert!(hosts.host.record(|s| s.journals.is_empty()));
+    hosts.host.install_helper();
+    // The "none" kept for the host is stale after an install: `forget` ends it.
+    assert_eq!(
+        HelperLocator::path(&*hosts.hosts, &reference(&hosts)).await,
+        None
+    );
+    HelperLocator::forget(&*hosts.hosts, &reference(&hosts));
+    assert!(
+        HelperLocator::path(&*hosts.hosts, &reference(&hosts))
+            .await
+            .is_some()
+    );
+    hosts.host.change_file(|m| m.mode = Some(0o775));
+    let _feed = hosts.host.next_journal();
+    // Not run, and not a host with no helper: the check is tried again, and then
+    // finds a file that cannot be used.
+    assert!(matches!(
+        broker.open(&hosts.id).await.err(),
+        Some(OpenError::Failed(_))
+    ));
+    assert_eq!(
+        broker.open(&hosts.id).await.err(),
+        Some(OpenError::Unusable)
+    );
+    assert!(
+        hosts.host.record(|s| s.journals.is_empty()),
+        "it was not run"
+    );
+    hosts.host.drop_link();
+    assert_eq!(broker.open(&hosts.id).await.err(), Some(OpenError::NoLink));
+}
+
+/// The channel ends when the host is disabled, as the journal does.
+#[tokio::test]
+async fn the_broker_channel_is_ended_when_the_host_is_disabled() {
+    use crate::guard_broker::BrokerTransport;
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
+    let _feed = hosts.host.next_journal();
+    let _stream = broker.open(&hosts.id).await.unwrap();
+    assert_eq!(hosts.host.record(|s| s.terminated), 0);
+    hosts.hosts.connections.set_disabled(&hosts.id, true);
+    for _ in 0..1000 {
+        if hosts.host.record(|s| s.terminated) > 0 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the channel was not ended");
+}
+
+/// What stands behind "no verified helper" decides what the broker does: a
+/// host that has no file is parked as having none, a file that cannot be used is
+/// said so, and a look that failed is tried again.
+#[tokio::test]
+async fn a_failed_look_at_the_helper_is_a_retried_failure_and_only_no_file_means_none() {
+    use crate::guard_broker::{BrokerTransport, OpenError};
+    // No file at all.
+    let hosts = helper_hosts("web").await;
+    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
+    assert_eq!(
+        broker.open(&hosts.id).await.err(),
+        Some(OpenError::NoHelper)
+    );
+    // A file that is there and says another version.
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    hosts.host.say_version("tauminus-guard 9.9.9 protocol 1\n");
+    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
+    assert_eq!(
+        broker.open(&hosts.id).await.err(),
+        Some(OpenError::Unusable)
+    );
+    // The channel to the host drops while it is looked at: not a missing file.
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    hosts.host.record(|_| ());
+    hosts.host.set_fail_metadata(true);
+    let broker = SshBroker::new(Arc::clone(&hosts.hosts), "device-a");
+    assert!(matches!(
+        broker.open(&hosts.id).await.err(),
+        Some(OpenError::Failed(_))
+    ));
+}
+
+/// A look that fails partway is not a verdict: the locator says it is unknown,
+/// keeps nothing, and the next ask probes again and finds the helper without
+/// waiting out the "none" interval or being told to forget.
+#[tokio::test]
+async fn a_failed_look_is_unknown_and_not_kept_as_none() {
+    use crate::ports::Located;
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    let host = reference(&hosts);
+    hosts.host.set_fail_metadata(true);
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &host).await,
+        Located::Unknown
+    );
+    assert_eq!(HelperLocator::path(&*hosts.hosts, &host).await, None);
+    hosts.host.set_fail_metadata(false);
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &host).await,
+        Located::Verified(hosts.host.helper_path())
+    );
+    assert_eq!(
+        HelperLocator::path(&*hosts.hosts, &host).await,
+        Some(hosts.host.helper_path())
+    );
+    // A host that answered with no helper is a verdict, and is kept.
+    let hosts = helper_hosts("web").await;
+    let host = reference(&hosts);
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &host).await,
+        Located::None
+    );
+    hosts.host.install_helper();
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &host).await,
+        Located::None
+    );
+}
+
+/// A `version` run the server reported no exit status for (a signal, or a
+/// channel that closed first) is no verdict on the file: the locator says it
+/// is unknown and keeps nothing, so a status never tells the user to remove a
+/// helper on its strength. The next look runs it again.
+#[tokio::test]
+async fn a_version_run_with_no_exit_status_is_unknown_and_not_kept() {
+    use crate::ports::Located;
+    let hosts = helper_hosts("web").await;
+    hosts.host.install_helper();
+    hosts.host.say_version(&format!(
+        "tauminus-guard {HELPER_VERSION} protocol {HELPER_PROTOCOL}\n"
+    ));
+    hosts.host.set_version_status(0);
+    hosts.host.set_version_unreported(true);
+    let host = reference(&hosts);
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &host).await,
+        Located::Unknown
+    );
+    hosts.host.set_version_unreported(false);
+    assert_eq!(
+        HelperLocator::locate(&*hosts.hosts, &host).await,
+        Located::Verified(hosts.host.helper_path())
+    );
+    assert_eq!(version_runs(&hosts), 2);
 }

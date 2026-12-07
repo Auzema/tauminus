@@ -21,6 +21,9 @@ Thumbs.db
 # Tauri
 apps/desktop/src-tauri/gen/
 
+# The guard helper binaries a release build puts in the bundle
+apps/desktop/src-tauri/guard-helper/tauminus-guard-*
+
 # Test artifacts
 apps/desktop/**/__screenshots__/
 apps/desktop/.vitest/

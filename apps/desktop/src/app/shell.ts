@@ -10,6 +10,8 @@ import {
   type AgentKeyView,
   type AgentsClient,
   type AgentStartView,
+  type GuardClient,
+  guardClient,
 } from "@/ipc/index.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
@@ -227,6 +229,8 @@ interface ShellState {
         tunnelProject?: string;
       }
     | undefined;
+  /** The guard helper dialog, on this saved host: Install helper or Update helper. */
+  guardHelper?: string | undefined;
   workspaceAction?: WorkspaceAction | undefined;
   restorePath?: { project: ProjectView; pane: PaneId } | undefined;
   paletteOpen: boolean;
@@ -480,6 +484,8 @@ export class AppShell {
   readonly preflight: PreflightClient | undefined;
   /** The agent client factory the tab strip reads an agent tab's live status through. */
   readonly agents: () => Promise<AgentsClient>;
+  /** The guard of guarded hosts: the helper's status and its install. */
+  readonly guard: () => Promise<GuardClient>;
   readonly dependencies: HostDependenciesClient | undefined;
   readonly installs: InstallClient | undefined;
   readonly platform: Platform;
@@ -489,6 +495,7 @@ export class AppShell {
   constructor(options: {
     gateInput?: AgentsClient["gateInput"];
     agents?: () => Promise<AgentsClient>;
+    guard?: () => Promise<GuardClient>;
     preflight?: PreflightClient | undefined;
     dependencies?: HostDependenciesClient | undefined;
     installs?: InstallClient | undefined;
@@ -546,6 +553,7 @@ export class AppShell {
     this.#recents = options.recents;
     this.preflight = options.preflight;
     this.agents = options.agents ?? agentsClient;
+    this.guard = options.guard ?? guardClient;
     this.dependencies = options.dependencies;
     this.installs = options.installs;
     this.hosts = new HostsStore(options.hosts);
@@ -3868,6 +3876,19 @@ export class AppShell {
       requestAnimationFrame(() => {
         if (!this.legacy.anyOpen() && !this.#state.hostTools) this.focusActivePane();
       });
+  }
+
+  /**
+   * Opens the guard helper dialog on saved host `id`: the launcher's action
+   * for an agent that is unavailable for want of the helper (ADR 0045).
+   */
+  openGuardHelper(id: string): void {
+    if (!this.hosts.getSnapshot().view.hosts.some((host) => host.id === id)) return;
+    this.#set({ ...this.#state, guardHelper: id });
+  }
+
+  closeGuardHelper(): void {
+    this.#set({ ...this.#state, guardHelper: undefined });
   }
 
   /** The editor that `addHost` opened closed. */
