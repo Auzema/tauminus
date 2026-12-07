@@ -62,6 +62,7 @@ export class TreeState {
   readonly #client: LayoutClient | undefined;
   readonly #onError: (message: string) => void;
   readonly #listeners = new Set<() => void>();
+  readonly #hostRevealListeners = new Set<(host: string) => void>();
   readonly #revealListeners = new Set<(tabId: string) => void>();
   #hostsOpen = true;
   #projectsOpen = false;
@@ -86,6 +87,16 @@ export class TreeState {
 
   /** A new object on every change of an open branch. */
   getSnapshot = (): OpenView => this.#view;
+
+  onRevealHost = (listener: (host: string) => void): (() => void) => {
+    this.#hostRevealListeners.add(listener);
+    return () => this.#hostRevealListeners.delete(listener);
+  };
+
+  revealHost(host: string): void {
+    this.reveal(host, undefined);
+    for (const listener of Array.from(this.#hostRevealListeners)) listener(host);
+  }
 
   /** Hears which tab a reveal asks the view to bring into sight. */
   onReveal = (listener: (tabId: string) => void): (() => void) => {

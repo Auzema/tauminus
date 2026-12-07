@@ -174,7 +174,30 @@ export function groupRows(rows: readonly ListedAgent[]): AgentGroupRows[] {
   });
 }
 
+/** Only sessions whose current status is Needs input enter the shared count and list. */
+export function waitingForInput(row: ListedAgent): boolean {
+  return row.activity === "needsInput";
+}
+
+/** The host gave the text its own time; otherwise use the status transition. */
+export function questionTime(row: ListedAgent): number | null {
+  const time = row.askedMs ?? row.changedMs;
+  // Date has a narrower range than a host's integer millisecond counter.
+  return time !== null && Number.isFinite(new Date(time).getTime()) ? time : null;
+}
+
+/** Missing times sort last. Equal times retain their order in the snapshot. */
+export function inputRows(rows: readonly ListedAgent[]): ListedAgent[] {
+  return rows
+    .filter(waitingForInput)
+    .toSorted((a, b) => (questionTime(a) ?? Infinity) - (questionTime(b) ?? Infinity));
+}
+
+export function inputCountLabel(count: number): string {
+  return count === 0 ? "Nothing needs input" : `${count} need input`;
+}
+
 /** The number the rail badge shows: sessions waiting for input (7.4-R6). O(n). */
 export function needsInputCount(rows: readonly ListedAgent[]): number {
-  return rows.filter((row) => row.activity === "needsInput").length;
+  return rows.filter(waitingForInput).length;
 }

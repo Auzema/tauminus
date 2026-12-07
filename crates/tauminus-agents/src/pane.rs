@@ -110,33 +110,32 @@ impl PaneScreen {
         self.dirty = true;
         let mut weak = false;
         // The last turn end, and the last report when it came after that.
-        let mut end: Option<StatusState> = None;
-        let mut last: Option<StatusState> = None;
+        let mut end = None;
+        let mut last = None;
         for signal in self.osc.feed(bytes) {
-            match &signal {
-                OscSignal::Notification(_) | OscSignal::Bell => {
-                    weak = true;
-                    continue;
-                }
-                OscSignal::Status(report) if report.app.as_deref() != Some(&*self.agent) => {
-                    continue;
+            match signal {
+                OscSignal::Notification(_) | OscSignal::Bell => weak = true,
+                OscSignal::Status(report)
+                    if report.id.is_none() && report.app.as_deref() == Some(&*self.agent) =>
+                {
+                    if matches!(report.state, StatusState::Done | StatusState::Error) {
+                        end = Some(report);
+                        last = None;
+                    } else {
+                        last = Some(report);
+                    }
                 }
                 OscSignal::Status(_) => {}
             }
-            // The stamp is a placeholder; the ones kept are stamped below.
-            if let Some(Evidence::Osc7501(_, state)) = signal.evidence(Stamp { seq: 0, at }) {
-                if matches!(state, StatusState::Done | StatusState::Error) {
-                    end = Some(state);
-                    last = None;
-                } else {
-                    last = Some(state);
-                }
-            }
         }
-        for state in [end, last].into_iter().flatten() {
-            out.push(PaneSignal::Evidence {
-                evidence: Evidence::Osc7501(self.stamp(at), state),
-                rule: None,
+        for report in [end, last].into_iter().flatten() {
+            let evidence = Evidence::Osc7501(self.stamp(at), report.state);
+            out.push(match report.question {
+                Some(text) => PaneSignal::Question { evidence, text },
+                None => PaneSignal::Evidence {
+                    evidence,
+                    rule: None,
+                },
             });
         }
         if weak {

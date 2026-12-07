@@ -1145,15 +1145,21 @@ export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;
 
 /**  One agent session of the Agents list. */
 export type AgentRowView_Deserialize = {
-	agent: string | null,
-	guardHeld: boolean | null,
+	agent?: string | null,
+	guardHeld?: boolean | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
 	projectId: string | null,
 	activity: ActivityView,
 	inputKind: InputKindView | null,
+	/**  Display text supplied by the current request, when available. */
+	question: string | null,
+	/**  When this question text first appeared, on the host's clock. */
+	askedMs: number | null,
 	result: TurnResultView | null,
+	/**  The exact turn-end serial, encoded as decimal for JavaScript. */
+	resultSerial: string,
 	source: EvidenceSourceView | null,
 	/**
 	 *  Evidence may have been missed: a lost link, a detach or a journal
@@ -1195,7 +1201,13 @@ export type AgentRowView_Serialize = {
 	projectId: string | null,
 	activity: ActivityView,
 	inputKind: InputKindView | null,
+	/**  Display text supplied by the current request, when available. */
+	question: string | null,
+	/**  When this question text first appeared, on the host's clock. */
+	askedMs: number | null,
 	result: TurnResultView | null,
+	/**  The exact turn-end serial, encoded as decimal for JavaScript. */
+	resultSerial: string,
 	source: EvidenceSourceView | null,
 	/**
 	 *  Evidence may have been missed: a lost link, a detach or a journal

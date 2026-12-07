@@ -341,12 +341,16 @@ fn stamps_increase_across_sources_and_panes() {
     let rules = rules();
     let mut seqs = Vec::new();
     let mut take = |signal: &PaneSignal| match signal {
-        PaneSignal::Evidence { evidence, .. } => match evidence {
-            Evidence::Osc7501(stamp, _) | Evidence::Screen(stamp, _) | Evidence::Weak(stamp) => {
-                seqs.push(stamp.seq);
+        PaneSignal::Evidence { evidence, .. } | PaneSignal::Question { evidence, .. } => {
+            match evidence {
+                Evidence::Osc7501(stamp, _)
+                | Evidence::Screen(stamp, _)
+                | Evidence::Weak(stamp) => {
+                    seqs.push(stamp.seq);
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
-        },
+        }
         PaneSignal::Gap => panic!("gap"),
     };
     let mut out = Vec::new();
@@ -484,4 +488,19 @@ fn new_rules_are_due_without_output() {
     assert_eq!(pane.due(now), None);
     pane.rules_changed();
     assert!(pane.due(now).is_some());
+}
+
+#[test]
+fn a_root_question_from_the_panes_own_agent_reaches_the_list() {
+    let mut pane = pane();
+    let out = feed(
+        &mut pane,
+        b"\x1b]7501;app=demo:state=blocked:msg=Q29udGludWU/\x07",
+    );
+    assert!(matches!(out.as_slice(), [PaneSignal::Question { text, .. }] if text == "Continue?"));
+    let other = feed(
+        &mut pane,
+        b"\x1b]7501;app=other:state=blocked:msg=Q29udGludWU/\x07",
+    );
+    assert!(other.is_empty());
 }

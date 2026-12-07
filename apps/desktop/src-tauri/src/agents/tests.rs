@@ -4,6 +4,50 @@
 use super::*;
 
 #[test]
+fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
+    use tauminus_domain::agent_status::{AgentState, Evidence, Stamp};
+    use tauminus_domain::osc_status::StatusState;
+
+    let mut row = AgentRow {
+        key: SessionKey::new(
+            HostRef::Local,
+            RuntimeInstance::tmux(1, 1),
+            RuntimeId::parse("$1").unwrap(),
+        ),
+        agent: None,
+        guard_held: false,
+        cli: None,
+        project: None,
+        state: AgentState::launched(HostTime(1)),
+        question: None,
+        attached: None,
+        unseen: false,
+        cancel_report: 0,
+        conversation: None,
+        tracking: Default::default(),
+        pane: None,
+        order: String::new(),
+    };
+    // Even at one host timestamp the three observations can be distinguished.
+    for (seq, status, serial) in [
+        (1, StatusState::Error, "1"),
+        (2, StatusState::Working, "1"),
+        (3, StatusState::Error, "2"),
+    ] {
+        row.state = row.state.apply(Evidence::Osc7501(
+            Stamp {
+                seq,
+                at: HostTime(1),
+            },
+            status,
+        ));
+        let json = serde_json::to_value(AgentRowView::from(&row)).unwrap();
+        assert_eq!(json["result"], "failed");
+        assert_eq!(json["resultSerial"], serial);
+    }
+}
+
+#[test]
 fn the_matrix_serialises_to_the_ipc_type_the_launcher_and_settings_read() {
     let json = serde_json::to_value(agent_capabilities(Some(HostFamilyView::Posix))).unwrap();
     let rows = json.as_array().unwrap();
