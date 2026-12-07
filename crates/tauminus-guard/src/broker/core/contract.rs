@@ -44,6 +44,8 @@ struct Pair {
     events: Vec<Out>,
     replies: Vec<(ConnId, Reply)>,
     next_conn: ConnId,
+    record_status: desktop_wire::RecordStatus,
+    final_status: desktop_wire::RecordStatus,
 }
 
 impl Pair {
@@ -90,6 +92,8 @@ impl Pair {
             events: Vec::new(),
             replies: Vec::new(),
             next_conn: 1,
+            record_status: desktop_wire::RecordStatus::Recorded,
+            final_status: desktop_wire::RecordStatus::Recorded,
         };
         pair.desktop_out(out);
         pair.pump();
@@ -129,6 +133,18 @@ impl Pair {
                 Out::Write(frame) => self
                     .to_helper
                     .push_back(desktop_wire::encode(&frame, desktop_wire::DESKTOP_FRAME).unwrap()),
+                Out::RecordCall { call, outcome, .. } => {
+                    self.desktop_in(In::Recorded {
+                        id: call.id.0,
+                        revision: call.revision.0,
+                        outcome,
+                        status: self.record_status,
+                    });
+                }
+                Out::RecordFinished { finished, .. } => self.desktop_in(In::Finalized {
+                    finished,
+                    status: self.final_status,
+                }),
                 other => self.events.push(other),
             }
         }
@@ -145,7 +161,10 @@ impl Pair {
                     Output::Desktop(frame) => self
                         .to_desktop
                         .push_back(wire::encode(&frame, wire::DESKTOP_FRAME).unwrap()),
-                    Output::Reply(conn, reply) => self.replies.push((conn, reply)),
+                    Output::Reply(conn, reply) => {
+                        self.replies.push((conn, reply));
+                        self.helper.replied(conn, DeliveryReport::Received);
+                    }
                     Output::Evaluate {
                         id,
                         policy,
@@ -220,6 +239,7 @@ impl Pair {
         self.next_conn += 1;
         let now = self.helper_now();
         let request = Request::Check {
+            request: Key::new("00112233445566778899aabbccddeeff").unwrap(),
             protocol: Num(PROTOCOL),
             agent: Key::new(AGENT).unwrap(),
             session: None,
@@ -338,4 +358,67 @@ fn a_deny_that_crosses_the_helpers_own_timeout_is_not_delivered() {
         }),
         "{settled:?}"
     );
+}
+
+#[test]
+fn an_approval_whose_recording_failed_is_denied_and_never_reported_delivered() {
+    for (status, reason) in [
+        (
+            desktop_wire::RecordStatus::RecordingFailed,
+            Reason::RecordingFailed,
+        ),
+        (
+            desktop_wire::RecordStatus::RecordingBacklog,
+            Reason::RecordingBacklog,
+        ),
+    ] {
+        let mut pair = Pair::live();
+        pair.record_status = status;
+        let (conn, id, revision) = pair.hold();
+        pair.answer(id, revision, desktop_wire::Choice::Allow);
+        pair.pump();
+        assert_eq!(pair.reply_of(conn), Some(Reply::deny(reason)));
+        assert!(matches!(
+            pair.settled(id).as_slice(),
+            [Out::Undelivered { .. }]
+        ));
+    }
+}
+
+#[test]
+fn a_persistent_recording_failure_denies_the_hook_and_closes_delivery() {
+    let mut pair = Pair::live();
+    pair.record_status = desktop_wire::RecordStatus::RecordingFailed;
+    pair.final_status = desktop_wire::RecordStatus::RecordingFailed;
+    let (conn, id, revision) = pair.hold();
+    pair.answer(id, revision, desktop_wire::Choice::Allow);
+    pair.pump();
+    assert_eq!(
+        pair.reply_of(conn),
+        Some(Reply::deny(Reason::RecordingFailed))
+    );
+    assert!(pair.settled(id).is_empty());
+    assert!(pair.events.iter().any(|out| matches!(
+        out,
+        Out::Close(tauminus_app::guard_broker::core::Close::RecordingFailed)
+    )));
+}
+
+#[test]
+fn a_commit_ack_read_at_the_recording_deadline_cannot_deliver_an_approval() {
+    let mut pair = Pair::live();
+    let (conn, id, revision) = pair.hold();
+    pair.answer(id, revision, desktop_wire::Choice::Allow);
+    pair.helper_reads();
+    pair.desktop_reads();
+    pair.helper_at += u64::try_from(RECORD_WAIT.as_millis()).unwrap();
+    pair.pump();
+    assert_eq!(
+        pair.reply_of(conn),
+        Some(Reply::deny(Reason::RecordingFailed))
+    );
+    assert!(matches!(
+        pair.settled(id).as_slice(),
+        [Out::Undelivered { .. }]
+    ));
 }

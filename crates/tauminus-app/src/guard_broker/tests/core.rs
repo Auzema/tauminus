@@ -91,7 +91,13 @@ fn a_helper_that_is_not_the_bundled_one_ends_the_run_as_fatal() {
             "helper version differs",
         ),
         (
-            hello_json(SHA).replace("\"protocol\":1", "\"protocol\":2"),
+            hello_json(SHA).replace(
+                &format!(
+                    "\"protocol\":{}",
+                    tauminus_domain::agent_journal::HELPER_PROTOCOL
+                ),
+                "\"protocol\":0",
+            ),
             "helper protocol differs",
         ),
         (

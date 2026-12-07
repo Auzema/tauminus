@@ -170,17 +170,7 @@ impl Recordings {
     /// vault file; the first recording ever needs the vault open, once, to
     /// make it.
     async fn public(&self) -> Result<[u8; 32], RecordingError> {
-        // Open, the key the vault checked; locked, the one its file names,
-        // which the next unlock checks.
-        match self.vault.recording_keys().await {
-            Ok(keys) => return Ok(keys.public),
-            Err(VaultError::Locked) => {}
-            Err(error) => return Err(error.into()),
-        }
-        self.vault
-            .recordings_public()
-            .await
-            .ok_or(RecordingError::Vault(VaultError::Locked))
+        Ok(self.vault.recording_public_key().await?)
     }
 
     /// Starts recording `session` from now on. `size` is the terminal's

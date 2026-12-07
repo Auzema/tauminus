@@ -11,6 +11,11 @@
 //!   snapshot when the policy revision changes (which ends every held call),
 //!   and turns the broker's `held` frames into a stream of [`Approval`]s for
 //!   the view. A reply carries the request id and the revision.
+//! - The broker submits each proposed decision and each offline denial batch
+//!   to the shared sealed writer. The helper waits for the durable receipt
+//!   before allowing a call. Only its subsequent socket-delivery confirmation
+//!   can settle an approval in the view. Replay cursors and denial rows are
+//!   committed together before the desktop acknowledges a spool batch.
 //! - [`HelperInstaller`] reports what the host has (`status`) and, only on the
 //!   user's yes, uploads the helper over SFTP (`install`).
 //!
@@ -92,6 +97,7 @@
 //! ([`LaunchGuard::session_ended`]). It admits nothing until the launch plan
 //! carries the hook (`M6-06`), so agents stay refused on a guarded host.
 
+pub mod audit;
 pub mod core;
 pub mod held;
 pub(crate) mod hub;

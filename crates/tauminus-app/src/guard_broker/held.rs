@@ -22,6 +22,7 @@ pub const MAX_HELD: usize = 16;
 /// What the table keeps of one held call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    pub request: Key,
     pub revision: u64,
     pub agent: Key,
     /// When the entry is dropped if nothing answered it, in the caller's

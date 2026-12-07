@@ -276,10 +276,11 @@ async fn an_upload_whose_checksum_differs_is_removed_and_reported() {
 }
 
 #[tokio::test]
-async fn an_older_helper_is_never_replaced_by_a_background_connection() {
-    let rig = rig();
+async fn upgrading_the_protocol_one_helper_keeps_old_hooks_and_installs_the_required_release() {
+    use tauminus_domain::agent_journal::{HELPER_FILE, HELPER_FOLDER, HELPER_VERSION};
+    let rig = super::fake_host::rig_for_version(HELPER_VERSION);
     trusted_dirs(&rig);
-    let old_dir = dir(".local/share/tauminus/guard/1.2.2");
+    let old_dir = dir(&format!("{HELPER_FOLDER}/0.0.0"));
     let old_file = format!("{old_dir}/tauminus-guard");
     rig.fs.set(
         &old_dir,
@@ -306,8 +307,8 @@ async fn an_older_helper_is_never_replaced_by_a_background_connection() {
         assert_eq!(
             why,
             Unavailable::TooOld {
-                have: "1.2.2".into(),
-                need: VERSION.into()
+                have: "0.0.0".into(),
+                need: HELPER_VERSION.into()
             }
         );
         assert!(offer.unwrap().update);
@@ -316,8 +317,8 @@ async fn an_older_helper_is_never_replaced_by_a_background_connection() {
         assert_eq!(
             rig.installer.expected(&host()).await.unwrap_err(),
             Unavailable::TooOld {
-                have: "1.2.2".into(),
-                need: VERSION.into()
+                have: "0.0.0".into(),
+                need: HELPER_VERSION.into()
             }
         );
     }
@@ -341,9 +342,16 @@ async fn an_older_helper_is_never_replaced_by_a_background_connection() {
         panic!("the older helper is gone");
     };
     assert_eq!(bytes, b"old helper");
-    assert!(rig.fs.node(&helper_path()).is_some());
+    let new_path = dir(&format!("{HELPER_FOLDER}/{HELPER_VERSION}/{HELPER_FILE}"));
+    assert!(matches!(rig.fs.node(&new_path), Some(Node::File { bytes, .. }) if bytes == rig.bytes));
+    let verified = rig.installer.expected(&host()).await.unwrap();
+    assert_eq!(verified.version, HELPER_VERSION);
+    assert_eq!(
+        verified.protocol,
+        tauminus_domain::agent_journal::HELPER_PROTOCOL
+    );
     assert!(
-        !rig.fs.writes().iter().any(|w| w.contains("1.2.2")),
+        !rig.fs.writes().iter().any(|w| w.contains("0.0.0")),
         "a write touched the older version's folder"
     );
 }
@@ -665,7 +673,7 @@ fn the_output_of_version_is_read_strictly() {
     );
     for (code, out, err, want) in [
         (Some(0), "tauminus-guard 9.9.9 protocol 1\n", "", "Bad"),
-        (Some(0), "tauminus-guard 1.2.3 protocol 2\n", "", "Bad"),
+        (Some(0), "tauminus-guard 1.2.3 protocol 99\n", "", "Bad"),
         (Some(0), "", "", "Bad"),
         (Some(1), "", "", "Bad"),
         (None, "", "", "Bad"),
@@ -1567,6 +1575,7 @@ async fn launch_gate(rig: &Rig) -> (Result<(), String>, usize) {
     channels.add_error(OpenError::NoLink);
     let broker = GuardBroker::new(
         GuardDeps {
+            audit: Arc::new(super::super::audit::MemoryAudit),
             transport: Arc::clone(&channels) as _,
             policy: Policy::at(1) as _,
             helper: Arc::clone(&rig.installer) as _,

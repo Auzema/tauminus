@@ -90,6 +90,8 @@ pub(crate) fn run(args: &Args, stdin: impl Read + Send + 'static, env: &Env) -> 
         // A failed write loses the record; the denial stands either way.
         let _ = spool.append(
             record.agent.as_ref(),
+            record.session.as_ref(),
+            record.request.as_ref(),
             record.reason,
             record.command.as_deref(),
             record.deadline,
@@ -99,6 +101,8 @@ pub(crate) fn run(args: &Args, stdin: impl Read + Send + 'static, env: &Env) -> 
 
 /// A denial for the spool.
 pub(crate) struct Record {
+    pub(crate) session: Option<Key>,
+    pub(crate) request: Option<Key>,
     pub(crate) agent: Option<Key>,
     pub(crate) reason: Reason,
     pub(crate) command: Option<String>,
@@ -128,20 +132,30 @@ fn run_with(
 ) -> Outcome {
     let start = Instant::now();
     let agent = env.agent.as_deref().and_then(Key::new);
-    let mut budget = None;
-    let (outcome, command) = decide(args, stdin, env, start, &mut budget, find);
+    let request = if args.probe {
+        None
+    } else {
+        sys::random_hex(16).ok().and_then(|value| Key::new(&value))
+    };
+    let mut budget = SpoolBudget::default();
+    let (outcome, command) = decide(args, stdin, env, request.as_ref(), start, &mut budget, find);
     if let Outcome::Deny(reason) = outcome
         && !args.probe
-        && spooled(reason)
+        && !budget.broker_spooling
         && let Some(spool) = Spool::new(&args.spool)
     {
-        let deadline = budget.map_or_else(
+        let deadline = budget.write_by.map_or_else(
             || Instant::now() + SPOOL_WRITE,
             |budget| (Instant::now() + SPOOL_WRITE).min(budget),
         );
         let (finished, done) = mpsc::sync_channel::<()>(1);
         let record = Record {
             agent,
+            session: match &env.session {
+                Session::Set(value) => Key::new(value),
+                _ => None,
+            },
+            request,
             reason,
             command,
             deadline,
@@ -155,10 +169,13 @@ fn run_with(
     outcome
 }
 
-/// Denials no `call` record holds: every one the check makes, and the two a
-/// broker gives before it knows the call.
-fn spooled(reason: Reason) -> bool {
-    !reason.broker_sends() || matches!(reason, Reason::BrokerFull | Reason::BadRequest)
+/// The queue-overflow writer owns its fallback; every other real denial is
+/// spooled by the hook, including a deny with a successfully recorded proposal.
+#[derive(Default)]
+struct SpoolBudget {
+    write_by: Option<Instant>,
+    receipt_by: Option<Instant>,
+    broker_spooling: bool,
 }
 
 /// Decides the outcome. `budget` is set to the end of the connect window,
@@ -168,8 +185,9 @@ fn decide(
     args: &Args,
     stdin: impl Read + Send + 'static,
     env: &Env,
+    request_key: Option<&Key>,
     start: Instant,
-    budget: &mut Option<Instant>,
+    budget: &mut SpoolBudget,
     find: Lookup,
 ) -> (Outcome, Option<String>) {
     let total = start + TOTAL;
@@ -177,7 +195,7 @@ fn decide(
         return (Outcome::Deny(Reason::BadInput), None);
     };
     let connect = Instant::now() + CONNECT.saturating_sub(EXIT_MARGIN);
-    *budget = Some(connect);
+    budget.write_by = Some(connect);
     let call = if args.probe {
         None
     } else {
@@ -212,25 +230,31 @@ fn decide(
         Session::NotText => return deny(Reason::BadSession),
     };
     let request = match fields {
-        Some((cwd, command)) => Request::Check {
-            protocol: Num(PROTOCOL),
-            agent,
-            session,
-            cwd,
-            command,
-        },
+        Some((cwd, command)) => {
+            let Some(request) = request_key.cloned() else {
+                return deny(Reason::RecordingFailed);
+            };
+            Request::Check {
+                protocol: Num(PROTOCOL),
+                request,
+                agent,
+                session,
+                cwd,
+                command,
+            }
+        }
         None => Request::Probe {
             protocol: Num(PROTOCOL),
             agent,
             session,
         },
     };
-    let asked = ask(&args.socket, &request, connect, total, find);
+    let asked = ask(&args.socket, &request, connect, total, find, budget);
     // Anything that came from the verdict wait, a broker's verdict or none,
     // has the `TOTAL` for its wait and a spool budget of its own: the window
     // may be long gone when a `broker-full` or a `bad-request` arrives.
     if matches!(asked, Ok(_) | Err(Reason::NoVerdict)) {
-        *budget = None;
+        budget.write_by = budget.receipt_by;
     }
     let outcome = match asked {
         Ok(outcome) => outcome,
@@ -285,6 +309,7 @@ fn ask(
     connect: Instant,
     total: Instant,
     find: Lookup,
+    budget: &mut SpoolBudget,
 ) -> Result<Outcome, Reason> {
     let uid = sys::euid();
     let stream = connect_by(socket, uid, connect, find)?;
@@ -312,12 +337,48 @@ fn ask(
         Reply::Verdict {
             decision: Choice::Allow,
             reason,
-        } if reason.as_str().is_empty() => Ok(Outcome::Allow),
+            broker_spooling: false,
+        } if reason.as_str().is_empty() => {
+            let Request::Check { request, .. } = request else {
+                return Ok(Outcome::Allow);
+            };
+            let deadline = (Instant::now() + SPOOL_WRITE).min(total);
+            budget.receipt_by = Some(deadline);
+            let mut socket = Deadline::new(&stream, deadline);
+            for stage in [wire::ReceiptStage::Candidate, wire::ReceiptStage::Release] {
+                let ready = wire::read_frame(&mut socket, SOCKET_FRAME)
+                    .and_then(|body| wire::parse::<wire::ReceiptReady>(&body));
+                match ready {
+                    Ok(ready) if ready.request == *request && ready.stage == stage => {
+                        if !ready.ready {
+                            budget.broker_spooling = true;
+                            return Ok(Outcome::Deny(Reason::RecordingFailed));
+                        }
+                    }
+                    _ => return Ok(Outcome::Deny(Reason::RecordingFailed)),
+                }
+                // The first message requests activation; only the second,
+                // after the broker confirmed its sync, accepts the release.
+                let receipt = wire::HookReceipt {
+                    stage,
+                    request: request.clone(),
+                    decision: Choice::Allow,
+                };
+                if wire::write_frame(&mut socket, &receipt, SOCKET_FRAME).is_err() {
+                    return Ok(Outcome::Deny(Reason::RecordingFailed));
+                }
+            }
+            Ok(Outcome::Allow)
+        }
         Reply::Verdict {
             decision: Choice::Deny,
             reason,
+            broker_spooling: owned,
         } => match Reason::from_id(reason.as_str()) {
-            Some(reason) if reason.broker_sends() => Ok(Outcome::Deny(reason)),
+            Some(reason) if reason.broker_sends() => {
+                budget.broker_spooling = owned;
+                Ok(Outcome::Deny(reason))
+            }
             _ => Err(Reason::NoVerdict),
         },
         Reply::Verdict { .. } => Err(Reason::NoVerdict),

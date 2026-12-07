@@ -35,7 +35,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::held::{Entry, Found, HeldTable, Refused};
-use super::wire::{Choice, FromBroker, Key, Line, Outcome, ToBroker, hello};
+use super::wire::{
+    CallFields, Choice, FinishedCall, FromBroker, Key, Line, Outcome, RecordStatus, SpoolRecord,
+    ToBroker, hello,
+};
 use tauminus_domain::agent_journal::HELPER_PROTOCOL;
 use tauminus_domain::agent_launch::is_plain_path;
 use tauminus_domain::invisible;
@@ -194,6 +197,8 @@ pub enum Why {
     ClientGone,
     /// The broker cancelled it for another reason.
     Cancelled,
+    RecordingFailed,
+    RecordingBacklog,
     /// An answer was written and the helper did not say what it did with it.
     Unconfirmed,
 }
@@ -210,6 +215,8 @@ impl Why {
             Self::Answered => "answered",
             Self::ClientGone => "the agent stopped waiting",
             Self::Cancelled => "the call ended before an answer",
+            Self::RecordingFailed => "recording failed",
+            Self::RecordingBacklog => "recording backlog",
             Self::Unconfirmed => "the guard did not confirm the answer",
         }
     }
@@ -221,6 +228,8 @@ impl Why {
             "policy-changed" => Self::PolicyChanged,
             "no-answer" => Self::NoAnswer,
             "agent-ended" => Self::AgentEnded,
+            "recording-failed" => Self::RecordingFailed,
+            "recording-backlog" => Self::RecordingBacklog,
             "client-gone" => Self::ClientGone,
             _ => Self::Cancelled,
         }
@@ -264,6 +273,8 @@ pub enum Close {
     ChannelLost,
     /// The host's policy could not be read or sent.
     PolicyUnavailable,
+    RecordingFailed,
+    RecordingBacklog,
     /// The desktop ended it: the last agent ended, the host was removed.
     Stopped,
 }
@@ -281,6 +292,8 @@ impl Close {
             Self::Broker(code) => code,
             Self::ChannelLost => "link lost",
             Self::PolicyUnavailable => "policy unavailable",
+            Self::RecordingFailed => "recording failed",
+            Self::RecordingBacklog => "recording backlog",
             Self::Stopped => "stopped",
         }
     }
@@ -332,6 +345,22 @@ pub enum In {
     Unregister {
         agent: Key,
     },
+    Recorded {
+        id: u64,
+        revision: u64,
+        outcome: Outcome,
+        status: RecordStatus,
+    },
+    Finalized {
+        finished: FinishedCall,
+        status: RecordStatus,
+    },
+    RecordingError(RecordStatus),
+    SpoolRecorded {
+        epoch: Key,
+        upto: u64,
+        status: RecordStatus,
+    },
     /// Time passed: deadlines are checked against `now`.
     Tick,
     /// The channel ended or a write failed.
@@ -347,6 +376,22 @@ pub enum In {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Out {
     Write(ToBroker),
+    RecordCall {
+        call: CallFields,
+        outcome: Outcome,
+        reason: Line<64>,
+        user: bool,
+    },
+    RecordFinished {
+        finished: FinishedCall,
+        user: bool,
+    },
+    RecordSpool {
+        epoch: Key,
+        upto: u64,
+        dropped: Option<u64>,
+        records: Vec<SpoolRecord>,
+    },
     /// A new call for the view.
     Approval(Approval),
     /// A call the view showed is over.
@@ -406,7 +451,10 @@ pub struct Core {
     held: HeldTable,
     /// Calls answered whose finished record has not come back: the choice
     /// written and the time the record is due by.
-    answered: BTreeMap<u64, (Choice, u64)>,
+    answered: BTreeMap<u64, (Choice, u64, u64)>,
+    // The revision and outcome of a durably recorded user answer, until its confirmation.
+    committed: BTreeMap<u64, (u64, Outcome)>,
+    answer_keys: BTreeMap<u64, Key>,
     /// The typed name an Allow needs under the policy last written.
     confirm: Option<String>,
     registered: BTreeSet<Key>,
@@ -436,6 +484,8 @@ impl Core {
             beat_seq: 0,
             held: HeldTable::new(),
             answered: BTreeMap::new(),
+            committed: BTreeMap::new(),
+            answer_keys: BTreeMap::new(),
             confirm: first.confirm_name.clone(),
             registered: BTreeSet::new(),
             registering: Vec::new(),
@@ -514,7 +564,7 @@ impl Core {
             next = next.min(at + REGISTER);
         }
         // O(a) for at most MAX_ANSWERED answers.
-        if let Some(due) = self.answered.values().map(|(_, due)| *due).min() {
+        if let Some(due) = self.answered.values().map(|(_, due, _)| *due).min() {
             next = next.min(due);
         }
         Some(next)
@@ -563,6 +613,80 @@ impl Core {
             In::Lost => self.close(Close::ChannelLost, &mut out),
             In::Stop => self.close(Close::Stopped, &mut out),
             In::PolicyUnavailable => self.close(Close::PolicyUnavailable, &mut out),
+            In::Recorded {
+                id,
+                revision,
+                outcome,
+                status,
+            } => {
+                if self.answered.contains_key(&id) && status == RecordStatus::Recorded {
+                    self.committed.insert(id, (revision, outcome));
+                }
+                out.push(Out::Write(ToBroker::CallAck {
+                    id,
+                    revision,
+                    outcome,
+                    status,
+                }));
+            }
+            In::Finalized { finished, status } => {
+                if status != RecordStatus::Recorded {
+                    self.close(
+                        if status == RecordStatus::RecordingBacklog {
+                            Close::RecordingBacklog
+                        } else {
+                            Close::RecordingFailed
+                        },
+                        &mut out,
+                    );
+                    return out;
+                }
+                let same_request = self
+                    .answer_keys
+                    .remove(&finished.id.0)
+                    .is_some_and(|key| key == finished.request);
+                let committed = self.committed.remove(&finished.id.0)
+                    == Some((finished.revision.0, finished.outcome));
+                if let Some((choice, _, answered_revision)) = self.answered.remove(&finished.id.0) {
+                    let acted = same_request
+                        && committed
+                        && finished.revision.0 == answered_revision
+                        && match (choice, finished.outcome) {
+                            (Choice::Allow, Outcome::Allowed) => true,
+                            (Choice::Deny, Outcome::Denied) => {
+                                finished.reason.as_str() == DENIED_BY_USER
+                            }
+                            _ => false,
+                        };
+                    if acted {
+                        out.push(Out::Delivered(finished.id.0));
+                    } else {
+                        let why = Why::from_broker(finished.reason.as_str());
+                        out.push(Out::Undelivered {
+                            id: finished.id.0,
+                            refusal: ReplyRefusal::Ended(why),
+                            why,
+                        });
+                    }
+                }
+            }
+            In::RecordingError(status) => self.close(
+                if status == RecordStatus::RecordingBacklog {
+                    Close::RecordingBacklog
+                } else {
+                    Close::RecordingFailed
+                },
+                &mut out,
+            ),
+            In::SpoolRecorded {
+                epoch,
+                upto,
+                status,
+            } => match status {
+                RecordStatus::Recorded => out.push(Out::Write(ToBroker::SpoolAck { epoch, upto })),
+                RecordStatus::RecordingFailed => self.close(Close::RecordingFailed, &mut out),
+                RecordStatus::RecordingBacklog => self.close(Close::RecordingBacklog, &mut out),
+            },
         }
         out
     }
@@ -584,6 +708,8 @@ impl Core {
         }
         self.registered.clear();
         self.answered.clear();
+        self.committed.clear();
+        self.answer_keys.clear();
         self.pending_since = None;
         out.push(Out::Close(why));
     }
@@ -607,11 +733,13 @@ impl Core {
         let late: Vec<u64> = self
             .answered
             .iter()
-            .filter(|(_, (_, due))| now >= *due)
+            .filter(|(_, (_, due, _))| now >= *due)
             .map(|(id, _)| *id)
             .collect();
         for id in late {
             self.answered.remove(&id);
+            self.committed.remove(&id);
+            self.answer_keys.remove(&id);
             out.push(Out::Undelivered {
                 id,
                 refusal: ReplyRefusal::Unconfirmed,
@@ -695,10 +823,13 @@ impl Core {
             return;
         }
         self.held.remove(id);
-        self.answered.insert(id, (choice, due));
+        self.answer_keys.insert(id, entry.request);
+        self.answered.insert(id, (choice, due, revision));
         if self.answered.len() > MAX_ANSWERED
             && let Some((oldest, _)) = self.answered.pop_first()
         {
+            self.committed.remove(&oldest);
+            self.answer_keys.remove(&oldest);
             out.push(Out::Undelivered {
                 id: oldest,
                 refusal: ReplyRefusal::Unconfirmed,
@@ -809,7 +940,7 @@ impl Core {
                 let why = Why::from_broker(reason.as_str());
                 if self.held.remove(id.0).is_some() {
                     out.push(self.withdrawn(id.0, why));
-                } else if let Some((choice, _)) = self.answered.get(&id.0).copied() {
+                } else if let Some((choice, _, _)) = self.answered.get(&id.0).copied() {
                     // The helper writes `cancelled` and then its record for
                     // every held call it denies, the user's Deny included. That
                     // one is the answer acted on: its record, or the delivery
@@ -817,6 +948,8 @@ impl Core {
                     // before the helper read the answer.
                     if !(choice == Choice::Deny && reason.as_str() == DENIED_BY_USER) {
                         self.answered.remove(&id.0);
+                        self.committed.remove(&id.0);
+                        self.answer_keys.remove(&id.0);
                         out.push(Out::Undelivered {
                             id: id.0,
                             refusal: ReplyRefusal::Ended(why),
@@ -839,39 +972,58 @@ impl Core {
                 }
             }
             FromBroker::Error { code } => self.close(Close::Broker(known_code(&code)), out),
-            // The helper's record of a finished call. For a call this side
-            // answered it says the helper acted on the answer.
-            // Only an outcome that is the answer written says so: a call the
-            // helper ended otherwise (its client went, no answer came in time)
-            // is not reported as answered.
             FromBroker::Call {
                 call,
                 outcome,
                 reason,
             } => {
-                if let Some((choice, _)) = self.answered.remove(&call.id.0) {
-                    // A Deny is acted on only as the user's: a call the
-                    // helper denied for its own deadline is not.
-                    let acted = match (choice, outcome) {
+                let user = self
+                    .answered
+                    .get(&call.id.0)
+                    .filter(|_| self.answer_keys.get(&call.id.0) == Some(&call.request))
+                    .filter(|(_, _, rev)| *rev == call.revision.0)
+                    .is_some_and(|(choice, _, _)| match (choice, outcome) {
                         (Choice::Allow, Outcome::Allowed) => true,
                         (Choice::Deny, Outcome::Denied) => reason.as_str() == DENIED_BY_USER,
                         _ => false,
-                    };
-                    if acted {
-                        out.push(Out::Delivered(call.id.0));
-                    } else {
-                        let why = Why::from_broker(reason.as_str());
-                        out.push(Out::Undelivered {
-                            id: call.id.0,
-                            refusal: ReplyRefusal::Ended(why),
-                            why,
-                        });
-                    }
-                }
+                    });
+                out.push(Out::RecordCall {
+                    call,
+                    outcome,
+                    reason,
+                    user,
+                });
             }
-            // Denials the broker spooled, for `M6-09`: checked by the parser,
-            // used by nothing here.
-            FromBroker::Spooled { .. } => {}
+            FromBroker::CallFinished(finished) => {
+                let user =
+                    self.answered
+                        .get(&finished.id.0)
+                        .is_some_and(|(choice, _, revision)| {
+                            self.answer_keys.get(&finished.id.0) == Some(&finished.request)
+                                && *revision == finished.revision.0
+                                && match (choice, finished.outcome) {
+                                    (Choice::Allow, Outcome::Allowed) => true,
+                                    (Choice::Deny, Outcome::Denied) => {
+                                        finished.reason.as_str() == DENIED_BY_USER
+                                    }
+                                    _ => false,
+                                }
+                        });
+                out.push(Out::RecordFinished { finished, user });
+            }
+            FromBroker::Spooled {
+                epoch,
+                upto,
+                dropped,
+                records,
+            } => {
+                out.push(Out::RecordSpool {
+                    epoch,
+                    upto: upto.0,
+                    dropped: dropped.map(|n| n.0),
+                    records,
+                });
+            }
         }
     }
 
@@ -928,7 +1080,7 @@ impl Core {
         out.push(Out::Ready(ready));
     }
 
-    fn held_call(&mut self, call: super::wire::CallFields, now: u64, out: &mut Vec<Out>) {
+    fn held_call(&mut self, call: CallFields, now: u64, out: &mut Vec<Out>) {
         if !self.live() {
             return self.close(Close::Protocol("a held call before the run was live"), out);
         }
@@ -954,6 +1106,7 @@ impl Core {
         }
         let entry = Entry {
             revision,
+            request: call.request.clone(),
             agent: call.agent.clone(),
             deadline: now + HOLD,
         };

@@ -72,7 +72,7 @@ pub(super) fn registered(agent: &str) -> In {
 
 pub(super) fn held_json(id: u64, revision: u64, agent: &str) -> String {
     format!(
-        r#"{{"type":"held","id":{id},"revision":{revision},"agent":"{agent}","session":null,"cwd":"/srv","command":"rm -rf build","findings":[{{"rule":"recursive-delete","command":"rm -rf build"}}]}}"#
+        r#"{{"type":"held","id":{id},"request":"{id:032x}","revision":{revision},"agent":"{agent}","session":null,"cwd":"/srv","command":"rm -rf build","findings":[{{"rule":"recursive-delete","command":"rm -rf build"}}]}}"#
     )
 }
 
@@ -93,7 +93,7 @@ pub(super) fn call_record(id: u64, revision: u64, outcome: &str, reason: &str) -
 
 pub(super) fn call_json(id: u64, revision: u64, outcome: &str, reason: &str) -> String {
     format!(
-        r#"{{"type":"call","id":{id},"revision":{revision},"agent":"{AGENT}","session":null,"cwd":"/srv","command":"rm -rf build","findings":[],"outcome":"{outcome}","reason":"{reason}"}}"#
+        r#"{{"type":"call","id":{id},"request":"{id:032x}","revision":{revision},"agent":"{AGENT}","session":null,"cwd":"/srv","command":"rm -rf build","findings":[],"outcome":"{outcome}","reason":"{reason}"}}"#
     )
 }
 

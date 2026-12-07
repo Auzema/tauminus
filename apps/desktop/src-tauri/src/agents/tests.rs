@@ -897,6 +897,16 @@ mod runtime {
             OpenError, Opened, PolicyError, PolicySource, Snapshot, Unavailable,
         };
         struct Guarded;
+        struct NoAudit;
+        impl tauminus_app::guard_broker::audit::GuardAudit for NoAudit {
+            fn append(
+                &self,
+                _: tauminus_app::guard_broker::audit::GuardBatch,
+            ) -> BoxFuture<'_, Result<(), tauminus_app::guard_broker::audit::AuditError>>
+            {
+                panic!("a refused launch cannot produce an audit event")
+            }
+        }
         impl HostGuards for Guarded {
             fn guarded<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<bool, String>> {
                 Box::pin(async { Ok(true) })
@@ -937,6 +947,7 @@ mod runtime {
             GuardDeps {
                 transport: Arc::new(Transport),
                 policy: Arc::new(Policy),
+                audit: Arc::new(NoAudit),
                 helper: Arc::new(NoHelper),
                 jitter: Arc::new(|| 0.5),
                 stable: std::time::Duration::from_secs(10),
@@ -1981,7 +1992,7 @@ mod runtime {
     fn a_host_with_no_usable_helper_has_no_hook_no_journal_and_says_why() {
         for (name, say) in [
             ("absent", None),
-            ("another version", Some("tauminus-guard 9.9.9 protocol 1\n")),
+            ("another version", Some("tauminus-guard 9.9.9 protocol 2\n")),
             (
                 "another protocol",
                 Some("tauminus-guard 0.0.0 protocol 7\n"),

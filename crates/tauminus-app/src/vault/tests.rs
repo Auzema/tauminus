@@ -156,6 +156,18 @@ impl OpenVault for MemoryOpen {
         false
     }
 
+    fn existing_recording_keys(&self) -> Result<Option<RecordingKeys>, VaultError> {
+        Ok(self
+            .owner
+            .recordings
+            .lock()
+            .unwrap()
+            .map(|public| RecordingKeys {
+                secret: Zeroizing::new([6; 32]),
+                public,
+            }))
+    }
+
     fn recording_keys(&mut self) -> Result<(RecordingKeys, bool), VaultError> {
         let mut slot = self.owner.recordings.lock().unwrap();
         let made = slot.is_none();
@@ -626,6 +638,52 @@ async fn history_keys_are_made_once_and_saved() {
     assert_eq!(*first.database, *again.database);
     assert_eq!(vault.history_public().await, Some(first.public));
     assert!(memory.history.lock().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn passive_recording_key_reads_require_an_open_vault_and_an_existing_pair() {
+    let (_, vault) = vault();
+    assert_eq!(
+        vault.recording_keys_if_open().await.unwrap_err(),
+        VaultError::Locked
+    );
+    vault.create(secret("fixture password")).await.unwrap();
+    assert_eq!(
+        vault.recording_keys_if_open().await.unwrap_err(),
+        VaultError::Missing
+    );
+    assert!(vault.recordings_public().await.is_none());
+    let pair = vault.recording_keys().await.unwrap();
+    let used = vault
+        .state
+        .lock()
+        .await
+        .open
+        .as_ref()
+        .unwrap()
+        .used
+        .monotonic;
+    assert_eq!(
+        vault.recording_keys_if_open().await.unwrap().public,
+        pair.public
+    );
+    assert_eq!(
+        vault
+            .state
+            .lock()
+            .await
+            .open
+            .as_ref()
+            .unwrap()
+            .used
+            .monotonic,
+        used
+    );
+    vault.lock().await;
+    assert_eq!(
+        vault.recording_keys_if_open().await.unwrap_err(),
+        VaultError::Locked
+    );
 }
 
 #[tokio::test]

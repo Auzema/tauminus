@@ -12,11 +12,13 @@
 /// The version of the guard helper this app is built with. `tauminus-guard
 /// version` prints it, with the protocol number, and the app runs a helper on a
 /// host only when both are equal to these (ADR 0045, "Installing and checking
-/// the version"). The helper crate and the app share the workspace version.
-pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// the version"). Bump this with the tauminus-guard package whenever a new
+/// binary needs its own install directory. The real helper's version test
+/// compares its package version with this desktop requirement.
+pub const HELPER_VERSION: &str = "0.0.1";
 /// The wire protocol number of the helper. The helper prints it, and the broker
 /// frames carry it.
-pub const HELPER_PROTOCOL: u64 = 1;
+pub const HELPER_PROTOCOL: u64 = 2;
 /// Where the helper is installed, after the home folder of the host's user
 /// and the version folder: `~/.local/share/tauminus/guard/<version>/` and then
 /// this file name (ADR 0045, "Installing and checking the version").

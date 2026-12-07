@@ -1374,11 +1374,15 @@ pub(super) struct Rig {
 }
 
 pub(super) fn rig() -> Rig {
+    rig_for_version(VERSION)
+}
+
+pub(super) fn rig_for_version(version: &str) -> Rig {
     let fs = FakeFs::with_home();
     let log = Arc::new(Mutex::new(Vec::new()));
     fs.state().log = Some(Arc::clone(&log));
     let bytes: Vec<u8> = (0..4096_u32).map(|n| (n % 251) as u8).collect();
-    let bundled = Bundled::new(VERSION, bytes.clone()).unwrap();
+    let bundled = Bundled::new(version, bytes.clone()).unwrap();
     let source = Arc::new(Source(Mutex::new(BTreeMap::from([(
         Target::LinuxX86_64.triple().to_owned(),
         bundled,
@@ -1386,6 +1390,9 @@ pub(super) fn rig() -> Rig {
     let first = server(&fs, "login-a");
     let hosts = Arc::clone(&first.hosts);
     let commands = Arc::clone(&first.commands);
+    if version != VERSION {
+        *commands.says.lock().unwrap() = Some(expected_version_line(version));
+    }
     *commands.working.lock().unwrap() = Some(bytes.clone());
     let links = Arc::new(Links {
         server: Mutex::new(Arc::new(first)),
@@ -1406,7 +1413,7 @@ pub(super) fn rig() -> Rig {
     let _ = locator.fs.set(fs.clone());
     let bindings = Arc::new(Bindings(Mutex::new("login-a".to_owned())));
     let installer = Arc::new(HelperInstaller::new(InstallerDeps {
-        version: VERSION.to_owned(),
+        version: version.to_owned(),
         links: Arc::clone(&links) as _,
         source: Arc::clone(&source) as _,
         locator: Arc::clone(&locator) as _,

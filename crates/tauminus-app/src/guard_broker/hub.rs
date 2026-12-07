@@ -119,6 +119,7 @@ pub(super) enum Cmd {
         agent: Key,
         session: Option<Key>,
         name: String,
+        scope: Option<super::run::Scope>,
         respond: oneshot::Sender<bool>,
     },
     Unregister {
@@ -425,6 +426,13 @@ impl Hub {
         let state = self.lock();
         let slot = state.slots.get(host)?;
         (run == 0 || slot.run == run).then(|| slot.cmd.clone())
+    }
+
+    pub(super) fn is_current(&self, host: &HostId, task: u64, run: u64) -> bool {
+        self.lock()
+            .slots
+            .get(host)
+            .is_some_and(|slot| slot.task == task && slot.run == run)
     }
 
     pub(super) fn retry_handle(&self, host: &HostId) -> Option<Arc<Notify>> {

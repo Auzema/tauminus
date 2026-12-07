@@ -1165,7 +1165,12 @@ impl AgentRuntime for GuardedHostGate {
                 Ok(true) => match &self.launch {
                     Some(launch) => {
                         launch
-                            .start_guarded(id, start.cli.name(), self.inner.start(start))
+                            .start_guarded(
+                                id,
+                                start.project.as_ref(),
+                                start.cli.name(),
+                                self.inner.start(start),
+                            )
                             .await
                     }
                     None => Err(guarded_start()),
