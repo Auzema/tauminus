@@ -479,6 +479,7 @@ function TabItem({
               <AgentTabStatus
                 key={agentSession}
                 agents={shell.agents}
+                store={shell.agentSessions}
                 session={agentSession}
                 id={agentStatusId}
               />

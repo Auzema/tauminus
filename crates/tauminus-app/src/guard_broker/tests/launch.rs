@@ -83,6 +83,8 @@ fn started(n: u8) -> AgentStarted {
         agent: LaunchToken::from_bytes([n; 16]),
         conversation: None,
         pane: None,
+        witness: 0,
+        created_millis: 0,
     }
 }
 

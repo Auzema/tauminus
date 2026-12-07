@@ -88,6 +88,8 @@ impl AgentRuntime for Fixed {
                 agent: token_b(),
                 conversation: None,
                 pane: Some(pane_b()),
+                witness: 0,
+                created_millis: 0,
             })
         })
     }
@@ -508,7 +510,7 @@ impl Run {
                 }
                 let down = self.reference.down;
                 self.state
-                    .adopt(&key_b(), Some(&token_b()), &[launch], cli, down);
+                    .adopt(&key_b(), Some(&token_b()), &[launch], cli, down, 0);
                 let reference = &mut self.reference;
                 reference.restored = true;
                 reference.cli = cli;

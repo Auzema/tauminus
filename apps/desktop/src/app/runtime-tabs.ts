@@ -205,6 +205,11 @@ export class RuntimeTabs {
   /** The panes of the workspace when a session was last put in order. */
   #lastPaneCount = 0;
   /**
+   * The tmux pane to focus once the next client of a key attaches: one at a
+   * time, the newest ask replacing the one before.
+   */
+  #landing: { text: string; pane: number } | undefined;
+  /**
    * Called when what is kept of a tab changes with no change to its panes:
    * the person detached it, or attached it again.
    */
@@ -294,10 +299,100 @@ export class RuntimeTabs {
     if (!record || record.ended || record.detached === true || !this.#holdsClient(record)) {
       return undefined;
     }
+    return this.#tabOfRecord(record);
+  }
+
+  keyForAgentPane(hostId: string, key: SessionKeyView, pane: number | null): SessionKeyView {
+    const own = this.#byKey.get(keyText(hostId, key));
+    if (pane == null || own?.path === "pty" || own?.windows.some((window) => window.pane === pane))
+      return key;
+    // A tmux pane keeps its id on its server when moved to another session.
+    return (
+      [...this.#byKey.values()].find(
+        (record) =>
+          record.hostId === hostId &&
+          record.key.instance === key.instance &&
+          !record.ended &&
+          !record.detached &&
+          this.#holdsClient(record) &&
+          record.windows.some((window) => window.pane === pane),
+      )?.key ?? key
+    );
+  }
+
+  /** The tab that holds a pane of `record`. O(P). */
+  #tabOfRecord(record: Record): Tab | undefined {
     const panes = new Set([record.primary, ...record.shown.values()]);
     return this.#host.workspace
       .getSnapshot()
       .tabs.find((tab) => paneIds(tab.root).some((pane) => panes.has(pane)));
+  }
+
+  /**
+   * The workspace pane that draws tmux pane `%pane` of the key's open tab. A
+   * window under the bar is shown first. With the full tmux view one pane
+   * draws the session, and it is the answer. `undefined` when the key has no
+   * open tab, no window of the session shows that pane, or showing it failed.
+   * O(P + w).
+   */
+  async paneFor(hostId: string, key: SessionKeyView, pane: number): Promise<PaneId | undefined> {
+    const record = this.#byKey.get(keyText(hostId, key));
+    if (!record || record.ended || record.detached === true || !this.#holdsClient(record)) {
+      return undefined;
+    }
+    return this.#reveal(record, pane);
+  }
+
+  /**
+   * Focuses tmux pane `%pane` once the next client of the key attaches, for
+   * a session that is opened now; `null` forgets the ask. O(1).
+   */
+  landOn(hostId: string, key: SessionKeyView, pane: number | null): void {
+    this.#landing = pane === null ? undefined : { text: keyText(hostId, key), pane };
+  }
+
+  async #reveal(record: Record, pane: number): Promise<PaneId | undefined> {
+    if (record.path === "pty") return record.primary;
+    if (record.path !== "control") return undefined;
+    let view = record.windows.find((w) => w.pane === pane);
+    const tab = this.#tabOfRecord(record);
+    if (!tab) return undefined;
+    if (!view && record.total > record.windows.length) {
+      const client = clientKey(record);
+      const selection = record.selection;
+      const wasActive = this.#host.workspace.activeTab?.id === tab.id;
+      const pageSize = 100;
+      for (let offset = 0; offset < record.total; offset += pageSize) {
+        // oxlint-disable-next-line no-await-in-loop -- stop at the first page containing the pane
+        const page = await this.windowsPage(tab.id, "", offset, pageSize, client).catch(
+          () => undefined,
+        );
+        if (
+          !page ||
+          record.selection !== selection ||
+          (wasActive && this.#host.workspace.activeTab?.id !== tab.id)
+        )
+          return undefined;
+        view = page.windows.find((window) => window.pane === pane);
+        if (view || offset + pageSize >= page.matched) break;
+      }
+    }
+    if (!view) return undefined;
+    const shown = record.shown.get(view.window);
+    if (shown !== undefined) return shown;
+    const result = await this.showWindow(tab.id, { window: view.window }).catch(
+      () => "unavailable" as const,
+    );
+    return result === "shown" ? record.shown.get(view.window) : undefined;
+  }
+
+  /** Focuses the pane a landing asked for, while its tab is the one shown. */
+  async #land(record: Record, pane: number): Promise<void> {
+    const found = await this.#reveal(record, pane);
+    const { workspace } = this.#host;
+    const shown = workspace.activeTab;
+    if (found === undefined || !shown || !paneIds(shown.root).includes(found)) return;
+    workspace.focusPane(found);
   }
 
   /** The control client of the focused pane, or `pty` when tmux draws it. O(1). */
@@ -464,6 +559,11 @@ export class RuntimeTabs {
       this.#reconcile(record);
     }
     this.#publish();
+    const landing = this.#landing;
+    if (landing?.text === text) {
+      this.#landing = undefined;
+      void this.#land(record, landing.pane);
+    }
     return record;
   }
 

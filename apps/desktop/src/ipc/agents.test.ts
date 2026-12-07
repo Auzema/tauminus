@@ -57,10 +57,14 @@ function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView
     source: "hook",
     stale: false,
     changedMs: 0,
+    confirmedMs: 0,
     attached: false,
     unseen: false,
+    cancelReport: 0,
     conversation: null,
     tracked: "Hook events report status on this host",
+    pane: null,
+    startOrder: "00000000000000000000000000000001",
     ...patch,
   };
 }

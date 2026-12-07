@@ -3638,6 +3638,13 @@ pub struct AgentStarted {
     /// session's active pane may
     /// be another window's.
     pub pane: Option<tauminus_domain::LaunchPane>,
+    /// The creation second the host's own runtime reported for the session
+    /// (`#{session_created}` of tmux), `0` when it could not be had: what the
+    /// record's start order is timed by.
+    pub witness: u64,
+    /// Milliseconds observed on the creating host before returning the tmux reply.
+    /// Zero when only the server's creation second is known.
+    pub created_millis: u32,
 }
 
 /// Starts agent CLIs in runtime sessions and reaches them by key (ADR 0044).
@@ -3746,6 +3753,9 @@ pub struct AgentTmuxStart {
 pub struct AgentTmuxCreated {
     pub key: tauminus_domain::SessionKey,
     pub witness: u64,
+    /// Milliseconds observed on the creating host before returning the tmux reply.
+    /// Zero when only the server's creation second is known.
+    pub created_millis: u32,
     /// The pane the new session's program runs in, with the pid of its
     /// process, once the host tagged it and read the tag back. `None` when it
     /// could not.

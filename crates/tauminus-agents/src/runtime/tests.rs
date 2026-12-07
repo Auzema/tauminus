@@ -111,6 +111,7 @@ impl AgentTmux for Tmux {
                     RuntimeId::parse(&format!("${id}")).unwrap(),
                 ),
                 witness: 1_700_000_100,
+                created_millis: 0,
                 pane: Some(launch_pane(7)),
             };
             self.made.lock().unwrap().push((session, created.clone()));

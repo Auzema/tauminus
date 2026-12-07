@@ -4,6 +4,7 @@
 import {
   type KeyboardEvent,
   useCallback,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,7 @@ import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { AsksInput, Layers, PanelLeft, Plus, Search, Settings, Warning } from "@/design/icons.tsx";
 import { Menu } from "@/design/Menu.tsx";
+import { Reason, describedBy } from "@/design/reason.tsx";
 import { hostNodes, useTabRefs } from "@/features/hosts/host-nodes.ts";
 import { displayChord } from "@/features/keymap/keymap.ts";
 import { indexTree } from "@/features/hosts/host-tree.ts";
@@ -25,13 +27,18 @@ import { tabActions } from "@/features/workspace/TabActions.tsx";
 import { useKeymap } from "@/app/use-keymap.ts";
 import { OsMark } from "@/features/hosts/HostTree.tsx";
 import { orderHosts } from "@/features/hosts/reorder.ts";
+import { useOpenRow } from "@/features/agents/AgentsRegion.tsx";
 import type { ProjectView } from "@/ipc/index.ts";
 
+import { AgentsFlyout } from "./AgentsFlyout.tsx";
 import { HostFlyout } from "./HostFlyout.tsx";
 import { flyoutEntries, railHosts, railKey, railLabel } from "./rail.ts";
 
-/** Why the Agents button is off until the Agents list exists. */
-export const NO_AGENTS = "The Agents list arrives with M5-08";
+/** Why the Agents button is off when the shell has no agent sessions. */
+const AGENTS_UNAVAILABLE = "Agent sessions are not available";
+
+/** A subscribe that never calls back, for a shell with no Agents store. */
+const noSubscribe = (): (() => void) => () => {};
 
 const HOST = "[data-rail-host]";
 
@@ -110,12 +117,34 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
   // closed, takes its flyout with it, so it does not come back with the host.
   if (fly && !flyHost) setFly(null);
 
+  // The Agents flyout, beside the Agents button; never open with a host flyout.
+  const [agentsFly, setAgentsFly] = useState<{ opener: HTMLElement } | null>(null);
+  const agentsFlyRef = useRef<HTMLElement | null>(null);
+  const agentsReasonId = useId();
+  const agentsSnapshot = useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
+    shell.agentSessions?.getSnapshot(),
+  );
+  const needsInput = agentsSnapshot?.needsInput ?? 0;
+  const agentsLabel =
+    needsInput > 0
+      ? `Agents, ${needsInput} ${needsInput === 1 ? "needs" : "need"} input`
+      : "Agents";
+
   const close = useCallback((refocus: boolean) => {
     const was = opener.current;
     opener.current = null;
     setFly(null);
     if (refocus && was?.isConnected) was.focus();
   }, []);
+  const closeAgents = useCallback((refocus: boolean) => {
+    const was = agentsFlyRef.current;
+    agentsFlyRef.current = null;
+    setAgentsFly(null);
+    if (refocus && was?.isConnected) was.focus();
+  }, []);
+  // The Agents row open lives in the rail, so closing the flyout mid-scan
+  // does not drop the attach or the Herdr confirm dialog with it.
+  const agentsRow = useOpenRow(shell, () => closeAgents(false));
   const focusFirst = useCallback(() => {
     list.current?.querySelector<HTMLElement>(HOST)?.focus();
   }, []);
@@ -221,6 +250,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
                     close(false);
                     return;
                   }
+                  closeAgents(false);
                   opener.current = e.currentTarget;
                   setFly({ key, opener: e.currentTarget });
                 }}
@@ -242,13 +272,36 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
         })}
       </ul>
       <div className="tm-rail-sep" aria-hidden="true" />
-      <IconButton
-        label="Agents"
-        icon={<AsksInput />}
-        className="tm-rail-btn"
-        disabled
-        reason={NO_AGENTS}
-      />
+      <button
+        type="button"
+        className="tm-icon-btn tm-rail-btn tm-rail-agents"
+        aria-label={agentsLabel}
+        aria-haspopup="dialog"
+        aria-expanded={agentsFly !== null}
+        aria-disabled={!shell.agentSessions || undefined}
+        aria-describedby={describedBy(undefined, !shell.agentSessions ? agentsReasonId : undefined)}
+        data-reason={shell.agentSessions ? undefined : AGENTS_UNAVAILABLE}
+        onClick={(e) => {
+          if (!shell.agentSessions) return;
+          if (agentsFly) {
+            closeAgents(false);
+            return;
+          }
+          close(false);
+          agentsFlyRef.current = e.currentTarget;
+          setAgentsFly({ opener: e.currentTarget });
+        }}
+      >
+        <span className="tm-rail-ico">
+          <AsksInput />
+          {needsInput > 0 && (
+            <span className="tm-rail-badge" aria-hidden="true">
+              {needsInput > 99 ? "99+" : needsInput}
+            </span>
+          )}
+        </span>
+      </button>
+      {!shell.agentSessions && <Reason id={agentsReasonId}>{AGENTS_UNAVAILABLE}</Reason>}
       <div className="tm-rail-bottom">
         <IconButton
           label="Host tools"
@@ -335,6 +388,24 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
           onFocusLost={focusFirst}
         />
       )}
+      {agentsFly && shell.agentSessions && (
+        <AgentsFlyout
+          store={shell.agentSessions}
+          shell={shell}
+          opener={agentsFly.opener}
+          open={(target) => void agentsRow.open(target)}
+          opening={agentsRow.opening}
+          needsInput={needsInput}
+          onPin={() => {
+            closeAgents(false);
+            // The rail goes away with the flyout's button: the tree's search takes the keyboard.
+            shell.showTree(true);
+            shell.agentSessions?.setCollapsed(false);
+          }}
+          onClose={closeAgents}
+        />
+      )}
+      {agentsRow.dialog}
       {editing && (
         <ProjectDialog shell={shell} mode={editing} onClose={() => setEditing(undefined)} />
       )}

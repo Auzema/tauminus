@@ -981,7 +981,10 @@ fn tmux_args(command: &str) -> Vec<String> {
     let words = words(command);
     let script = words
         .iter()
-        .position(|w| w.starts_with("uid=$(id -u)") || w.starts_with("exec tmux -L default"))
+        .position(|w| {
+            w.starts_with("uid=$(id -u)")
+                || w.trim_start_matches("exec ").starts_with("tmux -L default")
+        })
         .unwrap_or_else(|| panic!("no tmux script in {command}"));
     words[script + 2..].to_vec()
 }
@@ -3772,12 +3775,15 @@ mod agent {
             &self,
             start: &AgentTmuxStart,
         ) -> Result<TmuxSessionIdentity, TmuxError> {
-            let (identity, pane) = self
+            let made = self
                 .access
                 .start_on(&self.agent_link().await, start)
                 .await?;
-            *lock(&self.pane) = pane;
-            Ok(identity)
+            *lock(&self.pane) = made.pane;
+            Ok(TmuxSessionIdentity {
+                key: made.key,
+                created_seconds: made.witness,
+            })
         }
 
         async fn send(&self, key: &SessionKey, cancel: CancelKey) -> Result<(), TmuxError> {

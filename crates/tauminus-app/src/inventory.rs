@@ -152,6 +152,8 @@ enum HerdrRead {
 /// What a scan left in the inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanOutcome {
+    /// Candidates from this successful scan only, for agent rediscovery.
+    pub agent_candidates: Vec<crate::host_links::TmuxSessionIdentity>,
     pub sessions: HostSessions,
     /// Keys the scan listed for the first time.
     pub new: u32,
@@ -348,8 +350,12 @@ impl Inventory {
         let stored = repairable(self.store.get(host).await)?;
         let before = bound(stored, binding);
         let mut next = before.clone();
+        let mut agent_candidates = Vec::new();
         let mut new = match result {
-            Ok(facts) => next.apply_success(facts, now_ms),
+            Ok(mut facts) => {
+                agent_candidates = std::mem::take(&mut facts.agent_candidates);
+                next.apply_success(facts, now_ms)
+            }
             Err(reason) => {
                 next.apply_failure(reason, now_ms);
                 0
@@ -371,6 +377,7 @@ impl Inventory {
         }
         match self.store.put(host, &next, now_ms).await {
             Ok(()) => Ok(ScanOutcome {
+                agent_candidates,
                 sessions: next,
                 new,
             }),
@@ -381,6 +388,7 @@ impl Inventory {
                 kept.apply_failure(Reason::TooLarge, now_ms);
                 self.store.put(host, &kept, now_ms).await?;
                 Ok(ScanOutcome {
+                    agent_candidates: Vec::new(),
                     sessions: kept,
                     new: 0,
                 })
@@ -446,7 +454,11 @@ impl Flight<'_> {
         } else {
             let mut sessions = HostSessions::default();
             sessions.apply_failure(reason, now_ms);
-            Ok(ScanOutcome { sessions, new: 0 })
+            Ok(ScanOutcome {
+                agent_candidates: Vec::new(),
+                sessions,
+                new: 0,
+            })
         }
     }
 }

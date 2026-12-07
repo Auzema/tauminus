@@ -35,9 +35,9 @@ use tauminus_domain::{HostRef, OsFamily};
 /// sends through the lease is what runs here.
 pub const SCAN_SCRIPT: &str = include_str!("tmux/scan.sh");
 
-/// `S`: server pid, server start time, session id, created, windows,
+/// `S` (or `A` for a candidate agent): server pid, server start time, session id, created, windows,
 /// attached clients, name.
-pub const FORMAT_SESSIONS: &str = "S #{pid} #{start_time} #{session_id} #{session_created} #{session_windows} #{session_attached} #{session_name}";
+pub const FORMAT_SESSIONS: &str = "#{?#{==:#{n:#{TAUMINUS_AGENT}},32},A,S} #{pid} #{start_time} #{session_id} #{session_created} #{session_windows} #{session_attached} #{session_name}";
 /// `D`: session id, the directory the session started in.
 pub const FORMAT_SESSION_PATHS: &str = "D #{session_id} #{session_path}";
 /// `W`: session id, window id, index, panes, name.

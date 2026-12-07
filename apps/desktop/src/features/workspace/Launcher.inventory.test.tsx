@@ -72,6 +72,7 @@ it("retries attachment after a stale shared scan and a full workspace without st
   await settings.set("agents.codexArgs", '["--model","default"]');
   await settings.override("build-id", "agents.codexArgs", '["--model","my model"]');
   const shell = new AppShell({
+    agents: () => Promise.resolve(tauriAgents),
     settings,
     sessions: fakeSessions,
     hosts: fakeHosts(),
@@ -122,14 +123,16 @@ it("retries attachment after a stale shared scan and a full workspace without st
       />,
     );
     await view.getByRole("menuitem", { name: "Codex", exact: true }).click();
-    expect(start).toHaveBeenCalledExactlyOnceWith({
-      hostId: "build-id",
-      cli: "codex",
-      args: ["--model", "my model"],
-      projectId: "proj",
-      folder: "/work",
-      executable: null,
-    });
+    await vi.waitFor(() =>
+      expect(start).toHaveBeenCalledExactlyOnceWith({
+        hostId: "build-id",
+        cli: "codex",
+        args: ["--model", "my model"],
+        projectId: "proj",
+        folder: "/work",
+        executable: null,
+      }),
+    );
     expect(observeScans).not.toHaveBeenCalled();
     finish({ hostId: "build-id", instance: "tmux", runtimeId: "1" });
     await vi.waitFor(() => expect(observeScans).toHaveBeenCalledOnce());

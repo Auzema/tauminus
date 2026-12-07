@@ -54,6 +54,9 @@ export class FakeAgents implements AgentsClient {
   /** Every start asked for, in order, and every cancel. */
   readonly starts: AgentStartView[] = [];
   readonly cancels: AgentKeyView[] = [];
+  readonly #awaitingReport = new Set<string>();
+  /** Every key this device was told it showed, in order. */
+  readonly seenCalls: AgentKeyView[] = [];
   capabilityRows: AgentCapabilitiesView[] = [];
 
   /** Fake terminal streams have no native agent attachment. */
@@ -68,6 +71,8 @@ export class FakeAgents implements AgentsClient {
     this.#next = 0;
     this.starts.length = 0;
     this.cancels.length = 0;
+    this.#awaitingReport.clear();
+    this.seenCalls.length = 0;
   }
 
   capabilities(_family?: HostFamilyView): Promise<AgentCapabilitiesView[]> {
@@ -95,6 +100,7 @@ export class FakeAgents implements AgentsClient {
   cancel(key: AgentKeyView): Promise<void> {
     this.#row(key);
     this.cancels.push(key);
+    this.#awaitingReport.add(agentKeyId(key));
     return Promise.resolve();
   }
 
@@ -116,6 +122,7 @@ export class FakeAgents implements AgentsClient {
   }
 
   seen(key: AgentKeyView): Promise<void> {
+    this.seenCalls.push(key);
     this.#change(key, { unseen: false });
     return Promise.resolve();
   }
@@ -130,7 +137,14 @@ export class FakeAgents implements AgentsClient {
 
   /** Evidence arrived for `key`: the fields it changed. */
   report(key: AgentKeyView, patch: Partial<AgentRowView>): void {
-    this.#change(key, { stale: false, changedMs: this.now, ...patch });
+    this.#change(key, {
+      stale: false,
+      changedMs: this.now,
+      confirmedMs: this.now,
+      cancelReport:
+        this.#row(key).cancelReport + Number(this.#awaitingReport.delete(agentKeyId(key))),
+      ...patch,
+    });
   }
 
   /** The link to `hostId` was lost: its rows are stale, and none goes. */
@@ -163,6 +177,7 @@ export class FakeAgents implements AgentsClient {
   remove(key: AgentKeyView): void {
     this.#row(key);
     this.#rows.delete(agentKeyId(key));
+    this.#awaitingReport.delete(agentKeyId(key));
     this.#emit({ kind: "removed", key });
   }
 
@@ -170,32 +185,74 @@ export class FakeAgents implements AgentsClient {
     return [...this.#rows.values()];
   }
 
+  /**
+   * A session the backend found on its host after a restart, under the key
+   * the host gives it: two devices that find one session hold one key. Its
+   * row starts as the backend's does, unknown and not seen-marked.
+   */
+  restore(key: AgentKeyView, cli: AgentRowView["cli"], pane: number | null = null): void {
+    if (this.#rows.has(agentKeyId(key))) throw failure("already_exists", "the key has a row");
+    this.#next += 1;
+    const row = this.#fresh(key, cli, null, null, pane, false);
+    this.#rows.set(agentKeyId(key), row);
+    this.#emit({ kind: "row", row });
+  }
+
   #add(request: AgentStartView, conversation: string | null, plain = false): AgentKeyView {
     this.#next += 1;
-    const key = plain
-      ? { hostId: request.hostId, instance: "plain:" + this.#next, runtimeId: "pty" }
+    const made = plain
+      ? {
+          key: { hostId: request.hostId, instance: "plain:" + this.#next, runtimeId: "pty" },
+          pane: null,
+        }
       : request.hostId && this.#createSession
         ? this.#createSession(request.hostId, request.cli, request.folder)
-        : { hostId: request.hostId, instance: INSTANCE, runtimeId: `$${this.#next}` };
-    const hooks = this.#hooks.has(request.hostId);
-    const row: AgentRowView = {
+        : {
+            key: { hostId: request.hostId, instance: INSTANCE, runtimeId: `$${this.#next}` },
+            pane: null,
+          };
+    const row = this.#fresh(
+      made.key,
+      request.cli,
+      request.projectId,
+      conversation,
+      made.pane,
+      plain,
+    );
+    this.#rows.set(agentKeyId(made.key), row);
+    this.#emit({ kind: "row", row });
+    return made.key;
+  }
+
+  /** A new row, as the backend makes one: it takes the next start order. */
+  #fresh(
+    key: AgentKeyView,
+    cli: AgentRowView["cli"],
+    projectId: string | null,
+    conversation: string | null,
+    pane: number | null,
+    plain: boolean,
+  ): AgentRowView {
+    const hooks = this.#hooks.has(key.hostId);
+    return {
       key,
-      cli: request.cli,
-      projectId: request.projectId,
+      cli,
+      projectId,
       activity: plain || hooks ? "starting" : "unknown",
       inputKind: null,
       result: null,
       source: null,
       stale: false,
       changedMs: this.now,
+      confirmedMs: this.now,
       attached: plain,
       unseen: false,
+      cancelReport: 0,
       conversation,
       tracked: hooks ? HOOKS_TRACKED : NOTHING_TRACKED,
+      pane,
+      startOrder: fakeStartOrder(this.#next),
     };
-    this.#rows.set(agentKeyId(key), row);
-    this.#emit({ kind: "row", row });
-    return key;
   }
 
   #row(key: AgentKeyView): AgentRowView {
@@ -213,6 +270,11 @@ export class FakeAgents implements AgentsClient {
   #emit(event: AgentListEventView): void {
     for (const listener of this.#listeners) listener(event);
   }
+}
+
+/** Order of a fake session created in the same second as its peers. */
+export function fakeStartOrder(sequence: number): string {
+  return `0000000000000000000l${sequence.toString(16).padStart(16, "0")}`;
 }
 
 export const fakeAgents = new FakeAgents(createFakeAgentSession);

@@ -347,7 +347,7 @@ impl TmuxSessions {
                     )
                     .await
                 {
-                    Ok((identity, _)) => identity,
+                    Ok((identity, ..)) => identity,
                     // The reply was lost or cannot be read: the session may
                     // exist. Ask again; what cannot be settled stays the error.
                     Err(
@@ -595,22 +595,9 @@ impl TmuxSessions {
             witness: probe.created,
             how,
             session_marked: marks.session,
-            session_key: marks
-                .session_key
-                .as_deref()
-                .and_then(|key| tauminus_domain::agent_launch::LaunchToken::parse(key).ok()),
+            session_key: marks.token(),
             session_cli: marks.session_cli,
-            launches: marks
-                .launches
-                .iter()
-                .filter_map(|(key, pane)| {
-                    Some(PaneLaunch {
-                        server: request.key.clone(),
-                        agent: tauminus_domain::agent_launch::LaunchToken::parse(key).ok()?,
-                        pane: *pane,
-                    })
-                })
-                .collect(),
+            launches: marks.bound_panes(&request.key),
             origin: None,
             first_screen_mark,
             proof,

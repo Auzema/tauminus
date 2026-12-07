@@ -10,6 +10,7 @@
 import {
   type ComponentProps,
   type ReactNode,
+  type Ref,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -112,6 +113,12 @@ interface HostsPanelProps {
   identities?: readonly IdentityView[];
   /** Controls at the start of the bottom bar, such as Settings. */
   footer?: ReactNode;
+  /** Rendered just above the bottom bar: the divider and the Agents region. */
+  below?: ReactNode;
+  /** The hosts part's flex, so it and the Agents part share the height above the bar. */
+  hostsFlex?: string;
+  /** The area above the bar, so the divider's drag math uses it, not the whole sidebar. */
+  containerRef?: Ref<HTMLDivElement>;
 }
 
 export function HostsPanel({
@@ -123,6 +130,9 @@ export function HostsPanel({
   onFiles,
   identities = NO_IDENTITIES,
   footer,
+  below,
+  hostsFlex,
+  containerRef,
 }: HostsPanelProps) {
   const store = shell.hosts;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -628,230 +638,241 @@ export function HostsPanel({
       aria-label="Hosts"
       className="flex min-h-0 w-full flex-1 shrink-0 flex-col border-r border-line bg-surface-1 text-[13px]"
     >
-      <div className="flex h-11 items-center gap-0.5 pr-2 pl-3.5">
-        <h2 className="flex-1 text-[13px] font-semibold tracking-[-0.005em]">Hosts</h2>
-        <IconButton
-          size="sm"
-          label="Collapse all hosts and projects"
-          icon={<CollapseAll />}
-          onClick={() => shell.tree.collapseAll()}
-        />
-        <IconButton
-          size="sm"
-          label="More host actions"
-          icon={<More />}
-          {...headerMenu.buttonProps}
-        />
-        {headerMenu.at && (
-          <Menu
-            x={headerMenu.at.x}
-            y={headerMenu.at.y}
-            label="Host actions"
-            items={headerEntries}
-            onClose={headerMenu.close}
-            opener={headerMenu.at.opener}
-          />
-        )}
-      </div>
-      <div className="relative px-2.5 pb-2">
-        <Search className="pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-[calc(50%+4px)] text-faint" />
-        <input
-          ref={search}
-          type="search"
-          data-autofocus
-          aria-label="Search hosts"
-          placeholder="Search name, address, tag"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            // The best match of what the box holds now: the list may still
-            // show an older query, as the search's update is deferred.
-            const best = e.key === "Enter" && query.trim() ? bestMatch(query) : undefined;
-            if (best) {
-              // The connect can open a prompt that takes focus before this
-              // key's default action runs; without this, Enter would land on
-              // the prompt's focused button.
-              e.preventDefault();
-              onConnect(best);
+      <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
+        <div
+          {...(hostsFlex ? { style: { flex: hostsFlex } } : {})}
+          className="flex min-h-0 w-full flex-1 shrink-0 flex-col"
+        >
+          <div className="flex h-11 items-center gap-0.5 pr-2 pl-3.5">
+            <h2 className="flex-1 text-[13px] font-semibold tracking-[-0.005em]">Hosts</h2>
+            <IconButton
+              size="sm"
+              label="Collapse all hosts and projects"
+              icon={<CollapseAll />}
+              onClick={() => shell.tree.collapseAll()}
+            />
+            <IconButton
+              size="sm"
+              label="More host actions"
+              icon={<More />}
+              {...headerMenu.buttonProps}
+            />
+            {headerMenu.at && (
+              <Menu
+                x={headerMenu.at.x}
+                y={headerMenu.at.y}
+                label="Host actions"
+                items={headerEntries}
+                onClose={headerMenu.close}
+                opener={headerMenu.at.opener}
+              />
+            )}
+          </div>
+          <div className="relative px-2.5 pb-2">
+            <Search className="pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-[calc(50%+4px)] text-faint" />
+            <input
+              ref={search}
+              type="search"
+              data-autofocus
+              aria-label="Search hosts"
+              placeholder="Search name, address, tag"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                // The best match of what the box holds now: the list may still
+                // show an older query, as the search's update is deferred.
+                const best = e.key === "Enter" && query.trim() ? bestMatch(query) : undefined;
+                if (best) {
+                  // The connect can open a prompt that takes focus before this
+                  // key's default action runs; without this, Enter would land on
+                  // the prompt's focused button.
+                  e.preventDefault();
+                  onConnect(best);
+                }
+                // Escape clears a query; with none it is left to whatever holds the list.
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  setQuery("");
+                }
+              }}
+              className="field !min-h-8 bg-background pl-8 text-[13px]"
+            />
+          </div>
+          {state.notice && (
+            <output className="mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-line bg-surface-2 py-2 pr-1 pl-2.5 text-xs">
+              <span className="flex-1 pt-0.5">{state.notice}</span>
+              <IconButton
+                size="sm"
+                label="Dismiss"
+                icon={<Close />}
+                onClick={() => store.dismissNotice()}
+              />
+            </output>
+          )}
+          {state.status === "loading" && <p className="px-4 text-faint">Loading…</p>}
+          {state.status === "failed" && (
+            <p role="alert" className="px-4 text-error">
+              Saved hosts are unavailable: {state.error}. The file is left as it is.
+            </p>
+          )}
+          {projects.status === "failed" && (
+            <div className="mx-2.5 mb-2 flex items-start gap-2 text-xs">
+              <p role="alert" className="flex-1 pt-1 text-error">
+                Projects are unavailable: {projects.error}
+              </p>
+              <Button onClick={() => void shell.projects.load()}>Retry</Button>
+            </div>
+          )}
+          {query.trim() && matches.length === 0 && (
+            <p className="px-4 py-2 text-faint">No host matches.</p>
+          )}
+          <HostTree
+            hosts={hosts}
+            projects={treeProjects}
+            tabs={tabRefs}
+            tree={shell.tree}
+            avatars={shell.avatars}
+            sessionTabs={sessionTabs}
+            sessions={sessionRows}
+            lostTabs={lostTabs}
+            onAttachSession={attachSession}
+            onAssignSession={(session) => setSessionDialog({ kind: "assign", session })}
+            onShowMoreSessions={showMoreSessions}
+            addProject={projectsReady}
+            missingReason={
+              projects.status === "ready"
+                ? "The project of these tabs was removed"
+                : projects.status === "failed"
+                  ? `Projects are unavailable: ${projects.error ?? "unknown error"}`
+                  : "The projects are loading"
             }
-            // Escape clears a query; with none it is left to whatever holds the list.
-            if (e.key === "Escape" && query) {
-              e.preventDefault();
-              setQuery("");
+            activeTab={activeTabId}
+            selectedProject={pickedProject ?? active?.project ?? undefined}
+            localOs={shell.localOs}
+            // The names the strip shows, repeats numbered the same way.
+            titleOf={(tabId) => ({
+              subscribe: shell.tabNames.subscribe,
+              get title() {
+                return shell.tabNames.nameOf(tabId);
+              },
+              defaultTitle: "Terminal",
+            })}
+            onSelectProject={(project) => {
+              // A space shown as a project has no tabs to show until it is kept.
+              if (isSpaceProject(project.id)) {
+                shell.tree.toggle(projectKey(project.id));
+                return;
+              }
+              shell.selectProject(project);
+              onDone();
+            }}
+            onActivateTab={(tabId) => {
+              shell.showTab(tabId);
+              onDone();
+            }}
+            onNewTerminal={newTerminal}
+            onAddProject={(host) => setProjectDialog({ kind: "add", host: host.id })}
+            onRetryScan={(host) => {
+              if (host.id !== null) void shell.inventory?.scan(host.id, { label: host.label });
+            }}
+            onRevealStart={() => setQuery("")}
+            onRevealMissed={() => store.notify(NO_TAB_ROW)}
+            renderHostMenu={(host, props) => (
+              <HostMenu shell={shell} host={host} items={hostMenuEntries} menu={props} />
+            )}
+            renderHostStatus={(host, descriptionId) =>
+              shell.hostLinks && host.saved?.protocol === "ssh" ? (
+                <HostLinkStatus
+                  client={shell.hostLinks}
+                  id={host.saved.id}
+                  name={host.label}
+                  descriptionId={descriptionId}
+                  onReconnect={() => {
+                    if (host.saved) void reconnectHost(host.saved);
+                  }}
+                  onNeedsAttention={(status) => {
+                    if (host.saved) setFixing({ host: host.saved, status });
+                  }}
+                />
+              ) : undefined
             }
-          }}
-          className="field !min-h-8 bg-background pl-8 text-[13px]"
-        />
-      </div>
-      {state.notice && (
-        <output className="mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-line bg-surface-2 py-2 pr-1 pl-2.5 text-xs">
-          <span className="flex-1 pt-0.5">{state.notice}</span>
-          <IconButton
-            size="sm"
-            label="Dismiss"
-            icon={<Close />}
-            onClick={() => store.dismissNotice()}
+            renderProjectMenu={(project, host, props) =>
+              isSpaceProject(project.id) ? (
+                <Menu {...props} items={spaceEntries(project)} />
+              ) : (
+                <ProjectRowMenu
+                  key={project.id}
+                  shell={shell}
+                  project={project}
+                  menu={props}
+                  onOpenTerminal={() => newTerminal(project)}
+                  onRename={() => setProjectDialog({ kind: "rename", project })}
+                  onChangePath={() => setProjectDialog({ kind: "path", project })}
+                  onRemove={() => setRemoving({ project, host: host.label })}
+                />
+              )
+            }
+            renderSessionMenu={(session, project, props) => (
+              <Menu {...props} items={sessionEntries(session, project)} />
+            )}
+            renderTabMenu={(id, props, rename) => {
+              const tab = tabs.find((entry) => entry.id === id);
+              return (
+                tab && (
+                  <Menu
+                    {...props}
+                    items={tabActions(shell, keymap, tab, id === maximized, rename)}
+                  />
+                )
+              );
+            }}
+            onRenameTab={(id, name, unchanged) => {
+              if (!unchanged) shell.workspace.renameTab(id, name);
+            }}
+            onMoveHost={
+              canReorder
+                ? (id, target) =>
+                    store.moveHost(id, target).catch((error: unknown) => {
+                      store.notify(`Could not save host order: ${messageOf(error)}`);
+                      return undefined;
+                    })
+                : undefined
+            }
+            onStepHost={
+              canReorder
+                ? (id, delta) =>
+                    store.stepHost(id, delta).catch((error: unknown) => {
+                      store.notify(`Could not save host order: ${messageOf(error)}`);
+                      return undefined;
+                    })
+                : undefined
+            }
+            onMoveProject={
+              canReorder
+                ? (id, targetId, after) =>
+                    isSpaceProject(id) || (targetId !== null && isSpaceProject(targetId))
+                      ? Promise.resolve(undefined)
+                      : shell.projects.moveRelative(id, targetId, after).catch((error: unknown) => {
+                          store.notify(`Could not save project order: ${messageOf(error)}`);
+                          return undefined;
+                        })
+                : undefined
+            }
+            onStepProject={
+              canReorder
+                ? (id, delta) =>
+                    isSpaceProject(id)
+                      ? Promise.resolve(undefined)
+                      : shell.projects.step(id, delta).catch((error: unknown) => {
+                          store.notify(`Could not save project order: ${messageOf(error)}`);
+                          return undefined;
+                        })
+                : undefined
+            }
           />
-        </output>
-      )}
-      {state.status === "loading" && <p className="px-4 text-faint">Loading…</p>}
-      {state.status === "failed" && (
-        <p role="alert" className="px-4 text-error">
-          Saved hosts are unavailable: {state.error}. The file is left as it is.
-        </p>
-      )}
-      {projects.status === "failed" && (
-        <div className="mx-2.5 mb-2 flex items-start gap-2 text-xs">
-          <p role="alert" className="flex-1 pt-1 text-error">
-            Projects are unavailable: {projects.error}
-          </p>
-          <Button onClick={() => void shell.projects.load()}>Retry</Button>
         </div>
-      )}
-      {query.trim() && matches.length === 0 && (
-        <p className="px-4 py-2 text-faint">No host matches.</p>
-      )}
-      <HostTree
-        hosts={hosts}
-        projects={treeProjects}
-        tabs={tabRefs}
-        tree={shell.tree}
-        avatars={shell.avatars}
-        sessionTabs={sessionTabs}
-        sessions={sessionRows}
-        lostTabs={lostTabs}
-        onAttachSession={attachSession}
-        onAssignSession={(session) => setSessionDialog({ kind: "assign", session })}
-        onShowMoreSessions={showMoreSessions}
-        addProject={projectsReady}
-        missingReason={
-          projects.status === "ready"
-            ? "The project of these tabs was removed"
-            : projects.status === "failed"
-              ? `Projects are unavailable: ${projects.error ?? "unknown error"}`
-              : "The projects are loading"
-        }
-        activeTab={activeTabId}
-        selectedProject={pickedProject ?? active?.project ?? undefined}
-        localOs={shell.localOs}
-        // The names the strip shows, repeats numbered the same way.
-        titleOf={(tabId) => ({
-          subscribe: shell.tabNames.subscribe,
-          get title() {
-            return shell.tabNames.nameOf(tabId);
-          },
-          defaultTitle: "Terminal",
-        })}
-        onSelectProject={(project) => {
-          // A space shown as a project has no tabs to show until it is kept.
-          if (isSpaceProject(project.id)) {
-            shell.tree.toggle(projectKey(project.id));
-            return;
-          }
-          shell.selectProject(project);
-          onDone();
-        }}
-        onActivateTab={(tabId) => {
-          shell.showTab(tabId);
-          onDone();
-        }}
-        onNewTerminal={newTerminal}
-        onAddProject={(host) => setProjectDialog({ kind: "add", host: host.id })}
-        onRetryScan={(host) => {
-          if (host.id !== null) void shell.inventory?.scan(host.id, { label: host.label });
-        }}
-        onRevealStart={() => setQuery("")}
-        onRevealMissed={() => store.notify(NO_TAB_ROW)}
-        renderHostMenu={(host, props) => (
-          <HostMenu shell={shell} host={host} items={hostMenuEntries} menu={props} />
-        )}
-        renderHostStatus={(host, descriptionId) =>
-          shell.hostLinks && host.saved?.protocol === "ssh" ? (
-            <HostLinkStatus
-              client={shell.hostLinks}
-              id={host.saved.id}
-              name={host.label}
-              descriptionId={descriptionId}
-              onReconnect={() => {
-                if (host.saved) void reconnectHost(host.saved);
-              }}
-              onNeedsAttention={(status) => {
-                if (host.saved) setFixing({ host: host.saved, status });
-              }}
-            />
-          ) : undefined
-        }
-        renderProjectMenu={(project, host, props) =>
-          isSpaceProject(project.id) ? (
-            <Menu {...props} items={spaceEntries(project)} />
-          ) : (
-            <ProjectRowMenu
-              key={project.id}
-              shell={shell}
-              project={project}
-              menu={props}
-              onOpenTerminal={() => newTerminal(project)}
-              onRename={() => setProjectDialog({ kind: "rename", project })}
-              onChangePath={() => setProjectDialog({ kind: "path", project })}
-              onRemove={() => setRemoving({ project, host: host.label })}
-            />
-          )
-        }
-        renderSessionMenu={(session, project, props) => (
-          <Menu {...props} items={sessionEntries(session, project)} />
-        )}
-        renderTabMenu={(id, props, rename) => {
-          const tab = tabs.find((entry) => entry.id === id);
-          return (
-            tab && (
-              <Menu {...props} items={tabActions(shell, keymap, tab, id === maximized, rename)} />
-            )
-          );
-        }}
-        onRenameTab={(id, name, unchanged) => {
-          if (!unchanged) shell.workspace.renameTab(id, name);
-        }}
-        onMoveHost={
-          canReorder
-            ? (id, target) =>
-                store.moveHost(id, target).catch((error: unknown) => {
-                  store.notify(`Could not save host order: ${messageOf(error)}`);
-                  return undefined;
-                })
-            : undefined
-        }
-        onStepHost={
-          canReorder
-            ? (id, delta) =>
-                store.stepHost(id, delta).catch((error: unknown) => {
-                  store.notify(`Could not save host order: ${messageOf(error)}`);
-                  return undefined;
-                })
-            : undefined
-        }
-        onMoveProject={
-          canReorder
-            ? (id, targetId, after) =>
-                isSpaceProject(id) || (targetId !== null && isSpaceProject(targetId))
-                  ? Promise.resolve(undefined)
-                  : shell.projects.moveRelative(id, targetId, after).catch((error: unknown) => {
-                      store.notify(`Could not save project order: ${messageOf(error)}`);
-                      return undefined;
-                    })
-            : undefined
-        }
-        onStepProject={
-          canReorder
-            ? (id, delta) =>
-                isSpaceProject(id)
-                  ? Promise.resolve(undefined)
-                  : shell.projects.step(id, delta).catch((error: unknown) => {
-                      store.notify(`Could not save project order: ${messageOf(error)}`);
-                      return undefined;
-                    })
-            : undefined
-        }
-      />
+        {below}
+      </div>
       <div className="flex shrink-0 items-center gap-0.5 border-t border-line p-1.5">
         {/* The footer takes the room left and gives way first, so the sidebar's own
             actions stay inside it. Its content can size itself by that room. */}

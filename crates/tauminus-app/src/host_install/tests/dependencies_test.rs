@@ -38,6 +38,7 @@ impl SessionScanner for Scanner {
             })
             .collect();
         Ok(ScanFacts {
+            agent_candidates: Vec::new(),
             sessions,
             skipped: 0,
             runtimes: vec![RuntimeFact {

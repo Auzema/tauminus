@@ -163,10 +163,14 @@ mod sessions {
                     "source": "hook",
                     "stale": true,
                     "changedMs": 1_700_000_000_500.0,
+                    "confirmedMs": 1_700_000_000_500.0,
                     "attached": false,
                     "unseen": false,
+                    "cancelReport": 0,
                     "conversation": null,
                     "tracked": "Hook events are read; its screen is read only through a pane stream (a full tmux view shows whichever window is selected); process exits are not checked now",
+                    "pane": null,
+                    "startOrder": "000000006553f100000l0000000000000001",
                 }]
             })
         );
@@ -339,6 +343,7 @@ mod runtime {
                         RuntimeId::parse(&format!("${id}")).unwrap(),
                     ),
                     witness: 1_700_000_100,
+                    created_millis: 0,
                     // Each session has a pane of its own: `%10`, `%20`, ...
                     pane: (!self.no_pane.load(Ordering::Relaxed))
                         .then_some(launch_pane(u32::from(id) * 10)),
@@ -1284,6 +1289,39 @@ mod runtime {
         app_with(name, move |builder| builder.manage(crate::TestHosts(saved)))
     }
 
+    #[test]
+    fn inventory_rescan_restores_a_detached_tmux_agent_before_any_attach() {
+        let remote = tauri::async_runtime::block_on(tauminus_app::helper_host::helper_hosts("web"));
+        let token = "12".repeat(16);
+        remote.host.reply_to("list_sessions()", "#version\ttmux 3.4\nA 10 20 $1 30 1 0 work\n=W=\nW $1 @0 0 1 codex\n=P=\nP $1 @0 0 0 %7 40 0 /srv\n#end\t0\tok\n");
+        remote.host.reply_to(
+            "MISMATCH",
+            &format!("A 32 {token}\nC 5 codex\nP %7 35 {token}40 40\n"),
+        );
+        let (app, _scratch, tmux, _) = app_over("detached-rescan", &remote);
+        let state = tauri::Manager::state::<AgentsState>(&app);
+        assert!(state.sessions.rows().is_empty());
+        for _ in 0..2 {
+            let scan = call(&app, "inventory_scan", json!({"hostId": "web"})).unwrap();
+            assert_eq!(scan["failure"], Value::Null);
+            assert_eq!(scan["sessions"][0]["attached"], 0);
+            tauri::async_runtime::block_on(row_where(&state.sessions, |row| {
+                row.key.runtime_id.as_str() == "$1"
+            }));
+            let rows = state.sessions.rows();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].key.runtime_id.as_str(), "$1");
+            assert_eq!(rows[0].cli, Some(AgentCli::Codex));
+            assert_eq!(rows[0].pane, Some(PaneId(7)));
+            assert_eq!(
+                rows[0].order,
+                "000000000000001e000tweb/tmux:10:20/0000000000000001"
+            );
+            assert_eq!(rows[0].attached, None);
+        }
+        assert!(tmux.starts.lock().unwrap().is_empty());
+    }
+
     /// The `--settings` an agent was launched with, if it has a hook.
     fn hook_of(tmux: &Tmux) -> Option<String> {
         let launch = tmux.starts.lock().unwrap().last().cloned().unwrap().1;
@@ -1761,6 +1799,7 @@ mod runtime {
                 LaunchToken::from_bytes([21; 16]),
                 launch_pane(210),
                 None,
+                0,
             )
             .unwrap();
         tauri::async_runtime::block_on(start_feeds(
@@ -2712,6 +2751,7 @@ mod runtime {
             Some(&launch.agent),
             std::slice::from_ref(&launch),
             None,
+            0,
         ));
 
         // The link watcher is registered with the row, with no agent started.
@@ -2744,7 +2784,7 @@ mod runtime {
             key.instance.clone(),
             RuntimeId::parse("$42").unwrap(),
         );
-        tauri::async_runtime::block_on(state.restore(&hosts, &links, &other, None, &[], None));
+        tauri::async_runtime::block_on(state.restore(&hosts, &links, &other, None, &[], None, 0));
         assert_eq!(state.sessions.rows().len(), 1);
     }
 
@@ -2788,6 +2828,7 @@ mod runtime {
             Some(&mine),
             std::slice::from_ref(&launch),
             None,
+            0,
         ));
         assert!(state.sources.watched.contains(&mine));
         assert!(!state.sources.watched.contains(&other));
@@ -2914,6 +2955,8 @@ mod runtime {
                 agent: agent.clone(),
                 conversation: None,
                 pane: Some(launch_pane(610)),
+                witness: 0,
+                created_millis: 0,
             })),
             Arc::clone(&manager),
             || HostTime(1_700_000_000_000),
@@ -2926,7 +2969,7 @@ mod runtime {
             sessions.discovered(key.clone(), None, None, None).unwrap();
         } else {
             sessions
-                .restored(key.clone(), agent.clone(), launch_pane(610), None)
+                .restored(key.clone(), agent.clone(), launch_pane(610), None, 0)
                 .unwrap();
         }
 
@@ -3297,6 +3340,7 @@ mod runtime {
                 LaunchToken::from_bytes([31; 16]),
                 launch_pane(310),
                 None,
+                0,
             )
             .unwrap();
         let locator = Arc::new(Staggered {
@@ -3409,6 +3453,7 @@ mod runtime {
                     Some(&agent),
                     std::slice::from_ref(&launch),
                     None,
+                    0,
                 ),
             )
             .await
@@ -3455,6 +3500,7 @@ mod runtime {
             Some(&launch.agent),
             std::slice::from_ref(&launch),
             None,
+            0,
         ));
         let watching = state.watching.len();
         let relinking = state.relinking.len();
@@ -3549,6 +3595,7 @@ mod runtime {
                 LaunchToken::from_bytes([1; 16]),
                 launch_pane(10),
                 None,
+                0,
             )
             .unwrap();
         (id, web, key)
@@ -3898,7 +3945,7 @@ mod runtime {
         let feeds = Arc::default();
         let (link, status) = tokio::sync::watch::channel(LinkStatus::Connecting);
         sessions
-            .restored(key.clone(), agent.clone(), launch_pane(810), None)
+            .restored(key.clone(), agent.clone(), launch_pane(810), None, 0)
             .unwrap();
         watched.watch(agent.clone());
         let lines = format!(
@@ -3988,6 +4035,7 @@ mod runtime {
                 Some(&token(byte)),
                 std::slice::from_ref(&launch),
                 None,
+                0,
             ));
             key
         };
@@ -4061,6 +4109,7 @@ mod runtime {
             std::slice::from_ref(&launch),
             Some(AgentCli::ClaudeCode),
             false,
+            0,
         );
         let row = state.sessions.rows().remove(0);
         assert_eq!(row.cli, Some(AgentCli::ClaudeCode));
@@ -4124,6 +4173,7 @@ mod runtime {
             Some(&agent),
             std::slice::from_ref(&launch),
             None,
+            0,
         ));
         let row = state.sessions.rows().remove(0);
         assert_eq!(row.cli, None);
@@ -4195,6 +4245,7 @@ mod runtime {
             Some(&token(71)),
             std::slice::from_ref(&launch_a),
             None,
+            0,
         ));
         tauri::async_runtime::block_on(row_where(&state.sessions, |row| row.tracking.hooks));
         send(format!(
@@ -4224,7 +4275,7 @@ mod runtime {
             "no row yet"
         );
         // Steps two and three: the row, with the history and the live line in order.
-        state.adopt(&key_b, Some(&token(72)), &[launch_b], None, false);
+        state.adopt(&key_b, Some(&token(72)), &[launch_b], None, false, 0);
         let row = state
             .sessions
             .rows()
@@ -4283,6 +4334,7 @@ mod runtime {
                     std::slice::from_ref(&launch),
                     None,
                     false,
+                    0,
                 );
             };
             let deliver = |items: Vec<tauminus_app::ports::JournalItem>| {
@@ -4383,6 +4435,7 @@ mod runtime {
             std::slice::from_ref(&launch),
             None,
             false,
+            0,
         );
         let mut old = Decoder::new(web.clone(), watched.clone(), None).open_is_a_break();
         decode(
@@ -4453,6 +4506,7 @@ mod runtime {
                 Some(&token(byte)),
                 std::slice::from_ref(&launch),
                 None,
+                0,
             ));
             key
         };
@@ -4551,6 +4605,7 @@ mod runtime {
             Some(&launch.agent),
             std::slice::from_ref(&launch),
             None,
+            0,
         );
         assert_eq!(state.sessions.rows().len(), 1);
         assert_eq!(state.sessions.rows()[0].attached, None);
@@ -4599,7 +4654,7 @@ mod runtime {
                       launches: &[tauminus_app::PaneLaunch]| {
             let (feed, session, _stream) = begin_agent_stream(&app, Quiet);
             release_pty(&manager, session);
-            state.discover(key, marker, launches, None);
+            state.discover(key, marker, launches, None, 0);
             (feed, session)
         };
         let (a, b, c) = (key("$21"), key("$22"), key("$23"));
@@ -4675,7 +4730,7 @@ mod runtime {
 
         // B's window is linked into A's session, ahead of A's own.
         let linked = [pane(&a, 8, 80), pane(&a, 7, 70)];
-        assert!(state.discover(&a, Some(&token(7)), &linked, None));
+        assert!(state.discover(&a, Some(&token(7)), &linked, None, 0));
         assert_eq!(state.sessions.rows().len(), 2);
         // A's row has A's token: A's pane finds it, and B's pane finds B's row.
         let found = |agent: u8, id: u32| {
@@ -4692,15 +4747,16 @@ mod runtime {
         // No row: an unreadable marker, a key no pane has, two panes with the key,
         // and a key that another record owns.
         let c = key("$53");
-        assert!(!state.discover(&c, None, &[pane(&c, 6, 60)], None));
-        assert!(!state.discover(&c, Some(&token(5)), &[pane(&c, 6, 60)], None));
+        assert!(!state.discover(&c, None, &[pane(&c, 6, 60)], None, 0));
+        assert!(!state.discover(&c, Some(&token(5)), &[pane(&c, 6, 60)], None, 0));
         assert!(!state.discover(
             &c,
             Some(&token(6)),
             &[pane(&c, 6, 60), pane(&c, 6, 61)],
-            None
+            None,
+            0
         ));
-        assert!(!state.discover(&c, Some(&token(8)), &[pane(&c, 8, 80)], None));
+        assert!(!state.discover(&c, Some(&token(8)), &[pane(&c, 8, 80)], None, 0));
         assert!(!state.sessions.is_agent(&c));
     }
 

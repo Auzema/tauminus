@@ -2233,6 +2233,11 @@ export class TerminalController {
     return this.#session?.id;
   }
 
+  /** The tmux pane displayed by the running control-mode session. */
+  get tmuxPane(): number | undefined {
+    return this.#status.kind === "running" ? this.#session?.tmuxPane : undefined;
+  }
+
   /**
    * What the pane shows about filling a password: an offer at a prompt
    * (the saved host's login identity, its name `null` while the vault is

@@ -1,0 +1,481 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import "@/app/styles.css";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cdp, page, userEvent } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+import { AppShell } from "@/app/shell.ts";
+import { Root } from "@/app/Root.tsx";
+import { FakeAgents } from "@/ipc/fake-agents.ts";
+import { fakeSessionsOver } from "@/ipc/fake.ts";
+import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeLayout } from "@/ipc/fake-layout.ts";
+import { fakeProjects } from "@/ipc/fake-projects.ts";
+import { fakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
+
+import { AGENTS_MAX, AGENTS_MIN, AgentsRegion, clampShare, keyShare } from "./AgentsRegion.tsx";
+import { AgentsStore } from "./agents-store.ts";
+
+const shells: AppShell[] = [];
+afterEach(() => {
+  for (const made of shells.splice(0)) made.dispose();
+});
+
+async function setup(): Promise<{ app: AppShell; agents: FakeAgents }> {
+  const hosts = fakeHosts();
+  await hosts.saveHost({ label: "web", address: "web.test", tags: [] });
+  const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
+  const agents = new FakeAgents();
+  const app = new AppShell({
+    sessions: fakeSessionsOver(projects),
+    projects,
+    hosts,
+    agentSessions: agents,
+    layout: fakeLayout(),
+    vault: fakeVault(),
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  shells.push(app);
+  await app.hosts.load();
+  await app.restoreWorkspace(fakeWorkspace());
+  await Promise.all([app.projects.load(), app.tree.load()]);
+  return { app, agents };
+}
+
+async function show(app: AppShell) {
+  return render(
+    <div style={{ width: 280, height: 640, display: "flex", flexDirection: "column" }}>
+      <AgentsRegion store={app.agentSessions!} shell={app} />
+    </div>,
+  );
+}
+
+const region = () => page.getByRole("region", { name: "Agents" });
+const svgOf = (name: string) => region().getByRole("img", { name }).element().querySelector("svg");
+/** The sidebar's bottom bar: the Add host button's bordered bar. */
+const bottomBar = () =>
+  page.getByRole("button", { name: "Add host" }).element().closest(".border-t")!;
+/** Whether `b` follows `a` in document order. */
+const follows = (a: Element, b: Element) =>
+  (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+/** A client whose `list` rejects, so the region shows its load error. */
+class RejectingAgents extends FakeAgents {
+  override list(): Promise<() => void> {
+    return Promise.reject(new Error("boom"));
+  }
+}
+
+/** A client whose `list` never settles, so the region stays unopened. */
+class PendingAgents extends FakeAgents {
+  override list(): Promise<() => void> {
+    return new Promise<() => void>(() => {});
+  }
+}
+
+describe("AgentsRegion", () => {
+  it("renders the non-empty groups in order and hides the empty ones", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    await agents.start({
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    const a = await agents.start({
+      hostId: null,
+      cli: "codex",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    agents.report(a, { activity: "needsInput", inputKind: "permission" });
+    await show(app);
+    const headings = region()
+      .getByRole("heading")
+      .elements()
+      .map((el) => el.textContent);
+    expect(headings).toEqual(["Agents", "Need attention (1)", "In progress (1)"]);
+  });
+
+  it("shows no search field and no filter", async () => {
+    const { app } = await setup();
+    await show(app);
+    expect(region().getByRole("searchbox").elements()).toHaveLength(0);
+    expect(region().getByRole("textbox").elements()).toHaveLength(0);
+  });
+
+  it("shows the exact status beside its icon on touch, without focusing or hovering the row", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const a = await agents.start({
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    agents.report(a, { activity: "working" });
+    await show(app);
+    const row = region().getByRole("listitem").element();
+    // The heading's word, "In progress", is not repeated as the row's text.
+    expect(row.textContent).not.toContain("In progress");
+    const icon = region().getByRole("img", { name: "Working" });
+    expect(icon.element().getAttribute("data-tip")).toBe("Working");
+    const word = icon.getByText("Working", { exact: true });
+    await expect.element(word).not.toBeVisible();
+
+    const browser = cdp();
+    try {
+      await browser.send("Emulation.setTouchEmulationEnabled", {
+        enabled: true,
+        maxTouchPoints: 1,
+      });
+      await expect.element(word).toBeVisible();
+    } finally {
+      await browser.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
+  });
+
+  it("says a stale row is the last known", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const a = await agents.start({
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    agents.report(a, { activity: "working" });
+    agents.loseLink(null);
+    await show(app);
+    await expect.element(region().getByText("last known")).toBeVisible();
+  });
+
+  it("moves the divider by keyboard and stays between 20 and 75", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    app.setSidebar({ form: "tree", width: 300 });
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    const divider = page.getByRole("separator", { name: "Resize Agents" });
+    divider.element().focus();
+    // Start at the default 35; Up grows it by 5 to 40.
+    await userEvent.keyboard("{ArrowUp}");
+    expect(divider.element().getAttribute("aria-valuenow")).toBe("40");
+    // Down shrinks it back.
+    await userEvent.keyboard("{ArrowDown}");
+    expect(divider.element().getAttribute("aria-valuenow")).toBe("35");
+    // Pressing up past the widest stops at 75.
+    for (let i = 0; i < 12; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- each key press is a separate event
+      await userEvent.keyboard("{ArrowUp}");
+    }
+    expect(divider.element().getAttribute("aria-valuenow")).toBe("75");
+    // Pressing down past the narrowest stops at 20.
+    for (let i = 0; i < 20; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- each key press is a separate event
+      await userEvent.keyboard("{ArrowDown}");
+    }
+    expect(divider.element().getAttribute("aria-valuenow")).toBe("20");
+  });
+
+  it("clamps the share math to the 20..75 bounds", () => {
+    expect(clampShare(0)).toBe(AGENTS_MIN);
+    expect(clampShare(100)).toBe(AGENTS_MAX);
+    expect(keyShare(AGENTS_MAX, "ArrowUp")).toBe(AGENTS_MAX);
+    expect(keyShare(AGENTS_MIN, "ArrowDown")).toBe(AGENTS_MIN);
+    expect(keyShare(35, "ArrowLeft")).toBeUndefined();
+  });
+
+  it("shows a renamed host without a new agent event", async () => {
+    const { app, agents } = await setup();
+    const host = app.hosts.getSnapshot().view.hosts[0];
+    if (!host) throw new Error("the fake saved a host");
+    agents.trackHooks(host.id);
+    await agents.start({
+      hostId: host.id,
+      cli: "claude-code",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    await show(app);
+    await expect.poll(() => region().getByRole("listitem").element().textContent).toContain("web");
+    await app.hosts.saveHost({ id: host.id, label: "renamed", address: "web.test", tags: [] });
+    await expect
+      .poll(() => region().getByRole("listitem").element().textContent)
+      .toContain("renamed");
+  });
+
+  it("advances the relative time on a live clock", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      vi.setSystemTime(agents.now);
+      const a = await agents.start({
+        hostId: null,
+        cli: "claude",
+        args: [],
+        projectId: null,
+        folder: null,
+        executable: null,
+      });
+      agents.report(a, { activity: "working" });
+      await show(app);
+      await expect
+        .poll(() => region().getByRole("listitem").element().textContent)
+        .toContain("now");
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect.poll(() => region().getByRole("listitem").element().textContent).toContain("1m");
+      agents.report(a, { activity: "working", confirmedMs: Date.now() });
+      await expect
+        .poll(() => region().getByRole("listitem").element().textContent)
+        .toContain("now");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("joins a row's place and time with a comma", async () => {
+    const { app, agents } = await setup();
+    const host = app.hosts.getSnapshot().view.hosts[0];
+    if (!host) throw new Error("the fake saved a host");
+    agents.trackHooks(host.id);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    try {
+      vi.setSystemTime(agents.now);
+      const a = await agents.start({
+        hostId: host.id,
+        cli: "claude",
+        args: [],
+        projectId: null,
+        folder: null,
+        executable: null,
+      });
+      agents.report(a, { activity: "working" });
+      await show(app);
+      const text = () => region().getByRole("listitem").element().textContent ?? "";
+      await expect.poll(text).toContain("web, now");
+      expect(text()).not.toContain("\u00b7");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the load error instead of No agent sessions", async () => {
+    const { app } = await setup();
+    const store = new AgentsStore(new RejectingAgents());
+    store.start();
+    await render(
+      <div style={{ width: 280, height: 640 }}>
+        <AgentsRegion store={store} shell={app} />
+      </div>,
+    );
+    await expect.element(region().getByText("Could not load agent sessions: boom")).toBeVisible();
+    expect(region().getByText("No agent sessions").elements()).toHaveLength(0);
+  });
+
+  it("says nothing about sessions before the first event arrives", async () => {
+    const { app } = await setup();
+    const store = new AgentsStore(new PendingAgents());
+    store.start();
+    await render(
+      <div style={{ width: 280, height: 640 }}>
+        <AgentsRegion store={store} shell={app} />
+      </div>,
+    );
+    expect(region().getByText("No agent sessions").elements()).toHaveLength(0);
+  });
+
+  it("gives each status its own icon shape and colour", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const a = await agents.start({
+      hostId: null,
+      cli: "claude-code",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    const b = await agents.start({
+      hostId: null,
+      cli: "claude-code",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    const c = await agents.start({
+      hostId: null,
+      cli: "claude-code",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    agents.report(a, { activity: "working" });
+    agents.report(b, { activity: "needsInput", inputKind: "permission" });
+    agents.report(c, { activity: "idle", result: "failed" });
+    await show(app);
+    const shapes = ["Working", "Needs input: permission", "Failed"].map(
+      (name) => svgOf(name)?.outerHTML,
+    );
+    expect(new Set(shapes).size).toBe(3);
+    expect(svgOf("Needs input: permission")?.getAttribute("class")).toContain(
+      "text-status-attention",
+    );
+    expect(svgOf("Failed")?.getAttribute("class")).toContain("text-danger");
+    expect(svgOf("Working")?.getAttribute("class")).toContain("text-muted");
+  });
+
+  it("shows the session name as the main line and the input kind as text", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const a = await agents.start({
+      hostId: null,
+      cli: "claude-code",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    agents.report(a, { activity: "needsInput", inputKind: "permission" });
+    await show(app);
+    const row = region().getByRole("listitem").element();
+    // The session name (the runtime id, with no inventory name) is the main line.
+    expect(row.querySelector(".font-medium")?.textContent).toBe("$1");
+    // The input kind is visible text on the row (9.2-R6).
+    expect(row.textContent).toContain("permission");
+    // The CLI's readable name is the mark's accessible name.
+    expect(region().getByRole("img", { name: "Claude Code" }).elements()).toHaveLength(1);
+  });
+
+  it("labels each group by its heading and shows the row count", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    const request = {
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    };
+    const keys = await Promise.all([agents.start(request), agents.start(request)]);
+    for (const key of keys) agents.report(key, { activity: "working" });
+    await show(app);
+    expect(region().getByRole("region", { name: "In progress (2)" }).elements()).toHaveLength(1);
+  });
+
+  it("collapses to just the heading and hides the divider", async () => {
+    const { app } = await setup();
+    app.setSidebar({ form: "tree", width: 300 });
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    const toggle = page.getByRole("button", { name: "Agents" });
+    expect(toggle.element().getAttribute("aria-expanded")).toBe("true");
+    expect(page.getByRole("separator", { name: "Resize Agents" }).elements()).toHaveLength(1);
+    await userEvent.click(toggle);
+    expect(toggle.element().getAttribute("aria-expanded")).toBe("false");
+    expect(page.getByRole("separator", { name: "Resize Agents" }).elements()).toHaveLength(0);
+    // The heading is still shown, collapsed.
+    await expect.element(region().getByRole("heading")).toBeVisible();
+  });
+
+  it("puts the bottom bar after the Agents region, in the document and on screen", async () => {
+    const { app } = await setup();
+    app.setSidebar({ form: "tree", width: 300 });
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    // Expanded: the bar follows the region in the document and sits below it.
+    expect(follows(region().element(), bottomBar())).toBe(true);
+    expect(bottomBar().getBoundingClientRect().top).toBeGreaterThan(
+      region().element().getBoundingClientRect().top,
+    );
+    // Collapsed: still after the heading-only region.
+    await userEvent.click(page.getByRole("button", { name: "Agents" }));
+    expect(follows(region().element(), bottomBar())).toBe(true);
+    expect(bottomBar().getBoundingClientRect().top).toBeGreaterThan(
+      region().element().getBoundingClientRect().top,
+    );
+  });
+
+  it("keeps the bottom bar inside the Hosts landmark", async () => {
+    const { app } = await setup();
+    app.setSidebar({ form: "tree", width: 300 });
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    const hosts = page.getByRole("complementary", { name: "Hosts" });
+    expect(hosts.getByRole("button", { name: "Add host" }).elements()).toHaveLength(1);
+    expect(hosts.getByRole("button", { name: "More sidebar actions" }).elements()).toHaveLength(1);
+  });
+
+  it("dragging the divider sets the share from the area above the bar and stays within 20 and 75", async () => {
+    const { app } = await setup();
+    app.setSidebar({ form: "tree", width: 300 });
+    await render(
+      <div style={{ width: 1400, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    const divider = page.getByRole("separator", { name: "Resize Agents" }).element();
+    // A synthetic pointer is not an active one, so capture never registers; the
+    // shim lets the divider's real drag math run for the test.
+    divider.setPointerCapture = () => {};
+    divider.hasPointerCapture = () => true;
+    divider.releasePointerCapture = () => {};
+    // The area above the bar is the divider's flex container.
+    const box = divider.parentElement!.getBoundingClientRect();
+    const pointer = (type: string, fraction: number) =>
+      divider.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: "mouse",
+          button: 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          clientX: box.left + 10,
+          clientY: box.top + box.height * fraction,
+        }),
+      );
+    // Drag to 30% from the top of the area: the share below the divider is 70.
+    pointer("pointerdown", 0.5);
+    pointer("pointermove", 0.3);
+    await vi.waitFor(() => expect(divider.getAttribute("aria-valuenow")).toBe("70"));
+    // Drag near the bottom: the share clamps to the narrowest, 20.
+    pointer("pointermove", 0.9);
+    await vi.waitFor(() => expect(divider.getAttribute("aria-valuenow")).toBe("20"));
+    pointer("pointerup", 0.9);
+  });
+});

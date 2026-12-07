@@ -187,7 +187,7 @@ export function Frame({
   if (mode === "wide" && inspectorSheet) setInspectorSheet(false);
   const inspectorDocked = mode === "wide" && inspectorOpen && inspector !== undefined;
   // A drag shows its sidebar live and saves it once, on release.
-  const [drag, setDrag] = useState<SidebarLayout | undefined>();
+  const [drag, setDrag] = useState<SidebarLayout>();
   // A narrow window takes the edge away mid-drag, with no release to end
   // it: the drag is dropped, so the saved layout shows again.
   if (mode === "narrow" && drag) setDrag(undefined);
@@ -393,7 +393,7 @@ function SidebarEdge({
   shown: number;
   max: number;
   body: React.RefObject<HTMLDivElement | null>;
-  onDrag: (layout: SidebarLayout | undefined) => void;
+  onDrag: (layout?: SidebarLayout) => void;
   onCommit: (layout: SidebarLayout) => void;
 }) {
   const dragging = useRef<{ pointer: number; layout: SidebarLayout; keep: number } | undefined>(

@@ -17,6 +17,7 @@ import { Dialog } from "@/design/Dialog.tsx";
 import { IconButton } from "@/design/Button.tsx";
 import { Close, Search, Settings } from "@/design/icons.tsx";
 import { composing } from "@/design/focus.ts";
+import { useOpenRow, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
 
 import { useKeymap } from "./use-keymap.ts";
@@ -32,26 +33,37 @@ const noSubscribe = () => () => {};
 export function Palette({ shell }: { shell: AppShell }) {
   const { paletteOpen, paletteScope } = useSyncExternalStore(shell.subscribe, shell.getState);
   const [recent, setRecent] = useState<string[]>([]);
-  return paletteOpen ? (
-    <PaletteDialog
-      key={paletteScope}
-      shell={shell}
-      scope={paletteScope}
-      recent={recent}
-      noteRecent={(id) =>
-        setRecent((previous) => [id, ...previous.filter((item) => item !== id)].slice(0, 5))
-      }
-    />
-  ) : null;
+  const { open, dialog } = useOpenRow(shell, () => shell.setPaletteOpen(false));
+  return (
+    <>
+      {paletteOpen && (
+        <PaletteDialog
+          key={paletteScope}
+          shell={shell}
+          openAgent={(target) => {
+            void open(target);
+          }}
+          scope={paletteScope}
+          recent={recent}
+          noteRecent={(id) =>
+            setRecent((previous) => [id, ...previous.filter((item) => item !== id)].slice(0, 5))
+          }
+        />
+      )}
+      {dialog}
+    </>
+  );
 }
 
 function PaletteDialog({
   shell,
+  openAgent,
   scope,
   recent,
   noteRecent,
 }: {
   shell: AppShell;
+  openAgent: (target: OpenRow) => void;
   scope: PaletteScope;
   recent: readonly string[];
   noteRecent: (id: string) => void;
@@ -72,6 +84,12 @@ function PaletteDialog({
 
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
+  useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
+    shell.agentSessions?.getSnapshot(),
+  );
+  useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
+    shell.inventory?.getSnapshot(),
+  );
   const keymap = useKeymap(shell);
   const projectStatus =
     projects.status === "loading"
@@ -89,6 +107,7 @@ function PaletteDialog({
     projects.projects,
     names,
     snippets?.snippets ?? [],
+    openAgent,
   );
   const groups = groupCommands(commands, query, scoped ? [] : recent).map(
     ({ group, rows }, index) => ({

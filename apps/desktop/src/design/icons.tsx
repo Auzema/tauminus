@@ -11,6 +11,7 @@ import {
   AppleLogo as PhAppleLogo,
   AppWindow as PhAppWindow,
   ArrowCounterClockwise as PhArrowCounterClockwise,
+  ArrowClockwise as PhArrowClockwise,
   ArrowLeft as PhArrowLeft,
   ArrowUp as PhArrowUp,
   ArrowsIn as PhArrowsIn,
@@ -47,21 +48,28 @@ import {
   LinuxLogo as PhLinuxLogo,
   MagnifyingGlass as PhMagnifyingGlass,
   Minus as PhMinus,
+  MinusCircle as PhMinusCircle,
+  Pause as PhPause,
   Pencil as PhPencil,
   Plug as PhPlug,
   Plus as PhPlus,
   Power as PhPower,
+  Prohibit as PhProhibit,
   Robot as PhRobot,
+  SealQuestion as PhSealQuestion,
   ShareNetwork as PhShareNetwork,
   SidebarSimple as PhSidebarSimple,
+  Spinner as PhSpinner,
   Stack as PhStack,
   Terminal as PhTerminal,
   Trash as PhTrash,
+  UserCircleDashed as PhUserCircleDashed,
   Warning as PhWarning,
   WarningCircle as PhWarningCircle,
   WifiSlash as PhWifiSlash,
   WindowsLogo as PhWindowsLogo,
   X as PhX,
+  XCircle as PhXCircle,
   type Icon as PhosphorIcon,
   type IconProps,
 } from "@phosphor-icons/react";
@@ -101,6 +109,15 @@ export const SplitPane = adapt(PhColumns);
 /** Activity marks: each has its own shape, so none is told apart by color alone. */
 export const Dot = adapt(PhCircle);
 export const AsksInput = adapt(PhChatCircleDots);
+/** Agent status marks: one distinct shape per status word (9.2-R5). */
+export const Failed = adapt(PhXCircle);
+export const Interrupted = adapt(PhPause);
+export const Starting = adapt(PhArrowClockwise);
+export const Working = adapt(PhSpinner);
+export const Cancelled = adapt(PhProhibit);
+export const NoResult = adapt(PhMinusCircle);
+export const Unconfirmed = adapt(PhSealQuestion);
+export const Unknown = adapt(PhUserCircleDashed);
 export const Search = adapt(PhMagnifyingGlass);
 export const Settings = adapt(PhGearSix);
 export const Power = adapt(PhPower);

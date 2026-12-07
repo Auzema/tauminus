@@ -46,6 +46,7 @@ pub struct HelperState {
     /// a stdout-only channel (the journal stream).
     pub execs: Vec<String>,
     pub journals: Vec<String>,
+    replies: Vec<(String, String)>,
     /// The journal streams the host will give, one per open, in order.
     feeds: VecDeque<mpsc::Receiver<TerminalEvent>>,
     /// How many journal streams were asked to end.
@@ -223,6 +224,13 @@ impl HelperHost {
         read(&self.state())
     }
 
+    /// Answers an exec command containing the given fragment.
+    pub fn reply_to(&self, fragment: &str, stdout: &str) {
+        self.state()
+            .replies
+            .push((fragment.to_owned(), stdout.to_owned()));
+    }
+
     /// The connection drops.
     pub fn drop_link(&self) {
         self.state().open = false;
@@ -310,6 +318,7 @@ pub async fn helper_hosts(id: &str) -> HelperHosts {
             version_unreported: false,
             execs: Vec::new(),
             journals: Vec::new(),
+            replies: Vec::new(),
             feeds: VecDeque::new(),
             terminated: 0,
             env_reads: 0,
@@ -376,11 +385,17 @@ impl ControlChannel for Channel {
         }
         let asks_version = command.contains("version") && command.contains(HELPER_FILE);
         let unreported = asks_version && state.version_unreported;
-        let (out, code) = if command.contains("XDG_STATE_HOME") {
+        let (out, code) = if let Some((_, reply)) = state
+            .replies
+            .iter()
+            .find(|(fragment, _)| command.contains(fragment))
+        {
+            (reply.clone(), 0)
+        } else if command.contains("XDG_STATE_HOME") {
             // The state paths of the login: home, no runtime or config or state
             // folder of its own, then the uid.
             (format!("{}\0\0\0\0{}\n", state.home, state.uid), 0)
-        } else if command.contains("version") && command.contains(HELPER_FILE) {
+        } else if asks_version {
             (state.version_says.clone(), state.version_code)
         } else {
             (String::new(), 127)

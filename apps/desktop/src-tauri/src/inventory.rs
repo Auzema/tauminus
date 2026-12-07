@@ -8,7 +8,8 @@
 //! `inventory_sessions_get` reads the same view without asking the host.
 //! (`inventory_get` is the preflight inventory of shells and tools.)
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use specta::Type;
@@ -20,7 +21,7 @@ use tauminus_app::preflight::Reason as LeaseReason;
 use tauminus_domain::{
     HostId, HostRef, Placement, ProjectId, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey,
 };
-use tauri::State;
+use tauri::{Manager as _, State};
 
 use crate::ipc::{CommandError, ErrorCode};
 
@@ -28,6 +29,7 @@ pub(crate) struct InventoryState {
     pub(crate) inventory: Option<Arc<Inventory>>,
     pub(crate) assignments: Option<Arc<SessionAssignments>>,
     pub(crate) access: Option<Arc<tauminus_app::SshHosts>>,
+    pub(crate) discoveries: Mutex<HashMap<HostRef, tokio::task::JoinHandle<()>>>,
 }
 
 impl InventoryState {
@@ -414,7 +416,8 @@ pub(crate) async fn inventory_herdr_spaces(
 
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn inventory_scan(
+pub(crate) async fn inventory_scan<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     state: State<'_, InventoryState>,
     host_id: String,
 ) -> Result<SessionInventoryView, CommandError> {
@@ -425,7 +428,7 @@ pub(crate) async fn inventory_scan(
     let flight = inventory.begin(&host).map_err(error)?;
     let outcome = match access.preflight_lease(&host).await {
         Ok(lease) => {
-            flight
+            let mut outcome = flight
                 .scan(
                     ScanLease {
                         exec: &lease,
@@ -436,6 +439,46 @@ pub(crate) async fn inventory_scan(
                     now(),
                 )
                 .await
+                .map_err(error)?;
+            // Inventory is already saved. Marker probes must not hold the scan reply open.
+            let candidates = std::mem::take(&mut outcome.agent_candidates);
+            let mut tasks = state
+                .discoveries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            tasks.retain(|_, task| !task.is_finished());
+            if let Some(previous) = tasks.remove(&host) {
+                previous.abort();
+            }
+            if !candidates.is_empty() {
+                let access = Arc::clone(access);
+                tasks.insert(
+                    host.clone(),
+                    tokio::spawn(async move {
+                        let agents = app.state::<crate::agents::AgentsState>();
+                        let hosts = app.state::<crate::hosts::Hosts>();
+                        let links = app.state::<Arc<crate::host_links::SavedLinks>>();
+                        for candidate in candidates {
+                            if let Some((marker, panes, cli)) =
+                                access.scanned_agent(&lease, &candidate).await
+                            {
+                                agents
+                                    .restore(
+                                        &hosts,
+                                        &links,
+                                        &candidate.key,
+                                        Some(&marker),
+                                        &panes,
+                                        cli,
+                                        candidate.created_seconds,
+                                    )
+                                    .await;
+                            }
+                        }
+                    }),
+                );
+            }
+            Ok(outcome)
         }
         Err(failure) => {
             // The binding of the login this very attempt resolved; none when it did not.

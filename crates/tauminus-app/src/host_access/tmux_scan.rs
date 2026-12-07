@@ -478,7 +478,7 @@ impl SshHosts {
         shell: Option<&(String, Vec<String>)>,
         sent: &Arc<AtomicBool>,
         admission: Option<&AdmissionFence>,
-    ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>), TmuxError> {
+    ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>, u32), TmuxError> {
         check_create_request(token, folder)?;
         if let Some(launch) = launch {
             check_launch(launch)?;
@@ -508,8 +508,15 @@ impl SshHosts {
                 command.to_owned(),
             ]);
         }
-        let command =
-            created_tmux_command(args.iter().map(String::as_str)).map_err(|e| exec_failure(&e))?;
+        let command = tmux_command(
+            if launch.is_some() {
+                Wire::AgentStarting
+            } else {
+                Wire::Starting
+            },
+            args.iter().map(String::as_str),
+        )
+        .map_err(|e| exec_failure(&e))?;
         let output = self
             .exec_tmux_acting(host, connection, &command, sent, admission)
             .await?;
@@ -517,6 +524,11 @@ impl SshHosts {
         if output.truncated {
             return Err(unreadable());
         }
+        let (text, host_ms) = if launch.is_some() {
+            agent_create_stamp(text)
+        } else {
+            (text, 0)
+        };
         let made = if launch.is_some() {
             read_created_with_pane(name, output.code, text)
                 .map(|(instance, id, created, pane)| (instance, id, created, Some(pane)))
@@ -531,6 +543,11 @@ impl SshHosts {
                     created_seconds,
                 },
                 pane,
+                if host_ms / 1000 == created_seconds {
+                    u32::try_from(host_ms % 1000).unwrap_or(0)
+                } else {
+                    0
+                },
             )),
             Err(CreateError::Duplicate) => Err(TmuxError::NameTaken(name.as_str().to_owned())),
             Err(CreateError::Refused) => {
@@ -603,6 +620,36 @@ impl SshHosts {
             output.code,
             std::str::from_utf8(&output.stdout).unwrap_or("\u{fffd}"),
         )
+    }
+
+    /// Rechecks the marked inventory entry on the very connection that listed it.
+    /// A changed identity or an unreadable marker leaves the inventory usable.
+    pub async fn scanned_agent(
+        &self,
+        lease: &super::PreflightLease,
+        identity: &TmuxSessionIdentity,
+    ) -> Option<(LaunchToken, Vec<crate::PaneLaunch>, Option<AgentCli>)> {
+        let HostRef::Saved(host) = &lease.host else {
+            return None;
+        };
+        if lease.host != identity.key.host {
+            return None;
+        }
+        let marks = self
+            .agent_marks(host, &lease.connection, identity)
+            .await
+            .ok()?;
+        let marker = marks.token()?;
+        if crate::preflight::HostBindings::current(self, &lease.host)
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(&lease.binding)
+        {
+            return None;
+        }
+        Some((marker, marks.bound_panes(&identity.key), marks.session_cli))
     }
 
     /// Runs `action` on the session in one tmux invocation that carries the
@@ -922,7 +969,7 @@ impl SshHosts {
         start: &AgentTmuxStart,
         sent: &Arc<AtomicBool>,
         fence: &AdmissionFence,
-    ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>), TmuxError> {
+    ) -> Result<AgentTmuxCreated, TmuxError> {
         check_create_request(start.session.as_str(), start.folder.as_deref())?;
         // The words are checked before the host is asked anything. The tmux
         // path then comes from the host, and is checked with them again
@@ -952,9 +999,7 @@ impl SshHosts {
                 Some(fence),
             )
             .await;
-        // `named`: the pane and process the reply that made the session gave.
-        // A session found by its token has none, and its pane is read.
-        let (identity, named) = match created {
+        let (identity, named, created_millis) = match created {
             Ok(made) => made,
             // Nothing was sent before the request reached the channel, so
             // there is nothing to look for: a refusal or a failed version
@@ -965,6 +1010,7 @@ impl SshHosts {
             ) if sent.load(std::sync::atomic::Ordering::SeqCst) => (
                 self.settle_start(host, connection, start, error).await?,
                 None,
+                0,
             ),
             Err(other) => return Err(other),
         };
@@ -980,7 +1026,12 @@ impl SshHosts {
         // session is still there.
         self.confirm_launch_pane(host, connection, &identity, launch.agent, pane)
             .await?;
-        Ok((identity, pane))
+        Ok(AgentTmuxCreated {
+            key: identity.key,
+            witness: identity.created_seconds,
+            created_millis,
+            pane,
+        })
     }
 
     /// Reads the session's panes once, in one invocation that runs only where
@@ -1295,7 +1346,7 @@ impl SshHosts {
         &self,
         link: &AgentLink,
         start: &AgentTmuxStart,
-    ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>), TmuxError> {
+    ) -> Result<AgentTmuxCreated, TmuxError> {
         // The decision whether the host takes an agent is made here, for this
         // start, before the host is touched. The fence it returns is what
         // queues the create: the check that the saved hosts have not changed
@@ -1649,12 +1700,7 @@ impl AgentTmux for SshHosts {
     ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>> {
         Box::pin(async move {
             let link = self.launch_lease(host, expected).await?;
-            let (made, pane) = self.start_on(&link, start).await.map_err(agent_error)?;
-            Ok(AgentTmuxCreated {
-                key: made.key,
-                witness: made.created_seconds,
-                pane,
-            })
+            self.start_on(&link, start).await.map_err(agent_error)
         })
     }
 
@@ -1722,6 +1768,7 @@ impl AgentTmux for SshHosts {
             Ok(found.map(|(identity, pane)| AgentTmuxCreated {
                 key: identity.key,
                 witness: identity.created_seconds,
+                created_millis: 0,
                 pane,
             }))
         })
@@ -2037,6 +2084,23 @@ pub(crate) struct AgentMarks {
 }
 
 impl AgentMarks {
+    pub(crate) fn token(&self) -> Option<LaunchToken> {
+        LaunchToken::parse(self.session_key.as_deref()?).ok()
+    }
+
+    pub(crate) fn bound_panes(&self, server: &SessionKey) -> Vec<crate::PaneLaunch> {
+        self.launches
+            .iter()
+            .filter_map(|(token, pane)| {
+                Some(crate::PaneLaunch {
+                    server: server.clone(),
+                    agent: LaunchToken::parse(token).ok()?,
+                    pane: *pane,
+                })
+            })
+            .collect()
+    }
+
     /// The session is an agent's when its marker is there or any pane's tag
     /// is. A pane that carries a tag is refused a password wherever it sits,
     /// and one terminal (tmux's own client) shows every pane of the session, so
@@ -2344,6 +2408,8 @@ pub(super) enum Wire {
     /// `-L default`: creates the socket directory, for the one command that
     /// may start a server.
     Starting,
+    /// Observe the create on the host before its SSH reply travels to the desktop.
+    AgentStarting,
     /// A client that draws on the channel's PTY: the user's locale stays.
     Client,
 }
@@ -2464,6 +2530,7 @@ awk '/^#status [0-9]+$/ {{ done=1; status=$2; exit }} NF {{ print }} END {{ exit
             r#"uid=$(id -u) || exit 125; {GUARD} T=$(tty) || exit 125; n=$#; while [ $n -gt 0 ]; do a=$1; shift; case $a in *@TTY@*) a=${{a%%@TTY@*}}$T${{a#*@TTY@}};; esac; set -- "$@" "$a"; n=$((n-1)); done; exec tmux -S "$d/default" "$@" 2>&1"#
         ),
         Wire::Starting => r#"exec tmux -L default "$@" 2>&1"#.to_owned(),
+        Wire::AgentStarting => r#"tmux -L default "$@" 2>&1 || exit $?; stamp=$(date +%s%3N 2>/dev/null) || stamp=; printf 'T %s\n' "$stamp""#.to_owned(),
     };
     let mut words = vec!["sh".to_owned(), "-c".to_owned(), script, "sh".to_owned()];
     words.extend(args.into_iter().map(str::to_owned));
@@ -2492,6 +2559,19 @@ fn default_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<S
     tmux_command(Wire::Listing, args)
 }
 
+/// Hosts without fractional `date` support retain the tmux creation second and sequence.
+fn agent_create_stamp(reply: &str) -> (&str, u64) {
+    let Some((line, stamp)) = reply.rsplit_once("\nT ") else {
+        return (reply, 0);
+    };
+    let millis = stamp
+        .strip_suffix('\n')
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    (&reply[..=line.len()], millis)
+}
+
+#[cfg(test)]
 fn created_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<String, ExecError> {
     tmux_command(Wire::Starting, args)
 }
@@ -2743,6 +2823,36 @@ fn invalid_listing() -> ExecError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_creation_is_timed_on_the_host_before_the_reply_travels() {
+        let reply = "P 14 2 $5 1700000000 %7 40\n";
+        assert_eq!(
+            agent_create_stamp(&format!("{reply}T 1700000000100\n")),
+            (reply, 1_700_000_000_100)
+        );
+        assert_eq!(
+            agent_create_stamp(&format!("{reply}T 1700000000%3N\n")),
+            (reply, 0)
+        );
+        assert_eq!(agent_create_stamp(reply), (reply, 0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_create_carries_the_hosts_clock_across_a_delayed_reply() {
+        let request = tmux_request(Wire::AgentStarting, ["new-session"]);
+        let script = &request.argv[2];
+        let reply = tokio::process::Command::new("sh")
+            .args(["-c", &format!(
+                "tmux() {{ printf 'P 14 2 $5 1700000000 %s 40\\n' '%7'; }}; date() {{ echo 1700000000100; }}; {script}"
+            )])
+            .output().await.unwrap();
+        assert!(reply.status.success());
+        // The desktop can receive this at .900. A plain agent opened at .500 is newer.
+        let (_, millis) = agent_create_stamp(std::str::from_utf8(&reply.stdout).unwrap());
+        assert_eq!(millis, 1_700_000_000_100);
+    }
 
     fn reply(text: &str, code: Option<i32>) -> ExecOutput {
         ExecOutput {

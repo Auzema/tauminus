@@ -91,13 +91,14 @@
 //!
 //! Records are in maps keyed by session key, launch key and stream id, so
 //! each update, gate check and attach is O(1) besides the key's own size.
-//! A lost link is O(R) over the records. The list streams as changes: a
+//! Inserting or removing a witnessed tmux start is O(log k) for k sessions
+//! created on its server in that second. A lost link is O(R) over the records. The list streams as changes: a
 //! subscriber gets every row once, then one change per update.
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::BuildHasher as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -108,7 +109,7 @@ use tauminus_domain::agent_status::{
     AgentState, Evidence, ExitCause, HostTime, ProcessReport, Source, Stamp,
 };
 use tauminus_domain::{
-    AgentRef, HostId, HostRef, LaunchPane, ProjectId, SessionId, SessionKey, TerminalSize,
+    AgentRef, HostId, HostRef, LaunchPane, PaneId, ProjectId, SessionId, SessionKey, TerminalSize,
 };
 use thiserror::Error;
 use tokio::sync::{broadcast, watch};
@@ -268,9 +269,21 @@ pub struct AgentRow {
     pub attached: Option<SessionId>,
     /// The result is Completed or Failed and this device has not shown it.
     pub unseen: bool,
+    /// Changes on the first status confirmation after a cancel request on this device.
+    pub cancel_report: u32,
     /// Stored beside the record to resume it, never its identity (1-R15).
     pub conversation: Option<AgentRef>,
     pub tracking: Tracking,
+    /// The tmux pane the agent runs in, when it is known: the pane to focus
+    /// among the panes of the session's tab.
+    pub pane: Option<PaneId>,
+    /// The session's creation as an order: the creation time over its place
+    /// within that second, so the list sorts by it as the oldest start,
+    /// whatever order a snapshot of the rows comes in. A session Tauminus
+    /// starts takes it when its record is made; one a restart finds takes
+    /// the creation the host reports for it, not the moment it was found.
+    /// Never changed for a record.
+    pub order: String,
 }
 
 /// A change to the list.
@@ -523,11 +536,72 @@ struct Record {
     state: AgentState,
     attached: Option<SessionId>,
     seen_serial: u64,
+    report_after_cancel: bool,
+    cancel_report: u32,
+    /// The creation second the host's runtime reported for the session, `0`
+    /// when it is not known (a plain agent, or a start that could not ask):
+    /// what the record's order is timed by.
+    witness: u64,
+    created_millis: u32,
+    /// The record's place in the creation order (see `order_of`), set once
+    /// when it is inserted and never changed: what the list sorts by as
+    /// the oldest start.
+    order: String,
     /// The highest restart of the journal that a line applied to this row was
     /// decoded after, or that was applied to it: the row is past every restart up to
     /// it, and a delivery of one of those marks nothing.
     applied_restart: u64,
     conversation: Option<AgentRef>,
+}
+
+impl Record {
+    /// Publish one fresh confirmation to the requester even when it repeats the
+    /// current status. Ordinary repeated reports stay off the list stream.
+    fn accept_evidence(&mut self, state: AgentState) -> bool {
+        let confirmed = self.report_after_cancel
+            && state.confirmation_revision() != self.state.confirmation_revision();
+        if confirmed {
+            self.report_after_cancel = false;
+            self.cancel_report = self.cancel_report.wrapping_add(1);
+        }
+        // The list shows relative time. At most one repeated-status update per host second.
+        let changed = confirmed
+            || state.confirmed_at().0 / 1000 != self.state.confirmed_at().0 / 1000
+            || state.shows_differently(&self.state);
+        self.state = state;
+        changed
+    }
+}
+
+/// Compare creation time first, including the observed milliseconds of a live
+/// launch. A rediscovered tmux session has only its creation second. Equal
+/// timestamps have no known order across servers. Group those ties by
+/// source before comparing a server's own sequence, or the local ordinal.
+fn order_of(key: &SessionKey, witness: u64, millis: u32, at: HostTime, made: u64) -> String {
+    if witness != 0 {
+        if let Some(number) = tmux_session_number(key) {
+            let host = match &key.host {
+                HostRef::Local => "",
+                HostRef::Saved(id) => id.as_str(),
+            };
+            return format!(
+                "{witness:016x}{millis:03x}t{host}/{}/{number:016x}",
+                key.instance.as_str()
+            );
+        }
+        return format!("{witness:016x}{millis:03x}l{made:016x}");
+    }
+    format!("{:016x}{:03x}l{made:016x}", at.0 / 1000, at.0 % 1000)
+}
+
+/// The number of a tmux session id (`$12`): the order the tmux server gave
+/// the session, which rises with its creation. None for any other runtime's
+/// id, or an id that is not a number after its `$`.
+fn tmux_session_number(key: &SessionKey) -> Option<u64> {
+    (key.kind() == tauminus_domain::RuntimeKind::Tmux)
+        .then(|| key.runtime_id.as_str().strip_prefix('$'))
+        .flatten()
+        .and_then(|digits| digits.parse().ok())
 }
 
 /// One journal item kept for a launch with no record, in the order it came.
@@ -602,6 +676,8 @@ struct Book {
     /// made after it takes the baseline of the numbers (see `release_held`).
     restarted: HashSet<HostRef>,
     records: HashMap<SessionKey, Record>,
+    /// Within one server and second, session numbers bound the local time of a new row.
+    tmux_starts: HashMap<(HostRef, tauminus_domain::RuntimeInstance, u64), BTreeMap<u64, u32>>,
     by_agent: HashMap<LaunchToken, SessionKey>,
     by_stream: HashMap<SessionId, SessionKey>,
     prompt_tickets: HashMap<SessionId, PromptTicket>,
@@ -616,6 +692,10 @@ struct Book {
     /// between a session being made and its row being made cannot leave the
     /// row fresh.
     lost: HashSet<HostRef>,
+    /// How many records were made: its number stands in for a session's place
+    /// in the order when the session has no tmux session number to take it
+    /// from (see `order_of`). Never decreases, also when records go.
+    made: u64,
     /// Streams attached, and attaches under way.
     attached: usize,
     reserved: usize,
@@ -763,8 +843,11 @@ impl Book {
             state: record.state,
             attached: record.attached,
             unseen: record.state.is_unseen(record.seen_serial),
+            cancel_report: record.cancel_report,
             conversation: record.conversation.clone(),
             tracking: self.tracking_of(key, record),
+            pane: record.pane.map(|pane| pane.id),
+            order: record.order.clone(),
         }
     }
 
@@ -891,6 +974,11 @@ impl AgentSessions {
                 state: AgentState::launched(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                report_after_cancel: false,
+                cancel_report: 0,
+                witness: started.witness,
+                created_millis: started.created_millis,
+                order: String::new(),
                 applied_restart: 0,
                 conversation: started.conversation,
             },
@@ -923,6 +1011,11 @@ impl AgentSessions {
                             state: AgentState::launched(HostTime::default()),
                             attached: None,
                             seen_serial: 0,
+                            report_after_cancel: false,
+                            cancel_report: 0,
+                            witness: found.started.witness,
+                            created_millis: 0,
+                            order: String::new(),
                             applied_restart: 0,
                             conversation: found.started.conversation,
                         },
@@ -992,6 +1085,11 @@ impl AgentSessions {
                 state: AgentState::launched(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                report_after_cancel: false,
+                cancel_report: 0,
+                witness: started.witness,
+                created_millis: started.created_millis,
+                order: String::new(),
                 applied_restart: 0,
                 conversation: started.conversation.or(start.resume),
             },
@@ -1023,6 +1121,11 @@ impl AgentSessions {
                 state: AgentState::discovered(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                report_after_cancel: false,
+                cancel_report: 0,
+                witness: 0,
+                created_millis: 0,
+                order: String::new(),
                 applied_restart: 0,
                 conversation: None,
             },
@@ -1049,6 +1152,7 @@ impl AgentSessions {
         agent: LaunchToken,
         pane: LaunchPane,
         cli: Option<AgentCli>,
+        witness: u64,
     ) -> Result<(), AgentError> {
         self.insert_with(
             key,
@@ -1061,6 +1165,11 @@ impl AgentSessions {
                 state: AgentState::discovered(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                report_after_cancel: false,
+                cancel_report: 0,
+                witness,
+                created_millis: 0,
+                order: String::new(),
                 applied_restart: 0,
                 conversation: None,
             },
@@ -1198,6 +1307,24 @@ impl AgentSessions {
         if let Some(agent) = &record.agent {
             book.by_agent.insert(agent.clone(), key.clone());
         }
+        // The one place a record is made: it takes its creation order, once.
+        // The paths above that fill a record that is there keep its number.
+        book.made += 1;
+        if record.witness != 0
+            && let Some(number) = tmux_session_number(&key)
+        {
+            // Replies may cross in flight, and a scan has no fractional timestamp.
+            // The server's session numbers bound either observation.
+            let starts = book
+                .tmux_starts
+                .entry((key.host.clone(), key.instance.clone(), record.witness))
+                .or_default();
+            let lower = starts.range(..number).next_back().map_or(0, |(_, &ms)| ms);
+            let upper = starts.range(number..).next().map_or(999, |(_, &ms)| ms);
+            record.created_millis = record.created_millis.clamp(lower, upper);
+            starts.insert(number, record.created_millis);
+        }
+        record.order = order_of(&key, record.witness, record.created_millis, at, book.made);
         book.records.insert(key.clone(), record);
         // The lines a hook wrote before this record was made, in order, in
         // the same step as the insert.
@@ -1213,6 +1340,17 @@ impl AgentSessions {
     pub fn remove(&self, key: &SessionKey) -> Result<(), AgentError> {
         let mut book = self.book();
         let record = book.records.remove(key).ok_or(AgentError::NotFound)?;
+        if record.witness != 0
+            && let Some(number) = tmux_session_number(key)
+        {
+            let scope = (key.host.clone(), key.instance.clone(), record.witness);
+            if let Some(starts) = book.tmux_starts.get_mut(&scope) {
+                starts.remove(&number);
+                if starts.is_empty() {
+                    book.tmux_starts.remove(&scope);
+                }
+            }
+        }
         if let Some(agent) = &record.agent {
             book.by_agent.remove(agent);
         }
@@ -1348,8 +1486,7 @@ impl AgentSessions {
                     if lost {
                         state = state.mark_stale();
                     }
-                    changed = state.shows_differently(&record.state);
-                    record.state = state;
+                    changed = record.accept_evidence(state);
                 }
                 if changed {
                     self.publish(&book, &key);
@@ -1460,9 +1597,7 @@ impl AgentSessions {
         if lost {
             state = state.mark_stale();
         }
-        let changed = state.shows_differently(&record.state);
-        record.state = state;
-        if changed {
+        if record.accept_evidence(state) {
             self.publish(&book, &key);
         }
     }
@@ -1625,8 +1760,7 @@ impl AgentSessions {
         let mut changed = false;
         if let Some(record) = book.records.get_mut(key) {
             let state = record.state.apply(Evidence::Process(stamp, report));
-            changed = state.shows_differently(&record.state);
-            record.state = state;
+            changed = record.accept_evidence(state);
         }
         if changed {
             self.publish(&book, key);
@@ -1844,10 +1978,11 @@ impl AgentSessions {
             return Ok(());
         }
         if let Some(record) = book.records.get_mut(&key) {
-            record.state = match signal {
+            let state = match signal {
                 PaneSignal::Evidence { evidence, .. } => record.state.apply(*evidence),
                 PaneSignal::Gap => record.state.mark_gap(Source::Screen),
             };
+            record.accept_evidence(state);
         }
         self.publish(&book, &key);
         Ok(())
@@ -1963,6 +2098,11 @@ impl AgentSessions {
                 state: AgentState::launched(HostTime::default()),
                 attached: None,
                 seen_serial: 0,
+                report_after_cancel: false,
+                cancel_report: 0,
+                witness: 0,
+                created_millis: 0,
+                order: String::new(),
                 applied_restart: 0,
                 conversation: None,
             },
@@ -2376,8 +2516,9 @@ impl AgentSessions {
     /// [`AgentError::NotFound`] and the runtime's.
     pub async fn cancel(&self, key: &SessionKey) -> Result<(), AgentError> {
         let (cli, mut pane, launch) = {
-            let book = self.book();
-            let record = book.records.get(key).ok_or(AgentError::NotFound)?;
+            let mut book = self.book();
+            let record = book.records.get_mut(key).ok_or(AgentError::NotFound)?;
+            record.report_after_cancel = true;
             (record.cli, record.pane, record.agent.clone())
         };
         // A start that could not say which pane is the agent's left it
@@ -2449,7 +2590,7 @@ impl AgentSessions {
         screens: &dyn ScreenModel,
         control: crate::tmux::ControlId,
         window: tauminus_domain::WindowId,
-        pane: tauminus_domain::PaneId,
+        pane: PaneId,
         size: TerminalSize,
         sink: impl OutputSink,
     ) -> Result<SessionId, crate::tmux::TmuxError> {
