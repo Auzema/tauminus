@@ -396,7 +396,6 @@ describe("AgentsRegion", () => {
     );
     const hosts = page.getByRole("complementary", { name: "Hosts" });
     expect(hosts.getByRole("button", { name: "Add host" }).elements()).toHaveLength(1);
-    expect(hosts.getByRole("button", { name: "Import hosts" }).elements()).toHaveLength(1);
     expect(hosts.getByRole("button", { name: "More sidebar actions" }).elements()).toHaveLength(1);
   });
 

@@ -71,6 +71,11 @@ export class FakeAgents implements AgentsClient {
     return Promise.resolve(this.#add(request, null));
   }
 
+  openPlain(request: AgentStartView): AgentKeyView {
+    this.starts.push(request);
+    return this.#add(request, null, true);
+  }
+
   list(onEvent: (event: AgentListEventView) => void): Promise<() => void> {
     this.#listeners.add(onEvent);
     onEvent({ kind: "rows", rows: [...this.#rows.values()] });
@@ -166,21 +171,32 @@ export class FakeAgents implements AgentsClient {
   restore(key: AgentKeyView, cli: AgentRowView["cli"], pane: number | null = null): void {
     if (this.#rows.has(agentKeyId(key))) throw failure("already_exists", "the key has a row");
     this.#next += 1;
-    const row = this.#fresh(key, cli, null, null, pane);
+    const row = this.#fresh(key, cli, null, null, pane, false);
     this.#rows.set(agentKeyId(key), row);
     this.#emit({ kind: "row", row });
   }
 
-  #add(request: AgentStartView, conversation: string | null): AgentKeyView {
+  #add(request: AgentStartView, conversation: string | null, plain = false): AgentKeyView {
     this.#next += 1;
-    const made =
-      request.hostId && this.#createSession
+    const made = plain
+      ? {
+          key: { hostId: request.hostId, instance: "plain:" + this.#next, runtimeId: "pty" },
+          pane: null,
+        }
+      : request.hostId && this.#createSession
         ? this.#createSession(request.hostId, request.cli, request.folder)
         : {
             key: { hostId: request.hostId, instance: INSTANCE, runtimeId: `$${this.#next}` },
             pane: null,
           };
-    const row = this.#fresh(made.key, request.cli, request.projectId, conversation, made.pane);
+    const row = this.#fresh(
+      made.key,
+      request.cli,
+      request.projectId,
+      conversation,
+      made.pane,
+      plain,
+    );
     this.#rows.set(agentKeyId(made.key), row);
     this.#emit({ kind: "row", row });
     return made.key;
@@ -193,19 +209,20 @@ export class FakeAgents implements AgentsClient {
     projectId: string | null,
     conversation: string | null,
     pane: number | null,
+    plain: boolean,
   ): AgentRowView {
     const hooks = this.#hooks.has(key.hostId);
     return {
       key,
       cli,
       projectId,
-      activity: hooks ? "starting" : "unknown",
+      activity: plain || hooks ? "starting" : "unknown",
       inputKind: null,
       result: null,
       source: null,
       stale: false,
       changedMs: this.now,
-      attached: false,
+      attached: plain,
       unseen: false,
       conversation,
       tracked: hooks ? HOOKS_TRACKED : NOTHING_TRACKED,

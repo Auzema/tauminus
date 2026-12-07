@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { filePagerCommand } from "./file-pager.ts";
-import { agentsClient, type AgentsClient } from "@/ipc/index.ts";
+import { agentsClient, type AgentsClient, type AgentStartView } from "@/ipc/index.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { type Keymap, type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 import type { MenuAnchor } from "@/design/Menu.tsx";
@@ -44,6 +44,7 @@ import {
   type Tab,
   Workspace,
 } from "@/features/workspace/workspace.ts";
+import type { AddHostMode } from "@/features/hosts/add-host.ts";
 import { THIS_COMPUTER } from "@/features/hosts/host-nodes.ts";
 import { indexTree, revealOf } from "@/features/hosts/host-tree.ts";
 import { HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
@@ -202,6 +203,8 @@ interface ShellState {
    * the tree shows until its editor closes. Never saved.
    */
   addingHost: boolean;
+  /** The mode that Add host opens in, as `addHost` asked. Never saved. */
+  addHostMode: AddHostMode;
   /**
    * Bumped when the tree should take the keyboard as it shows, such as
    * after Pin on a rail flyout whose button went away. Never saved.
@@ -553,6 +556,7 @@ export class AppShell {
       frameMode: "wide",
       navSheet: false,
       addingHost: false,
+      addHostMode: "create",
       treeFocus: 0,
       pickedProject: undefined,
       pickedHost: undefined,
@@ -1378,6 +1382,34 @@ export class AppShell {
     if (typeof plain === "string" || plain.kind !== "host") return plain;
     if ((runtime ?? this.#defaultRuntime(host.id)) !== "tmux") return plain;
     return this.#newSessionSpec(host, project);
+  }
+
+  agentRuntime(host: string | null, configured?: string): "plain" | "tmux" {
+    if (host === null) return "plain";
+    return configured === "plain" || configured === "tmux"
+      ? configured
+      : this.#defaultRuntime(host);
+  }
+
+  openPlainAgent(request: AgentStartView, label: string, hostLabel: string): Opened {
+    // Pane splits and retries can copy this spec. Only the first open may start a process.
+    let pending: AgentStartView | undefined = request;
+    return this.#opened(
+      this.workspace.newTab(
+        { host: request.hostId, project: request.projectId ?? HOME_PROJECT, kind: "agent" },
+        {
+          kind: "plain-agent",
+          hostId: request.hostId,
+          hostLabel,
+          label,
+          takeRequest() {
+            const first = pending;
+            pending = undefined;
+            return first;
+          },
+        },
+      ),
+    );
   }
 
   /** The control client of the focused pane, or `pty` when tmux draws it. */
@@ -3548,13 +3580,14 @@ export class AppShell {
 
   /**
    * Add host from where the tree is not shown: the tree shows, in the
-   * sheet of a narrow window, and its editor opens on a new host.
+   * sheet of a narrow window, and its dialog opens in `mode`.
    */
-  addHost(): void {
+  addHost(mode: AddHostMode = "create"): void {
     if (this.#state.addingHost) return;
     this.#set({
       ...this.#state,
       addingHost: true,
+      addHostMode: mode,
       navSheet: this.#state.frameMode === "narrow" || this.#state.navSheet,
     });
   }
@@ -4427,6 +4460,7 @@ function plainSshSpec(host: HostView): Extract<SessionSpec, { kind: "host" }> | 
 
 /** The saved host a pane opened, whatever its protocol. */
 function savedHostId(spec: SessionSpec | undefined): string | undefined {
+  if (spec?.kind === "plain-agent") return spec.hostId ?? undefined;
   return spec?.kind === "host" ||
     spec?.kind === "telnet" ||
     spec?.kind === "mosh" ||
