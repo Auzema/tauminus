@@ -674,26 +674,42 @@ describe("the seen watcher", () => {
   });
 });
 
-describe("two stores over separate clients", () => {
-  it("a seen on one store does not clear the other's row", async () => {
-    const a = new FakeAgents();
-    const b = new FakeAgents();
-    const storeA = new AgentsStore(a);
-    const storeB = new AgentsStore(b);
-    storeA.start();
-    storeB.start();
+/** The row of the session `$7` in a store, if it lists one. */
+function sevenOf(store: AgentsStore) {
+  return store.getSnapshot().rows.find((r) => r.key.runtimeId === "$7");
+}
+
+describe("one remote result on two devices", () => {
+  it("stays unseen on one device when the other marks it seen", async () => {
+    // Each device has its own agent list client and store: two instances,
+    // nothing shared between them but the remote session they both found.
+    const desktop = new FakeAgents();
+    const phone = new FakeAgents();
+    const desktopStore = new AgentsStore(desktop);
+    const phoneStore = new AgentsStore(phone);
+    desktopStore.start();
+    phoneStore.start();
     await settle();
-    a.trackHooks(null);
-    b.trackHooks(null);
-    const keyA = await a.start(startRequest);
-    const keyB = await b.start(startRequest);
-    a.report(keyA, { activity: "idle", result: "completed", unseen: true });
-    b.report(keyB, { activity: "idle", result: "completed", unseen: true });
+    const key = { hostId: "web", instance: "tmux:4242:1700000000", runtimeId: "$7" };
+    // The same session key and the same completion evidence reach both.
+    for (const device of [desktop, phone]) {
+      device.trackHooks("web");
+      device.restore(key, "claude-code", 3);
+      device.report(key, { activity: "working", source: "hook" });
+      device.report(key, { activity: "idle", result: "completed", source: "hook", unseen: true });
+    }
     await settle();
-    storeA.markRead(keyA, () => {});
+    expect(sevenOf(desktopStore)?.unseen).toBe(true);
+    expect(sevenOf(phoneStore)?.unseen).toBe(true);
+    // The phone shows the result and marks it seen.
+    phoneStore.markRead(key, () => {});
     await settle();
-    expect(storeA.getSnapshot().rows[0]?.unseen).toBe(false);
-    expect(storeB.getSnapshot().rows[0]?.unseen).toBe(true);
+    expect(phone.seenCalls).toEqual([key]);
+    expect(sevenOf(phoneStore)?.unseen).toBe(false);
+    // The desktop was told nothing and still shows it unseen.
+    expect(desktop.seenCalls).toEqual([]);
+    expect(sevenOf(desktopStore)?.unseen).toBe(true);
+    expect(desktopStore.getSnapshot().rows.filter((r) => r.unseen)).toHaveLength(1);
   });
 });
 

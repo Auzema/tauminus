@@ -1256,6 +1256,50 @@ async fn a_finished_turn_is_unseen_until_this_device_shows_it() {
     assert!(!row(&world.agents, &key).unseen);
 }
 
+/// Two devices list the same remote session: each has its own use case, fed
+/// the same session key and the same completion evidence. A result shown on one
+/// stays unseen on the other, since the seen mark is the device's own.
+#[test]
+fn a_result_seen_on_one_device_stays_unseen_on_another() {
+    let web = host("web");
+    let key = key_on(&web, 1);
+    let devices = [world(), world()];
+    for device in &devices {
+        device.agents.set_tracking(&web, HOOKS);
+        device
+            .agents
+            .restored(
+                key.clone(),
+                token(1),
+                launch_pane(3),
+                Some(AgentCli::ClaudeCode),
+            )
+            .unwrap();
+        device
+            .agents
+            .journal(&web, hook(1, 40, HookReport::Working));
+        device.agents.journal(
+            &web,
+            hook(
+                1,
+                41,
+                HookReport::TurnEnded(tauminus_domain::agent_status::Outcome::Completed),
+            ),
+        );
+        assert!(
+            row(&device.agents, &key).unseen,
+            "unseen before any device shows it"
+        );
+    }
+    let [phone, desktop] = &devices;
+    phone.agents.seen(&key).unwrap();
+    assert!(!row(&phone.agents, &key).unseen, "seen where it was shown");
+    assert!(
+        row(&desktop.agents, &key).unseen,
+        "still unseen on the device that has not shown it"
+    );
+}
+
 /// The start order is given once, when a record is made: it rises with each
 /// record, a snapshot of the rows (a map, in no set order) carries it, and
 /// nothing that changes a row moves it. A record made after one went takes a
