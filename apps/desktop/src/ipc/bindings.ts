@@ -353,7 +353,7 @@ export const commands = {
 	 *  Streams the Agents list of every host: every row, then each change.
 	 *  A lost link marks rows stale and never removes one.
 	 */
-	agentList: (onEvent: Channel<AgentListEventView>) => typedError<null, CommandError>(__TAURI_INVOKE("agent_list", { onEvent })),
+	agentList: (onEvent: Channel<AgentListEventView_Deserialize>) => typedError<null, CommandError>(__TAURI_INVOKE("agent_list", { onEvent })),
 	/**
 	 *  Sends the agent CLI's cancel key to the session: the user asked to stop
 	 *  the turn.
@@ -1126,10 +1126,67 @@ export type AgentKeyView = {
  *  What the list stream sends: every row first, and again after the view
  *  fell behind; then one change per update.
  */
-export type AgentListEventView = { kind: "rows"; rows: AgentRowView[] } | { kind: "row"; row: AgentRowView } | { kind: "removed"; key: AgentKeyView };
+export type AgentListEventView = AgentListEventView_Serialize | AgentListEventView_Deserialize;
+
+/**
+ *  What the list stream sends: every row first, and again after the view
+ *  fell behind; then one change per update.
+ */
+export type AgentListEventView_Deserialize = ({ kind: "rows"; rows: AgentRowView_Deserialize[] }) & { key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Deserialize }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { row?: never; rows?: never };
+
+/**
+ *  What the list stream sends: every row first, and again after the view
+ *  fell behind; then one change per update.
+ */
+export type AgentListEventView_Serialize = ({ kind: "rows"; rows: AgentRowView_Serialize[] }) & { key?: never; row?: never } | ({ kind: "row"; row: AgentRowView_Serialize }) & { key?: never; rows?: never } | ({ kind: "removed"; key: AgentKeyView }) & { row?: never; rows?: never };
 
 /**  One agent session of the Agents list. */
-export type AgentRowView = {
+export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;
+
+/**  One agent session of the Agents list. */
+export type AgentRowView_Deserialize = {
+	agent: string | null,
+	guardHeld: boolean | null,
+	key: AgentKeyView,
+	/**  The agent CLI's id; `null` for a session found without a launch. */
+	cli: string | null,
+	projectId: string | null,
+	activity: ActivityView,
+	inputKind: InputKindView | null,
+	result: TurnResultView | null,
+	source: EvidenceSourceView | null,
+	/**
+	 *  Evidence may have been missed: a lost link, a detach or a journal
+	 *  gap. The status may be cached.
+	 */
+	stale: boolean,
+	/**  When the status last changed, on the host's clock. */
+	changedMs: number | null,
+	/**  When the host last confirmed the status, including a repeated report. */
+	confirmedMs: number | null,
+	attached: boolean,
+	/**  A Completed or Failed result this device has not shown. */
+	unseen: boolean,
+	/**  Changes on fresh status evidence after a local cancel request. */
+	cancelReport: number,
+	/**  The agent CLI's conversation id, to resume it; never the identity. */
+	conversation: string | null,
+	/**  What reports status on the session's host. */
+	tracked: string,
+	/**
+	 *  The tmux pane the agent runs in (`%N` without the `%`), or `null` when
+	 *  it is not known: the pane a row focuses among its tab's panes.
+	 */
+	pane: number | null,
+	/**
+	 *  Stable chronological sort key, compared lexically. A tmux session number
+	 *  breaks ties only within its host and server.
+	 */
+	startOrder: string,
+};
+
+/**  One agent session of the Agents list. */
+export type AgentRowView_Serialize = {
 	agent?: string | null,
 	guardHeld?: boolean | null,
 	key: AgentKeyView,
