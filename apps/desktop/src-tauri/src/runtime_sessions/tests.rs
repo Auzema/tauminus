@@ -278,16 +278,16 @@ fn a_creation_token_is_32_lowercase_hex_digits() {
 }
 
 #[test]
-fn an_attach_takes_a_tmux_key_or_a_herdr_terminal_address() {
+fn attach_and_end_take_a_tmux_key_or_a_herdr_terminal_address() {
     let host = HostId::parse("web").unwrap();
-    let tmux = attach_key_of(&host, &view("tmux:4242:1700000000", "$3")).unwrap();
+    let tmux = runtime_key_of(&host, &view("tmux:4242:1700000000", "$3")).unwrap();
     assert_eq!(tmux.instance.kind(), tauminus_domain::RuntimeKind::Tmux);
-    let herdr = attach_key_of(&host, &view("herdr:core1", "t7")).unwrap();
+    let herdr = runtime_key_of(&host, &view("herdr:core1", "t7")).unwrap();
     assert_eq!(herdr.instance.kind(), tauminus_domain::RuntimeKind::Herdr);
     assert_eq!(view_of(&herdr).runtime_id, "t7");
     // Herdr's 20th terminal and on carry consonants (herdr-core `terminals.rs`).
     for address in ["t1b", "t65jk"] {
-        let herdr = attach_key_of(&host, &view("herdr:core1", address)).unwrap();
+        let herdr = runtime_key_of(&host, &view("herdr:core1", address)).unwrap();
         assert_eq!(view_of(&herdr).runtime_id, address);
     }
     for (instance, id) in [
@@ -302,12 +302,12 @@ fn an_attach_takes_a_tmux_key_or_a_herdr_terminal_address() {
         ("tmux:4242:1700000000", "t7"),
     ] {
         assert_eq!(
-            attach_key_of(&host, &view(instance, id)).unwrap_err().code,
+            runtime_key_of(&host, &view(instance, id)).unwrap_err().code,
             ErrorCode::InvalidArgument,
             "{instance} {id}"
         );
     }
-    // Rename and End stay tmux-only.
+    // Rename takes a tmux key.
     assert!(key_of(&host, &view("herdr:core1", "t7")).is_err());
 }
 

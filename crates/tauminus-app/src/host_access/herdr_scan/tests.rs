@@ -623,6 +623,84 @@ async fn a_running_core_lists_its_own_sessions_after_hello_and_list() {
     );
 }
 
+const FINISHED_REPLY: &[u8] = br#"{"jsonrpc":"2.0","id":3,"result":{"address":"t7","created_ms":1234,"state":"finished","cwd":"/home/me","labels":{}}}
+"#;
+
+async fn recorded_end(
+    core: &str,
+    terminal: &str,
+    witness: u64,
+    last_reply: &'static [u8],
+) -> (Result<EndOutcome, TmuxError>, Vec<serde_json::Value>) {
+    let conn = Conn::new(Socket::Replies(vec![HELLO_REPLY, LIST_REPLY, last_reply]));
+    let connection = Arc::clone(&conn) as Arc<dyn SshConnection>;
+    let slots = super::super::ExecChannels::new(watch::channel(0).1);
+    let mut files = tree();
+    files.insert(SOCKET.into(), socket(1000));
+    let (mut stream, hello) = open_core(&connection, &slots.opens, &Tree(files), &env())
+        .await
+        .unwrap()
+        .unwrap();
+    let host = HostId::parse("work").unwrap();
+    let key = SessionKey::new(
+        HostRef::Saved(host.clone()),
+        RuntimeInstance::herdr(core).unwrap(),
+        RuntimeId::parse(terminal).unwrap(),
+    );
+    let sent = AtomicBool::new(false);
+    let result = end_on_core(&mut stream.stream, &hello, &host, &key, witness, &sent).await;
+    let requests: Vec<serde_json::Value> = conn
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| serde_json::from_slice(request).unwrap())
+        .collect();
+    assert_eq!(*conn.opened.lock().unwrap(), [SOCKET]);
+    assert_eq!(
+        sent.load(Ordering::SeqCst),
+        requests.iter().any(|r| r["method"] == "terminal.kill")
+    );
+    (result, requests)
+}
+
+#[tokio::test]
+async fn end_checks_the_core_and_witness_on_the_socket_that_ends_the_terminal() {
+    let (result, requests) = recorded_end("fixture_core", "t7", 1234, FINISHED_REPLY).await;
+    assert_eq!(result.unwrap(), EndOutcome::Requested);
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0]["method"], "hello");
+    assert_eq!(requests[1]["method"], "terminal.list");
+    assert_eq!(
+        requests[2],
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": 3, "method": "terminal.kill", "params": { "terminal": "t7" }
+        })
+    );
+
+    for (core, witness) in [("replaced_core", 1234), ("fixture_core", 4321)] {
+        let (result, requests) = recorded_end(core, "t7", witness, FINISHED_REPLY).await;
+        assert!(matches!(result, Err(TmuxError::Changed(Change::Mismatch))));
+        assert!(!requests.iter().any(|r| r["method"] == "terminal.kill"));
+    }
+    let (result, requests) = recorded_end("fixture_core", "t8", 1234, FINISHED_REPLY).await;
+    assert_eq!(result.unwrap(), EndOutcome::AlreadyGone);
+    assert_eq!(requests.len(), 2);
+}
+
+#[tokio::test]
+async fn an_unconfirmed_herdr_end_is_not_retried() {
+    let (result, requests) = recorded_end("fixture_core", "t7", 1234, b"{}\n").await;
+    assert!(matches!(result, Err(TmuxError::Unconfirmed)));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["method"] == "terminal.kill")
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn an_old_core_reads_needs_update_and_its_terminals_are_not_asked_for() {
     let old: &[u8] = br#"{"jsonrpc":"2.0","id":1,"result":{"generation":1,"version":"0.1.20","framed":false,"core":{"id":"fixture_core"}}}

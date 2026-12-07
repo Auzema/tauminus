@@ -777,6 +777,35 @@ fn rig() -> Rig {
     disconnected()
 }
 
+#[tokio::test]
+async fn ending_a_herdr_session_without_sftp_runs_no_file_commands() {
+    use tauminus_domain::{RuntimeId, RuntimeInstance, SessionKey};
+
+    let r = rig();
+    let HostRef::Saved(host) = &r.web else {
+        unreachable!()
+    };
+    let key = SessionKey::new(
+        r.web.clone(),
+        RuntimeInstance::herdr("core").unwrap(),
+        RuntimeId::parse("t7").unwrap(),
+    );
+    r.conn.refuse_next_sftp.store(true, Ordering::SeqCst);
+    let connection = Arc::clone(&r.conn) as Arc<dyn SshConnection>;
+    let sent = AtomicBool::new(false);
+    let result = r
+        .hosts
+        .end_herdr(host, &connection, &key, 1234, &sent)
+        .await;
+    assert!(matches!(
+        result,
+        Err(crate::tmux::TmuxError::CheckFailed(_))
+    ));
+    assert!(!sent.load(Ordering::SeqCst));
+    assert!(r.conn.commands.lock().unwrap().is_empty());
+    assert!(r.conn.sockets.lock().unwrap().is_empty());
+}
+
 /// A host already connected, as after Reconnect: folder lookups use it.
 async fn connected() -> Rig {
     let r = disconnected();

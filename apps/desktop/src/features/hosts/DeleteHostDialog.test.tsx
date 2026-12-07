@@ -231,36 +231,55 @@ describe("the question before a host is deleted", () => {
     await expect.element(dialog.getByText(/remote process is unverified/u)).toBeVisible();
   });
 
-  it("shows the names of both attached Herdr sessions before offering End", async () => {
-    const { app, host } = await setup();
-    const sessions = [
-      { id: "t1", name: "build", space: "s1", witness: 1_700_000_000_123 },
-      { id: "t2", name: "deploy", space: "s1", witness: 1_700_000_000_456 },
-    ];
-    fakeRuntimeControls.herdr(host.id, sessions);
-    for (const session of sessions) {
-      expect(
-        app.attachRuntimeSession(
-          host.id,
-          { instance: "herdr:core", runtimeId: session.id },
-          session.witness,
-          HOME_TERMINAL,
-          { session: session.name, space: session.space },
-        ).ok,
-      ).toBe(true);
-    }
-    await waitFor(() =>
-      expect(app.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions).toEqual([
-        "build",
-        "deploy",
-      ]),
-    );
-    app.askDeleteHost(host.id);
-    const dialog = question();
-    const row = dialog.getByRole("listitem").filter({ hasText: "2 sessions" });
-    await expect.element(row.getByText("build, deploy")).toBeVisible();
-    await expect.element(dialog.getByRole("button", { name: "End them" })).toBeVisible();
-  });
+  it.each(["Detach and keep running", "End them"])(
+    "%s affects only the listed Herdr sessions",
+    async (choice) => {
+      const { app, host } = await setup();
+      const sessions = [
+        { id: "t1", name: "build", space: "s1", witness: 1_700_000_000_123 },
+        { id: "t2", name: "deploy", space: "s1", witness: 1_700_000_000_456 },
+      ];
+      fakeRuntimeControls.herdr(host.id, [
+        ...sessions,
+        { id: "t3", name: "unattached", witness: 1_700_000_000_789 },
+      ]);
+      for (const session of sessions) {
+        expect(
+          app.attachRuntimeSession(
+            host.id,
+            { instance: "herdr:core", runtimeId: session.id },
+            session.witness,
+            HOME_TERMINAL,
+            { session: session.name, space: session.space },
+          ).ok,
+        ).toBe(true);
+        // oxlint-disable-next-line no-await-in-loop -- each tab must mount its PTY before the next opens
+        await waitFor(() =>
+          expect(fakeRuntimeControls.commands()).toContain(`herdr attach ${session.id}`),
+        );
+      }
+      await waitFor(() =>
+        expect(app.hostImpact(host.id, { kind: "ready", transfers: [] }).sessions).toEqual([
+          "build",
+          "deploy",
+        ]),
+      );
+      app.askDeleteHost(host.id);
+      const dialog = question();
+      const row = dialog.getByRole("listitem").filter({ hasText: "2 sessions" });
+      await expect.element(row.getByText("build, deploy")).toBeVisible();
+      const before = fakeRuntimeControls.commands().length;
+      await dialog.getByRole("button", { name: choice }).click();
+      await waitFor(() => expect(savedLabels(app)).toEqual(["other"]));
+      const ended = choice === "End them";
+      expect(fakeRuntimeControls.commands().slice(before)).toEqual(
+        ended ? ["end t1", "end t2"] : [],
+      );
+      expect(fakeRuntimeControls.herdrTerminals(host.id)).toEqual(
+        ended ? ["t3"] : ["t1", "t2", "t3"],
+      );
+    },
+  );
 
   it("deletes with one button when nothing is open on the host", async () => {
     const { app, host } = await setup();

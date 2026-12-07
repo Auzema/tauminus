@@ -10,7 +10,8 @@ import { render } from "vitest-browser-react";
 import { AppShell } from "@/app/shell.ts";
 import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
 import { SyncStore } from "@/features/sync/sync-store.ts";
-import { fakeSessionsOver } from "@/ipc/fake.ts";
+import { FAKE_FINGERPRINT, fakeSessionsOver } from "@/ipc/fake.ts";
+import { FAKE_NEW_FINGERPRINT } from "@/ipc/fake-host-test.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { type FakeLayout, fakeLayout } from "@/ipc/fake-layout.ts";
 import { type FakeProjects, type FakeRepo, fakeProjects } from "@/ipc/fake-projects.ts";
@@ -863,33 +864,43 @@ describe("HostsPanel", () => {
     await expect.element(live.getByText("Live")).toBeVisible();
   });
 
-  it("verifies a changed key from Needs attention, then reconnects the host's link", async () => {
-    const links = new DrivenLinks();
-    const { app } = await setup({ links, address: "changed.test" });
-    await show(app);
-    links.emit(
-      linkStatus({
-        kind: "needsAttention",
-        reason: "the host key for changed.test:22 has changed",
-        retryAtMs: null,
-        class: "hostKey",
-      }),
-    );
-    await page.getByRole("button", { name: "More actions for web" }).click();
-    await page.getByRole("menuitem", { name: "Connection details…" }).click();
-    const review = page.getByRole("dialog", { name: "Review host key: web" });
-    await review.getByRole("button", { name: "Verify identity" }).click();
-    // The check connects at once and shows both keys; nothing reconnects
-    // until the person accepts the new one.
-    await expect.element(page.getByText("Host key changed for changed.test")).toBeVisible();
-    expect(links.reconnected).toEqual([]);
-    await page.getByRole("button", { name: "Replace saved key and continue" }).click();
-    const web = app.hosts.getSnapshot().view.hosts.find((host) => host.label === "web");
-    await expect.poll(() => links.reconnected).toEqual([web?.id]);
-    // The supervised link comes back, and the row says so.
-    links.emit(linkStatus({ kind: "connected" }));
-    await expect.element(page.getByText("Connected", { exact: true })).toBeInTheDocument();
-  });
+  it.each(["Connection details…", "Review and connect"])(
+    "verifies a changed key from %s, then reconnects the reviewed host",
+    async (entry) => {
+      const links = new DrivenLinks();
+      const { app, web } = await setup({ links, address: "changed.test" });
+      await show(app);
+      links.emit(
+        linkStatus({
+          kind: "needsAttention",
+          reason: "the host key for changed.test:22 has changed",
+          retryAtMs: null,
+          class: "hostKey",
+        }),
+      );
+      await page.getByRole("button", { name: "More actions for web" }).click();
+      await page.getByRole("menuitem", { name: entry, exact: true }).click();
+      if (entry === "Connection details…") {
+        const review = page.getByRole("dialog", { name: "Review host key: web" });
+        await review.getByRole("button", { name: "Verify identity" }).click();
+      }
+      await expect
+        .element(page.getByTestId("saved-host-key"))
+        .toHaveTextContent(`ssh-ed25519 ${FAKE_FINGERPRINT}`);
+      await expect
+        .element(page.getByTestId("presented-host-key"))
+        .toHaveTextContent(`ssh-ed25519 ${FAKE_NEW_FINGERPRINT}`);
+      await expect.element(page.getByRole("button", { name: "Cancel" })).toHaveFocus();
+      expect(links.reconnected).toEqual([]);
+      const replace = page.getByRole("button", { name: "Replace saved key and continue" });
+      await expect.element(replace).toHaveClass(/tm-btn-danger/u);
+      await replace.click();
+      await expect.poll(() => links.reconnected).toEqual([web.id]);
+      // The supervised link comes back, and the row says so.
+      links.emit(linkStatus({ kind: "connected" }));
+      await expect.element(page.getByText("Connected", { exact: true })).toBeInTheDocument();
+    },
+  );
 
   it("opens Updates and dependencies for the host from a runtime that needs an update", async () => {
     const links = new DrivenLinks();
