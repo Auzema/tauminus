@@ -9,8 +9,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use specta::Type;
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Manager, Runtime, State};
 
 /// Most paths passed on from one drop.
 const MAX_PATHS: usize = 1_000;
@@ -30,9 +30,27 @@ pub(crate) struct DroppedFiles {
 #[derive(Default)]
 pub(crate) struct Drops(Mutex<Option<Channel<DroppedFiles>>>);
 
+pub(crate) fn install<R: Runtime>(app: &tauri::App<R>) {
+    app.manage(Drops::default());
+    if let Some(main) = app.get_webview("main") {
+        let window = main.window();
+        // With child webviews, drops belong to the individual webview.
+        main.on_webview_event(move |event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) =
+                event
+            {
+                let scale = window.scale_factor().unwrap_or(1.0);
+                window
+                    .state::<Drops>()
+                    .dropped(paths, position.x / scale, position.y / scale);
+            }
+        });
+    }
+}
+
 impl Drops {
     /// Passes a drop on, if the view is listening.
-    pub(crate) fn dropped(&self, paths: &[std::path::PathBuf], x: f64, y: f64) {
+    fn dropped(&self, paths: &[std::path::PathBuf], x: f64, y: f64) {
         let channel = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(channel) = channel.as_ref() {
             let _ = channel.send(drop_event(paths, x, y));

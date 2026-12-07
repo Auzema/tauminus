@@ -48,7 +48,8 @@ use crate::ipc::{CommandError, ErrorCode};
 /// `docs/adr/0046-preview-view.md` ("Native engine checks") and sets it.
 /// While false, the preview is unavailable here.
 #[cfg(target_os = "linux")]
-pub(crate) const NATIVE_CHECKED: bool = false;
+// WebKitGTK 2.52.6 passed the ADR 0046 native fixture on 2026-12-07 UTC.
+pub(crate) const NATIVE_CHECKED: bool = true;
 #[cfg(target_os = "windows")]
 pub(crate) const NATIVE_CHECKED: bool = false;
 #[cfg(target_os = "macos")]
@@ -388,6 +389,21 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
             LogicalPosition::new(bounds.x, bounds.y),
             LogicalSize::new(bounds.width, bounds.height),
         );
+        #[cfg(target_os = "linux")]
+        let added = added.and_then(|webview| {
+            use webkit2gtk::{SettingsExt as _, WebViewExt as _};
+            // Route script-initiated popups through the same deny-and-report
+            // handler as clicked links. Otherwise WebKit silently drops them.
+            if let Err(error) = webview.with_webview(|platform| {
+                if let Some(settings) = platform.inner().settings() {
+                    settings.set_javascript_can_open_windows_automatically(true);
+                }
+            }) {
+                webview.close()?;
+                return Err(error);
+            }
+            Ok(webview)
+        });
         if let Err(error) = added {
             let _ = std::fs::remove_dir_all(&config.data_directory);
             return Err(host_error(error));

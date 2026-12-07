@@ -78,6 +78,8 @@ tauminus-fido.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { workspace = true, features = ["wayland-data-control"] }
 x11rb = { version = "0.13.2", default-features = false }
+# Configure popup reporting on the child and enable a mock capture device in its engine test.
+webkit2gtk = { version = "3", features = ["v2_24"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard.workspace = true
