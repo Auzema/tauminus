@@ -301,6 +301,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
         sync::sync_create,
         sync::sync_join,
         sync::sync_now,
+        sync::sync_preferences,
+        sync::sync_resolve,
         sync::sync_leave,
         sync::sync_reviews,
         sync::sync_review_accept,
@@ -451,13 +453,6 @@ fn manage_settings<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::pat
         Ok(book) => {
             let book = Arc::new(book);
             if let hosts::Hosts::Ready(hosts) = &*app.state::<hosts::Hosts>() {
-                // Overrides of hosts that no longer exist are dropped.
-                let inventory = tauri::async_runtime::block_on(hosts.snapshot());
-                if let Err(error) = tauri::async_runtime::block_on(
-                    book.retain_hosts(move |h| inventory.host(h).is_some()),
-                ) {
-                    tracing::warn!(%error, "could not drop overrides of deleted hosts");
-                }
                 // The next connect of a host reads the Connections settings here.
                 hosts.set_link_settings(Arc::clone(&book) as _);
             }
@@ -1232,8 +1227,8 @@ fn manage_sync<R: tauri::Runtime>(
         projects::ProjectsState::Unavailable(reason) => Err(reason.clone()),
     };
     let service = match (&*app.state::<hosts::Hosts>(), &snippets, trust) {
-        (hosts::Hosts::Ready(hosts), Some(snippets), Ok(trust)) => {
-            Ok(Arc::new(tauminus_app::SyncService::new(
+        (hosts::Hosts::Ready(hosts), Some(snippets), Ok(trust)) => Ok(Arc::new(
+            tauminus_app::SyncService::new(
                 Arc::clone(vault),
                 Arc::clone(hosts),
                 Arc::clone(snippets),
@@ -1243,8 +1238,12 @@ fn manage_sync<R: tauri::Runtime>(
                     config_dir.join("sync"),
                 )),
                 Arc::new(sync::SshKeys),
-            )))
-        }
+            )
+            .with_settings(match &*app.state::<settings::Settings>() {
+                settings::Settings::Ready(book) => Ok(Arc::clone(book)),
+                settings::Settings::Unavailable(why) => Err(why.clone()),
+            }),
+        )),
         (hosts::Hosts::Unavailable(reason), _, _) => Err(reason.clone()),
         (_, None, _) => Err("the saved snippets could not be read".to_owned()),
         (_, _, Err(reason)) => Err(reason.clone()),

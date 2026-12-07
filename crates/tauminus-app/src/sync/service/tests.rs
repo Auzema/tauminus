@@ -38,6 +38,7 @@ impl SyncRemote for Remote {
                 ))
                 .unwrap();
             Ok(Merged {
+                resolved: Vec::new(),
                 data,
                 repairs: vec![Repair::HostToRoot(HostId::parse("theirs").unwrap())],
                 clashes: vec![],
@@ -279,6 +280,9 @@ async fn one_sync_runs_at_a_time_and_leaving_waits_for_it() {
         service.status().await,
         Status {
             setup: Setup::Off,
+            preferences: Default::default(),
+            history: Default::default(),
+            offline: false,
             running: false,
             last: None
         }

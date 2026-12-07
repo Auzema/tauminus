@@ -13,6 +13,7 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { type FakeLayout, fakeLayout } from "@/ipc/fake-layout.ts";
 import { type FakeProjects, type FakeRepo, fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
+import { fakeSync } from "@/ipc/fake-sync.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import type {
@@ -764,30 +765,17 @@ describe("HostsPanel", () => {
 
   it("refreshes the sidebar project order without a restart when sync brings changes", async () => {
     let pushStatus: ((status: SyncStatusView) => void) | undefined;
+    const base = fakeSync();
+    const initial: SyncStatusView = {
+      ...(await base.status()),
+      setup: { kind: "on", through: "folder", shown: "/sync" },
+    };
     const sync: SyncClient = {
-      status: async () => ({
-        setup: { kind: "on", through: "folder", shown: "/sync" },
-        running: false,
-        last: null,
-      }),
+      ...base,
+      status: async () => initial,
       listen: async (handler) => {
         pushStatus = handler;
       },
-      create: async () => {
-        throw new Error("unused");
-      },
-      join: async () => {
-        throw new Error("unused");
-      },
-      now: async () => {
-        throw new Error("unused");
-      },
-      leave: async () => {
-        throw new Error("unused");
-      },
-      reviews: async () => ({ reviews: [], noted: 0 }),
-      accept: async () => [],
-      chooseFolder: async () => null,
     };
 
     const { app, projects, web } = await setup({ sync });
@@ -801,8 +789,7 @@ describe("HostsPanel", () => {
     // Simulate a peer's project reorder landing in projects.json and sync reporting changed: true.
     await projects.move(ui.id, 0);
     pushStatus?.({
-      setup: { kind: "on", through: "folder", shown: "/sync" },
-      running: false,
+      ...initial,
       last: {
         at: 1000,
         changed: true,

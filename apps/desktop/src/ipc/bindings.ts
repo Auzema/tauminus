@@ -814,7 +814,7 @@ export const commands = {
 	/**  Allows OSC 52 clipboard access for this session in memory only. */
 	clipboardAllowSession: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<null, CommandError>(__TAURI_INVOKE("clipboard_allow_session", { sessionId, access })),
 	/**  Persists OSC 52 clipboard access for this session's saved host in settings. */
-	clipboardAllowHost: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<ClipboardHostAllowView, CommandError>(__TAURI_INVOKE("clipboard_allow_host", { sessionId, access })),
+	clipboardAllowHost: (sessionId: SessionHandle, access: ClipboardAccessSpec) => typedError<ClipboardHostAllowView_Serialize, CommandError>(__TAURI_INVOKE("clipboard_allow_host", { sessionId, access })),
 	vaultStatus: () => typedError<VaultStatusSpec, CommandError>(__TAURI_INVOKE("vault_status")),
 	/**  Creates the vault with a master password of at least 8 characters. */
 	vaultCreate: (password: string) => typedError<null, CommandError>(__TAURI_INVOKE("vault_create", { password })),
@@ -880,6 +880,8 @@ export const commands = {
 	/**  Joins the sync a folder or remote holds, with its passphrase. */
 	syncJoin: (target: TargetInput, passphrase: string) => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_join", { target, passphrase })),
 	syncNow: () => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_now")),
+	syncPreferences: (preferences: SyncPreferencesView) => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_preferences", { preferences })),
+	syncResolve: (id: string, useRemote: boolean) => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_resolve", { id, useRemote })),
 	/**
 	 *  Stops syncing on this device. The target and the other devices keep
 	 *  everything.
@@ -898,7 +900,7 @@ export const commands = {
 	 *  Every setting with its value for the App scope, or for the host `host`
 	 *  names (its override, else the App value, else the default).
 	 */
-	settingsList: (host: string | null) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_list", { host })),
+	settingsList: (host: string | null) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_list", { host })),
 	/**
 	 *  Every override that hosts hold, in one call: what a terminal needs to
 	 *  resolve a setting for its own host (spec 22.2-R1). A host with no override
@@ -906,31 +908,31 @@ export const commands = {
 	 */
 	settingsOverrides: () => typedError<HostOverridesView[], CommandError>(__TAURI_INVOKE("settings_overrides")),
 	/**  Sets a value in the App scope. A device setting is kept on this device. */
-	settingsSet: (id: string, value: SettingValueSpec) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_set", { id, value })),
+	settingsSet: (id: string, value: SettingValueSpec) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_set", { id, value })),
 	/**
 	 *  Sets a value in the App scope, or removes it when `value` is absent, only
 	 *  when the App value is `expected` now: a compare-and-set, so a view that
 	 *  builds the new value from the one it read never overwrites a change saved
 	 *  in between. Answers `Stale` and saves nothing when the value differs.
 	 */
-	settingsSetIf: (id: string, expected: SettingValueSpec, value: ({ bool: boolean }) & { int?: never; text?: never } | ({ int: number }) & { bool?: never; text?: never } | ({ text: string }) & { bool?: never; int?: never } | null) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_set_if", { id, expected, value })),
+	settingsSetIf: (id: string, expected: SettingValueSpec, value: ({ bool: boolean }) & { int?: never; text?: never } | ({ int: number }) & { bool?: never; text?: never } | ({ text: string }) & { bool?: never; int?: never } | null) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_set_if", { id, expected, value })),
 	/**
 	 *  Removes the App value of one setting, so it reads its default again.
 	 *  Host overrides stay.
 	 */
-	settingsReset: (id: string) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_reset", { id })),
+	settingsReset: (id: string) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_reset", { id })),
 	/**
 	 *  Overrides a setting for one host. Refused for a setting that is not
 	 *  overridable per host. The App value does not change.
 	 */
-	settingsOverride: (host: string, id: string, value: SettingValueSpec) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_override", { host, id, value })),
+	settingsOverride: (host: string, id: string, value: SettingValueSpec) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_override", { host, id, value })),
 	/**  Removes a host's override, so the host inherits the App value again. */
-	settingsClearOverride: (host: string, id: string) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_clear_override", { host, id })),
+	settingsClearOverride: (host: string, id: string) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_clear_override", { host, id })),
 	/**
 	 *  Resets one group in one scope: the App scope when `host` is absent, else
 	 *  that host's overrides. Other groups and the other scopes stay.
 	 */
-	settingsResetGroup: (host: string | null, group: string) => typedError<SettingView[], CommandError>(__TAURI_INVOKE("settings_reset_group", { host, group })),
+	settingsResetGroup: (host: string | null, group: string) => typedError<SettingView_Serialize[], CommandError>(__TAURI_INVOKE("settings_reset_group", { host, group })),
 	/**
 	 *  Imports the old webview keys once. The webview deletes exactly the keys
 	 *  in `delete`, after this returns.
@@ -941,7 +943,7 @@ export const commands = {
 	 *  command answered Busy, then returns whether one is still pending and the
 	 *  settings now. The view asks again while `pending` is true.
 	 */
-	settingsSettled: () => typedError<SettledView, CommandError>(__TAURI_INVOKE("settings_settled")),
+	settingsSettled: () => typedError<SettledView_Serialize, CommandError>(__TAURI_INVOKE("settings_settled")),
 	/**  Resolves only effective connection metadata; never reads credentials or opens a link. */
 	inspectorContext: (projectId: string) => typedError<string, CommandError>(__TAURI_INVOKE("inspector_context", { projectId })),
 	/**  Lists TCP listeners owned by the current account after the user requests a scan. */
@@ -1312,9 +1314,18 @@ export type ClashView = {
 export type ClipboardAccessSpec = "write" | "read";
 
 /**  Updated host settings after allowing clipboard access for a saved host. */
-export type ClipboardHostAllowView = {
+export type ClipboardHostAllowView = ClipboardHostAllowView_Serialize | ClipboardHostAllowView_Deserialize;
+
+/**  Updated host settings after allowing clipboard access for a saved host. */
+export type ClipboardHostAllowView_Deserialize = {
 	hostId: string,
-	settings: SettingView[],
+	settings: SettingView_Deserialize[],
+};
+
+/**  Updated host settings after allowing clipboard access for a saved host. */
+export type ClipboardHostAllowView_Serialize = {
+	hostId: string,
+	settings: SettingView_Serialize[],
 };
 
 /**  Which address a new host takes. */
@@ -3479,7 +3490,13 @@ export type SettingValueSpec = ({ bool: boolean }) & { int?: never; text?: never
  *  One setting as Settings shows it: its definition, its value in the
  *  scope asked for, and where that value comes from.
  */
-export type SettingView = {
+export type SettingView = SettingView_Serialize | SettingView_Deserialize;
+
+/**
+ *  One setting as Settings shows it: its definition, its value in the
+ *  scope asked for, and where that value comes from.
+ */
+export type SettingView_Deserialize = {
 	id: string,
 	group: string,
 	kind: SettingKindSpec,
@@ -3488,6 +3505,28 @@ export type SettingView = {
 	host: boolean,
 	/**  Kept on this device and never synced. */
 	device: boolean,
+	/**  A device-specific value may also live in the per-host settings file. */
+	localOnly: boolean,
+	default: SettingValueSpec,
+	value: SettingValueSpec,
+	source: SettingSourceSpec,
+};
+
+/**
+ *  One setting as Settings shows it: its definition, its value in the
+ *  scope asked for, and where that value comes from.
+ */
+export type SettingView_Serialize = {
+	id: string,
+	group: string,
+	kind: SettingKindSpec,
+	apply: ApplyModeSpec,
+	/**  A host may override it. */
+	host: boolean,
+	/**  Kept on this device and never synced. */
+	device: boolean,
+	/**  A device-specific value may also live in the per-host settings file. */
+	localOnly?: boolean,
 	default: SettingValueSpec,
 	value: SettingValueSpec,
 	source: SettingSourceSpec,
@@ -3533,11 +3572,22 @@ export type SettingsSpec = {
 };
 
 /**  The answer to waiting for a change that was still being saved. */
-export type SettledView = {
+export type SettledView = SettledView_Serialize | SettledView_Deserialize;
+
+/**  The answer to waiting for a change that was still being saved. */
+export type SettledView_Deserialize = {
 	/**  A change is still being saved: ask again. */
 	pending: boolean,
 	/**  The settings for the App scope as they are now. */
-	settings: SettingView[],
+	settings: SettingView_Deserialize[],
+};
+
+/**  The answer to waiting for a change that was still being saved. */
+export type SettledView_Serialize = {
+	/**  A change is still being saved: ask again. */
+	pending: boolean,
+	/**  The settings for the App scope as they are now. */
+	settings: SettingView_Serialize[],
 };
 
 export type SetupSpec = { kind: "locked" } | { kind: "off" } | { kind: "on"; through: TargetKind; shown: string };
@@ -3711,7 +3761,30 @@ export type SupportView = { state: "available" } |
 /**  Needs the user's yes first. */
 { state: "needsConsent"; reason: string } | { state: "unavailable"; reason: string };
 
+export type SyncChoiceView = {
+	id: string,
+	record: string,
+	field: string,
+	local: string,
+	remote: string,
+	device: string,
+};
+
+export type SyncPreferencesView = {
+	hosts: boolean,
+	snippets: boolean,
+	projects: boolean,
+	settings: boolean,
+	credentials: boolean,
+	automatic: boolean,
+};
+
 export type SyncStatusView = {
+	preferences: SyncPreferencesView,
+	conflicts: SyncChoiceView[],
+	lastSuccess: number | null,
+	device: string | null,
+	offline: boolean,
 	setup: SetupSpec,
 	running: boolean,
 	last: ReportView | null,

@@ -606,6 +606,7 @@ export class AppShell {
           void this.hosts.load();
           void this.projects.load();
           void this.snippets?.load();
+          void this.settings.load();
         })
       : undefined;
     this.triggers = options.triggers
@@ -695,8 +696,8 @@ export class AppShell {
       this.#syncHostLinks();
     });
     this.legacy = new LegacyBridge(() => this.focusActivePane());
-    this.legacy.whenClosed("sync", () => {
-      this.#afterReview = undefined;
+    this.settings.controller.subscribe(() => {
+      if (this.settings.controller.request?.group !== "security") this.#afterReview = undefined;
     });
     // Loaded at start and kept current by each change; a failed load retries.
     this.legacy.whenOpened("triggers", () => {
@@ -1294,7 +1295,7 @@ export class AppShell {
    * user accepts `host`, or any host when it is not known. */
   reviewSyncThen(retry: () => void, host?: string): void {
     this.#afterReview = { retry, host };
-    this.legacy.open("sync");
+    this.settings.open({ group: "security" });
   }
 
   /** The sync dialog accepted `hosts`: run what waited for one of them. */
@@ -1302,7 +1303,8 @@ export class AppShell {
     const after = this.#afterReview;
     if (!after || hosts.length === 0) return;
     if (after.host !== undefined && !hosts.includes(after.host)) return;
-    this.legacy.close("sync");
+    this.#afterReview = undefined;
+    this.settings.controller.close();
     after.retry();
   }
 

@@ -40,6 +40,7 @@ impl SyncRemote for Remote {
             let mut data = local;
             data.hosts.put_host(host("theirs", "theirs")).unwrap();
             Ok(Merged {
+                resolved: Vec::new(),
                 data,
                 repairs: vec![],
                 clashes: vec![],
@@ -175,6 +176,7 @@ impl SyncRemote for Between {
                 )
                 .unwrap();
             Ok(Merged {
+                resolved: Vec::new(),
                 data,
                 repairs: vec![],
                 clashes: vec![],

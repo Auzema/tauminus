@@ -417,6 +417,11 @@ pub trait OpenVault: Send {
     /// just made and the vault must be saved. It outlives password changes:
     /// a recording is sealed to it for good.
     fn recording_keys(&mut self) -> Result<(RecordingKeys, bool), VaultError>;
+    fn sync_preferences(&self) -> Result<crate::ports::SyncPreferences, VaultError>;
+    fn set_sync_preferences(
+        &mut self,
+        preferences: crate::ports::SyncPreferences,
+    ) -> Result<(), VaultError>;
     /// Where this device syncs, and the sync key, if sync is set up.
     fn sync_setup(&self) -> Result<Option<SyncSetup>, VaultError>;
     /// Saves where this device syncs and its key, or removes them.
@@ -895,6 +900,23 @@ impl Vault {
     /// the app starts.
     pub fn set_secret_source(&self, source: Arc<dyn SecretSource>) {
         let _ = self.secrets.set(source);
+    }
+
+    pub async fn sync_preferences(&self) -> Result<crate::ports::SyncPreferences, VaultError> {
+        self.with_open_as(false, |vault| Ok(vault.sync_preferences()?))
+            .await
+    }
+
+    pub async fn save_sync_preferences(
+        &self,
+        preferences: crate::ports::SyncPreferences,
+    ) -> Result<(), VaultError> {
+        self.with_open(move |vault| {
+            vault.set_sync_preferences(preferences)?;
+            saved(vault)?;
+            Ok(())
+        })
+        .await
     }
 
     /// Where this device syncs and the sync key. Needs the vault unlocked,

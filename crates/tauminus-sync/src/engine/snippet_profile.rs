@@ -11,11 +11,13 @@ use std::fs;
 use std::path::Path;
 use tauminus_store::JsonSnippetStore;
 
-const PARTS: [(&str, &str); 4] = [
+const PARTS: [(&str, &str); 6] = [
     ("doc", "doc"),
     ("staged", "staged"),
     ("projects.doc", "projects.doc"),
     ("projects.staged", "projects.staged"),
+    ("settings.doc", "settings.doc"),
+    ("settings.staged", "settings.staged"),
 ];
 
 /// The independently editable v2 library and the old writer last shared `seed`.
@@ -181,7 +183,8 @@ impl Inner {
     fn fork_snippet_profile(&self, legacy: &Path, directory: &Path) -> Result<(), SyncError> {
         let fork = LibraryFork::read(directory)?;
         let header = self.read_local(legacy, "state")?;
-        let (mut state, imported) = self.decode_header(header.as_deref().map(Vec::as_slice))?;
+        let (mut state, imported) =
+            Self::decode_header(self.max_schema, header.as_deref().map(Vec::as_slice))?;
         // The old process uses atomic replacements but cannot take our lock.
         // Recheck the files after collecting the snapshot. A changing source
         // is retried on the next sync, before any publisher can be exposed.

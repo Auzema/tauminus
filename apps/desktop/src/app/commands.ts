@@ -517,8 +517,13 @@ export function registerCommands(shell: AppShell): void {
   add("vault.lock", "Lock the vault", "Host tools", ["keys", "passwords"], () => {
     shell.vault.lock().catch((error: unknown) => console.warn("lock failed", error));
   });
-  dialog("sync.open", "Sync hosts and snippets with other devices", ["devices"], "sync", () =>
-    missing(shell.sync, "Sync"),
+  add(
+    "sync.open",
+    "Sync hosts, projects and settings with other devices",
+    "Settings",
+    ["devices", "snippets"],
+    () => shell.settings.open({ group: "security" }),
+    () => missing(shell.sync && shell.settings.available, "Sync"),
   );
   add(
     "history.open",

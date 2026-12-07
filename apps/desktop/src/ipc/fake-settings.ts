@@ -641,6 +641,7 @@ export function fakeSettings(
         apply: def.apply,
         host: def.host,
         device: def.device,
+        localOnly: def.device || def.id.startsWith("agents."),
         default: toSpec(def.default),
         value: toSpec(value),
         source,

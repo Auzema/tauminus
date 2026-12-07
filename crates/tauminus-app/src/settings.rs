@@ -159,6 +159,7 @@ struct Core {
     shared: Arc<dyn SettingsStore>,
     /// `state.db`, or why it is not available.
     device: Result<Arc<dyn StateStore>, String>,
+    changes: tokio::sync::watch::Sender<u64>,
     inner: RwLock<Inner>,
     writer: Arc<Mutex<()>>,
     timeout: Duration,
@@ -279,6 +280,7 @@ impl Core {
             registry,
             shared,
             device: state,
+            changes: tokio::sync::watch::Sender::new(0),
             inner: RwLock::new(Inner {
                 doc: SettingsDoc::default(),
                 device: HashMap::new(),
@@ -412,6 +414,15 @@ impl Core {
             .collect()
     }
 
+    fn publish_doc(&self, doc: SettingsDoc) {
+        let mut inner = self.write_inner();
+        if inner.doc != doc {
+            inner.doc = doc;
+            self.changes
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+    }
+
     /// Saves `next` as the shared document, then publishes it. A conflict
     /// reloads the file and fails. Callers hold the writer lock.
     async fn save_doc(&self, next: SettingsDoc) -> Result<(), SettingsBookError> {
@@ -421,12 +432,12 @@ impl Core {
         }
         match self.shared.save(&next).await {
             Ok(()) => {
-                self.write_inner().doc = next;
+                self.publish_doc(next);
                 Ok(())
             }
             Err(StoreError::Conflict) => {
                 let doc = self.shared.load().await?;
-                self.write_inner().doc = doc;
+                self.publish_doc(doc);
                 Err(StoreError::Conflict.into())
             }
             Err(e) => Err(e.into()),
@@ -784,7 +795,7 @@ impl Core {
                 });
             }
         }
-        self.write_inner().doc = stored;
+        self.publish_doc(stored);
         report.delete.sort();
         Ok(report)
     }
@@ -849,6 +860,39 @@ impl SettingsBook {
     #[must_use]
     pub fn registry(&self) -> &Registry {
         &self.core.registry
+    }
+
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.core.changes.subscribe()
+    }
+
+    /// Refresh the shared file under the book writer before merging other devices.
+    pub async fn saved_snapshot(&self) -> Result<SettingsDoc, SettingsBookError> {
+        self.run(|core| async move {
+            let doc = core.shared.load().await?;
+            core.publish_doc(doc.clone());
+            Ok(doc)
+        })
+        .await
+    }
+
+    /// Saves the merge only against the snapshot it was based on.
+    pub async fn replace_synced_if(
+        &self,
+        expected: SettingsDoc,
+        next: SettingsDoc,
+    ) -> Result<bool, SettingsBookError> {
+        self.run(move |core| async move {
+            if core.read_inner().doc != expected {
+                return Ok(false);
+            }
+            match core.save_doc(next).await {
+                Ok(()) => Ok(true),
+                Err(SettingsBookError::Store(StoreError::Conflict)) => Ok(false),
+                Err(error) => Err(error),
+            }
+        })
+        .await
     }
 
     /// Whether device settings can be saved.
@@ -943,7 +987,7 @@ impl SettingsBook {
         let read = tokio::spawn(async move {
             let persisted = core.shared.hold_writers().await?;
             let doc = core.shared.load().await?;
-            core.write_inner().doc = doc;
+            core.publish_doc(doc);
             Ok((local, persisted))
         });
         timeout(self.core.timeout, read)

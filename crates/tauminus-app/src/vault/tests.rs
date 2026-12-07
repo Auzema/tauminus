@@ -21,6 +21,7 @@ pub(crate) struct Memory {
     history: Arc<StdMutex<Option<HistoryKeys>>>,
     recordings: Arc<StdMutex<Option<[u8; 32]>>>,
     sync: Arc<StdMutex<Option<SyncSetup>>>,
+    preferences: StdMutex<crate::ports::SyncPreferences>,
     review: Arc<StdMutex<Option<[u8; 32]>>>,
 }
 
@@ -175,6 +176,16 @@ impl OpenVault for MemoryOpen {
         Ok((Zeroizing::new(*slot.get_or_insert([9; 32])), made))
     }
 
+    fn sync_preferences(&self) -> Result<crate::ports::SyncPreferences, VaultError> {
+        Ok(*self.owner.preferences.lock().unwrap())
+    }
+    fn set_sync_preferences(
+        &mut self,
+        preferences: crate::ports::SyncPreferences,
+    ) -> Result<(), VaultError> {
+        *self.owner.preferences.lock().unwrap() = preferences;
+        Ok(())
+    }
     fn sync_setup(&self) -> Result<Option<SyncSetup>, VaultError> {
         Ok(self.owner.sync.lock().unwrap().clone())
     }

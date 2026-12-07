@@ -28,6 +28,8 @@ pub enum SyncRunError {
     #[error(transparent)]
     Projects(#[from] ProjectsError),
     #[error(transparent)]
+    Settings(#[from] crate::settings::SettingsBookError),
+    #[error(transparent)]
     Snippets(#[from] SnippetBookError),
     #[error("the lists kept changing while syncing; try again")]
     Busy,
@@ -61,6 +63,7 @@ impl std::fmt::Debug for SharedIdentities<'_> {
 #[derive(Debug, Default)]
 pub struct Syncer {
     running: Mutex<()>,
+    pub(super) settings: Option<Arc<crate::settings::SettingsBook>>,
 }
 
 impl Syncer {
@@ -82,8 +85,27 @@ impl Syncer {
         remote: &dyn SyncRemote,
     ) -> Result<Merged, SyncRunError> {
         let _one = self.running.lock().await;
+        let preferences = match identities {
+            Some(shared) => shared.vault.sync_preferences().await?,
+            None => Default::default(),
+        };
+        let identities = identities.filter(|_| preferences.credentials);
+        let settings = self.settings.as_ref().filter(|_| preferences.settings);
         for _ in 0..ATTEMPTS {
+            let mut settings_notice = None;
+            let shared_settings = match settings {
+                Some(book) => match book.saved_snapshot().await {
+                    Ok(doc) => Some(doc),
+                    Err(error) => {
+                        settings_notice = Some(format!("settings could not be synced: {error}"));
+                        None
+                    }
+                },
+                None => None,
+            };
             let local = SyncData {
+                preferences,
+                settings: shared_settings,
                 hosts: hosts.snapshot().await,
                 snippets: snippets.snapshot().await,
                 projects: projects.map_or_else(Default::default, |book| (*book.snapshot()).clone()),
@@ -176,7 +198,15 @@ impl Syncer {
                 continue;
             }
             remote.adopt(SyncPart::Snippets).await?;
+            if let (Some(book), Some(expected), Some(next)) =
+                (settings, local.settings, &merged.data.settings)
+                && !book.replace_synced_if(expected, next.clone()).await?
+            {
+                continue;
+            }
+            remote.adopt(SyncPart::Settings).await?;
             remote.publish().await?;
+            merged.notices.extend(settings_notice);
             return Ok(merged);
         }
         Err(SyncRunError::Busy)

@@ -40,7 +40,11 @@ async fn syncs_on_unlock_on_a_tick_and_after_edits_settle() {
     let reports = Arc::new(Mutex::new(0));
     let looping = tokio::spawn(Arc::clone(&service).keep_in_sync(Arc::clone(&kick), {
         let reports = Arc::clone(&reports);
-        move |_| *reports.lock().unwrap() += 1
+        move |status| {
+            if !status.running {
+                *reports.lock().unwrap() += 1
+            }
+        }
     }));
     let runs = || connector.opened.lock().unwrap().len();
     settle().await;
@@ -92,6 +96,21 @@ async fn syncs_on_unlock_on_a_tick_and_after_edits_settle() {
     settle().await;
     assert_eq!(runs(), 5, "no extra run after a manual one");
 
+    // Manual schedule still permits Sync now. Timer, edits and setup kicks stay quiet.
+    service
+        .preferences(crate::ports::SyncPreferences {
+            automatic: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    kick.notify_one();
+    tokio::time::advance(EVERY * 2).await;
+    settle().await;
+    assert_eq!(runs(), 5);
+    service.run().await.unwrap();
+    assert_eq!(runs(), 6);
+
     let closed = connector.closed.load(Ordering::SeqCst);
     vault.lock().await;
     settle().await;
@@ -102,6 +121,6 @@ async fn syncs_on_unlock_on_a_tick_and_after_edits_settle() {
     );
     tokio::time::advance(EVERY * 2).await;
     settle().await;
-    assert_eq!(runs(), 5, "nothing runs locked");
+    assert_eq!(runs(), 6, "nothing runs locked");
     looping.abort();
 }

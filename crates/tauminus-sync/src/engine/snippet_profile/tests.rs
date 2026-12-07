@@ -163,6 +163,7 @@ async fn both_clients_keep_the_upgraded_library() {
         for part in [
             SyncPart::Hosts,
             SyncPart::Projects,
+            SyncPart::Settings,
             SyncPart::Snippets,
             SyncPart::Identities,
         ] {
@@ -210,6 +211,7 @@ async fn sync(remote: &Remote, store: &JsonSnippetStore) -> Library {
     for part in [
         SyncPart::Hosts,
         SyncPart::Projects,
+        SyncPart::Settings,
         SyncPart::Snippets,
         SyncPart::Identities,
     ] {
@@ -480,6 +482,7 @@ async fn a_header_only_legacy_backup_recovers_its_published_snippets() {
     for part in [
         SyncPart::Hosts,
         SyncPart::Projects,
+        SyncPart::Settings,
         SyncPart::Snippets,
         SyncPart::Identities,
     ] {

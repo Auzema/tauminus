@@ -42,6 +42,7 @@ pub enum Through {
 /// What a sync that went through brought.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
+    pub(crate) resolved: Vec<String>,
     pub clashes: Vec<SyncClash>,
     /// What was moved to keep the lists valid, as sentences.
     pub repairs: Vec<String>,
@@ -54,6 +55,7 @@ pub struct Report {
     /// The saved lists changed while it ran, by its merge or
     /// an edit: the view reads them again.
     pub changed: bool,
+    pub offline: bool,
     /// The error's message when it failed.
     pub outcome: Result<Summary, String>,
 }
@@ -61,6 +63,9 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub setup: Setup,
+    pub preferences: crate::ports::SyncPreferences,
+    pub history: crate::ports::SyncHistory,
+    pub offline: bool,
     pub running: bool,
     pub last: Option<Report>,
 }
@@ -88,6 +93,7 @@ pub struct SyncService {
     pub(super) hosts: Arc<HostBook>,
     pub(super) snippets: Arc<SnippetBook>,
     pub(super) projects: Result<Arc<Projects>, String>,
+    settings_error: Option<String>,
     trust: Arc<Trust>,
     connector: Arc<dyn SyncConnector>,
     deriver: Arc<dyn KeyDeriver>,
@@ -96,7 +102,7 @@ pub struct SyncService {
     last: StdMutex<Option<Report>>,
     /// The books' revisions when the last run ended: the schedule takes
     /// a run's own saves for no edit.
-    pub(super) settled: StdMutex<(u64, u64, u64)>,
+    pub(super) settled: StdMutex<(u64, u64, u64, u64)>,
 }
 
 impl std::fmt::Debug for SyncService {
@@ -121,47 +127,94 @@ impl SyncService {
             hosts,
             snippets,
             projects,
+            settings_error: None,
             trust,
             connector,
             deriver,
             busy: Mutex::new(()),
             last: StdMutex::new(None),
-            settled: StdMutex::new((0, 0, 0)),
+            settled: StdMutex::new((0, 0, 0, 0)),
         }
     }
 
+    pub fn with_settings(
+        mut self,
+        book: Result<Arc<crate::settings::SettingsBook>, String>,
+    ) -> Self {
+        match book {
+            Ok(book) => self.syncer.settings = Some(book),
+            Err(why) => self.settings_error = Some(why),
+        }
+        self
+    }
+
+    pub(super) fn settings_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.syncer.settings.as_ref().map(|book| book.changes())
+    }
+
     /// The books' revisions now.
-    pub(super) fn revisions(&self) -> (u64, u64, u64) {
+    pub(super) fn revisions(&self) -> (u64, u64, u64, u64) {
         (
             *self.hosts.changes().borrow(),
             *self.snippets.changes().borrow(),
             self.projects
                 .as_ref()
                 .map_or(0, |book| *book.changes().borrow()),
+            self.settings_changes().map_or(0, |r| *r.borrow()),
         )
     }
 
     pub async fn status(&self) -> Status {
+        let preferences = self.vault.sync_preferences().await.unwrap_or_default();
+        let mut status_error = None;
+        let mut history = crate::ports::SyncHistory::default();
         let setup = match self.vault.sync_setup().await {
             Err(_) => Setup::Locked,
             Ok(None) => Setup::Off,
-            Ok(Some(setup)) => Setup::On {
-                through: match setup.target {
-                    SyncTarget::Folder(_) => Through::Folder,
-                    SyncTarget::Git(_) => Through::Git,
-                    SyncTarget::S3(_) => Through::S3,
-                },
-                shown: shown(&setup.target),
-            },
+            Ok(Some(setup)) => {
+                match self.connector.history(&setup.key).await {
+                    Ok(saved) => history = saved,
+                    Err(error) => status_error = Some(error.to_string()),
+                }
+                Setup::On {
+                    through: match setup.target {
+                        SyncTarget::Folder(_) => Through::Folder,
+                        SyncTarget::Git(_) => Through::Git,
+                        SyncTarget::S3(_) => Through::S3,
+                    },
+                    shown: shown(&setup.target),
+                }
+            }
         };
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(report) = &last
+            && report.outcome.is_ok()
+        {
+            history.last_success = report
+                .at
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| u64::try_from(d.as_millis()).ok());
+        }
+        if let Some(message) = status_error {
+            last = Some(Report {
+                at: SystemTime::now(),
+                changed: false,
+                offline: false,
+                outcome: Err(message),
+            });
+        }
         Status {
             setup,
+            preferences,
+            history,
+            offline: last.as_ref().is_some_and(|r| r.offline),
             running: self.busy.try_lock().is_err(),
-            last: self
-                .last
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+            last,
         }
     }
 
@@ -242,25 +295,74 @@ impl SyncService {
     /// [`SyncServiceError::Running`], the vault locked, sync off, or the
     /// sync failing.
     pub async fn run(&self) -> Result<Summary, SyncServiceError> {
+        self.run_notifying(None).await
+    }
+
+    pub(super) async fn run_notifying(
+        &self,
+        started: Option<&(dyn Fn(Status) + Send + Sync)>,
+    ) -> Result<Summary, SyncServiceError> {
         let Ok(_one) = self.busy.try_lock() else {
             return Err(SyncServiceError::Running);
         };
         let Some(setup) = self.vault.sync_setup().await? else {
             return Err(SyncServiceError::Off);
         };
+        if let Some(started) = started {
+            started(self.status().await);
+        }
+        self.run_with(&setup).await
+    }
+
+    async fn run_with(&self, setup: &SyncSetup) -> Result<Summary, SyncServiceError> {
         let before = self.revisions();
-        let result = self.sync(&setup).await;
+        let result = self.sync(setup).await;
         let after = self.revisions();
         *self.settled.lock().unwrap_or_else(PoisonError::into_inner) = after;
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Report {
             at: SystemTime::now(),
             changed: before != after,
+            offline: matches!(
+                &result,
+                Err(SyncServiceError::Sync(SyncError::Offline(_))
+                    | SyncServiceError::Run(SyncRunError::Sync(SyncError::Offline(_))))
+            ),
             outcome: result
                 .as_ref()
                 .map(Clone::clone)
                 .map_err(ToString::to_string),
         });
         result
+    }
+
+    pub async fn preferences(
+        &self,
+        preferences: crate::ports::SyncPreferences,
+    ) -> Result<(), SyncServiceError> {
+        let _one = self.busy.lock().await;
+        self.vault.save_sync_preferences(preferences).await?;
+        Ok(())
+    }
+
+    pub async fn resolve(&self, id: String, use_remote: bool) -> Result<(), SyncServiceError> {
+        let _one = self.busy.lock().await;
+        let setup = self
+            .vault
+            .sync_setup()
+            .await?
+            .ok_or(SyncServiceError::Off)?;
+        self.connector
+            .open(&setup.target, &setup.key)?
+            .resolve(id.clone(), use_remote)
+            .await?;
+        let summary = self.run_with(&setup).await?;
+        if !summary.resolved.contains(&id) {
+            return Err(SyncError::Invalid(
+                "this conflict changed; review the current values".into(),
+            )
+            .into());
+        }
+        Ok(())
     }
 
     async fn sync(&self, setup: &SyncSetup) -> Result<Summary, SyncServiceError> {
@@ -283,6 +385,13 @@ impl SyncService {
             merged
                 .notices
                 .push(format!("projects could not be synced: {reason}"));
+        }
+        if let Some(reason) = &self.settings_error
+            && merged.data.preferences.settings
+        {
+            merged
+                .notices
+                .push(format!("settings could not be synced: {reason}"));
         }
         Ok(summary(merged))
     }
@@ -311,6 +420,7 @@ fn summary(merged: Merged) -> Summary {
         })
         .collect();
     Summary {
+        resolved: merged.resolved,
         clashes: merged.clashes,
         repairs,
         notices: merged.notices,

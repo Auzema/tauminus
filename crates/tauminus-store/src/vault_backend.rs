@@ -581,6 +581,26 @@ impl OpenPort for Opened {
         Ok((bytes, true))
     }
 
+    fn sync_preferences(&self) -> Result<tauminus_app::ports::SyncPreferences, VaultError> {
+        self.vault
+            .get("sync-preferences")
+            .map(serde_json::from_slice)
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(|_| VaultError::Corrupt("the sync preferences are damaged".into()))
+    }
+
+    fn set_sync_preferences(
+        &mut self,
+        preferences: tauminus_app::ports::SyncPreferences,
+    ) -> Result<(), VaultError> {
+        let bytes =
+            serde_json::to_vec(&preferences).map_err(|e| VaultError::Invalid(e.to_string()))?;
+        self.vault
+            .put("sync-preferences", bytes)
+            .map_err(port_error)
+    }
+
     /// Kept as the kind (`f`, `g` or `s`), the 32-byte key, and the
     /// address; a bucket's is its endpoint, region, bucket, folder, key id
     /// and secret, each ended by a NUL but the last.

@@ -6,7 +6,6 @@
 
 /** The old dialogs that open by a flag. */
 export type LegacyDialog =
-  | "sync"
   | "history"
   | "forwards"
   | "serial"
@@ -34,7 +33,6 @@ export interface LegacyChange {
 export class LegacyBridge {
   readonly #listeners = new Set<() => void>();
   readonly #onOpen = new Map<LegacyDialog, () => void>();
-  readonly #onClose = new Map<LegacyDialog, () => void>();
   readonly #focus: () => void;
   #state: LegacyState = {
     open: new Set(),
@@ -64,11 +62,6 @@ export class LegacyBridge {
   /** Runs `fn` each time `dialog` goes from closed to open. */
   whenOpened(dialog: LegacyDialog, fn: () => void): void {
     this.#onOpen.set(dialog, fn);
-  }
-
-  /** Runs `fn` each time `dialog` goes from open to closed. */
-  whenClosed(dialog: LegacyDialog, fn: () => void): void {
-    this.#onClose.set(dialog, fn);
   }
 
   open(dialog: LegacyDialog): void {
@@ -101,7 +94,6 @@ export class LegacyBridge {
     for (const dialog of opened) this.#onOpen.get(dialog)?.();
     this.#state = next;
     for (const listener of this.#listeners) listener();
-    for (const dialog of closed) this.#onClose.get(dialog)?.();
     if (closed.length > 0 && change.refocus !== false) this.#focus();
   }
 }

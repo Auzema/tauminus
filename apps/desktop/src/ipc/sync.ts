@@ -12,6 +12,7 @@ import {
   type S3Input,
   type SeenInput,
   type SetupSpec,
+  type SyncPreferencesView,
   type SyncStatusView,
   type TargetInput,
   type TargetKind,
@@ -28,13 +29,14 @@ export type {
   S3Input,
   SeenInput,
   SetupSpec,
+  SyncPreferencesView,
   SyncStatusView,
   TargetInput,
   TargetKind,
 };
 
 /**
- * End-to-end encrypted sync of hosts and snippets (ADR 0030). The passphrase
+ * End-to-end encrypted sync of shared records (ADR 0030). The passphrase
  * goes in and is not kept; the key and the target's address stay in the
  * vault, and a remote comes back without its token. A host another device
  * changed waits for review: connecting to it fails with `needs_review`
@@ -49,6 +51,8 @@ export interface SyncClient {
   join(target: TargetInput, passphrase: string): Promise<SyncStatusView>;
   now(): Promise<SyncStatusView>;
   leave(): Promise<SyncStatusView>;
+  preferences(next: SyncPreferencesView): Promise<SyncStatusView>;
+  resolve(id: string, useRemote: boolean): Promise<SyncStatusView>;
   reviews(): Promise<ReviewsView>;
   /** Resolves to the hosts that changed since they were shown. */
   accept(seen: SeenInput[]): Promise<string[]>;
@@ -78,6 +82,8 @@ export const tauriSync: SyncClient = {
   join: (target, passphrase) => unwrap(commands.syncJoin(target, passphrase)),
   now: () => unwrap(commands.syncNow()),
   leave: () => unwrap(commands.syncLeave()),
+  preferences: (next) => unwrap(commands.syncPreferences(next)),
+  resolve: (id, useRemote) => unwrap(commands.syncResolve(id, useRemote)),
   reviews: () => unwrap(commands.syncReviews()),
   accept: (seen) => unwrap(commands.syncReviewAccept(seen)),
   chooseFolder: () => unwrap(commands.syncChooseFolder()),
