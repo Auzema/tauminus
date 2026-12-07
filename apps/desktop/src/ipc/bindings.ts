@@ -991,6 +991,11 @@ export type AgentRowView = {
 	/**  What reports status on the session's host. */
 	tracked: string,
 	/**
+	 *  The tmux pane the agent runs in (`%N` without the `%`), or `null` when
+	 *  it is not known: the pane a row focuses among its tab's panes.
+	 */
+	pane: number | null,
+	/**
 	 *  The order the session's record was made in: strictly increasing, and
 	 *  never changed for a row. The list sorts by it as the oldest start.
 	 */

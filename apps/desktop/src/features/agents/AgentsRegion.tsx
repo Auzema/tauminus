@@ -212,9 +212,9 @@ function linkWord(link: LinkView | undefined): string {
  * connected (nothing attaches, the row stays); a host of This computer with no
  * tab (attach is saved-host only today); else the session in the inventory for
  * its witness (a scan first when missing), a Herdr session keeping its confirm
- * dialog. A second click while one is opening does nothing. The tree's open
- * state never changes and the row is not highlighted; on success the sheet
- * dismisses.
+ * dialog. A second click while one is opening does nothing. A tmux session
+ * lands with the agent's own pane focused. The tree's open state never
+ * changes and the row is not highlighted; on success the sheet dismisses.
  */
 export function useOpenRow(shell: AppShell, dismiss: () => void) {
   const [opening, setOpening] = useState<string | null>(null);
@@ -233,10 +233,9 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
     const { row } = target;
     const hostId = row.key.hostId;
     const key = { instance: row.key.instance, runtimeId: row.key.runtimeId };
-    // a. A live tab for the key, even when the row is stale.
-    const live = hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key);
-    if (live) {
-      shell.showTab(live.id);
+    // a. A live tab for the key, even when the row is stale: the agent's own
+    // pane takes the focus, not the pane of the tab that had it.
+    if (hostId !== null && shell.showSessionPane(hostId, key, row.pane)) {
       dismiss();
       return;
     }
@@ -311,12 +310,15 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
         setHerdr({ session: ref, project: target });
         return;
       }
+      // The agent's pane takes the focus once the session attaches.
+      shell.runtimeTabs.landOn(hostId, key, row.pane);
       const result = shell.attachRuntimeSession(hostId, key, ref.witness ?? 0, {
         host: hostId,
         project: project?.id ?? HOME_PROJECT,
         kind: "agent",
       });
       if (result.ok) dismiss();
+      else shell.runtimeTabs.landOn(hostId, key, null);
     } catch (error) {
       if (mounted.current) shell.toast(`Could not open ${target.session}: ${messageOf(error)}`);
     } finally {

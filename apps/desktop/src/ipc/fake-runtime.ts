@@ -184,10 +184,15 @@ function createSession(state: HostState, name: string, folder?: string): FakeSes
   return session;
 }
 
+/** A session made for an agent: its key, and the tmux pane the agent runs in. */
 export function createFakeAgentSession(hostId: string, cli: string, folder: string | null) {
   const state = host(hostId);
   const session = createSession(state, `tauminus-${cli}-${state.nextId}`, folder ?? undefined);
-  return { hostId, instance: state.instance, runtimeId: session.id };
+  const [first] = session.windows;
+  return {
+    key: { hostId, instance: state.instance, runtimeId: session.id },
+    pane: first ? paneOf(first) : null,
+  };
 }
 
 /** Most windows the backend tracks and lists for the bar; the rest are paged. */

@@ -1309,6 +1309,11 @@ async fn a_start_that_fills_a_found_row_keeps_its_order() {
         .restored(found.clone(), token(1), launch_pane(3), None)
         .unwrap();
     let before = row(&world.agents, &found);
+    assert_eq!(
+        before.pane,
+        Some(PaneId(3)),
+        "the row names the pane the agent runs in"
+    );
     // The runtime answers the start with the session and launch key the
     // restart found.
     *world.runtime.same_agent.lock().unwrap() = Some(token(1));
@@ -1321,6 +1326,7 @@ async fn a_start_that_fills_a_found_row_keeps_its_order() {
         "the start filled the row"
     );
     assert_eq!(after.order, before.order);
+    assert_eq!(after.pane, before.pane);
     assert_eq!(world.agents.rows().len(), 1);
 }
 

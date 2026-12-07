@@ -32,6 +32,7 @@ function row(runtimeId: string, patch: Partial<AgentRowView> = {}): AgentRowView
     unseen: false,
     conversation: null,
     tracked: "test",
+    pane: null,
     startOrder: 0,
     ...patch,
   };

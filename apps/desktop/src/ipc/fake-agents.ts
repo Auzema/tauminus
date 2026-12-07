@@ -158,17 +158,47 @@ export class FakeAgents implements AgentsClient {
     return [...this.#rows.values()];
   }
 
+  /**
+   * A session the backend found on its host after a restart, under the key
+   * the host gives it: two devices that find one session hold one key. Its
+   * row starts as the backend's does, unknown and not seen-marked.
+   */
+  restore(key: AgentKeyView, cli: AgentRowView["cli"], pane: number | null = null): void {
+    if (this.#rows.has(agentKeyId(key))) throw failure("already_exists", "the key has a row");
+    this.#next += 1;
+    const row = this.#fresh(key, cli, null, null, pane);
+    this.#rows.set(agentKeyId(key), row);
+    this.#emit({ kind: "row", row });
+  }
+
   #add(request: AgentStartView, conversation: string | null): AgentKeyView {
     this.#next += 1;
-    const key =
+    const made =
       request.hostId && this.#createSession
         ? this.#createSession(request.hostId, request.cli, request.folder)
-        : { hostId: request.hostId, instance: INSTANCE, runtimeId: `$${this.#next}` };
-    const hooks = this.#hooks.has(request.hostId);
-    const row: AgentRowView = {
+        : {
+            key: { hostId: request.hostId, instance: INSTANCE, runtimeId: `$${this.#next}` },
+            pane: null,
+          };
+    const row = this.#fresh(made.key, request.cli, request.projectId, conversation, made.pane);
+    this.#rows.set(agentKeyId(made.key), row);
+    this.#emit({ kind: "row", row });
+    return made.key;
+  }
+
+  /** A new row, as the backend makes one: it takes the next start order. */
+  #fresh(
+    key: AgentKeyView,
+    cli: AgentRowView["cli"],
+    projectId: string | null,
+    conversation: string | null,
+    pane: number | null,
+  ): AgentRowView {
+    const hooks = this.#hooks.has(key.hostId);
+    return {
       key,
-      cli: request.cli,
-      projectId: request.projectId,
+      cli,
+      projectId,
       activity: hooks ? "starting" : "unknown",
       inputKind: null,
       result: null,
@@ -179,12 +209,10 @@ export class FakeAgents implements AgentsClient {
       unseen: false,
       conversation,
       tracked: hooks ? HOOKS_TRACKED : NOTHING_TRACKED,
+      pane,
       // As the backend: each session made takes the next number, once.
       startOrder: this.#next,
     };
-    this.#rows.set(agentKeyId(key), row);
-    this.#emit({ kind: "row", row });
-    return key;
   }
 
   #row(key: AgentKeyView): AgentRowView {

@@ -167,6 +167,7 @@ mod sessions {
                     "unseen": false,
                     "conversation": null,
                     "tracked": "Hook events are read; its screen is read only through a pane stream (a full tmux view shows whichever window is selected); process exits are not checked now",
+                    "pane": null,
                     "startOrder": 1,
                 }]
             })

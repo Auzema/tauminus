@@ -16,6 +16,7 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { AppShell } from "@/app/shell.ts";
+import { Root } from "@/app/Root.tsx";
 import { FakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -26,6 +27,8 @@ import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import type { SessionInventoryClient } from "@/ipc/inventory.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
+import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 
 import { Rail } from "./Rail.tsx";
 
@@ -252,6 +255,68 @@ describe("opening a row from the Agents flyout", () => {
     await expect.element(fly).toBeVisible();
     await fly.getByRole("button", { name: /^work/ }).click();
     await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(flyoutEl()).toBeNull());
+  });
+
+  it("focuses the agent's own pane in its open tab, not the sibling that had the focus", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host } = await setup({ links, hostProject: false });
+    links.emit({ kind: "connected" });
+    const key = {
+      hostId: host.id,
+      instance: fakeRuntimeControls.instance(host.id),
+      runtimeId: "$5",
+    };
+    // The agent runs in window 1; window 0 is a shell the person added.
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id: "$5",
+        name: "work",
+        witness: 1_700_000_900,
+        windows: [
+          { index: 0, name: "shell", panes: 1 },
+          { index: 1, name: "claude", panes: 1, pane: 70 },
+        ],
+      },
+    ]);
+    agents.restore(key, "claude-code", 70);
+    agents.report(key, { activity: "working" });
+    // The whole window with the sidebar as a rail: the panes draw, so the
+    // session attaches and shows both windows.
+    app.setSidebar({ form: "rail", width: 256 });
+    await render(
+      <div style={{ width: 1200, height: 700 }}>
+        <Root shell={app} />
+      </div>,
+    );
+    await app.inventory?.scan(host.id);
+    app.attachRuntimeSession(host.id, key, 1_700_000_900);
+    const panes = () => {
+      const tab = app.workspace.activeTab;
+      return tab ? paneIds(tab.root) : [];
+    };
+    await waitFor(() =>
+      expect(panes().map((p) => app.workspace.terminal(p)?.getStatus().kind)).toEqual([
+        "running",
+        "running",
+      ]),
+    );
+    const windowOf = (pane: PaneId) => {
+      const spec = app.workspace.terminal(pane)?.spec;
+      return spec?.kind === "runtime" ? spec.window : undefined;
+    };
+    const agentPane = panes().find((p) => windowOf(p) === 1)!;
+    const shellPane = panes().find((p) => p !== agentPane)!;
+    const sessionTab = app.workspace.activeTab!.id;
+    app.workspace.focusPane(shellPane);
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    await userEvent.click(agentsButton().element());
+    const fly = flyout();
+    await expect.element(fly).toBeVisible();
+    await fly.getByRole("button", { name: /^work/ }).click();
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
+    expect(app.workspace.activeTab?.id).toBe(sessionTab);
     await vi.waitFor(() => expect(flyoutEl()).toBeNull());
   });
 

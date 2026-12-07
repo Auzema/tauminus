@@ -25,6 +25,7 @@ import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import type { SessionInventoryClient } from "@/ipc/inventory.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
+import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 
 import { AgentsStore } from "./agents-store.ts";
@@ -133,6 +134,57 @@ async function hostRow() {
   return { links, app, agents, host, key, id, instance };
 }
 
+/** The tmux pane the agent runs in, in the agent's own window. */
+const AGENT_PANE = 70;
+
+/**
+ * A connected saved host whose agent session has `count` windows: the agent
+ * runs in the last one, the others are shells the person added.
+ */
+async function agentWithShells(count: number) {
+  const links = new DrivenLinks();
+  const { app, agents, host } = await setup({ links });
+  links.emit({ kind: "connected" });
+  const instance = fakeRuntimeControls.instance(host.id);
+  const id = "$5";
+  const key = { hostId: host.id, instance, runtimeId: id };
+  const windows = Array.from({ length: count }, (_, index) =>
+    index === count - 1
+      ? { index, name: "claude", panes: 1, pane: AGENT_PANE }
+      : { index, name: `shell${index}`, panes: 1 },
+  );
+  fakeRuntimeControls.setSessions(host.id, [{ id, name: "work", witness: 1_700_000_900, windows }]);
+  agents.restore(key, "claude-code", AGENT_PANE);
+  agents.report(key, { activity: "working" });
+  return { app, agents, host, key, agentWindow: count - 1 };
+}
+
+/** The pane of the active tab that draws `window` of the session, if one does. */
+function paneOfWindow(app: AppShell, window: number): PaneId | undefined {
+  const tab = app.workspace.activeTab;
+  if (!tab) return undefined;
+  return paneIds(tab.root).find((pane) => {
+    const spec = app.workspace.terminal(pane)?.spec;
+    return spec?.kind === "runtime" && spec.window === window;
+  });
+}
+
+/** The pane of the active tab beside `pane`: the shell's, in a tab of two. */
+function siblingOf(app: AppShell, pane: PaneId): PaneId | undefined {
+  const tab = app.workspace.activeTab;
+  return tab ? paneIds(tab.root).find((other) => other !== pane) : undefined;
+}
+
+/** Every pane of the active tab holds a running client. */
+async function allRunning(app: AppShell, panes: number) {
+  await waitFor(() => {
+    const tab = app.workspace.activeTab;
+    expect(
+      tab && paneIds(tab.root).map((p) => app.workspace.terminal(p)?.getStatus().kind),
+    ).toEqual(Array.from({ length: panes }, () => "running"));
+  });
+}
+
 /**
  * A session inventory whose scans wait on a promise the test releases, so a
  * scan can be held open while clicks land. `scans` counts the scans that
@@ -182,6 +234,92 @@ describe("opening an Agents row", () => {
     expect(app.workspace.getSnapshot().tabs.length).toBe(tabsBefore);
     expect(attach).not.toHaveBeenCalled();
     expect(app.tree.getSnapshot()).toEqual(treeBefore);
+  });
+
+  it("focuses the agent's own pane when a sibling pane of its tab had the focus", async () => {
+    const { app, host, key, agentWindow } = await agentWithShells(2);
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    await allRunning(app, 2);
+    const sessionTabId = app.workspace.activeTab!.id;
+    const agentPane = paneOfWindow(app, agentWindow)!;
+    const shellPane = siblingOf(app, agentPane)!;
+    expect(agentPane).toBeDefined();
+    expect(shellPane).toBeDefined();
+    // The person works in the shell beside the agent, then in another tab.
+    app.workspace.focusPane(shellPane);
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    const treeBefore = app.tree.getSnapshot();
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
+    expect(app.workspace.activeTab?.id).toBe(sessionTabId);
+    // The keyboard reaches the agent: its terminal holds the document focus.
+    const view = document.querySelector(`[data-pane-id="${agentPane}"]`);
+    await waitFor(() => expect(view?.contains(document.activeElement)).toBe(true));
+    expect(app.tree.getSnapshot()).toEqual(treeBefore);
+  });
+
+  it("focuses the agent's pane while its tab is already the one shown", async () => {
+    const { app, host, key, agentWindow } = await agentWithShells(2);
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    await allRunning(app, 2);
+    const agentPane = paneOfWindow(app, agentWindow)!;
+    app.workspace.focusPane(siblingOf(app, agentPane)!);
+    expect(app.workspace.activeTab?.focused).not.toBe(agentPane);
+    await settle();
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
+  });
+
+  it("shows the agent's window from under the bar and focuses it", async () => {
+    // Five windows: the tab shows one pane under a window bar.
+    const { app, host, key, agentWindow } = await agentWithShells(5);
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    await allRunning(app, 1);
+    // The person shows a shell window in the bar's one pane.
+    await app.runtimeTabs.switchWindow(app.workspace.activeTab!.id, 0);
+    await waitFor(() => expect(paneOfWindow(app, 0)).toBeDefined());
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(paneOfWindow(app, agentWindow)).toBeDefined());
+    await waitFor(() =>
+      expect(app.workspace.activeTab?.focused).toBe(paneOfWindow(app, agentWindow)),
+    );
+  });
+
+  it("lands on the agent's pane when the click attaches the session", async () => {
+    const { app, agentWindow } = await agentWithShells(2);
+    await show(app);
+    await rowButton(/^work/).click();
+    await allRunning(app, 2);
+    await waitFor(() =>
+      expect(app.workspace.activeTab?.focused).toBe(paneOfWindow(app, agentWindow)),
+    );
+  });
+
+  it("focuses the agent's pane from the Open item of the row menu", async () => {
+    const { app, host, key, agentWindow } = await agentWithShells(2);
+    await show(app);
+    await rowButton(/^work/).click();
+    await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
+    await allRunning(app, 2);
+    const agentPane = paneOfWindow(app, agentWindow)!;
+    app.workspace.focusPane(siblingOf(app, agentPane)!);
+    expect(app.workspace.activeTab?.focused).not.toBe(agentPane);
+    app.workspace.newTab(HOME_TERMINAL);
+    await settle();
+    await region()
+      .getByRole("button", { name: /^Actions for/ })
+      .click();
+    await page.getByRole("menuitem", { name: "Open" }).click();
+    await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
   });
 
   it("opens the row as an agent tab whose strip shows the agent's status", async () => {

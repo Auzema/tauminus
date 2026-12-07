@@ -1352,6 +1352,9 @@ pub(crate) struct AgentRowView {
     pub(crate) conversation: Option<String>,
     /// What reports status on the session's host.
     pub(crate) tracked: String,
+    /// The tmux pane the agent runs in (`%N` without the `%`), or `null` when
+    /// it is not known: the pane a row focuses among its tab's panes.
+    pub(crate) pane: Option<u32>,
     /// The order the session's record was made in: strictly increasing, and
     /// never changed for a row. The list sorts by it as the oldest start.
     pub(crate) start_order: u32,
@@ -1401,6 +1404,7 @@ impl From<&AgentRow> for AgentRowView {
             unseen: row.unseen,
             conversation: row.conversation.as_ref().map(|c| c.as_str().to_owned()),
             tracked: row.tracking.describe(),
+            pane: row.pane.map(|pane| pane.0),
             // Past `u32::MAX` records in one run the order stops rising; it
             // stays a plain JavaScript number.
             start_order: u32::try_from(row.order).unwrap_or(u32::MAX),

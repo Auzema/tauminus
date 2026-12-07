@@ -267,6 +267,9 @@ pub struct AgentRow {
     /// Stored beside the record to resume it, never its identity (1-R15).
     pub conversation: Option<AgentRef>,
     pub tracking: Tracking,
+    /// The tmux pane the agent runs in, when it is known: the pane to focus
+    /// among the panes of the session's tab.
+    pub pane: Option<PaneId>,
     /// When the record was made, as an order: strictly increasing across the
     /// records of this process, and never changed for a record. A session Tauminus
     /// starts takes it at its start; one a restart finds takes it when found.
@@ -735,6 +738,7 @@ impl Book {
             unseen: record.state.is_unseen(record.seen_serial),
             conversation: record.conversation.clone(),
             tracking: self.tracking_of(key, record),
+            pane: record.pane.map(|pane| pane.id),
             order: record.order,
         }
     }

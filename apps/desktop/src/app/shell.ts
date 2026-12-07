@@ -2865,6 +2865,27 @@ export class AppShell {
     this.focusActivePane();
   }
 
+  /**
+   * Shows the open tab of a session and focuses the pane that draws tmux pane
+   * `%pane`, whichever pane of the tab had focus. A window under the bar is
+   * shown first. With `pane` unknown the tab keeps its own focus. False when
+   * the key has no open tab.
+   */
+  showSessionPane(hostId: string, key: SessionKeyView, pane: number | null): boolean {
+    const tab = this.runtimeTabs.openTab(hostId, key);
+    if (!tab) return false;
+    this.showTab(tab.id);
+    if (pane === null) return true;
+    void this.runtimeTabs.paneFor(hostId, key, pane).then((found) => {
+      // The person may have moved on while a window was shown: the focus
+      // moves only while the tab is still the one shown.
+      if (found !== undefined && this.workspace.activeTab?.id === tab.id) {
+        this.workspace.focusPane(found);
+      }
+    });
+    return true;
+  }
+
   showTabFromPalette(tabId: string): void {
     this.showTab(tabId);
     if (this.workspace.activeTab?.id !== tabId) return;

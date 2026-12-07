@@ -61,6 +61,7 @@ function session(runtimeId: string, startOrder: number): AgentRowView {
     unseen: false,
     conversation: null,
     tracked: "hook",
+    pane: null,
     startOrder,
   };
 }
@@ -227,6 +228,7 @@ describe("AgentsStore", () => {
       unseen: false,
       conversation: null,
       tracked: "hook",
+      pane: null,
       startOrder: 1,
     };
     client.emit({ kind: "row", row });
