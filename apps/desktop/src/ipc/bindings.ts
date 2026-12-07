@@ -1094,8 +1094,8 @@ export type AgentRowView = {
 	 */
 	pane: number | null,
 	/**
-	 *  Stable chronological sort key. The creation second and tie-break are each
-	 *  16 lowercase hex digits, most significant digit first.
+	 *  Stable chronological sort key, compared lexically. A tmux session number
+	 *  breaks ties only within its host and server.
 	 */
 	startOrder: string,
 };

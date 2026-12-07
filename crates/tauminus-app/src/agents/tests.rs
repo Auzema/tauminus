@@ -2097,7 +2097,7 @@ async fn the_start_order_rises_with_each_record_and_never_changes() {
     // Sorting a snapshot by it gives the order the sessions started in,
     // whatever order the map hands the rows out in.
     let mut rows = world.agents.rows();
-    rows.sort_by_key(|row| row.order);
+    rows.sort_by(|a, b| a.order.cmp(&b.order));
     let sorted: Vec<SessionKey> = rows.into_iter().map(|row| row.key).collect();
     assert_eq!(sorted, keys);
 
@@ -2212,14 +2212,46 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     assert_eq!(younger, key_on(&web, 2));
     let older_order = row(&agents, &older).order;
     let younger_order = row(&agents, &younger).order;
-    assert_eq!(
-        older_order.0, younger_order.0,
-        "both created in the same second"
-    );
     assert!(
         older_order < younger_order,
         "the record made last is the older session: {older_order:?} vs {younger_order:?}"
     );
+}
+
+#[test]
+fn start_order_compares_creation_times_across_sources_and_scopes_tmux_numbers_to_a_server() {
+    let second = 1_800_000_000;
+    let web = host("web");
+    let tmux = |host: HostRef, pid, id: &str| {
+        SessionKey::new(
+            host,
+            RuntimeInstance::tmux(pid, second),
+            RuntimeId::parse(id).unwrap(),
+        )
+    };
+    let plain = SessionKey::new(
+        HostRef::Local,
+        RuntimeInstance::plain_agent(&token(2)),
+        RuntimeId::parse("pty").unwrap(),
+    );
+    let remote = order_of(&tmux(web.clone(), 42, "$100"), second, HostTime(0), 1);
+    let before = order_of(&plain, 0, HostTime(second * 1000 - 1), 1);
+    let after = order_of(&plain, 0, HostTime(second * 1000 + 1), 2);
+    assert!(before < remote && remote < after);
+
+    // With identical timestamps, changing another server's session number
+    // must never move its rows across this server's row.
+    for (host, pid) in [(host("db"), 42), (web, 43)] {
+        let first = order_of(&tmux(host.clone(), pid, "$1"), second, HostTime(0), 2);
+        let last = order_of(
+            &tmux(host, pid, "$18446744073709551615"),
+            second,
+            HostTime(0),
+            3,
+        );
+        assert!(first < last);
+        assert_eq!(first.cmp(&remote), last.cmp(&remote));
+    }
 }
 
 /// Two sessions discovered in the same second, newest first, sort by the tmux
@@ -2251,16 +2283,12 @@ fn two_sessions_discovered_in_one_second_sort_by_their_session_number() {
 
     let newer_order = row(&world.agents, &newer).order;
     let older_order = row(&world.agents, &older).order;
-    assert_eq!(
-        older_order.0, newer_order.0,
-        "both created in the same second"
-    );
     assert!(
         older_order < newer_order,
         "the session found second is the older one: {older_order:?} vs {newer_order:?}"
     );
     let mut rows = world.agents.rows();
-    rows.sort_by_key(|row| row.order);
+    rows.sort_by(|a, b| a.order.cmp(&b.order));
     let sorted: Vec<SessionKey> = rows.into_iter().map(|row| row.key).collect();
     assert_eq!(sorted, vec![older, newer]);
 }

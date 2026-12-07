@@ -72,7 +72,12 @@ interface SetupOptions {
 async function setup(options: SetupOptions = {}) {
   const hosts = fakeHosts();
   await hosts.saveHost({ label: "dev", address: "dev.test", tags: [] });
-  const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
+  const saved = (await hosts.list()).hosts;
+  const projects = fakeProjects({
+    home: "/home/me",
+    folders: [{ host: null, path: "/home/me" }],
+    hosts: () => saved.map((host) => host.id),
+  });
   const agents = options.agents ?? new FakeAgents();
   const inventory = options.inventory ?? new FakeSessionInventory();
   const app = new AppShell({
@@ -96,7 +101,7 @@ async function setup(options: SetupOptions = {}) {
   await Promise.all([app.projects.load(), app.tree.load()]);
   const host = app.hosts.getSnapshot().view.hosts[0];
   if (!host) throw new Error("the fake saved a host");
-  return { app, agents, inventory, host };
+  return { app, agents, inventory, host, projects };
 }
 
 async function show(app: AppShell) {
@@ -249,6 +254,35 @@ function deferredInventory() {
 }
 
 describe("opening an Agents row", () => {
+  it("labels and attaches a rediscovered agent under its inventory project", async () => {
+    const links = new DrivenLinks();
+    const { app, agents, host, projects } = await setup({ links });
+    projects.setFolder({ host: host.id, path: "/srv/ops" });
+    const { added } = await app.projects.add({ host: host.id, path: "/srv/ops", name: "Ops" });
+    links.emit(connectedLink());
+    const key = {
+      hostId: host.id,
+      instance: fakeRuntimeControls.instance(host.id),
+      runtimeId: "$5",
+    };
+    fakeRuntimeControls.setSessions(host.id, [
+      {
+        id: key.runtimeId,
+        name: "work",
+        witness: 30,
+        windows: [{ index: 0, name: "shell", panes: 1 }],
+      },
+    ]);
+    await app.inventory!.scan(host.id);
+    await app.inventory!.setMapping(host.id, key, added.id);
+    agents.restore(key, "codex", null);
+    await show(app);
+    const row = rowButton(/^work.*Ops on dev/);
+    await expect.element(row).toBeVisible();
+    await row.click();
+    await waitFor(() => expect(app.workspace.activeTab?.project).toBe(added.id));
+  });
+
   it("focuses an attached row's pane and leaves the tree's open state unchanged", async () => {
     const { app, agents, host, key, id, instance } = await hostRow();
     agents.report(key, { activity: "working" });

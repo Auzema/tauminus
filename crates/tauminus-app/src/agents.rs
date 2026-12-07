@@ -280,7 +280,7 @@ pub struct AgentRow {
     /// starts takes it when its record is made; one a restart finds takes
     /// the creation the host reports for it, not the moment it was found.
     /// Never changed for a record.
-    pub order: (u64, u64),
+    pub order: String,
 }
 
 /// A change to the list.
@@ -540,7 +540,7 @@ struct Record {
     /// The record's place in the creation order (see `order_of`), set once
     /// when it is inserted and never changed: what the list sorts by as
     /// the oldest start.
-    order: (u64, u64),
+    order: String,
     /// The highest restart of the journal that a line applied to this row was
     /// decoded after, or that was applied to it: the row is past every restart up to
     /// it, and a delivery of one of those marks nothing.
@@ -548,20 +548,25 @@ struct Record {
     conversation: Option<AgentRef>,
 }
 
-/// The order a record takes when it is inserted: the session's creation time
-/// in seconds over its place within that second, so the list sorts by the
-/// oldest start whatever order records are made in. The tmux session number
-/// gives the place within a second. The server issues these numbers in
-/// creation order. Other runtimes and sessions with no creation time use
-/// the count of records made so far.
-fn order_of(key: &SessionKey, witness: u64, at: HostTime, made: u64) -> (u64, u64) {
-    let created = if witness != 0 { witness } else { at.0 / 1000 };
-    let place = if witness != 0 {
-        tmux_session_number(key).unwrap_or(made)
-    } else {
-        made
-    };
-    (created, place)
+/// Compare creation time first. A tmux witness is precise to the second;
+/// the local clock also supplies milliseconds for a plain launch. Equal
+/// timestamps have no known order across servers. Group those ties by
+/// source before comparing a server's own sequence, or the local ordinal.
+fn order_of(key: &SessionKey, witness: u64, at: HostTime, made: u64) -> String {
+    if witness != 0 {
+        if let Some(number) = tmux_session_number(key) {
+            let host = match &key.host {
+                HostRef::Local => "",
+                HostRef::Saved(id) => id.as_str(),
+            };
+            return format!(
+                "{witness:016x}000t{host}/{}/{number:016x}",
+                key.instance.as_str()
+            );
+        }
+        return format!("{witness:016x}000l{made:016x}");
+    }
+    format!("{:016x}{:03x}l{made:016x}", at.0 / 1000, at.0 % 1000)
 }
 
 /// The number of a tmux session id (`$12`): the order the tmux server gave
@@ -814,7 +819,7 @@ impl Book {
             conversation: record.conversation.clone(),
             tracking: self.tracking_of(key, record),
             pane: record.pane.map(|pane| pane.id),
-            order: record.order,
+            order: record.order.clone(),
         }
     }
 
@@ -942,7 +947,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness: started.witness,
-                order: (0, 0),
+                order: String::new(),
                 applied_restart: 0,
                 conversation: started.conversation,
             },
@@ -976,7 +981,7 @@ impl AgentSessions {
                             attached: None,
                             seen_serial: 0,
                             witness: found.started.witness,
-                            order: (0, 0),
+                            order: String::new(),
                             applied_restart: 0,
                             conversation: found.started.conversation,
                         },
@@ -1047,7 +1052,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness: started.witness,
-                order: (0, 0),
+                order: String::new(),
                 applied_restart: 0,
                 conversation: started.conversation.or(start.resume),
             },
@@ -1080,7 +1085,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness: 0,
-                order: (0, 0),
+                order: String::new(),
                 applied_restart: 0,
                 conversation: None,
             },
@@ -1121,7 +1126,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness,
-                order: (0, 0),
+                order: String::new(),
                 applied_restart: 0,
                 conversation: None,
             },
@@ -2029,7 +2034,7 @@ impl AgentSessions {
                 attached: None,
                 seen_serial: 0,
                 witness: 0,
-                order: (0, 0),
+                order: String::new(),
                 applied_restart: 0,
                 conversation: None,
             },

@@ -1372,8 +1372,8 @@ pub(crate) struct AgentRowView {
     /// The tmux pane the agent runs in (`%N` without the `%`), or `null` when
     /// it is not known: the pane a row focuses among its tab's panes.
     pub(crate) pane: Option<u32>,
-    /// Stable chronological sort key. The creation second and tie-break are each
-    /// 16 lowercase hex digits, most significant digit first.
+    /// Stable chronological sort key, compared lexically. A tmux session number
+    /// breaks ties only within its host and server.
     pub(crate) start_order: String,
 }
 
@@ -1385,7 +1385,6 @@ impl From<&AgentRow> for AgentRowView {
             reason = "Unix milliseconds fit JavaScript Date's numeric representation"
         )]
         let changed_ms = state.changed_at().0 as f64;
-        let (second, place) = row.order;
         Self {
             key: (&row.key).into(),
             cli: row.cli.map(|cli| cli.id().to_owned()),
@@ -1423,7 +1422,7 @@ impl From<&AgentRow> for AgentRowView {
             conversation: row.conversation.as_ref().map(|c| c.as_str().to_owned()),
             tracked: row.tracking.describe(),
             pane: row.pane.map(|pane| pane.0),
-            start_order: format!("{second:016x}{place:016x}"),
+            start_order: row.order.clone(),
         }
     }
 }

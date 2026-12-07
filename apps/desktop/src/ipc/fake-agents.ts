@@ -255,7 +255,7 @@ export class FakeAgents implements AgentsClient {
 
 /** Order of a fake session created in the same second as its peers. */
 export function fakeStartOrder(sequence: number): string {
-  return sequence.toString(16).padStart(32, "0");
+  return `0000000000000000000l${sequence.toString(16).padStart(16, "0")}`;
 }
 
 export const fakeAgents = new FakeAgents(createFakeAgentSession);

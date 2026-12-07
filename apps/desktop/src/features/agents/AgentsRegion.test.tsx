@@ -4,7 +4,7 @@
 import "@/app/styles.css";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { AppShell } from "@/app/shell.ts";
@@ -116,7 +116,7 @@ describe("AgentsRegion", () => {
     expect(region().getByRole("textbox").elements()).toHaveLength(0);
   });
 
-  it("keeps a row's status word out of its visible text but in its icon's name", async () => {
+  it("shows the exact status beside its icon on touch, without focusing or hovering the row", async () => {
     const { app, agents } = await setup();
     agents.trackHooks(null);
     const a = await agents.start({
@@ -132,10 +132,21 @@ describe("AgentsRegion", () => {
     const row = region().getByRole("listitem").element();
     // The heading's word, "In progress", is not repeated as the row's text.
     expect(row.textContent).not.toContain("In progress");
-    // The status word lives in the icon's accessible name and tooltip, not its text.
-    const icon = region().getByRole("img", { name: "Working" }).element();
-    expect(icon.getAttribute("data-tip")).toBe("Working");
-    expect(row.textContent).not.toContain("Working");
+    const icon = region().getByRole("img", { name: "Working" });
+    expect(icon.element().getAttribute("data-tip")).toBe("Working");
+    const word = icon.getByText("Working", { exact: true });
+    await expect.element(word).not.toBeVisible();
+
+    const browser = cdp();
+    try {
+      await browser.send("Emulation.setTouchEmulationEnabled", {
+        enabled: true,
+        maxTouchPoints: 1,
+      });
+      await expect.element(word).toBeVisible();
+    } finally {
+      await browser.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
   });
 
   it("says a stale row is the last known", async () => {

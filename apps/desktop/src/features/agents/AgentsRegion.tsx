@@ -44,6 +44,7 @@ import type { ProjectsSnapshot } from "@/features/hosts/projects-store.ts";
 import type { InventorySnapshot } from "@/features/hosts/inventory-store.ts";
 import { connectionOf } from "@/features/hosts/host-status.ts";
 import { linkIsUp } from "@/features/hosts/inventory-store.ts";
+import type { SessionInventoryView } from "@/ipc/inventory.ts";
 import type { LinkView } from "@/ipc/host-links.ts";
 import { HerdrAttachDialog } from "@/features/hosts/HerdrAttachDialog.tsx";
 import { type SessionRef, sessionAttachReason } from "@/features/hosts/session-rows.ts";
@@ -104,10 +105,29 @@ export function relativeTime(changedMs: number | null, now: number): string {
   return `${Math.round(hours / 24)}d`;
 }
 
+type InventorySession = SessionInventoryView["sessions"][number];
+
+function listedSession(inventory: InventorySnapshot | undefined, row: AgentRowView) {
+  const { hostId, instance, runtimeId } = row.key;
+  return hostId === null
+    ? undefined
+    : inventory
+        ?.get(hostId)
+        ?.view?.sessions.find(
+          (session) => session.instance === instance && session.id === runtimeId,
+        );
+}
+
+function rowProject(projects: ProjectsSnapshot, row: AgentRowView, session?: InventorySession) {
+  const placement = session?.placement;
+  const id = row.projectId ?? (placement?.kind === "project" ? placement.projectId : null);
+  return projects.projects.find((project) => project.id === id && project.host === row.key.hostId);
+}
+
 interface Labels {
   readonly host: (hostId: string | null) => string;
-  readonly project: (projectId: string | null) => string | undefined;
-  readonly session: (row: AgentRowView) => string | undefined;
+  readonly project: (row: AgentRowView, session?: InventorySession) => string | undefined;
+  readonly session: (row: AgentRowView) => InventorySession | undefined;
 }
 
 /** The names around a row, read from the shell's store snapshots. */
@@ -117,22 +137,13 @@ function labelsOf(
   inventory: InventorySnapshot | undefined,
 ): Labels {
   const hostList = hosts.view.hosts;
-  const projectList = projects.projects;
   return {
     host: (hostId) =>
       hostId === null
         ? "This computer"
         : (hostList.find((host) => host.id === hostId)?.label ?? hostId),
-    project: (projectId) => projectList.find((project) => project.id === projectId)?.name,
-    session: (row) => {
-      const hostId = row.key.hostId;
-      if (hostId === null) return undefined;
-      return inventory
-        ?.get(hostId)
-        ?.view?.sessions.find(
-          (session) => session.instance === row.key.instance && session.id === row.key.runtimeId,
-        )?.name;
-    },
+    project: (row, session) => rowProject(projects, row, session)?.name,
+    session: (row) => listedSession(inventory, row),
   };
 }
 
@@ -163,8 +174,16 @@ function StatusIcon({ row }: { row: AgentRowView }) {
         : "text-muted";
   return (
     // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline SVG icon has no <img> src; the span carries its accessible name
-    <span role="img" aria-label={label} data-tip={label} className="inline-flex shrink-0">
+    <span
+      role="img"
+      aria-label={label}
+      data-tip={label}
+      className="inline-flex shrink-0 items-center gap-1"
+    >
       <Icon className={`size-3 ${colour}`} aria-hidden />
+      <span aria-hidden="true" className="hidden text-muted any-pointer-coarse:inline">
+        {word}
+      </span>
     </span>
   );
 }
@@ -227,7 +246,7 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
       mounted.current = false;
     };
   }, []);
-  const [herdr, setHerdr] = useState<{ session: SessionRef; project: OpenRow } | undefined>();
+  const [herdr, setHerdr] = useState<{ session: SessionRef; row: AgentRowView } | undefined>();
 
   const open = async (target: OpenRow) => {
     if (busy.current) return;
@@ -273,13 +292,7 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
     busy.current = true;
     setOpening(agentKeyId(row.key));
     try {
-      const find = () =>
-        inventory
-          .getSnapshot()
-          .get(hostId)
-          ?.view?.sessions.find(
-            (session) => session.instance === row.key.instance && session.id === row.key.runtimeId,
-          );
+      const find = () => listedSession(inventory.getSnapshot(), row);
       let found = find();
       if (!found) {
         await inventory.scan(hostId);
@@ -309,19 +322,17 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
         shell.toast(reason);
         return;
       }
-      const project = shell.projects
-        .getSnapshot()
-        .projects.find((p) => p.id === row.projectId && p.host === hostId);
+      const project = rowProject(shell.projects.getSnapshot(), row, found)?.id ?? HOME_PROJECT;
       // A Herdr attach keeps its confirm dialog (ADR 0044).
       if (ref.runtime === "herdr") {
-        setHerdr({ session: ref, project: target });
+        setHerdr({ session: ref, row });
         return;
       }
       // The agent's pane takes the focus once the session attaches.
       shell.runtimeTabs.landOn(hostId, key, row.pane);
       const result = shell.attachRuntimeSession(hostId, key, ref.witness ?? 0, {
         host: hostId,
-        project: project?.id ?? HOME_PROJECT,
+        project,
         kind: "agent",
       });
       if (result.ok) dismiss();
@@ -343,20 +354,21 @@ export function useOpenRow(shell: AppShell, dismiss: () => void) {
       }
       onClose={() => setHerdr(undefined)}
       onAttach={() => {
-        const target = herdr.project;
         setHerdr(undefined);
-        const hostId = target.row.key.hostId;
-        const project =
-          hostId === null
-            ? undefined
-            : shell.projects
-                .getSnapshot()
-                .projects.find((p) => p.id === target.row.projectId && p.host === hostId);
         const result = shell.attachRuntimeSession(
           herdr.session.host,
           { instance: herdr.session.instance, runtimeId: herdr.session.id },
           herdr.session.witness ?? 0,
-          { host: herdr.session.host, project: project?.id ?? HOME_PROJECT, kind: "agent" },
+          {
+            host: herdr.session.host,
+            project:
+              rowProject(
+                shell.projects.getSnapshot(),
+                herdr.row,
+                listedSession(shell.inventory?.getSnapshot(), herdr.row),
+              )?.id ?? HOME_PROJECT,
+            kind: "agent",
+          },
           {
             session: herdr.session.name,
             ...(herdr.session.space === undefined ? {} : { space: herdr.session.space }),
@@ -392,9 +404,10 @@ function AgentRow({
 }) {
   const menu = useMenu();
   const host = labels.host(row.key.hostId);
-  const project = labels.project(row.projectId);
+  const listed = labels.session(row);
+  const project = labels.project(row, listed);
   const place = project === undefined ? host : `${project} on ${host}`;
-  const session = labels.session(row) ?? row.key.runtimeId;
+  const session = listed?.name ?? row.key.runtimeId;
   const when = relativeTime(row.changedMs, now);
   const cli = cliName(row.cli);
   const kind = row.activity === "needsInput" ? inputKindText(row.inputKind) : null;

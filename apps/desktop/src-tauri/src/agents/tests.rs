@@ -168,41 +168,10 @@ mod sessions {
                     "conversation": null,
                     "tracked": "Hook events are read; its screen is read only through a pane stream (a full tmux view shows whichever window is selected); process exits are not checked now",
                     "pane": null,
-                    "startOrder": "000000006553f1000000000000000001",
+                    "startOrder": "000000006553f100000l0000000000000001",
                 }]
             })
         );
-    }
-
-    /// The wire key preserves creation order and the full width of both components.
-    #[test]
-    fn start_order_of_two_rows_at_real_creation_times_is_exact_and_ordered() {
-        fn at(seconds: u64, place: u64, id: &str) -> AgentRow {
-            AgentRow {
-                key: SessionKey::new(
-                    HostRef::Saved(HostId::parse("web").unwrap()),
-                    RuntimeInstance::tmux(4242, 1_700_000_000),
-                    RuntimeId::parse(id).unwrap(),
-                ),
-                cli: None,
-                project: None,
-                state: tauminus_domain::agent_status::AgentState::launched(HostTime(
-                    seconds.saturating_mul(1000),
-                )),
-                attached: None,
-                unseen: false,
-                conversation: None,
-                tracking: Tracking::default(),
-                pane: None,
-                order: (seconds, place),
-            }
-        }
-
-        let older = AgentRowView::from(&at(u64::MAX - 1, u64::MAX, "$1"));
-        let younger = AgentRowView::from(&at(u64::MAX, 0, "$2"));
-        assert!(older.start_order < younger.start_order);
-        assert_eq!(older.start_order, "fffffffffffffffeffffffffffffffff");
-        assert_eq!(younger.start_order, "ffffffffffffffff0000000000000000");
     }
 
     #[test]
@@ -1209,7 +1178,10 @@ mod runtime {
             assert_eq!(rows[0].key.runtime_id.as_str(), "$1");
             assert_eq!(rows[0].cli, Some(AgentCli::Codex));
             assert_eq!(rows[0].pane, Some(PaneId(7)));
-            assert_eq!(rows[0].order, (30, 1));
+            assert_eq!(
+                rows[0].order,
+                "000000000000001e000tweb/tmux:10:20/0000000000000001"
+            );
             assert_eq!(rows[0].attached, None);
         }
         assert!(tmux.starts.lock().unwrap().is_empty());
